@@ -2,24 +2,16 @@
 //! loopback peer, same-origin headers, a temp scene whose `.dcl-one` holds
 //! the database.
 
-use super::AppState;
 use super::storage_page::{self as sp, SOURCE_HEADER};
 use super::testkit::{Tmp, body_text, scene, state};
+use super::{AppState, Asked};
 use crate::storage::{self, Scope, Target};
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::Response;
 use serde_json::{Value, json};
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-
-const LOCAL: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 41000);
-const REMOTE: SocketAddr = SocketAddr::new(
-    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 9)),
-    41000,
-);
 
 fn headers(source: &str) -> HeaderMap {
     let mut h = HeaderMap::new();
@@ -60,7 +52,6 @@ async fn json_of(resp: Response) -> (u16, Value) {
 async fn put_scene(st: &Arc<AppState>, key: &str, body: &str, source: &str) -> Response {
     sp::scene_put(
         State(st.clone()),
-        ConnectInfo(LOCAL),
         headers(source),
         uri(&format!("/values/{}", enc(key))),
         Path(key.to_string()),
@@ -69,10 +60,9 @@ async fn put_scene(st: &Arc<AppState>, key: &str, body: &str, source: &str) -> R
     .await
 }
 
-async fn get_scene(st: &Arc<AppState>, key: &str, peer: SocketAddr) -> Response {
+async fn get_scene(st: &Arc<AppState>, key: &str) -> Response {
     sp::scene_get(
         State(st.clone()),
-        ConnectInfo(peer),
         headers("test"),
         uri(&format!("/values/{}", enc(key))),
         Path(key.to_string()),
@@ -116,7 +106,6 @@ fn target_form(form: &str) -> sp::TargetForm {
             .map(|v| v.replace("%3A", ":").replace("%2F", "/"))
     };
     sp::TargetForm {
-        token: get("token").unwrap_or_default(),
         upstream: get("upstream"),
         service: get("service"),
         url: get("url"),
@@ -129,7 +118,7 @@ async fn page(st: &Arc<AppState>, query: &str) -> String {
     body_text(
         sp::page(
             State(st.clone()),
-            ConnectInfo(LOCAL),
+            Extension(Asked::of(st, &headers("test"), true)),
             headers("test"),
             Query(q),
         )
@@ -148,12 +137,12 @@ async fn scene_values_round_trip_over_upstreams_routes() {
         (status, body),
         (200, json!({ "value": { "a": [1, true] } }))
     );
-    let (status, body) = json_of(get_scene(&st, "score", LOCAL).await).await;
+    let (status, body) = json_of(get_scene(&st, "score").await).await;
     assert_eq!(
         (status, body),
         (200, json!({ "value": { "a": [1, true] } }))
     );
-    let (status, body) = json_of(get_scene(&st, "missing", LOCAL).await).await;
+    let (status, body) = json_of(get_scene(&st, "missing").await).await;
     assert_eq!(status, 404);
     assert_eq!(body["error"], "Not Found");
     assert_eq!(body["message"], "Value not found");
@@ -163,17 +152,8 @@ async fn scene_values_round_trip_over_upstreams_routes() {
         let st = st.clone();
         let q = list_query(q);
         async move {
-            json_of(
-                sp::scene_list(
-                    State(st),
-                    ConnectInfo(LOCAL),
-                    headers("test"),
-                    uri("/values"),
-                    Query(q),
-                )
-                .await,
-            )
-            .await
+            json_of(sp::scene_list(State(st), headers("test"), uri("/values"), Query(q)).await)
+                .await
         }
     };
     let (status, body) = list("prefix=sc&limit=1&offset=1").await;
@@ -194,7 +174,6 @@ async fn scene_values_round_trip_over_upstreams_routes() {
     );
     let del = sp::scene_delete(
         State(st.clone()),
-        ConnectInfo(LOCAL),
         headers("ui"),
         uri("/values/scratch"),
         Path("scratch".to_string()),
@@ -202,12 +181,12 @@ async fn scene_values_round_trip_over_upstreams_routes() {
     .await;
     assert_eq!(del.status(), StatusCode::NO_CONTENT);
     assert_eq!(
-        get_scene(&st, "scratch", LOCAL).await.status(),
+        get_scene(&st, "scratch").await.status(),
         StatusCode::NOT_FOUND
     );
     let clear = |h: HeaderMap| {
         let st = st.clone();
-        async move { sp::scene_clear(State(st), ConnectInfo(LOCAL), h, uri("/values")).await }
+        async move { sp::scene_clear(State(st), h, uri("/values")).await }
     };
     let (status, body) = json_of(clear(headers("cli")).await).await;
     assert_eq!(status, 400, "a clear needs the confirm header");
@@ -236,7 +215,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     let st = st(&tmp);
     let put = sp::player_put(
         State(st.clone()),
-        ConnectInfo(LOCAL),
         headers("scene"),
         uri("/players/0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD/values/score"),
         Path((
@@ -250,7 +228,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     let (status, body) = json_of(
         sp::player_get(
             State(st.clone()),
-            ConnectInfo(LOCAL),
             headers("test"),
             uri("/players/0xabcdefabcdefabcdefabcdefabcdefabcdefabcd/values/score"),
             Path((
@@ -265,7 +242,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     let (status, body) = json_of(
         sp::players(
             State(st.clone()),
-            ConnectInfo(LOCAL),
             headers("test"),
             uri("/players"),
             Query(sp::ListQuery::default()),
@@ -284,7 +260,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     let (status, body) = json_of(
         sp::player_list(
             State(st.clone()),
-            ConnectInfo(LOCAL),
             headers("test"),
             uri("/players/0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD/values"),
             Path("0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD".to_string()),
@@ -298,7 +273,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     let (status, body) = json_of(
         sp::player_get(
             State(st.clone()),
-            ConnectInfo(LOCAL),
             headers("test"),
             uri("/players/0xabc/values/score"),
             Path(("0xabc".to_string(), "score".to_string())),
@@ -316,7 +290,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     let (status, body) = json_of(
         sp::usage_player(
             State(st.clone()),
-            ConnectInfo(LOCAL),
             headers("test"),
             uri("/usage/players/0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"),
             Path("0xabcdefabcdefabcdefabcdefabcdefabcdefabcd".to_string()),
@@ -333,7 +306,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     );
     let clear = sp::player_clear(
         State(st.clone()),
-        ConnectInfo(LOCAL),
         confirm(headers("ui")),
         uri("/players/0xabcdefabcdefabcdefabcdefabcdefabcdefabcd/values"),
         Path("0xabcdefabcdefabcdefabcdefabcdefabcdefabcd".to_string()),
@@ -353,7 +325,6 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     ] {
         sp::player_put(
             State(st.clone()),
-            ConnectInfo(LOCAL),
             headers("scene"),
             uri(&format!("/players/{address}/values/k")),
             Path((address.to_string(), "k".to_string())),
@@ -363,7 +334,7 @@ async fn player_values_are_keyed_by_lowercase_address_and_players_are_listed() {
     }
     let clear_all = |h: HeaderMap| {
         let st = st.clone();
-        async move { sp::players_clear(State(st), ConnectInfo(LOCAL), h, uri("/players")).await }
+        async move { sp::players_clear(State(st), h, uri("/players")).await }
     };
     assert_eq!(
         clear_all(headers("ui")).await.status(),
@@ -391,7 +362,6 @@ async fn env_reads_overlay_dotenv_and_writes_must_be_strings() {
             json_of(
                 sp::env_get(
                     State(st),
-                    ConnectInfo(LOCAL),
                     headers("scene"),
                     uri(&format!("/env/{}", enc(&key))),
                     Path(key),
@@ -409,7 +379,6 @@ async fn env_reads_overlay_dotenv_and_writes_must_be_strings() {
         async move {
             sp::env_put(
                 State(st),
-                ConnectInfo(LOCAL),
                 headers("cli"),
                 uri("/env/API"),
                 Path("API".to_string()),
@@ -429,7 +398,6 @@ async fn env_reads_overlay_dotenv_and_writes_must_be_strings() {
     let (status, body) = json_of(
         sp::env_list(
             State(st.clone()),
-            ConnectInfo(LOCAL),
             headers("test"),
             uri("/env"),
             Query(sp::ListQuery::default()),
@@ -445,16 +413,8 @@ async fn env_reads_overlay_dotenv_and_writes_must_be_strings() {
         ),
         "the production shape: the names of runtime and .env variables alike"
     );
-    let (status, body) = json_of(
-        sp::usage_env(
-            State(st.clone()),
-            ConnectInfo(LOCAL),
-            headers("test"),
-            uri("/usage/env"),
-        )
-        .await,
-    )
-    .await;
+    let (status, body) =
+        json_of(sp::usage_env(State(st.clone()), headers("test"), uri("/usage/env")).await).await;
     assert_eq!(
         (status, body),
         (
@@ -482,7 +442,6 @@ async fn env_reads_overlay_dotenv_and_writes_must_be_strings() {
     );
     let del = sp::env_delete(
         State(st.clone()),
-        ConnectInfo(LOCAL),
         headers("ui"),
         uri("/env/API"),
         Path("API".to_string()),
@@ -494,155 +453,8 @@ async fn env_reads_overlay_dotenv_and_writes_must_be_strings() {
         (200, json!({ "value": "file" })),
         ".env shows through again"
     );
-    let clear = sp::env_clear(
-        State(st.clone()),
-        ConnectInfo(LOCAL),
-        confirm(headers("ui")),
-        uri("/env"),
-    )
-    .await;
+    let clear = sp::env_clear(State(st.clone()), confirm(headers("ui")), uri("/env")).await;
     assert_eq!(clear.status(), StatusCode::NO_CONTENT);
-}
-
-#[tokio::test]
-async fn writes_are_refused_off_machine_and_cross_origin_while_reads_stay_open() {
-    let tmp = Tmp::new("sto-gate");
-    let st = st(&tmp);
-    let remote = sp::scene_put(
-        State(st.clone()),
-        ConnectInfo(REMOTE),
-        headers("scene"),
-        uri("/values/k"),
-        Path("k".to_string()),
-        Bytes::from(r#"{"value":1}"#),
-    )
-    .await;
-    let (status, body) = json_of(remote).await;
-    assert_eq!(status, 403);
-    assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("machine hosting"),
-        "{body}"
-    );
-    let mut foreign = headers("ui");
-    foreign.insert(
-        header::ORIGIN,
-        HeaderValue::from_static("http://evil.example"),
-    );
-    let cross = sp::scene_put(
-        State(st.clone()),
-        ConnectInfo(LOCAL),
-        foreign,
-        uri("/values/k"),
-        Path("k".to_string()),
-        Bytes::from(r#"{"value":1}"#),
-    )
-    .await;
-    assert_eq!(cross.status(), StatusCode::FORBIDDEN);
-    put_scene(&st, "k", r#"{"value":1}"#, "scene").await;
-    assert_eq!(
-        get_scene(&st, "k", REMOTE).await.status(),
-        StatusCode::OK,
-        "local reads are open"
-    );
-    storage::open(&root(&st))
-        .unwrap()
-        .set_target(&Target::Zone)
-        .unwrap();
-    assert_eq!(
-        get_scene(&st, "k", REMOTE).await.status(),
-        StatusCode::FORBIDDEN,
-        "a service target signs as the developer, so even reads stay on the machine"
-    );
-}
-
-/// A browser's request — `Sec-Fetch-Site` or `Origin` present — must hold
-/// the run's token to write, even from this origin: the embedded player
-/// makes a scene same-origin with `/values`, and the origin gate alone let
-/// it wipe the store. The host isolate and the `storage` CLI send neither
-/// header and keep writing as the local processes they are.
-#[tokio::test]
-async fn a_page_needs_the_token_to_write_and_a_local_process_does_not() {
-    let tmp = Tmp::new("sto-token");
-    let st = st(&tmp);
-    put_scene(&st, "k", r#"{"value":1}"#, "scene").await;
-    let scene_in_player = || {
-        let mut h = confirm(headers("scene"));
-        h.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("http://127.0.0.1:8000"),
-        );
-        h.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-        h.insert("sec-fetch-mode", HeaderValue::from_static("cors"));
-        h
-    };
-    let wipe = sp::scene_clear(
-        State(st.clone()),
-        ConnectInfo(LOCAL),
-        scene_in_player(),
-        uri("/values"),
-    )
-    .await;
-    let (status, body) = json_of(wipe).await;
-    assert_eq!(status, 401, "{body}");
-    assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("Authorization: Bearer"),
-        "{body}"
-    );
-    let mut wrong = scene_in_player();
-    wrong.insert(
-        header::AUTHORIZATION,
-        HeaderValue::from_static("Bearer nope"),
-    );
-    let wipe = sp::scene_clear(State(st.clone()), ConnectInfo(LOCAL), wrong, uri("/values")).await;
-    assert_eq!(wipe.status(), StatusCode::UNAUTHORIZED);
-    let mut marked_only = headers("scene");
-    marked_only.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-    let put = sp::scene_put(
-        State(st.clone()),
-        ConnectInfo(LOCAL),
-        marked_only,
-        uri("/values/k"),
-        Path("k".to_string()),
-        Bytes::from(r#"{"value":2}"#),
-    )
-    .await;
-    assert_eq!(
-        put.status(),
-        StatusCode::UNAUTHORIZED,
-        "Sec-Fetch-Site alone marks a browser"
-    );
-    assert_eq!(
-        get_scene(&st, "k", LOCAL).await.status(),
-        StatusCode::OK,
-        "the value survived both"
-    );
-    let mut page = scene_in_player();
-    page.insert(
-        header::AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {}", st.token)).unwrap(),
-    );
-    let wipe = sp::scene_clear(State(st.clone()), ConnectInfo(LOCAL), page, uri("/values")).await;
-    assert!(
-        wipe.status().is_success(),
-        "the page's own script, with the bearer: {}",
-        wipe.status()
-    );
-    assert_eq!(
-        get_scene(&st, "k", LOCAL).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    put_scene(&st, "k", r#"{"value":3}"#, "scene").await;
-    assert_eq!(
-        get_scene(&st, "k", LOCAL).await.status(),
-        StatusCode::OK,
-        "the host isolate (no browser headers, no token) still writes"
-    );
 }
 
 #[tokio::test]
@@ -687,7 +499,7 @@ async fn bodies_must_carry_a_value_and_keys_and_sizes_are_bounded() {
     assert_eq!(status, 400);
     assert_eq!(body["message"], "Key must be between 1 and 255 characters");
     assert_eq!(
-        get_scene(&st, "k", LOCAL).await.status(),
+        get_scene(&st, "k").await.status(),
         StatusCode::NOT_FOUND,
         "nothing was stored"
     );
@@ -702,7 +514,6 @@ async fn the_page_draws_the_switch_the_tabs_and_the_rows() {
     std::fs::write(root(&st).join(".env"), "SECRET=hunter2\n").unwrap();
     sp::player_put(
         State(st.clone()),
-        ConnectInfo(LOCAL),
         headers("scene"),
         uri("/players/0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD/values/lives"),
         Path((
@@ -821,15 +632,7 @@ async fn the_target_switch_persists_and_the_page_reflects_it() {
     let submit = |form: &str| {
         let st = st.clone();
         let form = target_form(form);
-        async move {
-            sp::set_target(
-                State(st),
-                ConnectInfo(LOCAL),
-                headers("ui"),
-                axum::Form(form),
-            )
-            .await
-        }
+        async move { sp::set_target(State(st), headers("ui"), axum::Form(form)).await }
     };
     let resp = submit(&format!("token={tok}&upstream=on&service=zone&tab=env")).await;
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
@@ -885,16 +688,6 @@ async fn the_target_switch_persists_and_the_page_reflects_it() {
         storage::open(&root(&st)).unwrap().target().unwrap(),
         Target::Local
     );
-    let stale = submit("token=nope&upstream=on&service=org").await;
-    assert_eq!(stale.status(), StatusCode::FORBIDDEN);
-    let remote = sp::set_target(
-        State(st.clone()),
-        ConnectInfo(REMOTE),
-        headers("ui"),
-        axum::Form(target_form(&format!("token={tok}&upstream=on&service=org"))),
-    )
-    .await;
-    assert_eq!(remote.status(), StatusCode::FORBIDDEN);
 }
 
 type Seen = Arc<Mutex<Vec<(String, String, HeaderMap, String)>>>;
@@ -975,13 +768,7 @@ async fn a_service_target_forwards_signed_requests_and_relays_the_answer() {
         "nothing lands locally while a service is the target"
     );
 
-    let clear = sp::scene_clear(
-        State(st.clone()),
-        ConnectInfo(LOCAL),
-        confirm(headers("cli")),
-        uri("/values"),
-    )
-    .await;
+    let clear = sp::scene_clear(State(st.clone()), confirm(headers("cli")), uri("/values")).await;
     assert_eq!(clear.status(), StatusCode::CREATED);
     {
         let seen = seen.lock().unwrap();
@@ -997,7 +784,6 @@ async fn a_service_target_forwards_signed_requests_and_relays_the_answer() {
     }
     let list = sp::scene_list(
         State(st.clone()),
-        ConnectInfo(LOCAL),
         headers("test"),
         uri("/values?prefix=a&limit=5"),
         Query(sp::ListQuery::default()),
@@ -1023,7 +809,7 @@ async fn a_service_target_forwards_signed_requests_and_relays_the_answer() {
         .unwrap()
         .set_target(&Target::Custom("http://127.0.0.1:1".into()))
         .unwrap();
-    let (status, body) = json_of(get_scene(&st, "k", LOCAL).await).await;
+    let (status, body) = json_of(get_scene(&st, "k").await).await;
     assert_eq!(status, 502);
     assert!(
         body["message"]
@@ -1091,30 +877,19 @@ async fn snapshots_export_and_import_through_the_routes() {
         json!({ "env": {}, "world": { "w": 1 }, "players": {} })
     );
 
-    let import = |query: &str, body: &str, peer: SocketAddr| {
+    let import = |query: &str, body: &str| {
         let st = st.clone();
         let q = sp::ImportQuery {
             merge: query.strip_prefix("merge=").map(str::to_string),
         };
         let body = body.to_string();
         async move {
-            json_of(
-                sp::import(
-                    State(st),
-                    ConnectInfo(peer),
-                    headers("ui"),
-                    Query(q),
-                    Bytes::from(body),
-                )
-                .await,
-            )
-            .await
+            json_of(sp::import(State(st), headers("ui"), Query(q), Bytes::from(body)).await).await
         }
     };
     let (status, body) = import(
         "merge=1",
         r#"{"world":{"x":2},"players":{"0xA":{"k":"v"}}}"#,
-        LOCAL,
     )
     .await;
     assert_eq!(
@@ -1125,12 +900,11 @@ async fn snapshots_export_and_import_through_the_routes() {
         ),
         "{body}"
     );
-    let (status, body) = import("", r#"{"world":{"only":true}}"#, LOCAL).await;
+    let (status, body) = import("", r#"{"world":{"only":true}}"#).await;
     assert_eq!(status, 200);
     assert_eq!(body["counts"], json!({ "scene": 1, "player": 0, "env": 0 }));
-    assert_eq!(import("", "[]", LOCAL).await.0, 400);
-    assert_eq!(import("", "nope", LOCAL).await.0, 400);
-    assert_eq!(import("", "{}", REMOTE).await.0, 403);
+    assert_eq!(import("", "[]").await.0, 400);
+    assert_eq!(import("", "nope").await.0, 400);
     let db = storage::open(&root(&st)).unwrap();
     assert_eq!(db.get(Scope::Scene, "only").unwrap(), Some(json!(true)));
     assert_eq!(db.activity(3).unwrap()[0].op, "import");
@@ -1139,7 +913,7 @@ async fn snapshots_export_and_import_through_the_routes() {
 #[tokio::test]
 async fn without_a_scene_the_routes_say_so() {
     let st = Arc::new(state(Vec::new()));
-    let (status, body) = json_of(get_scene(&st, "k", LOCAL).await).await;
+    let (status, body) = json_of(get_scene(&st, "k").await).await;
     assert_eq!(status, 503);
     assert!(
         body["message"]
@@ -1177,65 +951,6 @@ fn the_start_line_names_the_target_the_signer_and_the_switch() {
     assert!(
         line.ends_with("(DCL_PRIVATE_KEY); switch at http://127.0.0.1:8000/storage"),
         "{line}"
-    );
-}
-
-#[tokio::test]
-async fn upstream_html_reads_keep_the_route_capability_gate() {
-    let tmp = Tmp::new("sto-page-gate");
-    let st = st(&tmp);
-    let (base, seen) =
-        mock_service(StatusCode::OK, r#"{"data":[],"pagination":{"total":0}}"#).await;
-    storage::open(&root(&st))
-        .unwrap()
-        .set_target(&Target::Custom(base))
-        .unwrap();
-    let mut browser = headers("test");
-    browser.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
-    let mut foreign = browser.clone();
-    foreign.insert(
-        header::ORIGIN,
-        HeaderValue::from_static("https://example.com"),
-    );
-    foreign.insert(
-        header::AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {}", st.token)).unwrap(),
-    );
-    for (peer, h, expected) in [
-        (REMOTE, headers("test"), StatusCode::FORBIDDEN),
-        (LOCAL, browser.clone(), StatusCode::UNAUTHORIZED),
-        (LOCAL, foreign, StatusCode::FORBIDDEN),
-    ] {
-        let response = sp::page(
-            State(st.clone()),
-            ConnectInfo(peer),
-            h,
-            Query(sp::PageQuery::default()),
-        )
-        .await;
-        assert_eq!(response.status(), expected);
-    }
-    assert!(
-        seen.lock().unwrap().is_empty(),
-        "refused HTML must not forward signed requests"
-    );
-    browser.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
-    browser.insert("sec-fetch-dest", HeaderValue::from_static("document"));
-    assert_eq!(
-        sp::page(
-            State(st),
-            ConnectInfo(LOCAL),
-            browser,
-            Query(sp::PageQuery::default())
-        )
-        .await
-        .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
-        seen.lock().unwrap().len(),
-        1,
-        "top-level local authoring navigation still works"
     );
 }
 

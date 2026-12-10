@@ -1,24 +1,35 @@
 use super::http::preview_ws_origin;
-use super::{AppState, data_layer_origin_allowed, forwarded_prefix};
+use super::{AppState, Ask, Asked, Audience, Proof, forwarded_prefix};
 use crate::data_layer;
 use crate::joinblock;
-use crate::netinfo;
+use crate::netinfo::{self, Reach};
 use axum::{
     Json,
-    extract::{Path as AxPath, Request, State, WebSocketUpgrade, ws::Message},
+    extract::{Extension, Path as AxPath, Request, State, WebSocketUpgrade, ws::Message},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) async fn mobile_preview(State(st): State<Arc<AppState>>) -> Response {
-    let ifaces = netinfo::enumerate();
+    let ifaces = netinfo::enumerate(st.reach);
     let Some(ip) = netinfo::share_ip(&ifaces) else {
+        // No address to hand a phone: the preview answers this machine alone,
+        // or the machine has none.
+        if st.reach == Reach::ThisMachine {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "ok": false,
+                    "error": st.served.answers_this_machine_only(),
+                })),
+            )
+                .into_response();
+        }
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "No LAN IP address found" })),
@@ -70,21 +81,12 @@ fn ui_dir(st: &AppState) -> Result<&Path, Box<Response>> {
         .ok_or_else(|| Box::new(editor_ui_missing()))
 }
 
-/// The gates come before availability, so a tokenless upgrade is told 401
-/// rather than that the editor is off. The token rides `?token=` on the
-/// upgrade URL when the client is a browser (no headers on a WebSocket).
+/// The editor's RPC reads, writes and deletes files of the scene: its row
+/// ([`routes`]) is this machine with the run's token, from a listed origin.
+/// The token rides `?token=` on the upgrade URL when the client is a browser
+/// (no headers on a WebSocket). The row is asked before availability, so a
+/// tokenless upgrade is told 401 rather than that the editor is off.
 pub(super) async fn data_layer_ws(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if !data_layer_origin_allowed(req.headers()) {
-        tracing::warn!("data-layer upgrade refused: cross-origin request");
-        return (
-            StatusCode::FORBIDDEN,
-            "cross-origin websocket rejected \u{2014} set DCL_SCENE_CLI_ALLOWED_ORIGINS to permit it",
-        )
-            .into_response();
-    }
-    if !super::bearer_or_query_ok(&st, req.headers(), req.uri().query()) {
-        return super::unauthorized();
-    }
     let Some(dl) = st.data_layer.clone() else {
         return editor_disabled();
     };
@@ -206,28 +208,28 @@ fn revalidated(etag: HeaderValue, vary: bool) -> Response {
 type IndexMemo = Option<(PathBuf, SystemTime, u64, Arc<String>)>;
 
 /// The inspector's index.html, re-read only when its mtime or length moves.
-async fn index_html(index: &Path) -> Option<(Arc<String>, Option<HeaderValue>)> {
+async fn index_html(index: &Path) -> Option<Arc<String>> {
     static MEMO: Mutex<IndexMemo> = Mutex::new(None);
     let md = tokio::fs::metadata(index).await.ok()?;
     let modified = md.modified().ok()?;
-    let etag = weak_etag(&md, "");
     let remembered = MEMO
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .filter(|(p, m, l, _)| p == index && *m == modified && *l == md.len())
         .map(|(_, _, _, html)| html.clone());
-    if let Some(html) = remembered {
-        return Some((html, etag));
+    if remembered.is_some() {
+        return remembered;
     }
     let html = Arc::new(tokio::fs::read_to_string(index).await.ok()?);
     *MEMO.lock().unwrap_or_else(PoisonError::into_inner) =
         Some((index.to_path_buf(), modified, md.len(), html.clone()));
-    Some((html, etag))
+    Some(html)
 }
 
 pub(super) async fn inspector_index(
     State(st): State<Arc<AppState>>,
+    Extension(asked): Extension<Asked>,
     headers: HeaderMap,
 ) -> Response {
     let public_dir = match ui_dir(&st) {
@@ -235,7 +237,7 @@ pub(super) async fn inspector_index(
         Err(resp) => return *resp,
     };
     let index = public_dir.join("index.html");
-    let Some((html, etag)) = index_html(&index).await else {
+    let Some(html) = index_html(&index).await else {
         return (
             StatusCode::NOT_FOUND,
             "the inspector build has no index.html",
@@ -243,34 +245,20 @@ pub(super) async fn inspector_index(
             .into_response();
     };
     // The upgrade wants the run's token; the page carries it in its ws URL
-    // only on the terms the landing page does (a same-origin navigation on a
-    // loopback host), since /inspector/ is as CORS-readable as /.
-    let ws_url = match super::page_token(&st, &headers) {
+    // only on the terms the landing page does (a top-level navigation of
+    // this machine), since /inspector/ is as CORS-readable as /. The page
+    // then differs by who asked: the layer marks it as one no cache keeps.
+    let ws_url = match asked.token() {
         Some(token) => format!("{}/data-layer?token={token}", preview_ws_origin(&headers)),
         None => format!("{}/data-layer", preview_ws_origin(&headers)),
     };
     let designer = super::ui_designer::available(&st);
-    // The injected config rides the tag: a different origin is a different page.
-    let etag = etag.and_then(|tag| {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        ws_url.hash(&mut h);
-        designer.hash(&mut h);
-        let tag = tag.to_str().ok()?.trim_end_matches('"').to_string();
-        HeaderValue::from_str(&format!("{tag}-{:x}\"", h.finish())).ok()
-    });
     let mut out = inspector_headers();
     out.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     super::chrome::frame_only_here(&mut out);
-    if let Some(etag) = etag {
-        if not_modified(&headers, &etag) {
-            return revalidated(etag, false);
-        }
-        out.insert(header::ETAG, etag);
-    }
     let mut config: serde_json::Value =
         serde_json::from_str(&data_layer::inspector_config_json(&ws_url))
             .expect("inspector config");
@@ -283,6 +271,7 @@ pub(super) async fn inspector_index(
 
 pub(super) async fn inspector_asset(
     State(st): State<Arc<AppState>>,
+    asked: Extension<Asked>,
     AxPath(path): AxPath<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -291,7 +280,7 @@ pub(super) async fn inspector_asset(
         Err(resp) => return *resp,
     };
     if path.is_empty() || path == "index.html" {
-        return inspector_index(State(st.clone()), headers).await;
+        return inspector_index(State(st.clone()), asked, headers).await;
     }
     let Some(asset) = data_layer::resolve_asset(public_dir, &path) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
@@ -347,4 +336,25 @@ pub(super) async fn inspector_asset(
         }
     }
     (out, bytes).into_response()
+}
+
+/// The editor's routes. The pages and their assets answer anyone; the socket
+/// that edits the scene's files answers this machine.
+pub(super) fn routes() -> Vec<super::Listed<Arc<AppState>>> {
+    use axum::routing::get;
+    const GET: &[Ask] = &[Ask::open("GET")];
+    const DATA_LAYER: &[Ask] = &[Ask::only(
+        "GET",
+        Audience::ThisMachine,
+        Proof::TokenFromListedOrigin,
+        "the data layer edits the scene's files: it answers the machine hosting this preview only",
+    )
+    .ws_upgrade()];
+    vec![
+        ("/mobile-preview", GET, get(mobile_preview)),
+        ("/data-layer", DATA_LAYER, get(data_layer_ws)),
+        ("/inspector", GET, get(inspector_redirect)),
+        ("/inspector/", GET, get(inspector_index)),
+        ("/inspector/{*path}", GET, get(inspector_asset)),
+    ]
 }

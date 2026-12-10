@@ -2,7 +2,7 @@
 //! which turns the page into scene.json's editor. The server ships every
 //! editor control inert and the script enables them, so no-JS degrades to a
 //! read-only page. All mutations are fetch POSTs to the `edit.rs` routes
-//! (outside the CORS layer, loopback + same-origin gated); nothing here POSTs
+//! (outside the CORS layer, for this machine's own page); nothing here POSTs
 //! as a form.
 
 #[path = "join_card.rs"]
@@ -14,7 +14,7 @@ use super::chrome::{Nav, document, esc, html};
 use super::deploy_page::{known_account, nav_badge};
 use super::{AppState, forwarded_host, forwarded_prefix, forwarded_proto};
 use crate::joinblock::{self, desktop_deep_link, mobile_deep_link, scene_title, web_join_url};
-use crate::netinfo;
+use crate::netinfo::{self, Reach};
 use crate::scene::Project;
 use crate::scene::b64_content_hash;
 use axum::http::{HeaderMap, header};
@@ -71,12 +71,22 @@ fn memo<K, T: Clone>(
     value
 }
 
-fn memoised<T: Clone>(
-    cell: &Mutex<Option<(Instant, T)>>,
+/// What [`memoised`] keeps: the value, what it was computed for and when.
+type Aged<K, T> = Mutex<Option<((K, Instant), T)>>;
+
+/// The value computed for `key` less than `ttl` ago, or a new one.
+fn memoised<K: PartialEq + Copy, T: Clone>(
+    cell: &Aged<K, T>,
+    key: K,
     ttl: Duration,
     compute: impl FnOnce() -> T,
 ) -> T {
-    memo(cell, |at| at.elapsed() < ttl, Instant::now, compute)
+    memo(
+        cell,
+        |(of, at)| *of == key && at.elapsed() < ttl,
+        || (key, Instant::now()),
+        compute,
+    )
 }
 
 fn memoised_by<T: Clone>(
@@ -88,11 +98,12 @@ fn memoised_by<T: Clone>(
 }
 
 /// `getifaddrs` is a syscall per render; a laptop's interfaces change on the
-/// scale of minutes.
-fn share_ip() -> Option<std::net::Ipv4Addr> {
-    static IFACES: Mutex<Option<(Instant, Option<std::net::Ipv4Addr>)>> = Mutex::new(None);
-    memoised(&IFACES, Duration::from_secs(10), || {
-        netinfo::share_ip(&netinfo::enumerate())
+/// scale of minutes. The answer is one reach's: the preview's and the signing
+/// page's of one process can differ.
+fn share_ip(reach: Reach) -> Option<std::net::Ipv4Addr> {
+    static IFACES: Aged<Reach, Option<std::net::Ipv4Addr>> = Mutex::new(None);
+    memoised(&IFACES, reach, Duration::from_secs(10), || {
+        netinfo::share_ip(&netinfo::enumerate(reach))
     })
 }
 
@@ -103,7 +114,22 @@ fn qr_data_url(link: &str) -> Option<String> {
     memoised_by(&QR, link, || joinblock::qr_svg_data_url(link))
 }
 
-pub(super) fn page(st: &AppState, headers: &HeaderMap, query: Option<&str>) -> Response {
+pub(super) fn page(
+    st: &AppState,
+    headers: &HeaderMap,
+    asked: &super::Asked,
+    query: Option<&str>,
+) -> Response {
+    html(page_html(st, headers, asked, query))
+}
+
+/// The document of [`page`].
+fn page_html(
+    st: &AppState,
+    headers: &HeaderMap,
+    asked: &super::Asked,
+    query: Option<&str>,
+) -> String {
     let host = forwarded_host(headers).unwrap_or_else(|| {
         headers
             .get(header::HOST)
@@ -114,24 +140,24 @@ pub(super) fn page(st: &AppState, headers: &HeaderMap, query: Option<&str>) -> R
     let proto = forwarded_proto(headers);
     let prefix = forwarded_prefix(headers);
     let realm = format!("{proto}://{host}{prefix}");
-    let lan_realm = share_ip().map(|ip| format!("http://{ip}:{}", st.port));
+    let lan_realm = share_ip(st.reach).map(|ip| format!("http://{ip}:{}", st.port));
     let mobile_realm = match &lan_realm {
-        Some(lan) if host.starts_with("127.") || host.starts_with("localhost") => lan.clone(),
+        Some(lan) if super::loopback_host(&host) => lan.clone(),
         _ => realm.clone(),
     };
     let names = st
         .first_project()
         .map(|p| spawn_names(&p.scene_json))
         .unwrap_or_default();
-    html(render_for(
+    render_for(
         st,
         &realm,
         &prefix,
         &mobile_realm,
         lan_realm.as_deref(),
         &knobs(query, &names, &st.link_defaults),
-        super::page_token(st, headers),
-    ))
+        asked.token(),
+    )
 }
 
 fn thumbnail(project: Option<&Project>, machine: &str, prefix: &str) -> Option<String> {
@@ -210,6 +236,11 @@ fn scene_card(
     )
 }
 
+/// The host of `realm` (`http://127.0.0.1:8000/prefix`) is a loopback one.
+fn loopback_realm(realm: &str) -> bool {
+    url::Url::parse(realm).is_ok_and(|url| super::loopback_url(&url))
+}
+
 fn launch_targets(
     st: &AppState,
     knobs: &Knobs,
@@ -229,16 +260,6 @@ fn launch_targets(
         let mcp = mcp_on && carry.keeps_mcp();
         joinblock::deep_link_extra(st.local_ab, mcp, mcp.then_some(st.mcp_port), &params)
     };
-    let mobile = mobile_deep_link(mobile_realm, position);
-    let qr_img = match knobs.where_key == WHERE_PHONE {
-        true => qr_data_url(&mobile)
-            .map(|qr| {
-                format!(r#"<span class="qr"><img src="{qr}" alt="" width="96" height="96"></span>"#)
-            })
-            .unwrap_or_default(),
-        false => String::new(),
-    };
-
     let this_machine = realm_carry(realm);
     let mut targets = vec![Target::new(
         WHERE_DESKTOP,
@@ -248,18 +269,14 @@ fn launch_targets(
         this_machine,
     )];
     if let Some(lan) = lan_realm {
-        let lan_host = lan
-            .trim_start_matches("http://")
-            .rsplit_once(':')
-            .map(|(host, _)| host)
-            .unwrap_or(lan);
-        let lan_assets = ab.map(|u| joinblock::swap_url_host(u, lan_host));
+        // No address of the asset-bundle sidecar, which listens on 127.0.0.1:
+        // another device gets its bundles through the realm.
         let carry = realm_carry(lan);
         targets.push(Target::new(
             WHERE_LAN,
             "Another device",
             "Opens the desktop explorer on another device on this wi-fi",
-            desktop_deep_link(lan, position, lan_assets.as_deref(), &extra(carry)),
+            desktop_deep_link(lan, position, None, &extra(carry)),
             carry,
         ));
     }
@@ -276,14 +293,42 @@ fn launch_targets(
         web_join_url(&player, realm, position),
         Carry::Nothing,
     ));
-    let mut phone = Target::new(
-        WHERE_PHONE,
-        "Phone",
-        "Scan with the phone camera to open this preview there",
-        mobile,
-        Carry::Nothing,
-    );
-    phone.qr = qr_img;
+    // A phone cannot reach a server that answers this machine alone at a
+    // loopback address: the card says so, with no link and no QR code of an
+    // address that refuses. The page of such a server opened through a tunnel
+    // or a proxy has an address a phone can open, the one it was asked for.
+    let phone = match st.reach == Reach::ThisMachine && loopback_realm(mobile_realm) {
+        true => Target::new(
+            WHERE_PHONE,
+            "Phone",
+            &format!(
+                "A phone cannot open it: {}",
+                st.served.answers_this_machine_only()
+            ),
+            String::new(),
+            Carry::Nothing,
+        ),
+        false => {
+            let mobile = mobile_deep_link(mobile_realm, position);
+            let mut phone = Target::new(
+                WHERE_PHONE,
+                "Phone",
+                "Scan with the phone camera to open this preview there",
+                mobile.clone(),
+                Carry::Nothing,
+            );
+            if knobs.where_key == WHERE_PHONE {
+                phone.qr = qr_data_url(&mobile)
+                    .map(|qr| {
+                        format!(
+                            r#"<span class="qr"><img src="{qr}" alt="" width="96" height="96"></span>"#
+                        )
+                    })
+                    .unwrap_or_default();
+            }
+            phone
+        }
+    };
     targets.push(phone);
     targets
 }
@@ -565,7 +610,7 @@ fn server_state(st: &AppState, project: Option<&Project>) -> ServerState {
 }
 
 /// `/scene` — the layout card with an Info tab holding the scene hero.
-pub(super) fn scene_page(st: &AppState, headers: &HeaderMap, local: bool) -> Response {
+pub(super) fn scene_page(st: &AppState, headers: &HeaderMap, asked: &super::Asked) -> Response {
     let prefix = forwarded_prefix(headers);
     let projects = st.projects();
     let scene = scene_data(&projects);
@@ -585,7 +630,7 @@ pub(super) fn scene_page(st: &AppState, headers: &HeaderMap, local: bool) -> Res
     {more_scenes}
   </section>"##,
         remote = super::deploy_page::remote_notice(
-            local,
+            asked,
             "lay__remote",
             "the shape, spawn points and permissions only save from there"
         ),
@@ -599,7 +644,7 @@ pub(super) fn scene_page(st: &AppState, headers: &HeaderMap, local: bool) -> Res
         ),
         more_scenes = more_scenes_chips(projects.get(1..).unwrap_or_default()),
     );
-    let token = super::page_token(st, headers);
+    let token = asked.token();
     html(shell(
         st,
         &scene,

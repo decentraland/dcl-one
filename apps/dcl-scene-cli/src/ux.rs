@@ -126,6 +126,13 @@ struct ErrorEvent {
     code: Option<&'static str>,
 }
 
+/// The code of `err`, when it has one: what a program that reads the `error`
+/// event tells failures apart by.
+#[cfg(test)]
+pub(crate) fn error_code(err: &anyhow::Error) -> Option<&'static str> {
+    find_user(err)?.code
+}
+
 /// The `error` event of a `start --json` run: the first line [`render`]
 /// gives for `err`, and the code of its cause when the error has one.
 /// Nothing without [`events`].
@@ -263,6 +270,22 @@ fn find_user(err: &anyhow::Error) -> Option<&UserError> {
 /// Whether the failure is a [`UserError::usage`] one.
 pub fn usage_error(err: &anyhow::Error) -> bool {
     find_user(err).is_some_and(|user| user.usage)
+}
+
+/// The first line [`render`] gives for `err`, without the `Error:` before it:
+/// what went wrong, as one line of another message can carry it.
+pub(crate) fn headline(err: &anyhow::Error) -> String {
+    let what = match find_user(err) {
+        Some(user) => user.what.clone(),
+        None => err.to_string(),
+    };
+    sanitize(&strip_sgr(&what))
+}
+
+/// The first thing `err` says to try, when it says any.
+pub(crate) fn first_step(err: &anyhow::Error) -> Option<String> {
+    let step = find_user(err)?.try_next.first()?;
+    Some(sanitize(&strip_sgr(step)))
 }
 
 pub fn concise_cause(err: &anyhow::Error) -> String {
@@ -878,9 +901,17 @@ pub fn note_edit(message: impl AsRef<str>) {
 }
 
 /// What the CLI does another way than it is set up to, for this run: a file
-/// of the scene that it left as it is where an edit was due, and where it
-/// unpacks what it carries when the user's cache directory cannot be used.
+/// of the scene that it left as it is where an edit was due, where it
+/// unpacks what it carries when the user's cache directory cannot be used,
+/// and the SDK it builds with when that is not the one package.json asks
+/// for.
 pub fn note_instead(message: impl AsRef<str>) {
+    marked_always("!", "33", message.as_ref());
+}
+
+/// What a run that skips a check leaves unreported: printed in every mode,
+/// since nothing else says it.
+pub fn note_unreported(message: impl AsRef<str>) {
     marked_always("!", "33", message.as_ref());
 }
 
@@ -1005,9 +1036,9 @@ pub fn scene_note(
     }
 }
 
-/// Client text comes off the wire, so it must not be able to move the cursor,
-/// clear the screen or forge a line of our output.
-fn sanitize(s: &str) -> String {
+/// Text that comes off the wire or out of a scene's files must not be able to
+/// move the cursor, clear the screen or forge a line of our output.
+pub(crate) fn sanitize(s: &str) -> String {
     const MAX: usize = 300;
     let mut out: String = s
         .chars()

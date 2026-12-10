@@ -7,7 +7,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { createServerModule, createWriteQueue, SOURCE_HEADER } from '../src/templates/host-storage.mjs'
+import { createServerModule, createWriteQueue, previewTokenFor, SOURCE_HEADER, withPreviewToken } from '../src/templates/host-storage.mjs'
 
 function serve() {
   const world = new Map()
@@ -19,7 +19,7 @@ function serve() {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
-      log.push({ method: req.method, path: url.pathname + url.search, source: req.headers[SOURCE_HEADER], body })
+      log.push({ method: req.method, path: url.pathname + url.search, source: req.headers[SOURCE_HEADER], authorization: req.headers.authorization, body })
       const json = (status, value) => {
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end(value === undefined ? '' : JSON.stringify(value))
@@ -307,4 +307,46 @@ test('the write queue keeps one op in flight and one queued, latest wins', async
   assert.deepEqual(await Promise.all([first, second, third]), [true, true, true])
   assert.deepEqual(seen, ['a', 'c'], 'b was superseded before it was ever sent')
   assert.equal(q.isPending('k'), false)
+})
+
+test('every request carries the preview token as the bearer when the host holds one', async () => {
+  const s = await serve()
+  try {
+    const { Storage, EnvVar } = createServerModule({ baseUrl: s.base, token: 'run-token' })
+    await Storage.set('k', 1)
+    await Storage.get('k', { fresh: true })
+    await Storage.delete('k')
+    await EnvVar.get('FROM_SERVER')
+    assert.ok(s.log.length >= 4)
+    assert.deepEqual([...new Set(s.log.map((r) => r.authorization))], ['Bearer run-token'])
+    const before = s.log.length
+    const plain = createServerModule({ baseUrl: s.base })
+    await plain.Storage.get('other', { fresh: true })
+    assert.equal(s.log[before].authorization, undefined, 'no token, no header')
+  } finally {
+    await s.close()
+  }
+})
+
+test("the door's URL takes the preview token in its query", () => {
+  const door = 'ws://127.0.0.1:8000/mini-comms/room-1/host'
+  assert.equal(withPreviewToken(door, ''), door)
+  assert.equal(withPreviewToken(door, 'a-b_c'), `${door}?token=a-b_c`)
+  assert.equal(withPreviewToken(`${door}?x=1`, 't'), `${door}?x=1&token=t`)
+})
+
+test('the token of the environment is for the preview address it names and no other', () => {
+  const binding = 'a-b_c@127.0.0.1:8000'
+  assert.equal(previewTokenFor(binding, 'http://127.0.0.1:8000'), 'a-b_c')
+  assert.equal(previewTokenFor(binding, 'http://127.0.0.1:8000/'), 'a-b_c')
+  assert.equal(previewTokenFor(binding, 'http://127.0.0.1:8001'), '', 'another port is another listener')
+  assert.equal(previewTokenFor(binding, 'http://192.168.1.5:8000'), '', 'never to another machine')
+  assert.equal(previewTokenFor('a-b_c@remote.example:443', 'https://remote.example'), '', 'never to a non-loopback host')
+  assert.equal(previewTokenFor(binding, 'ftp://127.0.0.1:8000'), '', 'only http and https')
+  assert.equal(previewTokenFor(binding, 'https://preview.example'), '')
+  assert.equal(previewTokenFor('a-b_c@127.0.0.1:80', 'http://127.0.0.1'), 'a-b_c')
+  assert.equal(previewTokenFor('a-b_c', 'http://127.0.0.1:8000'), '', 'a bare token names no address')
+  assert.equal(previewTokenFor('', 'http://127.0.0.1:8000'), '')
+  assert.equal(previewTokenFor(undefined, 'http://127.0.0.1:8000'), '')
+  assert.equal(previewTokenFor(binding, 'not a url'), '')
 })

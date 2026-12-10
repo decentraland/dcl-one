@@ -33,6 +33,11 @@ static ARMED: AtomicUsize = AtomicUsize::new(0);
 /// before the watchdog gets to look: seen as a hard 130 exit on a plain Ctrl-C.
 static CLAIMED: AtomicBool = AtomicBool::new(false);
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
+/// The watchdog committed to an immediate 130 exit (unclaimed signal, second
+/// interrupt, or grace timeout). Read by `main` so a command whose child just
+/// died from [`crate::children::stop_all`] cannot beat the shutdown thread to
+/// `std::process::exit(1)`.
+static EXITING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
@@ -98,14 +103,33 @@ pub fn signalled() -> bool {
     CLAIMED.load(Ordering::SeqCst) || SIGNALS.load(Ordering::SeqCst) > 0
 }
 
+/// True once the watchdog has committed to an immediate [`EXIT_CODE`] exit.
+pub fn exiting() -> bool {
+    EXITING.load(Ordering::SeqCst)
+}
+
 /// Kill what would otherwise outlive us, remove what this run unpacked for
 /// itself, then exit.
 pub fn exit_now(reason: &str) -> ! {
+    EXITING.store(true, Ordering::SeqCst);
     crate::ux::note_stderr(format!("stopping now: {reason}"));
-    crate::asset_bundles::kill_sidecar_group();
-    crate::livekit_server::kill_group();
+    crate::children::stop_all();
     crate::private_cache::remove_temporary();
     std::process::exit(EXIT_CODE)
+}
+
+/// Runs [`exit_now`] on a dedicated OS thread so tokio worker threads remain
+/// free to reap kept children and deliver kills (especially on Windows or a
+/// 1-vCPU runtime).
+fn exit_on_thread(reason: String) {
+    EXITING.store(true, Ordering::SeqCst);
+    if std::thread::Builder::new()
+        .name("dcl-shutdown".into())
+        .spawn(move || exit_now(&reason))
+        .is_err()
+    {
+        exit_now("interrupted");
+    }
 }
 
 /// Install the watchdog. Call once, from `main`, before any command runs.
@@ -117,12 +141,18 @@ pub fn install() {
             let listening =
                 ARMED.load(Ordering::SeqCst) > 0 || CLAIMED.swap(false, Ordering::SeqCst);
             match decide(nth, listening) {
-                Action::ExitNow if nth >= 2 => exit_now("second interrupt"),
-                Action::ExitNow => exit_now("interrupted"),
+                Action::ExitNow if nth >= 2 => {
+                    exit_on_thread("second interrupt".to_string());
+                    return;
+                }
+                Action::ExitNow => {
+                    exit_on_thread("interrupted".to_string());
+                    return;
+                }
                 Action::Grace => {
                     tokio::spawn(async {
                         tokio::time::sleep(GRACE).await;
-                        exit_now(&format!("shutdown did not finish within {GRACE:?}"));
+                        exit_on_thread(format!("shutdown did not finish within {GRACE:?}"));
                     });
                 }
             }

@@ -554,6 +554,7 @@ mod tests {
                 ),
             ],
             externals: vec![],
+            unchecked: false,
         };
         let inputs = vec![
             root.join(".dcl-one/sdk-runtime-entry.js"),
@@ -611,6 +612,7 @@ mod tests {
                 tsconfig: self.opts.tsconfig.clone(),
                 aliases: self.opts.aliases.clone(),
                 externals: self.opts.externals.clone(),
+                unchecked: self.opts.unchecked,
             }
         }
 

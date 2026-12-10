@@ -221,7 +221,7 @@ async fn the_host_answers_state_requests_and_registered_messages() {
     let root = build_flagged_scene().await;
     let addr = spawn_comms().await;
     let preview = format!("http://{addr}");
-    let _isolate = host::spawn_isolate(&root, &preview, "room-1").expect("spawning the host");
+    let _isolate = host::spawn_isolate(&root, &preview, "room-1", None).expect("spawning the host");
 
     let signer = common::wallet::random_wallet();
     let me = common::ws::wallet_address(&signer).to_lowercase();

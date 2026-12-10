@@ -223,21 +223,7 @@ impl Target {
 /// `ApplicationParametersParser` asks `Uri.IsLoopback`, so this asks the same
 /// of the host — a LAN address is not loopback however local it feels.
 pub(super) fn realm_carry(realm: &str) -> Carry {
-    let host = realm
-        .split_once("://")
-        .map_or(realm, |(_, rest)| rest)
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    let host = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
-    };
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    match loopback {
+    match url::Url::parse(realm).is_ok_and(|url| crate::start::loopback_url(&url)) {
         true => Carry::Loopback,
         false => Carry::Routable,
     }

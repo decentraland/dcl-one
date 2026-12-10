@@ -29,7 +29,8 @@ class NativeCacheTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.key_file = Path(folder.name) / 'cache-key/.cargo/config.toml'
-        for name, value in (('KEY_FILE', self.key_file), ('vendored_trees', lambda: ['a' * 40, 'b' * 40, 'd' * 40])):
+        for name, value in (('KEY_FILE', self.key_file), ('vendored_trees', lambda: ['a' * 40, 'b' * 40, 'd' * 40]),
+                            ('root_config', lambda: 'e' * 40)):
             patcher = patch.object(cache, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -63,7 +64,8 @@ class NativeCacheTest(unittest.TestCase):
             cache.prepare()
         run.assert_not_called()
         self.assertEqual(self.key_file.read_text(), ''.join(
-            f'# {path} {tree}\n' for path, tree in zip(cache.VENDORED, ('a' * 40, 'b' * 40, 'd' * 40))))
+            f'# {path} {tree}\n' for path, tree in zip(cache.VENDORED, ('a' * 40, 'b' * 40, 'd' * 40)))
+            + f'# .cargo/config.toml {"e" * 40}\n')
 
     def test_developer_and_self_hosted_environments_are_never_modified(self):
         for environment in ('', 'self-hosted'):
@@ -106,16 +108,29 @@ class NativeCacheTest(unittest.TestCase):
 
 
 class NativeCacheKeyTest(unittest.TestCase):
-    def test_the_key_file_changes_with_each_vendored_tree_and_only_then(self):
+    def test_the_key_file_changes_with_each_vendored_tree_and_the_root_config_and_only_then(self):
         with tempfile.TemporaryDirectory() as folder:
             key_file = Path(folder) / 'cache-key/.cargo/config.toml'
             texts = []
-            for trees in (['a' * 40, 'b' * 40], ['a' * 40, 'b' * 40], ['c' * 40, 'b' * 40], ['a' * 40, 'c' * 40]):
-                with patch.object(cache, 'KEY_FILE', key_file), patch.object(cache, 'vendored_trees', lambda: trees):
+            for trees, config in ((['a' * 40, 'b' * 40], 'e' * 40), (['a' * 40, 'b' * 40], 'e' * 40),
+                                  (['c' * 40, 'b' * 40], 'e' * 40), (['a' * 40, 'c' * 40], 'e' * 40),
+                                  (['a' * 40, 'b' * 40], 'f' * 40)):
+                with patch.object(cache, 'KEY_FILE', key_file), patch.object(cache, 'vendored_trees', lambda: trees), \
+                        patch.object(cache, 'root_config', lambda: config):
                     cache.write_cache_key()
                 texts.append(key_file.read_bytes())
         self.assertEqual(texts[0], texts[1])
-        self.assertEqual(len(set(texts)), 3)
+        self.assertEqual(len(set(texts)), 4)
+        # The root cargo config sets flags for every build below the root, and is above the workspace
+        # whose configs rust-cache hashes: its identity is a line of the file, not a part of a job's key,
+        # so the cache of a platform whose flags it leaves alone is still restored.
+        self.assertIn(b'# .cargo/config.toml ' + b'e' * 40 + b'\n', texts[0])
+        # Every workflow that restores the Explorer's native cache writes the file first.
+        for name in ('bevy-explorer-headless-build.yml', 'bevy-explorer-desktop.yml', 'bevy-explorer-scenes.yml'):
+            workflow = (ROOT / '.github/workflows' / name).read_text()
+            self.assertNotIn("hashFiles('.cargo/config.toml')", workflow, name)
+            wrote = workflow.index('run: python ../../../apps/bevy-explorer/prepare-native-cache.py\n')
+            self.assertLess(wrote, workflow.index('workspaces: rendering/bevy-explorer/source -> target\n'), name)
         # A comment only: Cargo would get no setting from it.
         self.assertTrue(all(line.startswith(b'# ') for line in texts[0].splitlines()))
 
@@ -143,6 +158,13 @@ class NativeCacheKeyTest(unittest.TestCase):
             self.assertEqual(cache.vendored_trees(), trees)
         self.assertEqual([call.args[-1] for call in output.call_args_list],
                          [f'HEAD:{path}' for path in cache.VENDORED])
+        with patch.object(cache, 'output', side_effect=['e' * 40]) as output:
+            self.assertEqual(cache.root_config(), 'e' * 40)
+        self.assertEqual(output.call_args.args[-1], 'HEAD:.cargo/config.toml')
+        self.assertTrue((ROOT / cache.ROOT_CONFIG).is_file())
+        with patch.object(cache, 'output', side_effect=['HEAD:.cargo/config.toml']):
+            with self.assertRaisesRegex(RuntimeError, 'no Git identity'):
+                cache.root_config()
         with patch.object(cache, 'output', side_effect=[trees[0], 'HEAD:missing', *trees[2:]]):
             with self.assertRaisesRegex(RuntimeError, 'no Git identity'):
                 cache.vendored_trees()

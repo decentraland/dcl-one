@@ -18,25 +18,12 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// Creates `path` holding `bytes`, executable when asked, without its write
-/// descriptor ever being in the table other threads fork from.
-pub fn write_new(path: &Path, bytes: &[u8], executable: bool) -> io::Result<()> {
-    with_new_file(path, |file| {
-        file.write_all(bytes)?;
-        if executable {
-            make_executable(file)?;
-        }
-        Ok(())
-    })
-}
-
 /// A new file in `dir` holding `bytes`, for the caller to rename into place
 /// under `name`: it is made by this call alone, under a name nobody can tell
 /// in advance, so nothing that is there, a symbolic link included, is ever
 /// written through. Only the owner can read, write or run it, whatever the
-/// umask, and it is removed when the path it is given back as is dropped. As
-/// for [`write_new`], its write descriptor is never in the table other
-/// threads fork from.
+/// umask, and it is removed when the path it is given back as is dropped. Its
+/// write descriptor is never in the table other threads fork from.
 pub fn write_private_beside(
     dir: &Path,
     name: &str,
@@ -46,6 +33,7 @@ pub fn write_private_beside(
     on_writer_thread(|| {
         let mut staged = tempfile::Builder::new()
             .prefix(&format!(".{name}."))
+            .rand_bytes(STAGING_RANDOM)
             .suffix(".tmp")
             .tempfile_in(dir)?;
         staged.write_all(bytes)?;
@@ -54,21 +42,94 @@ pub fn write_private_beside(
     })
 }
 
+/// How many random letters and digits a staging name has.
+const STAGING_RANDOM: usize = 6;
+
+/// `name` is one [`write_private_beside`] stages a file under:
+/// `.<file>.<random>.tmp`.
+pub(crate) fn is_staging_name(name: &str) -> bool {
+    let inner = name
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".tmp"));
+    inner
+        .and_then(|inner| inner.rsplit_once('.'))
+        .is_some_and(|(file, random)| {
+            !file.is_empty()
+                && random.len() == STAGING_RANDOM
+                && random.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+/// The first file called `name` (`name.exe` on Windows) in a folder of PATH.
+pub(crate) fn on_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let names: &[String] = &if cfg!(windows) {
+        vec![format!("{name}.exe"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+    std::env::split_paths(&path).find_map(|dir| {
+        names
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// Where a program that a preview runs is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The environment variable of this name gives its path.
+    Named(&'static str),
+    /// This binary carries it.
+    Embedded,
+    /// It is the first of its name on PATH.
+    OnPath,
+}
+
+impl Source {
+    /// The variable's name, "embedded" or "PATH".
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Named(variable) => variable,
+            Source::Embedded => "embedded",
+            Source::OnPath => "PATH",
+        }
+    }
+}
+
+/// A program to run, and where it is from.
+pub type Tool = (std::path::PathBuf, Source);
+
+/// The program a preview runs: the one the variable names (`named` is its
+/// value; a blank one is no name), else the embedded one, else the one
+/// `on_path` finds. The embedded one is unpacked only when it is the one to
+/// run, and an unpack that fails is the error. With none at all, `none` is
+/// called: the tool's line about going without.
+pub(crate) fn pick(
+    variable: &'static str,
+    named: Option<String>,
+    embedded: impl FnOnce() -> anyhow::Result<Option<std::path::PathBuf>>,
+    on_path: impl FnOnce() -> Option<std::path::PathBuf>,
+    none: impl FnOnce(),
+) -> anyhow::Result<Option<Tool>> {
+    let named = named.map(|value| value.trim().to_string());
+    if let Some(named) = named.filter(|value| !value.is_empty()) {
+        return Ok(Some((named.into(), Source::Named(variable))));
+    }
+    if let Some(embedded) = embedded()? {
+        return Ok(Some((embedded, Source::Embedded)));
+    }
+    let found = on_path();
+    if found.is_none() {
+        none();
+    }
+    Ok(found.map(|path| (path, Source::OnPath)))
+}
+
 /// The mode [`write_private_beside`] leaves a file with.
 pub(crate) const fn private_mode(executable: bool) -> u32 {
     if executable { 0o700 } else { 0o600 }
-}
-
-/// Creates `path` and hands it to `fill` on a thread whose descriptor table is
-/// its own; the file is closed by the time this returns.
-fn with_new_file<T: Send>(
-    path: &Path,
-    fill: impl FnOnce(&mut File) -> io::Result<T> + Send,
-) -> io::Result<T> {
-    on_writer_thread(|| {
-        let mut file = File::create(path)?;
-        fill(&mut file)
-    })
 }
 
 /// Runs `write` on a thread whose descriptor table is its own: what it opens
@@ -129,10 +190,6 @@ pub(crate) fn private_descriptor_table() {
 /// descriptor's closing is left to its closing.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn private_descriptor_table() {}
-
-fn make_executable(file: &File) -> io::Result<()> {
-    set_mode(file, 0o755)
-}
 
 #[cfg(unix)]
 fn set_mode(file: &File, mode: u32) -> io::Result<()> {
@@ -215,9 +272,10 @@ mod tests {
         let writer = std::thread::spawn({
             let script = script.clone();
             move || {
-                with_new_file(&script, move |file| {
+                on_writer_thread(move || {
+                    let mut file = File::create(&script)?;
                     file.write_all(b"#!/bin/sh\nexit 0\n")?;
-                    make_executable(file)?;
+                    set_mode(&file, 0o755)?;
                     open_tx.send(()).unwrap();
                     forked_rx.recv().unwrap();
                     Ok(())
@@ -269,5 +327,55 @@ mod tests {
         drop(write_private_beside(dir.path(), "dropped", b"x", false).unwrap());
         let left = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, 3, "victim, run and read: what is not kept is removed");
+    }
+
+    /// The program a preview runs: the one the variable names, else the
+    /// embedded one, else the one on PATH. The embedded one stays packed when
+    /// another is named, an unpack that fails is the error and not the line
+    /// about going without, and that line is called once, when there is none.
+    #[test]
+    fn a_named_program_wins_then_the_embedded_one_then_path() {
+        use std::path::PathBuf;
+        let packed = || panic!("a named program leaves the embedded one packed");
+        let unasked = || panic!("PATH is not looked at");
+        let silent = || panic!("there is a program: nothing to say");
+        let named = Some(" /opt/tool/bin ".to_string());
+        let picked = pick("TOOL_BIN", named, packed, unasked, silent);
+        let (bin, source) = picked.unwrap().unwrap();
+        assert_eq!(bin, PathBuf::from("/opt/tool/bin"));
+        assert_eq!(source, Source::Named("TOOL_BIN"));
+        assert_eq!(source.label(), "TOOL_BIN");
+
+        let embedded = || Ok(Some(PathBuf::from("/cache/tool")));
+        for unnamed in [Some("   ".to_string()), Some(String::new()), None] {
+            let picked = pick("TOOL_BIN", unnamed, embedded, unasked, silent);
+            let (bin, source) = picked.unwrap().unwrap();
+            assert_eq!(bin, PathBuf::from("/cache/tool"), "a blank name is no name");
+            assert_eq!(source, Source::Embedded);
+            assert_eq!(source.label(), "embedded");
+        }
+
+        let on_path = || Some(PathBuf::from("/usr/bin/tool"));
+        let picked = pick("TOOL_BIN", None, || Ok(None), on_path, silent);
+        assert_eq!(
+            picked.unwrap(),
+            Some((PathBuf::from("/usr/bin/tool"), Source::OnPath))
+        );
+        assert_eq!(Source::OnPath.label(), "PATH");
+
+        let said = std::cell::Cell::new(0);
+        let picked = pick(
+            "TOOL_BIN",
+            None,
+            || Ok(None),
+            || None,
+            || said.set(said.get() + 1),
+        );
+        assert_eq!(picked.unwrap(), None);
+        assert_eq!(said.get(), 1, "the line about going without, once");
+
+        let failed = || Err(anyhow::anyhow!("no space left on device"));
+        let picked = pick("TOOL_BIN", None, failed, unasked, silent);
+        assert!(picked.is_err());
     }
 }

@@ -1,0 +1,99 @@
+# Builds the scenes' CLI for Windows x86-64 and reads the executable's import table: it must start on a
+# Windows without the Visual C++ runtime. A pull request that changes what the CLI is built from runs it,
+# with no label and on a hosted runner; a push to main runs it too, and saves the build cache that the
+# Windows job of Bevy Explorer / E2E restores.
+name: dcl-scene-cli / Windows
+'on':
+  push:
+    branches: [main]
+    # What dcl-scene-cli / Linux builds from.
+    paths:
+      - 'apps/dcl-scene-cli/**'
+      - 'library/dcl-auth/**'
+      - 'library/dcl-http/**'
+      - 'library/dcl-livekit-token/**'
+      - 'library/dcl-preview-tunnel-protocol/**'
+      - 'library/dcl-scene-authoring/**'
+      - 'library/protocol/proto/**'
+      - 'apps/bevy-explorer/prepare-native-cache.py'
+      - 'services/catalyst/Cargo.toml'
+      - 'services/catalyst/Cargo.lock'
+      - '.cargo/**'
+      - '.github/actions/dcl-scene-cli-windows-build/**'
+      - '.github/workflows/dcl-scene-cli-windows.yml'
+  pull_request:
+    paths:
+      - 'apps/dcl-scene-cli/**'
+      - 'library/dcl-auth/**'
+      - 'library/dcl-http/**'
+      - 'library/dcl-livekit-token/**'
+      - 'library/dcl-preview-tunnel-protocol/**'
+      - 'library/dcl-scene-authoring/**'
+      - 'library/protocol/proto/**'
+      - 'apps/bevy-explorer/prepare-native-cache.py'
+      - 'services/catalyst/Cargo.toml'
+      - 'services/catalyst/Cargo.lock'
+      - '.cargo/**'
+      - '.github/actions/dcl-scene-cli-windows-build/**'
+      - '.github/workflows/dcl-scene-cli-windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+# Its own group: the build takes far longer than the Linux one, and a run of main that waits here holds
+# no Linux artifact back. On main a run is not cancelled; one that still waits gives way to a newer commit's.
+concurrency:
+  group: dcl-scene-cli-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  windows:
+    name: dcl-scene-cli (Windows x86-64)
+    # A Windows executable must carry the C runtime in itself (.cargo/config.toml): a clean Windows has no
+    # VCRUNTIME140.dll, and a program that imports it exits 0xC0000135 there before it prints anything. This
+    # image has the runtime, so starting the executable here proves nothing: the job reads its import
+    # table. No other job that a change to the CLI starts builds it for Windows (Bevy Explorer / E2E builds
+    # it for its scenarios, which need a label and the GPU runner).
+    runs-on: ${{ vars.RUNNER_WINDOWS || 'windows-2025' }}
+    # A build with no cache took 24 to 31 minutes on 16 cores; the hosted runner has 4.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain, the build cache and the build are one action with the Windows job of Bevy Explorer /
+      # E2E, which builds the same executable: what a push to main saves here, that job restores.
+      - uses: ./.github/actions/dcl-scene-cli-windows-build
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
+      # The import table (dumpbin /dependents) may name only libraries every Windows has. The first seven
+      # of the list, and an api-ms-win-core-* set, are what it names for this executable built with the
+      # static runtime (read on Windows 11 with Visual Studio 2022 Build Tools 14.44); the others are parts
+      # of Windows that a dependency may come to import. Anything else is refused, whatever its extension
+      # (a .drv or an .exe is imported as a .dll is). The Visual C++ runtime (vcruntime140.dll, msvcp140.dll,
+      # vcomp140.dll, concrt140.dll and the like) is not on a clean Windows. The Universal CRT
+      # (api-ms-win-crt-*.dll, ucrtbase.dll) is part of Windows 10 and later, and is refused all the same: an
+      # executable built with the static runtime imports none of it, so one that does was built without the
+      # flag. The names are every line between the heading of dumpbin's list and its summary; a listing that
+      # cannot be read fails the job. Windows PowerShell and PowerShell 7 both run this text.
+      - name: Check the executable needs no Visual C++ runtime
+        shell: powershell
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe') | Select-Object -Last 1
+          if (-not $dumpbin) { throw 'dumpbin.exe was not found in the Visual Studio installation' }
+          $imports = & $dumpbin.FullName /dependents services/catalyst/target/release/dcl-scene-cli.exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin exited with $LASTEXITCODE" }
+          $libraries = @(); $listing = $false
+          foreach ($line in $imports) {
+            $name = "$line".Trim()
+            if ($name -match '^Image has the following .*dependencies:$') { $listing = $true; continue }
+            if ($name -eq 'Summary') { break }
+            if ($listing -and $name) { $libraries += $name }
+          }
+          if (-not $libraries) { throw 'dumpbin listed no imported library: the check read nothing' }
+          $allowed = 'kernel32.dll ntdll.dll bcryptprimitives.dll ws2_32.dll iphlpapi.dll crypt32.dll userenv.dll advapi32.dll bcrypt.dll ncrypt.dll secur32.dll user32.dll shell32.dll ole32.dll oleaut32.dll'.Split(' ')
+          $other = $libraries | Where-Object { ($allowed -notcontains $_) -and ($_ -notmatch '^api-ms-win-core-[a-z0-9-]+\.dll$') } | Sort-Object -Unique
+          if ($other) { throw "dcl-scene-cli.exe imports $($other -join ', '), outside the list of libraries every Windows has: with a library of the Visual C++ runtime among them it would not start on a clean Windows" }
+          "imports: $(($libraries | Sort-Object -Unique) -join ', ')"
+      - name: Check the executable starts
+        run: services/catalyst/target/release/dcl-scene-cli.exe --version

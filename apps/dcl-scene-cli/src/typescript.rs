@@ -40,15 +40,38 @@ pub fn locate() -> Result<PathBuf> {
 /// directory.
 fn locate_in(home: Option<&Path>) -> Result<PathBuf> {
     let package = platform_package(crate::init::TYPESCRIPT_PLATFORM_PACKAGE)?;
-    let tree = Tree {
-        what: "the embedded TypeScript compiler",
-        name: "typescript",
-        key: crate::init::TYPESCRIPT_COMPILER_KEY,
-        entries: crate::init::TYPESCRIPT_COMPILER_FILES,
-        without: SKIP,
-    };
+    let root = crate::private_cache::unpack(home, &TREE, reader(package))?;
+    Ok(tsc_below(&root))
+}
+
+/// Where the compiler runs from once the system has refused to start `tsc`,
+/// the one in the user's cache directory, with `denied`
+/// ([`crate::private_cache::retry_in_temporary`]).
+pub(crate) fn retry_in_temporary(tsc: &Path, denied: std::io::ErrorKind) -> Option<PathBuf> {
+    let package = platform_package(crate::init::TYPESCRIPT_PLATFORM_PACKAGE).ok()?;
+    let root = crate::private_cache::retry_in_temporary(&TREE, reader(package), tsc, denied)?;
+    Some(tsc_below(&root))
+}
+
+const TREE: Tree = Tree {
+    what: "the embedded TypeScript compiler",
+    name: "typescript",
+    key: crate::init::TYPESCRIPT_COMPILER_KEY,
+    entries: crate::init::TYPESCRIPT_COMPILER_FILES,
+    without: SKIP,
+};
+
+/// The compiler in a tree unpacked at `root`.
+fn tsc_below(root: &Path) -> PathBuf {
+    root.join("lib")
+        .join(format!("tsc{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// What reads a file of the compiler out of the vendored archive, where
+/// `package` holds it.
+fn reader(package: &'static str) -> impl FnMut(&Entry) -> Result<Vec<u8>> {
     let mut archive = None;
-    let read = |entry: &Entry| -> Result<Vec<u8>> {
+    move |entry: &Entry| -> Result<Vec<u8>> {
         use std::io::Read;
         let archive = match &mut archive {
             Some(open) => open,
@@ -59,14 +82,7 @@ fn locate_in(home: Option<&Path>) -> Result<PathBuf> {
             .by_name(&format!("node_modules/{package}/{}", entry.rel))?
             .read_to_end(&mut bytes)?;
         Ok(bytes)
-    };
-    let root = match home {
-        Some(home) => crate::private_cache::unpack_in(home, &tree, read),
-        None => crate::private_cache::unpack(&tree, read),
-    }?;
-    Ok(root
-        .join("lib")
-        .join(format!("tsc{}", std::env::consts::EXE_SUFFIX)))
+    }
 }
 
 const SKIP: &str = "to build without type checking, pass --skip-type-check";

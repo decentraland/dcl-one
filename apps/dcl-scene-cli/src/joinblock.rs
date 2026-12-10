@@ -1,4 +1,4 @@
-use crate::netinfo::{Iface, IfaceClass, nat_vm_guest, share_ip};
+use crate::netinfo::{Iface, IfaceClass, Reach, THIS_MACHINE_ONLY, nat_vm_guest, share_ip};
 use serde_json::Value;
 use std::net::Ipv4Addr;
 
@@ -94,6 +94,14 @@ pub struct JoinBlock {
     pub position: (i64, i64),
     pub port: u16,
     pub ifaces: Vec<Iface>,
+    /// Who the preview answers: what `ifaces` was listed for
+    /// ([`crate::netinfo::enumerate`]). It is read here only to say why the
+    /// list has no LAN address: for this machine alone, in one row.
+    pub reach: Reach,
+    /// The programs the system's firewall asks about before it lets another
+    /// machine in ([`firewall_programs`]): a preview open to the network
+    /// names them under its addresses.
+    pub firewall_asks: Option<&'static str>,
     pub web_explorer: String,
     pub qr: QrMode,
     pub unreachable: Vec<Ipv4Addr>,
@@ -338,13 +346,23 @@ pub fn mobile_deep_link(realm: &str, position: (i64, i64)) -> String {
     )
 }
 
-pub fn swap_url_host(url: &str, host: impl std::fmt::Display) -> String {
-    match url.rsplit_once(':') {
-        Some((_, port)) if port.chars().all(|c| c.is_ascii_digit()) => {
-            format!("http://{host}:{port}")
-        }
-        _ => url.to_string(),
-    }
+/// The program Windows Firewall has to allow before another machine reaches
+/// a preview open to the network: the CLI, which is what the banner knows
+/// when it prints. The built-in livekit-server says the same for itself on
+/// the `Voice:` line when it has answered
+/// ([`crate::livekit_server::listener_note`]). None on a system whose
+/// firewall asks nothing.
+pub fn firewall_programs(windows: bool) -> Option<&'static str> {
+    windows.then_some("dcl-scene-cli")
+}
+
+/// The line under the addresses of a preview open to the network, where the
+/// system's firewall decides who gets in: the addresses and the QR code are
+/// printed before anyone has allowed `programs` ([`firewall_programs`]).
+fn firewall_asks(programs: &str) -> String {
+    format!(
+        "other devices connect once Windows Firewall allows {programs}: its prompt needs an administrator"
+    )
 }
 
 /// One `  label:   value` line; labels pad to the width of `desktop:`.
@@ -477,6 +495,20 @@ impl JoinBlock {
                 row(out, label, format!("{url:<width$}  ({note})"));
             }
         }
+        // What stands where the LAN addresses would.
+        if self.reach == Reach::ThisMachine {
+            row(out, "Network:", self.network_off_row());
+        }
+        if self.reach == Reach::Network
+            && let Some(programs) = self.firewall_asks
+        {
+            row(out, "", firewall_asks(programs));
+        }
+    }
+
+    /// The `Network:` row of a preview that answers this machine alone.
+    fn network_off_row(&self) -> String {
+        format!("off \u{2014} {THIS_MACHINE_ONLY}")
     }
 
     fn push_warnings(&self, out: &mut String) {
@@ -485,7 +517,7 @@ impl JoinBlock {
             out.push_str(&format!(
                 "\n  ! 10.0.2.15 is a NAT-VM guest address \u{2014} nothing outside this VM can\n    reach it. Fixes: switch the VM to bridged networking (it gets its own\n    LAN address), or keep NAT and forward a host port to this VM's port\n    {port}, then share http://<host-lan-ip>:<forwarded-port>\n    Self-test from the joining device:  curl http://<ip>:{port}/about\n"
             ));
-        } else if share_ip(&self.ifaces).is_none() {
+        } else if share_ip(&self.ifaces).is_none() && self.reach == Reach::Network {
             out.push_str(
                 "\n  ! no LAN address found \u{2014} other devices cannot reach this preview.\n    If this is a VM, switch its network to bridged mode (or add a host\n    port-forward); otherwise check Wi-Fi/Ethernet.\n",
             );
@@ -529,19 +561,12 @@ impl JoinBlock {
         let port = self.port;
         out.push_str("\nJoin from another device on this network\n");
         self.push_editor_row(out, &realm);
-        let lan_assets = self
-            .optimized_assets_url
-            .as_deref()
-            .map(|u| swap_url_host(u, ip));
+        // No address of the asset-bundle sidecar: it listens on 127.0.0.1, and
+        // another device gets its bundles through the realm.
         row(
             out,
             "desktop:",
-            desktop_deep_link(
-                &realm,
-                self.position,
-                lan_assets.as_deref(),
-                &self.deep_link_extra,
-            ),
+            desktop_deep_link(&realm, self.position, None, &self.deep_link_extra),
         );
         row(out, "native:", self.native_cmd(&realm));
         row(out, "web:", self.web_url(&realm));
@@ -676,6 +701,8 @@ mod tests {
             position: (52, -68),
             port: 5600,
             ifaces,
+            reach: Reach::Network,
+            firewall_asks: None,
             web_explorer: "https://decentraland.org/bevy-web".to_string(),
             qr,
             unreachable: Vec::new(),
@@ -805,23 +832,26 @@ mod tests {
         assert!(out.contains('\u{2588}') || out.contains('\u{2580}') || out.contains('\u{2584}'));
     }
 
+    /// The sidecar listens on 127.0.0.1: the link for another device names
+    /// no address of it, under any host, and the link for this machine does.
     #[test]
-    fn swap_url_host_keeps_the_port_and_tolerates_bad_urls() {
-        assert_eq!(
-            swap_url_host("http://127.0.0.1:5147", "10.1.2.20"),
-            "http://10.1.2.20:5147"
-        );
-        assert_eq!(swap_url_host("not-a-url", "10.1.2.20"), "not-a-url");
-    }
-
-    #[test]
-    fn lan_desktop_link_rehosts_the_optimized_assets_url() {
+    fn the_link_for_another_device_names_no_sidecar_address() {
         let mut b = full_block();
         b.optimized_assets_url = Some("http://127.0.0.1:5147".to_string());
         let out = b.render();
-        assert!(out.contains(
-            "desktop:  decentraland://realm=http%3A%2F%2F10.1.2.20%3A5600&position=52%2C-68&local-scene=true&dclenv=org&optimized-assets-url=http%3A%2F%2F10.1.2.20%3A5147"
-        ));
+        let lan = "decentraland://realm=http%3A%2F%2F10.1.2.20%3A5600";
+        let links: Vec<&str> = out.lines().filter(|line| line.contains(lan)).collect();
+        assert!(!links.is_empty(), "{out}");
+        for link in links {
+            assert!(!link.contains("optimized-assets-url"), "{link}");
+            assert!(!link.contains("5147"), "{link}");
+        }
+        let local = "decentraland://realm=http%3A%2F%2F127.0.0.1%3A5600";
+        assert!(
+            out.lines()
+                .any(|line| line.contains(local) && line.contains("optimized-assets-url=")),
+            "{out}"
+        );
     }
 
     #[test]
@@ -880,6 +910,97 @@ mod tests {
         assert!(out.contains("browsers other than Chrome/Edge block http:// realms"));
         assert!(out.contains("ssh -L 5600:127.0.0.1:5600 <user>@<this-machine>"));
         assert!(out.contains("realm=http://127.0.0.1:5600"));
+    }
+
+    /// A preview that listens on 127.0.0.1 alone names no LAN address, warns
+    /// about none, and says in one row how to get one.
+    #[test]
+    fn a_local_only_preview_names_no_lan_address_and_says_how_to_open_it() {
+        let mut local = block(vec![iface("lo", "127.0.0.1")], QrMode::Hint);
+        local.reach = Reach::ThisMachine;
+        let rows = |out: &str, label: &str| -> Vec<String> {
+            let labelled = out
+                .lines()
+                .filter(|line| line.trim_start().starts_with(label));
+            labelled.map(str::to_string).collect()
+        };
+        for out in [local.compact_body(), local.body()] {
+            let local_rows = rows(&out, "Local:");
+            assert!(local_rows[0].ends_with("http://127.0.0.1:5600"), "{out}");
+            let network = rows(&out, "Network:");
+            assert_eq!(network.len(), 1, "{out}");
+            assert!(network[0].contains(THIS_MACHINE_ONLY), "{out}");
+            assert!(!out.contains("no LAN address found"), "{out}");
+            assert!(!out.contains("mobile-preview"), "{out}");
+        }
+        // The same machine with --lan (no QR code) or --mobile (the QR code):
+        // its addresses, and no such row.
+        for qr in [QrMode::Hint, QrMode::Print] {
+            let lan = block(
+                vec![iface("lo", "127.0.0.1"), iface("eth0", "10.1.2.20")],
+                qr,
+            );
+            let out = lan.compact_body();
+            let network = rows(&out, "Network:");
+            assert_eq!(network.len(), 1, "{out}");
+            assert!(network[0].ends_with("http://10.1.2.20:5600"), "{out}");
+            assert!(!out.contains(THIS_MACHINE_ONLY), "{out}");
+            assert_eq!(
+                out.contains("scan to open in the Decentraland mobile app"),
+                qr == QrMode::Print,
+                "{out}"
+            );
+        }
+    }
+
+    /// The row of a preview that answers this machine alone says that and
+    /// nothing after it: what a built-in server listens on is the `Voice:`
+    /// line's to say, when that server has answered.
+    #[test]
+    fn the_row_of_a_local_preview_says_this_machine_only() {
+        let mut local = block(vec![iface("lo", "127.0.0.1")], QrMode::Hint);
+        local.reach = Reach::ThisMachine;
+        let out = local.compact_body();
+        let row = out.lines().find(|line| line.contains("Network:")).unwrap();
+        assert!(row.ends_with(THIS_MACHINE_ONLY), "{row}");
+    }
+
+    /// Where the firewall asks before another machine gets in, a preview
+    /// open to the network says so under its addresses, with or without the
+    /// QR code; one that answers this machine alone has nothing to say, and
+    /// neither has a system whose firewall asks nothing.
+    #[test]
+    fn a_preview_open_to_the_network_says_when_the_firewall_has_to_allow_it() {
+        let ifaces = || vec![iface("lo", "127.0.0.1"), iface("eth0", "10.1.2.20")];
+        let programs = firewall_programs(true).expect("Windows asks");
+        let line = firewall_asks(programs);
+        assert_eq!(firewall_programs(false), None);
+        for qr in [QrMode::Hint, QrMode::Print] {
+            let mut lan = block(ifaces(), qr);
+            assert!(!lan.compact_body().contains(&line));
+            lan.firewall_asks = Some(programs);
+            let out = lan.compact_body();
+            let lines: Vec<&str> = out.lines().collect();
+            let address = lines
+                .iter()
+                .position(|line| line.contains("10.1.2.20:5600"));
+            let said = lines.iter().position(|row| row.contains(&line));
+            assert!(said.is_some() && address < said, "{out}");
+        }
+        let mut local = block(vec![iface("lo", "127.0.0.1")], QrMode::Hint);
+        local.reach = Reach::ThisMachine;
+        local.firewall_asks = Some(programs);
+        assert!(!local.compact_body().contains(&line));
+    }
+
+    /// A preview open to the network on a machine with no LAN address says
+    /// that; it is not taken for one that answers this machine alone.
+    #[test]
+    fn an_open_preview_with_no_lan_address_is_warned_about() {
+        let open = block(vec![iface("lo", "127.0.0.1")], QrMode::Hint);
+        let out = open.render();
+        assert!(out.contains("no LAN address found"), "{out}");
+        assert!(!out.contains(THIS_MACHINE_ONLY), "{out}");
     }
 
     #[test]

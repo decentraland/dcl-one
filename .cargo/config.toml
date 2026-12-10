@@ -5,3 +5,21 @@
 # Cargo reads this file from any directory below the root.
 [env]
 DCL_ONE_ROOT = { value = "", relative = true }
+
+# A Windows executable built with the Microsoft toolchain carries the C runtime in itself. A
+# clean Windows 11 has no VCRUNTIME140.dll, and a program that imports it does not start there:
+# no output, exit code 0xC0000135.
+#
+# The table applies to every build for that target below the root: the scene CLI, for which it
+# is here, the rest of the services/catalyst workspace, and the Explorer. The Explorer's own
+# config (rendering/bevy-explorer/source/.cargo/config.toml) keeps its tables with the same
+# flag, because its tree is also built on its own, outside this repository's root: built from
+# here it gets the flag twice, which changes nothing.
+#
+# An exported RUSTFLAGS replaces this table. The executables of apps/dcl-scene-cli then do not
+# link (its build.rs). rust-cache hashes only the configs below a workspace, so the caches of the
+# jobs that build with this file are made to follow it: the scene CLI's Windows jobs name its
+# hash in their key, and the Explorer's jobs take it through
+# apps/bevy-explorer/prepare-native-cache.py and tooling/bevy-target-cache.py.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

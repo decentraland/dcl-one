@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # compiled crates. Bevy and the forked crates are git dependencies: Cargo.lock names their revisions.
 VENDORED = ('rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu',
             'library/dcl-satellite-tiles', 'rendering/bevy-explorer/scene-runtime/scene_rewrite')
+# The repository's root cargo config: its settings apply to every build below the root.
+ROOT_CONFIG = '.cargo/config.toml'
 KEY_FILE = ROOT / 'rendering/bevy-explorer/source/cache-key/.cargo/config.toml'
 
 
@@ -24,12 +26,21 @@ def vendored_trees():
     return trees
 
 
+def root_config():
+    blob = output('git', '-C', str(ROOT), 'rev-parse', f'HEAD:{ROOT_CONFIG}')
+    if not re.fullmatch(r'[0-9a-f]{40,64}', blob):
+        raise RuntimeError('The root cargo config has no Git identity')
+    return blob
+
+
 def write_cache_key():
     # rust-cache saves a cache only when its key changes. The last part of the key is a hash of
     # Cargo.lock, the manifests and each .cargo/config.toml below the workspace: not the vendored
-    # sources. This file puts them in that part, so a restore still finds the previous cache.
-    # Cargo does not read the file, because no build runs in its folder.
+    # sources, and not the root cargo config, which is above it. This file puts them in that part,
+    # so a restore still finds the previous cache. Cargo does not read the file, because no build
+    # runs in its folder.
     lines = [f'# {path} {tree}\n' for path, tree in zip(VENDORED, vendored_trees())]
+    lines.append(f'# {ROOT_CONFIG} {root_config()}\n')
     KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
     KEY_FILE.write_text(''.join(lines), newline='\n')
     print(f'Native cache key input:\n{"".join(lines)}', end='', flush=True)

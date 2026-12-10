@@ -22,7 +22,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::{
-    Router,
     body::{Body, Bytes},
     extract::{Path as AxPath, RawQuery, Request},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -356,12 +355,15 @@ pub fn local_player(port: u16) -> Option<String> {
     present().then(|| format!("http://127.0.0.1:{port}/play/"))
 }
 
-pub fn routes() -> Router {
-    Router::new()
-        .route("/play", get(play_root))
-        .route("/play/", get(index))
-        .route("/play/{*path}", get(file))
-        .layer(middleware::from_fn(isolate))
+/// The player's routes, each behind [`isolate`].
+pub(crate) fn route_list() -> [(&'static str, axum::routing::MethodRouter); 3] {
+    let isolated =
+        |handler: axum::routing::MethodRouter| handler.layer(middleware::from_fn(isolate));
+    [
+        ("/play", isolated(get(play_root))),
+        ("/play/", isolated(get(index))),
+        ("/play/{*path}", isolated(get(file))),
+    ]
 }
 
 async fn isolate(req: Request, next: Next) -> Response {
@@ -1355,7 +1357,12 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            axum::serve(listener, routes()).await.unwrap();
+            let app = route_list()
+                .into_iter()
+                .fold(axum::Router::new(), |r, (path, handler)| {
+                    r.route(path, handler)
+                });
+            axum::serve(listener, app).await.unwrap();
         });
         let mut req = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())

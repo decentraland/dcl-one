@@ -279,9 +279,14 @@ enum Command {
         #[arg(long = "no-client", hide = true)]
         no_client: bool,
         #[arg(
+            long,
+            help = "Open the preview to the network: listen on every interface instead of 127.0.0.1, and show the LAN URL. For a second machine, a VM or a container. --mobile and --allow-remote-deploy open it too; without any of the three the preview answers this machine only"
+        )]
+        lan: bool,
+        #[arg(
             short = 'm',
             long,
-            help = "Show a QR code and LAN URL for opening the preview on a phone"
+            help = "Open the preview to a phone: as --lan, and print a scan-to-join QR code for the mobile app"
         )]
         mobile: bool,
         #[arg(
@@ -360,7 +365,7 @@ enum Command {
         no_mcp: bool,
         #[arg(
             long,
-            help = "Let a machine other than this one press Deploy on the preview's /deploy page. Off by default: publishing signs with this machine's wallet, and the preview port is unauthenticated"
+            help = "Let a machine other than this one publish from the preview's /deploy page: opening the page there starts the publish, and it is signed there. Also opens the preview to the network, as --lan does. Off by default: publishing signs with this machine's wallet, and the preview port is unauthenticated"
         )]
         allow_remote_deploy: bool,
         #[arg(
@@ -405,7 +410,7 @@ enum Command {
             long,
             value_name = "URL",
             env = "DCL_SCENE_CLI_PUBLIC_URL",
-            help = "The address people open when a reverse proxy or a custom domain serves this preview (https://preview.example.com, a path prefix allowed): its join links are printed, and a request for that host is answered as that origin even when the proxy forwards no scheme"
+            help = "The address people open when a reverse proxy or a custom domain serves this preview (https://preview.example.com, a path prefix allowed): its join links are printed, and a request for that host is answered as that origin even when the proxy forwards no scheme. It declares a forward: the routes that answer this machine only then answer a request with the run's token, and the terminal prints your own link with it. The preview keeps listening on 127.0.0.1, where an ssh -R forward and a proxy on this machine connect: a proxy on another machine also needs --lan"
         )]
         public_url: Option<String>,
         #[arg(
@@ -969,11 +974,16 @@ fn main() {
         dcl_scene_cli::shutdown::install();
         run(cli.command).await
     });
-    // Shut down any cancelled worker tasks before removing the temporary
-    // compiler directory they may still be reading or executing.
+    // Whatever the result: the programs this run started are stopped, a
+    // server that was still starting when the command returned its error
+    // included, any cancelled worker tasks are shut down, and then what the
+    // run unpacked for itself goes with it.
+    dcl_scene_cli::children::stop_all();
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-    // What this run unpacked for itself goes with it.
     dcl_scene_cli::private_cache::remove_temporary();
+    if dcl_scene_cli::shutdown::exiting() {
+        std::process::exit(dcl_scene_cli::shutdown::EXIT_CODE);
+    }
     if let Err(e) = result {
         if ux::usage_error(&e) {
             ux::report(&e, verbose);
@@ -1169,6 +1179,7 @@ async fn run(command: Command) -> Result<()> {
             no_livekit,
             multi_instance,
             no_client,
+            lan,
             mobile,
             explorer_alpha,
             web,
@@ -1277,6 +1288,7 @@ async fn run(command: Command) -> Result<()> {
                 livekit,
                 embedded_livekit: !no_livekit,
                 livekit_room,
+                lan,
                 mobile,
                 ab_sidecar: !no_asset_bundles,
                 local_ab: !no_asset_bundles,

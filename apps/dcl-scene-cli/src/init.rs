@@ -81,7 +81,7 @@ const KEPT_NOTE: &str = "node_modules was installed by another tool and is kept 
 /// The `@dcl/sdk` the vendored node_modules ships: the scene scaffold's pin,
 /// which `blob_tracks_the_scaffold_pin_and_carries_the_ecs_fixes` holds equal
 /// to the archive's manifest.
-fn vendored_sdk_version() -> String {
+pub(crate) fn vendored_sdk_version() -> String {
     serde_json::from_str::<serde_json::Value>(SCENE_PACKAGE_JSON)
         .ok()
         .and_then(|scaffold| {
@@ -93,10 +93,26 @@ fn vendored_sdk_version() -> String {
 }
 
 /// The version of `package` installed under `root`, from its manifest.
-fn installed_version(root: &Path, package: &str) -> Option<String> {
+pub(crate) fn installed_version(root: &Path, package: &str) -> Option<String> {
     manifest_version(
         &std::fs::read(root.join("node_modules").join(package).join("package.json")).ok()?,
     )
+}
+
+/// The version of the vendored SDK, when it is the `@dcl/sdk` this scene has:
+/// node_modules carries the record of an extraction and the SDK in it is the
+/// archive's. An install made since (npm writes another version over it) is
+/// not that.
+pub(crate) fn vendored_sdk_in_use(root: &Path) -> Option<String> {
+    let vendored = vendored_sdk_version();
+    let recorded = std::fs::read(root.join(ARCHIVE_MARKER)).is_ok_and(|record| !record.is_empty());
+    let installed = installed_version(root, "@dcl/sdk");
+    (recorded && installed.as_deref() == Some(vendored.as_str())).then_some(vendored)
+}
+
+/// The `version` of the package.json at `manifest`.
+pub(crate) fn manifest_version_at(manifest: &Path) -> Option<String> {
+    manifest_version(&std::fs::read(manifest).ok()?)
 }
 
 /// The `version` of a package.json.
@@ -535,7 +551,7 @@ fn unpack_template_within(
 /// package.json dependencies with no folder under node_modules, each once
 /// and sorted by name. A package that `dependencies` and `devDependencies`
 /// both name has the range of `dependencies`.
-fn missing_dependencies(root: &Path) -> Vec<MissingDependency> {
+pub(crate) fn missing_dependencies(root: &Path) -> Vec<MissingDependency> {
     let Ok(bytes) = std::fs::read(root.join("package.json")) else {
         return Vec::new();
     };
@@ -575,40 +591,53 @@ pub fn set_restore_node_modules(on: bool) {
 }
 
 /// A scene with no node_modules at all (a fresh clone, a copied folder) gets
-/// the vendored SDK before the built-in build looks for it, and a line saying
-/// so; so does one whose extraction stopped half way. Any other node_modules
-/// is never touched, whatever it lacks: that is an install someone made, and
-/// the missing-package error names the fix.
+/// the vendored SDK before the built-in build looks for it; so does one whose
+/// extraction stopped half way. Any other node_modules is never touched,
+/// whatever it lacks: that is an install someone made, and the
+/// missing-package error names the fix.
+///
+/// The restore itself is said under `--verbose` only: a scene that then
+/// builds needs no line about where its SDK came from. One thing is said in
+/// any case: that package.json asks for another `@dcl/sdk` than the one the
+/// build now uses, since what it builds can be deployed.
 pub fn restore_missing_node_modules(root: &Path) -> Result<()> {
     if !RESTORE_NODE_MODULES.load(std::sync::atomic::Ordering::Relaxed)
         || install_vendored_node_modules(root)?.is_none()
     {
         return Ok(());
     }
-    ux::note(
-        "node_modules was missing or incomplete \u{2014} restored it from the vendored SDK (--skip-install keeps a build from doing this)",
-    );
-    let version = |path: PathBuf, keys: &[&str]| -> Option<String> {
-        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        keys.iter()
-            .find_map(|k| json.pointer(k)?.as_str().map(str::to_string))
-    };
-    let vendored = version(
-        root.join("node_modules/@dcl/sdk/package.json"),
-        &["/version"],
-    );
-    let asked = version(
-        root.join("package.json"),
-        &["/devDependencies/@dcl~1sdk", "/dependencies/@dcl~1sdk"],
-    );
-    if let (Some(vendored), Some(asked)) = (vendored, asked)
-        && asked != vendored
-    {
-        ux::note(format!(
-            "package.json asks for @dcl/sdk {asked}; the vendored SDK is {vendored} \u{2014} run npm install to build with {asked} instead"
-        ));
+    if ux::verbose() {
+        ux::note(
+            "node_modules was missing or incomplete \u{2014} restored it from the vendored SDK (--skip-install keeps a build from doing this)",
+        );
+    }
+    if let Some(line) = restored_another_sdk(root) {
+        ux::note_instead(line);
     }
     Ok(())
+}
+
+/// The line of a scene whose node_modules now holds the vendored SDK while
+/// its package.json asks for another `@dcl/sdk`.
+fn restored_another_sdk(root: &Path) -> Option<String> {
+    let vendored = installed_version(root, "@dcl/sdk")?;
+    let asked = asked_sdk(root).filter(|asked| *asked != vendored)?;
+    let asked = ux::sanitize(&asked);
+    let install = crate::check_causes::install_over_the_copy(root);
+    Some(format!(
+        "package.json asks for @dcl/sdk {asked}; node_modules was missing, so this build uses the vendored SDK {vendored} \u{2014} {install} to build with {asked}"
+    ))
+}
+
+/// What the scene's package.json asks for as `@dcl/sdk`, when that is text:
+/// `devDependencies` first, where a scene lists it.
+pub(crate) fn asked_sdk(root: &Path) -> Option<String> {
+    let package: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("package.json")).ok()?).ok()?;
+    ["devDependencies", "dependencies"]
+        .iter()
+        .find_map(|section| package[section]["@dcl/sdk"].as_str())
+        .map(str::to_owned)
 }
 
 pub(crate) type VendoredArchive = zip::ZipArchive<std::io::Cursor<&'static [u8]>>;
@@ -959,7 +988,7 @@ fn stage_missing_packages(
 
 /// The packages the archive installs under node_modules: `<name>` or
 /// `@<scope>/<name>`, each the whole directory the archive would write.
-fn archive_packages(archive: &VendoredArchive) -> std::collections::BTreeSet<String> {
+pub(crate) fn archive_packages(archive: &VendoredArchive) -> std::collections::BTreeSet<String> {
     archive
         .file_names()
         .filter_map(|name| name.ok())
@@ -1301,6 +1330,29 @@ fn uuid_v4() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One reader says what package.json asks for as `@dcl/sdk`, for the
+    /// build's line and for a failed check's steps: `devDependencies` first.
+    #[test]
+    fn the_asked_sdk_is_read_from_dev_dependencies_first() {
+        let scene = crate::scene::Tmp::new("init-asked-sdk");
+        assert_eq!(asked_sdk(&scene.0), None);
+        scene.write(
+            "package.json",
+            r#"{ "dependencies": { "@dcl/sdk": "7.1.0" }, "devDependencies": { "@dcl/sdk": "next" } }"#,
+        );
+        assert_eq!(asked_sdk(&scene.0).as_deref(), Some("next"));
+        scene.write(
+            "package.json",
+            r#"{ "dependencies": { "@dcl/sdk": "7.1.0" } }"#,
+        );
+        assert_eq!(asked_sdk(&scene.0).as_deref(), Some("7.1.0"));
+        scene.write(
+            "package.json",
+            r#"{ "devDependencies": { "@dcl/sdk": 7 } }"#,
+        );
+        assert_eq!(asked_sdk(&scene.0), None);
+    }
 
     /// The cap counts the bytes written, whatever sizes the zip declares.
     #[test]

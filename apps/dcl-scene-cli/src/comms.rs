@@ -118,11 +118,40 @@ enum PeerFrame {
     Kick(Vec<u8>),
 }
 
+/// The rooms on a router of their own, each route behind the layer that
+/// enforces its row, as in a preview. Serve it with the peer's address
+/// (`into_make_service_with_connect_info`): the scene host's door answers no
+/// request whose peer it cannot see.
 pub fn routes(state: Arc<CommsState>) -> Router {
-    Router::new()
-        .route("/mini-comms/{room_id}", get(ws_upgrade))
-        .route("/mini-comms/{room_id}/host", get(host_upgrade))
-        .with_state(state)
+    crate::start::rooms_router(state)
+}
+
+/// The two routes of the rooms, each with who it answers
+/// ([`crate::start::Ask`]): a room to whoever completes the signed handshake,
+/// the scene host's door to this machine's own clients ([`host_upgrade`]).
+pub(crate) fn route_list(state: Arc<CommsState>) -> [crate::start::Listed; 2] {
+    use crate::start::{Ask, Audience, Proof};
+    const ROOM: &[Ask] = &[Ask::open("GET")];
+    const DOOR: &[Ask] = &[Ask::only(
+        "GET",
+        Audience::ThisMachine,
+        Proof::TokenFromBrowser,
+        "the scene host joins from the machine hosting this preview",
+    )
+    .ws_upgrade()
+    .unproven("a page joins as the scene host only with this preview's token")];
+    [
+        (
+            "/mini-comms/{room_id}",
+            ROOM,
+            get(ws_upgrade).with_state(state.clone()),
+        ),
+        (
+            "/mini-comms/{room_id}/host",
+            DOOR,
+            get(host_upgrade).with_state(state),
+        ),
+    ]
 }
 
 async fn ws_upgrade(
@@ -364,27 +393,17 @@ const HOST_RECIPIENT: &str = "authoritative-server";
 
 /// JSON side door for the scene host (multiplayer-server-design.md, M1). The
 /// host is our own process beside the preview, so it skips the signed
-/// handshake and is loopback-only; the relay transcodes protobuf both ways and
-/// stamps `fromAddress` from the registry, which is why the host may trust it.
+/// handshake; the door's row ([`route_list`]) admits this machine's own
+/// clients instead: not the tunnel nor a proxy's client; no page of another
+/// origin; and from a browser only with the run's token, in `?token=` or as
+/// the bearer, since whoever joins here replaces the host and speaks as the
+/// server. The relay transcodes protobuf both ways and stamps `fromAddress`
+/// from the registry, which is why the host may trust it.
 async fn host_upgrade(
     ws: WebSocketUpgrade,
     Path(room_id): Path<String>,
     State(st): State<Arc<CommsState>>,
-    request: axum::extract::Request,
 ) -> Response {
-    let loopback = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .is_some_and(|ci| ci.0.ip().is_loopback());
-    let tunnelled = request
-        .headers()
-        .contains_key(crate::tunnel::FORWARDED_HEADER);
-    if !loopback || tunnelled {
-        return axum::response::IntoResponse::into_response((
-            axum::http::StatusCode::FORBIDDEN,
-            "the scene host joins from the machine hosting this preview\n",
-        ));
-    }
     ws.on_upgrade(move |socket| handle_host_socket(socket, st, room_id))
 }
 

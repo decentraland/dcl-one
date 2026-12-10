@@ -114,10 +114,24 @@ pins 7.0.2 and holds 6.0.3 under the alias `typescript6`.
   the same checks, says so in one line that names the directory it refused, and removes the
   directory when it ends, also when a signal stops it. That directory is checked on every call
   and never made again under its name: when it is gone, or is no longer this user's alone, the
-  process makes another one. A tree that can be unpacked in
-  neither place is an error, and no other copy runs in its place. Windows gives no owner or mode
-  to read: there each directory must be a real directory, and the access list of
-  `%LOCALAPPDATA%` is the protection. Only the compiler runs from this cache.
+  process makes another one. The cache directory itself is used only when it is this user's or
+  root's and no one else can write it, unless it is sticky as the shared temp directory is:
+  elsewhere another user could move the tree aside and put theirs in its place. Windows gives no
+  owner or mode to read: there each directory must be a real directory, and the access list of
+  `%LOCALAPPDATA%` is the protection.
+- The three programs the CLI carries run from this cache: the compiler, and for `start` abgen
+  and livekit-server (`dcl-scene-cli/abgen/<key>/`, `dcl-scene-cli/livekit/<key>/`). Two runs
+  that fill one tree at once place the same whole files and do not wait for each other; a fill
+  removes the staging files there that are more than an hour old, which a killed run left. A
+  program the system refuses to start from the cache directory (one mounted `noexec`) is
+  unpacked into the process's temporary directory and started from there, with one line. Just
+  before a program starts, the directories from the cache directory down to it and its own file
+  are looked at again, and a path that changed since the unpack is not started. A compiler that
+  can be unpacked in neither place is an error, and no other copy runs in its place; for abgen
+  and livekit-server it is one line, and the preview runs the program of that name on `PATH`
+  in their place, or goes without asset bundles or voice. Every way out of the process, an
+  error and a signal included, stops the programs it started and then removes the temporary
+  directory, once no unpack is under way; nothing is unpacked there afterwards.
 - `sdk-commands` starts the native compiler of the `@typescript/typescript-<platform>-<arch>`
   package, an optional dependency of `typescript`, and takes it only from the `node_modules`
   tree that holds its `typescript`. Without the package the build fails and names it: a scene
@@ -128,8 +142,8 @@ pins 7.0.2 and holds 6.0.3 under the alias `typescript6`.
   one the scene's dependencies ask for, unless the scene lists its own.
 - A change TypeScript 7 asks of the scene's code is the creator's to make, from the compiler's
   own lines (`module X {}` is `TS1540`, which says what to write). For an import of an entry
-  the installed `@dcl/sdk` does not have (`@dcl/sdk/server`), `sdk-commands` names the cause in
-  one line: the scene needs another SDK build.
+  the installed `@dcl/sdk` does not have (`@dcl/sdk/server`), each tool names the cause in one
+  line: the scene needs another SDK build.
 - Both tools read the tsconfig chain before they bundle: `sdk-commands` in
   `src/logic/tsconfig.ts`, the scene CLI in `src/tsconfig.rs`, two implementations of the same
   rules, in the same words for a changed file (`tsconfig.json: updated for TypeScript 7 (...)`).
@@ -188,10 +202,14 @@ Named exceptions keep TypeScript 5, because they install a published SDK on purp
   no effective configuration: the compiler reads the scene's file and reports what TypeScript 7
   rejects in it.
 - A scene on a published `@dcl/sdk` builds as it is, with `sdk-commands` newer than the SDK and
-  with the scene CLI. On the field corpus the CLI builds 93 of 127 scenes on their registry
-  `node_modules`, where it built 6. Of the other 34, 25 do not build with their own SDK either,
-  2 have `module X {}`, and 7 stop in the CLI's bundler for reasons that are not TypeScript 7's
-  (an entry of `@dcl/sdk` that an SDK before 7.23 lacks, a type exported again without `type`).
+  with the scene CLI. On the field corpus the CLI builds 100 of 127 scenes on their registry
+  `node_modules`, where it built 6. `sdk-commands` stops on each of the other 27 as well: 18 in
+  the type check (2 of them on `module X {}`), 7 on an `@dcl/asset-packs` that imports
+  `@dcl/sdk/text-codec` beside an `@dcl/sdk` without it, which the CLI reports with both versions,
+  and 2 in the CLI's bundler: a scene whose sources reach outside its folder, and a
+  `--customEntryPoint` scene, whose SDK chunk asks for a `~sdk/script-utils` that such a build
+  does not write. None stops on an entry of `@dcl/sdk` that an SDK before 7.24 lacks, or on a
+  type exported again without `type`: the bundler builds both.
 - The compiler may read another file than the one the creator sees
   (`.dcl-cache/sdk-commands/tsconfig.json` or `.dcl-cache/tsconfig.json`), which the next build
   writes again. An error in a setting the creator wrote names the scene's `tsconfig.json` in each
@@ -228,8 +246,8 @@ These are open.
    the scene CLI can only name the package.
 3. The SDK's API gate compares exported names and release tags. A change to a signature does
    not show in a tracked file.
-4. The scene CLI's cache has no owner check on Windows, and old versions are not removed. The
-   other two programs the CLI carries, abgen and livekit-server, are still unpacked under the
-   shared temp directory, not through `src/private_cache.rs`.
+4. The scene CLI's cache has no owner check on Windows, and old versions are not removed. On
+   Windows a program the CLI stops is ended alone, with no job object: one that starts helper
+   processes would leave them.
 5. oxlint has a type-aware run that would enforce `no-floating-promises` again; the SDK
    workspace does not install it.

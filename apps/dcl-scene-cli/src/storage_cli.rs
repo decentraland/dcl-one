@@ -175,6 +175,12 @@ enum Mode {
     Http {
         base: String,
         signer: Option<Signer>,
+        /// The run's token of the preview at `base`, when this process was
+        /// given it for that address ([`crate::start::bearer_for`]).
+        bearer: Option<String>,
+        /// `base` is a preview (`--target preview`), which answers by where
+        /// a request comes from, not by who signed it.
+        of_preview: bool,
         metadata: SceneMetadata,
     },
 }
@@ -185,9 +191,14 @@ fn resolve_mode(opts: &StorageOptions) -> Result<Mode> {
     let root = project.root.clone();
     let target = match opts.target.as_deref().map(str::trim) {
         Some("preview") => {
+            // The preview signs on its own. One behind --public-url takes
+            // this machine's requests by the run's token alone.
+            let _ = root;
             return Ok(Mode::Http {
                 base: opts.preview.trim_end_matches('/').to_string(),
                 signer: None,
+                bearer: crate::start::bearer_for(&opts.preview),
+                of_preview: true,
                 metadata: SceneMetadata::from_scene_json(&project.scene_json),
             });
         }
@@ -221,6 +232,8 @@ fn resolve_mode(opts: &StorageOptions) -> Result<Mode> {
     Ok(Mode::Http {
         base: base.to_string(),
         signer,
+        bearer: None,
+        of_preview: false,
         metadata,
     })
 }
@@ -358,6 +371,8 @@ fn scope_path(scope: Scope<'_>, key: Option<&str>) -> String {
 struct Service<'a> {
     base: &'a str,
     signer: Option<&'a Signer>,
+    bearer: Option<&'a str>,
+    of_preview: bool,
     metadata: &'a SceneMetadata,
 }
 
@@ -372,6 +387,8 @@ async fn send(
     let Service {
         base,
         signer,
+        bearer,
+        of_preview,
         metadata,
     } = svc;
     let client = remote::client()?;
@@ -387,14 +404,23 @@ async fn send(
             body: body.map(|v| v.to_string().into_bytes()),
             confirm_all,
             source: "cli",
+            bearer,
         },
     )
     .await?;
     if reply.status == 401 || reply.status == 403 {
+        let steps = match of_preview {
+            true => TrySteps::one(format!(
+                "a preview behind --public-url asks for the run's token: set {} to the value start printed",
+                crate::start::PREVIEW_TOKEN_ENV
+            ))
+            .and("a preview answers its storage to the machine it runs on: run this command there"),
+            false => TrySteps::one("check the signing wallet owns the scene's world or parcel")
+                .and("DCL_PRIVATE_KEY or --sign-key picks the wallet"),
+        };
         return Err(UserError::new(
             format!("{base} refused the request (HTTP {})", reply.status),
-            TrySteps::one("check the signing wallet owns the scene's world or parcel")
-                .and("DCL_PRIVATE_KEY or --sign-key picks the wallet"),
+            steps,
         )
         .why(reply.message())
         .into());
@@ -445,11 +471,15 @@ async fn value_action(mode: &Mode, scope: Scope<'_>, action: ValueAction) -> Res
         Mode::Http {
             base,
             signer,
+            bearer,
+            of_preview,
             metadata,
         } => {
             let svc = Service {
                 base,
                 signer: signer.as_ref(),
+                bearer: bearer.as_deref(),
+                of_preview: *of_preview,
                 metadata,
             };
             Ok(match action {
@@ -612,11 +642,15 @@ async fn clear_all_players(mode: &Mode) -> Result<Outcome> {
         Mode::Http {
             base,
             signer,
+            bearer,
+            of_preview,
             metadata,
         } => {
             let svc = Service {
                 base,
                 signer: signer.as_ref(),
+                bearer: bearer.as_deref(),
+                of_preview: *of_preview,
                 metadata,
             };
             send(svc, "DELETE", "/players", None, None, true).await?;
@@ -860,6 +894,7 @@ mod tests {
                 base,
                 signer,
                 metadata,
+                ..
             } => {
                 assert_eq!(base, storage::ZONE_URL);
                 assert!(signer.is_none());
@@ -872,12 +907,36 @@ mod tests {
             Mode::File(_)
         ));
         match resolve_mode(&opts(&dir, Some("preview"))).unwrap() {
-            Mode::Http { base, signer, .. } => {
+            Mode::Http {
+                base,
+                signer,
+                bearer,
+                ..
+            } => {
                 assert_eq!(base, "http://127.0.0.1:1");
                 assert!(signer.is_none(), "the preview signs on its own");
+                assert_eq!(bearer, None, "no token was given for this preview");
             }
             Mode::File(_) => panic!("preview is an http mode"),
         }
+        // The run's token is sent to the address it was given for and to no
+        // other: another port of this machine is another program.
+        for (binding, sent) in [
+            ("run-token@127.0.0.1:1", Some("run-token")),
+            ("run-token@localhost:1", Some("run-token")),
+            ("run-token@127.0.0.1:2", None),
+            ("run-token@192.168.1.5:1", None),
+            ("run-token", None),
+            ("", None),
+        ] {
+            crate::set_test_env(crate::start::PREVIEW_TOKEN_ENV, binding);
+            let mode = resolve_mode(&opts(&dir, Some("preview"))).unwrap();
+            let Mode::Http { bearer, .. } = mode else {
+                panic!("preview is an http mode");
+            };
+            assert_eq!(bearer.as_deref(), sent, "{binding:?}");
+        }
+        crate::remove_test_env(crate::start::PREVIEW_TOKEN_ENV);
         crate::set_test_env(
             "DCL_PRIVATE_KEY",
             "0x0123456789012345678901234567890123456789012345678901234567890123",
@@ -902,11 +961,18 @@ mod tests {
         use axum::http::{HeaderMap, StatusCode, header};
         // (method, uri, confirm header present, body) per request the mock saw
         type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, bool, String)>>>;
+        let bearers: std::sync::Arc<std::sync::Mutex<Vec<Option<String>>>> = Default::default();
+        let bearer_log = bearers.clone();
         let seen: Seen = Default::default();
         let log = seen.clone();
         let app = axum::Router::new().fallback(
             move |method: axum::http::Method, uri: axum::http::Uri, headers: HeaderMap, body: String| {
                 let log = log.clone();
+                let bearer = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                bearer_log.lock().unwrap().push(bearer);
                 async move {
                     let path = uri.path().to_string();
                     log.lock().unwrap().push((
@@ -934,11 +1000,35 @@ mod tests {
         let mode = Mode::Http {
             base: base.clone(),
             signer: None,
+            bearer: None,
+            of_preview: false,
             metadata: SceneMetadata {
                 world: None,
                 parcel: "0,0".into(),
             },
         };
+        // A preview behind --public-url takes this machine's requests by the
+        // run's token: `--target preview` sends the one it was given.
+        let with_token = Mode::Http {
+            base: base.clone(),
+            signer: None,
+            bearer: Some("run-token".into()),
+            of_preview: true,
+            metadata: SceneMetadata {
+                world: None,
+                parcel: "0,0".into(),
+            },
+        };
+        let key = || ValueAction::Get { key: "k".into() };
+        value_action(&with_token, Scope::Scene, key())
+            .await
+            .unwrap();
+        value_action(&mode, Scope::Scene, key()).await.unwrap();
+        assert_eq!(
+            *bearers.lock().unwrap(),
+            [Some("Bearer run-token".to_string()), None]
+        );
+        seen.lock().unwrap().clear();
         let player = format!("0x{}", "AB".repeat(20));
         let got = value_action(
             &mode,
@@ -973,6 +1063,24 @@ mod tests {
                 .contains("refused the request (HTTP 403)"),
             "{refused}"
         );
+        // A service's refusal is about the wallet; a preview's is about where
+        // the request comes from and, behind a declared forward, the token.
+        let names_the_token = |refused: anyhow::Error| {
+            crate::ux::first_step(&refused)
+                .is_some_and(|step| step.contains(crate::start::PREVIEW_TOKEN_ENV))
+        };
+        assert!(!names_the_token(refused));
+        let by_a_preview = value_action(
+            &with_token,
+            Scope::Scene,
+            ValueAction::Get {
+                key: "forbidden".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(names_the_token(by_a_preview));
+        seen.lock().unwrap().pop();
         let page = value_action(
             &mode,
             Scope::Scene,

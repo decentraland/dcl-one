@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 mod play_embed_select;
 
 fn main() -> Result<()> {
+    require_static_c_runtime();
     // The one proto source, library/protocol/proto, through DCL_ONE_ROOT (root .cargo/config.toml).
     println!("cargo:rerun-if-env-changed=DCL_ONE_ROOT");
     let include = PathBuf::from(std::env::var("DCL_ONE_ROOT").expect("DCL_ONE_ROOT"))
@@ -26,6 +27,41 @@ fn main() -> Result<()> {
     generate_skills_embed()?;
     generate_play_embed()?;
     Ok(())
+}
+
+/// What the linker is handed for an executable that would import the C runtime: a file that
+/// does not exist, so the link stops and the linker's error names it.
+const NEEDS_CRT_STATIC: &str =
+    "dcl-scene-cli-must-link-the-C-runtime-statically--unset-RUSTFLAGS-or-add-crt-static.lib";
+
+/// A Windows build with the Microsoft toolchain must link the C runtime statically (the root
+/// .cargo/config.toml sets `+crt-static`): a clean Windows has no VCRUNTIME140.dll, and the
+/// executable would exit 0xC0000135 there before printing anything. An exported RUSTFLAGS
+/// replaces the config's flags. A build without the flag is told so, and its executables do
+/// not link. A build that links none (`cargo check`, `cargo clippy`) goes on.
+fn require_static_c_runtime() {
+    println!("cargo:rerun-if-env-changed=RUSTFLAGS");
+    println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    if static_c_runtime_missing(
+        &var("CARGO_CFG_TARGET_OS"),
+        &var("CARGO_CFG_TARGET_ENV"),
+        &var("CARGO_CFG_TARGET_FEATURE"),
+    ) {
+        println!(
+            "cargo:warning=dcl-scene-cli for Windows must be built with -C \
+             target-feature=+crt-static, or it does not start on a Windows without the Visual \
+             C++ runtime: its executables will not link. The root .cargo/config.toml sets the \
+             flag; an exported RUSTFLAGS replaces that: unset RUSTFLAGS, or add the flag to it"
+        );
+        println!("cargo:rustc-link-arg-bins={NEEDS_CRT_STATIC}");
+    }
+}
+
+fn static_c_runtime_missing(target_os: &str, target_env: &str, target_features: &str) -> bool {
+    target_os == "windows"
+        && target_env == "msvc"
+        && !target_features.split(',').any(|f| f == "crt-static")
 }
 
 /// The packaged web explorer `start` serves at `/play/` (src/play_embed.rs).
@@ -355,28 +391,26 @@ fn generate_abgen_embed() -> Result<()> {
 
     let blob_dir = out_dir.join("abgen-embed");
     std::fs::create_dir_all(&blob_dir)?;
-    let mut hash: u64 = 0xcbf29ce484222325;
-    let mut code = String::from(
-        "/// (path relative to the extraction root, deflate stream, uncompressed length)\npub static FILES: &[(&str, &[u8], usize)] = &[\n",
-    );
+    // The files as src/abgen_embed.rs unpacks them: path, size, SHA-256,
+    // executable or not; and the deflate stream of each, in that order.
+    let (mut files, mut packed) = (String::new(), String::new());
     for (i, rel) in rels.iter().enumerate() {
         let abs = dir.join(rel);
         println!("cargo:rerun-if-changed={}", abs.display());
         let raw = std::fs::read(&abs)?;
-        fnv1a64(&mut hash, rel.as_bytes());
-        fnv1a64(&mut hash, &raw);
         let blob = blob_dir.join(format!("{i}.z"));
         std::fs::write(&blob, deflate(&raw))?;
-        code.push_str(&format!(
-            "    ({rel:?}, include_bytes!({:?}), {}),\n",
-            blob.display().to_string(),
-            raw.len()
+        let executable = *rel == bin_name || rel.starts_with("bin/") || rel.starts_with("lib/");
+        files.push_str(&embedded_entry(rel, &raw, executable));
+        packed.push_str(&format!(
+            "    include_bytes!({:?}),\n",
+            blob.display().to_string()
         ));
     }
-    code.push_str("];\n");
-    code.push_str(&format!("pub const BIN_NAME: &str = {bin_name:?};\n"));
-    code.push_str(&format!("pub const VERSION: &str = {version:?};\n"));
-    code.push_str(&format!("pub const TAG: &str = \"{hash:016x}\";\n"));
+    let code = format!(
+        "/// The files of the embedded abgen: path below the root, size, SHA-256, executable or not.\npub static FILES: &[crate::private_cache::Entry] = &[\n{files}];\n/// The deflate stream of each, in the order of FILES.\nstatic PACKED: &[&[u8]] = &[\n{packed}];\npub const BIN_NAME: &str = {bin_name:?};\npub const VERSION: &str = {version:?};\n/// The folder they are unpacked into: the version and a hash of that list.\npub const KEY: &str = {:?};\n",
+        embedded_key(&version, &files)
+    );
     std::fs::write(&dest, code)
 }
 
@@ -946,30 +980,24 @@ fn generate_livekit_embed() -> Result<()> {
         }
     };
 
-    let mut code = String::new();
-    match bin_path {
+    // The one file as src/livekit_embed.rs unpacks it: name, size, SHA-256.
+    let (files, packed) = match bin_path {
         Some(p) => {
             println!("cargo:rerun-if-changed={}", p.display());
             let raw = std::fs::read(&p)?;
-            let mut hash: u64 = 0xcbf29ce484222325;
-            fnv1a64(&mut hash, &raw);
             let blob = out_dir.join("livekit-server.z");
             std::fs::write(&blob, deflate(&raw))?;
-            code.push_str(&format!(
-                "/// The deflated livekit-server executable, empty when this build embeds none.\npub static PACKED: &[u8] = include_bytes!({:?});\n",
-                blob.display().to_string()
-            ));
-            code.push_str(&format!("pub const RAW_LEN: usize = {};\n", raw.len()));
-            code.push_str(&format!("pub const TAG: &str = \"{hash:016x}\";\n"));
+            (
+                embedded_entry(bin_name, &raw, true),
+                format!("include_bytes!({:?})", blob.display().to_string()),
+            )
         }
-        None => {
-            code.push_str("/// The deflated livekit-server executable, empty when this build embeds none.\npub static PACKED: &[u8] = &[];\n");
-            code.push_str("pub const RAW_LEN: usize = 0;\n");
-            code.push_str("pub const TAG: &str = \"none\";\n");
-        }
-    }
-    code.push_str(&format!("pub const BIN_NAME: &str = {bin_name:?};\n"));
-    code.push_str(&format!("pub const VERSION: &str = {version:?};\n"));
+        None => (String::new(), "&[]".to_string()),
+    };
+    let code = format!(
+        "/// The embedded livekit-server, one executable: name, size, SHA-256. Empty when this build embeds none.\npub static FILES: &[crate::private_cache::Entry] = &[\n{files}];\n/// Its deflate stream.\nstatic PACKED: &[u8] = {packed};\npub const BIN_NAME: &str = {bin_name:?};\npub const VERSION: &str = {version:?};\n/// The folder it is unpacked into: the version and a hash of that entry.\npub const KEY: &str = {:?};\n",
+        embedded_key(&version, &files)
+    );
     std::fs::write(&dest, code)
 }
 

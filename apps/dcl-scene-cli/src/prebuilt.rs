@@ -251,6 +251,7 @@ async fn bundle_chunk(
             tsconfig: tsconfig.to_path_buf(),
             aliases,
             externals,
+            unchecked: false,
         },
     )
     .await

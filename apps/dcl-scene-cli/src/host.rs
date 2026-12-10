@@ -28,14 +28,28 @@ pub struct Isolate {
 
 /// Spawns the built scene's server isolate; the harness reconnects until the
 /// door answers, so the preview may still be binding when this returns.
-pub fn spawn_isolate(root: &Path, preview: &str, room: &str) -> Result<Isolate> {
+/// `token`: the run's token of that preview, which the harness sends with
+/// every request to that address and to no other
+/// ([`crate::start::PREVIEW_TOKEN_ENV`]); a preview behind `--public-url`
+/// answers its door and its storage to no other request.
+pub fn spawn_isolate(
+    root: &Path,
+    preview: &str,
+    room: &str,
+    token: Option<&str>,
+) -> Result<Isolate> {
     let node = crate::build::require_node(
         "the authoritative-server isolate",
         "the host runs the scene under node",
     )?;
     crate::scene::write_driver(root, "host-storage.mjs", HOST_STORAGE_TEMPLATE)?;
     let harness = crate::scene::write_driver(root, "host-runtime.mjs", HOST_TEMPLATE)?;
-    let mut child = tokio::process::Command::new(&node)
+    let mut command = tokio::process::Command::new(&node);
+    match token.and_then(|token| crate::start::binding_for(token, preview)) {
+        Some(binding) => command.env(crate::start::PREVIEW_TOKEN_ENV, binding),
+        None => command.env_remove(crate::start::PREVIEW_TOKEN_ENV),
+    };
+    let mut child = command
         .arg(&harness)
         .arg(root)
         .arg(door_url(preview, room))
@@ -114,7 +128,8 @@ pub async fn host(opts: &HostOptions) -> Result<()> {
         opts.preview.trim_end_matches('/'),
         crate::storage::DB_FILE
     ));
-    let mut isolate = spawn_isolate(&project.root, &opts.preview, &opts.room)?;
+    let token = crate::start::bearer_for(&opts.preview);
+    let mut isolate = spawn_isolate(&project.root, &opts.preview, &opts.room, token.as_deref())?;
     let status = isolate
         .child
         .wait()

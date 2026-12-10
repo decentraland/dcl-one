@@ -321,6 +321,21 @@ async fn the_host_door_stays_shut_to_a_tunnel_visitor() {
             .is_err(),
         "a tunnel visitor opened the host door"
     );
+    // A proxy on this machine connects from the loopback address for a client
+    // that is anywhere: its own `Host`, or its forwarding header, says so.
+    for (name, value) in [
+        ("host", "preview.example"),
+        ("x-forwarded-for", "203.0.113.7"),
+    ] {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let url = format!("ws://{preview_addr}/mini-comms/room-1/host");
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert(name, value.parse().unwrap());
+        assert!(
+            tokio_tungstenite::connect_async(request).await.is_err(),
+            "a proxy's client opened the host door ({name}: {value})"
+        );
+    }
 
     let signer = common::wallet::random_wallet();
     let mut visitor = connect_ws(&format!("{ws_url}/mini-comms/room-1"), "rfc5").await;

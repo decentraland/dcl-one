@@ -304,16 +304,427 @@ fn g6_missing_node_modules() {
         "--skip-install writes no node_modules"
     );
 
+    // A build that restores node_modules does it without a line: the scene builds, and
+    // where its SDK came from is not the creator's concern. --verbose says it.
     let out = run(&["build", "--dir", &dir], &[]);
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        stderr_of(&out)
+    );
+    assert!(!printed.contains("vendored SDK"), "{printed}");
+    std::fs::remove_dir_all(f.path().join("node_modules")).unwrap();
+    let out = run(&["build", "--dir", &dir, "--verbose"], &[]);
     assert!(
         String::from_utf8_lossy(&out.stdout).contains("restored it from the vendored SDK"),
-        "a build that restores node_modules says so"
+        "a verbose build that restores node_modules says so"
     );
     assert!(
         f.path()
             .join("node_modules/@dcl/sdk/package.json")
             .is_file()
     );
+
+    // A package.json that asks for another @dcl/sdk: the build that restores
+    // node_modules names both, without --verbose and under --json too (on
+    // stderr there). The next build restores nothing and says nothing.
+    f.write(
+        "package.json",
+        r#"{ "devDependencies": { "@dcl/sdk": "7.1.0" } }"#,
+    );
+    for flags in [&[][..], &["--json"][..]] {
+        std::fs::remove_dir_all(f.path().join("node_modules")).unwrap();
+        let out = run(&[&["build", "--dir", &dir][..], flags].concat(), &[]);
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            stderr_of(&out)
+        );
+        let named: Vec<&str> = printed
+            .lines()
+            .filter(|line| line.contains("@dcl/sdk 7.1.0"))
+            .collect();
+        assert_eq!(named.len(), 1, "{flags:?}: {printed}");
+        assert!(named[0].contains("vendored SDK"), "{}", named[0]);
+    }
+    let out = run(&["build", "--dir", &dir], &[]);
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        stderr_of(&out)
+    );
+    assert!(!printed.contains("@dcl/sdk 7.1.0"), "{printed}");
+
+    // The compiler's own report gives the cause. On the vendored SDK, a
+    // system module that this SDK version does not declare: the headline
+    // names it, and the first step removes node_modules before the install,
+    // which brings the SDK package.json asks for.
+    let failed = |index: &str| -> (String, String) {
+        f.write("src/index.ts", index);
+        let out = run(&["build", "--dir", &dir], &[]);
+        let err = stderr_of(&out);
+        assert!(!out.status.success(), "{err}");
+        let headline = err.lines().find(|line| line.starts_with("Error:"));
+        let step = err.lines().find(|line| line.contains("try:"));
+        (
+            headline.unwrap_or_default().to_string(),
+            step.unwrap_or_default().to_string(),
+        )
+    };
+    let storage = "import * as storage from '~system/SceneStorage'\nexport function main() { console.log(storage) }\n";
+    let (headline, step) = failed(storage);
+    assert!(headline.contains("type check failed"), "{headline}");
+    assert!(
+        headline.contains("does not have ~system/SceneStorage"),
+        "{headline}"
+    );
+    assert!(
+        step.contains("remove node_modules, then run npm install, then build again"),
+        "{step}"
+    );
+    assert!(
+        step.contains("package.json asks for @dcl/sdk 7.1.0"),
+        "{step}"
+    );
+    // A scaffold asks for the vendored version itself: an install of that
+    // version has the same modules, so the step names no install command.
+    let vendored = std::fs::read_to_string(f.path().join("node_modules/@dcl/sdk/package.json"));
+    let vendored: serde_json::Value = serde_json::from_str(&vendored.unwrap()).unwrap();
+    let vendored = vendored["version"].as_str().unwrap().to_string();
+    f.write(
+        "package.json",
+        &format!(r#"{{ "devDependencies": {{ "@dcl/sdk": "{vendored}" }} }}"#),
+    );
+    let (headline, step) = failed(storage);
+    assert!(headline.contains(&vendored), "{headline}");
+    assert!(
+        step.contains("install the @dcl/sdk build this scene was written for"),
+        "{step}"
+    );
+    assert!(!step.contains("npm install"), "{step}");
+    // A part of an install that the copy does not declare.
+    let (headline, step) = failed(
+        "import * as number from '@dcl/ecs/dist/components/component-number'\nexport function main() { console.log(number) }\n",
+    );
+    assert!(
+        headline.contains(
+            "the @dcl/sdk in node_modules does not have @dcl/ecs/dist/components/component-number"
+        ),
+        "{headline}"
+    );
+    assert!(
+        step.contains("remove node_modules, then run npm install"),
+        "{step}"
+    );
+    // A system module the copy declares, which this tsconfig.json does not
+    // load: the cause is the file, and the step, followed, builds.
+    let runtime = "import * as runtime from '~system/Runtime'\nexport function main() { console.log(runtime) }\n";
+    let (headline, step) = failed(runtime);
+    assert!(
+        headline.contains("tsconfig.json does not load the types"),
+        "{headline}"
+    );
+    assert!(headline.contains("~system/Runtime"), "{headline}");
+    assert!(
+        step.contains(r#"add "extends": "@dcl/sdk/types/tsconfig.ecs7.json" to tsconfig.json"#),
+        "{step}"
+    );
+    f.write(
+        "tsconfig.json",
+        r#"{"extends":"@dcl/sdk/types/tsconfig.ecs7.json","compilerOptions":{}}"#,
+    );
+    let out = run(&["build", "--dir", &dir], &[]);
+    assert!(out.status.success(), "{}", stderr_of(&out));
+
+    // With the SDK's settings, which are strict, a package the copy holds as
+    // JavaScript alone is an error (TS7016), and the copy is its cause.
+    let (headline, step) =
+        failed("import * as rpc from '@dcl/rpc'\nexport function main() { console.log(rpc) }\n");
+    assert!(
+        headline.contains("the @dcl/sdk in node_modules does not have the types of @dcl/rpc"),
+        "{headline}"
+    );
+    assert!(
+        step.contains("remove node_modules, then run npm install"),
+        "{step}"
+    );
+}
+
+/// A type re-exported by name builds, and the names the bundler exported as
+/// undefined make one line: under `--verbose` for a build that type-checks,
+/// in every mode for one that skips the check, where nothing else reports a
+/// value that is missing.
+#[test]
+fn g6b_a_type_re_exported_by_name_builds_and_the_names_make_one_line() {
+    let f = Fixture::new("g6b");
+    f.write("scene.json", SCENE_OK);
+    f.write("tsconfig.json", TSCONFIG);
+    f.write(
+        "src/shapes.ts",
+        "export interface Shape { sides: number }\nexport interface Edge { length: number }\nexport const square = { sides: 4 }\n",
+    );
+    f.write(
+        "src/lib.ts",
+        "export { Shape, Edge, square } from './shapes'\n",
+    );
+    f.write(
+        "src/index.ts",
+        "import { square } from './lib'\nexport function main() { console.log(square.sides) }\n",
+    );
+    let dir = f.dir_arg();
+    let printed =
+        |out: &Output| format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr_of(out));
+    let naming = |text: &str, name: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.contains(name));
+        lines.map(str::to_string).collect()
+    };
+
+    let out = run(&["build", "--dir", &dir], &[]);
+    let checked = printed(&out);
+    assert!(out.status.success(), "{checked}");
+    assert!(naming(&checked, "Shape").is_empty(), "{checked}");
+    let out = run(&["build", "--dir", &dir, "--verbose"], &[]);
+    let verbose = printed(&out);
+    let named = naming(&verbose, "Shape");
+    assert_eq!(named.len(), 1, "{verbose}");
+    assert!(named[0].contains("Edge"), "{}", named[0]);
+
+    let out = run(&["build", "--dir", &dir, "--skip-type-check"], &[]);
+    let unchecked = printed(&out);
+    assert!(out.status.success(), "{unchecked}");
+    let named = naming(&unchecked, "Shape");
+    assert_eq!(named.len(), 1, "{unchecked}");
+    assert!(named[0].contains("Edge"), "{}", named[0]);
+    assert!(named[0].contains("type check"), "{}", named[0]);
+    for text in [&checked, &verbose, &unchecked] {
+        assert!(
+            !text.contains("shimmed") && !text.contains("SHIMMED_EXPORT"),
+            "{text}"
+        );
+    }
+
+    // A run with no narration prints the line too, on stderr: with no type
+    // check nothing else names what was exported as undefined.
+    let out = run(
+        &["build", "--dir", &dir, "--skip-type-check", "--json"],
+        &[],
+    );
+    assert!(out.status.success(), "{}", printed(&out));
+    let named = naming(&stderr_of(&out), "Shape");
+    assert_eq!(named.len(), 1, "{}", printed(&out));
+    assert!(named[0].contains("src/shapes.ts"), "{}", named[0]);
+    let document = String::from_utf8_lossy(&out.stdout);
+    assert!(!document.contains("exported as undefined"), "{document}");
+    let out = run(&["build", "--dir", &dir, "--json"], &[]);
+    assert!(
+        naming(&printed(&out), "Shape").is_empty(),
+        "{}",
+        printed(&out)
+    );
+
+    // A value its module does not export, which the type check is told not
+    // to look at: the bundler stops the build on it, checked or not, and
+    // writes nothing as undefined.
+    f.write(
+        "src/index.ts",
+        "// @ts-ignore\nimport { square, circle } from './shapes'\nexport function main() { console.log(square.sides, circle) }\n",
+    );
+    for args in [
+        vec!["build", "--dir", &dir],
+        vec!["build", "--dir", &dir, "--skip-type-check"],
+    ] {
+        let out = run(&args, &[]);
+        let stopped = printed(&out);
+        assert!(!out.status.success(), "{stopped}");
+        assert!(stopped.contains("[MISSING_EXPORT]"), "{stopped}");
+        assert!(stopped.contains("\"circle\""), "{stopped}");
+        assert!(!stopped.contains("exported as undefined"), "{stopped}");
+    }
+}
+
+/// A scene on its own install: an `@dcl/sdk` with sources, without `players`,
+/// `platform` or `text-codec`, and the packages the SDK chunk is built from.
+/// `packs_imports` is what the installed `@dcl/asset-packs` imports of the SDK;
+/// its `dist/events.js` holds one module-level value, marked `EVENTS_COPY`.
+fn older_sdk_scene(f: &Fixture, packs_imports: &str, editor_scene: bool) {
+    f.write("scene.json", SCENE_OK);
+    f.write("tsconfig.json", TSCONFIG);
+    f.write(
+        "src/index.ts",
+        "export function main() { console.log('scene main') }\n",
+    );
+    let module = |rel: &str, code: &str| f.write(&format!("node_modules/{rel}"), code);
+    module(
+        "@dcl/sdk/package.json",
+        r#"{"name":"@dcl/sdk","version":"7.23.1"}"#,
+    );
+    for file in [
+        "index.js",
+        "ecs.js",
+        "math.js",
+        "react-ecs.js",
+        "composite-provider.js",
+        "observables.js",
+        "message-bus.js",
+        "internal/Observable.js",
+    ] {
+        module(&format!("@dcl/sdk/{file}"), "export const engine = {}\n");
+    }
+    for file in [
+        "@dcl/ecs/index.js",
+        "@dcl/ecs/dist/components/index.js",
+        "@dcl/ecs/dist/components/component-number.js",
+        "@dcl/ecs/dist/serialization/ByteBuffer.js",
+        "@dcl/ecs/dist/systems/crdt/index.js",
+        "@dcl/ecs-math/index.js",
+        "@dcl/ecs-math/dist/Matrix.js",
+        "@dcl/ecs-math/dist/Plane.js",
+        "@dcl/react-ecs/index.js",
+        "react/index.js",
+    ] {
+        module(file, "export const stub = 1\n");
+    }
+    module(
+        "@dcl/asset-packs/package.json",
+        r#"{"name":"@dcl/asset-packs","version":"2.15.2","main":"dist/definitions.js"}"#,
+    );
+    module(
+        "@dcl/asset-packs/dist/events.js",
+        "const actions = new Map([['EVENTS_COPY', 1]])\nexport function getActionEvents(entity) { return actions.get(entity) }\n",
+    );
+    module(
+        "@dcl/asset-packs/dist/definitions.js",
+        "export { getActionEvents } from './events'\n",
+    );
+    module(
+        "@dcl/asset-packs/dist/scene-entrypoint.js",
+        &format!(
+            "{packs_imports}import {{ getActionEvents }} from './events'\nexport function initAssetPacks(engine) {{ return getActionEvents(engine) }}\n"
+        ),
+    );
+    module(
+        "@dcl/sdk-commands/dist/logic/runtime-script.js",
+        "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\nexports.runScripts = runScripts;\nconst asset_packs_1 = require(\"@dcl/asset-packs\");\nfunction getScriptInstance() { return null }\nfunction getScriptInstancesByPath() { return [] }\nfunction getAllScriptInstances() { return [] }\nfunction callScriptMethod() {}\nfunction runScripts(engine, scripts) { return (0, asset_packs_1.getActionEvents)(engine) }\n",
+    );
+    if editor_scene {
+        f.write(
+            "assets/scene/main.composite",
+            r#"{"version":1,"components":[{"name":"asset-packs::Actions","data":{}}]}"#,
+        );
+    }
+}
+
+fn events_copies(f: &Fixture) -> usize {
+    let chunks = ["bin/index.js", "bin/sdk-runtime.js", "bin/scene.js"];
+    let copies = chunks.iter().map(|chunk| {
+        let code = std::fs::read_to_string(f.path().join(chunk)).unwrap_or_default();
+        code.matches("EVENTS_COPY").count()
+    });
+    copies.sum()
+}
+
+/// An editor scene on @dcl/sdk 7.23 with the asset-packs published beside it,
+/// which imports nothing that SDK lacks: the SDK chunk is built from the
+/// modules the SDK has, and the build holds one copy of asset-packs. The
+/// script runtime of the SDK chunk and the scene's `initAssetPacks` meet in
+/// the state of `dist/events.js`, so a second copy in the scene chunk would
+/// leave a script's action callback with no listener.
+#[test]
+fn g6c_an_older_sdk_builds_with_one_copy_of_asset_packs() {
+    let f = Fixture::new("g6c");
+    older_sdk_scene(&f, "import { engine } from '@dcl/sdk/ecs'\n", true);
+    let dir = f.dir_arg();
+    let cache = f.path().join("cache").display().to_string();
+    let envs = [("XDG_CACHE_HOME", cache.as_str())];
+    // The composite is read for the entrypoint only: main.crdt is the
+    // inspector's to write, and this tree has none.
+    let args = [
+        "build",
+        "--dir",
+        &dir,
+        "--skip-type-check",
+        "--ignoreComposite",
+    ];
+    let out = run(&args, &envs);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        stderr_of(&out)
+    );
+    assert!(out.status.success(), "{text}");
+    let sdk = std::fs::read_to_string(f.path().join("bin/sdk-runtime.js")).unwrap();
+    assert!(!sdk.contains("@dcl/sdk/players"), "a key this SDK lacks");
+    assert!(
+        sdk.contains("EVENTS_COPY"),
+        "asset-packs is in the SDK chunk"
+    );
+    let scene = std::fs::read_to_string(f.path().join("bin/scene.js")).unwrap();
+    assert!(
+        scene.contains("@dcl/asset-packs/dist/scene-entrypoint"),
+        "{scene}"
+    );
+    assert_eq!(events_copies(&f), 1, "{text}");
+}
+
+/// A current asset-packs beside that SDK imports `@dcl/sdk/text-codec`, which
+/// the SDK lacks. A scene that does not use asset-packs builds without it; one
+/// that does is stopped with the module named, and no chunk asks the loader
+/// for a module that is not there.
+#[test]
+fn g6d_asset_packs_that_needs_a_module_the_sdk_lacks() {
+    let f = Fixture::new("g6d");
+    let imports =
+        "import { engine } from '@dcl/sdk/ecs'\nimport { encode } from '@dcl/sdk/text-codec'\n";
+    older_sdk_scene(&f, imports, false);
+    let dir = f.dir_arg();
+    let cache = f.path().join("cache").display().to_string();
+    let envs = [("XDG_CACHE_HOME", cache.as_str())];
+    let printed =
+        |out: &Output| format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr_of(out));
+
+    let out = run(&["build", "--dir", &dir, "--skip-type-check"], &envs);
+    assert!(out.status.success(), "{}", printed(&out));
+    assert_eq!(events_copies(&f), 0, "the scene does not use it");
+    let saved = std::fs::read_to_string(f.path().join("bin/scene.js")).unwrap();
+
+    for (what, index, composite) in [
+        (
+            "the scene imports it",
+            "import { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'\nexport function main() { initAssetPacks({}) }\n",
+            false,
+        ),
+        (
+            "an editor scene",
+            "export function main() { console.log('scene main') }\n",
+            true,
+        ),
+    ] {
+        f.write("src/index.ts", index);
+        if composite {
+            f.write(
+                "assets/scene/main.composite",
+                r#"{"version":1,"components":[{"name":"asset-packs::Actions","data":{}}]}"#,
+            );
+        }
+        let args = [
+            "build",
+            "--dir",
+            &dir,
+            "--skip-type-check",
+            "--ignoreComposite",
+        ];
+        let out = run(&args, &envs);
+        let stopped = printed(&out);
+        assert!(!out.status.success(), "{what}: {stopped}");
+        assert!(
+            stopped.contains("@dcl/asset-packs 2.15.2"),
+            "{what}: {stopped}"
+        );
+        assert!(stopped.contains("@dcl/sdk/text-codec"), "{what}: {stopped}");
+        assert!(stopped.contains("@dcl/sdk 7.23.1"), "{what}: {stopped}");
+        let scene = std::fs::read_to_string(f.path().join("bin/scene.js")).unwrap();
+        assert_eq!(scene, saved, "{what}: the last scene chunk stays");
+    }
 }
 
 #[test]
@@ -593,7 +1004,8 @@ fn g23_tunnel_url_invalid() {
 }
 
 /// pids of every abgen running out of `root`, which is one preview server's
-/// private TMPDIR — so the answer is that server's sidecars and nobody else's.
+/// private cache directory (the embedded abgen is unpacked below it) — so the
+/// answer is that server's sidecars and nobody else's.
 #[cfg(unix)]
 fn sidecars_under(root: &Path) -> Vec<i32> {
     let needle = root.to_string_lossy().into_owned();
@@ -612,8 +1024,8 @@ fn sidecars_under(root: &Path) -> Vec<i32> {
 fn g24_tunnel_unreachable_warns_and_keeps_serving() {
     let f = Fixture::new("g24");
     f.write("scene.json", SCENE_OK);
-    let tmpdir = f.path().join("tmp");
-    std::fs::create_dir_all(&tmpdir).unwrap();
+    let cache = f.path().join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
     let dir = f.dir_arg();
     let mut cmd = cli(
         &[
@@ -629,7 +1041,7 @@ fn g24_tunnel_unreachable_warns_and_keeps_serving() {
         ],
         &[],
     );
-    cmd.env("TMPDIR", &tmpdir);
+    cmd.env("XDG_CACHE_HOME", &cache);
     let mut child = cmd.spawn().unwrap();
     let mut out = Tail::spawn(child.stdout.take().unwrap());
     let mut err = Tail::spawn(child.stderr.take().unwrap());
@@ -655,13 +1067,13 @@ fn g24_tunnel_unreachable_warns_and_keeps_serving() {
 
     #[cfg(unix)]
     let sidecars = {
-        let pids = sidecars_under(&tmpdir);
+        let pids = sidecars_under(&cache);
         assert!(
             !pids.is_empty(),
             "no abgen sidecar under {}: the orphan check below would assert nothing. \
              If `start` legitimately stopped spawning one, delete this block on purpose.\n\
              stdout: {}",
-            tmpdir.display(),
+            cache.display(),
             out.text()
         );
         pids
@@ -674,13 +1086,13 @@ fn g24_tunnel_unreachable_warns_and_keeps_serving() {
     #[cfg(unix)]
     {
         let gone = common::wait::until_blocking(Duration::from_secs(20), || {
-            sidecars_under(&tmpdir).is_empty().then_some(())
+            sidecars_under(&cache).is_empty().then_some(())
         });
         assert!(
             gone.is_some(),
             "abgen {:?} outlived the preview server it belongs to (still {:?} after SIGTERM)",
             sidecars,
-            sidecars_under(&tmpdir)
+            sidecars_under(&cache)
         );
     }
 
@@ -696,6 +1108,103 @@ fn g24_tunnel_unreachable_warns_and_keeps_serving() {
     assert!(err.contains("--tunnel help"), "stderr: {err}");
     assert!(!err.contains('\u{1b}'), "ANSI leaked\nstderr: {err}");
     assert!(!err.contains("os error"), "os error leaked\nstderr: {err}");
+}
+
+/// A cache directory that cannot hold the embedded abgen and livekit-server
+/// (here: one other users can write) does not end `start`: each is unpacked
+/// into the run's temporary folder and says so in one line that names the
+/// directory, which nothing is written to.
+#[cfg(unix)]
+#[test]
+fn g24b_an_unusable_cache_directory_does_not_end_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("g24b");
+    f.write("scene.json", SCENE_OK);
+    let refused = f.path().join("cache/dcl-scene-cli");
+    std::fs::create_dir_all(&refused).unwrap();
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let dir = f.dir_arg();
+    let args = ["start", "--dir", &dir, "--port", "0", "--skip-build"];
+    let mut cmd = cli(&[&args[..], &["--no-watch"]].concat(), &[]);
+    cmd.env("XDG_CACHE_HOME", f.path().join("cache"));
+    let mut child = cmd.spawn().unwrap();
+    let mut out = Tail::spawn(child.stdout.take().unwrap());
+    let mut err = Tail::spawn(child.stderr.take().unwrap());
+
+    let ready = out.wait_for("Preview server ready", CHILD_TIMEOUT);
+    let exited = child.try_wait().unwrap();
+    terminate(&mut child);
+    let err = String::from_utf8_lossy(&err.finish()).into_owned();
+    let out = String::from_utf8_lossy(&out.finish()).into_owned();
+    assert!(
+        ready && exited.is_none(),
+        "the preview did not come up (exit: {exited:?})\nstdout: {out}\nstderr: {err}"
+    );
+    let why = format!("{} can be written by other users", refused.display());
+    let printed = format!("{out}{err}");
+    let said: Vec<&str> = printed.lines().filter(|line| line.contains(&why)).collect();
+    let about = |tool: &str| said.iter().filter(|line| line.contains(tool)).count();
+    assert_eq!(about("abgen"), 1, "one line about abgen\n{printed}");
+    if dcl_scene_cli::livekit_embed::present() {
+        assert_eq!(about("livekit-server"), 1, "{printed}");
+    }
+    assert!(!err.contains("Error:"), "stderr: {err}");
+    assert_eq!(std::fs::read_dir(&refused).unwrap().count(), 0);
+}
+
+/// With no folder to be had at all (the cache directory is refused and the
+/// temp directory is not there), `start` still comes up: each tool gets one
+/// line that says what is off or what runs in its place, with the cause.
+#[cfg(unix)]
+#[test]
+fn g24c_no_folder_at_all_does_not_end_start_either() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("g24c");
+    f.write("scene.json", SCENE_OK);
+    let refused = f.path().join("cache/dcl-scene-cli");
+    std::fs::create_dir_all(&refused).unwrap();
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let dir = f.dir_arg();
+    let args = ["start", "--dir", &dir, "--port", "0", "--skip-build"];
+    let mut cmd = cli(&[&args[..], &["--no-watch"]].concat(), &[]);
+    cmd.env("XDG_CACHE_HOME", f.path().join("cache"));
+    cmd.env("TMPDIR", f.path().join("no-such-folder"));
+    cmd.env_remove("ABGEN_BIN");
+    cmd.env_remove(dcl_scene_cli::livekit_server::BIN_ENV);
+    let mut child = cmd.spawn().unwrap();
+    let mut out = Tail::spawn(child.stdout.take().unwrap());
+    let mut err = Tail::spawn(child.stderr.take().unwrap());
+
+    let ready = out.wait_for("Preview server ready", CHILD_TIMEOUT);
+    let exited = child.try_wait().unwrap();
+    terminate(&mut child);
+    let err = String::from_utf8_lossy(&err.finish()).into_owned();
+    let out = String::from_utf8_lossy(&out.finish()).into_owned();
+    assert!(
+        ready && exited.is_none(),
+        "the preview did not come up (exit: {exited:?})\nstdout: {out}\nstderr: {err}"
+    );
+    let why = format!("{} can be written by other users", refused.display());
+    let said: Vec<&str> = err.lines().filter(|line| line.contains(&why)).collect();
+    let about = |tool: &str, off: &str| {
+        let lines = said.iter().filter(|line| line.contains(tool));
+        let lines: Vec<_> = lines.collect();
+        assert_eq!(lines.len(), 1, "one line about {tool}\nstderr: {err}");
+        let on_path = format!("PATH has no {tool}");
+        let stands_in = lines[0].contains("in its place");
+        assert!(
+            stands_in || (lines[0].starts_with(off) && lines[0].contains(&on_path)),
+            "{}",
+            lines[0]
+        );
+    };
+    about("abgen", "asset bundles off");
+    if dcl_scene_cli::livekit_embed::present() {
+        about("livekit-server", "voice off");
+    }
+    assert!(!err.contains("Error:"), "stderr: {err}");
+    assert_eq!(std::fs::read_dir(&refused).unwrap().count(), 0);
+    assert!(!f.path().join("no-such-folder").exists());
 }
 
 #[test]
@@ -945,4 +1454,61 @@ fn t6_type_error_framing_and_skip_tip() {
     let out = run(&args, &[]);
     assert_contract(&out, f.path(), "type check failed");
     assert!(stderr_of(&out).contains("--skip-type-check"));
+}
+
+/// What `start` listens on is what its options ask for: a plain `start`
+/// takes no connection on this machine's LAN address, and `--lan` answers a
+/// request for it.
+#[cfg(unix)]
+#[test]
+fn g33_a_plain_start_does_not_answer_the_lan_address_and_lan_does() {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream, UdpSocket};
+    // The address a packet to another network would leave from: none is sent.
+    let routed = UdpSocket::bind(("0.0.0.0", 0)).and_then(|socket| {
+        socket.connect(("192.0.2.1", 9))?;
+        socket.local_addr()
+    });
+    let lan = match routed {
+        Ok(addr) if !addr.ip().is_loopback() && !addr.ip().is_unspecified() => addr.ip(),
+        other => {
+            let detail = format!("the route out of this machine gives {other:?}");
+            return common::testgate::unavailable("a LAN address on this machine", &detail)
+                .unwrap_or(());
+        }
+    };
+    for (flags, answers) in [(&[][..], false), (&["--lan"][..], true)] {
+        let f = Fixture::new("g33");
+        f.write("scene.json", SCENE_OK);
+        let dir = f.dir_arg();
+        let common = ["start", "--dir", &dir, "--port", "0", "--skip-build"];
+        let quiet = ["--no-watch", "--no-livekit", "--no-asset-bundles"];
+        let mut child = cli(&[&common[..], &quiet[..], flags].concat(), &[])
+            .spawn()
+            .unwrap();
+        let out = Tail::spawn(child.stdout.take().unwrap());
+        let ready = out.wait_for("Preview server ready", CHILD_TIMEOUT)
+            && out.wait_for("Local:", CHILD_TIMEOUT);
+        let text = out.text();
+        let port: Option<u16> = text.lines().find_map(|line| {
+            let local = line.trim().strip_prefix("Local:")?.trim();
+            local.strip_prefix("http://127.0.0.1:")?.trim().parse().ok()
+        });
+        let about = |ip| -> Option<String> {
+            let to = SocketAddr::new(ip, port?);
+            let mut socket = TcpStream::connect_timeout(&to, Duration::from_secs(3)).ok()?;
+            let request = format!("GET /about HTTP/1.0\r\nHost: {to}\r\n\r\n");
+            socket.write_all(request.as_bytes()).ok()?;
+            let mut answer = String::new();
+            socket.read_to_string(&mut answer).ok()?;
+            answer.split_whitespace().nth(1).map(str::to_string)
+        };
+        let on_loopback = about(std::net::Ipv4Addr::LOCALHOST.into());
+        let on_lan = about(lan);
+        terminate(&mut child);
+        assert!(ready && port.is_some(), "{flags:?}: no preview\n{text}");
+        assert_eq!(on_loopback.as_deref(), Some("200"), "{flags:?}\n{text}");
+        let expected = answers.then(|| "200".to_string());
+        assert_eq!(on_lan, expected, "{flags:?}: {lan}:{port:?}\n{text}");
+    }
 }

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 from pathlib import Path
 import re
@@ -16,6 +17,30 @@ from unittest.mock import patch
 SPEC = importlib.util.spec_from_file_location('ci_local', Path(__file__).parents[1] / 'ci-local.py')
 ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci)
+
+WINDOWS_WORKFLOW = '.github/workflows/dcl-scene-cli-windows.yml'
+WINDOWS_BUILD = '.github/actions/dcl-scene-cli-windows-build'
+# What the import table of dcl-scene-cli.exe names when it is built with the static C runtime.
+STATIC_IMPORTS = ['KERNEL32.dll', 'ntdll.dll', 'bcryptprimitives.dll', 'WS2_32.dll',
+                  'api-ms-win-core-synch-l1-2-0.dll', 'IPHLPAPI.DLL', 'CRYPT32.dll', 'USERENV.dll']
+# Libraries the check refuses: the Visual C++ runtime and the Universal CRT, which an executable with the
+# static runtime does not import, a module that is no .dll, and names made to look like an allowed one.
+REFUSED_IMPORTS = ['VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'MSVCP140.dll', 'api-ms-win-crt-convert-l1-1-0.dll',
+                   'api-ms-win-crt-utility-l1-1-0.dll', 'vcomp140.dll', 'concrt140.dll', 'msvcp140_atomic_wait.dll',
+                   'vccorlib140.dll', 'ucrtbase.dll', 'some-new-library.dll', 'WINSPOOL.DRV', 'helper.exe',
+                   'api-ms-win-core-synch-l1-2-0.dll.evil.dll']
+
+
+def dumpbin_output(names, delayed=()):
+    """What `dumpbin /dependents` prints for an executable that imports `names`, and `delayed` on first use."""
+    lines = ['Microsoft (R) COFF/PE Dumper Version 14.44.35207.1', 'Copyright (C) Microsoft Corporation.  All rights reserved.',
+             '', '', 'Dump of file services\\catalyst\\target\\release\\dcl-scene-cli.exe', '', 'File Type: EXECUTABLE IMAGE', '',
+             '  Image has the following dependencies:', '', *(f'    {name}' for name in names), '']
+    if delayed:
+        lines += ['  Image has the following delay load dependencies:', '', *(f'    {name}' for name in delayed), '']
+    lines += ['  Summary', '', '       1D000 .data', '      2E3000 .pdata', '      B9A000 .rdata', '       6C000 .reloc',
+              '     2A51000 .text', '']
+    return '\r\n'.join(lines)
 
 
 class CiLocalTest(unittest.TestCase):
@@ -109,6 +134,199 @@ class CiLocalTest(unittest.TestCase):
         # the SDK's workflow, which publishes the preview packages, has no such job
         self.assertNotIn(test, sdk)
         self.assertIn('--exclude dcl-scene-cli ', ci.NODE_CRATES)
+
+    def test_a_change_to_the_scene_cli_builds_it_for_windows_and_reads_its_imports(self):
+        # The executable must start on a Windows without the Visual C++ runtime. The job that says so runs for
+        # a pull request and a push that change what the CLI is built from: no label, no GPU runner, and a
+        # workflow of its own, so the Linux artifact of main does not wait for the Windows build.
+        workflow = (ci.ROOT / WINDOWS_WORKFLOW).read_text()
+        linux = (ci.ROOT / '.github/workflows/dcl-scene-cli.yml').read_text()
+        self.assertIn('\nname: dcl-scene-cli / Windows\n', workflow)
+        runners = re.findall(r'\n    runs-on: (.*)\n', linux)
+        self.assertTrue(runners)
+        self.assertEqual([runner for runner in runners if 'windows' in runner.lower()], [])
+        group = re.compile(r'\nconcurrency:\n  group: (\S+)-\$\{\{ github\.ref \}\}\n')
+        self.assertNotEqual(group.search(workflow).group(1), group.search(linux).group(1))
+        job = workflow.split('\n  windows:\n', 1)[1]
+        self.assertRegex(job, r"\n    runs-on: .*'windows-2025'")
+        self.assertNotIn('\n    if:', job)
+        self.assertNotIn('needs:', job)
+        build = job.index(f'\n      - uses: ./{WINDOWS_BUILD}\n')
+        check = job.index('/dependents services/catalyst/target/release/dcl-scene-cli.exe')
+        self.assertLess(build, check)
+        self.assertIn('\n        shell: powershell\n', job)
+        # the flag is the root config's, for the Microsoft toolchain alone
+        config = tomllib.loads((ci.ROOT / '.cargo/config.toml').read_text())
+        table = config['target']['cfg(all(windows, target_env = "msvc"))']
+        self.assertEqual(table['rustflags'], ['-C', 'target-feature=+crt-static'])
+        # a change to the CLI, to the root config or to the build's action starts this workflow, for a pull
+        # request and for main; beside its own two files, it starts on what the Linux workflow builds from
+        own = {WINDOWS_WORKFLOW, f'{WINDOWS_BUILD}/**'}
+        for event in ('pull_request', 'push'):
+            paths = set(ci.workflow_paths('dcl-scene-cli-windows.yml', event=event, source=ci.ROOT))
+            self.assertLessEqual({'apps/dcl-scene-cli/**', '.cargo/**', 'services/catalyst/Cargo.lock',
+                                  'apps/bevy-explorer/prepare-native-cache.py'} | own, paths)
+            built_from = set(ci.workflow_paths('dcl-scene-cli.yml', event='push', source=ci.ROOT))
+            self.assertEqual(paths - own, built_from - {'.github/workflows/dcl-scene-cli.yml'})
+
+    def test_the_scene_cli_workflows_start_on_paths_that_are_in_the_tree(self):
+        # A filter that names a folder the tree no longer has starts nothing and reads as if it did.
+        for name in ('dcl-scene-cli.yml', 'dcl-scene-cli-windows.yml'):
+            for event in ('pull_request', 'push'):
+                for path in ci.workflow_paths(name, event=event, source=ci.ROOT):
+                    fixed = path.lstrip('!').split('*', 1)[0]
+                    with self.subTest(workflow=name, event=event, path=path):
+                        self.assertTrue((ci.ROOT / fixed).exists(), f'{fixed} is not in the tree')
+                # each runs the script that prepares the toolchain for the cache
+                paths = ci.workflow_paths(name, event=event, source=ci.ROOT)
+                self.assertIn('apps/bevy-explorer/prepare-native-cache.py', paths)
+
+    def test_the_two_windows_jobs_build_the_scene_cli_with_one_action(self):
+        # The job of dcl-scene-cli / Windows and the Windows job of Bevy Explorer / E2E build the same
+        # executable. The toolchain, the cache key and the build are one action's, so neither job keeps a
+        # copy of them; what differs is which run saves the cache.
+        action = (ci.ROOT / WINDOWS_BUILD / 'action.yml').read_text()
+        self.assertIn('\n  using: composite\n', action)
+        self.assertIn('toolchain: 1.99.1\n', action)
+        # rust-cache hashes only the configs below a workspace: the key names the root config's hash
+        self.assertEqual(action.count("\n        shared-key: scene-cli-windows-${{ hashFiles('.cargo/config.toml') }}\n"), 1)
+        self.assertNotIn('\n        key: ', action)
+        self.assertIn("\n        save-if: ${{ inputs.save-cache == 'true' }}\n", action)
+        self.assertIn('\n      run: python apps/bevy-explorer/prepare-native-cache.py\n', action)
+        self.assertIn('\n      working-directory: services/catalyst\n', action)
+        self.assertIn('\n      run: cargo build --release --locked -p dcl-scene-cli\n', action)
+        # a step of a composite action names its shell, and each cargo call takes the minimal toolchain
+        steps = action.count('\n      run: ')
+        self.assertEqual(steps, 2)
+        self.assertEqual(action.count('\n      shell: pwsh\n'), steps)
+        self.assertEqual(action.count('\n        RUSTUP_TOOLCHAIN: 1.99.1\n'), steps)
+        windows = (ci.ROOT / WINDOWS_WORKFLOW).read_text().split('\n  windows:\n', 1)[1]
+        e2e = (ci.ROOT / '.github/workflows/bevy-explorer-e2e.yml').read_text()
+        e2e_job = e2e.split('\n  scene-cli:\n', 1)[1].split('\n  scenarios:\n', 1)[0]
+        saves = {
+            'dcl-scene-cli-windows.yml': "${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}",
+            'bevy-explorer-e2e.yml': "${{ needs.inputs.outputs.pr == '' && github.run_attempt == '1' && "
+                                     "(github.event_name == 'schedule' || needs.inputs.outputs.sha == github.sha) }}",
+        }
+        minutes = re.compile(r'\n    timeout-minutes: (\d+)\n')
+        for name, text in (('dcl-scene-cli-windows.yml', windows), ('bevy-explorer-e2e.yml', e2e_job)):
+            with self.subTest(workflow=name):
+                used = f'\n      - uses: ./{WINDOWS_BUILD}\n        with:\n          save-cache: {saves[name]}\n'
+                self.assertEqual(text.count(used), 1)
+                self.assertLess(text.index('actions/checkout@'), text.index(used))
+                for kept in ('Swatinem/rust-cache', 'dtolnay/rust-toolchain', 'cargo build', 'shared-key'):
+                    self.assertNotIn(kept, text)
+                self.assertGreaterEqual(int(minutes.search(text).group(1)), 75)
+        # a change to the action starts the end-to-end workflow's pull request run too
+        self.assertIn(f'{WINDOWS_BUILD}/**', ci.workflow_paths('bevy-explorer-e2e.yml', source=ci.ROOT))
+
+    def imports_step(self):
+        """The text the job runs to read the executable's import table."""
+        workflow = (ci.ROOT / WINDOWS_WORKFLOW).read_text()
+        step = workflow.split('\n      - name: Check the executable needs no Visual C++ runtime\n', 1)[1]
+        self.assertTrue(step.startswith('        shell: powershell\n        run: |\n'))
+        lines = step.split('        run: |\n', 1)[1].split('\n      - ', 1)[0].splitlines()
+        self.assertTrue(all(line.startswith(' ' * 10) for line in lines if line))
+        return '\n'.join(line[10:] for line in lines) + '\n'
+
+    def test_the_import_check_reads_every_name_dumpbin_lists_and_refuses_what_is_not_allowed(self):
+        step = self.imports_step()
+        # The names are the lines between the heading of dumpbin's list and its summary, whatever their
+        # extension: the step's own two marks, on the samples (PowerShell's -match and -eq ignore case).
+        (heading,) = re.findall(r"if \(\$name -match '([^']+)'\) \{ \$listing = \$true; continue \}", step)
+        (end,) = re.findall(r"if \(\$name -eq '([^']+)'\) \{ break \}", step)
+        self.assertIn('if ($listing -and $name) { $libraries += $name }', step)
+
+        def listed(output):
+            names, listing = [], False
+            for line in output.splitlines():
+                name = line.strip()
+                if re.search(heading, name, re.IGNORECASE):
+                    listing = True
+                    continue
+                if name.lower() == end.lower():
+                    break
+                if listing and name:
+                    names.append(name)
+            return names
+
+        self.assertEqual(listed(dumpbin_output(STATIC_IMPORTS)), STATIC_IMPORTS)
+        self.assertEqual(listed(dumpbin_output(STATIC_IMPORTS, delayed=['WINSPOOL.DRV'])),
+                         STATIC_IMPORTS + ['WINSPOOL.DRV'])
+        self.assertEqual(listed(dumpbin_output([])), [])
+        self.assertEqual(listed('Microsoft (R) COFF/PE Dumper\n\nDump of file a.exe\n\n    KERNEL32.dll\n'), [])
+        # The step's own list and pattern, on what dumpbin listed for the executable built with the static
+        # runtime and on libraries a clean Windows does not have (PowerShell's -notcontains and -notmatch
+        # ignore case). Anything outside the list is refused, whatever its name.
+        (allowed,) = re.findall(r"\$allowed = '([^']+)'\.Split\(' '\)", step)
+        (pattern,) = re.findall(r"\(\$allowed -notcontains \$_\) -and \(\$_ -notmatch '([^']+)'\)", step)
+        allowed, core = allowed.lower().split(' '), re.compile(pattern, re.IGNORECASE)
+        refused = lambda name: name.lower() not in allowed and not core.search(name)
+        self.assertEqual([name for name in STATIC_IMPORTS if refused(name)], [])
+        self.assertEqual(allowed[:7], [name.lower() for name in STATIC_IMPORTS if not name.startswith('api-')])
+        self.assertEqual([name for name in REFUSED_IMPORTS if not refused(name)], [])
+        self.assertIn('$other = $libraries | Where-Object {', step)
+        # Fail closed: no dumpbin, a dumpbin that fails and a listing with no name each stop the job.
+        self.assertIn("if (-not $dumpbin) { throw 'dumpbin.exe was not found in the Visual Studio installation' }\n", step)
+        self.assertIn('if ($LASTEXITCODE -ne 0) { throw "dumpbin exited with $LASTEXITCODE" }\n', step)
+        self.assertIn("if (-not $libraries) { throw 'dumpbin listed no imported library: the check read nothing' }\n", step)
+        self.assertIn('if ($other) { throw "dcl-scene-cli.exe imports $($other -join \', \'), outside the list', step)
+        for throw in ('-not $dumpbin', '$LASTEXITCODE -ne 0', '-not $libraries'):
+            self.assertLess(step.index(f'if ({throw})'), step.index('if ($other)'))
+
+    @unittest.skipUnless(shutil.which('pwsh'), 'needs PowerShell (pwsh) on the PATH')
+    def test_the_import_check_as_powershell_runs_it(self):
+        # The step's text itself, run by PowerShell as the runner does, with a Visual Studio folder that
+        # holds a vswhere and a dumpbin of the test's own: what dumpbin prints and how it exits is the case.
+        step = self.imports_step()
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            studio = folder / 'vs'
+            vswhere = folder / 'pf/Microsoft Visual Studio/Installer/vswhere.exe'
+            dumpbin = studio / 'VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/dumpbin.exe'
+            for tool, text in ((vswhere, f'#!/bin/sh\necho {studio}\n'),
+                               (dumpbin, '#!/bin/sh\ncat "$DUMPBIN_PRINTS"\nexit "$DUMPBIN_EXITS"\n')):
+                tool.parent.mkdir(parents=True)
+                tool.write_text(text)
+                tool.chmod(0o755)
+            script = folder / 'step.ps1'
+            script.write_text("$ErrorActionPreference = 'stop'\n" + step
+                              + 'if ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }\n')
+            printed = folder / 'printed.txt'
+
+            def run(output, exits=0, with_dumpbin=True):
+                printed.write_text(output)
+                if not with_dumpbin:
+                    dumpbin.rename(dumpbin.with_suffix('.hidden'))
+                env = {**os.environ, 'ProgramFiles(x86)': str(folder / 'pf'), 'DUMPBIN_PRINTS': str(printed),
+                       'DUMPBIN_EXITS': str(exits), 'NO_COLOR': '1'}
+                done = subprocess.run(['pwsh', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', f". '{script}'"],
+                                      cwd=folder, env=env, capture_output=True, text=True, timeout=300)
+                # PowerShell breaks the line of an error to the width of its window, with a bar before the rest.
+                return done.returncode, ' '.join((done.stdout + done.stderr).replace('\n     | ', ' ').split())
+
+            code, said = run(dumpbin_output(STATIC_IMPORTS))
+            self.assertEqual(code, 0, said)
+            self.assertIn('imports: ' + ', '.join(sorted(set(STATIC_IMPORTS), key=str.lower)), said)
+            for name in REFUSED_IMPORTS:
+                with self.subTest(refused=name):
+                    code, said = run(dumpbin_output(STATIC_IMPORTS + [name]))
+                    self.assertNotEqual(code, 0, said)
+                    self.assertIn(f'dcl-scene-cli.exe imports {name}, outside the list', said)
+            # a library that is loaded on first use is an import too
+            code, said = run(dumpbin_output(STATIC_IMPORTS, delayed=['WINSPOOL.DRV']))
+            self.assertNotEqual(code, 0, said)
+            self.assertIn('dcl-scene-cli.exe imports WINSPOOL.DRV, outside the list', said)
+            for output in (dumpbin_output([]), 'Dump of file a.exe\n\n    KERNEL32.dll\n', ''):
+                code, said = run(output)
+                self.assertNotEqual(code, 0, said)
+                self.assertIn('dumpbin listed no imported library: the check read nothing', said)
+            code, said = run(dumpbin_output(STATIC_IMPORTS), exits=3)
+            self.assertNotEqual(code, 0, said)
+            self.assertIn('dumpbin exited with 3', said)
+            code, said = run(dumpbin_output(STATIC_IMPORTS), with_dumpbin=False)
+            self.assertNotEqual(code, 0, said)
+            self.assertIn('dumpbin.exe was not found in the Visual Studio installation', said)
 
     def test_the_scene_cli_tests_have_a_local_step_wherever_the_workflow_runs_them(self):
         for changed in ({'apps/dcl-scene-cli/src/main.rs'}, {'library/dcl-auth/src/lib.rs'},

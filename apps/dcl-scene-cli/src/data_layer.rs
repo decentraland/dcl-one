@@ -79,9 +79,15 @@ pub fn locate_inspector_public(root: &Path) -> Result<Option<PathBuf>> {
 }
 
 pub fn inject_config(html: &str, config_json: &str) -> String {
+    let literal = serde_json::to_string(config_json)
+        .unwrap_or_else(|_| "\"{}\"".to_string())
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
     html.replace(
         "const config = '$CONFIG'",
-        &format!("const config = '{config_json}'"),
+        &format!("const config = {literal}"),
     )
 }
 
@@ -476,14 +482,27 @@ mod tests {
     #[test]
     fn config_injection_rewrites_only_the_assignment() {
         let html = "<script>const config = '$CONFIG'\nif (config !== '$CONFIG') { globalThis.InspectorConfig = JSON.parse(config) }</script>";
-        let injected = inject_config(html, &inspector_config_json("ws://x/data-layer"));
+        let raw = inspector_config_json("ws://x/data-layer");
+        let injected = inject_config(html, &raw);
+        let expected_literal = serde_json::to_string(&raw).unwrap();
         assert!(
-            injected.contains("const config = '{\"dataLayerRpcWsUrl\":\"ws://x/data-layer\"}'")
+            injected.contains(&format!("const config = {expected_literal}")),
+            "{injected}"
         );
         assert!(
             injected.contains("if (config !== '$CONFIG')"),
             "the sentinel comparison must stay untouched or the config never loads: {injected}"
         );
+        let hostile = inspector_config_json("ws://x/';</script><script>alert(1)</script>");
+        let escaped = inject_config(html, &hostile);
+        assert!(!escaped.contains("</script><script>"), "{escaped}");
+        let prefix = "<script>const config = ";
+        let literal = escaped
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split('\n').next())
+            .expect("assigned literal");
+        let parsed: String = serde_json::from_str(literal).expect("valid JS/JSON string literal");
+        assert_eq!(parsed, hostile);
     }
 
     #[test]

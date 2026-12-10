@@ -1,19 +1,19 @@
 //! `POST /scene-json` and `POST /scene-thumbnail` — the landing page's
-//! editors, registered outside the CORS layer behind the deploy gates plus
-//! the run's capability token. `/` is CORS-readable (it doubles as the
-//! reload websocket), so the token rides its HTML only for a same-origin
-//! navigation on a loopback host (`page_token`); a stranger's page fetching
-//! `/` gets no token, and the Origin gate holds besides. The body is an
-//! allowlist: an unnamed field is refused, not ignored.
+//! editors, registered outside the CORS layer, for this machine with the
+//! run's capability token ([`routes`]). `/` is CORS-readable (it doubles as
+//! the reload websocket), so the token rides its HTML only for this
+//! machine's own page load ([`super::Asked::token`]); a stranger's page
+//! fetching `/` gets no token, and a page of another origin is refused
+//! besides. The body is an allowlist: an unnamed field is refused, not
+//! ignored.
 
-use super::{AppState, forwarded_prefix};
+use super::{AppState, Ask, Audience, Proof, forwarded_prefix};
 use crate::scene::b64_content_hash;
 use axum::Json;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
-use std::net::SocketAddr;
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -33,25 +33,6 @@ static WRITE: Mutex<()> = Mutex::new(());
 
 fn reply(status: StatusCode, why: impl std::fmt::Display) -> Response {
     (status, format!("{why}\n")).into_response()
-}
-
-fn refuse(why: &str) -> Response {
-    reply(StatusCode::FORBIDDEN, why)
-}
-
-/// The shared write gates, with no remote escape: scene.json is the
-/// developer's file, so edits stay on the hosting machine even when
-/// --allow-remote-deploy opened publishing up. Then the token.
-fn refused(st: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Option<Response> {
-    if super::remote_peer(false, peer, headers) {
-        return Some(refuse(
-            "scene editing runs only on the machine hosting this preview",
-        ));
-    }
-    if let Some(why) = super::cross_origin_refusal(headers) {
-        return Some(refuse(why));
-    }
-    (!super::bearer_ok(st, headers)).then(super::unauthorized)
 }
 
 /// Every field the page has an editor for, and nothing else. All optional:
@@ -100,13 +81,8 @@ enum Coord {
 
 pub(super) async fn scene_json(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     body: Result<Json<SceneEdit>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(refusal) = refused(&st, peer, &headers) {
-        return refusal;
-    }
     let edit = match body {
         Ok(Json(edit)) => edit,
         Err(e) => return reply(StatusCode::UNPROCESSABLE_ENTITY, e),
@@ -462,13 +438,9 @@ const THUMBNAIL_TYPES: [(&str, &[&str], &[u8]); 3] = [
 
 pub(super) async fn thumbnail(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if let Some(refusal) = refused(&st, peer, &headers) {
-        return refusal;
-    }
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -557,6 +529,23 @@ fn safe_rel(rel: &str) -> bool {
         && Path::new(rel)
             .components()
             .all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// The scene editors' routes, with no remote escape: scene.json is the
+/// developer's file, so edits stay on the hosting machine even when
+/// --allow-remote-deploy opened publishing up.
+pub(super) fn routes() -> Vec<super::Listed<Arc<AppState>>> {
+    use axum::routing::post;
+    const EDIT: &[Ask] = &[Ask::only(
+        "POST",
+        Audience::ThisMachine,
+        Proof::Token,
+        "scene editing runs only on the machine hosting this preview",
+    )];
+    vec![
+        ("/scene-json", EDIT, post(scene_json)),
+        ("/scene-thumbnail", EDIT, post(thumbnail)),
+    ]
 }
 
 #[cfg(test)]

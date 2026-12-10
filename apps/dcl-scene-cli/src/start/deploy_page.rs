@@ -3,9 +3,9 @@
 //! fetched server-side, cached, and allowed to fail into a sentence.
 //!
 //! Publishing is the one world-changing action on an unauthenticated port
-//! bound to every interface; the POST is gated on a loopback peer, this
-//! process's token (readable only from the page body), and the payload still
-//! fingerprinting as drawn — the watcher rebuilds while the page is open, so
+//! that may be bound to every interface; the POST answers this machine with
+//! this process's form token (readable only from the page body) ([`routes`]),
+//! and the payload still fingerprinting as drawn — the watcher rebuilds while the page is open, so
 //! without that check the approved payload and the uploaded bytes are only
 //! incidentally the same thing. The same drift is watched after the claim:
 //! a pending run whose payload moves before the wallet answers is re-minted
@@ -18,35 +18,32 @@ use super::deploy_status::{
     self, Dest, LiveStatus, Remote, RemoteScene, RemoteState, ago, cache_get, cache_put,
     cached_status, lock, payload_drawer, plural, resolve_dest, split_size,
 };
-use super::{
-    AppState, cross_origin_refusal, forwarded_prefix, rebound_origin_refusal, remote_peer,
-};
+use super::{AppState, Ask, Asked, Audience, Proof, forwarded_prefix};
 use crate::deploy::{self, MainBundle};
 use crate::scene::Project;
 use axum::Json;
-use axum::extract::{ConnectInfo, Form, State};
+use axum::extract::{Extension, Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use std::collections::{HashSet, VecDeque};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 pub(super) async fn route(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(asked): Extension<Asked>,
     headers: HeaderMap,
 ) -> Response {
-    page(&st, &headers, peer.ip().is_loopback()).await
+    page(&st, &headers, &asked).await
 }
 
 pub(super) async fn target_route(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(asked): Extension<Asked>,
     headers: HeaderMap,
 ) -> Response {
-    target_page(&st, &headers, peer.ip().is_loopback()).await
+    target_page(&st, &headers, &asked).await
 }
 
 /// The deploy entry's badge in the section nav, so a publish's liveness
@@ -315,6 +312,12 @@ pub(super) fn adopt_cli_signing(st: &AppState, signer: Arc<crate::linker::Linker
     });
 }
 
+/// The server signs for no CLI run any more.
+#[cfg(test)]
+pub(super) fn forget_cli_signing(st: &AppState) {
+    *signer_slot(st) = None;
+}
+
 pub(super) fn finish_cli_signing(
     st: &AppState,
     outcome: &anyhow::Result<crate::linker::Published>,
@@ -365,10 +368,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Minted once per process and rendered only into the page body, on the
-/// terms of [`super::page_token`] (see [`form_token`]): an attacker page can
+/// terms of [`Asked::token`] (see [`form_token`]): an attacker page can
 /// neither read it (same-origin) nor guess it, and a scene in the embedded
 /// player, same-origin with `/deploy`, fetches the page without it. With the
-/// loopback check it keeps `POST /deploy` from being anyone's publish
+/// test of this machine it keeps `POST /deploy` from being anyone's publish
 /// button.
 pub(super) fn token(st: &AppState) -> &str {
     st.deploy
@@ -379,8 +382,8 @@ pub(super) fn token(st: &AppState) -> &str {
 /// The form token as a page renders it: the real one when this request may
 /// carry the run's token, empty otherwise, so `/deploy` fetched by a scene
 /// on this origin (CORS-readable, same-origin) yields nothing that posts.
-pub(super) fn form_token<'a>(st: &'a AppState, headers: &HeaderMap) -> &'a str {
-    match super::page_token(st, headers) {
+pub(super) fn form_token<'a>(st: &'a AppState, asked: &Asked) -> &'a str {
+    match asked.token() {
         Some(_) => token(st),
         None => "",
     }
@@ -451,7 +454,6 @@ pub(super) struct DeployForm {
     world_revision: String,
     #[serde(default)]
     replace_world: String,
-    token: String,
     #[serde(default)]
     fingerprint: String,
 }
@@ -523,28 +525,6 @@ fn forbidden(why: &str) -> Response {
     reply(StatusCode::FORBIDDEN, why)
 }
 
-/// The gates every mutating POST shares, each one a found bypass: a loopback
-/// peer that is not a tunnel replay (the agent stamps
-/// [`crate::tunnel::FORWARDED_HEADER`]); same origin, because with CORS the
-/// token was fetchable out of the page HTML; and the token itself.
-pub(super) fn post_gate(
-    st: &AppState,
-    allow_remote: bool,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-    tok: &str,
-    remote_why: &str,
-    token_why: &str,
-) -> Option<Response> {
-    if remote_peer(allow_remote, peer, headers) {
-        return Some(forbidden(remote_why));
-    }
-    if let Some(why) = cross_origin_refusal(headers) {
-        return Some(forbidden(why));
-    }
-    (tok != token(st)).then(|| forbidden(token_why))
-}
-
 fn scene_dest(project: &Project) -> Dest {
     resolve_dest(
         &project.scene_json,
@@ -560,22 +540,10 @@ fn scene_dest(project: &Project) -> Dest {
 /// refresh cannot resubmit.
 pub(super) async fn start(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<DeployForm>,
 ) -> Response {
     let back = Redirect::to(&format!("{}/deploy", forwarded_prefix(&headers))).into_response();
-    if let Some(refused) = post_gate(
-        &st,
-        st.allow_remote_deploy,
-        peer,
-        &headers,
-        &form.token,
-        "publishing runs on the machine hosting this preview; start it with --allow-remote-deploy to publish from elsewhere",
-        "stale or missing deploy token \u{2014} reload /deploy and press the button there",
-    ) {
-        return refused;
-    }
     if !st.deploy_dry_run && std::env::var_os("DCL_PRIVATE_KEY").is_some() {
         return forbidden(
             "DCL_PRIVATE_KEY is set, so this deploy would upload with no wallet prompt; run dcl-scene-cli deploy in a terminal instead",
@@ -659,7 +627,7 @@ fn reanchor_preview(st: &AppState) -> Option<String> {
     Some(print)
 }
 
-/// Everything past the gates, shared by the button and the page's own
+/// Everything past the route's row, shared by the button and the page's own
 /// auto-start. A live delegated identity signs the deploy itself; otherwise
 /// the linker hands its signing state to THIS server, and the signing URL is
 /// set on the run only once the signer is live. Additive publishing is the
@@ -770,13 +738,8 @@ fn verdict_json(verdict: &str, why: &str, remedy: Option<&str>) -> Response {
 /// every signing route; the answer rides the cache the target page reads.
 pub(super) async fn preflight(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     body: Result<Json<PreflightReq>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(blocked) = signing_blocked(&st, peer, &headers) {
-        return blocked;
-    }
     let address = match body {
         Ok(Json(req)) => req.address.trim().to_lowercase(),
         Err(_) => String::new(),
@@ -845,40 +808,12 @@ async fn reviewed_remote(st: &AppState, dest: &Dest) -> Arc<LiveStatus> {
     })
 }
 
-/// The gate every signing route shares: the wallet signs on the hosting
-/// machine, so only a same-origin loopback peer that is not a tunnel replay,
-/// from a page on a loopback origin (a rebound domain agrees with `Host` but
-/// is not one), reaches the signer — unless --allow-remote-deploy opened it up.
-pub(super) fn signing_blocked(
-    st: &AppState,
-    peer: SocketAddr,
-    headers: &HeaderMap,
-) -> Option<Response> {
-    if remote_peer(st.allow_remote_deploy, peer, headers) {
-        return Some(forbidden(
-            "signing happens on the machine hosting this preview",
-        ));
-    }
-    if let Some(why) = cross_origin_refusal(headers) {
-        return Some(forbidden(why));
-    }
-    if st.allow_remote_deploy {
-        return None;
-    }
-    rebound_origin_refusal(headers).map(forbidden)
-}
-
 /// `POST /deploy/sign` — the one signing endpoint; its panel is
 /// server-rendered inline on `/` and `/deploy`.
 pub(super) async fn sign_submit(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     body: Result<Json<crate::linker::SignReq>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    if let Some(blocked) = signing_blocked(&st, peer, &headers) {
-        return blocked;
-    }
     let Ok(body) = body else {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "not a signature");
     };
@@ -1048,7 +983,6 @@ fn finish(st: &AppState, id: u64, state: RunState) {
 
 #[derive(serde::Deserialize)]
 pub(super) struct AddressForm {
-    token: String,
     #[serde(default)]
     address: String,
 }
@@ -1058,21 +992,9 @@ pub(super) struct AddressForm {
 /// LAN does not get to choose what an open page renders. Empty forgets.
 pub(super) async fn target_address(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<AddressForm>,
 ) -> Response {
-    if let Some(refused) = post_gate(
-        &st,
-        st.allow_remote_deploy,
-        peer,
-        &headers,
-        &form.token,
-        "the wallet this preview checks is chosen on the machine hosting it",
-        "stale or missing token \u{2014} reload /target and use the form there",
-    ) {
-        return refused;
-    }
     let trimmed = form.address.trim();
     if trimmed.is_empty() {
         *address_slot(&st) = None;
@@ -1087,33 +1009,12 @@ pub(super) async fn target_address(
     Redirect::to(&format!("{}/target", forwarded_prefix(&headers))).into_response()
 }
 
-#[derive(serde::Deserialize)]
-pub(super) struct ConnectForm {
-    token: String,
-}
-
 /// `POST /target/connect` — starts a Decentraland-account sign-in: the
 /// browser is bounced onto the authorize page (the configured target's own
 /// domain, or example.com) with a throwaway session key and this process's id in
 /// the query; a background task picks the signed delegation up from the
 /// single-read relay and remembers the address the signature proves.
-pub(super) async fn target_connect(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Form(form): Form<ConnectForm>,
-) -> Response {
-    if let Some(refused) = post_gate(
-        &st,
-        st.allow_remote_deploy,
-        peer,
-        &headers,
-        &form.token,
-        "accounts connect on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the button there",
-    ) {
-        return refused;
-    }
+pub(super) async fn target_connect(State(st): State<Arc<AppState>>) -> Response {
     if st.deploy_dry_run {
         return reply(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1234,7 +1135,6 @@ fn adopt_approval(
 
 #[derive(serde::Deserialize)]
 pub(super) struct PointForm {
-    token: String,
     #[serde(default)]
     world: String,
 }
@@ -1280,21 +1180,9 @@ async fn edit_scene(
 /// the developer's file.
 pub(super) async fn target_point(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<PointForm>,
 ) -> Response {
-    if let Some(refused) = post_gate(
-        &st,
-        false,
-        peer,
-        &headers,
-        &form.token,
-        "the scene's destination is chosen on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the button there",
-    ) {
-        return refused;
-    }
     let Some(project) = st.first_project() else {
         return reply(StatusCode::NOT_FOUND, "no scene loaded");
     };
@@ -1332,7 +1220,6 @@ pub(super) async fn target_point(
 pub(super) struct BaseForm {
     #[serde(default)]
     destination: String,
-    token: String,
     #[serde(default)]
     base: String,
 }
@@ -1403,21 +1290,9 @@ pub(super) fn translate_footprint(
 /// where the form says (see [`translate_footprint`]). Gated like `/target/point`.
 pub(super) async fn target_base(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<BaseForm>,
 ) -> Response {
-    if let Some(refused) = post_gate(
-        &st,
-        false,
-        peer,
-        &headers,
-        &form.token,
-        "the scene's base parcel is chosen on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /target and use the form there",
-    ) {
-        return refused;
-    }
     if !matches!(form.destination.as_str(), "" | "land") {
         return reply(StatusCode::UNPROCESSABLE_ENTITY, "Unknown destination");
     }
@@ -1726,16 +1601,16 @@ fn run_panel_for(
 }
 
 /// The run token's `<meta>` (which `pageAuthHeaders` reads) and the form
-/// tokens ride only when [`super::page_token`] allows it for `headers`.
+/// tokens ride only when [`Asked::token`] gives the request the run's.
 pub(super) fn deploy_document(
     st: &AppState,
-    headers: &HeaderMap,
+    asked: &Asked,
     title: &str,
     prefix: &str,
     active: &str,
     body: &str,
 ) -> Response {
-    let meta = match super::page_token(st, headers) {
+    let meta = match asked.token() {
         Some(token) => format!(
             r#"<meta name="{}" content="{}">
 "#,
@@ -1759,7 +1634,7 @@ pub(super) fn deploy_document(
             badge: nav_badge(st),
             host: &format!("127.0.0.1:{}", st.port),
             account: known_account(st),
-            token: form_token(st, headers),
+            token: form_token(st, asked),
         }),
         &format!("{meta}{body}"),
     ))
@@ -1823,6 +1698,7 @@ struct CardScene<'a> {
 async fn scene_page(
     st: &Arc<AppState>,
     headers: &HeaderMap,
+    asked: &Asked,
     active: &str,
     nothing: &str,
     render: impl FnOnce(&Drawn<'_>) -> String,
@@ -1831,7 +1707,7 @@ async fn scene_page(
     let Some(project) = st.first_project() else {
         return deploy_document(
             st,
-            headers,
+            asked,
             active,
             &prefix,
             active,
@@ -1866,7 +1742,7 @@ async fn scene_page(
     };
     deploy_document(
         st,
-        headers,
+        asked,
         &format!("{active} {scene_title}"),
         &prefix,
         active,
@@ -1874,18 +1750,40 @@ async fn scene_page(
     )
 }
 
-async fn page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Response {
-    let may_publish = st.allow_remote_deploy || local;
-    let blocked = match may_publish {
-        true => None,
-        false => Some(
-            "Publishing runs on the machine hosting this preview, because signing opens its wallet. \
-             Open this page there, or start the preview with --allow-remote-deploy.",
+/// Whether loading `/deploy` starts the release build and the signing run of
+/// a scene that can be published, for a requester who may publish: when the
+/// page's row admits the request ([`routes`]: a program's, or a browser's
+/// own top-level navigation, never `HEAD`, an image tag or a fetch on some
+/// page), and no key or delegated session would sign without a click.
+pub(super) fn loading_starts_a_run(st: &AppState, asked: &Asked) -> bool {
+    asked.admitted()
+        && !st.deploy_dry_run
+        && std::env::var_os("DCL_PRIVATE_KEY").is_none()
+        && live_identity(st).is_none()
+}
+
+async fn page(st: &Arc<AppState>, headers: &HeaderMap, asked: &Asked) -> Response {
+    let may_publish = st.allow_remote_deploy || asked.this_machine();
+    let remote = match may_publish {
+        true => String::new(),
+        false => remote_notice(
+            asked,
+            "dep__remote",
+            "publishing runs only there, because signing opens that machine's wallet",
+        ),
+    };
+    let blocked = match (may_publish, st.gate.declared_forward()) {
+        (true, _) => None,
+        (false, true) => Some("Publishing is for the browser that opened the link start printed."),
+        (false, false) => Some(
+            "Publishing runs on the machine hosting this preview, or from here once the preview is \
+             started with --allow-remote-deploy.",
         ),
     };
     scene_page(
         st,
         headers,
+            asked,
         "deploy",
         "No scene is loaded, so there is nothing to publish.",
         |d| {
@@ -1896,12 +1794,7 @@ async fn page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Response 
                 && p.unreadable.is_empty()
                 && p.collisions.is_empty()
                 && !p.nameless_world;
-            if clean
-                && may_publish
-                && !st.deploy_dry_run
-                && std::env::var_os("DCL_PRIVATE_KEY").is_none()
-                && live_identity(st).is_none()
-            {
+            if clean && loading_starts_a_run(st, asked) {
                 let vacant = runs(st).is_none();
                 let id = match vacant {
                     true => claim(st, d.dest.headline.clone(), true, d.print.clone()),
@@ -1913,13 +1806,13 @@ async fn page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Response 
             }
             let phase = Phase::of(runs(st).as_ref(), Some(jump.as_str()));
             format!(
-                r#"<main class="dash"><section id="deploy" class="sec">{alarms}{verdict}{card}{drawer}{warm}</section></main><script>{script}</script>"#,
+                r#"<main class="dash"><section id="deploy" class="sec">{remote}{alarms}{verdict}{card}{drawer}{warm}</section></main><script>{script}</script>"#,
                 warm = warming_marker(d.warming),
                 alarms = alarms(p),
                 verdict = verdict_warn(d.rights.as_deref()),
                 card = card(
                     d.prefix,
-                    form_token(st, headers),
+                    form_token(st, asked),
                     d.card_scene(),
                     blocked,
                     d.rights.as_deref(),
@@ -2384,13 +2277,11 @@ fn help_rows() -> String {
 
 /// What an off-host viewer gets instead of silent 403s: this page's forms
 /// only act from the machine hosting the preview.
-pub(super) fn remote_notice(local: bool, class: &str, clause: &str) -> String {
-    if local {
-        return String::new();
+pub(super) fn remote_notice(asked: &Asked, class: &str, clause: &str) -> String {
+    match asked.elsewhere_notice(clause) {
+        Some(notice) => format!(r#"<p class="note {class}">{}</p>"#, esc(&notice)),
+        None => String::new(),
     }
-    format!(
-        r#"<p class="note {class}">This preview is hosted on another machine, so {clause}. Open this page on the hosting machine to make changes.</p>"#
-    )
 }
 
 /// The account's row inside the card, drawn only when there is something to
@@ -3385,7 +3276,6 @@ fn world_actions(prefix: &str, tok: &str, dest: &Dest, status: &LiveStatus, prin
 
 #[derive(serde::Deserialize)]
 pub(super) struct EntranceForm {
-    token: String,
     world: String,
     base: String,
     #[serde(default)]
@@ -3399,21 +3289,8 @@ pub(super) struct EntranceForm {
 /// Prepare and submit a wallet-signed update of only the selected World's entrance.
 pub(super) async fn target_entrance(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Form(form): Form<EntranceForm>,
 ) -> Response {
-    if let Some(refused) = post_gate(
-        &st,
-        false,
-        peer,
-        &headers,
-        &form.token,
-        "World settings are changed on the machine hosting this preview",
-        "Reload the target page before changing the World entrance",
-    ) {
-        return refused;
-    }
     if st.deploy_dry_run {
         return reply(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3511,7 +3388,6 @@ async fn entrance_request(dest: &Dest, form: EntranceForm) -> Response {
 
 #[derive(serde::Deserialize)]
 pub(super) struct RemoveSceneForm {
-    token: String,
     world: String,
     coordinate: String,
     world_revision: String,
@@ -3527,21 +3403,8 @@ pub(super) struct RemoveSceneForm {
 
 pub(super) async fn target_remove_scene(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
     Form(form): Form<RemoveSceneForm>,
 ) -> Response {
-    if let Some(refused) = post_gate(
-        &st,
-        false,
-        peer,
-        &headers,
-        &form.token,
-        "Scenes are removed on the machine hosting this preview",
-        "Reload the target page before removing a scene",
-    ) {
-        return refused;
-    }
     if st.deploy_dry_run {
         return reply(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3637,10 +3500,11 @@ pub(super) async fn target_remove_scene(
 
 /// `/target` — the destination detail kept off the publish card, which stays
 /// about publishing rather than about where.
-async fn target_page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Response {
+async fn target_page(st: &Arc<AppState>, headers: &HeaderMap, asked: &Asked) -> Response {
     scene_page(
         st,
         headers,
+            asked,
         "target",
         "No scene is loaded, so there is nowhere to publish to.",
         |d| {
@@ -3649,7 +3513,7 @@ async fn target_page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Re
             format!(
                 r#"<main class="dash"><section id="target" class="sec">{remote}{card}{warm}</section></main><script>{script}</script>"#,
                 remote = remote_notice(
-                    local,
+                    asked,
                     "tgt__remote",
                     if st.allow_remote_deploy {
                         "choosing a destination only works from there"
@@ -3661,7 +3525,7 @@ async fn target_page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Re
                 card = target_card(
                     d.card_scene(),
                     d.prefix,
-                    form_token(st, headers),
+                    form_token(st, asked),
                     d.rights.as_deref(),
                     connect.as_ref(),
                     &history,
@@ -3671,6 +3535,82 @@ async fn target_page(st: &Arc<AppState>, headers: &HeaderMap, local: bool) -> Re
         },
     )
     .await
+}
+
+/// The routes of `/deploy` and `/target`.
+///
+/// The pages answer anyone and draw themselves for who asks ([`Asked`]).
+/// Loading `/deploy` also starts the release build and the signing run, so
+/// its row is the one of that start: this machine, or any machine under
+/// `--allow-remote-deploy`, by a program or a browser's top-level navigation;
+/// to the others the page is drawn and nothing starts. The forms answer this
+/// machine alone, whatever the options: a page carries the form's token only
+/// for this machine's own page load, and scene.json is the developer's file.
+/// The signing routes answer who may publish; a browser of this machine
+/// needs the run's token there, since the embedded player makes a scene
+/// same-origin with them.
+pub(super) fn routes() -> Vec<super::Listed<Arc<AppState>>> {
+    use axum::routing::{get, post};
+    const GET: &[Ask] = &[Ask::open("GET")];
+    const fn form(elsewhere: &'static str, stale: &'static str) -> Ask {
+        Ask::only("POST", Audience::ThisMachine, Proof::FormToken, elsewhere).unproven(stale)
+    }
+    const DEPLOY: &[Ask] = &[
+        Ask::only(
+            "GET",
+            Audience::ThisMachineOrRemoteDeploy,
+            Proof::ProgramOrNavigation,
+            "",
+        )
+        .drawn(),
+        form(
+            "the publish button works on the machine hosting this preview; under --allow-remote-deploy another machine publishes by opening /deploy",
+            "stale or missing deploy token \u{2014} reload /deploy and press the button there",
+        ),
+    ];
+    const ADDRESS: &[Ask] = &[form(
+        "the wallet this preview checks is chosen on the machine hosting it",
+        "stale or missing token \u{2014} reload /target and use the form there",
+    )];
+    const CONNECT: &[Ask] = &[form(
+        "accounts connect on the machine hosting this preview",
+        "stale or missing token \u{2014} reload /target and use the button there",
+    )];
+    const POINT: &[Ask] = &[form(
+        "the scene's destination is chosen on the machine hosting this preview",
+        "stale or missing token \u{2014} reload /target and use the button there",
+    )];
+    const ENTRANCE: &[Ask] = &[form(
+        "World settings are changed on the machine hosting this preview",
+        "Reload the target page before changing the World entrance",
+    )];
+    const REMOVE: &[Ask] = &[form(
+        "Scenes are removed on the machine hosting this preview",
+        "Reload the target page before removing a scene",
+    )];
+    const BASE: &[Ask] = &[form(
+        "the scene's base parcel is chosen on the machine hosting this preview",
+        "stale or missing token \u{2014} reload /target and use the form there",
+    )];
+    const SIGNING: &[Ask] = &[Ask::only(
+        "POST",
+        Audience::ThisMachineOrRemoteDeploy,
+        Proof::TokenFromBrowser,
+        "signing happens on the machine hosting this preview",
+    )];
+    vec![
+        ("/deploy", DEPLOY, get(route).post(start)),
+        ("/target", GET, get(target_route)),
+        ("/target/address", ADDRESS, post(target_address)),
+        ("/target/connect", CONNECT, post(target_connect)),
+        ("/target/point", POINT, post(target_point)),
+        ("/target/entrance", ENTRANCE, post(target_entrance)),
+        ("/target/scene/remove", REMOVE, post(target_remove_scene)),
+        ("/target/base", BASE, post(target_base)),
+        ("/deploy/preflight", SIGNING, post(preflight)),
+        ("/deploy/sign", SIGNING, post(sign_submit)),
+        ("/deploy/progress", GET, get(sign_progress)),
+    ]
 }
 
 #[cfg(test)]

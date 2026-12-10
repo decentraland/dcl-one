@@ -3,13 +3,15 @@ use super::layout_card::*;
 use super::*;
 use crate::scene::Project;
 use crate::start::chrome::{STYLE, UI};
+use crate::start::{Asked, gate};
 use serde_json::json;
 use std::sync::Mutex;
 
 const LOCAL: &str = "http://127.0.0.1:8000";
 
 async fn scene_html(st: &AppState) -> String {
-    let resp = scene_page(st, &axum::http::HeaderMap::new(), true);
+    let headers = axum::http::HeaderMap::new();
+    let resp = scene_page(st, &headers, &Asked::of(st, &headers, true));
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
@@ -22,8 +24,9 @@ async fn scene_html(st: &AppState) -> String {
 async fn an_off_host_viewer_of_the_scene_page_is_told_edits_will_not_save() {
     let st = scene_state(json!({ "display": { "title": "Gather" } }));
     let local = scene_html(&st).await;
-    assert!(!local.contains("hosted on another machine"), "{local}");
-    let resp = scene_page(&st, &axum::http::HeaderMap::new(), false);
+    assert!(!local.contains(gate::NOTICE_ELSEWHERE), "{local}");
+    let headers = axum::http::HeaderMap::new();
+    let resp = scene_page(&st, &headers, &Asked::of(&st, &headers, false));
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
@@ -154,6 +157,80 @@ fn the_qr_rides_the_phone_card_only() {
     assert!(!desktop.contains("QRQR"), "no QR on a card that has none");
     let phone = card(&targets, 1, true);
     assert_eq!(phone.matches("QRQR").count(), 1, "the QR is emitted once");
+}
+
+/// A preview that answers this machine alone has no address for a phone:
+/// its card carries no link and no QR code, and says how to get one. Open to
+/// the network, the card carries both.
+#[test]
+fn the_phone_card_of_a_local_preview_has_no_link_and_says_why() {
+    let phone = gather_knobs("where=phone");
+    let local = gather_state();
+    assert_eq!(local.reach, crate::netinfo::Reach::ThisMachine);
+    let html = render_local(&local, None, &phone);
+    assert!(html.contains(crate::netinfo::THIS_MACHINE_ONLY), "{html}");
+    assert!(
+        html.contains(r#"id="launch" aria-disabled="true""#),
+        "{html}"
+    );
+    assert!(!html.contains("decentraland://open?preview="), "{html}");
+    assert!(!html.contains(r#"<span class="qr">"#), "{html}");
+
+    let mut open = gather_state();
+    open.reach = crate::netinfo::Reach::Network;
+    let html = render_local(&open, Some("http://198.51.100.9:8000"), &phone);
+    assert!(launch_href(&html).starts_with("decentraland://open?preview="));
+    assert!(html.contains(r#"<span class="qr">"#), "{html}");
+    assert!(!html.contains(crate::netinfo::THIS_MACHINE_ONLY), "{html}");
+}
+
+/// The same preview opened through its tunnel has an address a phone can
+/// open, the tunnel's, which the terminal prints a phone link for: the card
+/// of the page that was asked for by that address carries the link too.
+#[test]
+fn the_phone_card_of_a_local_preview_behind_a_tunnel_carries_the_tunnel_s_link() {
+    let local = gather_state();
+    assert_eq!(local.reach, crate::netinfo::Reach::ThisMachine);
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        ("host", "127.0.0.1:8000"),
+        ("x-forwarded-host", "tunnel.example"),
+        ("x-forwarded-proto", "https"),
+        ("x-forwarded-prefix", "/t/abc"),
+        (crate::tunnel::FORWARDED_HEADER, "1"),
+    ] {
+        headers.insert(name, axum::http::HeaderValue::from_static(value));
+    }
+    let through_the_tunnel = page_html(
+        &local,
+        &headers,
+        &Asked::of(&local, &headers, false),
+        Some("where=phone"),
+    );
+    let link = launch_href(&through_the_tunnel);
+    assert!(link.starts_with("decentraland://open?preview="), "{link}");
+    assert!(link.contains("tunnel.example"), "{link}");
+    assert!(
+        !through_the_tunnel.contains(crate::netinfo::THIS_MACHINE_ONLY),
+        "{through_the_tunnel}"
+    );
+
+    let mut direct = HeaderMap::new();
+    direct.insert(
+        "host",
+        axum::http::HeaderValue::from_static("127.0.0.1:8000"),
+    );
+    let asked_directly = page_html(
+        &local,
+        &direct,
+        &Asked::of(&local, &direct, true),
+        Some("where=phone"),
+    );
+    assert!(
+        asked_directly.contains(crate::netinfo::THIS_MACHINE_ONLY),
+        "{asked_directly}"
+    );
+    assert!(!asked_directly.contains("decentraland://open?preview="));
 }
 
 fn launch_href(html: &str) -> String {
@@ -475,7 +552,8 @@ fn the_lan_target_drops_the_knobs_its_client_would_throw_away() {
 /// is inert for them — including the spawn point, which is a param too.
 #[test]
 fn the_targets_that_read_no_params_grey_out_every_knob() {
-    let st = gather_state();
+    let mut st = gather_state();
+    st.reach = crate::netinfo::Reach::Network;
     for where_key in [WHERE_WEB, WHERE_PHONE] {
         let html = render_local(
             &st,
@@ -540,7 +618,7 @@ fn the_ttl_memo_computes_once_inside_its_window() {
     let cell = Mutex::new(None);
     let calls = AtomicUsize::new(0);
     let hit = || {
-        memoised(&cell, Duration::from_secs(60), || {
+        memoised(&cell, Reach::Network, Duration::from_secs(60), || {
             calls.fetch_add(1, Ordering::SeqCst);
             7u32
         })
@@ -549,7 +627,7 @@ fn the_ttl_memo_computes_once_inside_its_window() {
     assert_eq!(calls.load(Ordering::SeqCst), 1, "one getifaddrs, not three");
     let expired = Mutex::new(None);
     let stale = || {
-        memoised(&expired, Duration::ZERO, || {
+        memoised(&expired, Reach::Network, Duration::ZERO, || {
             calls.fetch_add(1, Ordering::SeqCst);
             7u32
         })
@@ -560,6 +638,13 @@ fn the_ttl_memo_computes_once_inside_its_window() {
         3,
         "an expired entry is recomputed"
     );
+    // What was computed for one reach is not the answer for another: the
+    // preview and the signing page of one process each get their own.
+    let per_reach = Mutex::new(None);
+    let of = |reach: Reach| memoised(&per_reach, reach, Duration::from_secs(60), || reach);
+    assert_eq!(of(Reach::ThisMachine), Reach::ThisMachine);
+    assert_eq!(of(Reach::Network), Reach::Network);
+    assert_eq!(of(Reach::ThisMachine), Reach::ThisMachine);
 }
 
 /// The QR memo is keyed on the link, which is the only thing the encoding

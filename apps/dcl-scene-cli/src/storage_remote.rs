@@ -180,6 +180,9 @@ pub struct Outgoing<'a> {
     pub body: Option<Vec<u8>>,
     pub confirm_all: bool,
     pub source: &'a str,
+    /// The run's token of the preview asked (`storage --target preview`),
+    /// sent as the bearer. The preview signs on its own.
+    pub bearer: Option<&'a str>,
 }
 
 pub fn client() -> Result<reqwest::Client> {
@@ -213,6 +216,9 @@ pub async fn forward(
         for (name, value) in signer.headers(out.method, &pathname, &metadata.to_json())? {
             req = req.header(name, value);
         }
+    }
+    if let Some(bearer) = out.bearer {
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {bearer}"));
     }
     if out.confirm_all {
         req = req.header(CONFIRM_HEADER, "true");

@@ -10,6 +10,10 @@ pub struct EsbuildOptions {
     pub tsconfig: PathBuf,
     pub aliases: Vec<(String, PathBuf)>,
     pub externals: Vec<String>,
+    /// No type check runs for what this bundles (`--skip-type-check`), so
+    /// nothing else reports a name the bundler exports as undefined: the
+    /// bundler then names them in a line of its own.
+    pub unchecked: bool,
 }
 
 pub async fn bundle(project: &Project, opts: &EsbuildOptions) -> Result<()> {

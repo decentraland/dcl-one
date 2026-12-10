@@ -190,7 +190,9 @@
         "/library/dcl-scene-build/",
         "/library/dcl-preview-tunnel/",
         "/library/dcl-preview-tunnel-protocol/",
-        "/.github/workflows/dcl-scene-cli.yml"
+        "/.github/workflows/dcl-scene-cli.yml",
+        "/.github/workflows/dcl-scene-cli-windows.yml",
+        "/.github/actions/dcl-scene-cli-windows-build/"
       ]
     },
     {

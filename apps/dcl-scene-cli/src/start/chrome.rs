@@ -45,15 +45,17 @@ pub(crate) fn kv(k: &str, v: String) -> String {
     )
 }
 
-/// Headers keep a preview page from being cached while the scene under it
-/// changes, and keep it out of a stranger's frame: the page's own scripts
-/// send the token with every edit, so a cross-site iframe of `/` would be
-/// a clickjacked editor.
+/// Headers keep a preview page out of every cache, since the scene under it
+/// changes and the page of this machine's own navigation carries the run's
+/// token, which a script of this origin could read back from a stored copy;
+/// and keep it out of a stranger's frame: the page's own scripts send the
+/// token with every edit, so a cross-site iframe of `/` would be a
+/// clickjacked editor.
 pub(crate) fn html(body: String) -> Response {
     let mut response = (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
-            (header::CACHE_CONTROL, "no-cache".to_string()),
+            (header::CACHE_CONTROL, "no-store".to_string()),
         ],
         body,
     )

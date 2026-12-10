@@ -37,7 +37,10 @@ pub(super) async fn root(State(st): State<Arc<AppState>>, req: Request) -> Respo
             .and_then(|v| v.to_str().ok())
             .is_some_and(|a| a.contains("text/html"));
         if accepts_html {
-            return super::landing::page(&st, req.headers(), req.uri().query());
+            let Some(asked) = req.extensions().get::<super::Asked>() else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            return super::landing::page(&st, req.headers(), asked, req.uri().query());
         }
         let prefix = forwarded_prefix(req.headers());
         return Redirect::temporary(&format!("{prefix}/about")).into_response();

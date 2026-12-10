@@ -764,18 +764,28 @@ pub fn tunnel_help() -> String {
         "  works but exposes the secret to ps and shell history.",
         "",
         "Option 2 \u{2014} zero-infra ssh -R fallback (any box with sshd + a public address):",
+        "  A TCP forward to the preview's port is this machine to whoever reaches its",
+        "  far end, and the preview answers the far end's address only when it is the",
+        "  one of --public-url. Declare the forward with it, as below: the storage,",
+        "  the scene's environment, the scene edits and Deploy then answer only a",
+        "  request that carries the run's token, and the terminal prints your own",
+        "  link with it.",
         "  native/desktop clients (an http realm is fine for them):",
+        "    dcl-scene-cli start --public-url http://<vps-host>:8100",
         "    ssh -R 0.0.0.0:8100:127.0.0.1:<port> <user>@<vps-host>",
         "    then join with realm=http://<vps-host>:8100",
         "    (needs GatewayPorts clientspecified in the VPS sshd_config; verify with",
         "     curl http://<vps-host>:8100/about before sharing)",
         "  web explorer too (needs https):",
+        "    dcl-scene-cli start --public-url https://<vhost>",
         "    ssh -R 127.0.0.1:8100:127.0.0.1:<port> <user>@<vps-host>",
         "    plus an https vhost on the VPS proxying to 127.0.0.1:8100 that sets",
         "    X-Forwarded-Proto and X-Forwarded-Prefix \"\"",
         "  second PC on this LAN whose browser blocks the http realm:",
         "    ssh -L <port>:127.0.0.1:<port> <user>@<this-machine>",
         "    then join with realm=http://127.0.0.1:<port>",
+        "    (the forward arrives as a request of this machine for 127.0.0.1: a plain",
+        "     start answers it, and treats that PC as this machine)",
     ]
     .join("\n")
 }
@@ -861,6 +871,25 @@ mod tests {
         assert!(help.contains("ssh -R 0.0.0.0:8100:127.0.0.1:<port>"));
         assert!(help.contains("GatewayPorts clientspecified"));
         assert!(help.contains("ssh -L <port>:127.0.0.1:<port>"));
+    }
+
+    /// Each `ssh -R` recipe starts the preview with the `--public-url` that
+    /// declares the forward.
+    #[test]
+    fn each_ssh_r_recipe_declares_its_forward() {
+        let help = tunnel_help();
+        let lines: Vec<&str> = help.lines().map(str::trim_start).collect();
+        let recipes: Vec<usize> = (0..lines.len())
+            .filter(|at| lines[*at].starts_with("ssh -R "))
+            .collect();
+        assert_eq!(recipes.len(), 2, "{help}");
+        for at in recipes {
+            let before = lines[at - 1];
+            assert!(
+                before.starts_with("dcl-scene-cli start --public-url "),
+                "{before}"
+            );
+        }
     }
 
     #[test]

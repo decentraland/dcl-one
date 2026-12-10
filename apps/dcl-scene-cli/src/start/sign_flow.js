@@ -174,7 +174,7 @@ const signInit = () => {
       try {
         const res = await fetch(panel.dataset.api.replace(/\/deploy\/sign$/, '/api/deploy'), {
           method: 'DELETE',
-          headers: { 'x-deploy-token': deployToken },
+          headers: { 'x-deploy-token': deployToken, ...pageAuthHeaders() },
         });
         const state = await res.json();
         if (res.ok) {
@@ -207,7 +207,7 @@ const signInit = () => {
         const pf = await (
           await fetch(panel.dataset.api.replace(/\/sign$/, '/preflight'), {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', ...pageAuthHeaders() },
             body: JSON.stringify({ address }),
           })
         ).json();
@@ -244,7 +244,7 @@ const signInit = () => {
       const r = await (
         await fetch(panel.dataset.api, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...pageAuthHeaders() },
           body: JSON.stringify({
             address,
             signature,

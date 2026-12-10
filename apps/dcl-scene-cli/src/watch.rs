@@ -1605,6 +1605,7 @@ mod tests {
                 outfile: sdk_out.clone(),
                 tsconfig: dir.join("tsconfig.json"),
                 externals: vec![],
+                unchecked: false,
                 aliases: vec![],
             },
             registry: vec!["@dcl/sdk/ecs"],

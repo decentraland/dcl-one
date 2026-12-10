@@ -186,12 +186,12 @@ pub const SCRIPT_UTILS_STUB: &str = "export function _initializeScripts(_engine)
 
 /// The real `~sdk/script-utils`: `@dcl/sdk-commands`' compiled smart-item script
 /// runtime, de-CommonJS'd so rolldown can bundle it as an ES module. `None`
-/// unless both packages are on disk (the npm flow; the vendored blob ships this
-/// output prebuilt via `prebuilt::build_chunks`).
+/// unless both packages are on disk and the SDK chunk bundles asset-packs (the
+/// npm flow; the vendored blob ships this output prebuilt via
+/// `prebuilt::build_chunks`): the runtime imports asset-packs, and takes the
+/// copy the chunk holds.
 pub fn script_utils_source(project: &Project) -> Option<String> {
-    if !crate::split::has_asset_packs(project) {
-        return None;
-    }
+    crate::split::asset_packs(project).bundled()?;
     let code = project
         .node_module("@dcl/sdk-commands/dist/logic/runtime-script.js")
         .and_then(|p| std::fs::read_to_string(p).ok())?;

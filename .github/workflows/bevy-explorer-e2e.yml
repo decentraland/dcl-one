@@ -58,6 +58,7 @@ name: Bevy Explorer / E2E
       - '.cargo/**'
       - 'rust-toolchain*'
       - '.github/workflows/bevy-explorer-e2e.yml'
+      - '.github/actions/dcl-scene-cli-windows-build/**'
       - 'tooling/bevy-e2e-*.py'
       - 'tooling/tests/test_bevy_e2e_*.py'
   schedule:
@@ -179,7 +180,9 @@ jobs:
     needs: inputs
     if: needs.inputs.outputs.run == 'true' && vars.BEVY_E2E_WINDOWS_RUNNER != ''
     runs-on: ${{ vars.RUNNER_WINDOWS || 'windows-2025' }}
-    timeout-minutes: 30
+    # As the job of dcl-scene-cli / Windows, which makes the same build: with no cache it took 24 to
+    # 31 minutes on 16 cores, and the hosted runner has 4.
+    timeout-minutes: 75
     permissions:
       contents: read
     env:
@@ -191,21 +194,12 @@ jobs:
         with:
           ref: ${{ needs.inputs.outputs.sha }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
+      # The toolchain, the build cache and the build are one action with the job of dcl-scene-cli /
+      # Windows: what a push to main saves there, this job restores, so it starts from a cache
+      # whichever run comes first.
+      - uses: ./.github/actions/dcl-scene-cli-windows-build
         with:
-          toolchain: 1.99.1
-      - name: Prepare the pinned native toolchain for caching
-        run: python apps/bevy-explorer/prepare-native-cache.py
-      # The crate is a member of the services/catalyst workspace: cargo builds and caches under
-      # that workspace's target.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: services/catalyst -> target
-          key: e2e-scene-cli
-          save-if: ${{ needs.inputs.outputs.pr == '' && github.run_attempt == '1' && (github.event_name == 'schedule' || needs.inputs.outputs.sha == github.sha) }}
-      - name: Build dcl-scene-cli
-        working-directory: services/catalyst
-        run: cargo build --release --locked -p dcl-scene-cli
+          save-cache: ${{ needs.inputs.outputs.pr == '' && github.run_attempt == '1' && (github.event_name == 'schedule' || needs.inputs.outputs.sha == github.sha) }}
       # Kept for a few days, so a re-run of the scenarios job alone still finds it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

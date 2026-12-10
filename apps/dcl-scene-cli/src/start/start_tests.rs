@@ -148,7 +148,7 @@ async fn scene_body(st: &Arc<AppState>, headers: &[(&str, &str)]) -> String {
             v.parse().unwrap(),
         );
     }
-    let resp = super::landing::scene_page(st, &h, true);
+    let resp = super::landing::scene_page(st, &h, &Asked::of(st, &h, true));
     assert_eq!(resp.status(), StatusCode::OK);
     body_text(resp).await
 }
@@ -162,11 +162,11 @@ async fn landing_body(st: &Arc<AppState>, uri: &str, headers: &[(&str, &str)]) -
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
-    let resp = root(
-        State(st.clone()),
-        req.body(axum::body::Body::empty()).unwrap(),
-    )
-    .await;
+    let mut req = req.body(axum::body::Body::empty()).unwrap();
+    // What the layer tells the page of this machine's request.
+    let asked = Asked::of(st, req.headers(), true);
+    req.extensions_mut().insert(asked);
+    let resp = root(State(st.clone()), req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(
         resp.headers()
@@ -579,7 +579,7 @@ fn a_path_too_long_to_be_a_path_is_cut_before_it_is_kept() {
 /// does — through the routing table and the access-log layer, instead of
 /// reaching past both to call one handler.
 async fn serve(st: &Arc<AppState>) -> (SocketAddr, tokio::task::JoinHandle<()>) {
-    let app = build_router(st.clone(), Arc::new(crate::comms::CommsState::default()));
+    let app = build_router(st.clone());
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
         .unwrap();
@@ -840,7 +840,7 @@ async fn a_scene_edit_reaches_disk_state_and_every_page() {
 
     let resp = reqwest::Client::new()
         .post(format!("http://{addr}/scene-json"))
-        .header("authorization", format!("Bearer {}", st.token))
+        .header("authorization", format!("Bearer {}", st.gate.token))
         .json(&json!({
             "title": "Renamed Stage",
             "description": "Now with a description.",
@@ -893,7 +893,7 @@ async fn a_forged_scene_edit_never_touches_disk() {
     let before = std::fs::read_to_string(root.join("scene.json")).unwrap();
     let (addr, server) = serve(&st).await;
     let client = reqwest::Client::new();
-    let bearer: &'static str = format!("Bearer {}", st.token).leak();
+    let bearer: &'static str = format!("Bearer {}", st.gate.token).leak();
     let post = |headers: Vec<(&'static str, &'static str)>, body: Value| {
         let client = client.clone();
         let url = format!("http://{addr}/scene-json");
@@ -969,7 +969,7 @@ async fn a_thumbnail_upload_lands_in_the_scene_and_scene_json() {
     let root = a.root;
     let (addr, server) = serve(&st).await;
     let client = reqwest::Client::new();
-    let bearer = format!("Bearer {}", st.token);
+    let bearer = format!("Bearer {}", st.gate.token);
     let upload = |bytes: Vec<u8>| {
         client
             .post(format!("http://{addr}/scene-thumbnail"))
@@ -1132,12 +1132,278 @@ fn state_with_data_layer(public_dir: PathBuf) -> Arc<AppState> {
     Arc::new(st)
 }
 
+/// A preview listens on 127.0.0.1 unless an option brings in another
+/// machine: `--lan`, or one of the two that need one. `--public-url` and a
+/// tunnel are not asked: what they bring connects to the loopback address.
+#[test]
+fn a_preview_answers_this_machine_alone_unless_an_option_asks_for_the_network() {
+    assert_eq!(preview_reach(false, false, false), Reach::ThisMachine);
+    for (at, (lan, mobile, remote_deploy)) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reach = preview_reach(lan, mobile, remote_deploy);
+        assert_eq!(reach, Reach::Network, "option {at}");
+    }
+}
+
+/// A preview that answers this machine alone refuses a request that asks for
+/// it under another name, before any route: after DNS rebinding a page of
+/// the user's browser reaches 127.0.0.1 as its own host, and would read what
+/// the preview serves. A request that names no host, or one that is not
+/// text, is refused as well. Open to the network, any name is answered.
+#[tokio::test]
+async fn a_local_preview_refuses_a_request_for_another_host() {
+    let (_tmp, st) = online_scene("host-gate");
+    let st = Arc::new(st);
+    assert_eq!(st.reach, Reach::ThisMachine);
+    let (addr, server) = serve(&st).await;
+    let ask = |host: &'static str, path: &'static str| async move {
+        let asked = reqwest::Client::new()
+            .get(format!("http://{addr}{path}"))
+            .header("host", host);
+        let resp = asked.send().await.unwrap();
+        (resp.status().as_u16(), resp.text().await.unwrap())
+    };
+    for path in ["/about", "/env", "/"] {
+        for host in [
+            "evil.example:8000",
+            "192.168.0.27:8000",
+            "localhost.evil.example",
+        ] {
+            let (status, body) = ask(host, path).await;
+            assert_eq!(status, 403, "{host} {path}");
+            assert!(body.contains(netinfo::THIS_MACHINE_ONLY), "{body}");
+        }
+    }
+    for host in [
+        "127.0.0.1:8000",
+        "localhost:8000",
+        "LOCALHOST",
+        "[::1]:8000",
+    ] {
+        assert_eq!(ask(host, "/about").await.0, 200, "{host}");
+    }
+    // What no HTTP client sends for itself: no `Host` at all (HTTP/1.0), and
+    // one that is not ASCII.
+    let raw = |request: &'static [u8]| async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket.write_all(request).await.unwrap();
+        let mut answer = Vec::new();
+        socket.read_to_end(&mut answer).await.unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    for (request, what) in [
+        (&b"GET /about HTTP/1.0\r\n\r\n"[..], "no Host"),
+        (
+            &b"GET /about HTTP/1.1\r\nHost: caf\xc3\xa9.example\r\nConnection: close\r\n\r\n"[..],
+            "a Host that is not ASCII",
+        ),
+    ] {
+        let answer = raw(request).await;
+        let status = answer.split_whitespace().nth(1).unwrap_or_default();
+        assert_eq!(status, "403", "{what}: {answer}");
+    }
+    let with_host = raw(b"GET /about HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").await;
+    assert_eq!(
+        with_host.split_whitespace().nth(1),
+        Some("200"),
+        "{with_host}"
+    );
+    server.abort();
+
+    // The signing page of `deploy` names its own way out, not `start`'s.
+    let (_tmp, mut signing) = online_scene("host-gate-signing");
+    signing.served = netinfo::Served::Signing;
+    let (addr, server) = serve(&Arc::new(signing)).await;
+    let asked = reqwest::Client::new()
+        .get(format!("http://{addr}/about"))
+        .header("host", "192.168.0.27:8000");
+    let resp = asked.send().await.unwrap();
+    assert_eq!(resp.status(), 403);
+    let body = resp.text().await.unwrap();
+    assert!(body.contains("DCL_SCENE_CLI_LINKER_HOST"), "{body}");
+    assert!(!body.contains("start --"), "{body}");
+    server.abort();
+
+    let (_tmp, mut open) = online_scene("host-gate-open");
+    open.reach = Reach::Network;
+    let (addr, server) = serve(&Arc::new(open)).await;
+    let resp = reqwest::Client::new()
+        .get(format!("http://{addr}/about"))
+        .header("host", "192.168.0.27:8000");
+    assert_eq!(resp.send().await.unwrap().status(), 200);
+    server.abort();
+}
+
+/// A request for the address of `--public-url` is answered as that address:
+/// its scheme and the path it is served under, where the proxy in front says
+/// neither. What a proxy does say stands, and a request for another name of
+/// the preview is not answered as the public address.
+#[tokio::test]
+async fn a_request_for_the_public_address_is_answered_as_that_origin() {
+    let (_tmp, mut st) = online_scene("public-origin");
+    st.gate.forward = Some(PublicUrl::parse("https://preview.example/p").unwrap());
+    let (addr, server) = serve(&Arc::new(st)).await;
+    let content_of = |headers: Vec<(&'static str, &'static str)>| async move {
+        let mut req = reqwest::Client::new().get(format!("http://{addr}/about"));
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        let about: Value = req.send().await.unwrap().json().await.unwrap();
+        about["content"]["publicUrl"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        content_of(vec![("host", "preview.example")]).await,
+        "https://preview.example/p/content"
+    );
+    assert_eq!(
+        content_of(vec![
+            ("host", "preview.example"),
+            ("x-forwarded-proto", "http"),
+            ("x-forwarded-prefix", "/q"),
+        ])
+        .await,
+        "http://preview.example/q/content"
+    );
+    let by_loopback = content_of(vec![]).await;
+    assert_eq!(by_loopback, format!("http://{addr}/content"));
+    server.abort();
+}
+
+/// The `ssh -R` recipes of `start --tunnel help` forward to the preview's
+/// port, and what arrives asks for the address of the far end. Each recipe
+/// names the `--public-url` that makes the preview answer it: started that
+/// way the preview answers the recipe's own `curl …/about` on its loopback
+/// listener, and a plain start refuses it.
+#[tokio::test]
+async fn a_preview_started_as_the_ssh_recipes_say_answers_their_address() {
+    let help = crate::tunnel::tunnel_help();
+    let named: Vec<String> = help
+        .lines()
+        .filter_map(|line| line.split_once("--public-url "))
+        .map(|(_, url)| {
+            url.trim()
+                .replace("<vps-host>", "vps.example")
+                .replace("<vhost>", "preview.example")
+        })
+        .collect();
+    let recipes = help
+        .lines()
+        .filter(|line| line.trim().starts_with("ssh -R "));
+    assert_eq!(recipes.count(), 2, "{help}");
+    assert_eq!(
+        named.len(),
+        2,
+        "one --public-url for each ssh -R recipe: {help}"
+    );
+    for public_url in named {
+        let host = PublicUrl::parse(&public_url).unwrap().authority;
+        for (asked, answer) in [(Some(public_url.as_str()), 200), (None, 403)] {
+            let (_tmp, mut st) = online_scene("ssh-recipe");
+            // The listener stays on 127.0.0.1, where the forward connects.
+            assert_eq!(st.reach, Reach::ThisMachine);
+            st.gate.forward = asked.map(|url| PublicUrl::parse(url).unwrap());
+            let (addr, server) = serve(&Arc::new(st)).await;
+            let ask = |host: String| async move {
+                let forwarded = reqwest::Client::new()
+                    .get(format!("http://{addr}/about"))
+                    .header("host", host);
+                forwarded.send().await.unwrap().status()
+            };
+            let status = ask(host.clone()).await;
+            assert_eq!(status, answer, "{public_url} started with {asked:?}");
+            // The address of --public-url is the one more name: no other.
+            assert_eq!(ask("other.example:8100".to_string()).await, 403);
+            server.abort();
+        }
+    }
+}
+
+/// Over a tunnel no built-in livekit-server starts, and the note says who
+/// could have reached one: this machine for a preview that answers it alone,
+/// its LAN too only for one opened to the network.
+#[test]
+fn the_tunnel_note_names_who_reaches_the_built_in_voice_server() {
+    let local = voice_off_over_a_tunnel(Reach::ThisMachine);
+    let open = voice_off_over_a_tunnel(Reach::Network);
+    // One note where the server of a local preview listens as the one of an
+    // open preview does (every system but the measured one), two where it
+    // answers this machine alone.
+    let alone = crate::livekit_server::serves(Reach::ThisMachine) == Reach::ThisMachine;
+    assert_eq!(local != open, alone, "{local}\n{open}");
+    for note in [&local, &open] {
+        assert_eq!(note.lines().count(), 1, "{note}");
+    }
+}
+
+/// `/mobile-preview` has no address to hand a phone while the preview
+/// answers this machine alone: it says so with the banner's hint. Open to
+/// the network (`--lan` as well as `--mobile`) it is not refused.
+#[tokio::test]
+async fn mobile_preview_names_the_way_out_of_a_local_preview() {
+    let local = Arc::new(state(vec![]));
+    let resp = editor::mobile_preview(State(local)).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body = body_text(resp).await;
+    assert!(body.contains(netinfo::THIS_MACHINE_ONLY), "{body}");
+
+    let mut open = state(vec![]);
+    open.reach = Reach::Network;
+    let resp = editor::mobile_preview(State(Arc::new(open))).await;
+    assert_ne!(resp.status(), StatusCode::CONFLICT);
+}
+
+/// Another program's listener on every interface holds the port for the
+/// loopback address as well: the scan moves on to the next port, and an
+/// explicit `--port` is refused as taken.
+#[tokio::test]
+async fn a_port_held_on_every_interface_is_taken_for_a_local_preview() {
+    let hold = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a free port");
+    let taken = hold.local_addr().unwrap().port();
+    let local: IpAddr = Ipv4Addr::LOCALHOST.into();
+    let err = bind_free_port(local, taken).await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    let err = bind_preview_port("start", local, Some(taken))
+        .await
+        .unwrap_err();
+    assert_eq!(ux::error_code(&err), Some("port-in-use"));
+    if taken > u16::MAX - 8 {
+        return;
+    }
+    let (port, listener) = scan_preview_ports("start", local, taken, 8).await.unwrap();
+    assert_ne!(port, taken, "the held port is skipped");
+    assert_eq!(
+        listener.local_addr().unwrap(),
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+    );
+}
+
+/// The same with the two the other way round: a preview open to the network
+/// does not take a port that a listener on 127.0.0.1 holds.
+#[tokio::test]
+async fn a_port_held_on_the_loopback_address_is_taken_for_an_open_preview() {
+    let hold = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
+    let taken = hold.local_addr().unwrap().port();
+    let err = bind_free_port(Ipv4Addr::UNSPECIFIED.into(), taken)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+}
+
 fn ready_block(port: u16) -> JoinBlock {
     JoinBlock {
         title: "ready".to_string(),
         position: (4, -2),
         port,
         ifaces: Vec::new(),
+        reach: Reach::Network,
+        firewall_asks: None,
         web_explorer: "https://decentraland.org/bevy-web".to_string(),
         qr: QrMode::Hint,
         unreachable: Vec::new(),
@@ -1188,11 +1454,26 @@ fn the_ready_event_names_the_links_and_the_run_token() {
             "webUrl": block.local_web_url(),
             "deepLink": deep_link,
             "dataLayerUrl": null,
-            "token": st.token,
+            "token": st.gate.token,
             "clientsOpened": [],
         })
     );
-    assert!(!st.token.is_empty());
+    assert!(!st.gate.token.is_empty());
+
+    // Behind --public-url the line also carries the developer's own link.
+    let mut forwarded = state(Vec::new());
+    forwarded.port = 8123;
+    forwarded.gate.forward = Some(PublicUrl::parse("https://preview.example").unwrap());
+    let event = serde_json::to_value(ready_event(
+        &block,
+        &forwarded,
+        [(false, "desktop"), (false, "web")],
+    ))
+    .unwrap();
+    assert_eq!(
+        event["ownUrl"],
+        format!("http://127.0.0.1:8123/?token={}", forwarded.gate.token)
+    );
 }
 
 /// With `--data-layer` the line names the socket, and the editor page only
@@ -1220,7 +1501,8 @@ fn the_ready_event_names_the_data_layer_and_the_opened_clients() {
 }
 
 async fn get_asset(st: &Arc<AppState>, path: &str, headers: HeaderMap) -> Response {
-    inspector_asset(State(st.clone()), AxPath(path.to_string()), headers).await
+    let asked = Extension(Asked::of(st, &headers, true));
+    editor::inspector_asset(State(st.clone()), asked, AxPath(path.to_string()), headers).await
 }
 
 #[tokio::test]
@@ -1362,28 +1644,19 @@ async fn inspector_revalidates_by_etag_and_serves_the_index_from_memory() {
 
     let mut host = HeaderMap::new();
     host.insert(header::HOST, "127.0.0.1:8000".parse().unwrap());
-    let index = inspector_index(State(st.clone()), host.clone()).await;
+    let index = editor::inspector_index(
+        State(st.clone()),
+        Extension(Asked::of(&st, &host, true)),
+        host.clone(),
+    )
+    .await;
     assert_eq!(index.status(), StatusCode::OK);
-    let tag = index
-        .headers()
-        .get(header::ETAG)
-        .expect("index etag")
-        .clone();
+    assert!(
+        index.headers().get(header::ETAG).is_none(),
+        "the index differs by who asks: no cache keeps it, so nothing revalidates it"
+    );
     let html = body_text(index).await;
     assert!(html.contains("127.0.0.1:8000/data-layer"), "{html}");
-    host.insert(header::IF_NONE_MATCH, tag.clone());
-    let same = inspector_index(State(st.clone()), host.clone()).await;
-    assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
-    let mut other = HeaderMap::new();
-    other.insert(header::HOST, "198.51.100.5:8000".parse().unwrap());
-    other.insert(header::IF_NONE_MATCH, tag.clone());
-    let elsewhere = inspector_index(State(st.clone()), other).await;
-    assert_eq!(
-        elsewhere.status(),
-        StatusCode::OK,
-        "the injected origin is part of the page, so its tag differs"
-    );
-    assert_ne!(elsewhere.headers().get(header::ETAG).unwrap(), &tag);
 }
 
 #[test]
@@ -1396,19 +1669,19 @@ fn data_layer_origin_gate_allows_same_origin_and_native_rejects_cross() {
         h
     };
     assert!(
-        data_layer_origin_allowed(&HeaderMap::new()),
+        gate::listed_origin(&HeaderMap::new()),
         "native clients send no Origin"
     );
     assert!(
-        data_layer_origin_allowed(&headers(&[(header::ORIGIN, "null")])),
+        gate::listed_origin(&headers(&[(header::ORIGIN, "null")])),
         "null Origin is native"
     );
-    assert!(data_layer_origin_allowed(&headers(&[
+    assert!(gate::listed_origin(&headers(&[
         (header::HOST, "127.0.0.1:8000"),
         (header::ORIGIN, "http://127.0.0.1:8000"),
     ])));
     assert!(
-        data_layer_origin_allowed(&headers(&[
+        gate::listed_origin(&headers(&[
             (
                 header::HeaderName::from_static("x-forwarded-host"),
                 "tunnel.example"
@@ -1418,7 +1691,7 @@ fn data_layer_origin_gate_allows_same_origin_and_native_rejects_cross() {
         ])),
         "same-origin behind nginx"
     );
-    assert!(!data_layer_origin_allowed(&headers(&[
+    assert!(!gate::listed_origin(&headers(&[
         (header::HOST, "127.0.0.1:8000"),
         (header::ORIGIN, "https://evil.example"),
     ])));
@@ -1641,16 +1914,16 @@ fn origin_list_reads_a_comma_list() {
     );
 }
 
-/// Every route that changes the project wants the bearer; every read goes
-/// without it. The token gate is checked before the route's own
+/// The scene editors and the editor's socket want the bearer, and a wrong
+/// one is refused like none. The token is asked before the route's own
 /// preconditions (a 428 or 503 with the token is the route answering; a 401
-/// without it is the gate).
+/// without it is the route's row). What an Explorer reads needs none.
 #[tokio::test]
-async fn every_mutating_route_needs_the_token_and_reads_do_not() {
+async fn the_scene_editors_refuse_a_wrong_token_before_their_own_preconditions() {
     let (_tmp, a, st) = one_scene("tokengate");
     let (addr, server) = serve(&st).await;
     let client = reqwest::Client::new();
-    let bearer = format!("Bearer {}", st.token);
+    let bearer = format!("Bearer {}", st.gate.token);
     let own: &'static str = format!("http://{addr}").leak();
     let writes: &[(&str, &str, Option<Value>)] = &[
         ("POST", "/scene-json", Some(json!({"title":"T"}))),
@@ -1710,7 +1983,7 @@ async fn every_mutating_route_needs_the_token_and_reads_do_not() {
         "the data-layer upgrade wants the token too"
     );
     let data_layer = client
-        .get(format!("{own}/data-layer?token={}", st.token))
+        .get(format!("{own}/data-layer?token={}", st.gate.token))
         .header("connection", "upgrade")
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
@@ -1773,7 +2046,7 @@ async fn the_preview_serves_no_project_api() {
     let write = client
         .put(format!("{own}/api/project/file?path=src/index.ts"))
         .header("origin", &own)
-        .header("authorization", format!("Bearer {}", st.token))
+        .header("authorization", format!("Bearer {}", st.gate.token))
         .json(&json!({"content":"x","revision":null}))
         .send()
         .await
@@ -1820,14 +2093,14 @@ async fn the_landing_page_has_no_editor_link() {
 /// proxied request all get the page without it; a request that already
 /// holds the token as the bearer gets it back (a page redrawing itself).
 #[tokio::test]
-async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
+async fn the_token_rides_only_this_machines_own_page_loads() {
     let (_tmp, _a, st) = one_scene("tokenmeta");
     let (addr, server) = serve(&st).await;
     let client = reqwest::Client::new();
     let meta = format!(
         "<meta name=\"{}\" content=\"{}\">",
         landing::TOKEN_META,
-        st.token
+        st.gate.token
     );
     let page = |path: &'static str, headers: Vec<(&'static str, String)>| {
         let client = client.clone();
@@ -1875,7 +2148,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         vec![
             ("sec-fetch-site", "same-origin".into()),
             ("sec-fetch-mode", "cors".into()),
-            ("authorization", format!("Bearer {}", st.token)),
+            ("authorization", format!("Bearer {}", st.gate.token)),
         ],
     )
     .await;
@@ -1886,7 +2159,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
 
     let plain = page("/", vec![]).await;
     assert!(
-        !plain.contains(&st.token),
+        !plain.contains(&st.gate.token),
         "no Fetch Metadata (a scene in the native client, curl) gets none: {plain:.300}"
     );
     let scene_fetch = page(
@@ -1899,7 +2172,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
     )
     .await;
     assert!(
-        !scene_fetch.contains(&st.token),
+        !scene_fetch.contains(&st.gate.token),
         "a same-origin fetch (a scene in the embedded player) gets none"
     );
     let untyped_navigate = page(
@@ -1911,7 +2184,7 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
     )
     .await;
     assert!(
-        !untyped_navigate.contains(&st.token),
+        !untyped_navigate.contains(&st.gate.token),
         "navigate without a document destination is not a top-level page"
     );
     let framed = page(
@@ -1924,12 +2197,12 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
     )
     .await;
     assert!(
-        !framed.contains(&st.token),
+        !framed.contains(&st.gate.token),
         "a cross-site iframe navigates but gets none"
     );
     let fetched = page("/", vec![("origin", "https://evil.example".into())]).await;
     assert!(
-        !fetched.contains(&st.token),
+        !fetched.contains(&st.gate.token),
         "a cross-origin fetch carries Origin and gets none"
     );
     let fetched = page(
@@ -1940,22 +2213,22 @@ async fn the_token_rides_only_top_level_navigations_on_a_loopback_host() {
         ],
     )
     .await;
-    assert!(!fetched.contains(&st.token));
+    assert!(!fetched.contains(&st.gate.token));
     let mut lan = top_level();
     lan.push(("host", format!("192.168.1.20:{}", addr.port())));
     assert!(
-        !page("/", lan).await.contains(&st.token),
+        !page("/", lan).await.contains(&st.gate.token),
         "a LAN host gets the page without it"
     );
     let mut rebound = top_level();
     rebound.push(("host", "evil.example".into()));
-    assert!(!page("/", rebound).await.contains(&st.token));
+    assert!(!page("/", rebound).await.contains(&st.gate.token));
     let mut tunnel = top_level();
     tunnel.push((crate::tunnel::FORWARDED_HEADER, "1".into()));
-    assert!(!page("/", tunnel).await.contains(&st.token));
+    assert!(!page("/", tunnel).await.contains(&st.gate.token));
     let mut proxied = top_level();
     proxied.push(("x-forwarded-for", "203.0.113.2".into()));
-    assert!(!page("/", proxied).await.contains(&st.token));
+    assert!(!page("/", proxied).await.contains(&st.gate.token));
     server.abort();
 }
 
@@ -2036,7 +2309,7 @@ async fn the_form_token_is_rendered_only_where_the_run_token_is() {
             .header("accept", "text/html")
             .header("sec-fetch-site", "same-origin")
             .header("sec-fetch-mode", "cors")
-            .header("authorization", format!("Bearer {}", st.token))
+            .header("authorization", format!("Bearer {}", st.gate.token))
             .send()
             .await
             .unwrap()
@@ -2072,12 +2345,12 @@ async fn the_form_token_is_rendered_only_where_the_run_token_is() {
 /// Host header, not a suffix: `http://evil127.0.0.1:8000` used to pass for
 /// `127.0.0.1:8000`.
 #[test]
-fn cross_origin_refusal_compares_the_parsed_origin_exactly() {
+fn a_page_of_another_origin_is_told_by_the_parsed_origin_exactly() {
     let refused = |host: &str, origin: &str| {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, host.parse().unwrap());
         headers.insert(header::ORIGIN, origin.parse().unwrap());
-        cross_origin_refusal(&headers).is_some()
+        gate::other_origin(&headers).is_some()
     };
     assert!(!refused("127.0.0.1:8000", "http://127.0.0.1:8000"));
     assert!(!refused("localhost:8000", "http://LOCALHOST:8000"));
@@ -2099,73 +2372,55 @@ fn cross_origin_refusal_compares_the_parsed_origin_exactly() {
     https.insert(header::ORIGIN, "https://preview.example".parse().unwrap());
     https.insert("x-forwarded-proto", "https".parse().unwrap());
     assert!(
-        cross_origin_refusal(&https).is_none(),
+        gate::other_origin(&https).is_none(),
         "behind a TLS tunnel the scheme is the forwarded one"
     );
     let mut none = HeaderMap::new();
     none.insert(header::HOST, "127.0.0.1:8000".parse().unwrap());
     assert!(
-        cross_origin_refusal(&none).is_none(),
+        gate::other_origin(&none).is_none(),
         "no Origin is a same-origin or non-browser request"
     );
-}
-
-/// A refused write says where the token really comes from: the launch page
-/// on the loopback address, or the `ready` event of `start --json`.
-#[tokio::test]
-async fn the_401_names_where_the_token_comes_from() {
-    let resp = unauthorized();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    let body = body_text(resp).await;
-    assert!(!body.contains("#token="), "{body}");
-    assert!(body.contains("http://127.0.0.1"), "{body}");
-    assert!(body.contains("start --json"), "{body}");
-    assert!(body.contains("Authorization: Bearer"), "{body}");
 }
 
 /// The run's token is 32 random bytes, and the bearer check wants it exactly.
 #[test]
 fn the_run_token_is_random_and_checked_exactly() {
-    let token = mint_token();
+    let token = gate::mint_token();
     assert_eq!(token.len(), 43, "32 bytes, base64url, unpadded: {token}");
     assert!(
         token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     );
-    assert_ne!(token, mint_token());
+    assert_ne!(token, gate::mint_token());
     let st = state(vec![]);
     let mut headers = HeaderMap::new();
-    assert!(!bearer_ok(&st, &headers));
+    assert!(!st.gate.bearer_ok(&headers));
     headers.insert(
         header::AUTHORIZATION,
-        format!("bearer  {} ", st.token).parse().unwrap(),
+        format!("bearer  {} ", st.gate.token).parse().unwrap(),
     );
     assert!(
-        bearer_ok(&st, &headers),
+        st.gate.bearer_ok(&headers),
         "scheme case and padding do not matter"
     );
     headers.insert(
         header::AUTHORIZATION,
-        format!("Basic {}", st.token).parse().unwrap(),
+        format!("Basic {}", st.gate.token).parse().unwrap(),
     );
-    assert!(!bearer_ok(&st, &headers));
+    assert!(!st.gate.bearer_ok(&headers));
     headers.insert(
         header::AUTHORIZATION,
-        format!("Bearer {}x", st.token).parse().unwrap(),
+        format!("Bearer {}x", st.gate.token).parse().unwrap(),
     );
-    assert!(!bearer_ok(&st, &headers));
-    assert!(bearer_or_query_ok(
-        &st,
-        &HeaderMap::new(),
-        Some(&format!("a=1&token={}", st.token))
-    ));
-    assert!(!bearer_or_query_ok(
-        &st,
-        &HeaderMap::new(),
-        Some("token=nope")
-    ));
-    assert!(!bearer_or_query_ok(&st, &HeaderMap::new(), None));
+    assert!(!st.gate.bearer_ok(&headers));
+    assert!(
+        st.gate
+            .query_ok(Some(&format!("a=1&token={}", st.gate.token)))
+    );
+    assert!(!st.gate.query_ok(Some("token=nope")));
+    assert!(!st.gate.query_ok(None));
 }
 
 /// The site the embedded HUD reads its services from: the first player

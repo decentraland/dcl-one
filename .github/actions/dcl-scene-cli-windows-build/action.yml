@@ -1,0 +1,37 @@
+name: Build dcl-scene-cli for Windows
+description: >-
+  The scenes' CLI as a release executable for Windows x86-64, at
+  services/catalyst/target/release/dcl-scene-cli.exe, built with the minimal toolchain and the build
+  cache of the two jobs that build it: dcl-scene-cli / Windows and the Windows job of Bevy Explorer /
+  E2E. Both take one cache key, so what a push to main saves in one the other restores. The key
+  carries the hash of the root cargo config: that file sets flags for this build, and rust-cache
+  hashes only the configs below the workspace. The job checks the repository out before this runs.
+inputs:
+  save-cache:
+    description: "'true' in the run that saves the build cache; any other run only restores it."
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
+      with:
+        toolchain: 1.99.1
+    - name: Prepare the pinned native toolchain for caching
+      shell: pwsh
+      env:
+        # The minimal toolchain above, not the workspace's rust-toolchain.toml with its wasm targets.
+        RUSTUP_TOOLCHAIN: 1.99.1
+      run: python apps/bevy-explorer/prepare-native-cache.py
+    # The crate is a member of the services/catalyst workspace: cargo builds and caches under that
+    # workspace's target.
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: services/catalyst -> target
+        shared-key: scene-cli-windows-${{ hashFiles('.cargo/config.toml') }}
+        save-if: ${{ inputs.save-cache == 'true' }}
+    - name: Build dcl-scene-cli
+      shell: pwsh
+      working-directory: services/catalyst
+      env:
+        RUSTUP_TOOLCHAIN: 1.99.1
+      run: cargo build --release --locked -p dcl-scene-cli

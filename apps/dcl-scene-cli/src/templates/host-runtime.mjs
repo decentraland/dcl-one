@@ -20,7 +20,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { exitWithParent, loadCjs, readSceneFile } from './driver-common.mjs'
-import { createServerModule } from './host-storage.mjs'
+import { createServerModule, previewTokenFor, withPreviewToken } from './host-storage.mjs'
 
 const root = path.resolve(process.argv[2] ?? '.')
 const doorUrl = process.argv[3]
@@ -28,18 +28,35 @@ if (!doorUrl) {
   console.error('usage: host-runtime.mjs <sceneRoot> <doorWsUrl>')
   process.exit(2)
 }
+// the preview's token for this run, when the CLI that started this process
+// holds it for this preview's address: the door takes it in its URL, the
+// storage routes as the bearer
+const previewBase = doorUrl.replace(/^ws/, 'http').replace(/\/mini-comms\/[^/]+\/host$/, '')
+const previewToken = previewTokenFor(process.env.DCL_SCENE_CLI_PREVIEW_TOKEN, previewBase)
+delete process.env.DCL_SCENE_CLI_PREVIEW_TOKEN
+const doorWithToken = withPreviewToken(doorUrl, previewToken)
 const sceneJson = JSON.parse(fs.readFileSync(path.join(root, 'scene.json'), 'utf8'))
 const mainFile = sceneJson.main
 // Mark harness lifecycle events for Rust to render with the SDK's timestamp
 // and continuation gutter. Scene console output remains untouched.
 const log = (...a) => console.log('DCL_ONE_MULTIPLAYER:status:' + a.join(' '))
 const tech = (...a) => console.log('DCL_ONE_MULTIPLAYER:detail:' + a.join(' '))
-// one headline no matter which side of the boot/welcome race prints first
+// one headline, when the preview's door has let the host in
 let announced = false
 const announce = () => {
   if (announced) return
   announced = true
   log('host joined the room')
+}
+// the door has not welcomed the host: said once, on the third try (a preview
+// that is still starting answers by then; a refusal and a closed port look
+// the same from here)
+let turnedAway = 0
+const noteTurnedAway = () => {
+  if (announced || ++turnedAway !== 3) return
+  log(
+    'the host is not in the room: the preview did not open its door. It takes the host from the machine it runs on, and behind --public-url only with DCL_SCENE_CLI_PREVIEW_TOKEN set to the value start printed'
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -167,7 +184,7 @@ function stampSender(from, body) {
 }
 
 function connect() {
-  ws = new WebSocket(doorUrl)
+  ws = new WebSocket(doorWithToken)
   ws.addEventListener('open', () => {
     reconnectDelay = 1000
     // the welcome line carries the details; a bare connect is noise
@@ -233,6 +250,7 @@ function connect() {
   })
   const retry = () => {
     if (conceded) return
+    noteTurnedAway()
     welcomed = false
     setRealmConnected(false)
     setTimeout(connect, reconnectDelay)
@@ -260,8 +278,7 @@ function doorSend(bytes, to) {
 // storage: the preview server owns the file and serves upstream's routes;
 // this side is upstream's client semantics (host-storage.mjs), bound to the
 // preview the door URL names (its path prefix kept, the door suffix dropped)
-const previewBase = doorUrl.replace(/^ws/, 'http').replace(/\/mini-comms\/[^/]+\/host$/, '')
-const { Storage, EnvVar } = createServerModule({ baseUrl: previewBase })
+const { Storage, EnvVar } = createServerModule({ baseUrl: previewBase, token: previewToken })
 
 // presence -> the sdk players lib, best effort: once the chunks are loaded the
 // registry hook exposes the bundle's engine, and joins/leaves become
@@ -543,7 +560,7 @@ const TICK_MS = 33
 let last = Date.now()
 try {
   await loader.onStart()
-  announce()
+  if (welcomed) announce()
 } catch (e) {
   console.error('[multiplayer] onStart threw:', e)
   process.exit(1)

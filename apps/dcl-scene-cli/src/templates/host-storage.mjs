@@ -19,6 +19,42 @@ export const DEFAULT_STORAGE_CONFIG = Object.freeze({
 /** Every request names its writer so the preview's activity view can tell a scene from the CLI or the page. */
 export const SOURCE_HEADER = 'x-dcl-one-storage-source'
 
+function isLoopbackHost(hostname) {
+  const h = hostname.toLowerCase()
+  return (
+    h === 'localhost' ||
+    h === '[::1]' ||
+    h === '::1' ||
+    /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(h)
+  )
+}
+
+// The preview's token for this run out of DCL_SCENE_CLI_PREVIEW_TOKEN
+// (`<token>@<host>:<port>`), for the preview at `base`: only when the value
+// names that loopback address. The token is sent to the preview it was given
+// for and to no other listener.
+export function previewTokenFor(binding, base) {
+  const at = (binding ?? '').lastIndexOf('@')
+  if (at <= 0) return ''
+  let url
+  try {
+    url = new URL(base)
+  } catch {
+    return ''
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+  if (!isLoopbackHost(url.hostname)) return ''
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80')
+  return binding.slice(at + 1) === `${url.hostname}:${port}` ? binding.slice(0, at) : ''
+}
+
+// The address of the scene host's door with the preview's token for this run:
+// a websocket takes it in its URL. Unchanged when the process holds no token.
+export function withPreviewToken(url, token) {
+  if (!token) return url
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+}
+
 export function createStorageConfig(overrides) {
   return { ...DEFAULT_STORAGE_CONFIG, ...(overrides ?? {}) }
 }
@@ -128,9 +164,12 @@ export function createWriteQueue() {
 
 // [error, data, status]: the shape upstream's wrapSignedFetch returns, so the
 // scopes below read as the upstream source does.
-function createFetchJson(fetchImpl, source) {
+// `token`: the preview's token for this run, sent as the bearer when the
+// process holds one (a preview behind --public-url asks every request for it).
+function createFetchJson(fetchImpl, source, token) {
   return async function fetchJson(url, init) {
     const headers = { ...(init?.headers ?? {}), [SOURCE_HEADER]: source }
+    if (token) headers.authorization = `Bearer ${token}`
     let response
     try {
       response = await fetchImpl(url, { ...init, headers })
@@ -139,6 +178,7 @@ function createFetchJson(fetchImpl, source) {
       return [error?.message ?? String(error), null, undefined]
     }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
       // 404 is a first-class outcome for storage/env lookups (key not created
       // yet), not a failure: every caller branches on the status.
       if (response.status !== 404) console.error(`Error in ${url} endpoint`, { status: response.status })
@@ -294,10 +334,10 @@ const NUL = String.fromCharCode(0)
  * serving the storage routes at `baseUrl`. `fetch` and `isServer` are
  * injectable for tests; the host passes neither.
  */
-export function createServerModule({ baseUrl, fetch: fetchImpl, source = 'scene', isServer = () => true, config } = {}) {
+export function createServerModule({ baseUrl, fetch: fetchImpl, source = 'scene', isServer = () => true, config, token = '' } = {}) {
   if (!baseUrl) throw new Error('createServerModule needs the preview base URL')
   const base = String(baseUrl).replace(/\/+$/, '')
-  const fetchJson = createFetchJson(fetchImpl ?? globalThis.fetch, source)
+  const fetchJson = createFetchJson(fetchImpl ?? globalThis.fetch, source, token)
   const resolved = createStorageConfig(config)
 
   const assertIsServer = (moduleName) => {

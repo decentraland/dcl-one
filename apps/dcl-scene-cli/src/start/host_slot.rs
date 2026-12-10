@@ -96,6 +96,7 @@ impl AppState {
             &first.root,
             &format!("http://127.0.0.1:{}", self.port),
             "room-1",
+            Some(&self.gate.token),
         ) {
             Ok(isolate) => {
                 *slot = Some(isolate);

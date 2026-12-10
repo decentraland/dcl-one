@@ -91,11 +91,14 @@ async fn script_owns_output_checks_and_assets_without_sdk_toolchain() {
     // forks meanwhile cannot hold it open for writing (ETXTBSY at its exec).
     let tool = s.0.join("node_modules/.bin/custom-tool");
     std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
-    dcl_scene_cli::exec_file::write_new(
-        &tool,
+    dcl_scene_cli::exec_file::write_private_beside(
+        tool.parent().unwrap(),
+        "custom-tool",
         b"#!/bin/sh\nmkdir -p bin\nprintf '%s:%s' \"$DCL_SCENE_CLI_PRODUCTION\" \"$DCL_SCENE_CLI_MAIN\" > bin/index.js\nprintf 'custom crdt' > main.crdt\n",
         true,
     )
+    .unwrap()
+    .persist(&tool)
     .unwrap();
     let mut opts = s.opts();
     opts.production = true;

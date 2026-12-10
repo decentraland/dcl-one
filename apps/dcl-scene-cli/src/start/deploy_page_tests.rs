@@ -6,11 +6,17 @@ use axum::body::to_bytes;
 use axum::http::{StatusCode, header};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, SocketAddrV4};
+
+/// The headers of a request of this machine: it asks for the preview by a
+/// loopback name. A test adds what its case is about.
+fn local_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let host = axum::http::HeaderValue::from_static("127.0.0.1:8000");
+    headers.insert(axum::http::header::HOST, host);
+    headers
+}
 
 const ADDR: &str = "0x1234567890abcdef1234567890abcdef12345678";
-const LAN: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 9), 51000));
-const LOCAL: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), 51000));
 
 /// A real directory with real files: an earlier version of these tests
 /// pointed at a path that did not exist, so nothing was listed and
@@ -75,7 +81,7 @@ fn forget(st: &Arc<AppState>) {
 /// while `page` printed the absolute path of the scene.
 async fn served(st: &Arc<AppState>) -> String {
     forget(st);
-    let resp = fetch(st, LOCAL).await;
+    let resp = fetch(st, true).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(
         resp.headers()
@@ -89,7 +95,7 @@ async fn served(st: &Arc<AppState>) -> String {
 }
 
 async fn served_target(st: &Arc<AppState>) -> String {
-    body_of(target_page(st, &HeaderMap::new(), true).await).await
+    body_of(target_page(st, &local_headers(), &asked(st, true)).await).await
 }
 
 fn status(remote: Remote) -> LiveStatus {
@@ -259,17 +265,38 @@ fn note_signing(st: &AppState) {
     runs(st).as_mut().expect("held").signing = Some("/deploy".into());
 }
 
-/// One mutating handler, called the way the router calls it.
-async fn post<B, F, Fut>(st: &Arc<AppState>, peer: SocketAddr, body: B, handler: F) -> Response
+/// One mutating handler that reads the request's headers, called past the
+/// layer that admits the request ([`super::routes`]).
+async fn post<B, F, Fut>(st: &Arc<AppState>, body: B, handler: F) -> Response
 where
-    F: FnOnce(State<Arc<AppState>>, ConnectInfo<SocketAddr>, HeaderMap, B) -> Fut,
+    F: FnOnce(State<Arc<AppState>>, HeaderMap, B) -> Fut,
     Fut: std::future::Future<Output = Response>,
 {
-    handler(State(st.clone()), ConnectInfo(peer), HeaderMap::new(), body).await
+    handler(State(st.clone()), local_headers(), body).await
 }
 
-async fn fetch(st: &Arc<AppState>, peer: SocketAddr) -> Response {
-    route(State(st.clone()), ConnectInfo(peer), HeaderMap::new()).await
+/// One mutating handler that reads its body alone.
+async fn post_plain<B, F, Fut>(st: &Arc<AppState>, body: B, handler: F) -> Response
+where
+    F: FnOnce(State<Arc<AppState>>, B) -> Fut,
+    Fut: std::future::Future<Output = Response>,
+{
+    handler(State(st.clone()), body).await
+}
+
+/// What the layer tells a page about a request with [`local_headers`] that is
+/// this machine's or not.
+fn asked(st: &AppState, this_machine: bool) -> Asked {
+    Asked::of(st, &local_headers(), this_machine)
+}
+
+async fn fetch(st: &Arc<AppState>, this_machine: bool) -> Response {
+    route(
+        State(st.clone()),
+        Extension(asked(st, this_machine)),
+        local_headers(),
+    )
+    .await
 }
 
 fn on_card<'a>(
@@ -362,39 +389,20 @@ fn capture_design(file: &str, badge: &'static str, tok: &'static str, card: &str
     .unwrap();
 }
 
-/// The loopback gate, which the router tests cannot reach: their client is
-/// always 127.0.0.1, so the only honest way to put a non-loopback peer in
-/// front of the handler is to hand it one.
+/// The page as the layer has it drawn for a request that is not this
+/// machine's: no publish button, and where publishing runs.
 #[tokio::test]
-async fn a_peer_off_this_machine_cannot_publish() {
+async fn a_page_drawn_for_another_machine_has_no_publish_button() {
     let (_tree, project) = gather("remote");
     let st = state(project);
 
-    let refused = post(
-        &st,
-        LAN,
-        Form(DeployForm {
-            world_revision: String::new(),
-            replace_world: String::new(),
-            token: token(&st).to_string(),
-            fingerprint: String::new(),
-        }),
-        start,
-    )
-    .await;
-    assert_eq!(
-        refused.status(),
-        StatusCode::FORBIDDEN,
-        "a correct token from off-machine is still not allowed to publish"
-    );
-
-    let body = body_of(page(&st, &HeaderMap::new(), false).await).await;
+    let body = body_of(page(&st, &local_headers(), &asked(&st, false)).await).await;
     assert!(
         !body.contains(r#"id="publish""#),
         "no publish button for a remote reader"
     );
     assert!(
-        body.contains("Publishing runs on the machine"),
+        body.contains(crate::start::gate::NOTICE_ELSEWHERE),
         "{body:.400}"
     );
 }
@@ -1088,7 +1096,7 @@ async fn the_target_page_separates_destinations_from_world_details_and_history()
 /// starts a run; its panel is server-rendered inline once a run hands the
 /// signer over.
 #[tokio::test]
-async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
+async fn the_signing_endpoint_is_hosted_and_pending_aware() {
     let _guard = crate::deploy::ENV_LOCK.lock().await;
     let (_dir, project) = gather("signhost");
     let st = state(project);
@@ -1105,19 +1113,12 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
         ))
     };
 
-    let blocked = post(&st, LAN, sig_req(), sign_submit).await;
-    assert_eq!(
-        blocked.status(),
-        StatusCode::FORBIDDEN,
-        "the wallet signs on the hosting machine"
-    );
-
     *signer_slot(&st) = None;
     assert!(
         pending_sign_panel(&st, "").is_none(),
         "no signer, no panel to draw"
     );
-    let idle = post(&st, LOCAL, sig_req(), sign_submit).await;
+    let idle = post_plain(&st, sig_req(), sign_submit).await;
     assert_eq!(
         idle.status(),
         StatusCode::NOT_FOUND,
@@ -1143,7 +1144,7 @@ async fn the_signing_endpoint_is_hosted_gated_and_pending_aware() {
     );
 
     forget(&st);
-    let remote = body_of(fetch(&st, LAN).await).await;
+    let remote = body_of(fetch(&st, false).await).await;
     assert!(
         !remote.contains(r#"id="sign-panel""#),
         "a peer the signing gate refuses gets no payload facts: {remote}"
@@ -1354,7 +1355,7 @@ async fn the_walk_is_reused_for_a_moment() {
     let st = state(project.clone());
     let first = served(&st).await;
     std::fs::write(project.root.join("assets/late.glb"), vec![1u8; 4096]).unwrap();
-    let cached = body_of(fetch(&st, LOCAL).await).await;
+    let cached = body_of(fetch(&st, true).await).await;
     assert_eq!(cached, first, "the second request did not walk again");
     assert!(!cached.contains("late.glb"));
     let fresh = served(&st).await;
@@ -1394,28 +1395,20 @@ fn a_path_in_an_error_chain_is_taken_back_out() {
 /// The address form only changes what an open page renders, but a stranger
 /// on the LAN does not get to pick whose holdings this preview looks up.
 #[tokio::test]
-async fn the_address_form_is_gated_like_the_publish_post() {
+async fn the_address_form_takes_an_address_alone() {
     let (_dir, project) = gather("addrgate");
     let st = state(project);
-    let submit = |peer: SocketAddr, token: &str, address: &str| {
+    let submit = |address: &str| {
         post(
             &st,
-            peer,
             Form(AddressForm {
-                token: token.to_string(),
                 address: address.to_string(),
             }),
             target_address,
         )
     };
 
-    let refused = submit(LAN, token(&st), ADDR).await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-
-    let refused = submit(LOCAL, "wrong", ADDR).await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-
-    let garbage = submit(LOCAL, token(&st), "vitalik.eth").await;
+    let garbage = submit("vitalik.eth").await;
     assert_eq!(
         garbage.status(),
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -1423,7 +1416,7 @@ async fn the_address_form_is_gated_like_the_publish_post() {
     );
     assert!(address_slot(&st).is_none());
 
-    let set = submit(LOCAL, token(&st), &ADDR.to_uppercase().replace("0X", "0x")).await;
+    let set = submit(&ADDR.to_uppercase().replace("0X", "0x")).await;
     assert_eq!(set.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         address_slot(&st).as_deref(),
@@ -1431,7 +1424,7 @@ async fn the_address_form_is_gated_like_the_publish_post() {
         "stored lowercased, the spelling every lookup uses"
     );
 
-    let cleared = submit(LOCAL, token(&st), "  ").await;
+    let cleared = submit("  ").await;
     assert_eq!(cleared.status(), StatusCode::SEE_OTHER);
     assert!(address_slot(&st).is_none(), "an empty submit forgets");
 }
@@ -1467,7 +1460,7 @@ async fn the_bar_connects_an_account_and_the_page_checks_with_it() {
         !html.contains("hosted on another machine"),
         "the hosting machine sees no read-only notice: {html}"
     );
-    let off_host = body_of(target_page(&st, &HeaderMap::new(), false).await).await;
+    let off_host = body_of(target_page(&st, &local_headers(), &asked(&st, false)).await).await;
     assert!(
         off_host.contains(r#"<p class="note tgt__remote">This preview is hosted on another machine, so choosing a destination and connecting an account only work from there."#),
         "an off-host viewer is told why the forms will not act: {off_host}"
@@ -1502,27 +1495,10 @@ async fn the_bar_connects_an_account_and_the_page_checks_with_it() {
 /// dry-run seam refuses it outright — a test must never mint a real
 /// auth-server request.
 #[tokio::test]
-async fn the_connect_post_is_gated_and_off_in_dry_runs() {
+async fn the_connect_post_is_off_in_dry_runs() {
     let (_dir, project) = gather("connectgate");
     let st = state(project);
-    let submit = |peer: SocketAddr, token: &str| {
-        post(
-            &st,
-            peer,
-            Form(ConnectForm {
-                token: token.to_string(),
-            }),
-            target_connect,
-        )
-    };
-
-    let refused = submit(LAN, token(&st)).await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-
-    let refused = submit(LOCAL, "wrong").await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-
-    let off = submit(LOCAL, token(&st)).await;
+    let off = target_connect(State(st.clone())).await;
     assert_eq!(
         off.status(),
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1684,36 +1660,30 @@ fn the_multiscene_pane_sums_only_reported_sizes() {
 }
 
 /// Pointing the scene rewrites the file a deploy reads: a world name lands
-/// in worldConfiguration.name, an empty value strips it — and the gates are
-/// the scene editors', never opened by --allow-remote-deploy.
+/// in worldConfiguration.name, an empty value strips it.
 #[tokio::test]
 async fn pointing_the_scene_rewrites_its_destination_in_scene_json() {
     let (_dir, project) = gather("point");
     let root = project.root.clone();
     let st = state(project);
-    let submit = |peer: SocketAddr, world: &str| {
+    let submit = |world: &str| {
         post(
             &st,
-            peer,
             Form(PointForm {
-                token: token(&st).to_string(),
                 world: world.to_string(),
             }),
             target_point,
         )
     };
 
-    let refused = submit(LAN, "w.dcl.eth").await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-
-    let garbage = submit(LOCAL, "javascript:alert(1)").await;
+    let garbage = submit("javascript:alert(1)").await;
     assert_eq!(
         garbage.status(),
         StatusCode::UNPROCESSABLE_ENTITY,
         "only a world name may enter the file"
     );
 
-    let ok = submit(LOCAL, "Gather.DCL.eth").await;
+    let ok = submit("Gather.DCL.eth").await;
     assert_eq!(ok.status(), StatusCode::SEE_OTHER);
     let on_disk = scene_on_disk(&root);
     assert_eq!(
@@ -1726,7 +1696,7 @@ async fn pointing_the_scene_rewrites_its_destination_in_scene_json() {
         "the running preview follows the file"
     );
 
-    let back = submit(LOCAL, "  ").await;
+    let back = submit("  ").await;
     assert_eq!(back.status(), StatusCode::SEE_OTHER);
     let on_disk = scene_on_disk(&root);
     assert!(
@@ -2060,10 +2030,9 @@ fn a_delegated_identity_is_used_while_live_and_dropped_when_it_lapses() {
 async fn the_preflight_answers_before_the_wallet_signs() {
     let (_dir, project) = gather("preflight");
     let st = state(project);
-    let ask = |peer: SocketAddr, addr: &str| {
-        post(
+    let ask = |addr: &str| {
+        post_plain(
             &st,
-            peer,
             Ok(axum::Json(
                 serde_json::from_value(json!({ "address": addr })).unwrap(),
             )),
@@ -2071,17 +2040,10 @@ async fn the_preflight_answers_before_the_wallet_signs() {
         )
     };
 
-    let blocked = ask(LAN, ADDR).await;
-    assert_eq!(
-        blocked.status(),
-        StatusCode::FORBIDDEN,
-        "the check runs where the signature runs"
-    );
-
-    let garbage = ask(LOCAL, "vitalik.eth").await;
+    let garbage = ask("vitalik.eth").await;
     assert_eq!(garbage.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    let off = ask(LOCAL, ADDR).await;
+    let off = ask(ADDR).await;
     assert_eq!(off.status(), StatusCode::OK);
     let v = json_of(off).await;
     assert_eq!(
@@ -2096,7 +2058,7 @@ async fn the_preflight_answers_before_the_wallet_signs() {
     let (foreign, _rx) =
         crate::linker::new_state(linker_deploy("https://my-node.example.com/content", None));
     *signer_slot(&st) = Some(foreign);
-    let v = json_of(ask(LOCAL, ADDR).await).await;
+    let v = json_of(ask(ADDR).await).await;
     assert_eq!(v["verdict"], "unchecked", "{v}");
     assert!(
         v["why"].as_str().unwrap().contains("my-node.example.com"),
@@ -2106,7 +2068,7 @@ async fn the_preflight_answers_before_the_wallet_signs() {
     let (upstream, _rx) =
         crate::linker::new_state(linker_deploy("https://interconnected.online/content", None));
     *signer_slot(&st) = Some(upstream);
-    let v = json_of(ask(LOCAL, ADDR).await).await;
+    let v = json_of(ask(ADDR).await).await;
     assert_eq!(
         v["why"], "live checks are off for this run",
         "a Genesis-network target is the oracle's to judge (the dry-run seam answers here): {v}"
@@ -2628,46 +2590,33 @@ fn replacement_supersedes_only_unsigned_automatic_reviews() {
 }
 
 #[tokio::test]
-async fn entrance_updates_are_gated_and_bound_to_the_selected_destination() {
+async fn entrance_updates_are_bound_to_the_selected_destination() {
     let _guard = crate::deploy::ENV_LOCK.lock().await;
     let (_dir, project) = world_scene("entrance-gates");
     let mut st = state(project);
     Arc::get_mut(&mut st).unwrap().deploy_dry_run = false;
     let dest = scene_dest(&st.first_project().unwrap());
     let form = || EntranceForm {
-        token: token(&st).into(),
         world: dest.world.clone().unwrap(),
         base: dest.base_pointer.clone(),
         timestamp: 0,
         address: String::new(),
         signature: String::new(),
     };
-    assert_eq!(
-        post(&st, LAN, Form(form()), target_entrance).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    let mut wrong = form();
-    wrong.token = "wrong".into();
-    assert_eq!(
-        post(&st, LOCAL, Form(wrong), target_entrance)
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
     let mut changed = form();
     changed.world = "different.dcl.eth".into();
     assert_eq!(
-        post(&st, LOCAL, Form(changed), target_entrance)
+        post_plain(&st, Form(changed), target_entrance)
             .await
             .status(),
         StatusCode::CONFLICT
     );
-    let prepared = json_of(post(&st, LOCAL, Form(form()), target_entrance).await).await;
+    let prepared = json_of(post_plain(&st, Form(form()), target_entrance).await).await;
     assert!(prepared["payload"].as_str().unwrap().contains("/settings:"));
     let mut expired = form();
     expired.signature = "signed".into();
     assert_eq!(
-        post(&st, LOCAL, Form(expired), target_entrance)
+        post_plain(&st, Form(expired), target_entrance)
             .await
             .status(),
         StatusCode::CONFLICT
@@ -2721,7 +2670,6 @@ async fn entrance_update_sends_only_spawn_coordinates_with_a_valid_wallet_signat
         None,
     );
     let form = || EntranceForm {
-        token: "token".into(),
         world: "gather.dcl.eth".into(),
         base: "45,83".into(),
         timestamp: 0,
@@ -2759,9 +2707,7 @@ async fn moving_to_land_selects_land_but_a_world_coordinate_edit_keeps_its_world
     for (destination, base) in [("", "10,10"), ("land", "0,0")] {
         let response = post(
             &st,
-            LOCAL,
             Form(BaseForm {
-                token: token(&st).into(),
                 base: base.into(),
                 destination: destination.into(),
             }),
@@ -2917,14 +2863,13 @@ fn gather_management_shows_both_locations_and_scoped_actions() {
 }
 
 #[tokio::test]
-async fn scene_removal_is_gated_and_bound_to_the_selected_world() {
+async fn scene_removal_is_bound_to_the_selected_world() {
     let _guard = crate::deploy::ENV_LOCK.lock().await;
     let (_dir, project) = world_scene("remove-gates");
     let mut st = state(project);
     Arc::get_mut(&mut st).unwrap().deploy_dry_run = false;
     let dest = scene_dest(&st.first_project().unwrap());
     let form = || RemoveSceneForm {
-        token: token(&st).into(),
         world: dest.world.clone().unwrap(),
         coordinate: "0,0".into(),
         world_revision: "review".into(),
@@ -2933,24 +2878,10 @@ async fn scene_removal_is_gated_and_bound_to_the_selected_world() {
         address: String::new(),
         signature: String::new(),
     };
-    assert_eq!(
-        post(&st, LAN, Form(form()), target_remove_scene)
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    let mut wrong = form();
-    wrong.token = "wrong".into();
-    assert_eq!(
-        post(&st, LOCAL, Form(wrong), target_remove_scene)
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
     let mut changed = form();
     changed.world = "different.dcl.eth".into();
     assert_eq!(
-        post(&st, LOCAL, Form(changed), target_remove_scene)
+        post_plain(&st, Form(changed), target_remove_scene)
             .await
             .status(),
         StatusCode::CONFLICT
@@ -2958,48 +2889,9 @@ async fn scene_removal_is_gated_and_bound_to_the_selected_world() {
     let mut expired = form();
     expired.signature = "signed".into();
     assert_eq!(
-        post(&st, LOCAL, Form(expired), target_remove_scene)
+        post_plain(&st, Form(expired), target_remove_scene)
             .await
             .status(),
         StatusCode::CONFLICT
-    );
-}
-
-/// After a DNS rebind `Origin` and `Host` agree on the attacker's domain and
-/// the peer is still loopback: the signing gate wants a loopback `Origin`
-/// host too, unless remote peers are admitted on purpose.
-#[test]
-fn signing_refuses_an_origin_that_is_not_a_loopback_host() {
-    let (_tree, project) = gather("rebound-origin");
-    let mut st = crate::start::testkit::state(vec![project]);
-    let blocked = |st: &AppState, host: &str, origin: &str| {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, host.parse().unwrap());
-        headers.insert(header::ORIGIN, origin.parse().unwrap());
-        signing_blocked(st, LOCAL, &headers).is_some()
-    };
-    assert!(blocked(
-        &st,
-        "evil.example:8000",
-        "http://evil.example:8000"
-    ));
-    assert!(blocked(&st, "10.1.2.3:8000", "http://10.1.2.3:8000"));
-    assert!(!blocked(&st, "localhost:8000", "http://localhost:8000"));
-    assert!(!blocked(&st, "127.0.0.1:8000", "http://127.0.0.1:8000"));
-    assert!(!blocked(&st, "[::1]:8000", "http://[::1]:8000"));
-    let mut none = HeaderMap::new();
-    none.insert(header::HOST, "evil.example:8000".parse().unwrap());
-    assert!(
-        signing_blocked(&st, LOCAL, &none).is_none(),
-        "no Origin is a non-browser request"
-    );
-    st.allow_remote_deploy = true;
-    assert!(
-        !blocked(&st, "10.1.2.3:8000", "http://10.1.2.3:8000"),
-        "an admitted remote signs from its own address"
-    );
-    assert!(
-        blocked(&st, "10.1.2.3:8000", "http://evil.example:8000"),
-        "and still only from the page it was served"
     );
 }

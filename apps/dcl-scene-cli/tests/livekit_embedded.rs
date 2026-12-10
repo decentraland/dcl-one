@@ -55,13 +55,26 @@ fn fresh_tmp(name: &str) -> PathBuf {
     tmp
 }
 
-/// `start` as the tests run it, logging to `log` and with the `lk` CLI's
-/// variables out of the way so a shell set up for an external server does
-/// not turn this into the external-server test.
+/// The cache directory of these tests: the embedded programs are unpacked
+/// below the build's own temp folder, once for the tests of this file and
+/// kept between runs, never into the cache of whoever runs the suite.
+fn cache_home() -> PathBuf {
+    let cache = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dcl-scene-cli-livekit-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    cache
+}
+
+/// `start` as the tests run it, logging to `log`, with a cache directory of
+/// the tests' own and with the `lk` CLI's variables out of the way so a shell
+/// set up for an external server does not turn this into the external-server
+/// test.
 fn start_command(log: &Path) -> Command {
     let log = std::fs::File::create(log).unwrap();
+    let cache = cache_home();
     let mut cmd = Command::new(BIN);
     cmd.arg("start")
+        .env("XDG_CACHE_HOME", &cache)
+        .env("LOCALAPPDATA", &cache)
         .env_remove("LIVEKIT_URL")
         .env_remove("LIVEKIT_API_KEY")
         .env_remove("LIVEKIT_API_SECRET")

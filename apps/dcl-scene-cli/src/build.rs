@@ -131,6 +131,7 @@ pub fn stage(project: &Project, opts: &BuildOptions, art_root: &Path) -> Result<
         tsconfig,
         aliases: vec![],
         externals: split::scene_externals(project),
+        unchecked: opts.skip_type_check,
     };
     let loader = split::Loader {
         outfile: art_root.join(&main),
@@ -430,6 +431,7 @@ pub async fn build_single(
                 tsconfig: tsconfig.clone(),
                 aliases: aliases.clone(),
                 externals: externals.clone(),
+                unchecked: opts.skip_type_check,
             },
         )
         .await?;
@@ -527,6 +529,7 @@ pub fn sdk_chunk_options(
         tsconfig: tsconfig.to_path_buf(),
         aliases,
         externals: vec![],
+        unchecked: false,
     })
 }
 
@@ -593,6 +596,11 @@ pub(crate) fn prepare_smart_chunk_with(
     install_smart: impl FnOnce(&Path, &Path) -> Result<bool>,
 ) -> Result<(bool, PrebuiltVerify)> {
     let Some(chunks) = prebuilt else {
+        if let split::AssetPacks::Lacks(missing) = split::asset_packs(project)
+            && prebuilt::scene_needs_smart_chunk(scene_chunk, check)
+        {
+            return Err(split::asset_packs_needs(project, &missing).into());
+        }
         return Ok((false, verified));
     };
     if !prebuilt::scene_needs_smart_chunk(scene_chunk, check) {
@@ -724,21 +732,47 @@ impl Drop for BackgroundCheck {
 /// which reads as "my edit was rejected" — so say outright that it was not.
 const RELOADED: &str = " (changes DID take effect \u{2014} the scene already reloaded)";
 
-/// The steps of a failed check, in order. `config` is one step per rejected
+/// The first step of a failed check that nothing but the scene's code explains.
+const FIX_TYPE_ERRORS: &str = "fix the type errors above";
+
+/// The steps of a failed check, in order. `cause` has the steps of what is
+/// installed, when that explains the errors ([`crate::check_causes`]): they stand where
+/// the step about the type errors would. `config` is one step per rejected
 /// tsconfig setting ([`crate::typescript::config_steps`]) and one for the
 /// other errors placed at the scene's tsconfig.json
 /// ([`crate::typescript::other_config_step`]). A report of rejected settings
 /// alone (`config_only`) has no type error in it, so those steps lead and no
 /// step speaks of type errors.
-fn failure_steps(reloaded: Reloaded, config: Vec<String>, config_only: bool) -> Vec<String> {
+fn failure_steps(
+    reloaded: Reloaded,
+    cause: Option<Vec<String>>,
+    config: Vec<String>,
+    config_only: bool,
+) -> Vec<String> {
     let mut steps = match config_only && !config.is_empty() {
         true => config,
-        false => [vec!["fix the type errors above".to_string()], config].concat(),
+        false => {
+            let first = match cause {
+                Some(steps) => steps,
+                None => vec![FIX_TYPE_ERRORS.to_string()],
+            };
+            [first, config].concat()
+        }
     };
-    if reloaded == Reloaded::Yes {
-        steps[0].push_str(RELOADED);
+    if let Some(first) = steps.first_mut().filter(|_| reloaded == Reloaded::Yes) {
+        first.push_str(RELOADED);
     }
     steps
+}
+
+/// The first line of a failed check: `what` (that the check failed, and how
+/// many errors it has) and, after it, the cause when there is one. A reader of
+/// the preview's problems still finds a failed type check by how it begins.
+fn check_headline(what: String, cause: Option<&crate::check_causes::Cause>) -> String {
+    match cause {
+        Some(cause) => format!("{what}: {}", cause.what()),
+        None => what,
+    }
 }
 
 /// Offered once per process: under `start` it would otherwise repeat under
@@ -835,16 +869,29 @@ pub async fn type_check_mode(
     if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         args.extend(["--pretty", "false"].map(str::to_string));
     }
-    let out = tokio::process::Command::new(&tsc)
-        .args(&args)
-        .current_dir(&project.root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| tsc_start_error(e, crate::private_cache::in_temporary(&tsc)))?;
+    let command = |tsc: &Path| {
+        let mut command = tokio::process::Command::new(tsc);
+        command
+            .args(&args)
+            .current_dir(&project.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    };
+    // A compiler the system refuses to start from the cache directory (one
+    // mounted noexec) is started once more from the run's temporary folder.
+    let elsewhere: crate::children::Elsewhere = crate::typescript::retry_in_temporary;
+    // Kept while it runs: a way out of the process that drops nothing, as
+    // the exit on a signal, stops it before the folder it may run from goes.
+    let kept = &crate::children::COMPILERS;
+    let (tsc, started) = crate::children::start(kept, false, tsc, command, Some(elsewhere)).await;
+    let out = match started {
+        Ok(started) => compiler_output(started).await,
+        Err(e) => Err(e),
+    }
+    .map_err(|e| tsc_start_error(e, crate::private_cache::in_temporary(&tsc)))?;
     let report = tsc_report(
         &String::from_utf8_lossy(&out.stdout),
         &String::from_utf8_lossy(&out.stderr),
@@ -873,7 +920,21 @@ pub async fn type_check_mode(
         }
         config.extend(crate::typescript::other_config_step(body));
         let config_only = crate::typescript::config_only(body);
-        let mut all = failure_steps(reloaded, config, config_only).into_iter();
+        // What is installed can be the cause, and not the scene's code
+        // ([`crate::check_causes`]): the headline then names it and its steps lead. A
+        // report of rejected tsconfig settings alone has no such cause.
+        let cause = match config_only {
+            true => None,
+            false => crate::check_causes::find(&project.root, body),
+        };
+        let what = check_headline(what, cause.as_ref());
+        // Without one, the errors are the scene's to fix first; the SDK they
+        // were checked against is named after that when it is the vendored one.
+        if cause.is_none() && !config_only {
+            config.extend(crate::check_causes::vendored_sdk_step(&project.root, body));
+        }
+        let cause = cause.map(|cause| cause.steps());
+        let mut all = failure_steps(reloaded, cause, config, config_only).into_iter();
         let mut steps = TrySteps::one(all.next().unwrap_or_default());
         for step in all {
             steps = steps.and(step);
@@ -885,6 +946,50 @@ pub async fn type_check_mode(
     }
     crate::check_stamp::record(project, &tsc, &config);
     Ok(Checked::Ran)
+}
+
+/// Everything `pipe` gives until it closes; nothing for a pipe that was not
+/// opened.
+async fn read_all(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes).await?;
+    }
+    Ok(bytes)
+}
+
+/// What the compiler printed and how it ended. Dropping the future early (on
+/// abort from `AbortOnDrop` or `BackgroundCheck::restart`) kills the compiler
+/// process instead of leaving it orphaned in `COMPILERS`.
+async fn compiler_output(
+    started: crate::children::Started,
+) -> std::io::Result<std::process::Output> {
+    struct KillOnDrop(Option<tokio::sync::mpsc::UnboundedSender<()>>);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(kill) = self.0.take() {
+                let _ = kill.send(());
+            }
+        }
+    }
+    let mut guard = KillOnDrop(Some(started.kill));
+    let mut ended = started.ended;
+    let (stdout, stderr) = tokio::try_join!(read_all(started.stdout), read_all(started.stderr))?;
+    let status = ended
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|ended| *ended);
+    guard.0 = None;
+    let status = status
+        .flatten()
+        .ok_or_else(|| std::io::Error::other("the compiler ended without an exit status"))?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// The compiler did not start. `temporary` says that it was unpacked into
@@ -926,9 +1031,7 @@ fn ts_error_count(body: &str) -> usize {
 }
 
 pub fn find_node() -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .flat_map(|dir| ["node", "node.exe"].map(|name| dir.join(name)))
-        .find(|p| p.is_file())
+    crate::exec_file::on_path("node")
 }
 
 /// `purpose` completes "node is required for _ but is not on PATH"; `without`
@@ -1242,13 +1345,41 @@ mod tests {
 
     #[test]
     fn a_watched_failure_says_the_change_landed_anyway() {
-        let steps = failure_steps(Reloaded::Yes, vec![], false);
+        let steps = failure_steps(Reloaded::Yes, None, vec![], false);
         assert_eq!(steps.len(), 1);
         assert!(steps[0].starts_with("fix the type errors above (changes DID take effect"));
         assert_eq!(
-            failure_steps(Reloaded::No, vec![], false),
+            failure_steps(Reloaded::No, None, vec![], false),
             ["fix the type errors above"]
         );
+    }
+
+    /// A cause stands where the step about the type errors would, and after
+    /// the count in the headline; a report of rejected settings alone takes
+    /// none.
+    #[test]
+    fn a_cause_leads_the_steps_and_follows_the_headline() {
+        let cause = || vec!["run npm install".to_string(), "then the rest".to_string()];
+        let config = || vec!["remove charset".to_string()];
+        assert_eq!(
+            failure_steps(Reloaded::No, Some(cause()), config(), false),
+            ["run npm install", "then the rest", "remove charset"]
+        );
+        let watched = failure_steps(Reloaded::Yes, Some(cause()), vec![], false);
+        assert_eq!(watched[0], format!("run npm install{RELOADED}"));
+        assert!(!watched.concat().contains(FIX_TYPE_ERRORS));
+        assert_eq!(
+            failure_steps(Reloaded::No, Some(cause()), config(), true),
+            ["remove charset"]
+        );
+        let what = "type check failed \u{2014} 3 errors".to_string();
+        let kind = crate::check_causes::Cause::NotInstalled {
+            names: ["cannon".to_string()].into(),
+            install: crate::check_causes::Install::of(Path::new("no-such-scene")),
+        };
+        let named = check_headline(what.clone(), Some(&kind));
+        assert_eq!(named, format!("{what}: {}", kind.what()));
+        assert_eq!(check_headline(what.clone(), None), what);
     }
 
     /// A report of rejected tsconfig settings alone has no type error in it:
@@ -1262,7 +1393,12 @@ mod tests {
                      'number'.\n";
         let steps = |report: &str, reloaded| {
             let config = crate::typescript::config_steps(report, &[], Path::new(""));
-            failure_steps(reloaded, config, crate::typescript::config_only(report))
+            failure_steps(
+                reloaded,
+                None,
+                config,
+                crate::typescript::config_only(report),
+            )
         };
         let remove = "remove outFile from tsconfig.json: TypeScript 7 removed it";
         let charset = "remove charset from tsconfig.json, or correct its name: TypeScript 7 has \

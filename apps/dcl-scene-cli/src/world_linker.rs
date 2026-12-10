@@ -266,6 +266,17 @@ pub async fn run(req: WorldSignRequest, opts: LinkerOptions) -> Result<String> {
     serve(app, rx, &world, &summary, opts).await
 }
 
+/// `app` as a listener on `ip` serves it: on a loopback address it answers a
+/// request that asks for it by a loopback name and no other
+/// ([`crate::start::loopback_names_only`]); on an address opened to other
+/// devices (`DCL_SCENE_CLI_LINKER_HOST`) it answers the names they use.
+fn for_its_listener(app: Router, ip: std::net::IpAddr) -> Router {
+    match ip.is_loopback() {
+        true => app.layer(axum::middleware::from_fn(crate::start::loopback_names_only)),
+        false => app,
+    }
+}
+
 /// Host a one-shot signing page: bind, print the URL, open the browser, and
 /// resolve with the first outcome the page reports (or the timeout).
 #[allow(clippy::print_stdout, reason = "the CLI writes to the terminal")]
@@ -291,6 +302,7 @@ pub(crate) async fn serve(
     let bound = listener
         .local_addr()
         .context("reading the signing page port")?;
+    let app = for_its_listener(app, bound.ip());
     let url = format!("{}/", crate::start::signing_origin(bound));
     println!();
     println!("Sign this change to {world} with your wallet in a browser:");
@@ -516,6 +528,60 @@ mod tests {
 
     use super::*;
     use crate::world::SettingsUpdate;
+
+    /// A signing page on a loopback address answers a request that asks for
+    /// it by a loopback name and refuses every other, on each route: a page
+    /// that reaches 127.0.0.1 under a name of its own reads no request to
+    /// sign and posts no signature. On an address opened to other devices the
+    /// page answers the names they use.
+    #[tokio::test]
+    async fn a_signing_page_on_a_loopback_address_answers_loopback_names_only() {
+        let served = |ip: std::net::IpAddr| async move {
+            let (state, _rx) = new_state(permission_request("http://127.0.0.1:9"));
+            let app = for_its_listener(router(state), ip);
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            (addr, task)
+        };
+        let ask = |addr: std::net::SocketAddr,
+                   method: &'static str,
+                   path: &'static str,
+                   host: &'static str| async move {
+            let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+            let request = reqwest::Client::new()
+                .request(method, format!("http://{addr}{path}"))
+                .header("host", host);
+            let answer = request.send().await.unwrap();
+            (answer.status().as_u16(), answer.text().await.unwrap())
+        };
+        let (addr, task) = served(std::net::Ipv4Addr::LOCALHOST.into()).await;
+        for (method, path) in [("GET", "/"), ("GET", "/api/info"), ("POST", "/api/sign")] {
+            for host in ["rebound.example:8000", "192.168.0.27:8000"] {
+                let (status, body) = ask(addr, method, path, host).await;
+                assert_eq!(status, 403, "{method} {path} as {host}");
+                let said = crate::netinfo::Served::Signing.answers_this_machine_only();
+                assert!(body.starts_with(&said), "{body}");
+            }
+        }
+        for host in ["127.0.0.1:8000", "localhost:8000", "[::1]:8000"] {
+            assert_eq!(ask(addr, "GET", "/api/info", host).await.0, 200, "{host}");
+        }
+        task.abort();
+
+        let lan: std::net::IpAddr = std::net::Ipv4Addr::new(192, 168, 0, 27).into();
+        let (addr, task) = served(lan).await;
+        let (status, _) = ask(addr, "GET", "/api/info", "192.168.0.27:8000").await;
+        assert_eq!(
+            status, 200,
+            "a page opened to other devices answers their name for it"
+        );
+        task.abort();
+    }
 
     fn permission_request(base: &str) -> WorldSignRequest {
         WorldSignRequest {

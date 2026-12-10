@@ -7,6 +7,7 @@ mod deploy_rights;
 mod deploy_status;
 mod edit;
 mod editor;
+pub(crate) mod gate;
 mod host_slot;
 mod http;
 mod land_picker;
@@ -21,7 +22,7 @@ use crate::data_layer::{self, DataLayerState};
 use crate::joinblock::{self, JoinBlock, QrMode};
 use crate::linker::Published;
 use crate::live_reload::{self, ReloadEvent, ReloadFrame};
-use crate::netinfo::{self, Iface, IfaceClass};
+use crate::netinfo::{self, Iface, IfaceClass, Reach};
 use crate::play_embed;
 use crate::scene::{Project, b64_hash, machine_id};
 use crate::shutdown::shutdown_signal;
@@ -31,13 +32,16 @@ use crate::workspace::Workspace;
 use anyhow::{Context, Result};
 use axum::{
     Router,
-    extract::{ConnectInfo, Request, State},
+    extract::{Extension, Request, State},
     http::{HeaderMap, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
-use editor::{data_layer_ws, inspector_asset, inspector_index, inspector_redirect, mobile_preview};
+pub(crate) use gate::{
+    Ask, Asked, Audience, Gate, PREVIEW_TOKEN_ENV, Proof, bearer_for, binding_for, loopback_host,
+    loopback_url,
+};
 use http::{
     about, contents, entities_active, entities_scene, feature_flags, get_scene_adapter,
     preview_origin, preview_wearable, preview_wearables, root, scene_id_for, scene_json, scenes,
@@ -76,6 +80,9 @@ pub struct StartOptions {
     pub embedded_livekit: bool,
     /// The realm room of that embedded server.
     pub livekit_room: String,
+    /// `--lan`: listen on every interface.
+    pub lan: bool,
+    /// `--mobile`: listen on every interface and print the phone's QR code.
     pub mobile: bool,
     pub ab_sidecar: bool,
     /// Forward `local-ab=true` in the desktop deep link (tracks `ab_sidecar`):
@@ -129,8 +136,7 @@ pub struct StartOptions {
 
 /// `--public-url`, parsed: what a request for that host is answered as when
 /// the proxy in front says nothing about the scheme or the path it serves.
-static PUBLIC_URL: OnceLock<PublicUrl> = OnceLock::new();
-
+/// A run keeps it in its gate ([`Gate::forward`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PublicUrl {
     https: bool,
@@ -184,9 +190,8 @@ impl PublicUrl {
     }
 
     /// Whether a request names this address: `X-Forwarded-Host` when a proxy
-    /// sent one, else `Host`, compared without the scheme's default port.
+    /// sent one, else `Host`.
     fn names(&self, headers: &HeaderMap) -> bool {
-        let default_port = if self.https { ":443" } else { ":80" };
         forwarded_host(headers)
             .or_else(|| {
                 headers
@@ -194,16 +199,40 @@ impl PublicUrl {
                     .and_then(|h| h.to_str().ok())
                     .map(str::to_string)
             })
-            .is_some_and(|host| {
-                let host = host.trim().to_ascii_lowercase();
-                host.strip_suffix(default_port).unwrap_or(&host) == self.authority
-            })
+            .is_some_and(|host| self.is_named(&host))
     }
-}
 
-/// The `--public-url` a request arrived for, if it did.
-fn public_url_of(headers: &HeaderMap) -> Option<&'static PublicUrl> {
-    PUBLIC_URL.get().filter(|public| public.names(headers))
+    /// Writes into the headers of a request that names this address what a
+    /// proxy that says nothing leaves out: the scheme, and the path the
+    /// address is served under. Every route reads those two from the headers
+    /// ([`forwarded_proto`], [`forwarded_prefix`]), so a request for this
+    /// address is answered as this origin. What a proxy did say stands.
+    fn answer_as(&self, headers: &mut HeaderMap) {
+        if !self.names(headers) {
+            return;
+        }
+        if !headers.contains_key("x-forwarded-proto") {
+            let scheme = if self.https { "https" } else { "http" };
+            headers.insert(
+                "x-forwarded-proto",
+                axum::http::HeaderValue::from_static(scheme),
+            );
+        }
+        if forwarded_prefix(headers).is_empty()
+            && let Ok(prefix) = axum::http::HeaderValue::from_str(&self.prefix)
+            && !self.prefix.is_empty()
+        {
+            headers.insert("x-forwarded-prefix", prefix);
+        }
+    }
+
+    /// Whether `host` (a `Host` header) is this address, compared without
+    /// the scheme's default port.
+    pub(super) fn is_named(&self, host: &str) -> bool {
+        let default_port = if self.https { ":443" } else { ":80" };
+        let host = host.trim().to_ascii_lowercase();
+        host.strip_suffix(default_port).unwrap_or(&host) == self.authority
+    }
 }
 
 /// The site the embedded player's HUD reads its services from
@@ -305,6 +334,13 @@ pub(crate) struct AppState {
     mcp: bool,
     mcp_port: u16,
     allow_remote_deploy: bool,
+    /// Who this server answers: the address its listener is bound to. Every
+    /// page, link and route that names an address for another machine reads
+    /// it here.
+    reach: Reach,
+    /// The command this server belongs to: what it says about opening it to
+    /// another machine is that command's.
+    served: netinfo::Served,
     /// `--position`: where the hosted `/play` fallback lands, as the printed
     /// join links do, instead of scene.json's base parcel.
     position: Option<(i64, i64)>,
@@ -322,13 +358,12 @@ pub(crate) struct AppState {
     /// Shown on the landing page.
     recent_requests: Mutex<VecDeque<(String, u16, Instant)>>,
     deploy: deploy_page::DeployState,
-    /// The run's capability token: every mutating route wants it as
-    /// `Authorization: Bearer` on top of the loopback and origin gates, so
-    /// an origin on the allow-list is not enough to write. A page gets it
-    /// from the landing page's `<meta>` (served to top-level navigations
-    /// on a loopback Host only, see [`page_token`]); a program gets it from
-    /// the `ready` event of `start --json`. [`bearer_ok`] checks it.
-    token: String,
+    /// The run's capability token and what tells this machine's requests
+    /// from the others ([`gate::admit`]).
+    gate: Gate,
+    /// The rooms of this preview's own comms, built once: the routes and
+    /// whoever counts the peers hold the same ones.
+    rooms: Arc<crate::comms::CommsState>,
 }
 
 impl AppState {
@@ -352,6 +387,8 @@ impl AppState {
             mcp: false,
             mcp_port: joinblock::DEFAULT_EXPLORER_MCP_PORT,
             allow_remote_deploy: false,
+            reach: Reach::ThisMachine,
+            served: netinfo::Served::Preview,
             position: None,
             deploy_dry_run: false,
             no_tsconfig_edit: false,
@@ -359,7 +396,8 @@ impl AppState {
             link_defaults: landing::DEFAULT_ON.to_vec(),
             recent_requests: Mutex::new(VecDeque::new()),
             deploy: deploy_page::DeployState::default(),
-            token: mint_token(),
+            gate: Gate::default(),
+            rooms: Arc::default(),
         }
     }
 
@@ -399,10 +437,10 @@ impl AppState {
 
 async fn scene_route(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(asked): Extension<Asked>,
     headers: HeaderMap,
 ) -> Response {
-    landing::scene_page(&st, &headers, peer.ip().is_loopback())
+    landing::scene_page(&st, &headers, &asked)
 }
 
 #[cfg(test)]
@@ -471,162 +509,6 @@ pub(crate) mod testkit {
     }
 }
 
-/// Refuses a mutating request whose peer is not this machine: a loopback
-/// socket that is a tunnel replay counts as remote (the agent stamps
-/// [`crate::tunnel::FORWARDED_HEADER`]).
-fn remote_peer(allow_remote: bool, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    !allow_remote
-        && (headers.contains_key(crate::tunnel::FORWARDED_HEADER) || !peer.ip().is_loopback())
-}
-
-/// The same-origin half of the write gate, shared by every mutating route:
-/// `Sec-Fetch-Site` when the browser sends it, then `Origin` parsed and
-/// compared with `Host` as a whole — scheme, host and port — so
-/// `http://evil127.0.0.1:8000` is not `127.0.0.1:8000`.
-fn cross_origin_refusal(headers: &HeaderMap) -> Option<&'static str> {
-    const WHY: &str = "this request did not come from the preview's own page";
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok())
-        && site != "same-origin"
-        && site != "none"
-    {
-        return Some(WHY);
-    }
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        if !same_origin(origin, forwarded_proto(headers), host) {
-            return Some(WHY);
-        }
-    }
-    None
-}
-
-/// The gate's answer to DNS rebinding, for a route that admits only this
-/// machine: after a rebind `Origin` and `Host` both name the attacker's
-/// domain and agree, and the peer is still loopback, so the `Origin` host
-/// itself has to be a loopback one. Not applied when remote peers are let
-/// in on purpose (`--allow-remote-deploy`): their origin is a LAN address.
-fn rebound_origin_refusal(headers: &HeaderMap) -> Option<&'static str> {
-    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())?;
-    let host = url::Url::parse(origin.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))?;
-    (!loopback_host(&host)).then_some("this request did not come from the preview's own page")
-}
-
-/// Whether an `Origin` header names exactly the origin of a request that
-/// arrived over `proto` for `host` (a `Host` header, port optional; the
-/// scheme's default port when absent on either side).
-fn same_origin(origin: &str, proto: &str, host: &str) -> bool {
-    let Ok(origin) = url::Url::parse(origin.trim()) else {
-        return false;
-    };
-    let Ok(local) = url::Url::parse(&format!("{proto}://{host}")) else {
-        return false;
-    };
-    origin.scheme() == proto
-        && origin.host().is_some()
-        && origin.host() == local.host()
-        && origin.port_or_known_default() == local.port_or_known_default()
-}
-
-/// 32 random bytes, base64url: a bearer that rides a URL query unencoded.
-fn mint_token() -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
-}
-
-/// Whether `Authorization: Bearer <token>` carries this run's token.
-fn bearer_ok(st: &AppState, headers: &HeaderMap) -> bool {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            let (scheme, rest) = v.trim().split_once(' ')?;
-            scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim())
-        })
-        .is_some_and(|given| constant_time_eq(given, &st.token))
-}
-
-/// The token gate on a websocket upgrade, where a browser cannot set a
-/// header: the `Authorization` header when there is one, else `?token=` on
-/// the upgrade URL (loopback only, never the URL a person is handed).
-fn bearer_or_query_ok(st: &AppState, headers: &HeaderMap, query: Option<&str>) -> bool {
-    bearer_ok(st, headers)
-        || query.is_some_and(|q| {
-            url::form_urlencoded::parse(q.as_bytes())
-                .any(|(k, v)| k == "token" && constant_time_eq(&v, &st.token))
-        })
-}
-
-fn constant_time_eq(given: &str, expected: &str) -> bool {
-    given.len() == expected.len()
-        && given
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
-}
-
-pub(super) const TOKEN_HINT: &str = "this write needs the preview's capability token: open the launch page at http://127.0.0.1:<port> on the machine running dcl-scene-cli start, or send Authorization: Bearer <token> with the token of the ready event of start --json";
-
-fn unauthorized() -> Response {
-    (
-        axum::http::StatusCode::UNAUTHORIZED,
-        format!("{TOKEN_HINT}\n"),
-    )
-        .into_response()
-}
-
-/// The token, for a page that may carry it: a top-level navigation
-/// (`Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, both
-/// present) with no `Origin` to a loopback `Host`, straight from the socket
-/// rather than through the tunnel or a proxy; or a request that already
-/// proves it holds the token as the bearer (a page re-fetching itself to
-/// redraw). Nothing else: `/` is CORS-readable, so a same-origin fetch
-/// would hand it to a scene in the embedded player, a header-less request
-/// to a scene in the native client, and a framed navigation
-/// (`Sec-Fetch-Dest: iframe`) to whoever framed the page. A client without
-/// Fetch Metadata gets the page without it.
-fn page_token<'a>(st: &'a AppState, headers: &HeaderMap) -> Option<&'a str> {
-    if bearer_ok(st, headers) {
-        return Some(st.token.as_str());
-    }
-    if headers.contains_key(header::ORIGIN)
-        || headers.contains_key(crate::tunnel::FORWARDED_HEADER)
-        || headers.contains_key("x-forwarded-for")
-        || headers.contains_key("x-forwarded-host")
-    {
-        return None;
-    }
-    let fetch_metadata = |name: &str, expected: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case(expected))
-    };
-    if !fetch_metadata("sec-fetch-mode", "navigate")
-        || !fetch_metadata("sec-fetch-dest", "document")
-    {
-        return None;
-    }
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok())?;
-    loopback_host(host).then_some(st.token.as_str())
-}
-
-/// Whether a browser sent this request: `Sec-Fetch-Site` rides every
-/// request a current browser makes, and `Origin` every one that is not a
-/// same-origin GET. A request with neither is a local process — the host
-/// isolate, the `storage` CLI, curl — which the loopback gate already
-/// trusts; one with either is a page, which must hold the token to write
-/// even from this origin, since the embedded player makes a scene
-/// same-origin with the editing routes.
-fn browser_marked(headers: &HeaderMap) -> bool {
-    headers.contains_key("sec-fetch-site") || headers.contains_key(header::ORIGIN)
-}
-
 /// Where a page, an editor or a script reads what is wrong with the running
 /// preview: the warnings `start` printed that still hold.
 pub(crate) const PROBLEMS_PATH: &str = "/api/problems";
@@ -641,19 +523,6 @@ async fn problems() -> Response {
         axum::Json(serde_json::json!({ "revision": revision, "problems": problems })),
     )
         .into_response()
-}
-
-/// `localhost`, `127.0.0.0/8` or `[::1]`, with or without a port.
-fn loopback_host(host: &str) -> bool {
-    let Ok(url) = url::Url::parse(&format!("http://{host}")) else {
-        return false;
-    };
-    match url.host() {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
 }
 
 /// Bounds what is held; `RECENT_REQUESTS_SHOWN` bounds what is drawn. A few
@@ -687,6 +556,22 @@ fn link_defaults(multi_instance: bool, skip_auth_screen: bool) -> Vec<&'static s
         .collect()
 }
 
+/// Who a preview answers. An explorer on this machine is all a preview needs
+/// unless something asks for more, so it listens on 127.0.0.1: nothing on the
+/// network can reach its port, which has no login, and Windows has no
+/// firewall dialog to raise for it. `--lan` opens it to the network. So do
+/// the options that put another machine in play: `--mobile` (a phone, with
+/// its QR code) and `--allow-remote-deploy` (a peer that is not this
+/// machine). A tunnel dials out and needs none, and neither does
+/// `--public-url`: an `ssh -R` forward and a proxy on this machine connect to
+/// the loopback address, and a proxy on another machine is `--lan`.
+fn preview_reach(lan: bool, mobile: bool, allow_remote_deploy: bool) -> Reach {
+    match lan || mobile || allow_remote_deploy {
+        true => Reach::Network,
+        false => Reach::ThisMachine,
+    }
+}
+
 #[allow(clippy::print_stderr, reason = "the CLI writes to the terminal")]
 pub async fn start(opts: StartOptions) -> Result<()> {
     joinblock::set_dclenv(&opts.dclenv);
@@ -701,14 +586,11 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         .filter(|raw| !raw.trim().is_empty())
         .map(PublicUrl::parse)
         .transpose()?;
-    if let Some(public) = &public_url {
-        let _ = PUBLIC_URL.set(public.clone());
-    }
     let workspace = Workspace::load(&opts.dir)?;
     let first = workspace.projects[0].clone();
     crate::deploy::forget_remembered_target(&first.root);
-    let (port, listener) =
-        bind_preview_port("start", Ipv4Addr::UNSPECIFIED.into(), opts.port).await?;
+    let reach = preview_reach(opts.lan, opts.mobile, opts.allow_remote_deploy);
+    let (port, listener) = bind_preview_port("start", reach.bind_ip().into(), opts.port).await?;
 
     if let Err(refused) = play_embed::configure(play_embed::PlayConfig {
         site: play_site(std::env::var("DCL_SCENE_CLI_WEB_EXPLORER").ok().as_deref()),
@@ -726,10 +608,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         if hosts_scene {
             host_slot::note_voice_off();
         } else if trunk_url.is_some() {
-            ux::note(
-                "voice off over a tunnel: the built-in livekit-server is reachable from this machine and its LAN only; \
-                 pass --livekit-url with a LiveKit server the tunnel's peers can reach",
-            );
+            ux::note(voice_off_over_a_tunnel(reach));
         } else if public_url.as_ref().is_some_and(|public| public.https) {
             ux::note(
                 "voice off behind an https --public-url: a page served over https cannot open the built-in livekit-server's ws:// port; \
@@ -771,6 +650,8 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     state.no_tsconfig_edit = opts.no_tsconfig_edit;
     state.mcp_port = opts.mcp_port;
     state.allow_remote_deploy = opts.allow_remote_deploy;
+    state.gate.forward = public_url.clone();
+    state.reach = reach;
     state.position = opts.position;
     state.explorer_params = opts.explorer_params.clone();
     state.link_defaults = link_defaults(opts.multi_instance, opts.skip_auth_screen);
@@ -783,9 +664,8 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         None => {}
     }
 
-    let comms_state = Arc::new(crate::comms::CommsState::default());
-
-    let voice_note = |st: &AppState, server: String| {
+    // `also`: what the line of the built-in server adds about its listener.
+    let voice_note = |st: &AppState, server: String, also: String| {
         let Some(lk) = st.voice() else { return };
         let rooms = st
             .projects()
@@ -793,13 +673,30 @@ pub async fn start(opts: StartOptions) -> Result<()> {
             .map(|project| lk.scene_room(&scene_id_for(project, &st.machine)))
             .collect::<Vec<_>>()
             .join(", ");
-        ux::note_arrow(format!("Voice: comms on {server}, {rooms}"));
+        ux::note_arrow(format!("Voice: comms on {server}, {rooms}{also}"));
     };
+    // Unpacked here, before anything runs, and off the threads that serve:
+    // the first run of a build inflates and hashes about 95 MB for the two
+    // programs (abgen 38 MB, livekit-server 57 MB). One that cannot be
+    // unpacked does not end `start`: each says in one line what runs in its
+    // place.
+    let ab_sidecar = opts.ab_sidecar;
+    let (abgen_bin, livekit_bin) = tokio::task::spawn_blocking(move || {
+        let abgen = ab_sidecar.then(crate::asset_bundles::resolve_bin);
+        let livekit = embed_livekit.then(crate::livekit_server::resolve_bin);
+        (abgen.flatten(), livekit.flatten())
+    })
+    .await
+    .context("unpacking the embedded abgen and livekit-server")?;
     let livekit_server = embed_livekit.then(|| {
         let state = state.clone();
         let room = opts.livekit_room.clone();
         tokio::spawn(async move {
-            let running = crate::livekit_server::spawn(crate::livekit_server::DEFAULT_PORT).await;
+            let port = crate::livekit_server::DEFAULT_PORT;
+            let running = match livekit_bin {
+                Some(bin) => crate::livekit_server::spawn(bin, port, reach).await,
+                None => None,
+            };
             if let Some(running) = &running {
                 match crate::livekit::Livekit::embedded(
                     running.port,
@@ -809,7 +706,12 @@ pub async fn start(opts: StartOptions) -> Result<()> {
                 ) {
                     Ok(lk) => {
                         let _ = state.livekit.set(lk);
-                        voice_note(&state, format!("0.0.0.0:{}", running.port));
+                        let bind = crate::livekit_server::serves(reach).bind_ip();
+                        voice_note(
+                            &state,
+                            format!("{bind}:{}", running.port),
+                            crate::livekit_server::listener_note(reach),
+                        );
                     }
                     Err(e) => ux::report_watch(&e.context("voice off")),
                 }
@@ -834,10 +736,10 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         start_texture_import(&state, project, opts.textures);
     }
 
-    let app = build_router(state.clone(), comms_state);
+    let app = build_router(state.clone());
 
     if !embed_livekit && let Some(lk) = state.voice() {
-        voice_note(&state, lk.describe_url());
+        voice_note(&state, lk.describe_url(), String::new());
     }
 
     match storage_target
@@ -855,10 +757,13 @@ pub async fn start(opts: StartOptions) -> Result<()> {
 
     state.follow_host(None);
 
-    let mut sidecar = if opts.ab_sidecar {
-        crate::asset_bundles::spawn_sidecar(port, &first.root)
-    } else {
-        None
+    let sidecar_port = match abgen_bin.is_some() {
+        true => tokio::task::spawn_blocking(crate::asset_bundles::sidecar_port).await,
+        false => Ok(None),
+    };
+    let mut sidecar = match abgen_bin.zip(sidecar_port.ok().flatten()) {
+        Some((bin, on)) => crate::asset_bundles::spawn_sidecar(bin, port, on, &first.root).await,
+        None => None,
     };
     let banner_state = state.clone();
     let scene_count = workspace.projects.len();
@@ -885,7 +790,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
             let _ = banner_state.optimized_assets_url.set(s.url.clone());
             optimized_assets_url = Some(s.url.clone());
         }
-        let ifaces = netinfo::enumerate();
+        let ifaces = netinfo::enumerate(reach);
         let unreachable = probe_unreachable(&ifaces, port).await;
         let mut params = banner_state.explorer_params.clone();
         params.extend(
@@ -899,6 +804,8 @@ pub async fn start(opts: StartOptions) -> Result<()> {
             position,
             port,
             ifaces,
+            reach,
+            firewall_asks: joinblock::firewall_programs(cfg!(windows)),
             web_explorer: joinblock::web_explorer_base(),
             qr: if mobile && !ux::ci() {
                 QrMode::Print
@@ -970,7 +877,17 @@ pub async fn start(opts: StartOptions) -> Result<()> {
                 &public.origin(),
             ));
         }
-        ux::set_session_note(session_note(port));
+        if let Some(own) = banner_state.gate.own_url(port) {
+            let binding = format!("{}@127.0.0.1:{port}", banner_state.gate.token);
+            ux::say(format!(
+                "\n  Your own link, with this run's token: {own}\n  \
+                 Behind --public-url a request is this machine's only with that token: open the link once in\n  \
+                 your browser to edit storage, the scene and Deploy. Keep it to yourself.\n  \
+                 For `storage --target preview` and `host` in another terminal:\n  \
+                 export {PREVIEW_TOKEN_ENV}={binding}\n"
+            ));
+        }
+        ux::set_session_note(session_note(reach, port));
     });
     let result = tokio::select! {
         r = axum::serve(
@@ -979,13 +896,26 @@ pub async fn start(opts: StartOptions) -> Result<()> {
         ) => r.context("serving"),
         _ = shutdown_signal() => Ok(()),
     };
-    crate::asset_bundles::kill_sidecar_group();
-    crate::livekit_server::kill_group();
     if let Some(task) = livekit_server {
         task.abort();
     }
+    crate::asset_bundles::kill_sidecar_group_async().await;
+    crate::livekit_server::kill_group_async().await;
     state.release_host();
     result
+}
+
+/// The note of a preview behind a tunnel, which starts no built-in
+/// livekit-server: who could have reached one.
+fn voice_off_over_a_tunnel(reach: Reach) -> String {
+    let reached_from = match crate::livekit_server::serves(reach) {
+        Reach::ThisMachine => "this machine only",
+        Reach::Network => "this machine and its LAN only",
+    };
+    format!(
+        "voice off over a tunnel: the built-in livekit-server is reachable from {reached_from}; \
+         pass --livekit-url with a LiveKit server the tunnel's peers can reach"
+    )
 }
 
 /// The line a `start --json` run prints once the preview serves and its
@@ -1005,6 +935,10 @@ struct ReadyEvent {
     /// `None` without `--data-layer`.
     data_layer_url: Option<String>,
     token: String,
+    /// The developer's own link behind `--public-url` ([`Gate::own_url`]);
+    /// absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own_url: Option<String>,
     /// The clients whose opener process started; empty when none did.
     clients_opened: Vec<&'static str>,
 }
@@ -1086,7 +1020,8 @@ fn ready_event(block: &JoinBlock, st: &AppState, opened: [(bool, &'static str); 
             .data_layer
             .as_ref()
             .map(|_| format!("ws://127.0.0.1:{port}/data-layer")),
-        token: st.token.clone(),
+        token: st.gate.token.clone(),
+        own_url: st.gate.own_url(st.port),
         clients_opened: opened
             .into_iter()
             .filter_map(|(on, client)| on.then_some(client))
@@ -1187,16 +1122,20 @@ async fn serve_signing_on(
     signer: Arc<crate::linker::LinkerState>,
     rx: tokio::sync::oneshot::Receiver<Result<Published>>,
 ) -> Result<Published> {
+    let bound = listener
+        .local_addr()
+        .context("reading the address of the signing server")?;
     let mut state = AppState::new(workspace.projects.clone(), port, broadcast::channel(32).0);
     state.allow_remote_deploy = signing.remote;
+    state.served = netinfo::Served::Signing;
+    state.reach = match bound.ip().is_loopback() {
+        true => Reach::ThisMachine,
+        false => Reach::Network,
+    };
     let state = Arc::new(state);
     deploy_page::adopt_cli_signing(&state, signer.clone());
-    let app = build_router(state.clone(), Arc::new(crate::comms::CommsState::default()));
-    let origin = signing_origin(
-        listener
-            .local_addr()
-            .context("reading the address of the signing server")?,
-    );
+    let app = build_router(state.clone());
+    let origin = signing_origin(bound);
     let url = format!(
         "{origin}/deploy{}",
         crate::linker::linker_fragment(signer.deploy_token())
@@ -1292,96 +1231,251 @@ fn play_lines(port: u16, lan_printed: bool) -> Vec<String> {
 
 /// The line the watch session re-floats: the address someone else on the
 /// network can reach, not the loopback one.
-fn session_note(port: u16) -> String {
-    let host = netinfo::share_ip(&netinfo::enumerate())
+fn session_note(reach: Reach, port: u16) -> String {
+    let host = netinfo::share_ip(&netinfo::enumerate(reach))
         .map(|ip| ip.to_string())
         .unwrap_or_else(|| "127.0.0.1".to_string());
     format!("you are running the dcl-scene-cli at http://{host}:{port}")
 }
 
-/// Everything this server answers, reachable by a test without a scene build,
-/// a watcher and a tunnel.
-fn build_router(state: Arc<AppState>, comms_state: Arc<crate::comms::CommsState>) -> Router {
-    Router::new()
-        .route("/", get(root))
-        .route("/about", get(about))
-        .route("/get-scene-adapter", post(get_scene_adapter))
-        .route("/signed-login", post(signed_login))
-        .route("/scenes", get(scenes))
-        .route("/scene.json", get(scene_json))
-        .route("/preview-wearables", get(preview_wearables))
-        .route("/preview-wearables/{id}", get(preview_wearable))
-        .route("/feature-flags/{file}", get(feature_flags))
-        .route("/content/contents/{hash}", get(contents).head(contents))
-        .route("/content/entities/active", post(entities_active))
-        .route("/content/entities/scene", get(entities_scene))
-        .route("/content/entities", post(catalyst_proxy))
-        .route("/lambdas/explore/realms", get(lambdas_explore_realms))
-        .route("/lambdas/contracts/servers", get(lambdas_contracts_servers))
-        .route("/lambdas/{*path}", any(catalyst_proxy))
-        .route("/explorer/{*path}", any(catalyst_proxy))
-        .route("/world/{name}/about", get(world_about))
-        .route("/optimized-assets/{*path}", any(proxy::optimized_assets))
-        .route(
+/// A path, its rows and its handler, as a module lists its routes for
+/// [`routes`].
+pub(crate) type Listed<S = ()> = (&'static str, &'static [Ask], axum::routing::MethodRouter<S>);
+
+/// One path of the server: its rows and the handler that answers them.
+pub(crate) struct Route {
+    pub(crate) path: &'static str,
+    pub(crate) asks: &'static [Ask],
+    /// Answered with permissive CORS headers: what an explorer on another
+    /// origin fetches. The routes without them cannot be read by a page of
+    /// another origin.
+    cors_open: bool,
+    handler: axum::routing::MethodRouter,
+}
+
+/// Every route this server answers. The router is built from this list and
+/// from nothing else ([`build_router`]), which wraps each handler in the
+/// layer that enforces the route's rows ([`gate::admit`]): a route cannot be
+/// served without a row, nor to a request its row does not name, and the test
+/// of the table walks the same list.
+pub(crate) fn routes(state: &Arc<AppState>) -> Vec<Route> {
+    const GET: &[Ask] = &[Ask::open("GET")];
+    const POST: &[Ask] = &[Ask::open("POST")];
+    const ANY: &[Ask] = &[Ask::open("*")];
+    let with = |cors_open: bool| {
+        let state = state.clone();
+        move |(path, asks, handler): Listed<Arc<AppState>>| Route {
+            path,
+            asks,
+            cors_open,
+            handler: handler.with_state(state.clone()),
+        }
+    };
+    let (cors_open, same_origin_only) = (with(true), with(false));
+    let explorer: Vec<Listed<Arc<AppState>>> = vec![
+        ("/", GET, get(root)),
+        ("/about", GET, get(about)),
+        ("/get-scene-adapter", POST, post(get_scene_adapter)),
+        ("/signed-login", POST, post(signed_login)),
+        ("/scenes", GET, get(scenes)),
+        ("/scene.json", GET, get(scene_json)),
+        ("/preview-wearables", GET, get(preview_wearables)),
+        ("/preview-wearables/{id}", GET, get(preview_wearable)),
+        ("/feature-flags/{file}", GET, get(feature_flags)),
+        (
+            "/content/contents/{hash}",
+            GET,
+            get(contents).head(contents),
+        ),
+        ("/content/entities/active", POST, post(entities_active)),
+        ("/content/entities/scene", GET, get(entities_scene)),
+        ("/content/entities", POST, post(catalyst_proxy)),
+        ("/lambdas/explore/realms", GET, get(lambdas_explore_realms)),
+        (
+            "/lambdas/contracts/servers",
+            GET,
+            get(lambdas_contracts_servers),
+        ),
+        ("/lambdas/{*path}", ANY, any(catalyst_proxy)),
+        ("/explorer/{*path}", ANY, any(catalyst_proxy)),
+        ("/world/{name}/about", GET, get(world_about)),
+        (
+            "/optimized-assets/{*path}",
+            ANY,
+            any(proxy::optimized_assets),
+        ),
+        (
             "/world-content/{name}/contents/{hash}",
+            GET,
             get(world_content).head(world_content),
-        )
-        .route("/mobile-preview", get(mobile_preview))
-        .route("/data-layer", get(data_layer_ws))
-        .route("/inspector", get(inspector_redirect))
-        .route("/inspector/", get(inspector_index))
-        .route("/inspector/{*path}", get(inspector_asset))
-        .route(PROBLEMS_PATH, get(problems))
-        .with_state(state.clone())
-        .merge(crate::comms::routes(comms_state))
-        .layer(tower_http::cors::CorsLayer::permissive())
-        .merge(
-            Router::new()
-                .route("/deploy", get(deploy_page::route).post(deploy_page::start))
-                .route("/target", get(deploy_page::target_route))
-                .route("/target/address", post(deploy_page::target_address))
-                .route("/target/connect", post(deploy_page::target_connect))
-                .route("/target/point", post(deploy_page::target_point))
-                .route("/target/entrance", post(deploy_page::target_entrance))
-                .route(
-                    "/target/scene/remove",
-                    post(deploy_page::target_remove_scene),
-                )
-                .route("/target/base", post(deploy_page::target_base))
-                .route("/deploy/preflight", post(deploy_page::preflight))
-                .route("/scene", get(scene_route))
-                .route("/deploy/sign", post(deploy_page::sign_submit))
-                .route("/deploy/progress", get(deploy_page::sign_progress))
-                .route(
-                    deploy_api::RESOURCE_PATH,
-                    get(deploy_api::get)
-                        .post(deploy_api::post)
-                        .delete(deploy_api::cancel),
-                )
-                .route("/api/info", get(deploy_api::info))
-                .route("/api/files", get(deploy_api::files))
-                .route("/api/catalyst-pointers", get(deploy_api::catalyst_pointers))
-                .route("/scene-json", post(edit::scene_json))
-                .route("/scene-thumbnail", post(edit::thumbnail))
-                .merge(storage_page::routes())
-                .with_state(state.clone()),
-        )
-        .merge(play_routes(state.clone()))
+        ),
+        (PROBLEMS_PATH, GET, get(problems)),
+    ];
+    let mut list: Vec<Route> = explorer
+        .into_iter()
+        .chain(editor::routes())
+        .map(cors_open)
+        .collect();
+    list.extend(
+        deploy_page::routes()
+            .into_iter()
+            .chain([("/scene", GET, get(scene_route))])
+            .chain(deploy_api::routes())
+            .chain(edit::routes())
+            .chain(storage_page::routes())
+            .map(same_origin_only),
+    );
+    list.extend(
+        crate::comms::route_list(state.rooms.clone())
+            .into_iter()
+            .map(|(path, asks, handler)| Route {
+                path,
+                asks,
+                cors_open: true,
+                handler,
+            }),
+    );
+    list.extend(play_routes(state).into_iter().map(|(path, handler)| Route {
+        path,
+        asks: GET,
+        cors_open: false,
+        handler,
+    }));
+    list
+}
+
+/// `route` behind the layer that enforces its rows.
+fn admitted(state: &Arc<AppState>, route: Route) -> axum::routing::MethodRouter {
+    assert!(!route.asks.is_empty(), "{} has no row", route.path);
+    let handler = route.handler.layer(middleware::from_fn_with_state(
+        (state.clone(), route.asks),
+        gate::admit,
+    ));
+    match route.cors_open {
+        true => handler.layer(tower_http::cors::CorsLayer::permissive()),
+        false => handler,
+    }
+}
+
+/// Everything this server answers ([`routes`]), reachable by a test without
+/// a scene build, a watcher and a tunnel.
+fn build_router(state: Arc<AppState>) -> Router {
+    routes(&state)
+        .into_iter()
+        .fold(Router::new(), |router, route| {
+            router.route(route.path, admitted(&state, route))
+        })
+        .layer(middleware::from_fn_with_state(state.clone(), asked_as))
         .layer(middleware::from_fn_with_state(state, access_log))
         .layer(compression_layer())
+}
+
+/// The rooms alone, behind the same layer as in a preview: what a test of
+/// the rooms serves.
+pub(crate) fn rooms_router(rooms: Arc<crate::comms::CommsState>) -> Router {
+    let mut state = AppState::new(Vec::new(), 0, broadcast::channel(1).0);
+    state.rooms = rooms.clone();
+    let state = Arc::new(state);
+    crate::comms::route_list(rooms).into_iter().fold(
+        Router::new(),
+        |router, (path, asks, handler)| {
+            let route = Route {
+                path,
+                asks,
+                cors_open: false,
+                handler,
+            };
+            router.route(path, admitted(&state, route))
+        },
+    )
+}
+
+/// Before any route: the name a request asks for is where every route reads
+/// it, a server that answers this machine alone refuses a name that is not
+/// its own, and the developer's own link is answered.
+///
+/// Over HTTP/2 the name is the authority of the request's target: it is
+/// written into `Host`.
+///
+/// A server that answers this machine alone ([`Reach::ThisMachine`]) is
+/// asked for by a loopback name, or by the address of `--public-url`, which
+/// is the name a declared forward asks for. A request that names another
+/// host reached the listener through a name that resolves to this machine,
+/// as a page does after DNS rebinding: its `Origin` and its `Host` agree,
+/// the peer is loopback, and only the name gives it away. It is refused
+/// whole, before any route, reads included, and so is a request that names
+/// no host at all. A tunnel's replay is sent to the loopback address and
+/// names it.
+///
+/// A request for the address of `--public-url` is given the scheme and the
+/// path of that address where the proxy in front said neither
+/// ([`PublicUrl::answer_as`]).
+///
+/// A request for [`Gate::own_url`] is answered with the same address without
+/// the token and the cookie that makes the browser's next navigations this
+/// machine's ([`Gate::own_link`]).
+async fn asked_as(State(st): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
+    let forward = st.gate.forward.as_ref();
+    let by_its_name = asked_host(&mut req).is_some_and(|host| {
+        loopback_host(&host) || forward.is_some_and(|public| public.is_named(&host))
+    });
+    if st.reach == Reach::ThisMachine && !by_its_name {
+        return another_name(st.served);
+    }
+    if let Some(public) = forward {
+        public.answer_as(req.headers_mut());
+    }
+    if let Some(answer) = st.gate.own_link(st.port, &req) {
+        return answer;
+    }
+    next.run(req).await
+}
+
+/// The name `req` asks for, as text: its `Host`, which over HTTP/2 is the
+/// authority of the request's target, written into `Host` here. None for a
+/// request that names no host, or one that is not text.
+fn asked_host(req: &mut Request) -> Option<String> {
+    if !req.headers().contains_key(header::HOST)
+        && let Some(authority) = req.uri().authority()
+        && let Ok(host) = axum::http::HeaderValue::from_str(authority.as_str())
+    {
+        req.headers_mut().insert(header::HOST, host);
+    }
+    let host = req.headers().get(header::HOST)?;
+    host.to_str().ok().map(str::to_string)
+}
+
+/// The answer of a server for this machine alone to a request for another
+/// name.
+fn another_name(served: netinfo::Served) -> Response {
+    let why = format!(
+        "{}: ask for it as 127.0.0.1 or localhost\n",
+        served.answers_this_machine_only()
+    );
+    (axum::http::StatusCode::FORBIDDEN, why).into_response()
+}
+
+/// The name test of [`asked_as`] for a signing page that is a server of its
+/// own, with none of the preview's routes (the `world` commands), when it
+/// listens on a loopback address: a request for any other name is refused
+/// whole, so a page that reaches the loopback address under a name of its own
+/// reads and signs nothing there.
+pub(crate) async fn loopback_names_only(mut req: Request, next: Next) -> Response {
+    match asked_host(&mut req).is_some_and(|host| loopback_host(&host)) {
+        true => next.run(req).await,
+        false => another_name(netinfo::Served::Signing),
+    }
 }
 
 /// The embedded web explorer when this binary carries one; otherwise `/play`
 /// is still an address that plays the scene: it sends the browser to the
 /// hosted web explorer, pointed at this preview.
-fn play_routes(state: Arc<AppState>) -> Router {
+fn play_routes(state: &Arc<AppState>) -> Vec<(&'static str, axum::routing::MethodRouter)> {
     if play_embed::present() {
-        return play_embed::routes();
+        return play_embed::route_list().into();
     }
-    Router::new()
-        .route("/play", get(play_hosted))
-        .route("/play/", get(play_hosted))
-        .with_state(state)
+    let hosted = || get(play_hosted).with_state(state.clone());
+    vec![("/play", hosted()), ("/play/", hosted())]
 }
 
 async fn play_hosted(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
@@ -1852,32 +1946,55 @@ async fn bind_preview_port(
 ) -> Result<(u16, tokio::net::TcpListener)> {
     const DEFAULT_PORT: u16 = 8000;
     const SCAN: u16 = 20;
-    let wide = |port: u16| SocketAddr::new(host, port);
-    if let Some(port) = requested {
-        return match tokio::net::TcpListener::bind(wide(port)).await {
-            Ok(l) => Ok((l.local_addr().map_or(port, |a| a.port()), l)),
-            Err(e) => Err(bind_error(command, port, wide(port), e)),
-        };
+    match requested {
+        Some(port) => bind_free_port(host, port)
+            .await
+            .map_err(|e| bind_error(command, port, SocketAddr::new(host, port), e)),
+        None => scan_preview_ports(command, host, DEFAULT_PORT, SCAN).await,
     }
-    for port in DEFAULT_PORT..DEFAULT_PORT + SCAN {
-        match tokio::net::TcpListener::bind(wide(port)).await {
-            Ok(l) => {
-                if port != DEFAULT_PORT {
-                    ux::note(format!("port {DEFAULT_PORT} is busy — serving on {port}"));
+}
+
+/// A listener on `host`:`port` and the port it took (`port` 0: any free one).
+/// A port another program listens on is taken whether or not the bind would
+/// succeed beside it ([`netinfo::tcp_port_free`]), and is reported as any
+/// taken port is: `AddrInUse`.
+async fn bind_free_port(
+    host: IpAddr,
+    port: u16,
+) -> std::io::Result<(u16, tokio::net::TcpListener)> {
+    if port != 0 {
+        let free = tokio::task::spawn_blocking(move || netinfo::tcp_port_free(host, port));
+        free.await.map_err(std::io::Error::other)??;
+    }
+    let listener = tokio::net::TcpListener::bind(SocketAddr::new(host, port)).await?;
+    Ok((listener.local_addr().map_or(port, |a| a.port()), listener))
+}
+
+/// The first free port of the `count` from `first` up, else any free port.
+async fn scan_preview_ports(
+    command: &str,
+    host: IpAddr,
+    first: u16,
+    count: u16,
+) -> Result<(u16, tokio::net::TcpListener)> {
+    let last = first.saturating_add(count.saturating_sub(1));
+    for port in first..=last {
+        match bind_free_port(host, port).await {
+            Ok(bound) => {
+                if port != first {
+                    ux::note(format!("port {first} is busy — serving on {port}"));
                 }
-                return Ok((port, l));
+                return Ok(bound);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
-            Err(e) => return Err(bind_error(command, port, wide(port), e)),
+            Err(e) => return Err(bind_error(command, port, SocketAddr::new(host, port), e)),
         }
     }
-    let listener = tokio::net::TcpListener::bind(wide(0))
+    let (port, listener) = bind_free_port(host, 0)
         .await
-        .map_err(|e| bind_error(command, 0, wide(0), e))?;
-    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+        .map_err(|e| bind_error(command, 0, SocketAddr::new(host, 0), e))?;
     ux::note(format!(
-        "ports {DEFAULT_PORT}\u{2013}{} are busy — serving on {port}",
-        DEFAULT_PORT + SCAN - 1
+        "ports {first}\u{2013}{last} are busy — serving on {port}"
     ));
     Ok((port, listener))
 }
@@ -1954,10 +2071,7 @@ fn forwarded_proto(headers: &HeaderMap) -> &'static str {
     {
         Some(p) if p.trim().eq_ignore_ascii_case("https") => "https",
         Some(_) => "http",
-        None => match public_url_of(headers) {
-            Some(public) if public.https => "https",
-            _ => "http",
-        },
+        None => "http",
     }
 }
 
@@ -1967,10 +2081,12 @@ fn forwarded_prefix(headers: &HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .map(|p| p.trim().trim_end_matches('/'))
         .filter(|p| {
-            p.starts_with('/') && !p.starts_with("//") && !p.contains(':') && !p.contains('\\')
+            p.starts_with('/')
+                && !p.starts_with("//")
+                && !p.contains([':', '\\', '\'', '"', '<', '>', '?', '#'])
+                && !p.chars().any(|c| c.is_control() || c.is_whitespace())
         })
         .map(str::to_string)
-        .or_else(|| public_url_of(headers).map(|public| public.prefix.clone()))
         .unwrap_or_default()
 }
 
@@ -1979,7 +2095,7 @@ fn forwarded_host(headers: &HeaderMap) -> Option<String> {
         .get("x-forwarded-host")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|h| !h.is_empty())
+        .filter(|h| gate::parse_authority(h).is_some())
         .map(str::to_string)
 }
 
@@ -1992,43 +2108,6 @@ fn authority_of(origin: &str) -> Option<String> {
     (!authority.is_empty()).then(|| authority.to_ascii_lowercase())
 }
 
-/// What the data-layer upgrade accepts besides same-origin:
-/// `DCL_SCENE_CLI_ALLOWED_ORIGINS`.
-fn data_layer_origins() -> Vec<String> {
-    origin_list(
-        std::env::var("DCL_SCENE_CLI_ALLOWED_ORIGINS")
-            .ok()
-            .as_deref(),
-    )
-}
-
-fn data_layer_origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
-        return true;
-    };
-    let origin = origin.trim();
-    if origin.is_empty() || origin.eq_ignore_ascii_case("null") {
-        return true;
-    }
-    let Some(origin_authority) = authority_of(origin) else {
-        return false;
-    };
-    let request_authority = forwarded_host(headers)
-        .or_else(|| {
-            headers
-                .get(header::HOST)
-                .and_then(|h| h.to_str().ok())
-                .map(str::to_string)
-        })
-        .map(|h| h.to_ascii_lowercase());
-    if request_authority.as_deref() == Some(origin_authority.as_str()) {
-        return true;
-    }
-    data_layer_origins()
-        .iter()
-        .any(|a| a.eq_ignore_ascii_case(&origin_authority) || a.eq_ignore_ascii_case(origin))
-}
-
 #[cfg(test)]
 #[path = "start_tests.rs"]
 mod tests;
@@ -2036,3 +2115,6 @@ mod tests;
 #[cfg(test)]
 #[path = "storage_page_tests.rs"]
 mod storage_page_tests;
+
+#[cfg(test)]
+mod route_table_tests;

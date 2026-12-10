@@ -7,26 +7,23 @@
 //!
 //! Where the values live is a per-project switch (`crate::storage::Target`):
 //! this project's SQLite file, or a storage service the preview forwards to
-//! with signed-fetch headers (`crate::storage_remote`). Writes, and every
-//! request while a service is the target, only work from the machine hosting
-//! the preview and from this origin, like the other editing routes.
+//! with signed-fetch headers (`crate::storage_remote`). The values are the
+//! developer's data and the scene's `.env` holds its secrets: every route
+//! here that reads or writes them answers the machine hosting the preview,
+//! from this origin, and nobody else ([`routes`]).
 
 use super::chrome::esc;
-use super::deploy_page::{deploy_document, form_token, post_gate, remote_notice, reply};
-use super::{
-    AppState, TOKEN_HINT, bearer_ok, browser_marked, cross_origin_refusal, forwarded_prefix,
-    remote_peer,
-};
+use super::deploy_page::{deploy_document, form_token, reply};
+use super::{AppState, Ask, Asked, Audience, Proof, forwarded_prefix};
 use crate::scene::Project;
 use crate::storage::{self, Activity, Db, Entry, EnvSource, Scope, Store, Target};
 use crate::storage_remote::{self as remote, Outgoing, Reply, SceneMetadata, Signer};
 use axum::Form;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde_json::{Value, json};
-use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
 pub(super) const SOURCE_HEADER: &str = remote::SOURCE_HEADER;
@@ -182,27 +179,6 @@ fn open_ctx(st: &AppState) -> Result<Ctx, Box<Response>> {
     })
 }
 
-/// The write gate the editing routes share, with no remote escape: storage
-/// is the developer's data, and a service target signs as their wallet. A
-/// browser's request (`Sec-Fetch-Site` or `Origin`) must also hold the run's
-/// token: the embedded player makes a scene same-origin with these routes,
-/// and the origin gate alone would let it wipe the store. The host isolate
-/// and the `storage` CLI send neither header and keep writing as the local
-/// processes the loopback gate trusts.
-fn gate(st: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Option<Response> {
-    if remote_peer(false, peer, headers) {
-        return Some(message(
-            StatusCode::FORBIDDEN,
-            "storage edits run only on the machine hosting this preview",
-        ));
-    }
-    if let Some(why) = cross_origin_refusal(headers) {
-        return Some(message(StatusCode::FORBIDDEN, why));
-    }
-    (browser_marked(headers) && !bearer_ok(st, headers))
-        .then(|| message(StatusCode::UNAUTHORIZED, TOKEN_HINT))
-}
-
 /// Who signs forwarded requests: the environment's key, else the session the
 /// header's Connect-with-DCL flow delegated.
 pub(super) fn signer(st: &AppState) -> Option<Signer> {
@@ -215,23 +191,16 @@ fn client() -> &'static reqwest::Client {
 }
 
 /// Every storage route starts here. A local target hands the context back;
-/// a service target answers the request itself (forwarded and signed), and a
-/// refused one answers with the refusal — both as `Err`, the handler's reply.
+/// a service target answers the request itself (forwarded and signed) as
+/// `Err`, the handler's reply.
 async fn route(
     st: &AppState,
-    peer: SocketAddr,
     headers: &HeaderMap,
     uri: &Uri,
     method: &str,
     body: Option<Bytes>,
-    mutating: bool,
 ) -> Result<Ctx, Box<Response>> {
     let ctx = open_ctx(st)?;
-    if (mutating || !ctx.target.is_local())
-        && let Some(refused) = gate(st, peer, headers)
-    {
-        return Err(Box::new(refused));
-    }
     let Some(base) = ctx.target.url() else {
         return Ok(ctx);
     };
@@ -244,6 +213,7 @@ async fn route(
         body: body.map(|b| b.to_vec()),
         confirm_all: confirmed(headers),
         source: &source,
+        bearer: None,
     };
     Err(Box::new(
         match remote::forward(client(), base, signer(st).as_ref(), &metadata, out).await {
@@ -354,12 +324,11 @@ fn player_scope(address: &str) -> Result<String, Box<Response>> {
 
 pub(super) async fn scene_list(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => list_values(&ctx, Scope::Scene, &q),
         Err(r) => *r,
     }
@@ -367,11 +336,10 @@ pub(super) async fn scene_list(
 
 pub(super) async fn scene_clear(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "DELETE", None, true).await {
+    match route(&st, &headers, &uri, "DELETE", None).await {
         Ok(ctx) => clear_values(&ctx, Scope::Scene, &headers),
         Err(r) => *r,
     }
@@ -379,12 +347,11 @@ pub(super) async fn scene_clear(
 
 pub(super) async fn scene_get(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(key): Path<String>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => get_value(&ctx, Scope::Scene, &key),
         Err(r) => *r,
     }
@@ -392,13 +359,12 @@ pub(super) async fn scene_get(
 
 pub(super) async fn scene_put(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(key): Path<String>,
     body: Bytes,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "PUT", Some(body.clone()), true).await {
+    match route(&st, &headers, &uri, "PUT", Some(body.clone())).await {
         Ok(ctx) => put_value(&ctx, Scope::Scene, &key, &body, &headers),
         Err(r) => *r,
     }
@@ -406,12 +372,11 @@ pub(super) async fn scene_put(
 
 pub(super) async fn scene_delete(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(key): Path<String>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "DELETE", None, true).await {
+    match route(&st, &headers, &uri, "DELETE", None).await {
         Ok(ctx) => delete_value(&ctx, Scope::Scene, &key, &headers),
         Err(r) => *r,
     }
@@ -421,12 +386,11 @@ pub(super) async fn scene_delete(
 /// as the production service lists them.
 pub(super) async fn players(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => {
             let limit = storage::page_limit(q.limit);
             let offset = q.offset.unwrap_or(0);
@@ -445,11 +409,10 @@ pub(super) async fn players(
 /// `DELETE /players`: every player's values, behind the confirm header.
 pub(super) async fn players_clear(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "DELETE", None, true).await {
+    match route(&st, &headers, &uri, "DELETE", None).await {
         Ok(ctx) => {
             if !confirmed(&headers) {
                 return unconfirmed();
@@ -477,11 +440,10 @@ fn usage_of(ctx: &Ctx, scope: Scope<'_>) -> Response {
 /// used against the scope's ceiling, as the production service reports.
 pub(super) async fn usage_world(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => usage_of(&ctx, Scope::Scene),
         Err(r) => *r,
     }
@@ -489,12 +451,11 @@ pub(super) async fn usage_world(
 
 pub(super) async fn usage_player(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(address): Path<String>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => match player_scope(&address) {
             Ok(address) => usage_of(&ctx, Scope::Player(&address)),
             Err(r) => *r,
@@ -505,11 +466,10 @@ pub(super) async fn usage_player(
 
 pub(super) async fn usage_env(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => usage_of(&ctx, Scope::Env),
         Err(r) => *r,
     }
@@ -517,13 +477,12 @@ pub(super) async fn usage_env(
 
 pub(super) async fn player_list(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(address): Path<String>,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => match player_scope(&address) {
             Ok(address) => list_values(&ctx, Scope::Player(&address), &q),
             Err(r) => *r,
@@ -534,12 +493,11 @@ pub(super) async fn player_list(
 
 pub(super) async fn player_clear(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(address): Path<String>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "DELETE", None, true).await {
+    match route(&st, &headers, &uri, "DELETE", None).await {
         Ok(ctx) => match player_scope(&address) {
             Ok(address) => clear_values(&ctx, Scope::Player(&address), &headers),
             Err(r) => *r,
@@ -550,12 +508,11 @@ pub(super) async fn player_clear(
 
 pub(super) async fn player_get(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path((address, key)): Path<(String, String)>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => match player_scope(&address) {
             Ok(address) => get_value(&ctx, Scope::Player(&address), &key),
             Err(r) => *r,
@@ -566,13 +523,12 @@ pub(super) async fn player_get(
 
 pub(super) async fn player_put(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path((address, key)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "PUT", Some(body.clone()), true).await {
+    match route(&st, &headers, &uri, "PUT", Some(body.clone())).await {
         Ok(ctx) => match player_scope(&address) {
             Ok(address) => put_value(&ctx, Scope::Player(&address), &key, &body, &headers),
             Err(r) => *r,
@@ -583,12 +539,11 @@ pub(super) async fn player_put(
 
 pub(super) async fn player_delete(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path((address, key)): Path<(String, String)>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "DELETE", None, true).await {
+    match route(&st, &headers, &uri, "DELETE", None).await {
         Ok(ctx) => match player_scope(&address) {
             Ok(address) => delete_value(&ctx, Scope::Player(&address), &key, &headers),
             Err(r) => *r,
@@ -599,15 +554,16 @@ pub(super) async fn player_delete(
 
 /// `GET /env`: the names of every variable a scene could read (runtime
 /// overrides and the scene's `.env` alike), a page of key strings as the
-/// production service lists them; values stay behind `GET /env/{key}`.
+/// production service lists them; values stay behind `GET /env/{key}`. Both
+/// answer who the editing routes answer: the scene's `.env` holds its
+/// secrets, which a preview open to the network does not hand to a peer.
 pub(super) async fn env_list(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => match storage::env_entries(&ctx.project.root, &ctx.db) {
             Ok(entries) => {
                 let prefix = q.prefix.as_deref().unwrap_or_default();
@@ -632,11 +588,10 @@ pub(super) async fn env_list(
 
 pub(super) async fn env_clear(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "DELETE", None, true).await {
+    match route(&st, &headers, &uri, "DELETE", None).await {
         Ok(ctx) => clear_values(&ctx, Scope::Env, &headers),
         Err(r) => *r,
     }
@@ -645,12 +600,11 @@ pub(super) async fn env_clear(
 /// `GET /env/{key}`: the runtime override, else the scene's `.env`.
 pub(super) async fn env_get(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(key): Path<String>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "GET", None, false).await {
+    match route(&st, &headers, &uri, "GET", None).await {
         Ok(ctx) => {
             if let Err(why) = storage::check_key(&key) {
                 return message(StatusCode::BAD_REQUEST, why);
@@ -667,13 +621,12 @@ pub(super) async fn env_get(
 
 pub(super) async fn env_put(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(key): Path<String>,
     body: Bytes,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "PUT", Some(body.clone()), true).await {
+    match route(&st, &headers, &uri, "PUT", Some(body.clone())).await {
         Ok(ctx) => put_value(&ctx, Scope::Env, &key, &body, &headers),
         Err(r) => *r,
     }
@@ -681,19 +634,20 @@ pub(super) async fn env_put(
 
 pub(super) async fn env_delete(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     uri: Uri,
     Path(key): Path<String>,
 ) -> Response {
-    match route(&st, peer, &headers, &uri, "DELETE", None, true).await {
+    match route(&st, &headers, &uri, "DELETE", None).await {
         Ok(ctx) => delete_value(&ctx, Scope::Env, &key, &headers),
         Err(r) => *r,
     }
 }
 
 /// `GET /storage/export`: the local database as upstream's
-/// `server-storage.json`, so it drops into an sdk-commands preview as-is.
+/// `server-storage.json`, so it drops into an sdk-commands preview as-is. It
+/// holds every value and the environment's overrides: the page's download
+/// link, a navigation of this machine, is answered; a peer elsewhere is not.
 pub(super) async fn export(State(st): State<Arc<AppState>>) -> Response {
     let ctx = match open_ctx(&st) {
         Ok(ctx) => ctx,
@@ -732,14 +686,10 @@ pub(super) struct ImportQuery {
 /// legacy shape replaces the local database, or with `merge` lays over it.
 pub(super) async fn import(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(q): Query<ImportQuery>,
     body: Bytes,
 ) -> Response {
-    if let Some(refused) = gate(&st, peer, &headers) {
-        return refused;
-    }
     let ctx = match open_ctx(&st) {
         Ok(ctx) => ctx,
         Err(r) => return *r,
@@ -775,7 +725,6 @@ pub(super) async fn import(
 
 #[derive(serde::Deserialize)]
 pub(super) struct TargetForm {
-    pub(super) token: String,
     #[serde(default)]
     pub(super) upstream: Option<String>,
     #[serde(default)]
@@ -790,21 +739,9 @@ pub(super) struct TargetForm {
 /// database; on names the public service (org or zone) or a custom URL.
 pub(super) async fn set_target(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Form(form): Form<TargetForm>,
 ) -> Response {
-    if let Some(refused) = post_gate(
-        &st,
-        false,
-        peer,
-        &headers,
-        &form.token,
-        "the storage target only changes on the machine hosting this preview",
-        "stale or missing token \u{2014} reload /storage and try again",
-    ) {
-        return refused;
-    }
     let target = if form.upstream.is_none() {
         Target::Local
     } else {
@@ -1033,31 +970,44 @@ async fn fetch_listing(st: &AppState, ctx: &Ctx, path: &str, query: Option<&str>
             body: None,
             confirm_all: false,
             source: "ui",
+            bearer: None,
         },
     )
     .await;
     listing_from_reply(reply)
 }
 
-/// `GET /storage`.
+/// `GET /storage`. Anyone gets the page; the values, the players and the
+/// environment are drawn only for a request the page's row admits
+/// ([`routes`]): to another the page says where they are shown.
 pub(super) async fn page(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(asked): Extension<Asked>,
     headers: HeaderMap,
     Query(q): Query<PageQuery>,
 ) -> Response {
     let prefix = forwarded_prefix(&headers);
-    let local = !remote_peer(false, peer, &headers);
+    let panel = |title: &str, tone: &str, note: &str| {
+        let body = format!(
+            r#"<main class="dash"><section id="storage" class="sec"><div class="ui-card panel{tone}"><h2>Storage</h2><span class="note">{note}</span></div></section></main>"#
+        );
+        deploy_document(&st, &asked, title, &prefix, "storage", &body)
+    };
+    if !asked.admitted() {
+        let notice = asked
+            .elsewhere_notice("the scene's stored values and environment are shown only there")
+            .unwrap_or_else(|| {
+                "The scene's stored values and environment are shown to this preview's own page: \
+                 open /storage from the address bar or the page's own links."
+                    .to_string()
+            });
+        return panel("storage", "", &esc(&notice));
+    }
     let Some(project) = st.first_project() else {
-        return deploy_document(
-            &st,
-            &headers,
+        return panel(
             "storage",
-            &prefix,
-            "storage",
-            r#"<main class="dash"><section id="storage" class="sec"><div class="ui-card panel">
-              <span class="note">No scene is loaded, so there is no storage to show.</span>
-            </div></section></main>"#,
+            "",
+            "No scene is loaded, so there is no storage to show.",
         );
     };
     let scene_title = crate::joinblock::scene_title(&project.scene_json);
@@ -1071,31 +1021,13 @@ pub(super) async fn page(
     }) {
         Ok(ctx) => ctx,
         Err(e) => {
-            let body = format!(
-                r#"<main class="dash"><section id="storage" class="sec"><div class="ui-card panel panel--warn"><h2>Storage</h2><span class="note">{}</span></div></section></main>"#,
-                esc(&format!("{e:#}"))
-            );
-            return deploy_document(
-                &st,
-                &headers,
+            return panel(
                 &format!("storage {scene_title}"),
-                &prefix,
-                "storage",
-                &body,
+                " panel--warn",
+                &esc(&format!("{e:#}")),
             );
         }
     };
-    if !ctx.target.is_local()
-        && let Some(why) = cross_origin_refusal(&headers)
-    {
-        return message(StatusCode::FORBIDDEN, why);
-    }
-    if !ctx.target.is_local()
-        && (!local || super::page_token(&st, &headers).is_none())
-        && let Some(refused) = gate(&st, peer, &headers)
-    {
-        return refused;
-    }
     let tab = match q.tab.as_deref() {
         Some("player") => Tab::Player,
         Some("env") => Tab::Env,
@@ -1105,11 +1037,12 @@ pub(super) async fn page(
         .player
         .as_deref()
         .and_then(|p| storage::normalize_address(p).ok());
-    let view = gather(&st, &ctx, tab, player.as_deref(), q.offset.unwrap_or(0)).await;
-    let body = render(&st, &ctx, &prefix, form_token(&st, &headers), local, &view);
+    let offset = q.offset.unwrap_or(0);
+    let view = gather(&st, &ctx, tab, player.as_deref(), offset).await;
+    let body = render(&st, &ctx, &prefix, form_token(&st, &asked), &view);
     deploy_document(
         &st,
-        &headers,
+        &asked,
         &format!("storage {scene_title}"),
         &prefix,
         "storage",
@@ -1220,21 +1153,11 @@ fn local_listing(page: anyhow::Result<storage::Page>) -> Listing {
     }
 }
 
-fn render(st: &AppState, ctx: &Ctx, prefix: &str, tok: &str, local: bool, view: &View) -> String {
+fn render(st: &AppState, ctx: &Ctx, prefix: &str, tok: &str, view: &View) -> String {
     let (tab, player) = (view.tab, view.player.as_deref());
-    let notice = remote_notice(
-        local,
-        "sto__remote",
-        if ctx.target.is_local() {
-            "editing values only works from there"
-        } else {
-            "reading and editing values only work from there while a storage service is the target"
-        },
-    );
     format!(
         r#"<main class="dash"><section id="storage" class="sec" data-prefix="{prefix}" data-target="{kind}">
   <div class="sec__head"><h2>Storage</h2><span class="note">What the scene's server reads and writes through <code>Storage</code> and <code>EnvVar</code> from <code>@dcl/sdk/server</code>.</span></div>
-  {notice}
   {target}
   {tabs}
   {tab_panel}
@@ -1551,8 +1474,8 @@ fn player_panel(
     )
 }
 
-fn env_panel(listing: &Listing, local: bool) -> String {
-    let hint = if local {
+fn env_panel(listing: &Listing, local_store: bool) -> String {
+    let hint = if local_store {
         "What <code>EnvVar.get</code> answers: a runtime override set here or by the CLI wins over the scene's <code>.env</code>. Values stay hidden until revealed."
     } else {
         "What <code>EnvVar.get</code> answers from the service. Values stay hidden until revealed."
@@ -1575,8 +1498,8 @@ fn env_panel(listing: &Listing, local: bool) -> String {
     )
 }
 
-fn activity_drawer(activity: &[Activity], local: bool) -> String {
-    if !local {
+fn activity_drawer(activity: &[Activity], local_store: bool) -> String {
+    if !local_store {
         return String::new();
     }
     let rows: String = activity
@@ -1615,8 +1538,8 @@ fn activity_drawer(activity: &[Activity], local: bool) -> String {
     )
 }
 
-fn tools_drawer(prefix: &str, local: bool) -> String {
-    if !local {
+fn tools_drawer(prefix: &str, local_store: bool) -> String {
+    if !local_store {
         return format!(
             r#"<details class="drawer"><summary>Import and export</summary><div class="drawer__body"><span class="note">Snapshots read and write the local database; switch storage back to local to use them. The CLI reaches the service directly: <code>dcl-scene-cli storage scene list --target {}</code>.</summary></div></details>"#,
             "org"
@@ -1634,32 +1557,84 @@ fn tools_drawer(prefix: &str, local: bool) -> String {
     )
 }
 
-/// Every storage route, mounted in the gated group (after the permissive
-/// CORS layer, so a page on another origin cannot drive them).
-pub(super) fn routes() -> axum::Router<Arc<AppState>> {
+fn refusal(status: StatusCode, why: String) -> Response {
+    message(status, why)
+}
+
+/// Every storage route, outside the permissive CORS layer, so a page on
+/// another origin cannot read them. Each answers this machine alone: the
+/// scene host, the `storage` command and this page are its only clients, and
+/// what they read is every stored value, every player's address and the
+/// scene's environment. A browser's request needs the run's token; the page
+/// and the download link are a navigation, which carries none.
+pub(super) fn routes() -> Vec<super::Listed<Arc<AppState>>> {
     use axum::routing::{get, post};
-    axum::Router::new()
-        .route("/storage", get(page))
-        .route("/storage/target", post(set_target))
-        .route("/storage/export", get(export))
-        .route("/storage/import", post(import))
-        .route("/values", get(scene_list).delete(scene_clear))
-        .route(
+    const ELSEWHERE: &str =
+        "the scene's storage and environment are for the machine hosting this preview only";
+    const fn on_this_machine(method: &'static str) -> Ask {
+        Ask::only(
+            method,
+            Audience::ThisMachine,
+            Proof::TokenFromBrowser,
+            ELSEWHERE,
+        )
+        .reply(refusal)
+    }
+    const fn loaded(elsewhere: &'static str) -> Ask {
+        Ask::only(
+            "GET",
+            Audience::ThisMachine,
+            Proof::TokenOrNavigation,
+            elsewhere,
+        )
+    }
+    const READS: &[Ask] = &[on_this_machine("GET")];
+    const VALUES: &[Ask] = &[on_this_machine("GET"), on_this_machine("DELETE")];
+    const VALUE: &[Ask] = &[
+        on_this_machine("GET"),
+        on_this_machine("PUT"),
+        on_this_machine("DELETE"),
+    ];
+    const PAGE: &[Ask] = &[loaded("").drawn()];
+    const EXPORT: &[Ask] = &[loaded(ELSEWHERE).reply(refusal)];
+    const IMPORT: &[Ask] = &[on_this_machine("POST")];
+    const TARGET: &[Ask] = &[Ask::only(
+        "POST",
+        Audience::ThisMachine,
+        Proof::FormToken,
+        "the storage target only changes on the machine hosting this preview",
+    )
+    .unproven("stale or missing token \u{2014} reload /storage and try again")];
+    vec![
+        ("/storage", PAGE, get(page)),
+        ("/storage/target", TARGET, post(set_target)),
+        ("/storage/export", EXPORT, get(export)),
+        ("/storage/import", IMPORT, post(import)),
+        ("/values", VALUES, get(scene_list).delete(scene_clear)),
+        (
             "/values/{key}",
+            VALUE,
             get(scene_get).put(scene_put).delete(scene_delete),
-        )
-        .route("/players", get(players).delete(players_clear))
-        .route(
+        ),
+        ("/players", VALUES, get(players).delete(players_clear)),
+        (
             "/players/{address}/values",
+            VALUES,
             get(player_list).delete(player_clear),
-        )
-        .route(
+        ),
+        (
             "/players/{address}/values/{key}",
+            VALUE,
             get(player_get).put(player_put).delete(player_delete),
-        )
-        .route("/env", get(env_list).delete(env_clear))
-        .route("/env/{key}", get(env_get).put(env_put).delete(env_delete))
-        .route("/usage/world", get(usage_world))
-        .route("/usage/players/{address}", get(usage_player))
-        .route("/usage/env", get(usage_env))
+        ),
+        ("/env", VALUES, get(env_list).delete(env_clear)),
+        (
+            "/env/{key}",
+            VALUE,
+            get(env_get).put(env_put).delete(env_delete),
+        ),
+        ("/usage/world", READS, get(usage_world)),
+        ("/usage/players/{address}", READS, get(usage_player)),
+        ("/usage/env", READS, get(usage_env)),
+    ]
 }

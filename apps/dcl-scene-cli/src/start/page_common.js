@@ -25,9 +25,9 @@ const pageToast = (() => {
     region.replaceChildren(el);
   };
 })();
-// The run's capability token, when the server put it in the page (a
-// same-origin navigation on a loopback host); every write sends it back as
-// the bearer, on top of the origin gate.
+// The run's capability token, when the server put it in the page (this
+// machine's own page load); every request to a route that answers this
+// machine alone sends it back as the bearer.
 const pageToken = () => {
   const meta = document.querySelector('meta[name="dcl-scene-cli-token"]');
   return meta ? meta.content : '';
@@ -53,7 +53,7 @@ const pageRememberWallet = async (address) => {
   const action = form.getAttribute('action').replace(/\/target\/connect$/, '/target/address');
   const res = await fetch(action, {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...pageAuthHeaders() },
     body: new URLSearchParams({ token, address }),
   });
   if (!res.ok) throw new Error(await res.text());

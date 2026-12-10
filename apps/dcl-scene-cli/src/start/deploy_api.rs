@@ -6,13 +6,13 @@
 //! `/api/catalyst-pointers` tells what the servers have at the base parcel.
 
 use super::AppState;
-use super::deploy_page::{cli_signer, signing_blocked};
+use super::deploy_page::cli_signer;
 use super::deploy_status::{ProbeFail, fetch_json, status_client};
 use crate::deploy::host_of;
 use crate::linker::{self, CancelOutcome, DeploymentState, LinkerState, SignOutcome, Signed};
 use axum::Json;
+use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -20,7 +20,6 @@ use dcl_scene_authoring::jsjson::JsValue;
 use futures::Stream;
 use serde_json::{Value, json};
 use std::convert::Infallible;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,22 +45,12 @@ fn no_pending() -> Response {
     )
 }
 
-/// The gate of the three GET routes. What they tell (the id to sign, the
-/// file list, the progress) is for the machine that signs: a peer elsewhere
-/// is refused, and so is a page on a rebound domain, whose `Host` is not a
-/// loopback name. Open when remote deploys are.
-fn reading_blocked(st: &AppState, peer: SocketAddr, headers: &HeaderMap) -> Option<Response> {
-    if st.allow_remote_deploy {
-        return None;
-    }
-    let rebound = headers
-        .get(header::HOST)
-        .is_some_and(|host| !super::loopback_host(host.to_str().unwrap_or_default()));
-    (rebound || super::remote_peer(false, peer, headers)).then(|| {
-        message(
-            StatusCode::FORBIDDEN,
-            "the deployment is read on the machine hosting this preview",
-        )
+/// Whether the request holds the token of the deploy run this server signs
+/// for, in `X-Deploy-Token`. With no run pending there is nothing to hold:
+/// the route then says so itself.
+pub(super) fn holds_run_token(st: &AppState, headers: &HeaderMap) -> bool {
+    cli_signer(st).is_none_or(|signer| {
+        linker::token_matches(header_text(headers, TOKEN_HEADER), signer.deploy_token())
     })
 }
 
@@ -97,14 +86,7 @@ fn is_true(v: Option<&JsValue>) -> bool {
 /// `GET /api/info`: what the signing page shows, for a program. `rootCID`
 /// is the entity id to sign; a world overwrite also signs
 /// `deleteScenesFromWorldPayload`.
-pub(super) async fn info(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(blocked) = reading_blocked(&st, peer, &headers) {
-        return blocked;
-    }
+pub(super) async fn info(State(st): State<Arc<AppState>>) -> Response {
     let Some(signer) = cli_signer(&st) else {
         return no_pending();
     };
@@ -143,14 +125,7 @@ pub(super) async fn info(
 }
 
 /// `GET /api/files`: the payload, name and size.
-pub(super) async fn files(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(blocked) = reading_blocked(&st, peer, &headers) {
-        return blocked;
-    }
+pub(super) async fn files(State(st): State<Arc<AppState>>) -> Response {
     let Some(signer) = cli_signer(&st) else {
         return no_pending();
     };
@@ -186,19 +161,8 @@ fn pointer_servers(target_content: &str, rotation: &[String]) -> Vec<(String, St
 /// parcel, in the shape upstream answers, so a program can see the
 /// deployment reach the servers. A server that gives no readable answer is
 /// left out; one that answers with a failure, or has no entity there, has an
-/// empty `entityId` and no `timestamp`. The route makes this machine ask
-/// other servers, so a page of another origin is refused.
-pub(super) async fn catalyst_pointers(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(blocked) = reading_blocked(&st, peer, &headers) {
-        return blocked;
-    }
-    if let Some(why) = super::cross_origin_refusal(&headers) {
-        return message(StatusCode::FORBIDDEN, why);
-    }
+/// empty `entityId` and no `timestamp`.
+pub(super) async fn catalyst_pointers(State(st): State<Arc<AppState>>) -> Response {
     let Some(signer) = cli_signer(&st) else {
         return no_pending();
     };
@@ -233,14 +197,7 @@ pub(super) async fn catalyst_pointers(
 /// `GET /api/deploy`: the state as JSON, or every change as server-sent
 /// `state` events with `Accept: text/event-stream`. The stream ends after a
 /// final state, so an EventSource must close() then or it reconnects.
-pub(super) async fn get(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Response {
-    if let Some(blocked) = reading_blocked(&st, peer, &headers) {
-        return blocked;
-    }
+pub(super) async fn get(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let Some(signer) = cli_signer(&st) else {
         return no_pending();
     };
@@ -352,13 +309,9 @@ fn refusal(outcome: SignOutcome, signer: &LinkerState) -> Response {
 /// is its own task: a client that goes away does not stop it.
 pub(super) async fn post(
     State(st): State<Arc<AppState>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    if let Some(blocked) = signing_blocked(&st, peer, &headers) {
-        return blocked;
-    }
     let Some(signer) = cli_signer(&st) else {
         return no_pending();
     };
@@ -402,18 +355,13 @@ pub(super) async fn post(
     refusal(outcome, &signer)
 }
 
-/// `DELETE /api/deploy`: cancel, with the run's token in `X-Deploy-Token`.
-/// 409 while the world's scenes are being removed, or once the run ended.
-pub(super) async fn cancel(State(st): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if let Some(why) = super::cross_origin_refusal(&headers) {
-        return message(StatusCode::FORBIDDEN, why);
-    }
+/// `DELETE /api/deploy`: cancel, with the run's token in `X-Deploy-Token`,
+/// from where the run is read ([`routes`]). 409 while the world's
+/// scenes are being removed, or once the run ended.
+pub(super) async fn cancel(State(st): State<Arc<AppState>>) -> Response {
     let Some(signer) = cli_signer(&st) else {
         return no_pending();
     };
-    if !linker::token_matches(header_text(&headers, TOKEN_HEADER), signer.deploy_token()) {
-        return message(StatusCode::FORBIDDEN, "Invalid or missing deploy token");
-    }
     match signer.cancel() {
         CancelOutcome::Final | CancelOutcome::Refused => state_json(StatusCode::CONFLICT, &signer),
         CancelOutcome::Cancelled => {
@@ -427,23 +375,58 @@ pub(super) async fn cancel(State(st): State<Arc<AppState>>, headers: HeaderMap) 
     }
 }
 
+/// The deploy API's routes. What they tell (the id to sign, the file list,
+/// the progress) and what they start are for the machine that signs, or for
+/// any machine under `--allow-remote-deploy`. A program holds no token of
+/// the run and sends none; a browser's request needs it, since the embedded
+/// player makes a scene same-origin with these routes.
+pub(super) fn routes() -> Vec<super::Listed<Arc<AppState>>> {
+    use super::{Ask, Audience, Proof};
+    use axum::routing::get as on_get;
+    const READ: Ask = Ask::only(
+        "GET",
+        Audience::ThisMachineOrRemoteDeploy,
+        Proof::TokenFromBrowser,
+        "the deployment is read on the machine hosting this preview",
+    )
+    .reply(gate_refusal);
+    const CANCEL: Ask = Ask::only(
+        "DELETE",
+        Audience::ThisMachineOrRemoteDeploy,
+        Proof::DeployToken,
+        "the deployment is read on the machine hosting this preview",
+    )
+    .unproven("Invalid or missing deploy token")
+    .reply(gate_refusal);
+    const READS: &[Ask] = &[READ];
+    const RESOURCE: &[Ask] = &[READ, READ.on("POST"), CANCEL];
+    vec![
+        (
+            RESOURCE_PATH,
+            RESOURCE,
+            on_get(get).post(post).delete(cancel),
+        ),
+        ("/api/info", READS, on_get(info)),
+        ("/api/files", READS, on_get(files)),
+        ("/api/catalyst-pointers", READS, on_get(catalyst_pointers)),
+    ]
+}
+
+fn gate_refusal(status: StatusCode, why: String) -> Response {
+    message(status, why)
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::start::deploy_page::adopt_cli_signing;
     use crate::start::testkit;
     use axum::body::to_bytes;
     use futures::StreamExt;
 
-    const TOKEN: &str = "0123456789abcdef";
-    const LOCAL: SocketAddr =
-        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4000);
-    const LAN: SocketAddr = SocketAddr::new(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 7)),
-        4000,
-    );
+    pub(in crate::start) const TOKEN: &str = "0123456789abcdef";
 
-    fn signer(world: Option<&str>) -> Arc<LinkerState> {
+    pub(in crate::start) fn signer(world: Option<&str>) -> Arc<LinkerState> {
         signer_to(world, "http://127.0.0.1:9")
     }
 
@@ -484,8 +467,11 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     }
 
+    /// The headers of a request of this machine, which asks for the preview
+    /// by a loopback name, and `pairs` over them.
     fn with(pairs: &[(&'static str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
+        h.insert(header::HOST, "127.0.0.1:8000".parse().unwrap());
         for (k, v) in pairs {
             h.insert(*k, v.parse().unwrap());
         }
@@ -507,18 +493,12 @@ mod tests {
     async fn without_a_pending_run_every_route_is_a_404() {
         let (_tmp, st) = app("api-none");
         for resp in [
-            get(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await,
-            info(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await,
-            files(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await,
-            catalyst_pointers(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await,
-            cancel(State(st.clone()), with(&[(TOKEN_HEADER, TOKEN)])).await,
-            post(
-                State(st.clone()),
-                ConnectInfo(LOCAL),
-                HeaderMap::new(),
-                Ok(Json(json!({}))),
-            )
-            .await,
+            get(State(st.clone()), with(&[])).await,
+            info(State(st.clone())).await,
+            files(State(st.clone())).await,
+            catalyst_pointers(State(st.clone())).await,
+            cancel(State(st.clone())).await,
+            post(State(st.clone()), with(&[]), Ok(Json(json!({})))).await,
         ] {
             assert_eq!(resp.status(), StatusCode::NOT_FOUND);
             assert!(
@@ -535,16 +515,13 @@ mod tests {
         let (_tmp, st) = app("api-info");
         adopt_cli_signing(&st, signer(Some("w.dcl.eth")));
 
-        let state =
-            json_of(get(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await).await;
+        let state = json_of(get(State(st.clone()), with(&[])).await).await;
         assert_eq!(state["phase"], "awaiting-signature");
         assert_eq!(state["cancelRequested"], false);
         assert!(state["upload"].is_null() && state["result"].is_null() && state["error"].is_null());
 
-        let first =
-            json_of(info(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await).await;
-        let again =
-            json_of(info(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await).await;
+        let first = json_of(info(State(st.clone())).await).await;
+        let again = json_of(info(State(st.clone())).await).await;
         assert_eq!(
             first["rootCID"], again["rootCID"],
             "one id while it is fresh"
@@ -568,71 +545,8 @@ mod tests {
             "additive: nothing removed"
         );
 
-        let files =
-            json_of(files(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await).await;
+        let files = json_of(files(State(st.clone())).await).await;
         assert_eq!(files, json!([{ "name": "scene.json", "size": 2 }]));
-    }
-
-    #[tokio::test]
-    async fn the_run_is_read_on_this_machine_only() {
-        let (_tmp, st) = app("api-read");
-        adopt_cli_signing(&st, signer(None));
-        let rebound = with(&[("host", "rebound.example:8000")]);
-        let tunnelled = with(&[(crate::tunnel::FORWARDED_HEADER, "1")]);
-        for (peer, headers) in [
-            (LAN, HeaderMap::new()),
-            (LOCAL, rebound),
-            (LOCAL, tunnelled),
-        ] {
-            for resp in [
-                get(State(st.clone()), ConnectInfo(peer), headers.clone()).await,
-                info(State(st.clone()), ConnectInfo(peer), headers.clone()).await,
-                files(State(st.clone()), ConnectInfo(peer), headers.clone()).await,
-                catalyst_pointers(State(st.clone()), ConnectInfo(peer), headers.clone()).await,
-            ] {
-                assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{peer} {headers:?}");
-            }
-        }
-        let local = with(&[("host", "localhost:8000")]);
-        let ok = info(State(st.clone()), ConnectInfo(LOCAL), local).await;
-        assert_eq!(ok.status(), StatusCode::OK);
-
-        let (_tmp, open) = app("api-read-open");
-        let mut open = Arc::try_unwrap(open).ok().expect("one owner");
-        open.allow_remote_deploy = true;
-        let open = Arc::new(open);
-        adopt_cli_signing(&open, signer(None));
-        let lan = with(&[("host", "10.0.0.5:8000")]);
-        let resp = info(State(open), ConnectInfo(LAN), lan).await;
-        assert_eq!(resp.status(), StatusCode::OK, "remote deploys are open");
-    }
-
-    /// The pointers route makes this machine ask other servers, so it has
-    /// the same-origin rule of the signing routes: a page of another site
-    /// gets a 403, the preview's own page an answer.
-    #[tokio::test]
-    async fn the_pointers_route_refuses_a_page_of_another_origin() {
-        let (target, _requests) = pointer_server(StatusCode::OK, json!([])).await;
-        let (_tmp, st) = app("api-pointers-origin");
-        adopt_cli_signing(&st, signer_to(None, &target));
-        let ask = |name: &'static str, value: &str| {
-            let headers = with(&[("host", "localhost:8000"), (name, value)]);
-            catalyst_pointers(State(st.clone()), ConnectInfo(LOCAL), headers)
-        };
-        for (name, value) in [
-            ("origin", "http://evil.example"),
-            ("origin", "http://localhost:9000"),
-            ("sec-fetch-site", "cross-site"),
-        ] {
-            let resp = ask(name, value).await;
-            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{name}: {value}");
-            assert_eq!(
-                json_of(resp).await["message"],
-                "this request did not come from the preview's own page"
-            );
-        }
-        let own = ask("origin", "http://localhost:8000").await;
-        assert_eq!(own.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -641,31 +555,11 @@ mod tests {
         let signer = signer(None);
         adopt_cli_signing(&st, signer.clone());
 
-        let lan = post(
-            State(st.clone()),
-            ConnectInfo(LAN),
-            HeaderMap::new(),
-            Ok(Json(json!({}))),
-        )
-        .await;
-        assert_eq!(
-            lan.status(),
-            StatusCode::FORBIDDEN,
-            "signing happens on this machine"
-        );
-
-        let not_object = post(
-            State(st.clone()),
-            ConnectInfo(LOCAL),
-            HeaderMap::new(),
-            Ok(Json(json!("x"))),
-        )
-        .await;
+        let not_object = post(State(st.clone()), with(&[]), Ok(Json(json!("x")))).await;
         assert_eq!(not_object.status(), StatusCode::BAD_REQUEST);
         let partial = post(
             State(st.clone()),
-            ConnectInfo(LOCAL),
-            HeaderMap::new(),
+            with(&[]),
             Ok(Json(json!({ "address": "0x1", "chainId": 1 }))),
         )
         .await;
@@ -675,14 +569,8 @@ mod tests {
             "Invalid payload: address - chainId"
         );
 
-        for headers in [HeaderMap::new(), with(&[("prefer", "respond-async")])] {
-            let stale = post(
-                State(st.clone()),
-                ConnectInfo(LOCAL),
-                headers,
-                Ok(Json(chain_for("bogus"))),
-            )
-            .await;
+        for headers in [with(&[]), with(&[("prefer", "respond-async")])] {
+            let stale = post(State(st.clone()), headers, Ok(Json(chain_for("bogus")))).await;
             assert_eq!(
                 stale.status(),
                 StatusCode::BAD_REQUEST,
@@ -700,50 +588,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cancel_needs_the_token_and_ends_the_run() {
+    async fn a_cancel_holds_the_runs_token_and_ends_the_run() {
         let (_tmp, st) = app("api-cancel");
         let signer = signer(None);
         adopt_cli_signing(&st, signer.clone());
 
-        let missing = cancel(State(st.clone()), HeaderMap::new()).await;
-        assert_eq!(missing.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            json_of(missing).await["message"],
-            "Invalid or missing deploy token"
-        );
-        let wrong = cancel(
-            State(st.clone()),
-            with(&[(TOKEN_HEADER, "0123456789abcdeF")]),
-        )
-        .await;
-        assert_eq!(wrong.status(), StatusCode::FORBIDDEN);
-        let foreign = cancel(
-            State(st.clone()),
-            with(&[
-                (TOKEN_HEADER, TOKEN),
-                ("origin", "https://evil.example"),
-                ("host", "localhost:8000"),
-            ]),
-        )
-        .await;
-        assert_eq!(
-            foreign.status(),
-            StatusCode::FORBIDDEN,
-            "a page elsewhere cannot cancel"
-        );
+        assert!(!holds_run_token(&st, &with(&[])));
+        assert!(!holds_run_token(
+            &st,
+            &with(&[(TOKEN_HEADER, "0123456789abcdeF")])
+        ));
+        assert!(holds_run_token(&st, &with(&[(TOKEN_HEADER, TOKEN)])));
         assert_eq!(signer.deployment_state().phase, "awaiting-signature");
 
-        let done = cancel(State(st.clone()), with(&[(TOKEN_HEADER, TOKEN)])).await;
+        let done = cancel(State(st.clone())).await;
         assert_eq!(done.status(), StatusCode::ACCEPTED);
         let body = json_of(done).await;
         assert_eq!(body["phase"], "cancelled");
         assert_eq!(body["cancelRequested"], true);
         assert!(body["error"].is_null());
 
-        let after =
-            json_of(get(State(st.clone()), ConnectInfo(LOCAL), HeaderMap::new()).await).await;
+        let after = json_of(get(State(st.clone()), with(&[])).await).await;
         assert_eq!(after["phase"], "cancelled");
-        let again = cancel(State(st.clone()), with(&[(TOKEN_HEADER, TOKEN)])).await;
+        let again = cancel(State(st.clone())).await;
         assert_eq!(
             again.status(),
             StatusCode::CONFLICT,
@@ -751,13 +618,7 @@ mod tests {
         );
         assert_eq!(json_of(again).await["phase"], "cancelled");
         let id = signer.minted().unwrap().0;
-        let late = post(
-            State(st.clone()),
-            ConnectInfo(LOCAL),
-            HeaderMap::new(),
-            Ok(Json(chain_for(&id))),
-        )
-        .await;
+        let late = post(State(st.clone()), with(&[]), Ok(Json(chain_for(&id)))).await;
         assert_eq!(
             late.status(),
             StatusCode::CONFLICT,
@@ -789,7 +650,7 @@ mod tests {
     async fn pointers_of(target: &str) -> Value {
         let (_tmp, st) = app("api-pointers");
         adopt_cli_signing(&st, signer_to(None, target));
-        let resp = catalyst_pointers(State(st), ConnectInfo(LOCAL), HeaderMap::new()).await;
+        let resp = catalyst_pointers(State(st)).await;
         assert_eq!(resp.status(), StatusCode::OK);
         json_of(resp).await
     }
@@ -905,12 +766,7 @@ mod tests {
         let signer = signer_to(None, &target);
         adopt_cli_signing(&st, signer.clone());
         let id = signer.minted().unwrap().0;
-        let request = tokio::spawn(post(
-            State(st.clone()),
-            ConnectInfo(LOCAL),
-            HeaderMap::new(),
-            Ok(Json(chain_for(&id))),
-        ));
+        let request = tokio::spawn(post(State(st.clone()), with(&[]), Ok(Json(chain_for(&id)))));
         phase_becomes(&signer, "uploading").await;
         // What the server does to the handler when the client disconnects.
         request.abort();
@@ -930,7 +786,6 @@ mod tests {
         let send = || {
             post(
                 State(st.clone()),
-                ConnectInfo(LOCAL),
                 with(&[("prefer", "respond-async")]),
                 Ok(Json(chain_for(&id))),
             )
@@ -972,7 +827,7 @@ mod tests {
             "wait=10, Respond-Async; foo=bar"
         )])));
         assert!(!prefers_async(&with(&[("prefer", "wait=10")])));
-        assert!(!prefers_async(&HeaderMap::new()));
+        assert!(!prefers_async(&with(&[])));
         assert!(accepts_event_stream(&with(&[(
             "accept",
             "text/event-stream"
