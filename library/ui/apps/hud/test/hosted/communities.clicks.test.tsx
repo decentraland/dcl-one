@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, act, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CommunitiesPage } from '../../features/communities/CommunitiesPage'
-import { CommunityModal, openCommunityModal } from '../../features/communities/CommunityModal'
+import { CommunityModal, SECTION_LOAD_ERROR, openCommunityModal } from '../../features/communities/CommunityModal'
 import { openCommunityCreateModal, openCommunityEditModal, readCommunityPicture } from '../../features/communities/CommunityCreateModal'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { PopupHost, ToastHost, closeTopPopup, resetPopups } from '../../design'
@@ -459,6 +459,118 @@ describe('community modal clicks', () => {
     const s = renderModal(community({}))
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(s.onClose).toHaveBeenCalledTimes(1)
+  })
+
+  describe('a private community the user is not in', () => {
+    const locked = community({ id: 'p1', name: 'Locked', privacy: 'private', role: 'none' })
+
+    it('shows the header and a notice in place of the tabs and the events', () => {
+      renderModal(locked, null)
+      expect(screen.getByRole('heading', { name: 'Locked', level: 2 })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Request to Join' })).toBeInTheDocument()
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      expect(screen.getByText('You must be a member of this Community to see its profile.')).toBeInTheDocument()
+      expect(screen.queryByRole('tablist', { name: 'Community sections' })).toBeNull()
+      expect(screen.getByText('Upcoming Events')).toBeInTheDocument()
+      expect(screen.getByText("Only members can see this Community's events.")).toBeInTheDocument()
+      expect(screen.queryByText('Loading…')).toBeNull()
+    })
+
+    it('keeps the request and the invite buttons', () => {
+      renderModal({ ...locked, pendingRequestId: 'r1' }, null)
+      expect(screen.getByRole('button', { name: 'Cancel join request' })).toBeInTheDocument()
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      cleanup()
+      renderModal({ ...locked, pendingInviteId: 'i1' }, null)
+      expect(screen.getByRole('button', { name: 'ACCEPT INVITE' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'REJECT INVITE' })).toBeInTheDocument()
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+    })
+
+    it('shows a member the tabs and the events', () => {
+      renderModal({ ...locked, role: 'member' })
+      expect(screen.getByRole('tablist', { name: 'Community sections' })).toBeInTheDocument()
+      expect(screen.queryByText('This is a Private Community')).toBeNull()
+      expect(screen.getByText('No upcoming events.')).toBeInTheDocument()
+    })
+
+    function openCard(c: Community, fetchFailed = false) {
+      const session = fakeSession()
+      const spies = { loadDetail: vi.fn(), loadPosts: vi.fn(), loadNotifications: vi.fn(), loadMemberSection: vi.fn(), fetch: vi.fn() }
+      const view = (shown: Community): React.JSX.Element => {
+        session.communities = {
+          ...session.communities,
+          browse: { ...session.communities.browse, items: [shown], total: 1 },
+          error: fetchFailed ? { id: shown.id, action: 'fetch', message: 'There was an error loading the community. Please try again.' } : null,
+          ...spies
+        }
+        return (
+          <SessionProvider value={{ ...session }}>
+            <PopupHost />
+          </SessionProvider>
+        )
+      }
+      const { rerender } = render(view(c))
+      act(() => {
+        openCommunityModal(c.id, () => undefined)
+      })
+      return { ...spies, show: (next: Community) => rerender(view(next)) }
+    }
+
+    it('asks for no detail, announcements, member list or notifications, and for all of them once the user is in', () => {
+      const card = openCard(locked)
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      expect(card.fetch).toHaveBeenCalledWith('p1')
+      expect(card.loadDetail).not.toHaveBeenCalled()
+      expect(card.loadPosts).not.toHaveBeenCalled()
+      expect(card.loadMemberSection).not.toHaveBeenCalled()
+      expect(card.loadNotifications).not.toHaveBeenCalled()
+      card.show({ ...locked, role: 'member' })
+      expect(card.loadDetail).toHaveBeenCalledWith('p1')
+      expect(card.loadPosts).toHaveBeenCalledWith('p1')
+      expect(card.loadNotifications).toHaveBeenCalledWith('p1')
+      expect(screen.getByRole('tablist', { name: 'Community sections' })).toBeInTheDocument()
+    })
+
+    it('does not call the refused read of the community an error', () => {
+      openCard(locked, true)
+      expect(screen.getByText('This is a Private Community')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('still says a failed read of a community the user may see', () => {
+      openCard({ ...locked, privacy: 'public' }, true)
+      expect(screen.getByRole('alert')).toHaveTextContent('There was an error loading the community. Please try again.')
+    })
+  })
+
+  describe('a list of the detail that could not be read', () => {
+    const member = community({ id: 'c1', role: 'member' })
+
+    it('offers to read again in its tab, in place of the empty text', async () => {
+      const onReloadDetail = vi.fn()
+      renderModal(member, { detail: detail({ failed: ['members', 'places', 'photos'] }), onReloadDetail })
+      for (const [tab, empty] of [['MEMBERS', 'No members to show.'], ['PLACES', 'No places shared yet.'], ['PHOTOS', 'No photos shared yet.']]) {
+        await userEvent.click(screen.getByRole('tab', { name: tab }))
+        expect(screen.getByText(SECTION_LOAD_ERROR)).toBeInTheDocument()
+        expect(screen.queryByText(empty)).toBeNull()
+      }
+      // the events were read: theirs is an empty list
+      expect(screen.getByText('No upcoming events.')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
+      expect(onReloadDetail).toHaveBeenCalledTimes(1)
+    })
+
+    it('offers to read again in the events column', async () => {
+      const onReloadDetail = vi.fn()
+      renderModal(member, { detail: detail({ failed: ['events'] }), onReloadDetail })
+      expect(screen.queryByText('No upcoming events.')).toBeNull()
+      expect(screen.getByText(SECTION_LOAD_ERROR)).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
+      expect(onReloadDetail).toHaveBeenCalledTimes(1)
+      await userEvent.click(screen.getByRole('tab', { name: 'MEMBERS' }))
+      expect(screen.getByText('No members to show.')).toBeInTheDocument()
+    })
   })
 })
 

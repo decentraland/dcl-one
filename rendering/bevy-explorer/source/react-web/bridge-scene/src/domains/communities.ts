@@ -20,6 +20,7 @@ import type {
   CommunityAction,
   CommunityBrowseMessage,
   CommunityChannel,
+  CommunityDetailPart,
   CommunityEvent,
   CommunityInvitesMessage,
   CommunityMember,
@@ -292,19 +293,29 @@ function placeDetail(row: PlaceRaw & Partial<DiscoverPlace>): DiscoverPlace {
   }
 }
 
-async function detail(id: string): Promise<{ members: CommunityMember[]; places: CommunityPlace[]; events: CommunityEvent[]; photos: CommunityPhoto[] }> {
+type Detail = { members: CommunityMember[]; places: CommunityPlace[]; events: CommunityEvent[]; photos: CommunityPhoto[]; failed?: CommunityDetailPart[] }
+
+async function detail(id: string): Promise<Detail> {
   const b = await base('v2')
   const placesBase = await base('v1')
   const eventsBase = `${await serviceBase('events')}/api/events`
   // The id reaches us from the service (a uuid), but it lands in a URL — encode it so it
   // can only ever be one path segment / one query value.
   const cid = encodeURIComponent(id)
+  // a list that could not be read is named, so the card does not show it as an empty one
+  const failed: CommunityDetailPart[] = []
+  const unread = (...parts: CommunityDetailPart[]) => (e: unknown): undefined => {
+    console.error(`[communities] ${parts[0]} failed`, e)
+    failed.push(...parts)
+    return undefined
+  }
   const [membersRes, placesRes, eventsRes] = await Promise.all([
-    signed<{ results?: MemberRaw[] }>(`${b}/${cid}/members?limit=100`).catch(() => undefined),
+    signed<{ results?: MemberRaw[] }>(`${b}/${cid}/members?limit=100`).catch(unread('members')),
     // as unity-explorer's card: no limit, so the service's full page (100); the photos query and
     // the PLACES tab both take every id it lists
-    signed<{ results?: PlaceRaw[] }>(`${placesBase}/${cid}/places`).catch(() => undefined),
-    getJson<{ data?: { events?: EventRaw[] } }>(`${eventsBase}?community_id=${cid}&list=upcoming`).catch(() => undefined)
+    // (the photos are those of the places, so they are unknown without them)
+    signed<{ results?: PlaceRaw[] }>(`${placesBase}/${cid}/places`).catch(unread('places', 'photos')),
+    getJson<{ data?: { events?: EventRaw[] } }>(`${eventsBase}?community_id=${cid}&list=upcoming`).catch(unread('events'))
   ])
   const memberRows = membersRes?.results ?? []
   // One batch for every member's name and face — the list alone would otherwise be up to 100
@@ -330,10 +341,7 @@ async function detail(id: string): Promise<{ members: CommunityMember[]; places:
               placesIds: placeRows.map((pl) => pl.id)
             })
           )
-          .catch((e: unknown) => {
-            console.error('[communities] photos failed', e)
-            return undefined
-          })
+          .catch(unread('photos'))
       : undefined
   ])
   const byId = new Map((destinations ?? []).map((d) => [d.id, d]))
@@ -362,7 +370,7 @@ async function detail(id: string): Promise<{ members: CommunityMember[]; places:
     url: ph.url ?? '',
     thumbnail: ph.thumbnailUrl ?? ph.url
   }))
-  return { members, places, events, photos }
+  return { members, places, events, photos, ...(failed.length > 0 ? { failed } : {}) }
 }
 
 // The announcements, POSTS_PAGE at a time, newest first, with their authors' names and faces. The
@@ -1102,7 +1110,11 @@ export function registerCommunities(ctx: Ctx): void {
     ctx.send({ kind: 'communityNotifications', id: msg.id, subscribed: done ? msg.subscribed : !msg.subscribed })
   })
   ctx.on('getCommunityDetail', async (msg) => {
-    const { members, places, events, photos } = await detail(msg.id).catch(() => ({ members: [], places: [], events: [], photos: [] }))
-    ctx.send({ kind: 'communityDetail', id: msg.id, members, places, events, photos })
+    // a read that failed as a whole leaves every list unread
+    const fresh = await detail(msg.id).catch((e: unknown): Detail => {
+      console.error('[communities] detail failed', e)
+      return { members: [], places: [], events: [], photos: [], failed: ['members', 'places', 'events', 'photos'] }
+    })
+    ctx.send({ kind: 'communityDetail', id: msg.id, ...fresh })
   })
 }

@@ -38,6 +38,7 @@ import type { CardAction } from '../chat/ProfileCardPresentation'
 import type {
   Community,
   CommunityDetailMessage,
+  CommunityDetailPart,
   CommunityEvent,
   CommunityMember,
   CommunityMemberAction,
@@ -354,6 +355,10 @@ const SECTION_EMPTY: Record<CommunityMemberSection, { title: string; body?: stri
   invites: { title: 'No Invites' }
 }
 export const SECTION_LOAD_ERROR = 'There was an error loading this list. Please try again.'
+// a private community's card, for someone who is not in it
+export const PRIVATE_TITLE = 'This is a Private Community'
+export const PRIVATE_TEXT = 'You must be a member of this Community to see its profile.'
+export const PRIVATE_EVENTS_TEXT = "Only members can see this Community's events."
 
 // one object, so a card without sections keeps the same props between renders
 const NO_SECTIONS: Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>> = {}
@@ -389,6 +394,7 @@ export function confirmRejectInvite(community: Community): Promise<boolean> {
 export function CommunityModal({
   community,
   detail,
+  onReloadDetail,
   error = null,
   failure = null,
   inWorld = true,
@@ -424,6 +430,8 @@ export function CommunityModal({
 }: {
   community: Community
   detail: CommunityDetailMessage | null
+  /** Read the detail again, after one of its lists could not be read. */
+  onReloadDetail?: () => void
   /** Why the community could not be read, said on the card. */
   error?: string | null
   /** The last action on this community that failed (it was toasted): a new one releases the
@@ -646,6 +654,11 @@ export function CommunityModal({
   }
   // a private community shows its profile to members only
   const allowed = !isPrivate || member
+  // a list of the detail that could not be read says so, rather than claiming there is nothing in it
+  const unread = (part: CommunityDetailPart): React.JSX.Element | null =>
+    detail?.failed?.includes(part) === true ? (
+      <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onReloadDetail?.() }]} />
+    ) : null
   const showStream = inWorld && allowed && stream != null && (stream.live || stream.inStream || stream.canStart)
 
   return (
@@ -734,10 +747,12 @@ export function CommunityModal({
           </div>
         </header>
 
-        <Tabs variant="underline" className={styles.tabs} items={TABS} value={tab} onChange={setTab} aria-label="Community sections" />
+        {allowed && <Tabs variant="underline" className={styles.tabs} items={TABS} value={tab} onChange={setTab} aria-label="Community sections" />}
 
         <div className={styles.tabBody}>
-          {tab === 'announcements' ? (
+          {!allowed ? (
+            <EmptyState variant="inline" title={PRIVATE_TITLE} subtitle={PRIVATE_TEXT} />
+          ) : tab === 'announcements' ? (
             <Announcements
               posts={posts}
               role={community.role}
@@ -811,10 +826,10 @@ export function CommunityModal({
                   />
                 ))}
               </div>
-            ) : <div className={styles.empty}>No members to show.</div>}
+            ) : unread('members') ?? <div className={styles.empty}>No members to show.</div>}
             </>
           ) : tab === 'places' ? (
-            detail.places.length > 0 || (canModify && onEdit != null) ? (
+            unread('places') ?? (detail.places.length > 0 || (canModify && onEdit != null) ? (
               <div className={styles.placeGrid}>
                 {canModify && onEdit != null && <AddPlaceTile onClick={onEdit} />}
                 {detail.places.map((p) => (
@@ -827,11 +842,11 @@ export function CommunityModal({
                   />
                 ))}
               </div>
-            ) : <div className={styles.empty}>No places shared yet.</div>
+            ) : <div className={styles.empty}>No places shared yet.</div>)
           ) : detail.photos.length > 0 ? (
             <div className={styles.photoGrid}>{detail.photos.map((ph) => <PhotoTile key={ph.id} photo={ph} />)}</div>
           ) : (
-            <div className={styles.empty}>No photos shared yet.</div>
+            unread('photos') ?? <div className={styles.empty}>No photos shared yet.</div>
           )}
         </div>
       </div>
@@ -861,12 +876,14 @@ export function CommunityModal({
         )}
         <div className={styles.eventsHead}>Upcoming Events</div>
         <div className={styles.eventsList}>
-          {loading ? (
+          {!allowed ? (
+            <div className={styles.empty}>{PRIVATE_EVENTS_TEXT}</div>
+          ) : loading ? (
             <div className={styles.empty}>Loading…</div>
           ) : detail.events.length > 0 ? (
             detail.events.map((e) => <EventRow key={e.id} event={e} />)
           ) : (
-            <div className={styles.empty}>No upcoming events.</div>
+            unread('events') ?? <div className={styles.empty}>No upcoming events.</div>
           )}
         </div>
       </aside>
@@ -902,19 +919,23 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
     cardOpen(communityId)
     return () => cardOpen(null)
   }, [cardOpen, communityId])
-  useEffect(() => {
-    loadDetail(communityId)
-  }, [loadDetail, communityId])
-  // a private community's announcements are read only by its members (the service refuses anyone else)
+  // a private community's members, places, events and announcements are read only by its members
+  // (the service refuses anyone else): nothing of them is asked for until the community is known
+  // and the user may see it, and all of it once they are in
   const { loadPosts } = communities
   const readsPosts = community != null && (community.privacy !== 'private' || isMemberRole(community.role))
+  useEffect(() => {
+    if (readsPosts) loadDetail(communityId)
+  }, [loadDetail, communityId, readsPosts])
   useEffect(() => {
     if (readsPosts) loadPosts(communityId)
   }, [loadPosts, communityId, readsPosts])
 
-  // only a failed read of the community is said on the card; any other failure was toasted
+  // only a failed read of the community is said on the card; any other failure was toasted. A
+  // private community is not read by id by someone outside it either, so its card shows what the
+  // grid gave it and that refusal is not an error
   const failure = communities.error?.id === communityId ? communities.error : null
-  const error = failure?.action === 'fetch' ? failure.message : null
+  const error = failure?.action === 'fetch' && (community == null || readsPosts) ? failure.message : null
   // a member's card reads whether they receive the community's notifications, for the menu's toggle
   const { loadNotifications } = communities
   const isMember = community != null && isMemberRole(community.role)
@@ -961,6 +982,7 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       stream={stream}
       community={community}
       detail={detail}
+      onReloadDetail={() => loadDetail(communityId)}
       error={error}
       failure={failure}
       inWorld={session.phase === 'world'}
