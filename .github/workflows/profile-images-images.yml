@@ -21,6 +21,7 @@ name: Profile images / Images
 # The same renderer build makes the wearable validator's image (infra/containers/wearable-validator.nix): `build` hands
 # item_render over once the profile-images image is built, saved and uploaded, the `wearable-validator` job builds and
 # smoke tests the image with the job, and `publish-wearable-validator` publishes it to QUAY_WEARABLE_VALIDATOR_REPOSITORY.
+# A main or tag run that leaves it untested says so in a warning (`wearable-validator-untested`).
 on:
   push:
     branches: [main]
@@ -55,6 +56,7 @@ on:
       - 'infra/containers/profile-images.nix'
       - 'infra/containers/wearable-validator.nix'
       - 'infra/packages/wearable-validator.nix'
+      - 'infra/packages/pnpm-fleet.nix'
       - 'services/wearable-validator/package.json'
       - 'services/wearable-validator/pnpm-*.yaml'
       - 'services/wearable-validator/.env.default'
@@ -91,6 +93,7 @@ on:
       - 'infra/containers/profile-images.nix'
       - 'infra/containers/wearable-validator.nix'
       - 'infra/packages/wearable-validator.nix'
+      - 'infra/packages/pnpm-fleet.nix'
       - 'services/wearable-validator/package.json'
       - 'services/wearable-validator/pnpm-*.yaml'
       - 'services/wearable-validator/.env.default'
@@ -571,6 +574,26 @@ jobs:
           path: ${{ runner.temp }}/smoke
           if-no-files-found: ignore
           retention-days: 7
+  # `wearable-validator` fails without failing the run, so a main or tag run whose validator image went untested, and is
+  # therefore not published, says so here; it never fails the run or holds the profile-images publish.
+  wearable-validator-untested:
+    needs: wearable-validator
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      needs.wearable-validator.outputs.tested != 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Flag the untested wearable validator image
+        run: |
+          echo "::warning title=Wearable validator image untested::The wearable-validator job did not test this commit's validator image, so it is not published; see that job's log."
+          {
+            echo '### Wearable validator image untested'
+            echo
+            echo "The \`wearable-validator\` job did not test this commit's validator image, so it is not published; see that job's log."
+          } >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: build
     if: >-
