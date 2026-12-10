@@ -133,6 +133,7 @@ const variants = [
   'primary',
   'secondary',
   'secondaryLight',
+  'secondaryDark',
   'outline',
   'dark',
   'text',
@@ -259,6 +260,43 @@ export const actionEntries: GalleryEntry[] = [
               <GeneralCopy />
             </Button>
           </div>
+        )
+      },
+      {
+        id: 'square',
+        title: "Square icon-only (Figma's button-icon), every size",
+        note: 'square is xl 56, lg 48, md 40, sm 32, xs 22 or xxs 16px, in the translucent look; tooltip shows the aria-label on hover and focus.',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm', 'xs', 'xxs'] as const).map((square) => (
+              <Button
+                key={square}
+                variant="translucent"
+                iconOnly
+                square={square}
+                aria-label={`Edit (${square})`}
+                tooltip="top"
+              >
+                <GeneralEdit />
+              </Button>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'square-disabled',
+        title: 'Square icon-only, disabled',
+        render: () => (
+          <Button
+            variant="translucent"
+            iconOnly
+            square="sm"
+            aria-label="Edit"
+            tooltip="top"
+            disabled
+          >
+            <GeneralEdit />
+          </Button>
         )
       },
       {
@@ -1083,6 +1121,17 @@ export const actionEntries: GalleryEntry[] = [
           <div className={layout.row}>
             <FriendCTA status="add" viewport="mobile" />
             <FriendCTA status="sent" viewport="mobile" loading />
+          </div>
+        )
+      },
+      {
+        id: 'fixed-width',
+        title: 'Fixed width',
+        note: 'Stays 170px when hover or focus shows the longer text, so nothing beside it moves.',
+        render: () => (
+          <div className={layout.row}>
+            <FriendCTA status="sent" fixedWidth />
+            <FriendCTA status="friend" fixedWidth />
           </div>
         )
       }

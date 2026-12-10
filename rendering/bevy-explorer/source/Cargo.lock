@@ -4911,7 +4911,6 @@ dependencies = [
  "wgpu",
  "windows 0.58.0",
  "winit",
- "world_ui",
  "zip",
 ]
 
@@ -12280,6 +12279,7 @@ dependencies = [
  "multihash-codetable",
  "nalgebra",
  "petgraph 0.7.1",
+ "pipeline_test",
  "platform",
  "prost 0.11.9",
  "rand 0.8.8",
@@ -13546,7 +13546,6 @@ dependencies = [
  "uuid",
  "wallet",
  "web-time",
- "world_ui",
 ]
 
 [[package]]
@@ -16251,9 +16250,6 @@ name = "world_ui"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "boimp",
- "common",
- "scene_material",
 ]
 
 [[package]]
