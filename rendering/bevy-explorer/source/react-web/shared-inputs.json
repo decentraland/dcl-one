@@ -16749,11 +16749,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.module.css",
-      "sha256": "942fc4ea9e6ef607ba90e49566508ae7cd0c24eee348a5d27b7d3b0e332caac3"
+      "sha256": "36cebf171f0d873883dd135f0636fdbb4de2eb7becaa0d22d999b12d28a2a5d4"
     },
     {
       "path": "library/ui/apps/hud/features/friends/FriendsPanel.tsx",
-      "sha256": "937512d37ea22ae7e895d01a7de448ec9e8fb9d971cb5cf1a9a25e373be36e9a"
+      "sha256": "8d1334c3fdf6a7353be03b2cbe956781d5e1c08f871f1c8a80a7fca23ec56bf6"
     },
     {
       "path": "library/ui/apps/hud/features/friends/MutualFriends.module.css",
@@ -17413,7 +17413,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "2941ca73ab162ca5444e5b09bd566187941cb3adce65479f4238a5e032253716"
+      "sha256": "a09225741e97c2fad9b38618a2fdf682ee47277a1644c1eb67316010be22ba25"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18049,7 +18049,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.test.tsx",
-      "sha256": "b8ad19fffca205ca2ded9092936c44a3f4cd122b3ccb50ae5d55162fe229b8f5"
+      "sha256": "9e08ea50b044a643c205a12a7f7bee5cf90e03333a82594feb0e946cabfa6e70"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/donateSend.test.tsx",

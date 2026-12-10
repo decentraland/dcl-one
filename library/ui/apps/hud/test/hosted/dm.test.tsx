@@ -178,6 +178,28 @@ describe('dm domain', () => {
     expect(h.driver.last('dmWatch')).toEqual({ kind: 'dmWatch', address: BOB, on: false })
   })
 
+  it('openConversation brings a chat that is already open and idle up on the tab', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    // entering the world leaves the chat open and idle: `open` will not change, so the tick is what
+    // makes Chat focus its input and show the conversation's panel
+    expect(h.session().chat.open).toBe(true)
+    const tick = h.session().chat.focusTick
+    act(() => h.session().chat.openConversation(BOB))
+    expect(h.session().chat.channel).toBe(BOB)
+    expect(h.session().chat.focusTick).toBe(tick + 1)
+  })
+
+  it('openCommunity brings a chat that is already open and idle up on the tab', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    expect(h.session().chat.open).toBe(true)
+    const tick = h.session().chat.focusTick
+    act(() => h.session().chat.openCommunity({ id: 'group', name: 'Group', thumbnail: '', role: 'member' }))
+    expect(h.session().chat.channel).toBe(h.session().chat.communities[0].key)
+    expect(h.session().chat.focusTick).toBe(tick + 1)
+  })
+
   it('deleteHistory asks the engine and clears the tab\'s lines', async () => {
     const h = renderSession()
     await enterAsGuest(h)

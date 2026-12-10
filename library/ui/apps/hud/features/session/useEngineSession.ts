@@ -3592,6 +3592,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCommunityConvos((prev) => (prev.some((c) => c.id === community.id) ? prev : [communityConversation(community), ...prev]))
     panelSetters.forEach((set) => set(false))
     setChatOpen(true)
+    // as openConversation: a chat already open and idle comes up on the tab
+    setChatFocusTick((t) => t + 1)
     selectChannel(key, wasOpen)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setCommunityClosed, selectChannel])
@@ -3622,6 +3624,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const key = channelKey(address)
     panelSetters.forEach((set) => set(false))
     setChatOpen(true)
+    // The chat is usually open and idle already (a profile card or a passport leaves it so), and then
+    // `open` does not change: the tick is what makes Chat focus its input, which shows the tab's panel.
+    setChatFocusTick((t) => t + 1)
     const wasOpen = openTabsRef.current.has(key)
     ensureConversation(key)
     selectChannel(key, wasOpen)
