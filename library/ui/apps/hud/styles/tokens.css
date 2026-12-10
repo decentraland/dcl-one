@@ -541,6 +541,7 @@
   --explore-modal-scrim: rgba(0, 0, 0, 0.85); /* behind the lobby's Map, Places and Events modal */
   --passport-scrim: rgba(0, 0, 0, 0.98); /* the passport's backdrop */
   --passport-link-icon: #57c2ff; /* the mark on a passport link */
+  --passport-achieved: #22a50e; /* a badge's achieved marks */
 }
 
 /* ---- item rarity ----

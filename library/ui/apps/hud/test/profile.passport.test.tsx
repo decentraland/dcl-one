@@ -368,11 +368,32 @@ describe('profile passport', () => {
       expect(screen.getByRole('heading', { name: 'Traveler Bronze' })).toBeInTheDocument()
       expect(screen.getByText('Locked')).toBeInTheDocument()
       expect(screen.getByText('50 scenes explored', { selector: 'p' })).toBeInTheDocument()
-      expect(screen.getByText('NEXT TIER: Bronze')).toBeInTheDocument()
+      expect(screen.getByText('Bronze', { selector: 'span' }).parentElement).toHaveTextContent('NEXT TIER: Bronze')
+      // Past the first step, the card names what its bar counts toward.
+      expect(screen.getByText('NEXT TIER')).toBeInTheDocument()
       // The card carries the bar alone; the detail adds the count.
       expect(screen.getAllByText('5/50')).toHaveLength(1)
       expect(screen.getAllByRole('progressbar')).toHaveLength(2)
     })
+  })
+
+  it('your own tiered badge with every tier reached says so on its card and beside its tiers', async () => {
+    const done = { ...profile.badges![1], progress: undefined, tiers: profile.badges![1].tiers!.map((t) => ({ ...t, unlockedAt: 1 })) }
+    const { unmount } = render(<ProfilePassport profile={{ ...profile, badges: [done] }} isSelf onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.getByText('ACHIEVED')).toBeInTheDocument()
+    expect(screen.getByText('TOP TIER ACHIEVED')).toBeInTheDocument()
+    unmount()
+    render(<ProfilePassport profile={{ ...profile, badges: [done] }} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.queryByText('ACHIEVED')).not.toBeInTheDocument()
+    expect(screen.queryByText('TOP TIER ACHIEVED')).not.toBeInTheDocument()
+  })
+
+  it('a passport without badges says so on the Badges tab', async () => {
+    render(<ProfilePassport profile={{ ...profile, badges: [] }} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.getByText('No badges achieved.')).toBeInTheDocument()
   })
 
   it('shows a graceful empty state when the user has no details', () => {
