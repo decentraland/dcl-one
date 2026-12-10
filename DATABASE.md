@@ -94,6 +94,12 @@ the data and its operations.
      locks that object, and the table only in ACCESS SHARE).
    A backfill `UPDATE` keeps its own waits, which are on rows, and a view
    stays out (locking one locks its base tables too).
+   Each pending statement is judged as the earlier ones leave the
+   constraints: a constraint dropped and then added again under the same
+   name is added, and a foreign key added and then dropped is dropped, with
+   both its tables in ACCESS EXCLUSIVE. Every new step adds its lines to
+   `MAIN_STEP_LOCKS` (`services/catalyst/db/src/schema_migrate_lock_tests.rs`),
+   the locks each of its statements takes.
    The locks are taken in attempts, each in a savepoint:
    - an attempt waits at most min(n × 400 ms, 0.8 × `deadlock_timeout`) in
      all for its n tables, each `LOCK` waiting for what is left of that. A
@@ -123,17 +129,26 @@ the data and its operations.
    whatever the outcome, then the normal attempt at once. Readers and
    writers neither conflict with the probe nor rule it out, so it costs about
    1.2 s of run time and stalls no reader or writer; the log names the
-   workers' pids and whether one was cancelled. Without `pg_read_all_stats`
-   the run can't read a worker's query, so a hidden server process, almost
-   always an autovacuum worker, is probed too. An anti-wraparound vacuum is
-   never cancelled: on a table of the set it fails the run after the
-   attempts. That is an accepted limit.
+   workers' pids and whether the probe was granted (the run can't tell a
+   cancelled worker from one that ended on its own). Without
+   `pg_read_all_stats` the run can't read a worker's query, so a hidden
+   server process, almost always an autovacuum worker, is probed too. An
+   anti-wraparound vacuum is never cancelled: on a table of the set it fails
+   the run after the attempts. That is an accepted limit. Neither is a
+   prepared transaction, which holds its locks with no session until `COMMIT
+   PREPARED` or `ROLLBACK PREPARED` ends it: the attempts' log names it by
+   its gid, and it rules the probe out.
+   The set locks each table alone (`LOCK TABLE ONLY`), so one attempt waits
+   at most its budget. A step on a table with partitions or inheritance
+   children (the layout has none) would lock the children only when its
+   statement runs, under the 5 s bound below, and the strict tests report
+   those locks.
    Everything the run does after the up-front lock runs under it, so:
    - an earlier step's backfill or rewrite holds every table of the set for
      its whole length. Ship a step that backfills or rewrites a table in a
      deploy of its own, apart from column, constraint or trigger changes on
-     busy tables. The commit line's step count and hold time show a run that
-     didn't;
+     busy tables. A run that didn't warns before it locks, naming those
+     steps, and its commit line repeats them with the hold time;
    - a writer that holds a row an earlier step backfills and then needs a
      table of the set waits on the run while the run waits on its row. The
      first deadlock check aborts one side: the run, which the next activation
@@ -1813,7 +1828,9 @@ floor never remove a file a content deployment commits: the history prune
 and content's partial-upload cleanup, which deletes up to 20 expired
 uploads' `content.pending_deployments` rows and unlinks the files they wrote
 (`pending_deployment_files.written`) that no reference names in one
-transaction under the exclusive lock. It reads the world scenes' content
+transaction under the exclusive lock; an upload whose files one hold did not
+all settle keeps its row and clears `written` on those it settled, so the next
+run starts from the rest. It reads the world scenes' content
 lists before taking the lock and, under it, only the rows written since; a
 lock still busy after 30 s ends the run, and uploads that wrote no file go
 without it. An upload a newer deployment overtook is released the same way

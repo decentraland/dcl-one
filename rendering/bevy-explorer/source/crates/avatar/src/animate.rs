@@ -1,3 +1,5 @@
+mod scene_clips;
+
 use std::{
     ops::{Deref, DerefMut},
     time::Duration,
@@ -68,6 +70,7 @@ use crate::{
 };
 
 #[derive(Component)]
+#[require(scene_clips::SceneClipLoad)]
 pub struct AvatarAnimPlayer(pub Entity);
 
 // engine-emote urns used every frame by the velocity selector; parsed once
@@ -137,6 +140,7 @@ fn masked_weight(share: f32) -> f32 {
 /// resume.
 #[derive(Component, Default)]
 pub struct MaskedEmote {
+    scene_clip: scene_clips::SceneClipLoad,
     request: Option<MaskedRequest>,
     /// Clip nodes by urn, added to the avatar graph with the lower body masked out, and when each
     /// was last played (see `clip_node`).
@@ -1346,7 +1350,6 @@ struct PlayParams<'w, 's> {
     #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
-    cached_gltf_handles: Local<'s, HashSet<Handle<Gltf>>>,
     time: Res<'w, Time>,
 }
 
@@ -1356,6 +1359,7 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
+    scene_clip: &mut scene_clips::SceneClipLoad,
     playback: &mut EmotePlayback,
     bodyshape: &str,
     emote_loader: &'a mut CollectibleManager<Emote>,
@@ -1366,7 +1370,6 @@ fn resolve_playback<'a>(
         ipfas,
         #[cfg(feature = "explorer")]
         preloaded_gltfs,
-        cached_gltf_handles,
         anim_clips,
         ..
     } = params;
@@ -1397,35 +1400,17 @@ fn resolve_playback<'a>(
         };
 
         if emote_loader.get_representation(urn, bodyshape).is_err() {
-            // play the scene's preloaded copy (`AssetLoad`) if it has one. Otherwise load the
-            // gltf through the scene's modifier context so b64 hashes (local preview /
-            // portable) resolve to the scene's origin rather than the realm content URL.
-            // A by-hash load started before the preload showed up is dropped.
             #[cfg(feature = "explorer")]
-            let preloaded = preloaded_gltfs
-                .iter()
-                .find(|p| p.scene_hash == scene_hash && p.content_hash == hash)
-                .map(|p| p.handle.clone());
+            let preloaded = scene_clips::find_preload(preloaded_gltfs.iter(), &scene_hash, &hash);
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
-            let handle = match preloaded {
-                Some(preloaded) => {
-                    let by_hash =
-                        IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
-                    cached_gltf_handles.retain(|h| h.path() != Some(&by_hash));
-                    preloaded
-                }
-                None => ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash),
-            };
-            let gltf = match gltfs.get_mut(handle.id()) {
-                Some(gltf) => {
-                    cached_gltf_handles.remove(&handle);
-                    gltf
-                }
-                None => {
-                    cached_gltf_handles.insert(handle);
-                    return Err(Hold::Loading);
-                }
+            let now = bevy::platform::time::Instant::now();
+            // The scene's modifier resolves b64 preview paths against their own origin.
+            let handle = scene_clip.request(playback, now, preloaded, || {
+                ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash)
+            });
+            let Some(gltf) = gltfs.get_mut(handle.id()) else {
+                return Err(scene_clip.unavailable(ipfas.load_state(handle.id()), now));
             };
 
             // fix up the gltf if possible/required
@@ -1438,6 +1423,7 @@ fn resolve_playback<'a>(
                 gltf.named_animations.insert("_Avatar".into(), anim.clone());
             }
 
+            *scene_clip = Default::default();
             // add repr
             emote_loader.add_builtin(
                 urn.clone(),
@@ -1952,13 +1938,14 @@ fn play_slot(
     bodyshape: &str,
     render: &AvatarRenderDefinition,
     playback: &mut EmotePlayback,
+    scene_clip: &mut scene_clips::SceneClipLoad,
     mut slot: Slot,
     speed: f32,
     seek: &mut Option<f32>,
     default_mark: Option<f32>,
 ) -> Result<Played, Hold> {
     let (emote, clip, clip_duration) =
-        resolve_playback(playback, bodyshape, emote_loader, gltfs, params)?;
+        resolve_playback(scene_clip, playback, bodyshape, emote_loader, gltfs, params)?;
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(
@@ -2182,6 +2169,7 @@ fn play_current_emote(
     mut q: Query<(
         Entity,
         &mut ActiveEmote,
+        &mut scene_clips::SceneClipLoad,
         &AvatarAnimPlayer,
         &Children,
         Option<&PrimaryUser>,
@@ -2208,9 +2196,17 @@ fn play_current_emote(
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
-    for (entity, mut active_emote, target_entity, children, maybe_primary, mut control) in
-        q.iter_mut()
+    for (
+        entity,
+        mut active_emote,
+        mut scene_clip,
+        target_entity,
+        children,
+        maybe_primary,
+        mut control,
+    ) in q.iter_mut()
     {
+        scene_clip.retain_request(Some(&active_emote.playback));
         debug!("emote {}", active_emote.urn);
         let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
             warn!("no definition");
@@ -2247,11 +2243,7 @@ fn play_current_emote(
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
         }
-        let speed = if control.as_ref().is_some_and(|control| control.paused) {
-            0.0
-        } else {
-            active_emote.speed
-        };
+        let paused = control.as_ref().is_some_and(|control| control.paused);
 
         // Play. On permanent failure, if a fallback is present (populated by `animate` for
         // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
@@ -2270,10 +2262,11 @@ fn play_current_emote(
                 bodyshape,
                 render,
                 &mut active_emote.playback,
+                &mut scene_clip,
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
                 },
-                speed,
+                if paused { 0.0 } else { active_emote.speed },
                 &mut active_emote.pending_seek,
                 active_emote.initial_audio_mark,
             ) {
@@ -2334,6 +2327,7 @@ fn play_current_emote(
                     bodyshape,
                     render,
                     &mut fb.playback,
+                    &mut scene_clip,
                     Slot::FullBody {
                         transition_seconds: fb.transition_seconds,
                     },
@@ -2445,6 +2439,7 @@ fn play_masked_emote(
 
     for (entity, mut masked, target_entity, children) in q.iter_mut() {
         let MaskedEmote {
+            scene_clip,
             request,
             clips,
             playing,
@@ -2455,6 +2450,7 @@ fn play_masked_emote(
         let rendered = request
             .as_mut()
             .filter(|request| request.active && !request.finished);
+        scene_clip.retain_request(rendered.as_ref().map(|request| &request.playback));
         if let Some(extras) = prev_spawned_extras.remove(&entity) {
             if rendered
                 .as_ref()
@@ -2489,6 +2485,7 @@ fn play_masked_emote(
                 &definition.render.body_shape,
                 &definition.render,
                 &mut request.playback,
+                scene_clip,
                 Slot::UpperBody {
                     clips: &mut *clips,
                     playing: &mut *playing,

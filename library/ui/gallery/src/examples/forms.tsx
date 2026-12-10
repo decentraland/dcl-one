@@ -21,6 +21,7 @@ import {
   type PaymentOptionProps,
   Radio,
   RadioLabel,
+  ResultsBlogEntry,
   SearchBar,
   Step,
   StepConnector,
@@ -56,6 +57,7 @@ import flagFr from '../../../assets/flags/1f1eb-1f1f7.svg'
 import flagZh from '../../../assets/flags/1f1e8-1f1f3.svg'
 import flagKo from '../../../assets/flags/1f1f0-1f1f7.svg'
 import flagJa from '../../../assets/flags/1f1ef-1f1f5.svg'
+import { covers } from './data'
 import layout from './layout.module.css'
 
 function QuantityExamples({ size }: { size: 'md' | 'sm' }) {
@@ -1189,6 +1191,71 @@ export const formEntries: GalleryEntry[] = [
             <HudSearchBarDemo variant="dark" fieldSize="md" initial="Genesis" />
             <HudSearchBarDemo variant="light" fieldSize="md" initial="Genesis" />
             <HudSearchBarDemo variant="dark" fieldSize="sm" initial="" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'ResultsBlogEntry',
+    group: 'Forms',
+    summary:
+      'A blog search result: the article picture, a one-line title and a two-line summary, the words the search term starts drawn bold.',
+    components: ['ResultsBlogEntry'],
+    examples: [
+      {
+        id: 'web',
+        title: 'Web (dark background): default, hover (keyboard selection), no picture, long text',
+        render: () => (
+          <div className={layout.entries}>
+            <ResultsBlogEntry
+              product="web"
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland. Protect your wallet, NAMEs, and assets with tips on impersonation, phishing, fake giveaways and more."
+              term="decentraland"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              product="web"
+              active
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland."
+              term="scam"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              product="web"
+              title="Genesis Plaza relaunched"
+              summary="No picture: the placeholder gradient is painted."
+              term="genesis"
+            />
+            <ResultsBlogEntry
+              product="web"
+              title="A very long title that does not fit on a single line of the result and is cut with an ellipsis"
+              summary="A very long summary that keeps going well past two lines so the clamp has something to cut, with the term decentraland near the end of the text where it is no longer visible."
+              term="decentraland"
+              image={covers.plaza}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'explorer',
+        title: 'Explorer (light background): default and hover',
+        render: () => (
+          <div className={`${layout.entries} ${layout.lightRoom}`}>
+            <ResultsBlogEntry
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland. Protect your wallet, NAMEs, and assets with tips on impersonation, phishing, fake giveaways and more."
+              term="decentraland"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              active
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland."
+              term="decentraland"
+            />
           </div>
         )
       }
