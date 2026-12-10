@@ -273,14 +273,21 @@ fn state_with(
         ..RawSettings::default()
     })
     .unwrap();
-    let state = Arc::new(State::with_sources(
-        pool,
-        Outbound::for_tests(),
-        settings,
-        Arc::new(market),
-        Arc::new(payments),
-        cfg.eip1654,
-    ));
+    // Card purchases open, as a node with `dapps-shop-credits-card` on: a test of the switch itself sets its own.
+    let state = Arc::new(
+        State::with_sources(
+            pool,
+            Outbound::for_tests(),
+            settings,
+            Arc::new(market),
+            Arc::new(payments),
+            cfg.eip1654,
+        )
+        .with_dapps_flags(crate::market::features::DappsFlags::for_tests(&[(
+            crate::market::features::CREDITS_CARD,
+            true,
+        )])),
+    );
     if let Some(events) = cfg.revenue_events {
         state.attach_revenue_events(events);
     }
@@ -3773,6 +3780,127 @@ pub(super) async fn deliver(app: &Router, body: &str) -> (StatusCode, Value) {
     let status = resp.status();
     let bytes = to_bytes(resp.into_body(), 1 << 16).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// `dapps-shop-credits-card` (`market::features::CREDITS_CARD`) gates the three routes that start or reopen a card
+/// payment, at both mounts, right after the signature: off, they answer the coded 403 before the provider or the
+/// order is read (this state has neither, so a route the switch lets through answers 501, 503 or 404). It is on or off
+/// for everyone: a variant naming one wallet changes nothing. The webhook is never gated, and the credits read tells
+/// the pages which it is.
+#[tokio::test]
+async fn the_card_switch_gates_starting_and_reopening_a_card_payment_and_nothing_else() {
+    use crate::market::features::{CREDITS_CARD, CardAccess, DappsFlags};
+    let Some(pool) = pool().await else { return };
+    let mut state = test_state(
+        pool.clone(),
+        StateCfg {
+            stripe_webhook_secret: Some(WEBHOOK_SECRET),
+            ..StateCfg::default()
+        },
+    );
+    let flags = DappsFlags::for_tests(&[]);
+    Arc::get_mut(&mut state).unwrap().dapps_flags = Some(flags.clone());
+    let api = app(state.clone()).nest("/shop-api", super::shop_router(state.clone()));
+    let (wallet, other) = (scratch_wallet(), scratch_wallet());
+    let routes = [
+        (
+            "/credits/packs/credits_usd_5/intent",
+            None,
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            "/shop-api/v1/packs/credits_usd_5/payment-intents",
+            None,
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (
+            "/credits/credits/checkout",
+            Some(json!({"packId":"credits_usd_5"})),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "/shop-api/v1/pack-orders",
+            Some(json!({"packId":"credits_usd_5"})),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "/credits/credits/orders/ord_none/resume",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/shop-api/v1/pack-orders/ord_none/resume",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+    ];
+    let expect = async |w: &Wallet, open: bool, case: &str| {
+        for (path, body, past) in &routes {
+            let (status, out) = call(&api, w, "post", path, &[], body.clone()).await;
+            if open {
+                assert_eq!(status, *past, "{case} {path}: {out}");
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{case} {path}: {out}");
+                assert_eq!(out["code"], "CARD_PURCHASES_PAUSED", "{case} {path}");
+            }
+        }
+        let read = format!("/credits/users/{}/credits", w.address);
+        let (status, out) = call(&api, w, "get", &read, &[], None).await;
+        assert_eq!(status, StatusCode::OK, "{case}: {out}");
+        assert_eq!(
+            out["cardPurchases"],
+            if open { "open" } else { "paused" },
+            "{case}"
+        );
+    };
+
+    // Off: the flag unset, then anything but `true`.
+    expect(&wallet, false, "unset").await;
+    flags.set_for_tests(CREDITS_CARD, false);
+    expect(&wallet, false, "false").await;
+
+    // On for every wallet.
+    flags.set_for_tests(CREDITS_CARD, true);
+    expect(&wallet, true, "on").await;
+    expect(&other, true, "on").await;
+
+    // A variant that names one wallet changes nothing: the other still gets in.
+    flags.set_variant_object_for_tests(
+        CREDITS_CARD,
+        true,
+        json!({ "enabled": true, "payload": { "type": "string", "value": wallet.address.clone() } }),
+    );
+    expect(&wallet, true, "variant").await;
+    expect(&other, true, "variant, the wallet it does not name").await;
+
+    // Off again with a payment under way: the webhook still credits it.
+    flags.set_for_tests(CREDITS_CARD, false);
+    expect(&wallet, false, "off again").await;
+    expect(&other, false, "off again").await;
+    let pack = PackRow {
+        sku: "card-switch".into(),
+        title: "Card switch".into(),
+        credits: "50".into(),
+        price_cents: 500,
+        currency: "usd".into(),
+        sort_order: 0,
+    };
+    let pi = unique("pi_card_switch");
+    state
+        .credits
+        .insert_pending_purchase(&wallet.address, &pack, &pi)
+        .await
+        .unwrap();
+    let paid = json!({ "id": unique("evt_card_switch"), "type": "payment_intent.succeeded", "data": { "object": { "id": pi, "amount": 500, "currency": "usd" } } }).to_string();
+    let (status, out) = deliver(&api, &paid).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["detail"], "processed");
+    assert_eq!(available(&pool, &wallet.address).await, "50");
+
+    // A node without the market's flags holds none: paused.
+    let mut bare = test_state(pool.clone(), StateCfg::default());
+    Arc::get_mut(&mut bare).unwrap().dapps_flags = None;
+    assert_eq!(bare.card_purchases(), CardAccess::Paused);
 }
 
 #[tokio::test]
@@ -12521,14 +12649,20 @@ async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
     .unwrap();
     settings.stripe_secret_key = Some("sk_test_stub".into());
     settings.stripe_api_base = stripe_url;
-    let replica: SharedState = Arc::new(State::with_sources(
-        replica_pool.clone(),
-        Outbound::for_tests(),
-        settings,
-        Arc::new(FakeMarket::default()),
-        Arc::new(MockPayments::default()),
-        None,
-    ));
+    let replica: SharedState = Arc::new(
+        State::with_sources(
+            replica_pool.clone(),
+            Outbound::for_tests(),
+            settings,
+            Arc::new(FakeMarket::default()),
+            Arc::new(MockPayments::default()),
+            None,
+        )
+        .with_dapps_flags(crate::market::features::DappsFlags::for_tests(&[(
+            crate::market::features::CREDITS_CARD,
+            true,
+        )])),
+    );
     let operator = Credits::new(db.pool.clone());
     let spec = |credits, price_cents, currency, active| PackSpec {
         sku: "fresh-offer",
