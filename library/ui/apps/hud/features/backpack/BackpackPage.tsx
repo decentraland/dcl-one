@@ -4,8 +4,10 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, Skeleton } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { track } from '@explorer-core/lib/analytics'
+import { useOptionalSession } from '../session/SessionContext'
 import { Chip, ColorPicker, HintsButton, OptionMenu, Pager, SearchField, Tabs, WearableCard, showConfirm, preloadRarityPanels, rarityPanel, rarityTile, type Rarity, type TabItem, NameSeal } from '../../design'
 import allIcon from '../../assets/category-icons/all.png'
 import arrowLeftIcon from '../../assets/backpack/icon-arrow-left.webp'
@@ -145,52 +147,62 @@ function CategoryTile({
   const [failed, setFailed] = useState(false)
   const filled = equipped != null
   return (
-    <button
-      type="button"
-      className={`${styles.slot} ${active ? styles.slotActive : ''}`.trim()}
-      aria-label={humanize(cat)}
-      aria-pressed={active}
-      onClick={onClick}
+    <Tooltip
+      appearance="hud"
+      surface="dark-bold"
+      tipClassName={styles.slotTip}
+      side="top"
+      content={(
+        <>
+          <span className={styles.tooltipTitle}>{humanize(cat)}</span>
+          {hider != null && <span className={styles.tooltipNote}>Hidden by <b>{categoryName(hider)}</b></span>}
+        </>
+      )}
     >
-      <span className={styles.slotSelected} aria-hidden="true" />
-      <span className={styles.slotIcon}><CategoryIcon category={cat} size={39} /></span>
-      <span
-        className={`${styles.slotThumb} ${filled ? '' : styles.slotEmpty}`.trim()}
-        style={filled ? { backgroundImage: `url(${rarityTile(equipped.rarity)})` } : undefined}
+      <button
+        type="button"
+        className={`${styles.slot} ${active ? styles.slotActive : ''}`.trim()}
+        aria-label={humanize(cat)}
+        aria-pressed={active}
+        onClick={onClick}
       >
-        {filled && equipped.thumbnail && !failed && (
-          <img className={styles.slotImg} src={equipped.thumbnail} alt="" onError={() => setFailed(true)} />
-        )}
-        <span className={styles.slotHover} aria-hidden="true" />
-      </span>
-      <span className={styles.tooltip} role="tooltip">
-        <span className={styles.tooltipTitle}>{humanize(cat)}</span>
-        {hider != null && <span className={styles.tooltipNote}>Hidden by <b>{categoryName(hider)}</b></span>}
-      </span>
-      {onToggleHide != null && (
+        <span className={styles.slotSelected} aria-hidden="true" />
+        <span className={styles.slotIcon}><CategoryIcon category={cat} size={39} /></span>
         <span
-          className={styles.hideToggle}
-          role="button"
-          aria-label={forced ? `Hide ${categoryName(cat)}` : `Show ${categoryName(cat)}`}
-          aria-pressed={forced}
-          onClick={(e) => { e.stopPropagation(); onToggleHide() }}
+          className={`${styles.slotThumb} ${filled ? '' : styles.slotEmpty}`.trim()}
+          style={filled ? { backgroundImage: `url(${rarityTile(equipped.rarity)})` } : undefined}
         >
-          <span className={styles.hideToggleInner} data-forced={forced}>
-            <MaskIcon src={forced ? visibleIcon : hiddenIcon} size={20} />
+          {filled && equipped.thumbnail && !failed && (
+            <img className={styles.slotImg} src={equipped.thumbnail} alt="" onError={() => setFailed(true)} />
+          )}
+          <span className={styles.slotHover} aria-hidden="true" />
+        </span>
+        {onToggleHide != null && (
+          <span
+            className={styles.hideToggle}
+            role="button"
+            aria-label={forced ? `Hide ${categoryName(cat)}` : `Show ${categoryName(cat)}`}
+            aria-pressed={forced}
+            onClick={(e) => { e.stopPropagation(); onToggleHide() }}
+          >
+            <span className={styles.hideToggleInner} data-forced={forced}>
+              <MaskIcon src={forced ? visibleIcon : hiddenIcon} size={20} />
+            </span>
           </span>
-        </span>
-      )}
-      {onUnequip != null && (
-        <span
-          className={styles.slotUnequip}
-          role="button"
-          aria-label={`Unequip ${humanize(cat)}`}
-          onClick={(e) => { e.stopPropagation(); onUnequip() }}
-        >
-          <MaskIcon src={closeIcon} size={10} />
-        </span>
-      )}
-    </button>
+        )}
+        {onUnequip != null && (
+          <span
+            className={styles.slotUnequip}
+            role="button"
+            aria-label={`Unequip ${humanize(cat)}`}
+            data-ui-sound="unequip"
+            onClick={(e) => { e.stopPropagation(); onUnequip() }}
+          >
+            <MaskIcon src={closeIcon} size={10} />
+          </span>
+        )}
+      </button>
+    </Tooltip>
   )
 }
 
@@ -211,7 +223,7 @@ function EmptyResults({ search }: { search: boolean }): React.JSX.Element {
 function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Element {
   if (!item) {
     return (
-      <aside className={`${styles.detail} ${styles.detailEmpty}`} style={{ '--panel-art': `url(${rarityPanel(null)})` } as React.CSSProperties}>
+      <aside className={`${styles.detail} ${styles.detailEmpty}`} aria-label="Item details" style={{ '--panel-art': `url(${rarityPanel(null)})` } as React.CSSProperties}>
         <span className={styles.detailEmptyText}>No item selected</span>
       </aside>
     )
@@ -220,7 +232,7 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
   const category = 'category' in item ? item.category : 'emote'
   const description = item.description?.trim() ?? ''
   return (
-    <aside className={styles.detail} style={{ '--panel-art': `url(${rarityPanel(rarity)})` } as React.CSSProperties}>
+    <aside className={styles.detail} aria-label="Item details" style={{ '--panel-art': `url(${rarityPanel(rarity)})` } as React.CSSProperties}>
       <div className={styles.detailImage}>
         <CatalystImg src={item.thumbnail} urn={item.urn} />
       </div>
@@ -266,7 +278,7 @@ function NameBanner(): React.JSX.Element {
           and 100 Voting Power in the DAO.
         </p>
         <p className={styles.nameBannerBody}>Get your own for the full Decentraland experience!</p>
-        <a className={styles.nameBannerCta} href={NAMES_URL} target="_blank" rel="noopener noreferrer">
+        <a className={styles.nameBannerCta} href={NAMES_URL} target="_blank" rel="noopener noreferrer" onClick={() => track('outfit_click_name')}>
           <NameSeal />
           GET A NAME
         </a>
@@ -356,6 +368,9 @@ export function BackpackPage({
     emotes.equip(slot, urn)
     playOnPreview(urn)
   }, [emotes.equip, playOnPreview])
+  // The EQUIP and UNEQUIP buttons say their sounds (`data-ui-sound`, ../sound/uiSounds). An item
+  // put on by a double click or a key has no button to sound it.
+  const playSound = useOptionalSession()?.playSound
   // Filter & sort (client-side, on the loaded catalog).
   const [showFilter, setShowFilter] = useState(false)
   const [sortKey, setSortKey] = useState<SortKey>('newest')
@@ -386,11 +401,17 @@ export function BackpackPage({
     const onKey = (e: KeyboardEvent): void => {
       if (!/^[0-9]$/.test(e.key) || isEditableTarget(e.target)) return
       e.preventDefault()
-      equipEmote(Number(e.key), hoveredEmote)
+      // a held key is one press
+      if (e.repeat) return
+      const slot = Number(e.key)
+      const held = emotes.list.some((x) => x.urn === hoveredEmote && x.slot === slot)
+      equipEmote(slot, hoveredEmote)
+      // an emote already in that slot is not put on again
+      if (!held) playSound?.('backpackEquip')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [backpack.open, tab, hoveredEmote, equipEmote])
+  }, [backpack.open, tab, hoveredEmote, emotes.list, equipEmote, playSound])
 
   // The detail panel's art for every rarity, fetched ahead so a picked item's panel shows with its text.
   useEffect(() => {
@@ -780,7 +801,11 @@ export function BackpackPage({
                           unequippable={!REQUIRED_CATEGORIES.has(w.category)}
                           categoryIcon={<CategoryIcon category={w.category} size={16} />}
                           onClick={() => select(w)}
-                          onDoubleClick={() => { if (!w.equipped && isCompatible(w, backpack.bodyShape)) toggleEquip(w) }}
+                          onDoubleClick={() => {
+                            if (w.equipped || !isCompatible(w, backpack.bodyShape)) return
+                            toggleEquip(w)
+                            playSound?.('backpackEquip')
+                          }}
                           onEquip={() => toggleEquip(w)}
                         />
                       ))}
@@ -817,7 +842,7 @@ export function BackpackPage({
                           </span>
                         </button>
                         {e && (
-                          <button type="button" className={styles.emoteUnequip} aria-label={`Unequip ${e.name}`} onClick={() => emotes.equip(num, '')}>
+                          <button type="button" className={styles.emoteUnequip} aria-label={`Unequip ${e.name}`} data-ui-sound="unequip" onClick={() => emotes.equip(num, '')}>
                             <MaskIcon src={closeIcon} size={10} />
                           </button>
                         )}
@@ -848,7 +873,11 @@ export function BackpackPage({
                           selected={selected != null && 'urn' in selected && selected.urn === e.urn}
                           categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
                           onClick={() => selectEmote(e)}
-                          onDoubleClick={() => { if (e.slot == null) equipEmote(emoteSlot, e.urn) }}
+                          onDoubleClick={() => {
+                            if (e.slot != null) return
+                            equipEmote(emoteSlot, e.urn)
+                            playSound?.('backpackEquip')
+                          }}
                           onEquip={() => (e.slot != null ? emotes.equip(e.slot, '') : equipEmote(emoteSlot, e.urn))}
                           onHoverChange={(on) => setHoveredEmote((h) => (on ? e.urn : h === e.urn ? null : h))}
                         />

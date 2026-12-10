@@ -181,137 +181,33 @@
   padding-bottom: 24px;
 }
 
-.card {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: none;
-  border-radius: 14px;
-  background: rgba(22, 0, 44, 0.42);
-  cursor: pointer;
-  transition: transform var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
-}
-.card:hover {
-  background: rgba(22, 0, 44, 0.62);
-}
-.cover {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  height: 260px;
-  border-radius: 14px;
-  overflow: hidden;
-}
-/* Sheen at the top + shade at the bottom so a flat colour reads as a banner (like dcl-react-ui). */
-.cover::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, transparent 32%, rgba(0, 0, 0, 0.28) 100%);
-  pointer-events: none;
-}
-.coverImg {
+/* Cover fallback retains the destination's identity colour. */
+.coverInitial {
+  display: grid;
+  place-items: center;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-}
-.coverInitial {
-  font-size: 44px;
-  font-weight: 800;
-  color: rgba(255, 255, 255, 0.85);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-}
-.cardBody {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  padding: 12px 16px 20px;
-}
-.cardName {
-  overflow: hidden;
-  font-size: 16px;
-  line-height: 20px;
-  font-weight: 700;
+  font-size: var(--dcl-font-size-heading-1);
+  font-weight: var(--fw-semibold);
   color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.ownerRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  height: 18px;
-}
-.cardOwner {
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cardMeta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 20px;
-  margin-bottom: 9px;
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.62);
-  white-space: nowrap;
-}
-/* The user's friends in the community: overlapping faces, each named on hover. */
 .friends {
   display: flex;
   flex: none;
+  position: relative;
+  z-index: 1;
 }
 .friend + .friend {
   margin-left: -6px;
 }
-/* The description opens on hover or keyboard focus, so the grid stays compact. */
-.cardDesc {
-  display: -webkit-box;
-  max-height: 0;
-  margin: 0;
-  overflow: hidden;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--ink-6);
-  opacity: 0;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  transition: max-height var(--dur-fast) ease, opacity var(--dur-fast) ease, margin var(--dur-fast) ease;
-}
-.card:hover .cardDesc,
-.card:focus-within .cardDesc {
-  max-height: 4.2em;
-  margin: 4px 0 2px;
-  opacity: 1;
-}
 .cardBtn.cardBtn {
-  width: 100%;
-  height: 38px;
-  padding: 0 8px;
-  border: 2px solid var(--text);
-  border-radius: 9px;
-  background: rgba(22, 0, 44, 0.55);
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-.cardBtn.cardBtn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
+  flex: 1;
+  min-width: 0;
+  padding-inline: var(--dcl-space-8);
 }
 
 /* A live voice stream on the card's cover. */
 .live {
-  position: absolute;
-  top: 8px;
-  left: 8px;
   padding: 2px 8px;
   border-radius: var(--r-pill);
   background: var(--voice-live);
@@ -368,7 +264,8 @@
 /* An invited card's Accept and Reject. */
 .cardBtns {
   display: flex;
-  gap: 6px;
+  width: 100%;
+  gap: var(--dcl-space-4);
 }
 
 /* The section: Invites, Requests Received, Requests Sent. */

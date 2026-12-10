@@ -93,6 +93,7 @@ pub enum Action {
         session: String,
         duplicate_of: Option<u32>,
         listener: Arc<SceneListenerState>,
+        scope: Option<Arc<crate::pulse::listener_grant::ListenerScope>>,
         features: u32,
     },
 
@@ -240,12 +241,20 @@ pub struct PulseServer {
 
     pub max_scene_listener_parcels: usize,
 
-    /// Wallets (lowercase) that may hold a scene listener; `None` admits any
+    /// Wallets (lowercase) that may hold a scene listener without a grant; `None` admits any
     /// authenticated wallet and is for embedded use only.
     pub scene_listener_wallets: Option<HashSet<String>>,
 
-    /// Authenticated host wallets eligible for the scene-listener parcel budget exemption.
+    /// Authenticated host wallets eligible for the scene-listener parcel budget exemption, which
+    /// a granted listener also gets.
     pub(super) authoritative_listener_wallets: HashSet<String>,
+
+    /// Addresses (lowercase) whose signature a scene-listener grant may carry; empty refuses
+    /// every grant.
+    pub scene_listener_grant_signers: HashSet<String>,
+
+    /// Granted listeners by peer, with the unix ms past which their grant no longer holds.
+    listener_grant_deadlines: HashMap<u32, i64>,
 
     /// Live connection limits and trusted source IPs. The whitelist also exempts the parcel
     /// budget and is read on every listener announcement, including established sessions.
@@ -337,6 +346,8 @@ impl PulseServer {
             max_scene_listener_parcels: scene_listener_max_parcels_from_env(),
             scene_listener_wallets: None,
             authoritative_listener_wallets: HashSet::new(),
+            scene_listener_grant_signers: HashSet::new(),
+            listener_grant_deadlines: HashMap::new(),
             ip_limiter_options: IpLimiterOptions::default(),
             ip_limiter: IpLimiter::default(),
             flag_snapshots: None,
@@ -664,22 +675,55 @@ impl PulseServer {
             Admission::Deny(action) => return *action,
         };
 
-        if self
-            .scene_listener_wallets
-            .as_ref()
-            .is_some_and(|allowed| !allowed.contains(&admitted.wallet.to_ascii_lowercase()))
-        {
-            crate::pulse::metrics::handshake("legacy", "listener_not_allowed");
-            if let Some(state) = self.peers.get_mut(&peer) {
-                state.connection_state = PeerConnectionState::PendingDisconnect;
+        // A configured listener keeps its unscoped session and any grant it sends is ignored;
+        // anyone else is admitted only by a valid grant, which scopes the session.
+        let wallet = admitted.wallet.to_ascii_lowercase();
+        let configured = self.authoritative_listener_wallets.contains(&wallet)
+            || self
+                .scene_listener_wallets
+                .as_ref()
+                .is_some_and(|allowed| allowed.contains(&wallet));
+        let scope = match &req.grant {
+            _ if configured => None,
+            Some(grant) => match crate::pulse::listener_grant::verify(
+                grant,
+                &self.scene_listener_grant_signers,
+                &admitted.session.to_ascii_lowercase(),
+                now_ms,
+                &self.encoder,
+            ) {
+                Ok(scope) => Some(Arc::new(scope)),
+                Err(error) => {
+                    crate::pulse::metrics::handshake("legacy", error.label());
+                    return self
+                        .reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
+                }
+            },
+            None if self.scene_listener_wallets.is_some() => {
+                crate::pulse::metrics::handshake("legacy", "listener_not_allowed");
+                return self.reject_gameplay(peer, DisconnectReason::AuthFailed);
             }
-            return Action::Reject {
-                reply: None,
-                reason: DisconnectReason::AuthFailed,
-            };
+            None => None,
+        };
+
+        // before pricing: an AoI outside the grant is the grant's refusal, not a field's
+        if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
+            crate::pulse::metrics::handshake("legacy", "grant_out_of_scope");
+            return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
         }
 
-        let enforce_budget = self.enforces_listener_budget(peer, Some(&admitted.wallet), &req.aoi);
+        // as on updates: the grant's area, not the parcel budget, bounds the work, so an AoI
+        // that repeats granted parcels past it is refused
+        if scope
+            .as_ref()
+            .is_some_and(|scope| scope.overlap(&req.aoi) > scope.parcels())
+        {
+            crate::pulse::metrics::handshake("legacy", "grant_overlap_over_area");
+            return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
+        }
+
+        let enforce_budget =
+            self.enforces_listener_budget(peer, Some(&admitted.wallet), scope.is_some(), &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
@@ -707,6 +751,7 @@ impl PulseServer {
             session: admitted.session,
             duplicate_of: admitted.duplicate_of,
             listener: Arc::new(listener),
+            scope,
             features: grantable_features(req.protocol_features & SERVER_FEATURES),
         }
     }
@@ -734,19 +779,42 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded);
         }
 
-        let wallet = self
-            .peers
-            .get(&peer)
-            .and_then(|state| state.wallet_id.as_deref());
-        let enforce_budget = self.enforces_listener_budget(peer, wallet, &req.aoi);
-        let Some(updated) = self.build_listener(&req.aoi, enforce_budget) else {
-            if let Some(state) = self.peers.get_mut(&peer) {
-                state.connection_state = PeerConnectionState::PendingDisconnect;
+        let (scope, wallet) = match self.peers.get(&peer) {
+            Some(state) => (
+                state.scene_listener_scope.clone(),
+                state.wallet_id.as_deref(),
+            ),
+            None => (None, None),
+        };
+        let enforce_budget = self.enforces_listener_budget(peer, wallet, scope.is_some(), &req.aoi);
+        let aoi = match &scope {
+            Some(scope) => {
+                // clipping costs what the AoI overlaps, which disjoint rects keep within the
+                // grant's area
+                if !self.listener_aoi_priced(&req.aoi, enforce_budget)
+                    || scope.overlap(&req.aoi) > scope.parcels()
+                {
+                    return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
+                }
+                let (clipped, cut) = scope.clip(&req.aoi);
+                if cut {
+                    crate::pulse::metrics::scene_listener_aoi_clipped();
+                }
+                clipped
             }
-            return Action::Reject {
-                reply: None,
-                reason: DisconnectReason::InvalidSceneListenerField,
-            };
+            None => req.aoi,
+        };
+        let updated = if aoi.is_empty() && scope.is_some() {
+            // clipped to nothing: observes nothing
+            Some(SceneListenerState::new(
+                HashMap::new(),
+                std::collections::HashSet::new(),
+            ))
+        } else {
+            self.build_listener(&aoi, enforce_budget)
+        };
+        let Some(updated) = updated else {
+            return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
         };
 
         let Some(state) = self.peers.get_mut(&peer) else {
@@ -791,63 +859,32 @@ impl PulseServer {
     /// rect is what keeps the cell set independent of rect order. No test can hold that ordering:
     /// a rect behind a world-covering union only ever contributes cells the union already holds,
     /// so moving `add_covering_cells` after the `continue` stays invisible in a single world.
-    /// With `enforce_budget` false both charges, per realm and per
-    /// rect area, are waived and every other rule still applies; the AoI size ceiling, the
-    /// presize clamp and the world-coverage stop are then what bound the expansion.
+    /// With `enforce_budget` false both charges, per realm and per rect area, are waived and every
+    /// other rule still applies. For a trusted IP or the authoritative host, the AoI size ceiling,
+    /// the presize clamp and the world-coverage stop then bound the expansion. A granted update
+    /// arrives clipped, and its pieces may encode far past that ceiling: its caller's check that
+    /// the AoI's overlap with the grant is at most the grant's area bounds it instead.
     fn build_listener(
         &self,
         aoi: &[SceneListenerAoi],
         enforce_budget: bool,
     ) -> Option<SceneListenerState> {
-        if aoi.is_empty() {
+        if !self.listener_aoi_priced(aoi, enforce_budget) {
             return None;
         }
 
-        let max_budget = i64::try_from(self.max_scene_listener_parcels).unwrap_or(i64::MAX);
-        let realm_cost = i64::try_from(SCENE_LISTENER_REALM_BUDGET_COST).unwrap_or(i64::MAX);
         let world_parcels = usize::try_from(self.encoder.max_index_exclusive()).unwrap_or(0);
-        let mut budget: i64 = 0;
         let mut parcels_by_realm: HashMap<String, std::collections::HashSet<i32>> =
             HashMap::with_capacity(aoi.len());
         let mut cell_keys = std::collections::HashSet::new();
 
         for realm_aoi in aoi {
             let realm = &realm_aoi.realm;
-            if realm.is_empty() {
-                return None;
-            }
-            if !validate::realm_length(realm, self.max_realm_length) {
-                return None;
-            }
-            if parcels_by_realm.contains_key(realm) {
-                return None;
-            }
-            if realm_aoi.parcel_rects.is_empty() {
-                return None;
-            }
-
-            budget += realm_cost;
-            if enforce_budget && budget > max_budget {
-                return None;
-            }
-
-            let mut realm_area: i64 = 0;
-            for r in &realm_aoi.parcel_rects {
-                if r.min_x > r.max_x || r.min_z > r.max_z {
-                    return None;
-                }
-                if !self.encoder.is_valid_coordinate(r.min_x, r.min_z)
-                    || !self.encoder.is_valid_coordinate(r.max_x, r.max_z)
-                {
-                    return None;
-                }
-                let area = (r.max_x - r.min_x + 1) as i64 * (r.max_z - r.min_z + 1) as i64;
-                realm_area += area;
-                budget += area;
-                if enforce_budget && budget > max_budget {
-                    return None;
-                }
-            }
+            let realm_area: i64 = realm_aoi
+                .parcel_rects
+                .iter()
+                .map(crate::pulse::listener_grant::area)
+                .sum();
 
             let mut parcels = std::collections::HashSet::with_capacity(
                 usize::try_from(realm_area).map_or(world_parcels, |a| a.min(world_parcels)),
@@ -875,13 +912,56 @@ impl PulseServer {
         Some(SceneListenerState::new(parcels_by_realm, cell_keys))
     }
 
-    /// Both exemptions use the same encoded AoI ceiling. The handshake supplies its verified
+    /// Every realm and rect of an announcement valid, and the whole priced within the budget
+    /// (waived with `enforce_budget` false), before any expansion work.
+    fn listener_aoi_priced(&self, aoi: &[SceneListenerAoi], enforce_budget: bool) -> bool {
+        if aoi.is_empty() {
+            return false;
+        }
+        let max_budget = i64::try_from(self.max_scene_listener_parcels).unwrap_or(i64::MAX);
+        let realm_cost = i64::try_from(SCENE_LISTENER_REALM_BUDGET_COST).unwrap_or(i64::MAX);
+        let mut budget: i64 = 0;
+        let mut realms = std::collections::HashSet::with_capacity(aoi.len());
+        for realm_aoi in aoi {
+            let realm = &realm_aoi.realm;
+            if realm.is_empty()
+                || !validate::realm_length(realm, self.max_realm_length)
+                || !realms.insert(realm.as_str())
+                || realm_aoi.parcel_rects.is_empty()
+            {
+                return false;
+            }
+            budget += realm_cost;
+            if enforce_budget && budget > max_budget {
+                return false;
+            }
+            for r in &realm_aoi.parcel_rects {
+                if r.min_x > r.max_x
+                    || r.min_z > r.max_z
+                    || !self.encoder.is_valid_coordinate(r.min_x, r.min_z)
+                    || !self.encoder.is_valid_coordinate(r.max_x, r.max_z)
+                {
+                    return false;
+                }
+                budget += crate::pulse::listener_grant::area(r);
+                if enforce_budget && budget > max_budget {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Every exemption uses the same encoded AoI ceiling. The handshake supplies its verified
     /// root signer and updates use the same signer bound to the authenticated session.
     /// `signer_address` and the configured host addresses are both normalized to lowercase.
+    /// A granted session is exempt because the authoritative key signed its grant; its grant's
+    /// area bounds it instead (`ListenerScope::parcels`).
     fn enforces_listener_budget(
         &self,
         peer: u32,
         wallet: Option<&str>,
+        granted: bool,
         aoi: &[SceneListenerAoi],
     ) -> bool {
         let trusted_host = wallet.is_some_and(|wallet| {
@@ -893,7 +973,7 @@ impl PulseServer {
             .get(&peer)
             .and_then(|state| state.ip.as_deref())
             .is_some_and(|ip| self.ip_limiter_options.whitelist.contains(ip));
-        !(trusted_ip || trusted_host)
+        !(trusted_ip || trusted_host || granted)
             || aoi.iter().map(prost::Message::encoded_len).sum::<usize>()
                 > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES
     }
@@ -1150,6 +1230,7 @@ impl PulseServer {
                 session,
                 duplicate_of,
                 listener,
+                scope,
                 features,
             } => {
                 if !self.peers.contains_key(&peer) {
@@ -1170,11 +1251,15 @@ impl PulseServer {
                     realms = ?listener.parcels_by_realm.keys().collect::<Vec<_>>(),
                     "scene listener observes"
                 );
+                if let Some(scope) = &scope {
+                    self.track_listener_grant(peer, scope);
+                }
                 if let Some(s) = self.peers.get_mut(&peer) {
                     s.wallet_id = Some(wallet.clone());
                     s.connection_state = PeerConnectionState::Authenticated;
                     s.features = features;
                     s.scene_listener = Some(listener);
+                    s.scene_listener_scope = scope;
                 }
 
                 self.pre_auth.release_on_promotion(peer);
@@ -1486,6 +1571,7 @@ impl PulseServer {
                     self.deliver_application(&mut transports, expired, vec![]).await?;
                     let now = elapsed_tick(started);
                     self.run_tick(&mut transports, now).await?;
+                    self.end_expired_listener_grants(&mut transports, chrono::Utc::now().timestamp_millis()).await?;
                     crate::pulse::metrics::simulation_tick(
                         tick_started.saturating_duration_since(scheduled),
                         tick_started.elapsed(),
@@ -1748,6 +1834,54 @@ impl PulseServer {
         Ok(())
     }
 
+    /// Holds `peer` to its grant's expiry, plus the skew, for the life of its session.
+    pub(crate) fn track_listener_grant(
+        &mut self,
+        peer: u32,
+        scope: &crate::pulse::listener_grant::ListenerScope,
+    ) {
+        let deadline = scope
+            .expires_at_ms
+            .saturating_add(crate::pulse::listener_grant::GRANT_SKEW_MS);
+        self.listener_grant_deadlines.insert(peer, deadline);
+    }
+
+    /// Granted listeners whose grant has run out at `now_ms`, marked for disconnect.
+    pub(crate) fn expired_listener_grants(&mut self, now_ms: i64) -> Vec<u32> {
+        let mut expired: Vec<u32> = self
+            .listener_grant_deadlines
+            .iter()
+            .filter(|&(_, &deadline)| now_ms > deadline)
+            .map(|(&peer, _)| peer)
+            .collect();
+        expired.sort_unstable();
+        for peer in &expired {
+            self.listener_grant_deadlines.remove(peer);
+            if let Some(state) = self.peers.get_mut(peer) {
+                state.connection_state = PeerConnectionState::PendingDisconnect;
+            }
+        }
+        expired
+    }
+
+    /// Ends each granted listener past its grant with `AuthFailed`, which clients redial.
+    async fn end_expired_listener_grants(
+        &mut self,
+        transports: &mut Transports,
+        now_ms: i64,
+    ) -> anyhow::Result<()> {
+        for peer in self.expired_listener_grants(now_ms) {
+            crate::pulse::metrics::handshake("legacy", "grant_session_expired");
+            tracing::info!(peer, "scene listener grant expired; ending its session");
+            self.pre_auth.release_on_disconnect(peer);
+            transports
+                .disconnect(peer, DisconnectReason::AuthFailed.code())
+                .await?;
+            self.begin_disconnect(transports, peer).await?;
+        }
+        Ok(())
+    }
+
     async fn begin_disconnect(
         &mut self,
         transports: &mut Transports,
@@ -1788,6 +1922,7 @@ impl PulseServer {
 
     fn remove_peer_state(&mut self, peer: u32) -> Vec<u32> {
         self.held_handshakes.retain(|held| held.peer != peer);
+        self.listener_grant_deadlines.remove(&peer);
         let Some(state) = self.peers.remove(&peer) else {
             return Vec::new();
         };

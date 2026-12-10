@@ -2987,3 +2987,309 @@ async fn forward_sales_commit_lands_between_resumable_bid_pages() {
     drop(conn);
     db.drop().await;
 }
+
+/// Whether `e`'s chain holds the database error `code`.
+fn has_code(e: &anyhow::Error, code: &str) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<sqlx::Error>()
+            .and_then(|e| e.as_database_error())
+            .and_then(|d| d.code())
+            .is_some_and(|got| got == code)
+    })
+}
+
+/// The pass that records a late collection as covered while another writer
+/// holds the network's watch fence fails at once (lock_not_available) and
+/// rolls back: the publication is the one it found and still withholds. The
+/// next pass, from the same publication, records it and publishes.
+#[tokio::test]
+async fn a_pass_recording_a_late_collection_retries_past_a_held_watch_fence() {
+    use crate::market::{ethereum_sales, sale_fold};
+    use chrono::Utc;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let net = ChainNet::Ethereum;
+    let block = nft_index::deployments::Deployments::mainnet(net).start + 60;
+    let chain = FakeChain::new(block + 14, vec![], 1000, 10);
+    chain.chain_id.store(1, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(100, 10), false);
+    let rpc = Rpc::at(&st.http, &url);
+    for name in ["nft", "sales", "trade_events"] {
+        sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,
+              full_history,folded_block,folded_at,sale_input_version,sale_verified_through,sale_covered_rewinds)
+            VALUES ($1,'ethereum',1,1,$2,$3,true,$2,timezone('UTC',now()),1,$2,0)")
+            .bind(name).bind(block as i64).bind(chain.hash_of(block)).execute(&db.pool).await.unwrap();
+    }
+    let log = log_at(
+        ethereum_sales::BURNING_NAME_CONTROLLER,
+        vec![
+            ethereum_sales::TOPIC_NAME_BOUGHT.into(),
+            topic_addr(ALICE),
+            topic_addr(BOB),
+        ],
+        (U256::from(1u8) << 190, "alice").abi_encode_params(),
+        block,
+        8,
+    );
+    let mut conn = db.pool.acquire().await.unwrap();
+    ethereum_sales::EthereumSalesIndex
+        .write(
+            &mut conn,
+            &[log],
+            &HashMap::from([(block as i64, 1700000000)]),
+        )
+        .await
+        .unwrap();
+    drop(conn);
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert!(
+        sale_fold::snapshot(&db.pool, &[net], Utc::now())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // A late collection, its backfill complete: the publication withholds
+    // until a pass covers it.
+    sqlx::query("INSERT INTO shop.nft_contract(network,contract_address,walked_from_block,backfill_from_block,backfilled_to_block)
+        VALUES('ethereum',$1,$2,$2::bigint-2,$2::bigint-1)").bind(BOB).bind(block as i64).execute(&db.pool).await.unwrap();
+    assert!(
+        sale_fold::snapshot(&db.pool, &[net], Utc::now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let marker = || async {
+        sqlx::query_as::<_, (i64, i64, uuid::Uuid)>(
+            "SELECT block_number, late_collections, generation FROM shop.sale_publication WHERE network = 'ethereum'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    };
+    let before = marker().await;
+    assert_eq!(before.1, 0);
+    let mut held = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT shop.take_nft_watch_fence('{ethereum}')")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let err = sale_fold::pass(&db.pool, &rpc, net).await.unwrap_err();
+    assert!(has_code(&err, "55P03"), "{err:#}");
+    assert_eq!(marker().await, before, "the failed pass changed nothing");
+    let covered: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.sale_covered_collection")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(covered, 0);
+    assert!(
+        sale_fold::snapshot(&db.pool, &[net], Utc::now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    held.commit().await.unwrap();
+    sale_fold::pass(&db.pool, &rpc, net).await.unwrap();
+    assert_eq!(marker().await.1, 1, "the retry covers the late collection");
+    assert!(
+        sale_fold::snapshot(&db.pool, &[net], Utc::now())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    db.drop().await;
+}
+
+/// The Issue repair writes the Polygon store lines of its window, an
+/// unchecked one among them, and checks the issuers it probed. While another
+/// writer holds the store-sale Issue fence, that window fails at once
+/// (lock_not_available) and rolls back: no line, the same pending block. The
+/// next repair, from the same block, writes and checks them, and the kept
+/// issuers are their definition.
+#[tokio::test]
+async fn an_issue_repair_retries_past_a_held_store_fence() {
+    use crate::market::sale_history;
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let s = sales_index::POLYGON.start_block();
+    let b = s + 10_020;
+    seed_collection(
+        &db.pool,
+        "matic",
+        CARL,
+        s,
+        "factory-collection",
+        "Factory collection",
+    )
+    .await;
+    let tip = b + 15;
+    let hash = format!("0x{:064x}", 318);
+    let mut issue = sales_index::tests::issue_log(
+        CARL,
+        ALICE,
+        v2_token(4, 1),
+        4,
+        sales_index::STORE_MATIC,
+        b,
+        0,
+    );
+    issue.transaction_hash = Some(hash.clone());
+    let bought = sales_index::tests::bought_log(&[(CARL, 4, 25, ALICE)], &hash, b, 1);
+    // A purchase of a listed issuer with no Issue in its transaction.
+    let orphan = sales_index::tests::bought_log(&[(CARL, 5, 17, BOB)], &hash, b, 5);
+    let chain = FakeChain::new(tip + 64, vec![issue, bought, orphan], 100_000, 100);
+    chain.strip_timestamps.store(true, Ordering::SeqCst);
+    let url = serve(chain.clone()).await;
+    let mut settings = index_settings(100, 100_000);
+    settings.sales_enabled = true;
+    let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+    let anchor = chain.hash_of(tip);
+    sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,folded_block,folded_at,full_history)
+        VALUES ('sales','matic',137,$1,$2,$3,$2,timezone('UTC',now()),true)")
+        .bind(s as i64).bind(tip as i64).bind(&anchor).execute(&db.pool).await.unwrap();
+    let source = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
+    let repair = || async {
+        let owner = chain_walk::test_owner(&db.pool, &sales_index::POLYGON, &settings).await;
+        sale_history::repair(
+            &db.pool,
+            &source,
+            &sales_index::POLYGON,
+            &owner,
+            Some((tip, &anchor)),
+            150,
+            &mut 100,
+        )
+        .await
+    };
+    let state = || async {
+        let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.store_sale_line")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let pending = sale_history::pending(&db.pool, &sales_index::POLYGON)
+            .await
+            .unwrap();
+        let (kept, defined): (String, String) = sqlx::query_as(
+            "SELECT (SELECT coalesce(json_agg(json_build_array(contract_address, first_block) ORDER BY 1), '[]') \
+                     FROM shop.store_sale_issue_owed)::text, \
+                    (SELECT coalesce(json_agg(json_build_array(contract_address, first_block) ORDER BY 1), '[]') FROM ( \
+                         SELECT l.contract_address, min(l.block_number) AS first_block FROM shop.store_sale_line l \
+                         WHERE l.issue_log IS NULL AND NOT l.issue_checked AND EXISTS (SELECT FROM shop.collections c \
+                             WHERE c.network = 'matic' AND c.chain_id = 137 AND c.contract_address = l.contract_address \
+                               AND c.created_at <= l.block_time) \
+                         GROUP BY 1) d)::text",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, defined, "the kept issuers are their definition");
+        (lines, pending)
+    };
+    // The first window reaches no purchase.
+    repair().await.unwrap();
+    let before = state().await;
+    assert_eq!(before, (0, Some((s + 10_000) as i64)));
+    let mut held = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let err = repair().await.unwrap_err();
+    assert!(has_code(&err, "55P03"), "{err:#}");
+    assert_eq!(state().await, before, "the failed window wrote nothing");
+    held.commit().await.unwrap();
+    repair().await.unwrap();
+    assert_eq!(
+        state().await,
+        (2, None),
+        "the retry writes and checks both lines"
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT issue_checked AND issue_log IS NULL FROM shop.store_sale_line WHERE bought_log = 5"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    );
+    db.drop().await;
+}
+
+/// A sales pass spends its spare budget on the Issue repair. When the
+/// repair's window meets a held store-sale Issue fence, the pass still
+/// closes: the repair's requests count, no repair failure is counted, and
+/// the pending block stays. The next pass repairs from that block.
+#[test]
+fn a_pass_repairing_issues_meets_a_held_store_fence_without_a_failure() {
+    use crate::market::sale_history;
+    let registry = dcl_metrics::Registry::new(&[sale_history::FAMILIES]).unwrap();
+    let recorder = registry
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let counted = || {
+        handle.render().lines().any(|l| {
+            l.starts_with("catalyst_index_sales_repair_failures_total{") && !l.ends_with(" 0")
+        })
+    };
+    dcl_metrics::with_local_recorder(&recorder, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let Some(db) = ScratchDb::create().await else {
+                    return;
+                };
+                let s = sales_index::POLYGON.start_block();
+                let b = s + 10_020;
+                seed_collection(&db.pool, "matic", CARL, s, "factory-collection", "Factory collection").await;
+                let tip = b + 15;
+                let hash = format!("0x{:064x}", 319);
+                let mut issue = sales_index::tests::issue_log(CARL, ALICE, v2_token(4, 1), 4, sales_index::STORE_MATIC, b, 0);
+                issue.transaction_hash = Some(hash.clone());
+                let bought = sales_index::tests::bought_log(&[(CARL, 4, 25, ALICE)], &hash, b, 1);
+                let orphan = sales_index::tests::bought_log(&[(CARL, 5, 17, BOB)], &hash, b, 5);
+                let chain = FakeChain::new(tip + 64, vec![issue, bought, orphan], 100_000, 100);
+                chain.strip_timestamps.store(true, Ordering::SeqCst);
+                let url = serve(chain.clone()).await;
+                let mut settings = index_settings(100, 100_000);
+                settings.sales_enabled = true;
+                let st = state_over(db.pool.clone(), &url, settings.clone(), false);
+                sqlx::query("INSERT INTO shop.chain_cursor(indexer,network,chain_id,start_block,last_block,last_block_hash,folded_block,folded_at,full_history)
+                    VALUES ('sales','matic',137,$1,$2,$3,$2,timezone('UTC',now()),true)")
+                    .bind(s as i64).bind(tip as i64).bind(chain.hash_of(tip)).execute(&db.pool).await.unwrap();
+                let lines = || async {
+                    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.store_sale_line")
+                        .fetch_one(&db.pool)
+                        .await
+                        .unwrap()
+                };
+                let mut held = db.pool.begin().await.unwrap();
+                sqlx::query("SELECT shop.claim_store_sale_issue_fence()")
+                    .execute(&mut *held)
+                    .await
+                    .unwrap();
+                let out = try_pass(&st, &url, &POLYGON_SALES).await.unwrap();
+                assert!(out.requests > 0, "{out:?}");
+                assert_eq!(lines().await, 0, "the repair's window rolled back");
+                let pending = sale_history::pending(&db.pool, &sales_index::POLYGON).await.unwrap();
+                assert!(pending.is_some_and(|p| p <= b as i64), "{pending:?}");
+                assert!(!counted(), "no repair failure counted");
+                held.commit().await.unwrap();
+                for _ in 0..4 {
+                    if sale_history::pending(&db.pool, &sales_index::POLYGON).await.unwrap().is_none() {
+                        break;
+                    }
+                    try_pass(&st, &url, &POLYGON_SALES).await.unwrap();
+                }
+                assert_eq!(sale_history::pending(&db.pool, &sales_index::POLYGON).await.unwrap(), None);
+                assert_eq!(lines().await, 2, "the next passes repair both lines");
+                assert!(!counted());
+                db.drop().await;
+            });
+    });
+}

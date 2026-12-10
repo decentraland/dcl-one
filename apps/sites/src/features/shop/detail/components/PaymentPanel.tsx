@@ -18,6 +18,7 @@ import { SHOP_BASE } from "@shop/route-aliases";
 import ManaGuidance, { type GuidanceRevalidation } from "../../wallet/ManaGuidance";
 import { CreditsAmount, ManaAmount } from "../../discovery/components/PriceTag";
 import { t } from "@shop/discovery/intl";
+import { CARD_CLOSED, type CardPurchases } from "@shop/credits/credits";
 import type { OffersStatus } from "@shop/checkout/offer-source";
 import "./paymentpanel.css";
 
@@ -48,6 +49,8 @@ export type PaymentPanelProps = {
   wallet: WalletView;
   item: { name: string; href: string };
   creditsBalance?: UsdCents | null;
+  /** The node's card switch, from the buyer's credits read: off, a short purse gets no top-up link, and a note says why. */
+  cardPurchases?: CardPurchases;
   manaBalance?: ManaWei | null;
   inCart?: boolean;
   atStockCap?: boolean;
@@ -74,9 +77,9 @@ function manaChainOf(offer: PurchaseOffer | null, listing: ListingPrice | null):
 
 function OptionPrice({ row, listing, network, testId = `price-${row.method}` }: { row: OptionRow; listing: ListingPrice | null; network: "polygon" | "ethereum"; testId?: string }) {
   const quote = row.view?.quote;
-  if (quote?.method === "credits") return <CreditsAmount credits={creditsCeil(quote.quoted)} testId={testId} />;
+  if (quote?.method === "credits") return <CreditsAmount credits={creditsCeil(quote.quoted)} testId={testId} colour />;
   if (quote?.method === "mana") return <ManaAmount wei={quote.amount} network={network} testId={testId} />;
-  if (row.method === "credits" && listing?.credits) return <CreditsAmount credits={listing.credits} testId={testId} />;
+  if (row.method === "credits" && listing?.credits) return <CreditsAmount credits={listing.credits} testId={testId} colour />;
   if (row.method === "mana" && listing?.mana) return <ManaAmount wei={listing.mana} network={network} testId={testId} />;
   return (
     <span className="shop-pay__noprice" data-testid={testId}>
@@ -87,6 +90,7 @@ function OptionPrice({ row, listing, network, testId = `price-${row.method}` }: 
 
 export default function PaymentPanel(props: PaymentPanelProps) {
   const { offer, status, listing, session, wallet, item } = props;
+  const cardClosed = props.cardPurchases === "paused" ? props.cardPurchases : null;
   const groupName = useId();
   const split = useCreditsManaSplit();
   const presentation = offer ? presentPayment(offer, session, { creditsBalance: props.creditsBalance, manaBalance: props.manaBalance, split }) : null;
@@ -229,6 +233,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </p>
           ) : null}
 
+          {current.state.kind === "topUpRequired" && cardClosed && !deferToSignIn ? (
+            <p className="shop-pay__state" role="status" data-testid="card-closed" data-card={cardClosed}>
+              {CARD_CLOSED[cardClosed]}
+            </p>
+          ) : null}
+
           {wallet.accountMismatch && current.method === "mana" ? (
             <div className="shop-pay__mismatch" role="alert" data-testid="account-mismatch">
               <p>{t("itemDetail.accountMismatch", { wallet: wallet.walletAccount ?? "", account: wallet.account ?? "" })}</p>
@@ -274,7 +284,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
               <OptionPrice row={current} listing={listing} network={network} testId="" />
             </span>
           </button>
-        ) : current.state.kind === "topUpRequired" ? (
+        ) : current.state.kind === "topUpRequired" && !cardClosed ? (
           <Link className="shop-pay__buy" to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} data-testid="cta-top-up">
             {t("itemDetail.topUp")}
           </Link>
