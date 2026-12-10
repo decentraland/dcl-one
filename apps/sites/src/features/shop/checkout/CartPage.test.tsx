@@ -825,6 +825,67 @@ describe("the cart page", () => {
     await waitFor(() => expect(result.current.canResume).toBe(true));
   });
 
+  it("web2: a reload after the last confirmation buys nothing again, and clears the bought line", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const demo = createDemo({
+      session: "web2",
+      lines: [{ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" }],
+      resolvers: { trade: async () => whole },
+      checkout: (_lines, cart) => {
+        const [bundle] = cart.getSnapshot().lines as [CartLine];
+        const part = partitionCart([{ line: bundle, offer: bundleOrder(session) }], session, { manaBalance: 10n ** 21n as never });
+        const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "reloaded");
+        state.groups[0] = { ...state.groups[0]!, status: "confirmed", txHash: `0x${"cd".repeat(32)}`, attempts: 1 };
+        return state;
+      },
+    });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
+    renderHook(() => useCheckout({ autoConfirm: true }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]));
+    expect(demo.cart.getSnapshot().checkout).toBeNull();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    expect(demo.relay.posts).toHaveLength(0);
+    expect(signedOrSent(demo)).toBe(0);
+  });
+
+  it("web2: a resume counts the interrupted checkout's groups alone, not a line added since", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    // the interrupted checkout holds the 2.3 MANA mint alone; the 2 MANA bundle was added after; 2.3 MANA left
+    const demo = createDemo({
+      session: "web2",
+      lines: [
+        { offer: (s) => storeMint(s), name: "Hat", method: "mana" },
+        { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" },
+      ],
+      resolvers: { trade: async () => whole },
+      checkout: (_lines, cart) => {
+        const [hat] = cart.getSnapshot().lines as [CartLine];
+        const part = partitionCart([{ line: hat, offer: storeMint(session) }], session, { manaBalance: 10n ** 21n as never });
+        return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+      },
+    });
+    demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 23n * 10n ** 17n);
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(result.current.partition?.groups.filter((g) => g.key.method === "mana")).toHaveLength(2));
+    // the resume sends the mint alone, which the balance covers; a fresh confirmation of both doesn't fit
+    await waitFor(() => expect(result.current.canResume).toBe(true));
+    expect(result.current.canConfirm).toBe(false);
+    expect(result.current.blockers.some((b) => /doesn't cover the items paid in MANA/.test(b))).toBe(true);
+  });
+
+  it("web2: MANA held on a line whose default is Credits leaves the Checkout fallback free for the top-up", async () => {
+    renderCart({ session: "web2", balanceCents: 30, lines: [{ offer: (s) => storeMint(s), name: "Hat", method: "mana" }] }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
+    });
+    await screen.findByText(/doesn't cover the items paid in MANA/);
+    await waitFor(() => expect(confirmButton()).toBeEnabled());
+  });
+
   it("web2 with the relay off: no MANA button and no Checkout fallback for a line only MANA pays", async () => {
     const own = creatorTrade().sent[0]!;
     const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });

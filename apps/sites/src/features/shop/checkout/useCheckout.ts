@@ -376,15 +376,34 @@ export function useCheckout(
   // its approval (a web3 wallet's own balance and send are its wallet's to judge).
   // The balance covers the MANA groups together, since one sale spends what the next would count on: a web2 account pays
   // MANA on the one chain the relay serves, so its groups' totals add up against that one balance.
-  const manaHeldKeys = useMemo(() => {
-    if (session.kind === "web3") return [];
-    // a group the checkout already sent or confirmed spends nothing more: a resume counts only what it can still dispatch
-    const spent = new Set((checkout?.groups ?? []).filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending").map((g) => g.keyId));
-    const groups = (partition?.groups ?? []).filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId) && !spent.has(g.keyId));
-    const total = groups.reduce((sum, g) => sum + (g.total.method === "mana" ? g.total.amount : 0n), 0n);
-    const covered = relayed && shownMana !== null && groups.every((g) => g.total.method === "mana") && shownMana >= total;
-    return covered ? [] : groups.map((g) => g.keyId);
-  }, [partition, session.kind, walletNeededKeys, relayed, shownMana, checkout]);
+  // A group the checkout already sent or confirmed spends nothing more, and is never bought again.
+  const sentKeys = useMemo(
+    () => new Set((checkout?.groups ?? []).filter((g) => g.status === "confirmed" || g.status === "submitted" || g.status === "pending").map((g) => g.keyId)),
+    [checkout],
+  );
+  // Whether a web2 account's balance covers these MANA groups together (the relay on, the balance read).
+  const manaCovers = useCallback(
+    (groups: CartGroup[]) => {
+      const total = groups.reduce((sum, g) => sum + (g.total.method === "mana" ? g.total.amount : 0n), 0n);
+      return relayed && shownMana !== null && groups.every((g) => g.total.method === "mana") && shownMana >= total;
+    },
+    [relayed, shownMana],
+  );
+  const manaGroups = useMemo(
+    () => (partition?.groups ?? []).filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId) && !sentKeys.has(g.keyId)),
+    [partition, walletNeededKeys, sentKeys],
+  );
+  // A fresh confirmation pays every MANA group not yet sent.
+  const manaHeldKeys = useMemo(
+    () => (session.kind === "web3" || manaCovers(manaGroups) ? [] : manaGroups.map((g) => g.keyId)),
+    [session.kind, manaGroups, manaCovers],
+  );
+  // A resume sends only the interrupted checkout's unfinished groups: its MANA is counted on those alone.
+  const resumeManaCovered = useMemo(() => {
+    if (session.kind === "web3") return true;
+    const unfinished = new Set((checkout?.groups ?? []).filter((g) => !sentKeys.has(g.keyId)).map((g) => g.keyId));
+    return manaCovers(manaGroups.filter((g) => unfinished.has(g.keyId)));
+  }, [session.kind, checkout, sentKeys, manaGroups, manaCovers]);
 
   const blocks = useMemo(() => {
     const out: Blocker[] = [];
@@ -418,13 +437,24 @@ export function useCheckout(
   }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
+  // What a fresh confirmation buys: never a group already sent or confirmed (a reload can find its lines still in the cart).
   const payableGroups = useMemo(
-    () => (partition?.groups ?? []).filter((g) => !walletNeededKeys.includes(g.keyId) && !manaHeldKeys.includes(g.keyId)),
-    [partition, walletNeededKeys, manaHeldKeys],
+    () => (partition?.groups ?? []).filter((g) => !walletNeededKeys.includes(g.keyId) && !manaHeldKeys.includes(g.keyId) && !sentKeys.has(g.keyId)),
+    [partition, walletNeededKeys, manaHeldKeys, sentKeys],
   );
+  // What a resume sends: the interrupted checkout's unfinished groups this buyer can pay, its MANA counted on those alone.
+  const resumableGroups = useMemo(() => {
+    const unfinished = new Set((checkout?.groups ?? []).filter((g) => !sentKeys.has(g.keyId)).map((g) => g.keyId));
+    return (partition?.groups ?? []).filter(
+      (g) => unfinished.has(g.keyId) && !walletNeededKeys.includes(g.keyId) && (g.key.method !== "mana" || resumeManaCovered),
+    );
+  }, [checkout, sentKeys, partition, walletNeededKeys, resumeManaCovered]);
   const canConfirm = blockers.length === 0 && payableGroups.length > 0;
   const canResume =
-    review.kind === "current" && !wallet.accountMismatch && blocks.every((b) => b.kind === "inFlight" || b.kind === "running") && payableGroups.length > 0;
+    review.kind === "current" &&
+    !wallet.accountMismatch &&
+    blocks.every((b) => b.kind === "inFlight" || b.kind === "running" || (b.kind === "manaHeld" && resumeManaCovered)) &&
+    resumableGroups.length > 0;
 
   const railContext = useCallback((review: ReviewToken): RailContext | null => {
     if (!account || !provider) return null;
@@ -668,9 +698,8 @@ export function useCheckout(
         await watchInFlight(state, d);
         return;
       }
-      const unfinished = state.groups.filter((g) => g.status !== "confirmed" && g.status !== "submitted" && g.status !== "pending");
-      // Only groups this buyer can pay, as a fresh confirmation would take (walletNeededKeys).
-      const groups = payableGroups.filter((g) => unfinished.some((u) => u.keyId === g.keyId));
+      // Only the unfinished groups this buyer can pay (resumableGroups).
+      const groups = resumableGroups;
       reviewedCart.current = reviewOf(groups);
       const resolved = groups.length ? ((await settle(groups)) ?? new Map<string, ResolvedLine>()) : new Map<string, ResolvedLine>();
       // A group with a line settlement left out doesn't run (runGroup skips it), so the review keeps only those that do.
@@ -682,7 +711,7 @@ export function useCheckout(
       reviewedCart.current = null;
       setRunning(false);
     }
-  }, [services.cart, deps, partition, payableGroups, settle, finish, canResume, watchInFlight, reviewOf]);
+  }, [services.cart, deps, partition, resumableGroups, settle, finish, canResume, watchInFlight, reviewOf]);
 
   const discardCheckout = useCallback(async () => {
     const state = services.cart.getSnapshot().checkout;
@@ -726,6 +755,15 @@ export function useCheckout(
     }
     if (takeResumeIntent("cart-checkout") || flagged) setAutoConfirm(true);
   }, [account, claimsCartResume]);
+  // A checkout whose every group is confirmed, found with its lines still in the cart (a reload between the last
+  // confirmation and the lines' removal): the purchase is done, so its lines go and the checkout ends, as when it
+  // finished. Nothing of it is bought again (payableGroups leaves sent groups out meanwhile).
+  useEffect(() => {
+    if (!checkout || running || checkout.groups.some((g) => g.status !== "confirmed")) return;
+    const bought = checkout.groups.flatMap((g) => g.lineIds);
+    if (allLines.some((l) => bought.includes(l.id))) services.cart.removeLines(bought);
+    services.cart.replaceCheckout(null);
+  }, [checkout, running, allLines, services.cart]);
   useEffect(() => {
     if (autoConfirm && canConfirm && !running) {
       setAutoConfirm(false);
