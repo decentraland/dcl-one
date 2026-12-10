@@ -115,6 +115,32 @@ describe('F11', () => {
     expect(exitFullscreen).not.toHaveBeenCalled()
   })
 
+  it('is not forwarded when a remapped key reports F11 as its key only', () => {
+    const heard: string[] = []
+    const listen = (e: Event) => heard.push((e as KeyboardEvent).key)
+    canvas.addEventListener('keydown', listen)
+    press('F11', 'Unidentified')
+    canvas.removeEventListener('keydown', listen)
+    expect(heard).toEqual([])
+    expect(requested).toEqual([document.documentElement])
+    expect(exitFullscreen).not.toHaveBeenCalled()
+  })
+
+  it('handles a refused request or exit itself: the page records an unhandled rejection as an engine error', () => {
+    // what the browser returns when it refuses: a promise whose rejection must have a handler
+    const refusedRequest = { catch: vi.fn() }
+    const request = vi.spyOn(document.documentElement, 'requestFullscreen').mockReturnValue(refusedRequest as unknown as Promise<void>)
+    press('F11')
+    expect(refusedRequest.catch).toHaveBeenCalledWith(expect.any(Function))
+    request.mockRestore()
+
+    const refusedExit = { catch: vi.fn() }
+    exitFullscreen.mockReturnValueOnce(refusedExit as unknown as Promise<void>)
+    fullscreenElement = document.documentElement
+    press('F11')
+    expect(refusedExit.catch).toHaveBeenCalledWith(expect.any(Function))
+  })
+
   it('leaves fullscreen on the next press', () => {
     press('F11')
     expect(exitFullscreen).not.toHaveBeenCalled()

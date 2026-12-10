@@ -382,8 +382,9 @@ const forwardKeyToEngine = (e) => {
   }
   if (e.code === 'Tab') return
   // F11 is the page's own key (fullscreen, below), never an engine binding: the clone would bubble back
-  // to window and press it a second time, which leaves the fullscreen the first press entered
-  if (e.code === 'F11') return
+  // to window and press it a second time, which can leave the fullscreen the first press entered. The
+  // same test as the handler's, so a remapped key that reports only `key` is kept off the engine too
+  if (e.code === 'F11' || e.key === 'F11') return
   // Space/Enter press a focused control (the HUD's or the scene editor's), not Jump
   if (e.type === 'keydown' && ACTIVATION_KEYS.has(e.code) && t instanceof Element && t.closest(CONTROLS)) {
     pressedControl.add(e.code)
@@ -468,8 +469,10 @@ window.set_url_params = (optionsJson) => {
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.()
-    else document.exitFullscreen?.()
+    // a refusal (an embedder without allow="fullscreen", a pending request, a user setting) is not an
+    // engine error: the unhandledrejection listener above would record it as one
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.()?.catch(() => {})
+    else document.exitFullscreen?.()?.catch(() => {})
   }
 })
 
