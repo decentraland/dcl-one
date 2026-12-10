@@ -1185,6 +1185,11 @@ pub(crate) async fn service_token_layer(
 /// social's MLS routes, behind the social writes switch).
 pub fn router(state: SharedState) -> Router {
     room_authority_router(&state)
+        .route(
+            admission::avatar_policy::PATH,
+            post(admission::avatar_policy::authorize)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/ping", get(admission::handlers::ping))
         .route("/status", get(admission::handlers::status))
         .route(
