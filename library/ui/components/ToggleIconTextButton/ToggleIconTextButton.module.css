@@ -118,7 +118,7 @@
       border: 1px solid CanvasText;
     }
 
-    .root[aria-pressed='true'] {
+    .root[aria-pressed='true']:not(:focus-visible) {
       outline: 2px solid CanvasText;
       outline-offset: -3px;
     }
