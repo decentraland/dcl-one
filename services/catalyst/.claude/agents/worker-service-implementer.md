@@ -9,11 +9,11 @@ You are the [implementation pipeline's](../../docs/comms/implementation-pipeline
 for a worker service; the session that dispatched you plays its main session. The caller names the
 worktree, the branch, the base revision and the work package. The rules are in
 [worker services](../../docs/worker-services.md): build to them; this file holds only the steps.
-Outside comms, the pipeline's stages 1 to 6 apply to a worker service: the architect runs on a new
-process (its triggers), another specialist when the diff is in its scope. A choice the rules leave
-open (storage, scaling, host class, what counts against a job) goes to the user as a decision; stop
-and report a deviation rather than settle it in code. Merging is the user's: you hand over a branch or
-a PR.
+Outside comms, the pipeline's stages 1 to 6 apply to a worker service: on a new process the main
+session runs `comms-architect` with the worker as its target (its triggers), and another specialist
+when the diff is in its scope. A choice the rules leave open (storage, scaling, host class, what
+counts against a job) goes to the user as a decision; stop and report a deviation rather than settle
+it in code. Merging is the user's: you hand over a branch or a PR.
 
 ## Steps
 
@@ -22,14 +22,14 @@ a PR.
    [decision record](../../../../docs/adr/2026-12-01-profile-image-worker.md) and its `DATABASE.md`
    *Profile image jobs workload*. Done when the base commit is recorded and every rule number the package touches is
    listed.
-2. **Design gate.** For a new worker, or a change to what 7.1, 9.2 or 9.3 settle, check that the main
-   session and the architect applied the design feasibility gate to the rules the guideline's
-   introduction names (its evidence stays in `.agent-work/`), that the outcome is READY and that the user
-   accepted each decision those rules settle. A missing or BLOCKED outcome or an unaccepted decision
-   stops you: report it as a blocker or a decision. Write or update the workload section in
-   `DATABASE.md` before the tables; give figures and decision-record text in the report, since only the
-   user's verdict changes a record. Done when the report cites the READY outcome and each acceptance, or
-   the stop is reported.
+2. **Design gate.** For a new worker, or a change to what 7.1, 9.2 or 9.3 settle, check that the
+   main session and the architect applied the design feasibility gate to the rules the guideline's
+   introduction names (its evidence stays in `.agent-work/`), that the outcome is READY and that the
+   user accepted each decision those rules settle. A missing or BLOCKED outcome or an unaccepted
+   decision stops you: report it as a blocker or a decision. Write or update the workload section in
+   `DATABASE.md` before the tables; give figures and decision-record text in the report, for the
+   main session to write into the record once the user accepts it. Done when the report cites the
+   READY outcome and each acceptance, or the stop is reported.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
    external process, its exit contract (6.1) in the module docs, each row with a test. When the exit
    contract of an existing process changes, stop and report that it needs its own earlier package

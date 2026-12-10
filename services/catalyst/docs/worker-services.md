@@ -39,9 +39,10 @@ the test's body and confirm it asserts the claim (11.1). Each rule gets **pass**
 **unverified** (with the smallest observation that would settle it) or **not applicable**. A figure
 or proof that needs the running worker, a deployment or production-size data (1.2's measured share,
 2.4's `EXPLAIN`, 6.2, 9.2, 9.3, 10.1, 10.2, 13.1) is unverified until observed, naming the run that
-will give it, and a gap only when no such run is planned. Report each gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
-rule with its observation; then one line of the rule numbers that pass and one of those not
-applicable. Keep exploitable findings in the private review workspace, never in tracked files
+will give it, and a gap only when no such run is planned. Report each gap as the claim, `file:line`,
+the mechanism, a concrete fix and the rule number, and each unverified rule with its observation;
+then one line of the rule numbers that pass and one of those not applicable. Keep exploitable
+findings in the private review workspace, never in tracked files
 ([catalyst rules](../AGENTS.md#rules)).
 The review passes when no rule is a gap and every unverified rule is reported to the user. A gap goes
 to the user, who decides; an unresolved gap is not approval.
@@ -160,12 +161,12 @@ to the user, who decides; an unresolved gap is not approval.
 ## 6. An external process the worker runs
 
 - **6.1 Write the exit contract by the caller's action:** done, input refused (counts), a dependency
-  failed and may pass later (uncounted retry). Outputs completed before the exit are kept whatever the
-  code; a code outside the contract with nothing produced is a crash, which 3.1 charges. Write it on both sides, decide
-  in one function with a table test, test how per-item results combine, and merge a contract change
-  in the process before the worker that relies on it. **Pass:** both sides' tests pin
-  the numbers. *Example (the deciding function and its table test):* `fault_of` in
-  `social/src/profile_images/render.rs`.
+  failed and may pass later (uncounted retry). Outputs completed before the exit are kept whatever
+  the code; a code outside the contract with nothing produced is a crash, charged as 3.1 and 3.2
+  say. Write it on both sides, decide in one function with a table test, test how per-item results
+  combine, and merge a contract change in the process before the worker that relies on it. **Pass:**
+  both sides' tests pin the numbers. *Example (the deciding function and its table test):*
+  `fault_of` in `social/src/profile_images/render.rs`.
 - **6.2 Retry blips inside the process,** from an explicit list (for HTTP, for example: 5xx except 501,
   408, 425, 429, connection and body errors); a failure that recurs identically on every run is
   permanent. Log external failures with their full cause chain. **Pass:** against a stand-in that fails
@@ -300,10 +301,10 @@ to the user, who decides; an unresolved gap is not approval.
 
 - **13.1 Track the deployment from the first change.** The PR carries a **deployment list**: image,
   publishing, release pin, manifest, configuration and secrets, probes, scraping and alerts, feature
-  switch, backfill, the CDN header check (10.2) and the URL each environment sends clients to. After deploy, prove it with a fresh
-  real input through the public path. **Pass:** in the PR, every item has a state and an owner; after
-  deploy, the proof is recorded with what it did not observe and what happens to work from before the
-  worker.
+  switch, backfill, the CDN header check (10.2) and the URL each environment sends clients to. After
+  deploy, prove it with a fresh real input through the public path. **Pass:** in the PR, every item
+  has a state and an owner; after deploy, the proof is recorded with what it did not observe and
+  what happens to work from before the worker.
 - **13.2 Ship from the schema owner's commit.** A worker on `serve`'s schema ships from the APIs image's
   commit ([images](../../../infra/containers/README.md)), and schema migrations stop or exempt it like
   any database client. A slower image joins the live release once published; every wait for it is

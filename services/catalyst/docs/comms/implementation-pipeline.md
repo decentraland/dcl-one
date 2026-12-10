@@ -27,7 +27,7 @@ unimplemented coverage separately instead of claiming that a nonexistent gate pa
 1. **Design.** The main session updates the design doc; the architect and `divergence-analyst` run design-stage; the CI engineer plans `planned` checks. Gate: every decision the stage depends on is decided, no open `blocking` request, no open Critical divergence.
 2. **Work breakdown.** Each package names the components, channels and abstractions it touches; parallel packages share no component; a channel has its schema and fixtures before either side starts. A CI `build` run proposes and implements any missing checks needed for the package. Gate: no `blocking` request; the installed required checks selected for this package pass on the default branch. State any proposed tier or check that is not installed.
 3. **Implement.** One implementer per package. A reported deviation goes to an architect `design` run. Gate: the report lists the tests run, passing, and its `architecture` block.
-4. **Review.** In parallel, each in fresh context: code reviewer, architect (when a trigger below applies), CI `gate` run, `divergence-analyst`, `comms-security-reviewer` when the diff touches identity, tokens, admission, bans, relayed messages, rate limits or subjects, and the [worker service review](../worker-services.md#worker-service-review) when root `AGENTS.md` calls for it.
+4. **Review.** In parallel, each in fresh context: code reviewer (which also walks the [worker service review](../worker-services.md#worker-service-review) when root `AGENTS.md` calls for it), architect (when a trigger below applies), CI `gate` run, `divergence-analyst`, and `comms-security-reviewer` when the diff touches identity, tokens, admission, bans, relayed messages, rate limits or subjects.
 5. **Fix loop.** The main session merges reports into one fix list; reviewers re-check at the new head. After 3 rounds, the user decides.
 6. **Merge.** The user merges when the merge gate holds; if a merge queue is configured, its installed required checks run on the merge candidate.
 7. **Audit.** After every third merged package and before each release, the architect checks drift and complexity, the CI engineer tier times, flakes and advisories. Each finding becomes a change request, a doc edit or a `planned` check.
@@ -47,7 +47,7 @@ between crates or services. The main session checks the diff itself, not only th
 - Every decision the package relies on is `accepted`.
 - No open Critical or High divergence without the user's decision; every changed client-facing API is `compatible` for each caller and its conformance check passes.
 - No open security finding at High or above.
-- The code reviewer approves. A worker service review gap goes to the user, who decides: the review is advisory.
+- The code reviewer approves. A worker service review gap goes to the user, who decides; it does not by itself withhold that approval.
 - The main session has reconciled the architecture and divergence reports and verified their evidence at the target revision.
 
 ## Implementer report `architecture` block
