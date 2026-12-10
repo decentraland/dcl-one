@@ -68,6 +68,42 @@
   gap: 8px;
   color: var(--dcl-text-primary);
 }
+/* Figma pdp-buy-section, type=secondary: "Not for Sale" (body/md-strong) on the status row, "Sold out" on its right. */
+.shop-pay__nfs {
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--dcl-text-primary);
+}
+.shop-pay__manatip {
+  display: inline-flex;
+  border-radius: var(--dcl-radius-xs, 6px);
+  cursor: help;
+}
+.shop-pay__manatip:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+/* Figma pdp-buy-section, type=secondary: the resale price beside its caption on one line, and the stock as one body/md-strong
+   phrase on the right. */
+.shop-pay__row[data-resale] {
+  align-items: center;
+}
+.shop-pay__row[data-resale] .shop-pay__pricecol {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--dcl-space-8);
+}
+.shop-pay__row[data-resale] .shop-pay__stockcol {
+  flex-direction: row;
+  align-items: baseline;
+}
+.shop-pay__row[data-resale] .shop-pay__stockcol .shop-pay__caption {
+  font-size: var(--dcl-font-size-body-md);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--dcl-text-primary);
+}
 /* Figma pdp-buy-section, type=offer: the price before the sale, struck in body/md text/secondary, then the time left. */
 .shop-pay__was {
   font-size: var(--dcl-font-size-body-md);

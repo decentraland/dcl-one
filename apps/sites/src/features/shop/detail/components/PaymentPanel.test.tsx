@@ -32,6 +32,8 @@ function show(
     setupUrl?: string;
     revalidation?: GuidanceRevalidation | null;
     sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
+    resale?: { soldOut: boolean; onViewAll(): void } | null;
+    onBuyNow?: () => void;
   } = {},
 ) {
   const onBuy = vi.fn();
@@ -52,6 +54,8 @@ function show(
         setupUrl={opts.setupUrl}
         revalidation={opts.revalidation}
         sale={opts.sale}
+        resale={opts.resale}
+        onBuyNow={opts.onBuyNow}
         onRetry={onRetry}
         onBuy={onBuy}
         onAddToCart={onAddToCart}
@@ -237,6 +241,33 @@ describe("a creator's sale on the Credits price (Figma pdp-buy-section, type=off
     expect(screen.queryByTestId("detail-price-was")).toBeNull();
     expect(screen.queryByTestId("detail-countdown")).toBeNull();
     expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
+  });
+});
+
+describe("a resale offered on the item page (Figma pdp-buy-section, type=secondary)", () => {
+  it("should say Not for Sale and Sold out, label the MANA price as the resale's with its hint, and open the resellers", () => {
+    const onViewAll = vi.fn();
+    show(wearableResale(web3()), web3(), { resale: { soldOut: true, onViewAll }, onBuyNow: vi.fn() });
+    const status = screen.getByTestId("resale-status");
+    expect(status.textContent).toBe("Not for SaleSold out");
+    expect(screen.getByTestId("item-price").closest(".shop-pay__row")?.textContent).toContain("Resale price");
+    const mana = screen.getByTestId("resale-mana");
+    expect(mana).toHaveAttribute("tabindex", "0");
+    expect(mana).toHaveAttribute("aria-description", "A resale is paid in MANA, Decentraland's currency, on Polygon.");
+    fireEvent.click(screen.getByTestId("view-resellers"));
+    expect(onViewAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("should leave Sold out off while the creator's stock isn't gone", () => {
+    show(wearableResale(web3()), web3(), { resale: { soldOut: false, onViewAll: vi.fn() }, onBuyNow: vi.fn() });
+    expect(screen.getByTestId("resale-status").textContent).toBe("Not for Sale");
+  });
+
+  it("should keep the plain price row without a resale", () => {
+    show(storeMint(web3()), web3());
+    expect(screen.queryByTestId("resale-status")).toBeNull();
+    expect(screen.queryByTestId("resale-mana")).toBeNull();
+    expect(screen.queryByTestId("view-resellers")).toBeNull();
   });
 });
 

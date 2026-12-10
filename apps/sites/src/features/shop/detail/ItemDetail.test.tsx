@@ -206,7 +206,12 @@ describe("the item route (a collection item, sold by its creator)", () => {
     invalidateShopQueries();
     itemPage({ session: "web3", overrides: resaleOnly, offers: { kind: "resale" } });
     expect(await screen.findByTestId("price-mana")).toBeTruthy();
-    expect(screen.queryByText("Not for Sale")).toBeNull();
+    // Figma pdp-buy-section, type=secondary: no creator's sale, so the panel says so over the resale and its resellers.
+    expect(screen.getByTestId("resale-status").textContent).toContain("Not for Sale");
+    expect(screen.getByTestId("item-price").closest(".shop-pay__row")?.textContent).toContain("Resale price");
+    expect(screen.getByTestId("resale-mana")).toHaveAttribute("aria-description", "A resale is paid in MANA, Decentraland's currency, on Polygon.");
+    expect(screen.getByTestId("view-resellers").textContent).toBe("View all resellers");
+    expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
   });
 
   it("a web3 visitor keeps the creator's price on screen while the rollout answers and the wider read lands", async () => {

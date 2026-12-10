@@ -82,7 +82,7 @@ import { useManaBalance } from "../credits/hooks";
 import { decodeCardPurchases } from "@shop/credits/credits";
 import { useBuysInPlace, usePurchaseLauncher } from "./purchase";
 import { takeBuyNowReturn, type BuyNowReturn } from "../credits/returns";
-import { listingTypeFor } from "@shop/market/access-rule";
+import { isResale, listingTypeFor } from "@shop/market/access-rule";
 import { landCategoryOf } from "@shop/land/contracts";
 import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -583,6 +583,13 @@ export default function ItemDetail() {
         .slice(0, 3),
     [rail.items],
   );
+  // Figma pdp-buy-section, type=secondary: with no creator's sale left (the item page's listing prefers one), its offer is
+  // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
+  const openResales = () => {
+    setResaleListOpen(true);
+    requestAnimationFrame(() => document.getElementById("shop-resales")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
+  const resaleOffer = !isTokenRoute && isResale(current) ? { soldOut: shownMeta?.available === 0, onViewAll: openResales } : null;
   const similarAllTo = rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : (categoryHref(current) ?? undefined);
 
   const personalExclude = useMemo(() => (pageItemId ? [`${contractAddress}-${pageItemId}`] : undefined), [contractAddress, pageItemId]);
@@ -1045,6 +1052,7 @@ export default function ItemDetail() {
                   canAdd={!!cartInput}
                   stock={stock}
                   sale={sale}
+                  resale={resaleOffer}
                   setupUrl={services.walletSetupUrl}
                   revalidation={offersRevalidation(offers.status, offers.retry)}
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}
@@ -1088,10 +1096,7 @@ export default function ItemDetail() {
                           className="shop-pdp__resale"
                           data-testid="buy-resale"
                           aria-controls="shop-resales"
-                          onClick={() => {
-                            setResaleListOpen(true);
-                            requestAnimationFrame(() => document.getElementById("shop-resales")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-                          }}
+                          onClick={openResales}
                         >
                           <ShopSale size={20} aria-hidden="true" />
                           {pdpText("itemDetail.buyResale")}

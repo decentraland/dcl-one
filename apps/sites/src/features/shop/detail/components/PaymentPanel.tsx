@@ -4,7 +4,7 @@
 import { useEffect, useId, useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button, ShopOfferStock, ShopSaleTimer } from "@dcl/one-ui";
+import { Button, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { pdpText } from "@shop/detail/lib/copy";
@@ -63,6 +63,11 @@ export type PaymentPanelProps = {
    * left at that price. Drawn only while Credits is the price shown.
    */
   sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
+  /**
+   * Figma pdp-buy-section, type=secondary: the item sold out at its creator's price and is bought here from a reseller
+   * (MANA only). "Sold out" over the resale price, and View all resellers under the buttons.
+   */
+  resale?: { soldOut: boolean; onViewAll(): void } | null;
   setupUrl?: string;
   revalidation?: GuidanceRevalidation | null;
   onRetry(): void;
@@ -111,6 +116,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   // The phone's pinned bar shows while the panel's own buttons are out of view (Figma pdp-buy-bar); with no observer (a
   // server render, a test) the buttons count as in view and the bar stays hidden.
   const [ctas, ctasRef] = useState<HTMLDivElement | null>(null);
+  const [manaTipAnchor, setManaTipAnchor] = useState<HTMLSpanElement | null>(null);
   const [ctasOut, setCtasOut] = useState(false);
   useEffect(() => {
     if (!ctas || typeof IntersectionObserver === "undefined") return;
@@ -188,6 +194,8 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const stock = props.stock ?? null;
   const inDialog = !!props.onBuyNow;
   const sale = current.method === "credits" ? (props.sale ?? null) : null;
+  const resale = props.resale ?? null;
+  const manaHint = pdpText("itemDetail.resaleManaHint", { network: chainLabel(chainId) });
   const cartLabel = props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart");
   const cartDisabled = props.inCart || props.atStockCap || props.canAdd === false;
   const addToCart = () => props.onAddToCart(current.method === primary ? null : current.method);
@@ -223,11 +231,26 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   return (
     <div className="shop-pay" data-testid="payment-panel" data-mana-only={manaOnly || undefined}>
       <div className="shop-pay__block">
-        <div className="shop-pay__row">
+        {resale ? (
+          <div className="shop-pay__row" data-testid="resale-status">
+            <span className="shop-pay__nfs">{t("itemDetail.notForSale")}</span>
+            {resale.soldOut ? <span className="shop-pay__caption">{t("itemDetail.soldOut")}</span> : null}
+          </div>
+        ) : null}
+        <div className="shop-pay__row" data-resale={resale ? "" : undefined}>
           <div className="shop-pay__pricecol" data-method={current.method}>
-            <span className="shop-pay__caption">{t("itemDetail.price")}</span>
+            <span className="shop-pay__caption">{resale ? pdpText("itemDetail.resalePrice") : t("itemDetail.price")}</span>
             <div className="shop-pay__price" data-testid="item-price">
-              <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+              {resale ? (
+                // A resale is paid in MANA only: the price says which, and where, on hover and on focus.
+                <Tooltip anchor={manaTipAnchor} label={manaHint} side="top" keepInViewport maxWidth={240} arrow>
+                  <span ref={setManaTipAnchor} className="shop-pay__manatip" tabIndex={0} aria-description={manaHint} data-testid="resale-mana">
+                    <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+                  </span>
+                </Tooltip>
+              ) : (
+                <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+              )}
               {sale ? (
                 <>
                   <s className="shop-pay__was" data-testid="detail-price-was">
@@ -365,6 +388,11 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         >
           <span className="shop-pay__cartlabel">{cartLabel}</span>
         </Button>
+        {resale ? (
+          <button type="button" className="shop-pdp__resale" onClick={resale.onViewAll} data-testid="view-resellers">
+            {pdpText("itemDetail.viewAllResellers")}
+          </button>
+        ) : null}
       </div>
       {/* Figma pdp-buy-bar, on a phone only: the price, Buy now and the cart, pinned to the bottom of the screen while the
           buttons above are out of view. Hidden, it is out of the page and its reading order. */}
