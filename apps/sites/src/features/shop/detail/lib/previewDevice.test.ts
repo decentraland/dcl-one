@@ -180,6 +180,19 @@ describe("usePreviewDeviceState", () => {
     expect(probe.measure).not.toHaveBeenCalled();
   });
 
+  it("goes back to null when it is turned off, and drops a decision that arrives after", async () => {
+    let answer: (mbps: number) => void = () => {};
+    probe.measure.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { result, rerender } = renderHook(({ on }) => usePreviewDeviceState(on), { initialProps: { on: true } });
+    expect(result.current).toEqual({ webgl: true, full: null });
+    rerender({ on: false });
+    expect(result.current).toBeNull();
+    answer(80);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(result.current).toBeNull();
+  });
+
   it("knows WebGL at once and the full class after the probe, on a device only the link can decide", async () => {
     probe.measure.mockResolvedValue(80);
     const { result } = renderHook(() => usePreviewDeviceState());

@@ -80,7 +80,12 @@ export function usePreviewDeviceState(enabled = true): PreviewDeviceState | null
   useEffect(() => {
     if (!enabled) return;
     setState({ webgl: pickRenderer().reason !== "no-webgl", full: null });
-    return decidePreviewDevice((decision) => setState({ webgl: decision.reason !== "no-webgl", full: decision.renderer === "full" }));
+    const stop = decidePreviewDevice((decision) => setState({ webgl: decision.reason !== "no-webgl", full: decision.renderer === "full" }));
+    // Turned off: back to null, as before the client read the device; a decision still on its way is dropped.
+    return () => {
+      stop();
+      setState(null);
+    };
   }, [enabled]);
   return state;
 }
