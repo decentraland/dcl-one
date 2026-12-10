@@ -128,9 +128,24 @@ pub struct SceneUpdates {
     /// movement controller). These scenes bypass the `scene_threads` limit
     /// but still occupy slots, preventing non-priority scenes from running.
     pub priority_scenes: HashMap<&'static str, Entity>,
+    moving_controller: Option<Entity>,
 }
 
 impl SceneUpdates {
+    /// Keep prioritizing an idle controller, but remember whether its last selected
+    /// horizontal request could carry the player into another frame.
+    pub fn set_movement_controller(&mut self, selected: Option<(Entity, Vec3)>) {
+        let name = late_movement_stop::MOVEMENT_OWNER;
+        self.moving_controller = selected.and_then(|(scene, velocity)| {
+            (velocity.is_finite() && (velocity.x != 0.0 || velocity.z != 0.0)).then_some(scene)
+        });
+        if let Some((scene, _)) = selected {
+            self.priority_scenes.insert(name, scene);
+        } else {
+            self.priority_scenes.remove(name);
+        }
+    }
+
     pub fn receiver(&mut self) -> &mut SceneResponseReceiver {
         self.receiver.get()
     }
@@ -425,6 +440,7 @@ impl Plugin for SceneRunnerPlugin {
             loop_end_time: Instant::now(),
             frame_target: None,
             priority_scenes: Default::default(),
+            moving_controller: None,
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
@@ -1315,6 +1331,7 @@ mod player_scenes_tests {
             loop_end_time: Instant::now(),
             frame_target: None,
             priority_scenes: Default::default(),
+            moving_controller: None,
             frames: 0,
             skipped_in_flight: 0,
             skipped_already_sent: 0,
