@@ -43,7 +43,6 @@ impl Plugin for PointAtPlugin {
 }
 
 /// What the pointer target means for a point-at gesture.
-#[derive(Debug, PartialEq)]
 enum PointAtTarget {
     /// The gesture is not made: the cursor is over UI, or over another player's avatar from up
     /// close.
