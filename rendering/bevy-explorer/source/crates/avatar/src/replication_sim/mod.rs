@@ -7,8 +7,11 @@
 //!
 //! [`Loopback`]: crate::self_replica::loopback::Loopback
 //!
-//! [`Receiver`] is the seam: what arrives in, one rendered frame out. The network model, the rig
-//! and the metrics know nothing of how a receiver works, so any receiver is measured the same way;
+//! [`Receiver`] is the seam: what arrives in, one rendered frame out, with the playback's account
+//! of the frame when it has one. Each Pulse state arrives with its receipt: why the decoder handed
+//! it on (a join, a full state, a resync's reply, a delta), its clock epoch and its arrival on the
+//! rig's clock, which the receiver reads on its own real clock. The network model, the rig and the
+//! metrics know nothing of how a receiver works, so any receiver is measured the same way;
 //! [`current`] puts the client's own receive path behind it.
 //!
 //! A cell is one scenario under one set of network conditions. The tests in `cells` hold each cell
@@ -33,7 +36,7 @@ use bevy::math::Vec3;
 use collectibles::EmoteUrn;
 
 use crate::animate::{URN_DOUBLE_JUMP, URN_GLIDE, URN_IDLE, URN_JUMP, URN_RUN, URN_WALK};
-use crate::{link_sim::Net, self_replica::loopback::Arrival};
+use crate::{foreign_dynamics::PlaybackProbe, link_sim::Net, self_replica::loopback::Arrival};
 
 /// The clip an avatar shows, as both sides name it. Jog and run are one clip: the velocity
 /// fallback has one clip for both.
@@ -116,6 +119,9 @@ pub struct RemotePose {
     /// The clip the avatar plays and the transition it takes into it ([`Clip::Other`] when the
     /// selection names none of the source's clips); `None` while it has no selection.
     pub anim: Option<(Clip, f32)>,
+    /// The playback's account of the frame: its playhead (server seconds), its delay and whether
+    /// it jumped or ran past what arrived. `None` from a receiver without a playhead.
+    pub playback: Option<PlaybackProbe>,
 }
 
 /// A receive path for one remote player: what arrives in, one rendered frame out. Times are
