@@ -111,6 +111,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Map tile api, used by the HUD; absent = `https://api.<base>`"
   },
   {
+    "name": "satelliteMaps",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Genesis City satellite map; absent = `https://satellite-maps.<base>`"
+  },
+  {
     "name": "cameraReel",
     "kind": "string",
     "delivery": "resolved",
