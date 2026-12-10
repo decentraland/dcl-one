@@ -6472,6 +6472,10 @@
           "kind": "regular"
         },
         {
+          "name": "minimapRealm.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "nameEdit.test.tsx",
           "kind": "regular"
         },
@@ -13141,7 +13145,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "de24e5b20ca31496240be866bfa751ca436de08d64a7fc685be5b47ce7ece4ed"
+      "sha256": "7c2ba47bcba0c836ad9dfeccd5b741da7ad90a01b3841e6a66d2cf4bde58352f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -13429,7 +13433,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSceneLookup.test.ts",
-      "sha256": "48c81a65c30bd3ef01ac099db7f074a7371964711a001c41adcbfc9e0369a265"
+      "sha256": "6eb59670b9d9004961a255eb4c59cb4850b787b6cc438def70d964df8b503ddd"
+    },
+    {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeScenePoll.test.ts",
+      "sha256": "d9bc8491b887fb1119743308ecf9542f6524ec996653a6132952086be2223762"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
@@ -13621,7 +13629,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "0165fd43fdec86b56e6d3c165873044abca4d96f406e75456fd03fbe368304a4"
+      "sha256": "84ee83258e1c125a8a5b7d54b93b54210b2b99f45f0099ccbb716d22a4f5d866"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
@@ -13700,6 +13708,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/bridgeResolveWearables.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSceneBan.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSceneLookup.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/bridgeScenePoll.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSettings.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/bridgeSettingsStream.test.ts",
@@ -13851,7 +13860,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "039c5d9cf85776f97e39ff6e1b7f9a93e693749f5803778734ced27d78cc6f5a"
+      "sha256": "63f1bbeecc873df06ac8966c7e401e1dca5cd1edc2c1d8afe25503fc103691c3"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -17491,7 +17500,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "3e824106584d69e348fadf2ef78797ef96beebed16b2e88fd67b545e7071b1d3"
+      "sha256": "e101430a2c1c0d1f390a261e434c3663d2cf4d61c0fd84a6a052d58fb5678e5a"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18312,6 +18321,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
       "sha256": "928308c3660ff704eacd12bd0fd1877287bfa5463031da0bf13e29aa26a1d375"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
+      "sha256": "d52a99032d47b983f394b35e793a73e80ef06dcccff149ad03cb4f10b4c22812"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
@@ -59455,6 +59468,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
+      "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
+      "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
+      "to": "library/explorer-core/features/map/atlas.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
@@ -89117,6 +89160,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/minimapCamera.session.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/minimapRealm.test.tsx",
       "kind": "type"
     },
     {
