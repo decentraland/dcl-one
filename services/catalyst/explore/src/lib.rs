@@ -47,6 +47,7 @@ pub mod moderation_hooks;
 pub mod node_assets;
 pub mod opensea;
 pub mod places;
+pub mod publication;
 pub mod sanitize;
 pub mod schema_functions;
 pub mod validate;
@@ -108,7 +109,8 @@ impl MirrorSource {
                 && local.port_or_known_default() == parsed.port_or_known_default()
             {
                 bail!(
-                    "mirror source {trimmed:?} is this node itself ({local}); refusing a self-referential mirror"
+                    "mirror source {}://{host} is this node itself; refusing a self-referential mirror",
+                    parsed.scheme()
                 );
             }
         }
@@ -1355,6 +1357,25 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("self-referential"), "{err}");
+        // A refusal names the scheme and host, never the rest of the value.
+        for (bad, local) in [
+            (
+                "https://user-example:pw-example@peer.example.org/path-token?key=query-token",
+                "https://peer.example.org",
+            ),
+            (
+                "https://user-example:pw-example@10.0.0.1/path-token?key=query-token",
+                "",
+            ),
+            ("user-example:pw-example@/path-token?key=query-token x", ""),
+        ] {
+            let err = MirrorSource::checked(bad, &[local]).unwrap_err();
+            for text in [format!("{err:#}"), format!("{err:?}")] {
+                for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                    assert!(!text.contains(secret), "{secret} in {text}");
+                }
+            }
+        }
         assert!(
             MirrorSource::checked(
                 "https://peer.example.org:8443/",
