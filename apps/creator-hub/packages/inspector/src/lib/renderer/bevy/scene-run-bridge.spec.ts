@@ -1,4 +1,5 @@
 import { createSceneRunBridge } from './scene-run-bridge';
+import type { ResetResult } from './scene-run-bridge';
 
 /**
  * The scene-run bridge posts `set-scene-frozen` to the agent: running=true →
@@ -86,7 +87,7 @@ describe('createSceneRunBridge', () => {
 
     it('should tell the agent the scene stays paused', () => {
       bridge.reset({ paused: true });
-      expect(posted).toEqual([{ to: 'scene', msg: { kind: 'reset-scene', paused: true } }]);
+      expect(posted).toEqual([{ to: 'scene', msg: { kind: 'reset-scene', id: 1, paused: true } }]);
     });
   });
 
@@ -125,7 +126,18 @@ describe('createSceneRunBridge', () => {
 
   it('should post reset-scene when reset (Stop)', () => {
     bridge.reset();
-    expect(posted).toEqual([{ to: 'scene', msg: { kind: 'reset-scene' } }]);
+    expect(posted).toEqual([{ to: 'scene', msg: { kind: 'reset-scene', id: 1 } }]);
+  });
+
+  describe('when the scene is reset more than once', () => {
+    it('should give each reset a new id and send it to the agent', () => {
+      const ids = [bridge.reset(), bridge.reset({ paused: true })];
+      expect(ids).toEqual([1, 2]);
+      expect(posted).toEqual([
+        { to: 'scene', msg: { kind: 'reset-scene', id: 1 } },
+        { to: 'scene', msg: { kind: 'reset-scene', id: 2, paused: true } },
+      ]);
+    });
   });
 
   it('should close the channel on disconnect', () => {
@@ -134,8 +146,8 @@ describe('createSceneRunBridge', () => {
   });
 
   describe('when onResetComplete is provided', () => {
-    let onResetComplete: (ok: boolean) => void;
-    let calls: boolean[];
+    let onResetComplete: (result: ResetResult) => void;
+    let calls: ResetResult[];
     let channel: {
       postMessage: (m: unknown) => void;
       onmessage: ((ev: { data: unknown }) => void) | null;
@@ -144,7 +156,7 @@ describe('createSceneRunBridge', () => {
 
     beforeEach(() => {
       calls = [];
-      onResetComplete = ok => calls.push(ok);
+      onResetComplete = result => calls.push(result);
       channel = { postMessage: () => {}, onmessage: null, close: () => {} };
       bridge = createSceneRunBridge({ channel, onResetComplete });
     });
@@ -152,7 +164,22 @@ describe('createSceneRunBridge', () => {
     it('should invoke onResetComplete when the agent posts reset-complete', () => {
       channel.onmessage?.({ data: { to: 'page', msg: { kind: 'reset-complete', ok: true } } });
       channel.onmessage?.({ data: { to: 'page', msg: { kind: 'reset-complete', ok: false } } });
-      expect(calls).toEqual([true, false]);
+      expect(calls).toEqual([
+        { ok: true, id: undefined, reloaded: true },
+        { ok: false, id: undefined, reloaded: true },
+      ]);
+    });
+
+    describe('and the agent reports a reset it did not reload', () => {
+      beforeEach(() => {
+        channel.onmessage?.({
+          data: { to: 'page', msg: { kind: 'reset-complete', ok: false, id: 3, reloaded: false } },
+        });
+      });
+
+      it('should report the reset by its id as not reloaded', () => {
+        expect(calls).toEqual([{ ok: false, id: 3, reloaded: false }]);
+      });
     });
 
     it('should ignore messages that are not addressed to the page', () => {

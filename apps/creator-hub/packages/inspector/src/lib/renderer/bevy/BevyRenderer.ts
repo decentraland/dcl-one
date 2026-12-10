@@ -159,7 +159,7 @@ export class BevyRenderer implements IRenderer {
   #pendingRunHandlers = new Set<() => void>();
   // Resets the scene to its initial state (reboot the engine + re-freeze).
   // Injected by `register`; null in the conformance path (reset is then a no-op).
-  #sceneResetter: (() => Promise<void>) | null = null;
+  #sceneResetter: ((options: { paused?: boolean }) => Promise<void>) | null = null;
   // Posts a focus-on-entity to the agent (framing a world position). Injected by
   // `register`; null in the conformance path (focusOnEntity is then a no-op).
   #postFocus: ((position: Vector3) => void) | null = null;
@@ -400,7 +400,7 @@ export class BevyRenderer implements IRenderer {
 
   /** Wire the scene resetter (Stop = reboot the engine to the scene's initial
    * state + re-freeze). Injected by `register`. */
-  setSceneResetter(reset: () => Promise<void>): void {
+  setSceneResetter(reset: (options: { paused?: boolean }) => Promise<void>): void {
     this.#sceneResetter = reset;
   }
 
@@ -490,7 +490,7 @@ export class BevyRenderer implements IRenderer {
         this.#sceneRunHandlers.add(cb);
         return () => this.#sceneRunHandlers.delete(cb);
       },
-      reset: async (): Promise<void> => {
+      reset: async (options: { paused?: boolean } = {}): Promise<void> => {
         // Reboot the engine to the scene's authored initial state, then land on
         // frozen (static) — the editor's default — regardless of the prior
         // run/freeze state. Block Play until the agent confirms the reloaded scene
@@ -508,7 +508,7 @@ export class BevyRenderer implements IRenderer {
           this.#sceneRunning = false;
           for (const cb of this.#sceneRunHandlers) cb(false);
         }
-        await this.#sceneResetter();
+        await this.#sceneResetter(options);
       },
     };
   }

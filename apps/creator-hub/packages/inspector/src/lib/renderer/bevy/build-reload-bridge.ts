@@ -31,10 +31,7 @@ const EDITOR_OUTPUT_FILES = ['assets/scene/main.composite', 'assets/scene/entity
 /** Bundle-saved events closer together than this are one reload (a burst of autosaves). */
 const QUIET_MS = 300;
 
-/**
- * How long a requested reload waits for the bundle of a rebuild under way. A build that
- * fails prints no `Bundle saved` line, so the reload then loads the last bundle built.
- */
+/** The longest a requested reload waits for the bundle of a rebuild under way. */
 const BUILD_WAIT_MS = 5000;
 
 export function isEditorOutput(file: string): boolean {
@@ -87,12 +84,9 @@ export interface BuildReloadBridge {
    */
   takeDeferredReload(): boolean;
   /**
-   * Reload now, whether or not the scene runs: an edit the engine can only take on a
-   * fresh scene. If a rebuild is under way, or one starts within the quiet window (the
-   * edit's own autosave), wait for its bundle, so the reload does not load one that is
-   * about to be replaced; a rebuild that starts later is not waited for. The wait ends
-   * after `BUILD_WAIT_MS` without a bundle (a failed build). A requested reload is no
-   * decision of a bundle, so a bundle queued behind it does not repeat it.
+   * Reload whether or not the scene runs, after the quiet window, on the bundle of a
+   * rebuild under way or started within that window, waiting at most `BUILD_WAIT_MS`
+   * for it. A reload already scheduled covers the request.
    */
   requestReload(reason: string): void;
   disconnect(): void;
@@ -108,13 +102,10 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
   // A reload was due but a new cycle started first: reload on THAT cycle's bundle instead,
   // so a burst never loads a bundle that is about to be superseded.
   let reloadCarried = false;
-  // Why a reload asked for while a cycle was running is due (see requestReload), and
-  // the timer that stops waiting for that cycle's bundle.
   let requestedReason: string | null = null;
   let buildWaitTimer: ReturnType<typeof setTimeout> | null = null;
   let deferredReload = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  // Why `timer` reloads when requestReload set it, rather than a bundle's decision.
   let timerRequest: string | null = null;
   // What the last bundle decided, so a bundle that follows it with no trigger of its
   // own can inherit the decision (see the empty-trigger branch below).
@@ -202,7 +193,6 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
     if (buildWaitTimer !== null) clearTimeout(buildWaitTimer);
     buildWaitTimer = null;
     onBundleSaved();
-    // The bundle decided no reload of its own: the requested one loads it.
     if (requested !== null && timer === null) scheduleReload(requested, requested);
   });
 
@@ -216,7 +206,6 @@ export function createBuildReloadBridge(options: BuildReloadBridgeOptions): Buil
       return due;
     },
     requestReload: reason => {
-      // A reload already scheduled covers this one.
       if (timer !== null || requestedReason !== null) return;
       if (triggers.length > 0) awaitBundle(reason);
       else scheduleReload(reason, reason);

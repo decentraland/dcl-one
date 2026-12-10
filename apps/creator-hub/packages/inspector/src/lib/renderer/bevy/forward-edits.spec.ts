@@ -206,9 +206,11 @@ describe('createForwardEditBridge', () => {
 
     const newEntitiesFor = (target: Entity) =>
       sent.filter(s => s.cmd === 'new_entity' && s.args.includes(String(target)));
+    let lastReloadId = 0;
     const reload = async () => {
-      bridge.noteReloadStarted();
-      bridge.reconcileAfterReload();
+      const id = ++lastReloadId;
+      bridge.noteReloadStarted(id);
+      bridge.reconcileAfterReload(id);
       await drain();
     };
 
@@ -373,7 +375,7 @@ describe('createForwardEditBridge', () => {
         createLamp();
         await ctx.engine.update(1);
         await drain();
-        bridge.noteReloadStarted();
+        bridge.noteReloadStarted(++lastReloadId);
         ctx.Name.create(other, { value: 'Bench' });
         await ctx.engine.update(1);
         await drain();
@@ -385,7 +387,7 @@ describe('createForwardEditBridge', () => {
       });
 
       it('should instantiate both in the first reloaded scene and the second entity again in the next', async () => {
-        bridge.reconcileAfterReload();
+        bridge.reconcileAfterReload(lastReloadId);
         await drain();
         expect(newEntitiesFor(entity)).toHaveLength(1);
         expect(newEntitiesFor(other)).toHaveLength(1);
@@ -407,7 +409,8 @@ describe('createForwardEditBridge', () => {
         await drain();
       });
 
-      it('should report the failure', () => {
+      it('should report the failure once', () => {
+        expect(onError).toHaveBeenCalledTimes(1);
         expect(onError).toHaveBeenCalledWith(`new_entity ${entity}`, newEntityError);
       });
 
@@ -464,7 +467,7 @@ describe('createForwardEditBridge', () => {
       ctx.Name.create(entity, { value: 'Crate' });
       await ctx.engine.update(1);
       await drain();
-      bridge.noteReloadStarted();
+      bridge.noteReloadStarted(1);
       ctx.Name.deleteFrom(entity);
       await ctx.engine.update(1);
       await drain();
@@ -472,7 +475,7 @@ describe('createForwardEditBridge', () => {
 
     describe('and restored after that reload', () => {
       beforeEach(async () => {
-        bridge.reconcileAfterReload();
+        bridge.reconcileAfterReload(1);
         await drain();
         sent.length = 0;
         ctx.Name.create(entity, { value: 'Crate' });
@@ -486,8 +489,8 @@ describe('createForwardEditBridge', () => {
       });
 
       it('should instantiate it once the next reload lands', async () => {
-        bridge.noteReloadStarted();
-        bridge.reconcileAfterReload();
+        bridge.noteReloadStarted(2);
+        bridge.reconcileAfterReload(2);
         await drain();
 
         expect(newEntitiesFor(entity)).toHaveLength(1);
@@ -503,15 +506,111 @@ describe('createForwardEditBridge', () => {
       });
 
       it('should leave it to the next reload', async () => {
-        bridge.reconcileAfterReload();
+        bridge.reconcileAfterReload(1);
         await drain();
         expect(newEntitiesFor(entity)).toEqual([]);
 
-        bridge.noteReloadStarted();
-        bridge.reconcileAfterReload();
+        bridge.noteReloadStarted(2);
+        bridge.reconcileAfterReload(2);
         await drain();
         expect(newEntitiesFor(entity)).toHaveLength(1);
       });
+
+      describe('and no other reload has started when that reload lands', () => {
+        beforeEach(async () => {
+          requestReload.mockClear();
+          bridge.reconcileAfterReload(1);
+          await drain();
+        });
+
+        it('should ask for another reload', () => {
+          expect(requestReload).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      describe('and another reload has started when that reload lands', () => {
+        beforeEach(async () => {
+          requestReload.mockClear();
+          bridge.noteReloadStarted(2);
+          bridge.reconcileAfterReload(1);
+          await drain();
+        });
+
+        it('should not ask for another reload', () => {
+          expect(requestReload).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    describe('and that reload ends without reloading the scene', () => {
+      beforeEach(async () => {
+        bridge.noteReloadAborted(1);
+        bridge.noteReloadStarted(2);
+        ctx.Name.create(entity, { value: 'Crate' });
+        await ctx.engine.update(1);
+        await drain();
+        sent.length = 0;
+      });
+
+      it('should instantiate it when the next reload lands', async () => {
+        bridge.reconcileAfterReload(2);
+        await drain();
+
+        expect(newEntitiesFor(entity)).toHaveLength(1);
+      });
+    });
+  });
+
+  describe('when a new entity is added at an id the engine already holds (a Stop before the rebuild, then an undo of the delete)', () => {
+    let entity: Entity;
+    let onError: ReturnType<typeof vi.fn>;
+
+    const drain = async () => {
+      await new Promise(r => setTimeout(r, 0));
+      await new Promise(r => setTimeout(r, 0));
+    };
+
+    beforeEach(async () => {
+      onError = vi.fn();
+      bridge.disconnect();
+      bridge = createForwardEditBridge({
+        context: ctx,
+        engineWindow,
+        shouldForward: () => true,
+        onError,
+        send: async (cmd, args) => {
+          sent.push({ cmd, args });
+          if (cmd === 'new_entity')
+            throw new Error('could not allocate: [Collision(SceneEntityId)]');
+          return '';
+        },
+      });
+      entity = ctx.engine.addEntity();
+      ctx.Transform.create(entity, {
+        ...IDENTITY,
+        position: { x: 2, y: 0, z: 2 },
+        parent: ctx.engine.RootEntity,
+      });
+      ctx.Name.create(entity, { value: 'Crate' });
+      await ctx.engine.update(1);
+      await drain();
+    });
+
+    it('should not report the collision', () => {
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('should forward its components', () => {
+      expect(sent.some(s => s.cmd === 'set_component' && s.args[1] === 'Transform')).toBe(true);
+    });
+
+    it('should not instantiate it again on its next edit', async () => {
+      sent.length = 0;
+      ctx.Transform.getMutable(entity).position = { x: 6, y: 0, z: 6 };
+      await ctx.engine.update(1);
+      await drain();
+
+      expect(sent.some(s => s.cmd === 'new_entity')).toBe(false);
     });
   });
 
@@ -1938,7 +2037,7 @@ describe('createForwardEditBridge', () => {
           await ctx.engine.update(1);
           await drain();
 
-          bridge.noteReloadStarted();
+          bridge.noteReloadStarted(1);
           LightSource.getMutable(ctx.engine.RootEntity).intensity = 5;
           await ctx.engine.update(1);
           await drain();

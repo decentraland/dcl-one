@@ -190,7 +190,8 @@ export type AgentToPage =
   // (#1420 false-play) and the editor overrides / animation pause aren't replayed
   // (#1421 anims run a few frames). The host waits for this to re-enable Play and
   // to reconcile overrides, instead of guessing with a fixed timeout.
-  | { kind: 'reset-complete'; ok: boolean }
+  // `id`: the `reset-scene` it answers. `reloaded: false`: the scene was not reloaded.
+  | { kind: 'reset-complete'; ok: boolean; id?: number; reloaded?: boolean }
   // The inspected scene logged a runtime error (a throw in main()/a system — the
   // engine records it as a SceneError). The agent polls the scene logs and reports
   // each NEW error so the host can notify the user and stop the scene (#1448).
@@ -324,9 +325,8 @@ export type PageToScene =
   // (leaves the editor-agent portable running), and re-runs the SDK7 code from
   // scratch so anything that moved (a walking NPC) returns to start. Freeze is
   // re-asserted by the inspector afterwards (a fresh scene starts running).
-  // `paused`: a hot reload of a paused scene, which stays paused rather than
-  // stopped, so the scene UI keeps its visibility.
-  | { kind: 'reset-scene'; paused?: boolean }
+  // `id`: echoed in `reset-complete`. `paused`: the scene lands paused, not stopped.
+  | { kind: 'reset-scene'; id?: number; paused?: boolean }
   // The fly-camera movement keys currently held on the HOST. While the editor
   // camera is free, the inspector swallows WASD / Space / E / Q on the engine window
   // (so the same keys can't also walk the engine's avatar — the engine never sees
