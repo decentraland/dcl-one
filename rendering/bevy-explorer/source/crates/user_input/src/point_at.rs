@@ -103,7 +103,7 @@ fn capture_point_at(
     >,
     mut latch_until: Local<f64>,
     mut press_origin_dir: Local<Option<Vec3>>,
-    mut ground: Query<&mut SceneColliderData, With<GlobalGroundCollider>>,
+    mut colliders: Query<(&mut SceneColliderData, Has<GlobalGroundCollider>)>,
 ) {
     let Ok((player_entity, mut sync, dynamics, player_global)) = player.single_mut() else {
         return;
@@ -148,30 +148,45 @@ fn capture_point_at(
     // re-aim by dragging. On release the latch counts down with `target_world`
     // frozen at the last sample — point and walk away rather than tracking.
     if input_manager.is_down(action, InputPriority::None) {
-        let scene_hit = match point_at_target(
+        let (scene_hit, behind_own_avatar) = match point_at_target(
             world_target.0.as_ref(),
             player_entity,
             player_global.translation(),
         ) {
             PointAtTarget::Rejected => return,
-            PointAtTarget::Hit(at) => Some(at),
-            PointAtTarget::Nothing => None,
+            PointAtTarget::Hit(at) => (Some(at), false),
+            PointAtTarget::Nothing => (
+                None,
+                world_target
+                    .0
+                    .as_ref()
+                    .is_some_and(|target| target.container == player_entity),
+            ),
         };
 
         // Prefer a real hit (scene/avatar collider, or the terrain outside
-        // scenes when it is nearer). If the cursor is over empty space, project
+        // scenes when it is nearer). The player's own avatar hides the scene
+        // collider behind it from the pointer target, so then the scenes are
+        // cast here too. If the cursor is over empty space, project
         // the ray to the fallback distance — but if the ray would dip below the
         // ground plane before then, clamp to y=0 so we point at a sensible
         // piece of ground rather than under the world.
         let terrain_hit = pointer_ray.0.and_then(|r| {
-            ground
+            colliders
                 .iter_mut()
-                .filter_map(|mut ground| {
-                    ground.cast_ray_nearest(
+                .filter_map(|(mut colliders, is_ground)| {
+                    let mask = if is_ground {
+                        ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK
+                    } else if behind_own_avatar {
+                        ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32
+                    } else {
+                        return None;
+                    };
+                    colliders.cast_ray_nearest(
                         r.origin,
                         *r.direction,
                         NO_HIT_DISTANCE,
-                        ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK,
+                        mask,
                         false,
                         false,
                         None,
@@ -222,7 +237,10 @@ mod tests {
     use super::*;
     use bevy::math::FloatOrd;
     use common::inputs::InputMap;
+    use dcl_component::SceneEntityId;
     use input_manager::{CumulativeAxisData, InputPriorities};
+    use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
+    use scene_runner::update_world::mesh_collider::ColliderId;
 
     /// An app running only `capture_point_at`, with a primary player idle at the origin.
     fn app() -> (App, Entity) {
@@ -296,13 +314,43 @@ mod tests {
     fn q_over_the_players_own_avatar_points() {
         let (mut app, player) = app();
         aim_over_the_shoulder(&mut app);
-        // the pointer ray crosses the player's own capsule, about 1.4 m from its feet
-        avatar_hit(&mut app, player, Vec3::new(0.0, 1.0, 1.0));
+        // the pointer ray crosses the player's own capsule, 1 m in front of its feet
+        avatar_hit(&mut app, player, Vec3::new(0.0, 2.0, 1.0));
 
         let sync = press_q_and_update(&mut app);
 
         assert!(sync.is_pointing);
-        assert!(sync.target_world.z > 100.0, "{:?}", sync.target_world);
+    }
+
+    #[test]
+    fn q_over_the_players_own_avatar_points_at_the_scene_behind_it() {
+        let (mut app, player) = app();
+        aim_over_the_shoulder(&mut app);
+        avatar_hit(&mut app, player, Vec3::new(0.0, 2.0, 1.0));
+        // a wall 10 m behind the player, across the ray
+        let id = ColliderId::new(SceneEntityId::new(600, 0), None, 0);
+        let layers = Group::from_bits_truncate(ColliderLayer::ClPointer as u32);
+        let wall = ColliderBuilder::cuboid(5.0, 5.0, 0.5)
+            .collision_groups(InteractionGroups::new(
+                layers,
+                layers,
+                InteractionTestMode::And,
+            ))
+            .build();
+        let mut scene = SceneColliderData::default();
+        scene.set_collider(&id, wall, None);
+        scene.update_collider_transform(&id, &GlobalTransform::from_xyz(0.0, 2.0, -10.0));
+        app.world_mut().spawn(scene);
+
+        let sync = press_q_and_update(&mut app);
+
+        assert!(sync.is_pointing);
+        // the wall's near face, in dcl's mirrored z
+        assert!(
+            (sync.target_world.z - 9.5).abs() < 1e-3,
+            "{:?}",
+            sync.target_world
+        );
     }
 
     #[test]
