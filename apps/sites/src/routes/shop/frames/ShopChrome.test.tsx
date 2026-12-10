@@ -23,10 +23,13 @@ import { itemAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { catalogTransport, ShopHarness, type SessionKind } from "@/features/shop/discovery/fixtures";
+import { CAMPAIGN_KEYS } from "@shop/discovery/campaign";
+import { peekShopQuery } from "@shop/discovery/queryCache";
+import { campaignFixture, catalogClient, catalogTransport, ShopHarness, type SessionKind } from "@/features/shop/discovery/fixtures";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 import ShopChrome, { navSetFor, sectionFor, shopTabs } from "./ShopChrome";
 import ShopCreditsChip from "./ShopCreditsChip";
+import shopThemeCss from "./shoptheme.css?raw";
 import { formatCreditsBalance } from "@shop/credits/balance-query";
 
 beforeEach(resetIapModeCache);
@@ -134,6 +137,15 @@ describe("the Shop frame", () => {
     expect(within(subnav).getByTestId("subnav-activity")).toBeTruthy();
     expect(within(subnav).getByRole("link", { name: /buy credits/i }).getAttribute("href")).toBe("/shop/credits");
     expect(within(subnav).getByTestId("search")).toBeTruthy();
+  });
+
+  it("draws Buy Credits as the design system's credits button, which the router follows without reloading the page", async () => {
+    await chrome("/shop/overview");
+    const buy = within(screen.getAllByTestId("subnav")[0]!).getByRole("link", { name: /buy credits/i });
+    expect(buy.querySelector("svg")).not.toBeNull();
+    // A handled click cancels the browser's own navigation: the router changes the page instead.
+    expect(fireEvent.click(buy)).toBe(false);
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/credits"));
   });
 
   it("keeps the Shop tools and skip target when the host supplies its own header", async () => {
@@ -275,5 +287,52 @@ describe("the Shop frame", () => {
     expect(marks()).toEqual([false, false]);
     unmount();
     expect(document.body.hasAttribute("data-page-scrolled")).toBe(false);
+  });
+});
+
+describe("the holiday campaign's decorations", () => {
+  const withTheme = (theme: string | null) => catalogClient("ok", { "/v1/campaigns/active": { ok: true, data: campaignFixture({ theme }) } });
+  // jsdom has neither media queries (the snow waits for a motion preference) nor a canvas to draw it on.
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener() {}, removeEventListener() {} }));
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+  });
+
+  it("hangs the lights under the bar and lets the snow fall behind and over the page", async () => {
+    await chrome("/shop/items", "signedOut", withTheme("holidays"));
+    const lights = await screen.findByTestId("holiday-lights");
+    expect(within(screen.getByTestId("subnav")).getByTestId("holiday-lights")).toBe(lights);
+    expect(lights).toHaveAttribute("aria-hidden", "true");
+    // The band the pages clear under the bar is the lights' own height.
+    const band = /--shop-holiday-band:\s*([^;]+);/.exec(shopThemeCss)?.[1].trim();
+    expect(band).toBe(lights.style.getPropertyValue("--holiday-lights-h"));
+    expect(screen.getByTestId("snowfall-back")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByTestId("snowfall-front")).toBeInTheDocument();
+  });
+
+  it("draws none of it for another theme, or without a campaign", async () => {
+    await chrome("/shop/items", "signedOut", withTheme("halloween"));
+    await screen.findByRole("link", { name: "JollyDays" });
+    expect(screen.queryByTestId("holiday-lights")).toBeNull();
+    expect(screen.queryByTestId("snowfall-back")).toBeNull();
+    cleanup();
+    await chrome("/shop/items", "signedOut", catalogClient("ok", {}));
+    // Nothing on screen tells "no campaign" from "not read yet": wait for the answer itself, then for the chrome to
+    // have drawn it.
+    await waitFor(() => expect(peekShopQuery(CAMPAIGN_KEYS.active)).toBeNull());
+    await act(async () => {});
+    expect(screen.queryByTestId("holiday-lights")).toBeNull();
+    expect(screen.queryByTestId("snowfall-back")).toBeNull();
+  });
+
+  it("keeps the store dashboard plain", async () => {
+    await chrome("/shop/my-store", "signedOut", withTheme("holidays"));
+    await screen.findByRole("link", { name: "JollyDays" });
+    expect(screen.queryByTestId("holiday-lights")).toBeNull();
+    expect(screen.queryByTestId("snowfall-front")).toBeNull();
   });
 });

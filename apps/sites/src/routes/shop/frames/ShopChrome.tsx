@@ -8,9 +8,9 @@
 // upstream Marketplace has.
 
 import { useMemo, type ReactNode } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useHref, useLinkClickHandler, useLocation } from "react-router";
 
-import { ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, ShopCredits, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
+import { CreditsButton, ShopChrome, ShopNavigation, ShopCart, ShopCartFilled, GeneralHistory, GeneralFavorites, GeneralFavoritesFilled, HolidayLights, Snowfall, type ShopNavTab, type ShopNavSet, type ShopSection, ChromeLink } from "@dcl/one-ui";
 import { shopCartDrawer } from "@shop/cart/drawer";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import CartDrawer from "@/features/shop/checkout/components/CartDrawer";
@@ -112,7 +112,7 @@ export function shopTabs({
   return tabs;
 }
 
-function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; active: ShopSection | undefined; iap: boolean; signedIn: boolean; set: ShopNavSet }) {
+function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNavTab[]; active: ShopSection | undefined; iap: boolean; signedIn: boolean; set: ShopNavSet; decor?: ReactNode }) {
   const count = useCart((s) => s.lines.reduce((n, l) => n + l.quantity, 0));
   const { pathname } = useLocation();
   const hidesSearch = /^\/shop\/my-items(\/|$)/.test(pathname);
@@ -122,6 +122,9 @@ function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; 
   const CartIcon = count > 0 ? ShopCartFilled : ShopCart;
   // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA.
   const creditsCta = !iap && !market;
+  // The design system's credits button, as a link the router follows without reloading the page.
+  const creditsHref = useHref(`${SHOP_BASE}/credits`);
+  const openCredits = useLinkClickHandler<HTMLAnchorElement>(`${SHOP_BASE}/credits`);
   return (
     <ShopNavigation
       tabs={tabs}
@@ -134,10 +137,7 @@ function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; 
     >
       {signedIn ? <ShopHeldCredits /> : null}
       {!creditsCta ? null : (
-        <Link className="shop-subnav__credits shop-buy-ring" to={`${SHOP_BASE}/credits`}>
-          <ShopCredits aria-hidden size={20} />
-          {t("nav.getCredits")}
-        </Link>
+        <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
       )}
       <Link className="shop-subnav__icon" data-kind="fav" data-active={favActive || undefined} to={`${SHOP_BASE}/my-favorites`} aria-label={t("nav.myFavorites")}>
         <FavoriteIcon aria-hidden size={28} />
@@ -169,11 +169,12 @@ function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; 
       )}
       {/* Mounted for every nav set: a card adds to the cart (and opens it) on a marketplace page too. */}
       <CartDrawer />
+      {decor}
     </ShopNavigation>
   );
 }
 
-export default function ShopChromeHost({ children, topbar, footer }: { children?: ReactNode; topbar?: ReactNode; footer?: ReactNode | false }) {
+export default function ShopChromeHost({ children, topbar, footer, decorations = true }: { children?: ReactNode; topbar?: ReactNode; footer?: ReactNode | false; decorations?: boolean }) {
   const { pathname } = useLocation();
   const wallet = useShopWallet();
   const iap = isIapMode();
@@ -189,17 +190,27 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
   const storeAccess = useMyStoreAccess(wallet.account, wallet.resolving);
   const myStore = signedIn && storeAccess === "on";
   const tabs = useMemo(() => shopTabs({ iap, eventLabel, eventAccent, set, marketplace, myStore }), [iap, eventLabel, eventAccent, set, marketplace, myStore]);
+  // The holiday campaign's decorations: lights under the bar, snow behind and over the page. The store dashboard is a
+  // working page, so it keeps a plain field. The Explorer's native Shop turns them off: its snow would animate beside the
+  // engine's own rendering.
+  const holidays = decorations && campaign?.theme === "holidays" && !/^\/shop\/my-store(\/|$)/.test(pathname);
 
   return (
     <ShopChrome
       topbar={topbar}
       tools={
         <>
-          <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} />
+          <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} decor={holidays ? <HolidayLights /> : null} />
         </>
       }
       footer={footer === undefined ? set === "marketplace" ? <MarketFooter /> : <ShopFooter /> : footer}
     >
+      {holidays ? (
+        <>
+          <Snowfall depth="back" />
+          <Snowfall depth="front" />
+        </>
+      ) : null}
       {children}
     </ShopChrome>
   );

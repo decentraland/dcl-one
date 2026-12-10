@@ -52,6 +52,9 @@ in-app purchases cannot be clawed back by a later Apple refund
   every texture the imported catalog's `assets` name from upstream's CDN (or
   `--from-dir`, a local copy laid out by path) into the node's badge art
   directory; `--verify` lists the ones it lacks (`sources/badges/MAPPING.md`).
+  It writes with the node's upload rules: the directory must already exist,
+  no link beneath it is followed, and a texture counts as copied only once
+  its directory is synced and it reads back whole.
 - **Community thumbnails.** After `run social-service-ea`, `migrate.py blobs social-service-ea
   --to "$STORAGE_ROOT_FOLDER"` reads each imported community's picture from upstream's CDN
   (`social/communities/<id>/raw-thumbnail.png` under `https://assets-cdn.decentraland.org/`, or
@@ -162,6 +165,7 @@ python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR 
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
+python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --content-dir "$STORAGE_CONTENT_DIR"
 python3 tooling/migration/migrate.py worlds-limits whitelist.json --max-size-mb 100
 python3 tooling/migration/migrate.py worlds-unban-quota-blocks --dry-run   # one-off, see the worlds MAPPING.md
 ```
@@ -190,9 +194,32 @@ MAPPING.md "Start over".
 
 A configured `worlds-content-server` import also requires
 `--worlds-blocked-names blocked-names.json`: export its effective
-`BLOCKED_WORLD_NAMES` configuration as a JSON array. An explicit `[]` is
-accepted. A nonempty list stops the import until exact-name blocking has a
-compatible target policy; the target's global denylist is not equivalent.
+`BLOCKED_WORLD_NAMES` configuration as a JSON array. For a nonempty list,
+configure exact-name blocking on the target and pass its effective setting as
+`--target-worlds-blocked-names target-blocked-names.json`. The import checks
+that the target includes every source name after trimming and lowercasing.
+Existing target blocks may also be present. Use the target's
+`BLOCKED_WORLD_NAMES` setting because the global denylist matches names
+differently.
+
+When a target already hosts local World deployments or settings, pass their
+names as a JSON array with `--worlds-preserve-target-names` on every Places or
+Worlds run for that target, including fresh walks, resumed walks, and
+`run all`. Keep the file with the target's Job configuration. Those Worlds
+keep their settings, scenes, permission grants, and Places records. Once a
+scoped Places or Worlds checkpoint exists, a run that can change these
+records requires the option. Pass an explicit empty JSON array only when
+the target should import every World.
+
+Scoped Places checkpoints apply to their own walks. If the target only runs
+Places with a scope, include Places in the same invocation on every Worlds
+import. A Worlds-only invocation requires a completed unscoped Places run.
+
+To refresh the communities connected to those Worlds, select the
+`social-service-ea` steps `communities`, `community_bans`, `community_members`
+and `community_places` and pass `--community-ids communities.json`. This
+limits those steps and membership reconciliation to the community UUIDs in
+the file. Each scoped run keeps its own checkpoints.
 
 Import financial state only at the service handover, with upstream writers
 stopped, in-flight operations settled and the replacement's money-moving
@@ -220,6 +247,23 @@ or `STORAGE_ROOT_FOLDER`). `worlds-limits` seeds `worlds.world_limit_overrides` 
 the old worlds service's whitelist document. Both are described in
 `sources/worlds-content-server/MAPPING.md`.
 
+Every command that opens the node's content tree selects it the same way: the
+blob copies and their `--verify`, Camera's publication check, the check at the
+end of `run`, and the community thumbnail and event poster copies.
+`--content-dir DIR`, else the `STORAGE_CONTENT_DIR` variable, names the tree
+itself (`<dir>/<sha1 shard>/<cid>`). The directory must be absolute and
+already exist: the copy creates only shard directories inside it, and a
+missing directory stops the command instead of falling back to
+`STORAGE_ROOT_FOLDER` or creating it. Without either, the tree is
+`<root>/contents` under `--to` (`blobs`) or `--storage-root` (`run`), else
+`STORAGE_ROOT_FOLDER`, created when absent, as before. A root flag is refused
+alongside `--content-dir` or a set `STORAGE_CONTENT_DIR`, so the copy and the
+node cannot open different trees. Shards and keys are the same in both layouts.
+Neither layout checks what backs the directory (a mount, its durability or
+sharing between replicas); verify the mount before copying into it. Badge art
+keeps its own directory (`--to` or `BADGES_ASSETS_DIR`): `blobs badges` refuses
+`--content-dir` and an art directory that overlaps the content tree.
+
 Camera uses `blobs camera-reel-service --from-dir --object-metadata` against an
 offline source snapshot and original-object MIME JSONL inventory. It requires
 `CAMERA_REEL_IMPORT_API_URL` and the target's filename/MIME schema capabilities. It copies exact original/thumbnail bytes, refuses changed
@@ -245,7 +289,8 @@ Options of `run`:
 | `--statement-timeout DURATION` | Cancels a target statement after this long (default `30m`, `0s` never). The source extract stays open for the whole walk, so it runs with no statement, idle-in-transaction or transaction timeout, whatever the role or database sets. |
 | `--work-dir DIR` | Where batches, and a dry run's whole extracts, are staged (default: the system temp directory). |
 | `--skip-unconfigured` | Skips sources whose database variable is unset (with `all`). |
-| `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), required by runs of steps whose rows name blobs. |
+| `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), whose `contents` tree runs of steps whose rows name blobs check. |
+| `--content-dir DIR` | The node's content tree itself (default `STORAGE_CONTENT_DIR`), in place of `--storage-root`; an existing absolute directory. |
 
 A manifest that does not validate blocks only the runs that select it or run
 after it. `check` validates every manifest; with a source's variable set it compares

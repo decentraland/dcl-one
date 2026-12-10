@@ -125,9 +125,13 @@ pub(crate) mod support {
     }
     pub(crate) use require_test_db;
 
-    /// The transactions queued (not yet granted) on the store lock in `mode`
-    /// (`ShareLock` or `ExclusiveLock`) in `pool`'s database.
+    /// The transactions waiting for the store lock in `mode` (`ShareLock` or
+    /// `ExclusiveLock`) in `pool`'s database: queued for the shared side, trying
+    /// for the exclusive one (never queued).
     pub async fn store_lock_waiters(pool: &sqlx::PgPool, mode: &str) -> Vec<String> {
+        if mode == "ExclusiveLock" {
+            return crate::storage::gc::exclusive_store_lock_tries(pool).await;
+        }
         sqlx::query_scalar(
             "SELECT virtualtransaction FROM pg_locks \
              WHERE locktype = 'advisory' AND mode = $2 AND NOT granted \

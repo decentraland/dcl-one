@@ -58,6 +58,13 @@
   width: 258px;
 }
 
+/* A long label must not squeeze the chevron in the button's fixed width. */
+.hudCta svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
 /* Past the art's own width the art stays centred, the fill on either side. */
 @media (min-width: 1921px) {
   .banner[data-variant='web'] .art img {
