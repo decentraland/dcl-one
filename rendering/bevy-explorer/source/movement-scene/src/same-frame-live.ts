@@ -45,6 +45,15 @@ export function currentPhaseTick(): PhaseTick | null {
   return tick && tick.job > 0 && tick.frame === frame ? tick : null;
 }
 
+export function rejectDeferredPhase(tick: PhaseTick | null, guard: number): null {
+  if (tick?.deferred === 1) {
+    console.log('LOCOMOTION_PHASE_REJECT ' + JSON.stringify({
+      generation: tick.generation, frame: tick.frame, job: tick.job, edge: tick.edge, guard,
+    }));
+  }
+  return null;
+}
+
 let observedPulse: { frame: number, generation: number, job: number, downStamp: number, upStamp: number } | undefined;
 
 export function admissiblePhaseInput(previousHeld: boolean, held: boolean, step: number, advance: number): PhaseTick | null {
@@ -62,18 +71,19 @@ export function admissiblePhaseInput(previousHeld: boolean, held: boolean, step:
       Math.abs(step - advance) > 1e-6 || (tick.down !== 0 && tick.down !== 1) ||
       !Number.isFinite(tick.offsetLo) ||
       !Number.isFinite(tick.offsetHi) || tick.offsetLo < 0 || tick.offsetLo > tick.offsetHi ||
-      tick.offsetHi > step || tick.offsetHi - tick.offsetLo > 0.002) return null;
+      tick.offsetHi > step || tick.offsetHi - tick.offsetLo > 0.002) return rejectDeferredPhase(tick, 1);
   if (tick.pulseStartEdge !== 0) {
     const isDeferred = tick.deferred === 1;
     const pulse = isDeferred ? previous : observedPulse;
-    if (previousHeld || held || tick.down !== 0 || !pulse ||
-        (isDeferred && (down || up || pulse.frame + 1 !== tick.frame || pulse.job + 1 !== tick.job ||
-          pulse.generation !== tick.generation)) ||
-        tick.pulseStartEdge < 0 || tick.pulseStartEdge >= tick.edge ||
-        pulse.downStamp !== tick.pulseStartActionTimestamp || pulse.upStamp !== tick.actionTimestamp ||
-        !Number.isFinite(tick.pulseStartOffsetLo) || !Number.isFinite(tick.pulseStartOffsetHi) ||
-        tick.pulseStartOffsetLo < 0 || tick.pulseStartOffsetHi < tick.pulseStartOffsetLo ||
-        tick.pulseStartOffsetHi - tick.pulseStartOffsetLo > 0.002 || tick.pulseStartOffsetHi >= tick.offsetLo) return null;
+    const failures = (previousHeld || held || tick.down !== 0 || !pulse || (isDeferred && (down || up)) ? 2 : 0)
+      | (isDeferred && (pulse?.frame !== tick.frame - 1 || pulse?.job !== tick.job - 1 ||
+          pulse?.generation !== tick.generation) ? 4 : 0)
+      | (tick.pulseStartEdge < 0 || tick.pulseStartEdge >= tick.edge ||
+          pulse?.downStamp !== tick.pulseStartActionTimestamp || pulse?.upStamp !== tick.actionTimestamp ? 8 : 0)
+      | (!Number.isFinite(tick.pulseStartOffsetLo) || !Number.isFinite(tick.pulseStartOffsetHi) ||
+          tick.pulseStartOffsetLo < 0 || tick.pulseStartOffsetHi < tick.pulseStartOffsetLo ||
+          tick.pulseStartOffsetHi - tick.pulseStartOffsetLo > 0.002 || tick.pulseStartOffsetHi >= tick.offsetLo ? 16 : 0);
+    if (failures !== 0) return rejectDeferredPhase(tick, failures);
     return tick;
   }
   if (tick.deferred !== 0 || previousHeld === held || Boolean(tick.down) !== held) return null;

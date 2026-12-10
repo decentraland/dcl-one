@@ -100,11 +100,12 @@ if (exact !== undefined && !/^baf[a-z2-7]{56}$/.test(exact)) throw new Error('In
 function allowDiagnosticCandidate() {
   const file = join(scene, 'bin/game.js')
   const source = readFileSync(file, 'utf8')
-  const original = 'filter(t){return t.componentId>qd?!1:!!t},type:"renderer"'
-  const replacement = 'filter(t){return t.componentId>qd&&t.componentId!==253979806?!1:!!t},type:"renderer"'
-  if (source.split(original).length !== 2 || !/\bqd=2048\b/.test(source)) {
+  const renderer = [...source.matchAll(/filter\(t\)\{return t\.componentId>([A-Za-z][A-Za-z0-9]*)\?!1:!!t\},type:"renderer"/g)]
+  if (renderer.length !== 1 || !new RegExp(`\\b${renderer[0][1]}=2048\\b`).test(source)) {
     throw new Error('Expected the pinned renderer component filter exactly once')
   }
+  const [original, limit] = renderer[0]
+  const replacement = `filter(t){return t.componentId>${limit}&&t.componentId!==253979806?!1:!!t},type:"renderer"`
   writeFileSync(file, source.replace(original, replacement))
 }
 

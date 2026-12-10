@@ -17,6 +17,13 @@ const MAX_UNCERTAINTY: f64 = 0.002;
 const CLOCK_EPSILON: f64 = 1e-6;
 const SPEED_LIMIT: f64 = 8.001;
 
+fn failed_checks<const N: usize>(checks: [bool; N]) -> u32 {
+    checks
+        .into_iter()
+        .enumerate()
+        .fold(0, |mask, (bit, passed)| mask | (u32::from(!passed) << bit))
+}
+
 pub(crate) fn matches_portable(cid: &str, portable: bool) -> bool {
     cfg!(target_arch = "wasm32") && portable && EXACT_CONTROLLER == Some(cid)
 }
@@ -189,10 +196,18 @@ impl PhaseProbe {
     }
 
     pub(crate) fn route_late_pulse(&mut self, edge: RoutedEdge) {
-        if self.split.is_some()
-            && self.root.is_none_or(|root| root == edge.root)
-            && edge.pulse_start.is_some()
-        {
+        let failures = failed_checks([
+            self.split.is_some(),
+            self.root.is_none_or(|root| root == edge.root),
+            edge.pulse_start.is_some(),
+        ]);
+        latency_probe::mark(
+            "WebWLatePulseSeal",
+            edge.frame,
+            edge.edge,
+            [failures as f32, 0.0, 0.0],
+        );
+        if failures == 0 {
             self.pending_pulse = Some(PendingPulse {
                 edge,
                 confirmed_owner: false,
@@ -220,11 +235,22 @@ impl PhaseProbe {
             .as_mut()
             .filter(|pulse| pulse.edge.frame == frame)
         {
-            pulse.confirmed_owner = pulse.edge.root == root
-                && pulse.edge.generation == generation
-                && reply_frame == frame
-                && flat_scope_failures == 0
-                && requested.z.abs() <= 1e-5;
+            let failures = failed_checks([
+                pulse.edge.root == root,
+                pulse.edge.generation == generation,
+                reply_frame == frame,
+                flat_scope_failures == 0,
+                requested.z.abs() <= 1e-5,
+            ]);
+            pulse.confirmed_owner = failures == 0;
+            latency_probe::mark_detail(
+                "WebWLatePulseOwner",
+                frame,
+                pulse.edge.edge,
+                [failures as f32, flat_scope_failures as f32, requested.z],
+                json!({"root": root.to_bits(), "expectedRoot": pulse.edge.root.to_bits(),
+                    "generation": generation, "expectedGeneration": pulse.edge.generation, "replyFrame": reply_frame}),
+            );
         }
     }
 
@@ -235,23 +261,37 @@ impl PhaseProbe {
         first: WebKeyEdge,
         last: WebKeyEdge,
     ) {
-        let Some(pending) = self.pending_pulse.take() else {
+        let Some((pending, start)) = self.pending_pulse.take().and_then(|pending| {
+            let start = pending.edge.pulse_start?;
+            Some((pending, start))
+        }) else {
+            latency_probe::mark(
+                "WebWFollowingPromote",
+                frame,
+                last.source_seq,
+                [1.0, 0.0, 0.0],
+            );
             return;
         };
         let mut edge = pending.edge;
-        let Some(start) = edge.pulse_start else {
-            return;
-        };
-        if !pending.confirmed_owner
-            || edge.frame.checked_add(1) != Some(frame)
-            || self.last_dispatch != Some(edge.frame)
-            || first.source_seq != start.edge
-            || last.source_seq != edge.edge
-            || !first.held_after
-            || last.held_after
-            || (first.offset_lo_secs, first.offset_hi_secs) != (start.offset_lo, start.offset_hi)
-            || (last.offset_lo_secs, last.offset_hi_secs) != (edge.offset_lo, edge.offset_hi)
-        {
+        let failures = failed_checks([
+            true, // bit 0 is absence of a sealed pulse
+            pending.confirmed_owner,
+            edge.frame.checked_add(1) == Some(frame),
+            self.last_dispatch == Some(edge.frame),
+            first.source_seq == start.edge,
+            last.source_seq == edge.edge,
+            first.held_after && !last.held_after,
+            (first.offset_lo_secs, first.offset_hi_secs) == (start.offset_lo, start.offset_hi),
+            (last.offset_lo_secs, last.offset_hi_secs) == (edge.offset_lo, edge.offset_hi),
+        ]);
+        latency_probe::mark(
+            "WebWFollowingPromote",
+            frame,
+            last.source_seq,
+            [failures as f32, 0.0, 0.0],
+        );
+        if failures != 0 {
             return;
         }
         edge.frame = frame;
@@ -270,11 +310,22 @@ impl PhaseProbe {
         step: f64,
         allowed: bool,
     ) -> Option<Sent> {
-        self.split?;
-        if !allowed || !matches_portable(&context.hash, context.is_portable) {
-            return None;
+        let ready = failed_checks([
+            self.split.is_some(),
+            allowed,
+            matches_portable(&context.hash, context.is_portable),
+            self.root.is_none_or(|known| known == root),
+            self.in_flight.is_none(),
+        ]);
+        if let Some(edge) = self.routed.filter(|edge| edge.deferred) {
+            latency_probe::mark(
+                "WebWFollowingDispatch",
+                frame,
+                edge.edge,
+                [ready as f32, 0.0, 0.0],
+            );
         }
-        if self.root.is_some_and(|known| known != root) || self.in_flight.is_some() {
+        if ready != 0 {
             return None;
         }
         if let Some(old) = self.accepted.take() {
@@ -286,25 +337,23 @@ impl PhaseProbe {
             .checked_add(1)
             .filter(|seq| *seq <= i32::MAX as u32)?;
         let edge = self.routed.take().filter(|edge| {
-            edge.root == root
-                && edge.generation == context.start_tick
-                && edge.frame == frame
-                && edge.edge > 0
-                && edge.edge <= i32::MAX as u32
-                && edge.action_timestamp <= i32::MAX as u32
-                && self.last_dispatch.and_then(|last| last.checked_add(1)) == Some(frame)
-                && step.is_finite()
-                && step > 0.0
-                && step <= MAX_INTERVAL
-                && edge.step.is_finite()
-                && (edge.step - step).abs() <= CLOCK_EPSILON
-                && edge.offset_lo.is_finite()
-                && edge.offset_hi.is_finite()
-                && edge.offset_lo >= 0.0
-                && edge.offset_lo <= edge.offset_hi
-                && edge.offset_hi <= step
-                && edge.offset_hi - edge.offset_lo <= MAX_UNCERTAINTY
-                && edge.pulse_start.is_none_or(|start| {
+            let failures = failed_checks([
+                edge.root == root,
+                edge.generation == context.start_tick,
+                edge.frame == frame,
+                edge.edge > 0
+                    && edge.edge <= i32::MAX as u32
+                    && edge.action_timestamp <= i32::MAX as u32,
+                self.last_dispatch.and_then(|last| last.checked_add(1)) == Some(frame),
+                step.is_finite() && step > 0.0 && step <= MAX_INTERVAL,
+                edge.step.is_finite() && (edge.step - step).abs() <= CLOCK_EPSILON,
+                edge.offset_lo.is_finite()
+                    && edge.offset_hi.is_finite()
+                    && edge.offset_lo >= 0.0
+                    && edge.offset_lo <= edge.offset_hi
+                    && edge.offset_hi <= step
+                    && edge.offset_hi - edge.offset_lo <= MAX_UNCERTAINTY,
+                edge.pulse_start.is_none_or(|start| {
                     !edge.down
                         && start.edge > 0
                         && start.edge < edge.edge
@@ -315,7 +364,17 @@ impl PhaseProbe {
                         && start.offset_lo <= start.offset_hi
                         && start.offset_hi < edge.offset_lo
                         && start.offset_hi - start.offset_lo <= MAX_UNCERTAINTY
-                })
+                }),
+            ]);
+            if edge.deferred {
+                latency_probe::mark(
+                    "WebWFollowingWitness",
+                    frame,
+                    edge.edge,
+                    [failures as f32, 0.0, 0.0],
+                );
+            }
+            failures == 0
         });
         let sent = Sent {
             root,
@@ -479,9 +538,14 @@ impl PhaseProbe {
         if self.root != Some(root) {
             return;
         }
-        let Some(payload) = phase_ack_payload(message) else {
-            return;
-        };
+        let (stage, payload) =
+            if let Some(payload) = phase_payload(message, "LOCOMOTION_PHASE_REJECT ") {
+                ("WebWFollowingSdkGuard", payload)
+            } else if let Some(payload) = phase_ack_payload(message) {
+                ("PhaseAckObserved", payload)
+            } else {
+                return;
+            };
         let Some(job) = payload
             .get("job")
             .and_then(|job| job.as_u64())
@@ -489,7 +553,7 @@ impl PhaseProbe {
         else {
             return;
         };
-        latency_probe::mark_detail("PhaseAckObserved", frame, job, [0.0; 3], payload);
+        latency_probe::mark_detail(stage, frame, job, [0.0; 3], payload);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -600,13 +664,16 @@ impl PhaseProbe {
 }
 
 fn phase_ack_payload(message: &str) -> Option<serde_json::Value> {
-    const PREFIX: &str = "LOCOMOTION_PHASE_ACK ";
+    phase_payload(message, "LOCOMOTION_PHASE_ACK ")
+}
+
+fn phase_payload(message: &str, prefix: &str) -> Option<serde_json::Value> {
     let message = message.strip_prefix("LOG ").unwrap_or(message);
     // The QuickJS console quotes a string argument. The browser sandbox leaves it bare.
     let decoded;
     let message = if message
         .strip_prefix('"')
-        .is_some_and(|body| body.starts_with(PREFIX))
+        .is_some_and(|body| body.starts_with(prefix))
     {
         decoded = serde_json::from_str::<String>(message).ok()?;
         decoded.as_str()
@@ -614,7 +681,7 @@ fn phase_ack_payload(message: &str) -> Option<serde_json::Value> {
         message
     };
     let body = message
-        .strip_prefix(PREFIX)
+        .strip_prefix(prefix)
         .filter(|body| body.len() <= 512)?;
     serde_json::from_str(body).ok()
 }

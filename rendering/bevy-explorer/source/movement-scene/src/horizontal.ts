@@ -15,7 +15,7 @@ import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndT
 import { NO_SLOPE, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
-import { acceptedPhaseAck, admissiblePhaseInput, currentPhaseTick, publishPhaseCandidate, type CandidateIdentity } from './same-frame-live';
+import { acceptedPhaseAck, admissiblePhaseInput, currentPhaseTick, publishPhaseCandidate, rejectDeferredPhase, type CandidateIdentity } from './same-frame-live';
 import { settings } from './settings';
 import { turnToward } from './turn';
 
@@ -289,7 +289,7 @@ export function updateHorizontalVelocity() {
     Math.abs(state.vx) <= 1e-5 && Math.abs(fwd.x) <= 1e-5 && fwd.z >= 1 - 1e-6 &&
     prevInput.x === 0 && input.x === 0 && (prevInput.z === 0 || prevInput.z === 1) &&
     (input.z === 0 || input.z === 1) && input.limit === jogSpeed && prevInput.limit === jogSpeed
-    ? admissiblePhaseInput(prevInput.z === 1, input.z === 1, frameTime, tickAdvance) : null;
+    ? admissiblePhaseInput(prevInput.z === 1, input.z === 1, frameTime, tickAdvance) : rejectDeferredPhase(currentPhaseTick(), 32);
   if (phase) {
     const split = { ...state };
     let distance: number;

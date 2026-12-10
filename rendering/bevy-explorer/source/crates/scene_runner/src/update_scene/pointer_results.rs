@@ -1970,6 +1970,21 @@ fn send_action_events(
     }
 
     // send events to scene roots
+    use common::same_frame_key::WebKeyPhase;
+    let keyboard = key.as_deref().filter(|key| key.frame == frame.0);
+    if let Some((probe, keys)) = phase_probe.as_deref_mut().zip(keyboard) {
+        if let (WebKeyPhase::Following, Some(first), Some(last)) =
+            (keys.phase, keys.pulse_start, keys.edge)
+        {
+            let no_actions = events_and_consumers.is_empty();
+            let has_player = player.single().is_ok();
+            let failures = u32::from(!no_actions) | (u32::from(!has_player) << 1);
+            common::latency_probe::mark("WebWFollowingSender", frame.0, last.source_seq, [failures as f32, 0.0, 0.0]);
+            if failures == 0 {
+                probe.promote_pulse(frame.0, keys.step_secs, first, last);
+            }
+        }
+    }
     if events_and_consumers.is_empty() {
         return;
     }
@@ -1978,25 +1993,18 @@ fn send_action_events(
         return;
     };
     let containing_scenes = containing_scenes.get_area(player, PARCEL_SIZE);
-    use common::same_frame_key::WebKeyPhase;
-    let keyboard = key.as_deref().filter(|key| key.frame == frame.0);
-    if let Some((probe, keys)) = phase_probe.as_deref_mut().zip(keyboard) {
-        if let (WebKeyPhase::Following, Some(first), Some(last)) = (keys.phase, keys.pulse_start, keys.edge) {
-            if events_and_consumers.is_empty() {
-                probe.promote_pulse(frame.0, keys.step_secs, first, last);
-            }
-        }
+    let forward_count = events_and_consumers.iter()
+        .filter(|(_, button, _)| *button == InputAction::IaForward)
+        .count();
+    if let Some(keys) = keyboard.filter(|key| key.phase == WebKeyPhase::AfterCutoff) {
+        let failures = u32::from(forward_count != 2);
+        common::latency_probe::mark("WebWLateInputActions", frame.0, keys.edge.map_or(0, |edge| edge.source_seq),
+            [failures as f32, forward_count as f32, containing_scenes.len() as f32]);
     }
     let accepted_key = keyboard
         .filter(|key| key.phase != WebKeyPhase::Following)
         .filter(|key| key.edge.is_some())
-        .filter(|key| {
-            let forward_count = events_and_consumers
-                .iter()
-                .filter(|(_, button, _)| *button == InputAction::IaForward)
-                .count();
-            forward_count == 1 + usize::from(key.pulse_start.is_some())
-        });
+        .filter(|key| forward_count == 1 + usize::from(key.pulse_start.is_some()));
 
     for (entity, mut context, _) in scenes
         .iter_mut()
@@ -2030,13 +2038,17 @@ fn send_action_events(
                 };
                 let Some(last) = keys.edge else { continue };
                 let down = pet == PointerEventType::PetDown;
-                if keys.pulse_start.is_some() && maybe_consumer.is_some() {
-                    continue;
-                }
-                if down && !input_mgr.check_priority(
+                let consumed = keys.pulse_start.is_some() && maybe_consumer.is_some();
+                let priority_rejects = down && !input_mgr.check_priority(
                     &common::inputs::InputIdentifier::Key(bevy::input::keyboard::KeyCode::KeyW),
                     InputPriority::Scene,
-                ) {
+                );
+                if keys.phase == WebKeyPhase::AfterCutoff {
+                    let failures = u32::from(consumed) | (u32::from(priority_rejects) << 1);
+                    common::latency_probe::mark("WebWLateActionRoute", frame.0, last.source_seq,
+                        [failures as f32, u32::from(down) as f32, action_timestamp as f32]);
+                }
+                if consumed || priority_rejects {
                     continue;
                 }
                 if let (true, Some(first)) = (down, keys.pulse_start) {
