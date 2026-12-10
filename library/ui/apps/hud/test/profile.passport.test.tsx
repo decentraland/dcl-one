@@ -321,6 +321,13 @@ describe('profile passport', () => {
     expect(screen.queryByAltText('Badge 9')).not.toBeInTheDocument()
   })
 
+  it('the read-only field grid has its own class, apart from the edit form\'s grid', () => {
+    render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    const grid = screen.getByText('Gender').closest('div')!.parentElement!
+    expect(grid.className).toMatch(/infoGrid/)
+    expect(grid.className).not.toMatch(/_fields_/)
+  })
+
   it('an About Me field shows its mark, and a link its chip mark', () => {
     render(<ProfilePassport profile={{ ...profile, info: { country: 'Argentina' }, links: [{ title: 'Site', url: 'https://example.com' }] }} onClose={vi.fn()} />)
     expect(screen.getByText('Country').querySelector('svg')).not.toBeNull()

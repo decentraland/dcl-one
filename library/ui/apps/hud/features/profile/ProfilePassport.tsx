@@ -31,7 +31,8 @@ import {
   ShopCardPrice,
   Spinner,
   Tooltip,
-  type FriendCTALabels
+  type FriendCTALabels,
+  type IconProps
 } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Avatar, BlockUserIcon, Check, ColorPicker, ContextMenu, ControlButton, Copy, Icon, Kebab, Message, Pencil, ReportFlag, Search, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
@@ -77,11 +78,11 @@ const NAME_COLOR_PRESETS = [
 ] as const
 
 const COPIED_MS = 1600
-/** The Overview's badge row is one line: nine 86px badges fill the card. The Badges tab lists them all. */
+/** Nine 86px badges are what one row of the card holds; the row never wraps, since the Badges tab lists them all. */
 const OVERVIEW_BADGES = 9
 
-// The mark before each About Me field's label.
-const FIELD_ICONS: Record<keyof ProfileInfo, typeof ProfileGender> = {
+// Keyed by every ProfileInfo field, so a field added later does not compile until it has a mark.
+const FIELD_ICONS: Record<keyof ProfileInfo, React.ComponentType<IconProps>> = {
   gender: ProfileGender,
   birthdate: ProfileBirthday,
   pronouns: ProfilePronouns,
@@ -857,7 +858,7 @@ export function ProfilePassport({
                   </div>
                   <p className={profile.description ? styles.about : `${styles.about} ${styles.aboutNone}`}>{profile.description || (canEdit ? 'No intro.' : '')}</p>
                   {fields.length > 0 && (
-                    <div className={styles.fields}>
+                    <div className={styles.infoGrid}>
                       {fields.map(({ key, label }) => {
                         const FieldIcon = FIELD_ICONS[key]
                         return (

@@ -817,7 +817,9 @@ async fn fold_registry_data(
 /// same pass loop. A row another process's fold moves or deletes while it runs is
 /// re-read and skipped: a moved row no longer joins the log the statement
 /// read. A row whose log has no positive time keeps what it has, and the
-/// reader takes the log. Returns the rows filled.
+/// reader takes the log, until a run after the log's time is set fills it: a
+/// row the fold stored with time `0` is matched as well as one whose stored
+/// time is for another block. Returns the rows filled.
 pub(super) async fn fill_land_data_times(pool: &PgPool) -> anyhow::Result<u64> {
     Ok(sqlx::query(FILL_LAND_DATA_TIMES_SQL)
         .execute(pool)
@@ -830,7 +832,8 @@ const FILL_LAND_DATA_TIMES_SQL: &str = "UPDATE shop.land_data d \
     SET updated_time = e.block_time, updated_time_block = d.updated_block \
     FROM shop.nft_event e \
     WHERE e.network = 'ethereum' AND e.block_number = d.updated_block AND e.log_index = d.updated_log \
-      AND e.block_time > 0 AND d.updated_time_block IS DISTINCT FROM d.updated_block";
+      AND e.block_time > 0 \
+      AND (d.updated_time_block IS DISTINCT FROM d.updated_block OR d.updated_time <= 0)";
 
 /// A catalogue collection the walk may take in.
 #[derive(Clone, Debug)]

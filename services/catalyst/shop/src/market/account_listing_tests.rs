@@ -1322,13 +1322,14 @@ async fn a_transaction_past_the_capture_bound_marks_its_network_dirty() {
     db.drop().await;
 }
 
-/// The LAND rights time fill writes at most
-/// [`crate::land_authz::indexer::TOKEN_TIME_FILL_BATCH`] rights a statement,
-/// each statement its own transaction, and changes no column the listing
-/// reads. With the capture on, 5,000 rights filled in batches leave Ethereum
-/// clean, with no overflow.
+/// The LAND rights time fill changes no column the listing reads, so the
+/// capture records none of its updates, at any batch size: with the capture
+/// on, 5,000 rights filled leave Ethereum clean, with no overflow. What
+/// bounds a statement is the walk's batch size (here 6 batches of
+/// [`crate::land_authz::indexer::TOKEN_TIME_FILL_BATCH`] keys), which the
+/// land-authz fill tests pin; the capture does not.
 #[tokio::test]
-async fn the_land_rights_time_fill_stays_within_the_capture_bound() {
+async fn the_land_rights_time_fill_leaves_the_account_listing_clean() {
     let Some(db) = OwnDb::create("account_land_time_fill").await else {
         return;
     };
