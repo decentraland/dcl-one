@@ -93,7 +93,7 @@ import { trustedCreditsManager, type TrustedManager } from './config'
 import { cartOwed, createLedger, partOver, planOver, STORAGE_REFUSED, type CartSplitPart, type CartSplitPartView, type CartSplitReceipt, type CartSplitRecord, type OperationRecord } from './ledger'
 import { readShellBalance, signedInBuyer } from './balance'
 import { createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_REST_CANCELLED_PART, MANA_REST_UNHELD_PART, noManaSpent, type ManaQuoted, type ManaSale } from './manaFlow'
-import { seesCartSplit, seesMana, seesSplit } from './manaGate'
+import { mayHoldMana, seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
 import type { ShellCommerceAnalytics } from '@explorer-core/features/shop/commerceAnalytics'
 import { createPurchaseAnalytics } from './purchaseAnalytics'
@@ -1938,20 +1938,24 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const readQuote = async (op: Operation, login: StoredLogin, buyer: string, kind: ShopWalletKind, req: ShopBuyRequest): Promise<Quote | string> => {
     const c = confirmedClient(loginKey(login))
     await svc.primeFlags().catch(() => {})
-    // MANA is offered, for one item or a cart, to whoever the one MANA rule shows it to (./manaGate).
-    const manaOffered = seesMana({ flag: svc.manaInWorld(), wallet: kind })
+    // MANA is offered, for one item or a cart, to whoever the one MANA rule shows it to (./manaGate): a web3 wallet, or a
+    // managed account holding MANA, so a managed account's MANA is read before it is known.
+    const manaReadable = mayHoldMana({ flag: svc.manaInWorld(), wallet: kind })
     let creditsUnread: unknown = null
-    const [listings, balance, manaBalance] = await Promise.all([
+    const [listings, balance, manaHeld] = await Promise.all([
       Promise.all(req.items.map((l) => svc.fetchItem(l.contract, l.itemId, c))),
-      // Where MANA may pay, an unread Credits balance doesn't stop the purchase: the Credits row says it can't pay.
-      manaOffered
+      // Where MANA may pay, an unread Credits balance doesn't stop the purchase: the Credits row says it can't pay (and a
+      // managed account that turns out to hold no MANA fails on it below, as before).
+      manaReadable
         ? svc.balance(buyer, c).catch((e: unknown) => {
             creditsUnread = e
             return null
           })
         : svc.balance(buyer, c),
-      manaOffered ? manaFlow.readManaInTime(buyer) : Promise.resolve(null)
+      manaReadable ? manaFlow.readManaInTime(buyer) : Promise.resolve(null)
     ])
+    const manaOffered = seesMana({ flag: svc.manaInWorld(), wallet: kind, holdsMana: manaHeld != null && manaHeld > 0n })
+    const manaBalance = manaOffered ? manaHeld : null
     // One item is "this item"; in a cart, each is named.
     const single = req.items.length === 1
     const named = (i: number): string => (single ? 'This item' : listings[i]?.name || 'One of these items')
@@ -2700,7 +2704,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       return
     }
     try {
-      // The wallet's selected account, before anything is reserved: MANA, paid alone or with Credits, is a web3 wallet's.
+      // The wallet's selected account, before anything is reserved: MANA, paid alone or with Credits, is signed by the buyer's
+      // own account (a web3 wallet's, or a managed account's in-app signer, which names its own).
       await assertWalletAccount(wallet, quote.buyer, method === 'credits' ? quote.kind === 'web3' : true)
     } catch (e) {
       if (op.state !== 'reviewing' || !slot.holds(op)) return
@@ -3590,8 +3595,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const canPay = wallet != null && deps.wallet?.provider(buyer) != null && !!login.identity.ephemeralIdentity.privateKey
     const marketplace = canPay && wallet === 'web3' && deps.wallet?.marketplace?.(buyer) === true
     const namesMode = canPay ? nameSession()?.mode : undefined
-    // What the HUD shows of MANA (the MANA equivalent of a price) follows the same rule as the purchase (./manaGate).
+    // What the HUD shows of MANA (the MANA equivalent of a price) follows the same rule as the purchase (./manaGate): a web3
+    // wallet always, a managed account while the header's MANA is above zero (`manaWhenHeld`).
     const mana = canPay && seesMana({ flag: svc.manaInWorld(), wallet })
+    const manaWhenHeld = canPay && wallet === 'managed' && mayHoldMana({ flag: svc.manaInWorld(), wallet })
     return {
       v: SHOP_PROTOCOL,
       buyer,
@@ -3600,6 +3607,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       marketplace,
       ...(namesMode ? { namesMode } : {}),
       ...(mana ? { mana: true } : {}),
+      ...(manaWhenHeld ? { manaWhenHeld: true } : {}),
       ...(canPay ? {} : { reason: 'noWallet' as const }),
       codedErrors: true,
       // A cart's parts are delivered with their receipts, and their acknowledgements taken, whatever the rollout says now: one
@@ -3636,14 +3644,16 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   /**
    * The Shop header's MANA (ShopBalanceParams' `mana: true`): a self-custody wallet's buyer is told the MANA they hold, on
    * the chain the Shop settles on and on Ethereum (a NAME's currency), read from the chain whether or not MANA pays here
-   * yet (capabilities' `mana`, behind its flag) or this page may send a NAME's registration; the header shows a balance
-   * only while it holds some. No Credits read: the header reads them apart, so neither waits on nor fails with the other.
-   * A read that fails or is late shows none.
+   * yet (capabilities' `mana`, behind its flag) or this page may send a NAME's registration; a managed account the MANA it
+   * holds on the chain the Shop settles on (the only one it pays on, without gas), which also decides whether it is shown
+   * MANA (capabilities' `manaWhenHeld`). The header shows a balance only while it holds some. No Credits read: the header
+   * reads them apart, so neither waits on nor fails with the other. A read that fails or is late shows none.
    */
   const headerMana = async (buyer: string): Promise<ShopManaBalance> => {
-    const web3 = deps.wallet?.kind(buyer) === 'web3'
+    const kind = deps.wallet?.kind(buyer)
+    const web3 = kind === 'web3'
     const [mana, ethereumMana] = await Promise.all([
-      web3 ? manaFlow.readManaInTime(buyer) : null,
+      web3 || kind === 'managed' ? manaFlow.readManaInTime(buyer) : null,
       web3 ? manaFlow.readManaInTime(buyer, ethereumChainId()) : null
     ])
     return { v: SHOP_PROTOCOL, ...(mana != null ? { mana: mana.toString() } : {}), ...(ethereumMana != null ? { ethereumMana: ethereumMana.toString() } : {}) }

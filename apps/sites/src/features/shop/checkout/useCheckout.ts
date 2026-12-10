@@ -11,9 +11,9 @@ import { useCartRevalidation } from "../cart/revalidate";
 import { checkoutSummary, type CheckoutSummary } from "@shop/cart/machine";
 import { useCart, useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/shop/wallet-account";
 import { offerQuote, type CartLine, type PurchaseOffer, type PurchaseState } from "@shop/model/purchase";
-import { PAYMENT_METHODS, type Eligibility, type PaymentMethod, type Session } from "@shop/model/settlement";
+import { offersMana, PAYMENT_METHODS, type Eligibility, type PaymentMethod, type Session } from "@shop/model/settlement";
 import { outageText } from "@shop/payment/copy";
-import { presentPayment, presentUnpriced, type PaymentPresentation } from "@shop/payment/present";
+import { presentPayment, presentUnpriced, shownRule, type PaymentPresentation } from "@shop/payment/present";
 import { ruleFor } from "@shop/payment/rule";
 import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
@@ -77,7 +77,7 @@ function pricedTermsOf(line: CartLine | undefined, offer: PurchaseOffer | null |
   if (!line) return "missing";
   const quote = offer ? offerQuote(offer, method) : null;
   const price = !quote ? "none" : quote.method === "credits" ? `credits:${quote.quoted}` : `mana:${quote.amount}`;
-  const refusal = partitionCart([{ line: { ...line, method }, offer: offer ?? null }], session).refused[0]?.code ?? "sellable";
+  const refusal = partitionCart([{ line: { ...line, method }, offer: offer ?? null }], session, { everyMethod: true }).refused[0]?.code ?? "sellable";
   return [line.quantity, method, price, refusal].join("|");
 }
 
@@ -230,7 +230,8 @@ export function useCheckout(
   const lines = useMemo(() => (heldBack.length ? allLines.filter((l) => !heldBack.includes(l.id)) : allLines), [allLines, heldBack]);
 
   const balanceQuery = useBalance(account);
-  const manaQuery = useManaBalance(session.kind === "web3" ? account : null, settlementChainId());
+  // A web3 wallet's MANA, or a web2 account's: the account that holds MANA is offered it (offersMana).
+  const manaQuery = useManaBalance(session.kind !== "signedOut" ? account : null, settlementChainId());
   const balance = balanceQuery.data;
   const manaBalance = manaQuery.data ?? null;
 
@@ -261,7 +262,7 @@ export function useCheckout(
       out[line.id] = offer
         ? presentPayment(offer, session, { creditsBalance: balance?.balanceCents ?? null, manaBalance: manaBalance as ManaWei | null, split, report: () => {} })
         : unpriced
-          ? presentUnpriced(lineRule(line, session))
+          ? presentUnpriced(shownRule(lineRule(line, session), session, manaBalance as ManaWei | null))
           : null;
     }
     return out;
@@ -331,9 +332,10 @@ export function useCheckout(
   }, [attempts]);
   const walletKind = wallet.host?.walletKind ?? null;
 
+  // A MANA group this buyer can't pay: no web3 wallet and no MANA held in the account.
   const walletNeededKeys = useMemo(
-    () => (session.kind === "web3" ? [] : (partition?.groups ?? []).filter((g) => g.key.method === "mana").map((g) => g.keyId)),
-    [partition, session.kind],
+    () => (offersMana(session, manaBalance) ? [] : (partition?.groups ?? []).filter((g) => g.key.method === "mana").map((g) => g.keyId)),
+    [partition, session, manaBalance],
   );
 
   const blocks = useMemo(() => {

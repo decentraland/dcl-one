@@ -478,7 +478,8 @@ export default function ItemDetail() {
   const creditsBalance = creditsQ.data ? balanceCents(creditsQ.data) : null;
   const manaChain = (offer ? offerSettlementKey(offer, "mana")?.chainId : null) ?? current.chainId;
   // The checkout's own read (one key, one cache): Buy now's dialog and the cart then show it without asking again.
-  const manaQ = useManaBalance(session.kind === "web3" ? account : null, manaChain);
+  // A web2 account's too: one that holds MANA is offered it (offersMana).
+  const manaQ = useManaBalance(session.kind !== "signedOut" ? account : null, manaChain);
   const manaBalance = manaQ.data != null ? (manaQ.data as ManaWei) : null;
 
   const urnForTraits = shownMeta?.urn ?? current.urn ?? (isPolygon(current.chainId) ? itemUrn(current) : null);

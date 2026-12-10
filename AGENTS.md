@@ -144,7 +144,10 @@ Code that serves none of these deliverables is removed, not kept for reference:
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
   follows `docs/web-app-standards.md` and `docs/ui-standards.md`.
 - Credits are the main payment option, and a card shows only its Credits price; logged-in web3 wallets can also
-  pay in MANA, offered on the item page and at checkout.
+  pay in MANA, offered on the item page and at checkout, and so can a web2 (managed) account while it holds MANA on
+  Polygon, where its in-app signer signs the relayed payment with no gas (`Session::pays_mana_on` in
+  `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in `library/shop/model/settlement.ts` for what a buyer is
+  shown, the same in the web Shop and the in-world Shop). Credits and MANA together stay a web3 wallet's.
 - LAND and every secondary sale are MANA-only.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient.
 

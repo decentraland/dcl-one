@@ -394,7 +394,12 @@ fn the_derived_table_matches_the_confirmed_rule() {
                     ) | (AssetKind::Name, SaleKind::PrimaryNameRegistration)
                 );
                 if eligible {
-                    let want = if session.has_wallet() {
+                    // MANA second where the session can pay it: a web3 wallet, or a web2
+                    // account on a gasless (Polygon) settlement.
+                    let mana_chain = line
+                        .venue(Mana)
+                        .map_or(line.asset().chain_id, |venue| venue.chain_id);
+                    let want = if session.pays_mana_on(mana_chain) {
                         vec![Credits, Mana]
                     } else {
                         vec![Credits]
@@ -2286,8 +2291,13 @@ fn a_cart_never_reroutes_a_line() {
     };
     *price = ManaWei::ZERO;
     let free = derive(free);
+    // A web2 account pays MANA alone on this Polygon mint (a relayed payment), in a group of its own.
+    let web2_mana = priced(&[cart(web2_primary.clone(), Mana)]).unwrap();
+    assert_eq!(web2_mana[0].key.method, Mana);
+    // A session that can't pay MANA (signed out) is refused it, never moved to Credits.
+    let signed_out_primary = derive(store_mint_facts(&b, Session::SignedOut, ItemKind::Wearable));
     let refused = priced(&[
-        cart(web2_primary.clone(), Mana),
+        cart(signed_out_primary, Mana),
         cart(web2_primary.clone(), Credits),
         cart(free, Credits),
     ])
