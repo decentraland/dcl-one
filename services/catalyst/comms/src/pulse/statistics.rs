@@ -235,6 +235,7 @@ impl Statistics {
             peers: self.peers.values().cloned().collect(),
             islands: self.islands.clone(),
             discovery: self.discovery.clone(),
+            ..Snapshot::default()
         }
     }
     pub fn topology(&mut self, bytes: Vec<u8>) {
@@ -255,6 +256,17 @@ fn change_bytes(change: &Change) -> usize {
         Change::Peer(peer) => peer.address.len() + 64,
         Change::Remove(address) => address.len(),
         Change::Islands(bytes) | Change::Discovery(bytes) => bytes.len(),
+        Change::Members {
+            upserts, removes, ..
+        } => {
+            upserts
+                .iter()
+                .map(|member| {
+                    member.wallet.len() + member.realm.as_ref().map_or(0, String::len) + 96
+                })
+                .sum::<usize>()
+                + removes.iter().map(String::len).sum::<usize>()
+        }
     }
 }
 #[cfg(test)]
@@ -851,7 +863,8 @@ mod tests {
             Snapshot {
                 peers: vec![],
                 islands: vec![1, 2, 3],
-                discovery: vec![4, 5]
+                discovery: vec![4, 5],
+                ..Default::default()
             }
         );
     }

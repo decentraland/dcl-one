@@ -1,6 +1,8 @@
 //! Read-only statistics projections from complete Pulse snapshots.
 use crate::gatekeeper::bus::{NatsBus, NatsSubscription};
-use crate::protocol::bus::statistics::{Assembler, Change, SNAPSHOTS_SUBJECT, Snapshot, Update};
+use crate::protocol::bus::statistics::{
+    Assembler, Change, Member, SNAPSHOTS_SUBJECT, Snapshot, Update,
+};
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,6 +25,7 @@ struct Replica {
     revision: u64,
     gap: bool,
     peer_indexes: HashMap<String, usize>,
+    member_indexes: HashMap<String, usize>,
 }
 impl Replica {
     fn index_peers(&mut self, state: &Snapshot) {
@@ -32,6 +35,35 @@ impl Replica {
             self.peer_indexes
                 .entry(peer.address.clone())
                 .or_insert(index);
+        }
+    }
+    /// A snapshot carries one record per wallet (`Update::valid` refuses duplicates).
+    fn index_members(&mut self, state: &Snapshot) {
+        self.member_indexes.clear();
+        for (index, member) in state.members.iter().enumerate() {
+            self.member_indexes.insert(member.wallet.clone(), index);
+        }
+    }
+    /// Removals first, then upserts; a change never names one wallet in both lists.
+    /// A removal moves the last record into the freed slot, so member order is not stable.
+    fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
+        for wallet in removes {
+            let Some(index) = self.member_indexes.remove(wallet) else {
+                continue;
+            };
+            state.members.swap_remove(index);
+            if let Some(moved) = state.members.get(index) {
+                self.member_indexes.insert(moved.wallet.clone(), index);
+            }
+        }
+        for member in upserts {
+            if let Some(&index) = self.member_indexes.get(&member.wallet) {
+                state.members[index] = member;
+            } else {
+                self.member_indexes
+                    .insert(member.wallet.clone(), state.members.len());
+                state.members.push(member);
+            }
         }
     }
 }
@@ -74,6 +106,7 @@ impl Reader {
                             return;
                         }
                         replica.index_peers(&state);
+                        replica.index_members(&state);
                         *reader.visible.write() = Arc::new(state);
                         replica.producer = Some(producer);
                         replica.revision = revision;
@@ -114,6 +147,14 @@ impl Reader {
                             }
                             Change::Islands(bytes) => state.islands = bytes,
                             Change::Discovery(bytes) => state.discovery = bytes,
+                            Change::Members {
+                                taken_at_ms,
+                                upserts,
+                                removes,
+                            } => {
+                                replica.apply_members(state, upserts, &removes);
+                                state.taken_at_ms = taken_at_ms;
+                            }
                         }
                         replica.revision = revision;
                     }

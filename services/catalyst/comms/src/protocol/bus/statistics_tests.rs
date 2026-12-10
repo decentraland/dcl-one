@@ -144,6 +144,7 @@ fn snapshot(count: usize) -> Snapshot {
             .collect(),
         islands: vec![],
         discovery: vec![],
+        ..Default::default()
     }
 }
 #[test]
@@ -291,4 +292,217 @@ fn statistics_snapshot_retains_nonfinite_and_signed_zero_bits() {
         decoded.peers[0].position.map(f64::to_bits),
         view.peers[0].position.map(f64::to_bits)
     );
+}
+
+fn wallet(i: u32) -> String {
+    format!("0x{i:040x}")
+}
+fn member(i: u32) -> Member {
+    Member {
+        wallet: wallet(i),
+        realm: Some("main".into()),
+        position: [-0.01 + f64::from(i), 1.25, 16.5],
+        parcel: Some((i32::try_from(i).unwrap() - 150, 3)),
+        updated_ms: 1_700_000_000_000 + i64::from(i),
+    }
+}
+fn members(count: usize) -> Vec<Member> {
+    (0..u32::try_from(count).unwrap()).map(member).collect()
+}
+fn with_members(count: usize) -> Snapshot {
+    Snapshot {
+        members: members(count),
+        taken_at_ms: 1_700_000_000_500,
+        ..Default::default()
+    }
+}
+fn members_change(upserts: Vec<Member>, removes: Vec<String>) -> Update {
+    Update::Change {
+        revision: 2,
+        change: Change::Members {
+            taken_at_ms: 1_700_000_001_000,
+            upserts,
+            removes,
+        },
+    }
+}
+fn snapshot_update(state: Snapshot) -> Update {
+    Update::Snapshot { revision: 1, state }
+}
+/// Send `first` then `second` as one producer; the second is what the reader would apply.
+fn deliver(first: &Update, second: &Update) -> Option<Update> {
+    let producer = uuid::Uuid::new_v4();
+    let mut assembler = Assembler::default();
+    let now = std::time::Instant::now();
+    for frame in Frames::new(first, producer, 1, MAX_FRAME_BYTES).unwrap() {
+        assembler.receive_update(&frame, now);
+    }
+    let mut out = None;
+    for frame in Frames::new(second, producer, 2, MAX_FRAME_BYTES).unwrap() {
+        out = assembler.receive_update(&frame, now);
+    }
+    out.map(|(_, update)| update)
+}
+
+#[test]
+fn members_roundtrip_through_frames_and_assembler_with_exact_float_bits() {
+    let mut state = with_members(3);
+    state.members[0].position = [f64::MAX, -0.0, 1e-300];
+    state.members[1].realm = None;
+    state.members[1].parcel = None;
+    let snapshot = snapshot_update(state.clone());
+    let change = members_change(vec![member(7), member(1)], vec![wallet(2), wallet(0)]);
+    let Some(Update::Snapshot { state: decoded, .. }) =
+        deliver(&snapshot, &snapshot_update(state.clone()))
+    else {
+        panic!("snapshot refused")
+    };
+    assert_eq!(decoded, state);
+    assert_eq!(
+        decoded.members[0].position.map(f64::to_bits),
+        state.members[0].position.map(f64::to_bits)
+    );
+    assert_eq!(deliver(&snapshot, &change), Some(change));
+}
+
+#[test]
+fn a_5000_member_checkpoint_transfers_in_chunks() {
+    let expected = with_members(5000);
+    let update = snapshot_update(expected.clone());
+    for limit in [1024, MAX_FRAME_BYTES] {
+        let producer = uuid::Uuid::new_v4();
+        let frames: Vec<_> = Frames::new(&update, producer, 1, limit).unwrap().collect();
+        assert!(frames.len() > 1, "a 5,000-member checkpoint is chunked");
+        assert!(frames.iter().all(|frame| frame.len() <= limit));
+        let mut assembler = Assembler::default();
+        let now = std::time::Instant::now();
+        for frame in &frames[..frames.len() - 1] {
+            assert!(assembler.receive_update(frame, now).is_none());
+        }
+        let (_, received) = assembler
+            .receive_update(frames.last().unwrap(), now)
+            .expect("complete checkpoint");
+        assert_eq!(received, update);
+    }
+}
+
+#[test]
+fn a_snapshot_from_a_producer_without_members_decodes_with_none() {
+    let old = r#"{"Snapshot":{"revision":3,"state":{"peers":[],"islands":[],"discovery":[]}}}"#;
+    let Update::Snapshot { revision, state } = serde_json::from_str(old).unwrap() else {
+        panic!()
+    };
+    assert_eq!(revision, 3);
+    assert!(state.members.is_empty());
+    assert_eq!(state.taken_at_ms, 0);
+    assert_eq!(state, Snapshot::default());
+}
+
+#[test]
+fn wallets_must_be_canonical_lower_case() {
+    let good = member(1);
+    assert!(good.valid());
+    let bad = |wallet: &str| {
+        let mut m = good.clone();
+        m.wallet = wallet.into();
+        m
+    };
+    for wallet in [
+        "0x00000000000000000000000000000000000000AB",
+        "0X00000000000000000000000000000000000000ab",
+        "00000000000000000000000000000000000000ab",
+        "0x00000000000000000000000000000000000000a",
+        "0x00000000000000000000000000000000000000abc",
+        "0x0000000000000000000000000000000000000zzz",
+        "",
+    ] {
+        assert!(!bad(wallet).valid(), "{wallet}");
+        assert!(
+            !snapshot_update(Snapshot {
+                members: vec![bad(wallet)],
+                ..Default::default()
+            })
+            .valid()
+        );
+        assert!(!members_change(vec![bad(wallet)], vec![]).valid());
+        assert!(!members_change(vec![], vec![wallet.into()]).valid());
+    }
+}
+
+#[test]
+fn duplicate_wallets_and_upsert_with_remove_are_refused() {
+    let mut twice = members(2);
+    twice[1].wallet = twice[0].wallet.clone();
+    assert!(
+        !snapshot_update(Snapshot {
+            members: twice.clone(),
+            ..Default::default()
+        })
+        .valid()
+    );
+    assert!(!members_change(twice, vec![]).valid());
+    assert!(!members_change(vec![], vec![wallet(1), wallet(1)]).valid());
+    assert!(!members_change(vec![member(1)], vec![wallet(1)]).valid());
+    assert!(members_change(vec![member(1)], vec![wallet(2)]).valid());
+    assert!(members_change(vec![], vec![]).valid());
+}
+
+#[test]
+fn realms_must_be_non_empty_and_within_the_handshake_limit() {
+    use crate::pulse::hardening::DEFAULT_MAX_REALM_LENGTH;
+    let with_realm = |realm: Option<String>| Member { realm, ..member(1) };
+    assert!(with_realm(None).valid());
+    assert!(with_realm(Some("main".into())).valid());
+    assert!(with_realm(Some("r".repeat(DEFAULT_MAX_REALM_LENGTH))).valid());
+    assert!(!with_realm(Some(String::new())).valid());
+    assert!(!with_realm(Some("r".repeat(DEFAULT_MAX_REALM_LENGTH + 1))).valid());
+    // The handshake counts UTF-16 code units: 128 astral characters are 256 units.
+    assert!(!with_realm(Some("\u{1F600}".repeat(128))).valid());
+    assert!(with_realm(Some("\u{1F600}".repeat(127))).valid());
+}
+
+#[test]
+fn positions_must_be_finite() {
+    for axis in 0..3 {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut m = member(1);
+            m.position[axis] = value;
+            assert!(!m.valid());
+            assert!(
+                !snapshot_update(Snapshot {
+                    members: vec![m.clone()],
+                    ..Default::default()
+                })
+                .valid()
+            );
+            assert!(!members_change(vec![m], vec![]).valid());
+        }
+    }
+}
+
+#[test]
+fn an_invalid_members_update_never_commits_in_the_assembler() {
+    let producer = uuid::Uuid::new_v4();
+    let mut assembler = Assembler::default();
+    let now = std::time::Instant::now();
+    let good = snapshot_update(with_members(2));
+    let mut upper = with_members(2);
+    upper.members[1].wallet = format!("0x{}", "AB".repeat(20));
+    let refused = [
+        snapshot_update(upper),
+        members_change(vec![member(1)], vec![wallet(1)]),
+        members_change(vec![member(3), member(3)], vec![]),
+    ];
+    for frame in Frames::new(&good, producer, 1, MAX_FRAME_BYTES).unwrap() {
+        assert!(assembler.receive_update(&frame, now).is_some());
+    }
+    for (offset, update) in refused.iter().enumerate() {
+        for frame in Frames::new(update, producer, 2 + offset as u64, MAX_FRAME_BYTES).unwrap() {
+            assert!(assembler.receive_update(&frame, now).is_none());
+        }
+    }
+    let fine = members_change(vec![member(3)], vec![wallet(0)]);
+    for frame in Frames::new(&fine, producer, 5, MAX_FRAME_BYTES).unwrap() {
+        assert!(assembler.receive_update(&frame, now).is_some());
+    }
 }

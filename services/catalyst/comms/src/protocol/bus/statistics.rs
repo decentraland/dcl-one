@@ -14,6 +14,60 @@ pub struct Peer {
     pub position: [f64; 3],
     pub time: i64,
 }
+/// One online wallet as Pulse knows it: a live native session, however many it holds.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Member {
+    /// `0x` followed by 40 lower-case hexadecimal digits.
+    pub wallet: String,
+    /// The realm the session stated; none for a session that has not stated one.
+    pub realm: Option<String>,
+    /// Global position in metres, as the session last reported it.
+    #[serde(with = "position_bits")]
+    pub position: [f64; 3],
+    /// The parcel of the last accepted position; none when the session is not placed.
+    pub parcel: Option<(i32, i32)>,
+    /// Pulse's wall clock, in milliseconds, when this record was last written.
+    pub updated_ms: i64,
+}
+impl Member {
+    /// Whether the record is well formed: the wallet is canonical, a stated realm is
+    /// non-empty and within the length Pulse's handshake enforces, and the position is finite.
+    pub fn valid(&self) -> bool {
+        valid_wallet(&self.wallet)
+            && self.realm.as_deref().is_none_or(valid_realm)
+            && self.position.iter().all(|axis| axis.is_finite())
+    }
+}
+fn valid_wallet(wallet: &str) -> bool {
+    wallet.len() == 42
+        && wallet.starts_with("0x")
+        && wallet[2..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+fn valid_realm(realm: &str) -> bool {
+    use crate::pulse::hardening::DEFAULT_MAX_REALM_LENGTH;
+    !realm.is_empty()
+        && crate::pulse::server::validate::realm_length(realm, DEFAULT_MAX_REALM_LENGTH)
+}
+/// No wallet appears twice, so that applying the records in any order gives one result.
+fn unique_wallets<'a>(mut wallets: impl Iterator<Item = &'a str>) -> Option<HashSet<&'a str>> {
+    let mut seen = HashSet::new();
+    wallets.all(|wallet| seen.insert(wallet)).then_some(seen)
+}
+fn valid_members(members: &[Member]) -> bool {
+    members.iter().all(Member::valid)
+        && unique_wallets(members.iter().map(|member| member.wallet.as_str())).is_some()
+}
+fn valid_member_change(upserts: &[Member], removes: &[String]) -> bool {
+    valid_members(upserts)
+        && removes.iter().all(|wallet| valid_wallet(wallet))
+        && unique_wallets(removes.iter().map(String::as_str)).is_some_and(|removed| {
+            upserts
+                .iter()
+                .all(|member| !removed.contains(member.wallet.as_str()))
+        })
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Event {
     Heartbeat {
@@ -108,6 +162,13 @@ pub struct Snapshot {
     pub islands: Vec<u8>,
     /// Exact protobuf discovery; no receipt-time substitution.
     pub discovery: Vec<u8>,
+    /// Native Pulse sessions, one record per wallet. A producer that does not publish
+    /// members leaves this empty.
+    #[serde(default)]
+    pub members: Vec<Member>,
+    /// Pulse's wall clock, in milliseconds, when `members` was taken; zero when absent.
+    #[serde(default)]
+    pub taken_at_ms: i64,
 }
 /// A recovery transfer is all-or-nothing above this supported byte budget.
 pub const MAX_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
@@ -134,6 +195,13 @@ pub enum Change {
     Remove(String),
     Islands(Vec<u8>),
     Discovery(Vec<u8>),
+    /// Joins, realm or parcel changes (`upserts`) and leaves (`removes`) since the last
+    /// update, in one step. A wallet is in at most one of the two lists.
+    Members {
+        taken_at_ms: i64,
+        upserts: Vec<Member>,
+        removes: Vec<String>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Update {
@@ -155,6 +223,7 @@ impl Update {
             Self::Snapshot { state, .. } => {
                 IslandStatusMessage::decode(state.islands.as_slice()).is_ok()
                     && ServiceDiscoveryMessage::decode(state.discovery.as_slice()).is_ok()
+                    && valid_members(&state.members)
             }
             Self::Change {
                 change: Change::Islands(bytes),
@@ -164,6 +233,12 @@ impl Update {
                 change: Change::Discovery(bytes),
                 ..
             } => ServiceDiscoveryMessage::decode(bytes.as_slice()).is_ok(),
+            Self::Change {
+                change: Change::Members {
+                    upserts, removes, ..
+                },
+                ..
+            } => valid_member_change(upserts, removes),
             _ => true,
         }
     }
