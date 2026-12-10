@@ -365,33 +365,10 @@
   text-transform: uppercase;
   text-decoration: underline;
 }
-/* Figma's action: a 48px row across the column, shop/sale (20px) and button/md in text/primary. */
+/* Figma's action: the library Button (text, lg) across the column; Buy resale's label is button/md. */
 .shop-pdp__resale {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--dcl-space-8);
   width: 100%;
-  height: 48px;
-  padding: 0 var(--dcl-space-16);
-  border: 0;
-  border-radius: var(--dcl-radius-md);
-  background: none;
-  color: var(--dcl-text-primary);
-  font: inherit;
   font-size: var(--dcl-font-size-button-md, 14px);
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-.shop-pdp__resale:hover {
-  background: var(--dcl-transparencies-white-10);
-}
-.shop-pdp__resale:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
 }
 
 button.shop-pdp__textlink {

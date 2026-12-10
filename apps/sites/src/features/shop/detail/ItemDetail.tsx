@@ -78,7 +78,7 @@ import { fetchItemHides, fetchVrmExportBlocked } from "./lib/wearable-rules";
 import { purchaseIdentity, purchaseReviewKey } from "./lib/purchaseIdentity";
 import { offerQueryKey, offersRevalidation, useOffers, type OfferQuery } from "./offers";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
-import { useManaBalance } from "../credits/hooks";
+import { manaRelayed, shownManaBalance, useManaBalance } from "../credits/hooks";
 import { decodeCardPurchases } from "@shop/credits/credits";
 import { useBuysInPlace, usePurchaseLauncher } from "./purchase";
 import { takeBuyNowReturn, type BuyNowReturn } from "../credits/returns";
@@ -124,9 +124,15 @@ const TAG_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epi
 const RESALES_SCROLL_GAP = 48;
 
 /** A design-system Button that navigates through the router, as the owner's actions do. */
-function LinkButton({ to, variant, icon, testId, children }: { to: string; variant: "secondary" | "dark"; icon?: ReactNode; testId: string; children: string }) {
+function LinkButton({ to, variant, icon, testId, children }: { to: string; variant: "secondary" | "dark" | "text"; icon?: ReactNode; testId: string; children: string }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
+  if (variant === "text")
+    return (
+      <Button variant="text" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
+        {children}
+      </Button>
+    );
   return variant === "dark" ? (
     <Button variant="dark" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
       {children}
@@ -521,8 +527,10 @@ export default function ItemDetail() {
   const creditsBalance = creditsQ.data ? balanceCents(creditsQ.data) : null;
   const manaChain = (offer ? offerSettlementKey(offer, "mana")?.chainId : null) ?? current.chainId;
   // The checkout's own read (one key, one cache): Buy now's dialog and the cart then show it without asking again.
-  const manaQ = useManaBalance(session.kind === "web3" ? account : null, manaChain);
-  const manaBalance = manaQ.data != null ? (manaQ.data as ManaWei) : null;
+  // A web2 account's too: one that holds MANA is offered it (offersMana).
+  const manaQ = useManaBalance(session.kind !== "signedOut" ? account : null, manaChain);
+  // What decides whether MANA is shown, as in the checkout (with the relay off a web2 account is shown none).
+  const manaBalance = shownManaBalance(session, manaQ.data, manaRelayed(services.gasless));
 
   const urnForTraits = shownMeta?.urn ?? current.urn ?? (isPolygon(current.chainId) ? itemUrn(current) : null);
   const vrmQ = useShopQuery(urnForTraits && current.category === "wearable" ? ["item-vrm", urnForTraits] : null, () => fetchVrmExportBlocked(urnForTraits!), { staleMs: 30 * 60_000 });
@@ -596,7 +604,9 @@ export default function ItemDetail() {
       // Land the list under the Shop's pinned bars (the site's nav and the Shop's tools row) and the holiday band that hangs
       // from them, not behind them as a plain scrollIntoView would.
       const pinned = document.querySelector(".cs__tools")?.getBoundingClientRect().bottom ?? 0;
-      window.scrollTo({ top: list.getBoundingClientRect().top + window.scrollY - pinned - RESALES_SCROLL_GAP, behavior: "smooth" });
+      // A visitor who asks for reduced motion lands on it at once.
+      const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: list.getBoundingClientRect().top + window.scrollY - pinned - RESALES_SCROLL_GAP, behavior: reduced ? "auto" : "smooth" });
     });
   };
   const resaleOffer = !isTokenRoute && isResale(current) ? { soldOut: shownMeta?.available === 0, onViewAll: openResales } : null;
@@ -1017,9 +1027,9 @@ export default function ItemDetail() {
                         <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
                           {t("itemDetail.manageTransfer")}
                         </LinkButton>
-                        <Link className="shop-pdp__resale" to={shopPath("tokenSell", params2)} data-testid="owner-resell">
+                        <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
                           {pdpText("itemDetail.resell")}
-                        </Link>
+                        </LinkButton>
                       </>
                     )
                   ) : (
@@ -1104,16 +1114,17 @@ export default function ItemDetail() {
                     <div className="shop-pdp__ctas">
                       {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
                       {offersResale ? (
-                        <button
-                          type="button"
+                        <Button
+                          variant="text"
+                          size="lg"
                           className="shop-pdp__resale"
+                          startIcon={<ShopSale size={20} aria-hidden="true" />}
                           data-testid="buy-resale"
                           aria-controls="shop-resales"
                           onClick={openResales}
                         >
-                          <ShopSale size={20} aria-hidden="true" />
                           {pdpText("itemDetail.buyResale")}
-                        </button>
+                        </Button>
                       ) : null}
                     </div>
                   ) : null}
