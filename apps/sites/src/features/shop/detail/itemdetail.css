@@ -53,32 +53,22 @@
   grid-template-columns: minmax(0, 1045fr) minmax(0, 514fr);
   gap: 48px;
   align-items: start;
-  --preview-col-w: calc((100% - 48px) * 1045 / 1559);
-  --glow-box: 1.76;
-}
-.shop-pdp .shop-detail__main::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  pointer-events: none;
-  top: 0;
-  left: calc(var(--preview-col-w) / 2);
-  width: calc(var(--preview-col-w) * var(--glow-box));
-  aspect-ratio: 1045 / 752;
-  transform: translate(-50%, calc(50% / var(--glow-box) - 50%));
-  background: radial-gradient(
-    50% 50% at 50% 52%,
-    rgb(var(--glow-core, 41 230 255)) 0%,
-    rgb(var(--glow-rgb, 41 230 255) / 0.9) 20%,
-    45%,
-    rgb(var(--glow-rgb, 41 230 255) / 0) 100%
-  );
 }
 .shop-pdp .shop-detail__preview {
   position: relative;
   aspect-ratio: 1045 / 752;
   border-radius: 24px;
   overflow: hidden;
+}
+/* Figma pdp-preview's glow (rarity-glow): #289CFF at 40% at the centre, gone at the frame's edges, behind the preview
+   (every renderer draws without a background). The same for every rarity until Figma sets their colours; the colour has
+   no token. */
+.shop-pdp .shop-detail__preview::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(50% 50% at 50% 50%, rgb(40 156 255 / 0.4) 0%, rgb(40 156 255 / 0) 100%);
 }
 .shop-pdp .shop-detail__preview > .shop-preview {
   border-radius: inherit;
@@ -699,9 +689,6 @@ button.shop-pdp__textlink {
     isolation: auto;
     grid-template-columns: 1fr;
     gap: 24px;
-  }
-  .shop-pdp .shop-detail__main::before {
-    display: none;
   }
   .shop-pdp .shop-detail__preview {
     aspect-ratio: 1 / 1;

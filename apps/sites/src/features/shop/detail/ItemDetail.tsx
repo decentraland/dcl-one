@@ -5,7 +5,7 @@
 //       v2 ui3/src/marketplace/pages/MkAssetDetailView.tsx, MkAssetPage.tsx (superseded)
 // Licence of the Marketplace parts: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 
-import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { Button, EmptyState, GeneralHideUi, RarityTag, ShopBadgeSkeleton, Tag, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
@@ -40,7 +40,7 @@ import type { IconName } from "@shop/discovery/lib/iconName";
 import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
 import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
-import { MAX_SUPPLY, rarityDescription, rarityGlowCoreRgb, rarityGlowRgb, rarityLabel } from "@shop/discovery/lib/rarity";
+import { MAX_SUPPLY, rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { recordViewed } from "../discovery/lib/recently-viewed";
 import { itemRoute, routeSegment, tokenRoute } from "@shop/discovery/lib/routes";
 import { offerStockShown, saleUnitsHint } from "@shop/discovery/lib/sale";
@@ -768,7 +768,7 @@ export default function ItemDetail() {
         <span aria-current="page">{current.name || t("itemDetail.itemFallback")}</span>
       </nav>
 
-      <div className="shop-detail__main" style={{ "--glow-rgb": rarityGlowRgb(rarity), "--glow-core": rarityGlowCoreRgb(rarity) } as CSSProperties}>
+      <div className="shop-detail__main">
         <div className="shop-detail__preview" data-testid="item-preview">
           {current.name ? <ItemPreview item={current} /> : <div aria-busy="true" aria-label={t("itemDetail.previewLoading")} />}
           <div className="shop-detail__preview-actions">
