@@ -31,14 +31,15 @@ export function present(restricted: Reason[], session: Session, manaChain: Chain
     // a web2 account where MANA needs gas its in-app signer lacks
     return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst"], guidance: null };
   }
-  const guidance =
-    session.kind === "web3"
-      ? null
-      : {
-          chainId: manaChain,
-          nativeGasRequired: nativeGasRequired(manaChain),
-          account: session.kind === "web2" ? session.account : null,
-        };
+  // A MANA-only line asks for a wallet only where the session can't pay MANA (`paysManaOn`): a web3 wallet pays anywhere,
+  // a web2 account on a gasless (Polygon) settlement through the relay.
+  const guidance = paysManaOn(session, manaChain)
+    ? null
+    : {
+        chainId: manaChain,
+        nativeGasRequired: nativeGasRequired(manaChain),
+        account: session.kind === "web2" ? session.account : null,
+      };
   return { allowed: ["mana"], default: "mana", reasons: [...restricted], guidance };
 }
 

@@ -531,19 +531,17 @@ fn present(restricted: Vec<Reason>, session: Session, mana_chain: ChainId) -> El
             guidance: None,
         };
     }
-    let guidance = match session {
-        Session::Web3 { .. } => None,
-        Session::Web2 { account } => Some(WalletGuidance {
-            chain_id: mana_chain,
-            native_gas_required: mana_chain.native_gas_required(),
-            account: Some(account),
-        }),
-        Session::SignedOut => Some(WalletGuidance {
-            chain_id: mana_chain,
-            native_gas_required: mana_chain.native_gas_required(),
-            account: None,
-        }),
+    // a MANA-only line asks for a wallet only where the session can't pay MANA: a web3 wallet pays
+    // anywhere, a web2 account on a gasless (Polygon) settlement through the relay, as above
+    let account = match session {
+        Session::Web2 { account } => Some(account),
+        Session::Web3 { .. } | Session::SignedOut => None,
     };
+    let guidance = (!session.pays_mana_on(mana_chain)).then(|| WalletGuidance {
+        chain_id: mana_chain,
+        native_gas_required: mana_chain.native_gas_required(),
+        account,
+    });
     Eligibility {
         allowed: vec![Mana],
         default: Some(Mana),
@@ -1504,7 +1502,18 @@ mod tests {
                                     )),
                                     "{case}: a MANA-only line never mentions credits"
                                 );
-                                assert_eq!(got.guidance.is_some(), !session.has_wallet(), "{case}");
+                                // a wallet is asked for where the session can't pay the MANA,
+                                // written out: never from web3, from web2 only off Polygon
+                                let asks = match (session, chain_id) {
+                                    (Session::Web3 { .. }, _) => false,
+                                    (Session::Web2 { .. }, ChainId::POLYGON) => false,
+                                    (Session::Web2 { .. }, ChainId::ETHEREUM) => true,
+                                    (Session::SignedOut, _) => true,
+                                    (_, chain) => {
+                                        panic!("{case}: no expectation for chain {chain}")
+                                    }
+                                };
+                                assert_eq!(got.guidance.is_some(), asks, "{case}");
                                 if matches!(
                                     kind,
                                     AssetKind::Parcel | AssetKind::Estate | AssetKind::Rental
@@ -1549,6 +1558,16 @@ mod tests {
                 native_gas_required: false,
                 account: None
             })
+        );
+        // a web2 account pays a Polygon resale's MANA through the relay: no wallet asked for
+        let got = present(
+            vec![Reason::SecondarySale],
+            Session::Web2 { account: account() },
+            ChainId::POLYGON,
+        );
+        assert_eq!(
+            (got.allowed, got.guidance),
+            (vec![PaymentMethod::Mana], None)
         );
     }
 }

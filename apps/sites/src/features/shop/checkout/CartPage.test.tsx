@@ -692,7 +692,7 @@ describe("the cart page", () => {
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
   });
 
-  it("web2 holding MANA: a bundle's MANA group needs a web3 wallet and can't be confirmed; an eligible mint's can", async () => {
+  it("web2 holding MANA: a Polygon bundle's MANA group can be confirmed, as an eligible mint's can", async () => {
     const own = creatorTrade().sent[0]!;
     const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
     const checkoutOf = async (line: DemoLine) => {
@@ -703,10 +703,10 @@ describe("the cart page", () => {
       await waitFor(() => expect(result.current.manaBalance).toBe(10n ** 21n));
       return { demo, result };
     };
+    // MANA only, settling on Polygon: the in-app signer pays it through the relay, so no wallet is needed
     const bundle = await checkoutOf({ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" });
-    const group = bundle.result.current.partition!.groups.find((g) => g.key.method === "mana")!;
-    expect(bundle.result.current.walletNeededKeys).toEqual([group.keyId]);
-    expect(bundle.result.current.canConfirm).toBe(false);
+    await waitFor(() => expect(bundle.result.current.walletNeededKeys).toEqual([]));
+    await waitFor(() => expect(bundle.result.current.canConfirm).toBe(true));
     expect(bundle.demo.relay.posts).toHaveLength(0);
     expect(signedOrSent(bundle.demo)).toBe(0);
     const mint = await checkoutOf({ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" });

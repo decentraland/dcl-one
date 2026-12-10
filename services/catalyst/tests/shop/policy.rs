@@ -413,7 +413,19 @@ fn the_derived_table_matches_the_confirmed_rule() {
                 } else {
                     assert_eq!(got.allowed, vec![Mana], "{case}");
                     assert_eq!(got.default, Some(Mana), "{case}");
-                    assert_eq!(got.guidance.is_some(), !session.has_wallet(), "{case}");
+                    // a wallet is asked for where the session can't pay the MANA, written out: never
+                    // from a web3 wallet, from a web2 account only off Polygon, always signed out
+                    let mana_chain = line
+                        .venue(Mana)
+                        .map_or(line.asset().chain_id, |venue| venue.chain_id);
+                    let asks = match (session, mana_chain) {
+                        (Session::Web3 { .. }, _) => false,
+                        (Session::Web2 { .. }, ChainId::POLYGON) => false,
+                        (Session::Web2 { .. }, ChainId::ETHEREUM) => true,
+                        (Session::SignedOut, _) => true,
+                        (_, chain) => panic!("{case}: no expectation for chain {chain}"),
+                    };
+                    assert_eq!(got.guidance.is_some(), asks, "{case}");
                     assert!(!got.reasons.contains(&Reason::CreditsFirst), "{case}");
                     assert!(guard_method(&line, Credits).is_err(), "{case}");
                 }

@@ -7,7 +7,7 @@ import { ASSET_KINDS, SALE_KINDS, type AssetKind, type SaleKind } from "../model
 import { CHAIN } from "../model/chain";
 import { manaFromWhole, manaWei, usdCents } from "../model/money";
 import type { PurchaseOffer } from "../model/purchase";
-import { CREDIT_REASONS, hasWallet, type Session } from "../model/settlement";
+import { CREDIT_REASONS, type Session } from "../model/settlement";
 import { optionStateText, reasonText } from "./copy";
 import {
   BOOK,
@@ -88,7 +88,8 @@ describe("the rule mirror (src/shop/policy.rs tests)", () => {
                 expect(got.default, kase).toBe("mana");
                 expect(got.reasons.length, kase).toBeGreaterThan(0);
                 expect(got.reasons.some((r) => CREDIT_REASONS.includes(r)), `${kase}: a MANA-only line never mentions credits`).toBe(false);
-                expect(got.guidance !== null, kase).toBe(!hasWallet(session));
+                // a wallet is asked for where the session can't pay the MANA (web2 only off Polygon), written out
+                expect(got.guidance !== null, kase).toBe(!paysManaExpected(session, chainId));
                 if (kind === "parcel" || kind === "estate" || kind === "rental") expect(got.reasons, kase).toContain("landOrRental");
                 if (sale === "secondary") expect(got.reasons, kase).toContain("secondarySale");
               }
@@ -145,7 +146,9 @@ describe("presentPayment renders the server's answer (tests/shop/policy.rs)", ()
             expect(view.options.map((o) => o.method), kase).toEqual(["mana"]);
             expect(view.primary, kase).toBe("mana");
             expect(view.manaOnly, kase).toBe(true);
-            expect(view.guidance !== null, kase).toBe(!hasWallet(session));
+            expect(view.guidance !== null, kase).toBe(!paysManaExpected(session, manaChainOf(offer)));
+            // a session that can pay the MANA here is not asked for a wallet; one that can't is
+            expect(view.options[0]!.state.kind === "walletRequired", kase).toBe(!paysManaExpected(session, manaChainOf(offer)));
             expect(view.reasons, kase).not.toContain("creditsFirst");
             expect(view.options[0]!.mixed, `${kase}: no credits+MANA option`).toBeNull();
           }
@@ -179,6 +182,21 @@ describe("presentPayment renders the server's answer (tests/shop/policy.rs)", ()
     const resale = show(nameResale(web2()), web2()).view;
     expect(resale.options.map((o) => o.method)).toEqual(["mana"]);
     expect(resale.guidance?.chainId).toBe(CHAIN.ETHEREUM);
+  });
+
+  it("a web2 account pays a Polygon resale or bundle's MANA with no wallet, and is asked for one on Ethereum", () => {
+    // a Polygon wearable resale and a creator-order bundle: MANA ready (the balance read says whether it pays)
+    for (const offer of [wearableResale(web2()), bundleOrder(web2())]) {
+      const { view } = show(offer, web2(), { manaBalance: manaFromWhole(1000) as never });
+      expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "ready"]]);
+      expect(view.guidance).toBeNull();
+    }
+    // a NAME resale and LAND settle on Ethereum, which needs gas: a wallet is asked for, with its guidance
+    for (const offer of [nameResale(web2()), parcelResale(web2())]) {
+      const { view } = show(offer, web2(), { manaBalance: manaFromWhole(1000) as never });
+      expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "walletRequired"]]);
+      expect(view.guidance?.nativeGasRequired).toBe(true);
+    }
   });
 
   it("bundles, foreign contracts and L1 mints are MANA only", () => {

@@ -159,7 +159,8 @@ export function presentPayment(offer: PurchaseOffer, session: Session, ctx: Paym
       options.push({ method, quote: null, charge: null, state: { kind: "unavailable", missing: null }, mixed: null });
       continue;
     }
-    options.push(optionView(quote, session, ctx, !manaOnly));
+    // The rule's guidance names the wallet a session needs for this line's MANA; none means it can pay it here.
+    options.push(optionView(quote, session, ctx, rule.guidance === null));
   }
   if (options.length === 0) flag("nothingOffered", "no payment method is presentable for this line");
 
@@ -203,11 +204,10 @@ export function presentUnpriced(rule: Eligibility): PaymentPresentation {
 }
 
 /**
- * One priced option. `eligible`: a credits-eligible line, whose MANA option exists only for a session the rule lets pay it
- * (a web2 account on a gasless settlement too), so no wallet is asked for there. A MANA-only line asks a session without
- * a web3 wallet for one, as before.
+ * One priced option. `payable`: whether the session may pay this line's MANA (`paysManaOn` on its settlement: a web3 wallet,
+ * or a web2 account on a gasless one), a MANA-only line's too; where it can't, the MANA option asks for a wallet.
  */
-function optionView(quote: Quote, session: Session, ctx: PaymentContext, eligible: boolean): PaymentOptionView {
+function optionView(quote: Quote, session: Session, ctx: PaymentContext, payable: boolean): PaymentOptionView {
   if (quote.method === "credits") {
     const charge = chargeForQuote(quote.quoted);
     let state: OptionState = { kind: "ready" };
@@ -218,7 +218,7 @@ function optionView(quote: Quote, session: Session, ctx: PaymentContext, eligibl
     return { method: "credits", quote, charge, state, mixed: null };
   }
   let state: OptionState = { kind: "ready" };
-  if (!hasWallet(session) && !eligible) state = { kind: "walletRequired" };
+  if (!payable) state = { kind: "walletRequired" };
   else if (ctx.manaBalance != null && ctx.manaBalance < quote.amount) {
     state = {
       kind: "insufficientMana",
