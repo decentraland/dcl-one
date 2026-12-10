@@ -12,14 +12,13 @@ import { Link } from "react-router";
 import { shortAddress } from "@shop/model/address";
 import { ManaAmount } from "../../discovery/components/PriceTag";
 import { t } from "@shop/discovery/intl";
-import { tokenRoute } from "@shop/discovery/lib/routes";
 import { useShopQuery, Pager } from "@dcl/one-ui";
 import { useProfiles, type CreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
 
 import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { dateText, epochMs, relativeText } from "../../land/format";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { fetchOwners, fetchSales } from "@shop/market/lib/api";
+import { fetchSales } from "@shop/market/lib/api";
 import { shopPath } from "@shop/route-pages";
 import styles from "./TradeHistory.module.css";
 
@@ -134,56 +133,3 @@ export function LatestSales({ contractAddress, tokenId, itemId }: { contractAddr
 }
 
 /** Who holds each token of an item, by issue number. `total` counts tokens, not distinct holders. */
-export function ItemOwners({ contractAddress, itemId }: { contractAddress: string; itemId: string }) {
-  const [page, setPage] = useState(0);
-  const q = useShopQuery(
-    ["item-owners", contractAddress.toLowerCase(), itemId, page],
-    (signal) => fetchOwners(shopClient(), { contractAddress, itemId, first: HISTORY_PAGE, skip: page * HISTORY_PAGE, sortBy: "issuedId", orderDirection: "asc" }, signal),
-    { staleMs: 60_000, keepPrevious: true },
-  );
-  const rows = q.data?.data ?? [];
-  const profiles = useProfiles(rows.map((o) => o.ownerId));
-  if (rows.length === 0 && page === 0) return null;
-  const total = q.data?.total ?? rows.length;
-  const pages = Math.max(page + 1, Math.ceil(total / HISTORY_PAGE));
-  return (
-    <section className={styles.section} data-testid="item-owners" aria-labelledby="shop-owners-title">
-      <header className={styles.head}>
-        <h2 id="shop-owners-title" className={styles.title}>
-          {t("history.owners")}
-        </h2>
-        <span className={styles.count}>{t("history.copyCount", { count: total })}</span>
-      </header>
-      <div className={styles.wrap}>
-        <table className={`${styles.table} ${styles.owners}`}>
-          <thead>
-            <tr>
-              <th scope="col">{t("history.item")}</th>
-              <th scope="col">{t("history.owner")}</th>
-              <th scope="col">
-                <span className={styles.sr}>{t("history.actions")}</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((o) => (
-              <tr key={o.tokenId} data-testid="owner-row">
-                <td data-label={t("history.item")}>{t("itemDetail.resaleIssued", { issued: o.issuedId })}</td>
-                <td data-label={t("history.owner")}>
-                  <Person address={o.ownerId} profiles={profiles} />
-                </td>
-                <td className={styles.actions}>
-                  <Link className={styles.view} to={tokenRoute(contractAddress, o.tokenId)} aria-label={`${t("itemDetail.viewResale")} #${o.issuedId}`}>
-                    {t("itemDetail.viewResale")}
-                  </Link>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {q.error && rows.length === 0 ? <PageError onRetry={q.refetch} /> : null}
-      <Pager variant="catalogue" previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={pages} label={t("history.owners")} onChange={setPage} />
-    </section>
-  );
-}

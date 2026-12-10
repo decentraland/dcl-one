@@ -171,11 +171,15 @@ describe("the item route (a collection item, sold by its creator)", () => {
   it("lists the item's resales as MANA-only offers, never with their feed credit figure", async () => {
     onTestFinished(marketplaceOn());
     itemPage({ offers: { kind: "storeMint" } });
-    const resales = await screen.findByTestId("resale-offers");
-    expect(within(resales).getAllByTestId("resale-row")).toHaveLength(1);
-    expect(within(resales).getByTestId("resale-price")).toHaveTextContent("MANA");
-    expect(resales.textContent).not.toMatch(/Credit/);
-    expect(within(resales).getByText("View").getAttribute("href")).toBe(`/shop/token/${COLLECTION}/${TOKEN_ID}`);
+    // Figma pdp-activity, Listings: one row a resale, its MANA price and Buy to the copy's page.
+    const activity = await screen.findByTestId("item-activity");
+    expect(within(activity).getByRole("tab", { name: "Listings" })).toHaveAttribute("aria-selected", "true");
+    const rows = await within(activity).findAllByTestId("activity-listing");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain("MANA");
+    expect(activity.textContent).not.toMatch(/Credit/);
+    expect(within(rows[0]!).getByTestId("activity-buy").getAttribute("href")).toBe(`/shop/token/${COLLECTION}/${TOKEN_ID}`);
+    expect(within(activity).getByText("Showing 1-1 of 1")).toBeTruthy();
   });
 
   it("an item whose only listing is a resale is not for sale here without the Marketplace, and never asks for it", async () => {
@@ -216,7 +220,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
     onTestFinished(() => scrollTo.mockRestore());
     fireEvent.click(screen.getByTestId("view-resellers"));
-    expect(await screen.findByTestId("resale-offers")).toBeTruthy();
+    expect(within(await screen.findByTestId("item-activity")).getByRole("tab", { name: "Listings" })).toHaveAttribute("aria-selected", "true");
     await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })));
   });
 
@@ -245,7 +249,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(screen.queryByText("Not for Sale")).toBeNull();
     expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
     await act(async () => release());
-    expect(await screen.findByTestId("resale-offers")).toBeTruthy();
+    expect(await screen.findAllByTestId("activity-listing")).not.toHaveLength(0);
   });
 
   it("the related rail asks for primary sales only without the Marketplace", async () => {
@@ -943,7 +947,7 @@ describe("a LAND token", () => {
     const panel = await screen.findByTestId("payment-panel");
     expect(panel).toHaveTextContent("LAND, estates and rentals are sold in MANA");
     expect(panel.textContent).not.toMatch(/Credit/);
-    expect(screen.queryByTestId("resale-offers")).toBeNull();
+    expect(screen.queryByTestId("item-activity")).toBeNull();
   });
 
   it("shows a LAND registry token's skeleton in the LAND page's layout while the token is on its way", async () => {
@@ -1143,10 +1147,14 @@ describe("latest sales and owners", () => {
   it("the item route lists the item's owners by issue number and the sales of all its tokens", async () => {
     const seen = { sales: [] as URL[], owners: [] as URL[] };
     itemPage({ overrides: answers(seen) });
-    const owners = await screen.findByTestId("item-owners");
-    expect(within(owners).getAllByTestId("owner-row")).toHaveLength(2);
-    expect(within(owners).getByText("2 copies")).toBeTruthy();
-    expect(within(owners).getAllByText("View")[0]!.getAttribute("href")).toBe(`/shop/token/${COLLECTION}/1000`);
+    // Figma pdp-activity, Owners: read once the tab is picked, by issue number, each row to its copy's page.
+    const activity = await screen.findByTestId("item-activity");
+    expect(seen.owners).toHaveLength(0);
+    fireEvent.click(within(activity).getByRole("tab", { name: "Owners" }));
+    const owners = await within(activity).findAllByTestId("activity-owner");
+    expect(owners).toHaveLength(2);
+    expect(within(activity).getByText("Showing 1-2 of 2")).toBeTruthy();
+    expect(within(owners[0]!).getByRole("link", { name: /^View copy/ }).getAttribute("href")).toBe(`/shop/token/${COLLECTION}/1000`);
     expect(seen.owners[0]!.searchParams.get("itemId")).toBe(ITEM_ID);
     expect(seen.owners[0]!.searchParams.get("sortBy")).toBe("issuedId");
     expect(seen.owners[0]!.searchParams.get("orderDirection")).toBe("asc");
@@ -1162,13 +1170,24 @@ describe("latest sales and owners", () => {
     expect(seen.sales[0]!.searchParams.get("tokenId")).toBeNull();
   });
 
+  it("the offers tab says there are none yet and links to making one on the item", async () => {
+    const seen = { sales: [] as URL[], owners: [] as URL[] };
+    itemPage({ overrides: { ...answers(seen), "/v1/bids": () => ({ results: [], total: 0 }) } });
+    const activity = await screen.findByTestId("item-activity");
+    fireEvent.click(within(activity).getByRole("tab", { name: "Offers" }));
+    expect(await within(activity).findByText("There are no offers yet")).toBeTruthy();
+    expect(within(activity).getByText("Be the first one to make an offer for this item.")).toBeTruthy();
+    expect(within(activity).getByTestId("activity-make-offer")).toHaveAttribute("href", `/shop/item/${COLLECTION}/${ITEM_ID}/bid`);
+  });
+
   it("the token route lists that token's sales only, and no owners table", async () => {
     const seen = { sales: [] as URL[], owners: [] as URL[] };
     tokenPage({ client: catalogClient("ok", answers(seen)) });
     expect(await screen.findByTestId("latest-sales")).toBeTruthy();
     expect(seen.sales[0]!.searchParams.get("tokenId")).toBe(TOKEN_ID);
     expect(seen.sales[0]!.searchParams.get("itemId")).toBeNull();
-    expect(screen.queryByTestId("item-owners")).toBeNull();
+    // The activity opens on Listings: the owners are not read until their tab is picked.
+    expect(within(await screen.findByTestId("item-activity")).getByRole("tab", { name: "Listings" })).toHaveAttribute("aria-selected", "true");
     expect(seen.owners).toHaveLength(0);
   });
 
@@ -1197,11 +1216,12 @@ describe("latest sales and owners", () => {
   it("pages the owners and goes back with Previous", async () => {
     const seen = { sales: [] as URL[], owners: [] as URL[] };
     itemPage({ overrides: answers(seen, { sales: 0, owners: 7 }) });
-    const owners = await screen.findByTestId("item-owners");
-    fireEvent.click(within(owners).getByRole("button", { name: "Next" }));
+    const activity = await screen.findByTestId("item-activity");
+    fireEvent.click(within(activity).getByRole("tab", { name: "Owners" }));
+    fireEvent.click(await within(activity).findByRole("button", { name: "Next page" }));
     await waitFor(() => expect(seen.owners.at(-1)!.searchParams.get("skip")).toBe("5"));
-    fireEvent.click(within(screen.getByTestId("item-owners")).getByRole("button", { name: "Previous" }));
-    await waitFor(() => expect(within(screen.getByTestId("item-owners")).getByRole("button", { name: "1" }).getAttribute("aria-current")).toBe("page"));
+    fireEvent.click(within(screen.getByTestId("item-activity")).getByRole("button", { name: "Previous page" }));
+    await waitFor(() => expect(within(screen.getByTestId("item-activity")).getByRole("button", { name: "1" }).getAttribute("aria-current")).toBe("page"));
   });
 
   it("keeps the pager when a later page comes back empty, so the first page is still reachable", async () => {
@@ -1245,13 +1265,14 @@ describe("latest sales and owners", () => {
     expect(screen.queryByTestId("history-error")).toBeNull();
   });
 
-  it("shows neither section while there are no sales and no owners", async () => {
+  it("shows no sales section while there are no sales, and says so in the activity's owners tab", async () => {
     const seen = { sales: [] as URL[], owners: [] as URL[] };
     itemPage({ overrides: answers(seen, { sales: 0, owners: 0 }) });
     expect(await screen.findByRole("heading", { level: 1, name: "Nacho Hat" })).toBeTruthy();
     await waitFor(() => expect(seen.sales.length).toBeGreaterThan(0));
     expect(screen.queryByTestId("latest-sales")).toBeNull();
-    expect(screen.queryByTestId("item-owners")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("item-activity")).getByRole("tab", { name: "Owners" }));
+    expect(await screen.findByText("No one owns this item yet.")).toBeTruthy();
   });
 });
 

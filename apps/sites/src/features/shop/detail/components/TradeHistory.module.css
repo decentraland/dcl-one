@@ -26,13 +26,6 @@
   color: #fcfcfc;
 }
 
-.count {
-  font-size: 14px;
-  line-height: 1.43;
-  color: rgba(255, 255, 255, 0.7);
-  white-space: nowrap;
-}
-
 /* overlayLight, the veil the Shop's cart panels sit on, so the table reads as a surface rather than lines on the field. */
 .wrap {
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -88,18 +81,6 @@
 .table tbody tr:hover,
 .table tbody tr:focus-within {
   background: rgba(255, 255, 255, 0.1);
-}
-
-/* Owners: the item number and the action keep to their content; the owner takes the rest. */
-.owners th:first-of-type,
-.owners td:first-of-type {
-  width: 120px;
-}
-
-.owners th:last-of-type,
-.owners td:last-of-type {
-  width: 120px;
-  padding-right: 16px;
 }
 
 /* Sales: the two accounts share most of the row; type, date and price take what their longest value needs. */
@@ -173,60 +154,6 @@
   white-space: nowrap;
 }
 
-/* The row action: rowButton on the glass Button, shown on the row it belongs to (always on touch). */
-.actions {
-  text-align: right;
-}
-
-.view {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 40px;
-  padding: 0 12px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.2);
-  color: #fcfcfc;
-  font-weight: 600;
-  font-size: 13px;
-  line-height: 24px;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  text-decoration: none;
-  white-space: nowrap;
-  opacity: 0;
-  transition: opacity 0.12s ease, background 0.15s ease, color 0.15s ease;
-}
-
-.table tr:hover .view,
-.table tr:focus-within .view {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .view {
-    opacity: 1;
-  }
-}
-
-@media (hover: hover) {
-  .view:hover {
-    background: #fcfcfc;
-    color: #242129;
-  }
-}
-
-.view:active {
-  background: #fcfcfc;
-  color: #242129;
-  transform: translateY(1px);
-}
-
-.view:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.4);
-  outline-offset: 2px;
-}
-
 .empty {
   margin: 0;
   padding: 32px 0;
@@ -245,15 +172,6 @@
   font-weight: 600;
   text-decoration: underline;
   cursor: pointer;
-}
-
-.sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
 }
 
 /* Phone widths: every row stacks into a card, each cell under its column's name (data-label), as upstream. */
@@ -302,14 +220,5 @@
 
   .table {
     table-layout: auto;
-  }
-
-  .owners td:first-of-type,
-  .owners td:last-of-type {
-    width: auto;
-  }
-
-  .actions {
-    text-align: left;
   }
 }
