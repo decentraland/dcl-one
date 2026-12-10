@@ -146,9 +146,11 @@ mod tests {
 
     fn app(cap: usize) -> App {
         let mut app = App::new();
-        let mut config = AppConfig::default();
-        config.max_avatars = cap;
-        app.insert_resource(config).add_systems(Update, cap_avatars);
+        app.insert_resource(AppConfig {
+            max_avatars: cap,
+            ..default()
+        })
+        .add_systems(Update, cap_avatars);
         app.world_mut()
             .spawn((PrimaryUser::default(), GlobalTransform::default()));
         app
