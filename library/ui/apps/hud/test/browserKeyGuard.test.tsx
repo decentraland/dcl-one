@@ -352,7 +352,7 @@ describe('the notice’s words', () => {
     expect(caps.map((c) => c.textContent)).toEqual(['Ctrl', 'W', 'Ctrl', 'F11'])
     expect(parts.every((n) => n.nodeType === Node.TEXT_NODE || (n instanceof HTMLSpanElement && n.childElementCount === 0))).toBe(true)
     // the caps are KeyCap's: an inline box that a longer key name widens, not a block of a letter's width
-    const keyCap = /\n\.keyCap \{([^}]*)\}/.exec(readFileSync(join(process.cwd(), 'components/HintsButton/HintsButton.module.css'), 'utf8'))?.[1] ?? ''
+    const keyCap = /\n\.keyCap \{([^}]*)\}/.exec(readFileSync(join(__dirname, '../../../components/HintsButton/HintsButton.module.css'), 'utf8'))?.[1] ?? ''
     expect(keyCap).toMatch(/\bdisplay:\s*inline-flex;/)
     expect(keyCap).not.toMatch(/(^|[^-])width:/)
   })
