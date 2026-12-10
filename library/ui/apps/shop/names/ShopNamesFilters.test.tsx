@@ -37,6 +37,11 @@ describe('the NAMEs price slider scale', () => {
 })
 
 describe('ShopNamesFilters', () => {
+  it("sets the Price title at the price fields' edge, as filter-price does", () => {
+    filters()
+    expect(screen.getByRole('button', { name: 'Price' }).closest('section')).toHaveAttribute('data-flush')
+  })
+
   it('checks NAMEs and links the other categories', () => {
     filters()
     expect(screen.getByText('NAMEs').closest('[aria-current]')).toHaveAttribute('aria-current', 'page')

@@ -112,38 +112,6 @@
 .sortItem svg {
   color: var(--accent);
 }
-.search {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 396px;
-  height: 42px;
-  padding: 0 12px;
-  border-radius: 10px;
-  background: #fff;
-  color: #16141a;
-}
-/* the input draws no ring of its own: the box shows keyboard focus */
-.search:has(input:focus-visible) {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-}
-.search input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  font-size: 18px;
-}
-.search input::placeholder {
-  color: #a09ba8;
-}
-.search input::-webkit-search-cancel-button {
-  appearance: none;
-}
 .categories {
   flex: none;
   display: flex;

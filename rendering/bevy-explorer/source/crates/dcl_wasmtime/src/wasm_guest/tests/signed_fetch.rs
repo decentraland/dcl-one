@@ -37,6 +37,12 @@ fn signed_fetch() {
             const got = await getHeaders({ url: 'https://api.example/echo', init: { method: 'PUT', body: '' } });
             console.log(`getHeaders ${Object.keys(got.headers).sort().join(',')}`);
 
+            const stored = await signedFetch({
+                url: 'https://storage.decentraland.org/values/a%2Fb?x=1',
+                init: { method: 'PUT', body: '{"v":1}', headers: { 'Content-Type': 'application/json' } },
+            });
+            console.log(`stored ${stored.ok} ${stored.status} ${stored.statusText} ${stored.headers.get('content-type')} ${stored.body}`);
+
             const missing = await signedFetch({ url: 'https://api.example/missing' });
             console.log(`missing ${missing.ok} ${missing.status} ${missing.body}`);
 
@@ -46,6 +52,7 @@ fn signed_fetch() {
                 ['header not a string', () => getHeaders({ url: 'https://api.example/echo', init: { headers: { a: 1 } } })],
                 ['refused', () => signedFetch({ url: 'https://denied.example/' })],
                 ['network error', () => signedFetch({ url: 'https://down.example/' })],
+                ['storage unanswered', () => signedFetch({ url: 'https://storage.decentraland.org/values/missing' })],
             ]) {
                 try {
                     await call();
@@ -70,12 +77,14 @@ fn signed_fetch() {
             "headers GET 1 pairs",
             "headers GET 1 headers",
             "getHeaders x-identity-auth-chain-0,x-identity-metadata,x-identity-timestamp",
+            "stored true 200 OK text/plain PUT /values/a%2Fb?x=1 none none",
             "missing false 404 no such thing",
             "unbound: Error signed fetch signer did not bind the request body",
             "not a string: TypeError signed fetch URL, method and body must be strings",
             "header not a string: TypeError signed fetch headers must be strings",
             "refused: Error User denied fetch request",
             "network error: Error error sending request for url (https://down.example/)",
+            "storage unanswered: Error the storage service did not answer",
         ],
     );
     // what the engine was asked to sign: the method as the scene gave it, and no hash for no body

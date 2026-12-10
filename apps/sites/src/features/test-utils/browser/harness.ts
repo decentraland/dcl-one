@@ -9,16 +9,16 @@ import { findBrowser, openSession } from "../../../../../../library/ui/figma/rev
 
 export type Point = { x: number; y: number };
 
-const BROWSERS = [
+export const BROWSERS = [
   process.env.BROWSER_PATH,
   process.env.CHROME_PATH,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/opt/homebrew/bin/chromium",
   "/usr/bin/google-chrome",
   "/usr/bin/chromium",
   "/usr/bin/chromium-browser",
   "/run/current-system/sw/bin/chromium",
 ];
-
 type PageOptions = {
   /** The folder Vite serves the entry from: Sites unless another package runs the test. */
   root?: string;
@@ -98,7 +98,7 @@ export function browserPage(
         response.end(await server!.transformIndexHtml("/", `<!doctype html><div id="root"></div><script type="module" src="${entry}"></script>`));
       });
       await server.listen();
-      session = await openSession(await findBrowser(BROWSERS));
+      session = await openSession(await findBrowser());
       await session.send("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
     },
     async close() {

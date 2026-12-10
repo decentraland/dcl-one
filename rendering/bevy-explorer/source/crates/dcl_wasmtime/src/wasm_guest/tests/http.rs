@@ -59,29 +59,67 @@ pub(super) fn engine(signed: Rc<RefCell<Vec<String>>>) -> Engine {
             RpcCall::RequestGenericPermission {
                 message, response, ..
             } => response.send(!message.unwrap_or_default().contains("denied.example")),
-            RpcCall::SignRequest(request) => {
-                signed.borrow_mut().push(format!(
-                    "{} {} {}",
+            // as a server's engine: a request to a hardcoded storage host is sent to the storage
+            // service, which answers with what it received
+            RpcCall::SignRequest(request)
+                if request.takes_performed
+                    && request.uri.starts_with("https://storage.decentraland.org/") =>
+            {
+                let path = request
+                    .uri
+                    .trim_start_matches("https://storage.decentraland.org");
+                let echo = format!(
+                    "{} {path} {} {}",
                     request.method,
-                    request.uri,
-                    request.body_hash.as_deref().unwrap_or("none")
-                ));
-                let metadata = match &request.body_hash {
-                    Some(hash) if !request.uri.contains("legacy.example") => {
-                        format!(r#"{{"hashPayload":"{hash}"}}"#)
-                    }
-                    _ => "{}".to_owned(),
+                    request.body.as_deref().unwrap_or("none"),
+                    request.content_type.as_deref().unwrap_or("none")
+                );
+                let answer = match path {
+                    "/values/missing" => common::rpc::SceneStorageAnswer::refused(
+                        common::rpc::SceneStorageError::Network,
+                    ),
+                    _ => common::rpc::SceneStorageAnswer::answered(
+                        200,
+                        echo.into_bytes(),
+                        Some("text/plain".to_owned()),
+                    ),
                 };
-                request.response.send(Ok(vec![
-                    ("x-identity-auth-chain-0".to_owned(), "signer".to_owned()),
-                    ("x-identity-timestamp".to_owned(), "1".to_owned()),
-                    ("x-identity-metadata".to_owned(), metadata),
-                ]));
+                request
+                    .response
+                    .send(Ok(common::rpc::SignReply::Performed(answer)));
+            }
+            RpcCall::SignRequest(request) => {
+                let headers = sign(&signed, &request.method, &request.uri, &request.body_hash);
+                request
+                    .response
+                    .send(Ok(common::rpc::SignReply::Headers(headers)));
             }
             _ => (),
         })),
         ..Default::default()
     }
+}
+
+/// The headers the engine signs a request with, recording it in `signed` as `method uri body_hash`.
+fn sign(
+    signed: &RefCell<Vec<String>>,
+    method: &str,
+    uri: &str,
+    body_hash: &Option<String>,
+) -> Vec<(String, String)> {
+    signed.borrow_mut().push(format!(
+        "{method} {uri} {}",
+        body_hash.as_deref().unwrap_or("none")
+    ));
+    let metadata = match body_hash {
+        Some(hash) if !uri.contains("legacy.example") => format!(r#"{{"hashPayload":"{hash}"}}"#),
+        _ => "{}".to_owned(),
+    };
+    vec![
+        ("x-identity-auth-chain-0".to_owned(), "signer".to_owned()),
+        ("x-identity-timestamp".to_owned(), "1".to_owned()),
+        ("x-identity-metadata".to_owned(), metadata),
+    ]
 }
 
 /// Runs `script` in the interpreter guest against `engine` and `network` (the network itself

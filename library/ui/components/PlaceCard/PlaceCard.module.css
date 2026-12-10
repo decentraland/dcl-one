@@ -446,7 +446,9 @@
       --cover-difference: calc(var(--travel-height) - var(--meta-height) + var(--action-gap) - var(--rest-gap));
     }
 
-    .card:has(.reveal):is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) {
+    /* A menu an action opened (its button expanded) takes the pointer outside the card: the actions stay shown. */
+    .card:has(.reveal):is(:hover, :focus-within):not(:has(.nameLink:focus-visible)),
+    .card:has(.reveal [aria-expanded='true']) {
       --dcl-place-reveal: 1;
     }
 
@@ -479,11 +481,13 @@
       pointer-events: none;
     }
 
-    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .meta:has(+ .reveal) {
+    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .meta:has(+ .reveal),
+    .card:has(.reveal [aria-expanded='true']) .meta:has(+ .reveal) {
       pointer-events: none;
     }
 
-    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .reveal {
+    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .reveal,
+    .card:has(.reveal [aria-expanded='true']) .reveal {
       pointer-events: auto;
     }
   }

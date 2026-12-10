@@ -232,5 +232,7 @@ counts that find a hot function, the call into its compiled code, and the helper
 calls, for `src/jit.rs`).
 The copy is made again whenever a patch changes. `rquickjs` builds QuickJS for
 `wasm32-unknown-unknown` against a libc it carries, so the build needs only a C compiler that
-targets wasm32 and `protoc`. Apple's clang does not target wasm32; the script uses Homebrew's
-`llvm` unless `CC_wasm32_unknown_unknown` says otherwise.
+targets wasm32, `llvm-ar` and `protoc`. Apple's clang does not target wasm32. The script takes
+the compiler and archiver from `CC_wasm32_unknown_unknown` and `AR_wasm32_unknown_unknown`, which
+the flake's `explorer` and `wasm` shells set; unset, it uses Homebrew's `llvm` where it is
+installed, else `clang` and `llvm-ar` on `PATH`.

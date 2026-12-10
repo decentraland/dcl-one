@@ -13,6 +13,19 @@ export { ShopBrowseLayout } from './ShopBrowseLayout'
 export { ShopFilterBar, ShopOpenFilters, type ShopFilterChip } from './ShopFilterBar'
 export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
+export {
+  ShopBuyManaDialog,
+  type ShopBuyManaDialogProps,
+  type ShopBuyManaNetwork,
+  type ShopBuyManaOutcome,
+  type ShopBuyManaStep
+} from './ShopBuyManaDialog'
+export {
+  SHOP_MANA_ON_ITS_WAY,
+  ShopManaNotice,
+  shopManaNoticeActionClass,
+  type ShopManaNoticeProps
+} from './ShopManaNotice'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
   ShopLandFilters,
@@ -61,6 +74,7 @@ export {
 export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
+export type { ShopLandAerialShot } from './ShopLandAerial'
 export { ShopNameCard } from './ui/ShopNameCard'
 export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
 export {
@@ -107,3 +121,5 @@ export {
 } from './ShopPaymentMethodStep'
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
+export { HolidayLights } from './holiday/HolidayLights'
+export { Snowfall, type SnowDepth } from './holiday/Snowfall'

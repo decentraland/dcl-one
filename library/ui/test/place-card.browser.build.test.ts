@@ -115,6 +115,27 @@ describe('when PlaceCard renders the desktop below layout', () => {
     expect(await dimensions('explorer')).toMatchObject({ card: 308, cover: 135, shadow: 'none' })
   })
 
+  it('should keep the actions shown while one of them has its menu open and the pointer is outside the card', async () => {
+    await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 980, y: 700 })
+    await browser.evaluate('document.activeElement?.blur()')
+    expect(await dimensions('explorer')).toMatchObject({ card: 308, cover: 201 })
+
+    await browser.evaluate(
+      "document.querySelector('#explorer [aria-label=\"Share\"]').setAttribute('aria-expanded', 'true')"
+    )
+    expect(await dimensions('explorer')).toMatchObject({ card: 308, cover: 135 })
+    expect(
+      await browser.evaluate<string>(
+        'getComputedStyle(document.querySelector(\'#explorer [aria-label="Share"]\')).pointerEvents'
+      )
+    ).toBe('auto')
+
+    await browser.evaluate(
+      "document.querySelector('#explorer [aria-label=\"Share\"]').setAttribute('aria-expanded', 'false')"
+    )
+    expect(await dimensions('explorer')).toMatchObject({ card: 308, cover: 201 })
+  })
+
   it('should animate the cover and actions in both directions without resizing the card', async () => {
     await browser.session.send('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]

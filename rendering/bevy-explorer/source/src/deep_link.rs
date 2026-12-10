@@ -3,7 +3,8 @@
 //! launcher does (docs/guidelines/running.md, "Test commands").
 //!
 //! No running client receives a place link today. A link reaches a client as its `--deep-link`
-//! at launch (main.rs), where `realm`, `position`, `dclenv` and `gateway` become launch options.
+//! at launch (main.rs), where `realm`, `position`, `dclenv`, `gateway` and `referrer` become launch
+//! options.
 //! The only link a running client reads is the sign-in one, from the launcher's bridge file
 //! (`platform::deeplink::await_signin`, which leaves any other link there); where the client is
 //! the scheme handler, the OS starts a new client for a place link. So there is no hand-over to
