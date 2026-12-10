@@ -248,6 +248,35 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
+  describe("when capture is lost during a pressed mouse drag", () => {
+    it("should finish the swipe on pointer up", () => {
+      const { container } = renderCarousel();
+      const carousel = container.querySelector(
+        '[aria-roledescription="carousel"]',
+      )!;
+      const pointer = { pointerType: "mouse", clientY: 100 };
+      fireEvent.pointerDown(carousel, {
+        ...pointer,
+        button: 0,
+        buttons: 1,
+        clientX: 100,
+      });
+      fireEvent.pointerMove(carousel, {
+        ...pointer,
+        buttons: 1,
+        clientX: 47,
+      });
+      fireEvent.lostPointerCapture(carousel, {
+        ...pointer,
+        buttons: 1,
+        clientX: 38,
+      });
+      expect(carousel.getAttribute("data-dragging")).toBe("true");
+      fireEvent.pointerUp(carousel, { ...pointer, buttons: 0, clientX: 38 });
+      expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
+    });
+  });
+
   describe("when a slide link is clicked or touched vertically", () => {
     it("should preserve normal anchor clicks and vertical touch while suppressing native drag", () => {
       const { container } = renderCarousel();

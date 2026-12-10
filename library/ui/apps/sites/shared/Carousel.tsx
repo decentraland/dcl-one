@@ -243,7 +243,9 @@ function Carousel<T>({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={cancelDrag}
-      onLostPointerCapture={() => {
+      onLostPointerCapture={(event) => {
+        // Losing capture while the primary mouse button is down can precede another move or up.
+        if (event.pointerType === 'mouse' && (event.buttons & 1) !== 0) return
         if (drag.current) cancelDrag()
       }}
       onDragStart={(event) => event.preventDefault()}
