@@ -19,7 +19,8 @@ use bevy::{
 use common::structs::{PrimaryCamera, PLAYER_CAMERA_FOV};
 
 use super::{
-    material::TreeImpostor, prototypes::PROTOTYPES, LandscapeTreeAssets, Tree, SPAWN_BUDGET,
+    layout::TreeInstance, material::TreeImpostor, prototypes::PROTOTYPES, LandscapeTreeAssets,
+    Tree, SPAWN_BUDGET,
 };
 use crate::{solids::prototype_solid, terrain::TerrainSurface};
 
@@ -121,25 +122,20 @@ fn spawn_bounds(prototype: usize, scale: f32) -> (f32, f32) {
     )
 }
 
-/// The farthest from the camera, horizontally, that an instance's origin can be while it draws
-/// anything: its largest scale's farthest class, or the end of its model's spawn, past its
-/// reference point's offset and the classes' lag. Instances further out never draw, so they need
-/// not be listed.
-pub(crate) fn farthest_draw(impostors: bool) -> f32 {
-    (0..PROTOTYPES.len())
-        .map(|prototype| {
-            let prototype_ = &PROTOTYPES[prototype];
-            let scale = prototype_.scale_y.1;
-            let height = impostor_height(prototype)
-                .filter(|_| impostors)
-                .unwrap_or(prototype_.lod.mesh);
-            let far =
-                (switch_distance(prototype, height) * scale).max(spawn_bounds(prototype, scale).0);
-            // the reference point stands off the origin by the instance's scale on each axis
-            let offset = prototype_.lod.reference.length() * scale.max(prototype_.scale_xz.1);
-            far + offset + LOD_STEP + far * LOD_TOLERANCE
-        })
-        .fold(0.0, f32::max)
+/// The farthest from the camera, horizontally, that the origin of a prototype's instance can be
+/// while it draws anything: its largest scale's farthest class, or the end of its model's spawn,
+/// past its reference point's offset and the classes' lag. Its instances further out never draw,
+/// so they need not be listed.
+pub(crate) fn draw_reach(prototype: usize, impostors: bool) -> f32 {
+    let prototype_ = &PROTOTYPES[prototype];
+    let scale = prototype_.scale_y.1;
+    let height = impostor_height(prototype)
+        .filter(|_| impostors)
+        .unwrap_or(prototype_.lod.mesh);
+    let far = (switch_distance(prototype, height) * scale).max(spawn_bounds(prototype, scale).0);
+    // the reference point stands off the origin by the instance's scale on each axis
+    let offset = prototype_.lod.reference.length() * scale.max(prototype_.scale_xz.1);
+    far + offset + LOD_STEP + far * LOD_TOLERANCE
 }
 
 /// What an instance `distance` metres from the camera draws, its group covering `screen_height`
@@ -391,13 +387,14 @@ impl TreeInstances {
         (model_batches, materials.len(), impostors)
     }
 
-    /// Keep the instances `keep` takes, which it removes from its set, drop the others with their
-    /// entities, and add what is left in `keep` as culled instances, on the terrain.
+    /// Keep the instances `keep` names by parcel and index, drop the others with their entities,
+    /// and add the rest of `keep` as culled instances, on the terrain. `keep` is left empty, with
+    /// its storage, for the next list.
     pub(crate) fn replace(
         &mut self,
         commands: &mut Commands,
         surface: &TerrainSurface,
-        mut keep: HashMap<(IVec2, u32), (usize, Transform)>,
+        keep: &mut HashMap<(IVec2, u32), TreeInstance>,
     ) {
         self.cells.retain(|_, cell| {
             cell.instances.retain(|instance| {
@@ -411,9 +408,7 @@ impl TreeInstances {
             });
             !cell.instances.is_empty()
         });
-        for ((parcel, index), (prototype, mut transform)) in keep {
-            let translation = &mut transform.translation;
-            translation.y = surface.height(translation.x, -translation.z);
+        for ((parcel, index), placed) in keep.drain() {
             let cell = self
                 .cells
                 .entry(parcel.div_euclid(IVec2::splat(CELL_PARCELS)))
@@ -421,8 +416,8 @@ impl TreeInstances {
             cell.instances.push(Instance {
                 parcel,
                 index,
-                prototype,
-                transform,
+                prototype: usize::from(placed.prototype),
+                transform: placed.transform(parcel, |x, z| surface.height(x, -z)),
                 lod: Lod::Culled,
                 entity: None,
                 model: None,

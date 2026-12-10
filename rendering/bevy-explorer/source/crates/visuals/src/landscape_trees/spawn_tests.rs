@@ -499,16 +499,19 @@ fn lowering_distance_despawns_far_trees() {
     assert_eq!(spawned(&mut app).len(), near.len());
 }
 
-/// An instance is listed out to where any instance could draw from a camera near the player,
-/// and no further: past that the Landscape Distance lists nothing that could show.
+/// A prototype's instances are listed out to where one could draw from a camera near the player,
+/// and no further: past that the Landscape Distance lists nothing that could show. Each
+/// prototype has its own reach, so a bush or a stone is not listed as far as a tree.
 #[test]
 fn listing_reaches_every_drawn_instance() {
-    use super::lod::{lod_at, screen_height, Lod};
-    use super::{listing_distance, CAMERA_REACH};
+    use super::lod::{draw_reach, lod_at, screen_height, Lod};
+    use super::{listing_distances, CAMERA_REACH};
 
     for impostors in [true, false] {
-        let farthest = super::lod::farthest_draw(impostors);
+        let far = listing_distances(7000.0, impostors);
+        let near = listing_distances(100.0, impostors);
         for (index, prototype) in PROTOTYPES.iter().enumerate() {
+            let reach = draw_reach(index, impostors);
             let (low, high) = prototype.scale_y;
             for scale in (0..=8).map(|step| low + (high - low) * step as f32 / 8.0) {
                 let offset = prototype.lod.reference.length() * scale;
@@ -517,19 +520,31 @@ fn listing_reaches_every_drawn_instance() {
                     let height = screen_height(index, scale, distance);
                     if lod_at(index, scale, distance, height, impostors) != Lod::Culled {
                         assert!(
-                            distance + offset <= farthest,
-                            "{} at {scale} draws {distance} m out, past {farthest} m",
+                            distance + offset <= reach,
+                            "{} at {scale} draws {distance} m out, past {reach} m",
                             prototype.name
                         );
                     }
                 }
             }
+            assert!(far[index] < 7000.0, "{}", prototype.name);
+            assert!(far[index] >= reach + CAMERA_REACH, "{}", prototype.name);
+            assert_eq!(near[index], 100.0, "{}", prototype.name);
         }
-        assert!(listing_distance(7000.0, impostors) < 7000.0);
-        assert!(listing_distance(7000.0, impostors) >= farthest + CAMERA_REACH);
-        assert_eq!(listing_distance(100.0, impostors), 100.0);
     }
-    assert!(listing_distance(7000.0, false) < listing_distance(7000.0, true));
+    let (with, without) = (
+        listing_distances(7000.0, true),
+        listing_distances(7000.0, false),
+    );
+    // a tree's impostor carries it further than its model; a stone has none
+    assert!(without[5] < with[5]);
+    assert_eq!(without[2], with[2]);
+    // at the default distance the bushes and the stones stop well short of the trees
+    let default = listing_distances(1000.0, true);
+    for small in 0..5 {
+        assert!(default[small] < 500.0, "{}", PROTOTYPES[small].name);
+    }
+    assert_eq!(default[5], 1000.0);
 }
 
 /// Switching the impostors lists the instances again: without them fewer instances can draw, so
