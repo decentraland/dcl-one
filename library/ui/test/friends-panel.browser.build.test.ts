@@ -72,6 +72,22 @@ async function hover(index: number, labels: readonly string[]) {
   return measure(index, labels)
 }
 
+/** What a control of the row shows with the pointer on it: its own fill and the filter on its icon. */
+async function point(index: number, label: string) {
+  const control = `[...${ROW.replace('INDEX', String(index))}.querySelectorAll('button')]
+    .find(node => node.getAttribute('aria-label') === ${JSON.stringify(label)})`
+  const [x, y] = await browser.evaluate<[number, number]>(`(() => {
+    const r = ${control}.getBoundingClientRect()
+    return [r.left + r.width / 2, r.top + r.height / 2]
+  })()`)
+  await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+  await browser.evaluate('new Promise(r => setTimeout(() => requestAnimationFrame(r), 200))')
+  return browser.evaluate<{ fill: string; filter: string }>(`(() => {
+    const style = getComputedStyle(${control})
+    return { fill: style.backgroundColor, filter: style.filter }
+  })()`)
+}
+
 const gaps = (row: Row) =>
   row.controls
     .slice(1)
@@ -154,6 +170,26 @@ describe('when the HUD Friends panel reveals a row’s controls', () => {
       expect(hits.padding).toMatch(/^PlayerName/)
       expect(hits.gap).toMatch(/^PlayerName/)
       expect(hits.chat).toBe('Chat with PlayerName')
+    },
+    TIMEOUT
+  )
+})
+
+describe('when the pointer is on one of a friend’s revealed controls', () => {
+  it(
+    'should dim the Chat and Jump icons without filling their boxes, and fill only More options',
+    async () => {
+      await open('Friends')
+      await hover(0, FRIEND)
+      const [chat, jump, more] = [
+        await point(0, FRIEND[0]),
+        await point(0, FRIEND[1]),
+        await point(0, FRIEND[2])
+      ]
+      const dimmed = { fill: 'rgba(0, 0, 0, 0)', filter: 'brightness(0.96)' }
+      expect(chat).toEqual(dimmed)
+      expect(jump).toEqual(dimmed)
+      expect(more).toEqual({ fill: 'rgba(255, 255, 255, 0.2)', filter: 'none' })
     },
     TIMEOUT
   )
