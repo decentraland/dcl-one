@@ -73,14 +73,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. `~system/Runtime.getWorldTime` tells every scene, next to the
-  time, whether a scene holds it, the clock's speed and whether the clock sets the sky, so
-  that the minimap and a scene that shows the time of day read one source. Two exceptions.
-  `/time --force` beats a
-  scene's time whatever the setting, until the next `/time` that sets a time or a speed: the
-  scene editor lights a stopped scene with it. A portable's time comes after the scene's, wins
-  only over a running clock and never locks the menu: a portable follows the player
-  everywhere, so the player's own stopped time beats it.
+  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
+  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
+  reached, so Auto always means the same sky and never carries on from the hour picked.
+  `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
+  Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
+  scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
+  sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
+  exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
+  that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
+  time comes after the scene's, wins only over a running clock and never locks the menu: a
+  portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for
@@ -887,6 +890,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own Lock/Unlock cursor actions. Here right-click toggles the lock as everywhere else, left-drag
   looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (K,
   as in Unity) closes photo mode and opens the gallery, where Unity's K only closes it.
+- **Photo mode's Shoot hint names the bound key, and Shoot refuses while busy.** unity-explorer
+  prints a fixed `[SPACE BAR]` under Shoot; here the hint follows the `TakePhoto` binding and
+  reads `SPACE BAR` only for the Space key, so a rebind shows the key that takes the photo.
+  Unity keeps a Shoot click made during the capture effect and takes the photo when the effect
+  ends; here the button keeps its look but ignores the click (`aria-disabled`), as the engine
+  refuses a photo while one is in flight.
 - **Left-drag camera: reticle at the centre, no per-frame cursor warp.** unity-explorer's
   left-button drag hides the cursor, shows its crosshair at the press point and warps the OS
   cursor back to the press point every frame. Here the drag holds the engine's `"camera"` cursor
@@ -1128,6 +1137,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     within 100 ms of each other sound once.
   - Not ported: the backpack's own highlight and press clips for its items and slots (they
     sound as buttons), and its outfit save and delete clips.
+- **The emotes wheel opens as B is pressed, and its digits are the quick emotes' bindings.**
+  unity-explorer toggles the wheel as B is released, and B held with a digit plays that slot
+  without showing it. Here B held with a digit opens the wheel and the digit plays from it, so
+  the wheel shows for that moment. A slot's number is the engine's quick emote, bound by default
+  to the numpad key and the top-row digit and rebindable like any action, where unity-explorer
+  fixes the digits. The digits 1 to 4 are also scene actions 3 to 6: a quick emote plays only
+  while the wheel is open, and a scene gets neither the press nor the release of a key pressed
+  on the open wheel, so Settings shows no conflict for those four default pairs. A quick emote
+  on any other scene action's input is marked as a conflict, and a saved table whose digit the
+  player gave to another action keeps it. The engine learns that the wheel is open from the HUD,
+  about a frame after the wheel shows: one of the digits 1 to 4 pressed in that gap plays its
+  emote and also reaches the scene as its action, press and release. The wheel's centre button
+  covers the whole hole and lightens under the pointer, with no highlight sound, where
+  unity-explorer's is smaller and shows nothing, and a slot that holds no emote neither
+  highlights nor sounds, where unity-explorer's does.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the

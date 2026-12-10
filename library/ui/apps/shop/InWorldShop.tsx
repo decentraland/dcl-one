@@ -47,7 +47,7 @@ import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutf
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { DEFAULT_NAME_RESALE_FILTERS, NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale, type NameResaleFilters } from './namesQuery'
-import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
+import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useManaHeld, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
@@ -501,6 +501,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const credits = useCreditsBalance(shop.open ? (capabilities?.buyer ?? null) : null)
   const buyCredits = useBuyCredits()
   const mana = useManaBalance(shop.open ? (capabilities?.buyer ?? null) : null)
+  // A web3 wallet is shown MANA; a managed account while the header's read names some (capabilities' `manaWhenHeld`).
+  const manaHeld = useManaHeld(shop.open ? (capabilities?.buyer ?? null) : null)
+  const showMana = capabilities?.mana === true || (capabilities?.manaWhenHeld === true && manaHeld)
   const ethereumMana = useEthereumManaBalance(shop.open ? (capabilities?.buyer ?? null) : null)
   // A simulated NAME's PREVIEW ON AVATAR: the NAME in the nametag over the avatar, on UNIQUE NAME, as it
   // would read once claimed. Nothing is saved: the profile's name stays as it is. Only the player who
@@ -1162,7 +1165,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       <SelectedItemPanel
         key={listingKey(shown)}
         item={shown}
-        showMana={capabilities?.mana === true}
+        showMana={showMana}
         onClose={closePanel}
         onOpenOnWeb={() => void openOnWeb(shown)}
         onBuy={pricing === listingKey(shown) ? undefined : (input) => buy(shown, input)}
