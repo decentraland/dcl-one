@@ -436,7 +436,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Emotes | Equip, Replace equipped, Pagination | `backpack-emotes` | Partial |
 | Emotes | Animations | `backpack-emotes` (a slot's emote plays on the preview avatar) | Port |
 | Emotes | Wheel | `emote-wheel`, `emote-slots` | Port |
-| Emotes | Play | `emote-wheel` (a click), `emote-slots` (B, then the slot's numpad key: quick emotes are bound to the numpad, and play only while the wheel is open) | Port |
+| Emotes | Play | `emote-wheel` (a click), `emote-slots` (B, then the slot's digit, top-row or numpad: quick emotes are bound to both, and play only while the wheel is open) | Port |
 | Profile | Passport, Overview, Edit name, Equipped items | `passport` | Port, Partial |
 | Profile | Edit name color | `passport-links` (a preset is saved and put back; skipped for an unclaimed name, or one that shows no preset colour) | Partial |
 | Profile | Edit about me | `passport` (bio), `passport-links` (links) | Partial |

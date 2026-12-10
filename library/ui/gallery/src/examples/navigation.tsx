@@ -2,6 +2,7 @@ import { useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
   Footer,
+  FooterChevron,
   GeneralAudio,
   GeneralExit,
   GeneralControls,
@@ -396,7 +397,11 @@ export const navigationEntries: GalleryEntry[] = [
               { label: 'Privacy Policy', href: '#privacy' },
               { label: 'Terms of Use', href: '#terms' }
             ]}
-            language={<span style={{ color: 'white' }}>English</span>}
+            language={
+              <span style={{ color: 'white' }}>
+                English <FooterChevron />
+              </span>
+            }
             copyright="© 2026 Decentraland"
           />
         )
