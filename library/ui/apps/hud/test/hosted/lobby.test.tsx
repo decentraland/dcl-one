@@ -564,6 +564,43 @@ describe('lobby widgets', () => {
   })
 })
 
+describe('lobby VIEW ALL over a row short of cards', () => {
+  const place = (id: string): LobbyPlace => ({ id, title: `Place ${id}`, description: '', image: '', positions: ['3,4'], base_position: '3,4', owner: null })
+  const headerOf = (title: string): HTMLElement => screen.getByRole('heading', { name: title }).parentElement!
+  const withCommunities = (list: ReturnType<typeof fakeSession>['communities']['list']): ReturnType<typeof fakeSession> => {
+    setPref(PREF.lobbyLayout, JSON.stringify({ Version: 1, Entries: [{ Corner: 'BottomLeft', Widget: 'Communities7By2', X: 0, Y: 0 }] }))
+    const session = fakeSession()
+    session.communities.list = list
+    return session
+  }
+
+  it('ends the header over the last card when Jump Back In holds fewer places than its row', async () => {
+    vi.mocked(fetchRecents).mockResolvedValueOnce([place('a')])
+    render(lobby(fakeSession()))
+    await screen.findByRole('button', { name: 'Open Place a' })
+    const header = headerOf('Jump Back In')
+    expect(header.style.getPropertyValue('--header-cards')).toBe('1')
+    expect(within(header).getByRole('button', { name: /view all/i })).toBeInTheDocument()
+  })
+
+  it('leaves the header across the whole row when Jump Back In fills it', async () => {
+    vi.mocked(fetchRecents).mockResolvedValueOnce([place('a'), place('b'), place('c'), place('d')])
+    render(lobby(fakeSession()))
+    await screen.findByRole('button', { name: 'Open Place a' })
+    expect(headerOf('Jump Back In').style.getPropertyValue('--header-cards')).toBe('')
+  })
+
+  it('ends the header over the last card when My Communities lists fewer than its row', () => {
+    render(lobby(withCommunities([{ id: 'c1', name: 'Painters', description: '', membersCount: 9, role: 'member', ownerName: 'o' }])))
+    expect(headerOf('My Communities').style.getPropertyValue('--header-cards')).toBe('1')
+  })
+
+  it('leaves the header across the banner when My Communities is empty', () => {
+    render(lobby(withCommunities([])))
+    expect(headerOf('My Communities').style.getPropertyValue('--header-cards')).toBe('')
+  })
+})
+
 describe('lobby VIEW ALL of Communities and Gallery', () => {
   const photos = [
     { id: 'p1', url: 'https://img/p1.jpg', thumbnailUrl: 'https://img/p1_t.jpg', dateTime: '1707000000' },

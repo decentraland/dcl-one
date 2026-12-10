@@ -12,6 +12,7 @@ import { jumpToFriend } from './features/friends/jumpToFriend'
 import { SettingsPanel } from './features/settings/SettingsPanel'
 import { ProfilePanel } from './features/profile/ProfilePanel'
 import { NotificationsPanel } from './features/notifications/NotificationsPanel'
+import { FriendOnlineToastHost } from './features/friends/FriendOnlineToasts'
 import { NotificationToastHost } from './features/notifications/NotificationToast'
 import { EmotesWheel } from './features/emotes/EmotesWheel'
 import { BackpackPage } from './features/backpack/BackpackPage'
@@ -520,6 +521,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         {rpc && <EngineHost rpc={rpc} />}
         <PopupHost />
         <ToastHost />
+        <FriendOnlineToastHost />
         {/* After PopupHost: the crash surface sits above the popup layer. */}
         {crash && <CrashModal error={crash} onReload={session.reload} onDismiss={crash.source === 'runtime' ? session.dismissFatal : undefined} />}
       </SessionProvider>
@@ -627,6 +629,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           — the world <ProfileCard> — can read useSession(). */}
       <PopupHost />
       <ToastHost />
+      <FriendOnlineToastHost />
       <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
       <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} platformBan={session.platformBan} openExternalUrl={session.openExternalUrl} />
