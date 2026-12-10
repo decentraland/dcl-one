@@ -230,6 +230,22 @@ export function nameResale(session: Session): PurchaseOffer {
   );
 }
 
+/** A wearable token on an order of the legacy Polygon marketplace: the buyer's own `executeOrder`, in MANA. */
+export function legacyOrder(session: Session): PurchaseOffer {
+  const asset = tokenAsset(CHAIN.POLYGON, BOOK.collection, TOKEN);
+  return serverOffer(
+    {
+      asset,
+      kind: "wearable",
+      sale: "secondary",
+      price: { manaWei: manaFromWhole(12) },
+      venues: { mana: BOOK.legacy },
+      call: { kind: "one", asset },
+    },
+    session,
+  );
+}
+
 export function parcelResale(session: Session): PurchaseOffer {
   const asset = tokenAsset(CHAIN.ETHEREUM, BOOK.land, TOKEN);
   return serverOffer(

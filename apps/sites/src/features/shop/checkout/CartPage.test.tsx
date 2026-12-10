@@ -692,6 +692,40 @@ describe("the cart page", () => {
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
   });
 
+  it("web2: a MANA group waits, with its reason, while the relay is off or the balance doesn't cover it or can't be read", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const bundle: DemoLine = { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" };
+    const held = async (setup: (demo: ReturnType<typeof createDemo>) => void, reason: RegExp) => {
+      const demo = createDemo({ session: "web2", lines: [bundle], resolvers: { trade: async () => whole } });
+      setup(demo);
+      const { result } = renderHook(() => useCheckout({ autoConfirm: true }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await waitFor(() => expect(result.current.blockers.some((b) => reason.test(b))).toBe(true));
+      expect(result.current.canConfirm).toBe(false);
+      expect(result.current.canResume).toBe(false);
+      await new Promise((r) => setTimeout(r, 300));
+      // nothing approved, relayed or sent
+      expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+      expect(demo.relay.posts).toHaveLength(0);
+      expect(signedOrSent(demo)).toBe(0);
+    };
+    // the relay off: a web2 account's signer can't pay MANA at all
+    await held((d) => {
+      HELD(d);
+      d.services.gasless = false;
+    }, /Paying in MANA isn't available/);
+    // a settled zero balance
+    await held(() => {}, /doesn't cover the items paid in MANA/);
+    // a balance read that fails
+    await held((d) => {
+      const call = d.chain.call.bind(d.chain);
+      d.chain.call = async (chainId, to, data) => {
+        if (data.startsWith("0x70a08231")) throw new Error("rpc down");
+        return call(chainId, to, data);
+      };
+    }, /couldn't be read/);
+  });
+
   it("web2 holding MANA: a Polygon bundle's MANA group can be confirmed, as an eligible mint's can", async () => {
     const own = creatorTrade().sent[0]!;
     const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });

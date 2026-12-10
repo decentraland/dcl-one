@@ -6,7 +6,7 @@
 import type { AssetKind, SaleKind } from "../model/asset";
 import { isPolygon, nativeGasRequired, type ChainId } from "../model/chain";
 import type { PurchaseOffer } from "../model/purchase";
-import { paysManaOn, type Eligibility, type Reason, type Session } from "../model/settlement";
+import { hasWallet, paysManaOn, type Eligibility, type Reason, type Session } from "../model/settlement";
 
 /** The restrictions that make a line MANA only; empty means credits-eligible. */
 export function restrictions(kind: AssetKind, sale: SaleKind, chainId: ChainId, bundle: boolean): Reason[] {
@@ -23,7 +23,12 @@ export function restrictions(kind: AssetKind, sale: SaleKind, chainId: ChainId, 
   return reasons;
 }
 
-export function present(restricted: Reason[], session: Session, manaChain: ChainId): Eligibility {
+/**
+ * `relayed`: whether the line's MANA settles through a call an in-app signer's relayed meta-transaction makes (a trade's
+ * `accept`, a store's `buy`). A legacy `executeOrder` or a rental (a `one` call) is the buyer's own wallet's transaction,
+ * so only a web3 wallet pays its MANA.
+ */
+export function present(restricted: Reason[], session: Session, manaChain: ChainId, relayed = true): Eligibility {
   if (restricted.length === 0) {
     // MANA second wherever the session can pay it (`paysManaOn`): a web3 wallet, or a web2 account on a gasless settlement.
     if (paysManaOn(session, manaChain)) return { allowed: ["credits", "mana"], default: "credits", reasons: ["creditsFirst", "manaSecond"], guidance: null };
@@ -33,7 +38,7 @@ export function present(restricted: Reason[], session: Session, manaChain: Chain
   }
   // A MANA-only line asks for a wallet only where the session can't pay MANA (`paysManaOn`): a web3 wallet pays anywhere,
   // a web2 account on a gasless (Polygon) settlement through the relay.
-  const guidance = paysManaOn(session, manaChain)
+  const guidance = hasWallet(session) || (relayed && paysManaOn(session, manaChain))
     ? null
     : {
         chainId: manaChain,
@@ -68,5 +73,6 @@ export function ruleFor(
   session: Session,
 ): Eligibility {
   const sale = identitySale(offer);
-  return present(restrictions(offer.kind, sale, offer.asset.chainId, offer.bundle), session, manaChainOf(offer));
+  const relayed = offer.settlement.find((s) => s.method === "mana")?.key.call.kind !== "one";
+  return present(restrictions(offer.kind, sale, offer.asset.chainId, offer.bundle), session, manaChainOf(offer), relayed);
 }

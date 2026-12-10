@@ -505,7 +505,15 @@ fn restrictions(kind: AssetKind, sale: SaleKind, chain_id: ChainId, bundle: bool
     reasons
 }
 
-fn present(restricted: Vec<Reason>, session: Session, mana_chain: ChainId) -> Eligibility {
+/// `relayed`: whether the line's MANA settles through a call an in-app signer's relayed
+/// meta-transaction makes (a trade's `accept`, a store's `buy`). A legacy `executeOrder` or a
+/// rental is the buyer's own wallet's transaction, so only a web3 wallet pays its MANA.
+fn present(
+    restricted: Vec<Reason>,
+    session: Session,
+    mana_chain: ChainId,
+    relayed: bool,
+) -> Eligibility {
     use PaymentMethod::{Credits, Mana};
     if restricted.is_empty() {
         // MANA second wherever the session can pay it ([`Session::pays_mana_on`]):
@@ -532,12 +540,14 @@ fn present(restricted: Vec<Reason>, session: Session, mana_chain: ChainId) -> El
         };
     }
     // a MANA-only line asks for a wallet only where the session can't pay MANA: a web3 wallet pays
-    // anywhere, a web2 account on a gasless (Polygon) settlement through the relay, as above
+    // anywhere, a web2 account on a gasless (Polygon) settlement through the relay, as above, when
+    // the line settles through a relayed call
+    let pays = session.has_wallet() || (relayed && session.pays_mana_on(mana_chain));
     let account = match session {
         Session::Web2 { account } => Some(account),
         Session::Web3 { .. } | Session::SignedOut => None,
     };
-    let guidance = (!session.pays_mana_on(mana_chain)).then(|| WalletGuidance {
+    let guidance = (!pays).then(|| WalletGuidance {
         chain_id: mana_chain,
         native_gas_required: mana_chain.native_gas_required(),
         account,
@@ -574,10 +584,12 @@ pub fn eligibility(line: &Authoritative) -> Eligibility {
     let mana_chain = line
         .venue(PaymentMethod::Mana)
         .map_or(line.asset.chain_id, |venue| venue.chain_id);
+    let relayed = !matches!(line.offer, Offer::LegacyOrder { .. } | Offer::Rental { .. });
     present(
         restrictions(line.kind, line.sale, line.asset.chain_id, line.bundle),
         line.session,
         mana_chain,
+        relayed,
     )
 }
 
@@ -1471,6 +1483,7 @@ mod tests {
                                 restrictions(kind, sale, chain_id, bundle),
                                 session,
                                 chain_id,
+                                true,
                             );
                             let case =
                                 format!("{kind:?} {sale:?} {chain_id} bundle={bundle} {session:?}");
@@ -1537,6 +1550,7 @@ mod tests {
             vec![Reason::SecondarySale],
             Session::Web2 { account: account() },
             ChainId::ETHEREUM,
+            true,
         );
         assert_eq!(
             got.guidance,
@@ -1550,6 +1564,7 @@ mod tests {
             vec![Reason::LandOrRental],
             Session::SignedOut,
             ChainId::POLYGON,
+            true,
         );
         assert_eq!(
             got.guidance,
@@ -1564,10 +1579,34 @@ mod tests {
             vec![Reason::SecondarySale],
             Session::Web2 { account: account() },
             ChainId::POLYGON,
+            true,
         );
         assert_eq!(
             (got.allowed, got.guidance),
             (vec![PaymentMethod::Mana], None)
         );
+        // a Polygon legacy order or rental is the buyer's own wallet's transaction: a wallet is asked for
+        let got = present(
+            vec![Reason::SecondarySale],
+            Session::Web2 { account: account() },
+            ChainId::POLYGON,
+            false,
+        );
+        assert_eq!(
+            got.guidance,
+            Some(WalletGuidance {
+                chain_id: ChainId::POLYGON,
+                native_gas_required: false,
+                account: Some(account())
+            })
+        );
+        // and a web3 wallet pays it as before
+        let got = present(
+            vec![Reason::SecondarySale],
+            Session::Web3 { wallet: account() },
+            ChainId::POLYGON,
+            false,
+        );
+        assert_eq!(got.guidance, None);
     }
 }

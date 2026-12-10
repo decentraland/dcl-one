@@ -179,6 +179,7 @@ export type BlockerKind =
   | "methodNotAllowed"
   | "refused"
   | "creditsShort"
+  | "manaHeld"
   | "reconnect"
   | "inFlight"
   | "running";
@@ -358,6 +359,20 @@ export function useCheckout(
     [partition, session.kind, views],
   );
 
+  // A MANA group a web2 account may pay but not now: its in-app signer pays MANA only through the relay, from a balance
+  // read that covers the group. Until then the group waits with the reason, and neither a confirmation nor a resume opens
+  // its approval (a web3 wallet's own balance and send are its wallet's to judge).
+  const manaHeldKeys = useMemo(
+    () =>
+      session.kind === "web3"
+        ? []
+        : (partition?.groups ?? [])
+            .filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId))
+            .filter((g) => !relayed || shownMana === null || g.total.method !== "mana" || shownMana < g.total.amount)
+            .map((g) => g.keyId),
+    [partition, session.kind, walletNeededKeys, relayed, shownMana],
+  );
+
   const blocks = useMemo(() => {
     const out: Blocker[] = [];
     const add = (kind: BlockerKind, text: string) => out.push({ kind, text });
@@ -374,6 +389,11 @@ export function useCheckout(
     if (refused.some((r) => r.code === "methodNotAllowed" && r.allowed.length > 0)) add("methodNotAllowed", "Some items can't be paid the way they're set. Choose how to pay for them.");
     if (refused.some((r) => r.code !== "methodNotAllowed" || r.allowed.length === 0)) add("refused", "Some items can't be bought as they are. See the note on each item.");
     if (partition?.creditsShort) add("creditsShort", CREDITS_SHORT);
+    if (manaHeldKeys.length > 0 && !manaReading) {
+      if (!relayed) add("manaHeld", "Paying in MANA isn't available for your account right now. Pay these items another way, or remove them.");
+      else if (shownMana === null) add("manaHeld", "Your MANA balance couldn't be read, so nothing paid in MANA can start. Try again in a moment.");
+      else add("manaHeld", "Your MANA balance doesn't cover the items paid in MANA.");
+    }
     if (session.kind !== "signedOut" && !provider) {
       add("reconnect", session.kind === "web3" ? "Connect your wallet again to sign the purchase." : "Your sign-in can't confirm purchases right now. Sign in again to continue.");
     }
@@ -382,10 +402,13 @@ export function useCheckout(
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, provider, checkout, running]);
+  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, manaHeldKeys, manaReading, relayed, shownMana, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
-  const payableGroups = useMemo(() => (partition?.groups ?? []).filter((g) => !walletNeededKeys.includes(g.keyId)), [partition, walletNeededKeys]);
+  const payableGroups = useMemo(
+    () => (partition?.groups ?? []).filter((g) => !walletNeededKeys.includes(g.keyId) && !manaHeldKeys.includes(g.keyId)),
+    [partition, walletNeededKeys, manaHeldKeys],
+  );
   const canConfirm = blockers.length === 0 && payableGroups.length > 0;
   const canResume =
     review.kind === "current" && !wallet.accountMismatch && blocks.every((b) => b.kind === "inFlight" || b.kind === "running") && payableGroups.length > 0;

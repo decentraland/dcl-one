@@ -17,6 +17,7 @@ import {
   creatorOrder,
   foreignMint,
   l1Mint,
+  legacyOrder,
   nameRegistration,
   nameResale,
   offerFor,
@@ -191,6 +192,12 @@ describe("presentPayment renders the server's answer (tests/shop/policy.rs)", ()
       expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "ready"]]);
       expect(view.guidance).toBeNull();
     }
+    // a legacy order on the Polygon marketplace is the buyer's own wallet's executeOrder: a wallet is asked for
+    const legacy = legacyOrder(web2());
+    const { view: legacyView } = show(legacy, web2(), { manaBalance: manaFromWhole(1000) as never });
+    expect(legacyView.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "walletRequired"]]);
+    expect(legacyView.guidance).toMatchObject({ chainId: CHAIN.POLYGON, nativeGasRequired: false });
+    expect(show(legacyOrder(web3()), web3()).view.options.map((o) => o.state.kind)).toEqual(["ready"]);
     // a NAME resale and LAND settle on Ethereum, which needs gas: a wallet is asked for, with its guidance
     for (const offer of [nameResale(web2()), parcelResale(web2())]) {
       const { view } = show(offer, web2(), { manaBalance: manaFromWhole(1000) as never });

@@ -97,6 +97,7 @@ const HELD: Partial<Record<BlockerKind, { text?: string; action?: "signInWithWal
   itemsChanged: { text: TEXT.unbuyable },
   refused: { text: TEXT.unbuyable },
   methodNotAllowed: { text: TEXT.unbuyable },
+  manaHeld: {},
 };
 
 /** The checkout's reasons about the line itself, which hold for the split too. */
