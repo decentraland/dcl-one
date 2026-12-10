@@ -11,8 +11,8 @@ import { InvalidReviewRequest, parseReviewRequest, REVIEW_EVENT, summarizeReques
 import { fakeRenderer, fakeReviewer, flakyReviewer, silentLogs, type RenderCalls } from "./fakes.js";
 import type { CaptureRecord, CaptureRequest, Finding, Result, Reviewer } from "@dcl-regenesislabs/wearable-validator";
 import { dinoSkin, dinoSkinResult } from "./fixtures/curated-items.js";
-import { syntheticEntity, type SyntheticEntity } from "../../wearable-validator/test/helpers/entity.js";
-import { pngBytes, syntheticGlb, syntheticZip } from "../../wearable-validator/test/helpers/synthetic.js";
+import { syntheticEntity, type SyntheticEntity } from "../../../library/wearable-validator/test/helpers/entity.js";
+import { pngBytes, syntheticGlb, syntheticZip } from "../../../library/wearable-validator/test/helpers/synthetic.js";
 
 // one pixel over the facial texture limit: stays an error if the limit moves
 const FACIAL_TOO_BIG = manifest.textures.facialMaxSize + 1;

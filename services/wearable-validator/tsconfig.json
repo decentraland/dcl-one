@@ -1,15 +1,20 @@
 {
-  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
     "noEmit": true,
     "types": [
       "node"
-    ],
-    "paths": {
-      "@dcl-regenesislabs/wearable-validator": ["../wearable-validator/src/index.ts"],
-      "@dcl-regenesislabs/wearable-validator/ai": ["../wearable-validator/src/adapters/ai.ts"],
-      "@dcl-regenesislabs/wearable-validator/native": ["../wearable-validator/src/adapters/native.ts"]
-    }
+    ]
   },
   "include": [
     "src",
