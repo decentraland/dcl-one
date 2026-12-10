@@ -40,17 +40,14 @@ impl Plugin for VisibilityComponentPlugin {
 pub struct VisibilityComponent(pub PbVisibilityComponent);
 
 impl VisibilityComponent {
-    /// The visibility the scene set.
-    pub fn visibility(&self) -> Visibility {
-        match self.visible() {
-            true => Visibility::Visible,
-            false => Visibility::Hidden,
-        }
-    }
-
-    /// An entity's own visibility: the scene's if it set one, otherwise inherited.
+    /// Visibility to restore once a followed parent stops overriding it: the scene's own
+    /// (`visible` unset means visible), otherwise inherited.
     pub fn own_visibility(component: Option<&Self>) -> Visibility {
-        component.map_or(Visibility::Inherited, Self::visibility)
+        match component.map(|c| c.0.visible.unwrap_or(true)) {
+            Some(true) => Visibility::Visible,
+            Some(false) => Visibility::Hidden,
+            None => Visibility::Inherited,
+        }
     }
 }
 
@@ -75,7 +72,10 @@ fn visibility_component_on_insert(
         unreachable!("Infallible query.");
     };
 
-    *visibility = visibility_component.visibility();
+    *visibility = match visibility_component.visible() {
+        true => Visibility::Visible,
+        false => Visibility::Hidden,
+    };
 
     if visibility_component.propagate_to_children() {
         commands
@@ -138,6 +138,23 @@ mod tests {
     use dcl_types::SceneId;
 
     use super::*;
+
+    #[test]
+    fn own_visibility_treats_an_unset_visible_as_visible() {
+        let with = |visible| {
+            VisibilityComponent::own_visibility(Some(&VisibilityComponent(PbVisibilityComponent {
+                visible,
+                propagate_to_children: None,
+            })))
+        };
+        assert_eq!(with(None), Visibility::Visible);
+        assert_eq!(with(Some(true)), Visibility::Visible);
+        assert_eq!(with(Some(false)), Visibility::Hidden);
+        assert_eq!(
+            VisibilityComponent::own_visibility(None),
+            Visibility::Inherited
+        );
+    }
 
     #[test]
     fn parent_visible_child_visible() {
