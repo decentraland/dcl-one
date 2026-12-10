@@ -2099,3 +2099,91 @@ fn an_emote_start_before_the_join_does_not_lower_the_delta_lifetime_floor() {
         171.0,
     );
 }
+
+/// The receipt of the one movement in `events`.
+fn only_receipt(events: &[PulseEvent]) -> PulseReceipt {
+    let receipts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            PulseEvent::Movement { receipt, .. } => Some(*receipt),
+            _ => None,
+        })
+        .collect();
+    let [receipt] = receipts.as_slice() else {
+        panic!("expected exactly one Movement: {events:?}")
+    };
+    *receipt
+}
+
+/// A delta that answers a `Resync`, a gap's or a probe's, left the server reliably and late, so
+/// its arrival says nothing about the regular stream; the deltas around it are regular.
+#[test]
+fn a_delta_answering_a_resync_is_marked_as_its_reply() {
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle(server_msg(joined(5, (1.0, 2.0, 3.0), 0)));
+    let kind_and_seq = |events: Vec<PulseEvent>| {
+        let receipt = only_receipt(&events);
+        (receipt.kind, receipt.seq)
+    };
+
+    let events = decoder.handle(delta(SUBJECT, 5, 6, 1100, 4.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 6));
+
+    // a gap, and the reply to its resync
+    let events = decoder.handle(delta(SUBJECT, 7, 8, 1300, 5.0));
+    assert!(is_one_resync(&events, SUBJECT, 6), "{events:?}");
+    let events = decoder.handle(delta(SUBJECT, 6, 9, 1400, 6.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::ResyncReply, 9));
+    let events = decoder.handle(delta(SUBJECT, 9, 10, 1500, 7.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 10));
+
+    // a probe, and its reply
+    assert!(decoder.probe(wallet()).is_some());
+    let events = decoder.handle(delta(SUBJECT, 10, 11, 1600, 8.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::ResyncReply, 11));
+    let events = decoder.handle(delta(SUBJECT, 11, 12, 1700, 9.0));
+    assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 12));
+}
+
+/// A probe asks once and leaves nothing to retry: `retry_resyncs` keeps only subjects with a
+/// state still missing, and asserts as much.
+#[test]
+fn a_probe_sends_one_resync_and_schedules_no_retry() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    assert_eq!(
+        decoder.probe(wallet()),
+        Some(pulse::ResyncRequest {
+            subject_id: SUBJECT,
+            known_seq: 5,
+        })
+    );
+    assert!(decoder.pending_resync.is_empty());
+    for seconds in [1, 5, 60] {
+        let events = decoder.retry_resyncs(now + Duration::from_secs(seconds));
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    // nothing for a wallet not held, nor beside a gap's own request
+    assert_eq!(decoder.probe(Address::repeat_byte(0x09)), None);
+    let events = decoder.handle_at(delta(SUBJECT, 7, 8, 1300, 5.0), now);
+    assert!(is_one_resync(&events, SUBJECT, 5), "{events:?}");
+    assert_eq!(decoder.probe(wallet()), None);
+}
+
+/// Every new connection follows a reset, and its server ticks are not comparable with the last
+/// one's: the states it brings carry a new clock epoch, shared by all of them.
+#[test]
+fn a_reset_starts_a_new_clock_epoch() {
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    let before = only_receipt(&decoder.handle(server_msg(joined(5, (1.0, 2.0, 3.0), 0))));
+
+    decoder.reset();
+
+    let rejoined = only_receipt(&decoder.handle(server_msg(joined(5, (1.0, 2.0, 3.0), 0))));
+    let next = only_receipt(&decoder.handle(delta(SUBJECT, 5, 6, 1100, 4.0)));
+    assert_ne!(rejoined.clock_epoch, before.clock_epoch);
+    assert_eq!(next.clock_epoch, rejoined.clock_epoch);
+}

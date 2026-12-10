@@ -53,7 +53,7 @@ use super::transport::{
     self, FrameKind, PulseDriverHandle, PulseFrame, PulseLink, PulseReliability, PulseStatus,
     PulseTransportConfig,
 };
-use super::{LocalEmote, PulseCtx, PulseDecoder, PulseEvent, PulseParcelGrid};
+use super::{LocalEmote, PulseCtx, PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
 use crate::global_crdt::{
     process_transport_updates, CrdtContexts, GlobalCrdtState, NetworkUpdate, PlayerMessage,
     PlayerUpdate, SceneRealms,
@@ -1223,8 +1223,9 @@ fn flush_replay(session: &mut PulseSession, sinks: &Query<&PulseSink>, realm: &C
                 realm,
                 teleport,
                 timestamp,
+                receipt,
             } => forward_movement(
-                session, sinks, address, &realm, movement, teleport, timestamp,
+                session, sinks, address, &realm, movement, teleport, timestamp, receipt,
             ),
             // `replay` emits only the two above
             _ => {}
@@ -1244,6 +1245,7 @@ fn forward_movement(
     movement: Box<rfc4::Movement>,
     teleport: bool,
     timestamp: f64,
+    receipt: PulseReceipt,
 ) {
     let parcel = session.grid.parcel_coords(Vec3::new(
         movement.position_x,
@@ -1259,6 +1261,7 @@ fn forward_movement(
             movement,
             teleport,
             timestamp,
+            receipt: Some(receipt),
         },
     )
 }
@@ -1496,9 +1499,10 @@ fn drain_inbound(
     };
     let for_engine = |peer_realm: &str| own_realm.as_deref().is_none_or(|own| own == peer_realm);
 
-    while let Some(bytes) = session.link.as_mut().and_then(PulseLink::receive) {
-        let events = match pulse::ServerMessage::decode(bytes.as_slice()) {
-            Ok(message) => session.decoder.handle(message),
+    while let Some(inbound) = session.link.as_mut().and_then(PulseLink::receive) {
+        let events = match pulse::ServerMessage::decode(inbound.bytes.as_slice()) {
+            // the driver's stamp, not this frame's time: a frame spent elsewhere is not network
+            Ok(message) => session.decoder.handle_at(message, inbound.received_at),
             Err(err) => {
                 warn!("pulse: failed to decode ServerMessage: {err}");
                 continue;
@@ -1524,12 +1528,13 @@ fn drain_inbound(
                     realm,
                     teleport,
                     timestamp,
+                    receipt,
                 } => {
                     if !for_engine(&realm) {
                         continue;
                     }
                     forward_movement(
-                        session, sinks, address, &realm, movement, teleport, timestamp,
+                        session, sinks, address, &realm, movement, teleport, timestamp, receipt,
                     )
                 }
                 // A sequence gap was detected — ask the server to replay full state, reliably.

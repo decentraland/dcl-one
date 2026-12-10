@@ -7,7 +7,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use super::*;
 use crate::profile::UserProfile;
 use crate::pulse::from_movement;
-use crate::pulse::transport::{PulseDisconnect, PulseDriverChannels};
+use crate::pulse::transport::{PulseDisconnect, PulseDriverChannels, PulseInbound};
 use crate::{Broadcast, Emote, NetworkMessageRecipient};
 
 const HOME: &str = "home";
@@ -409,11 +409,22 @@ impl Harness {
 
     /// The server sends `message`.
     fn receive(&self, message: pulse::server_message::Message) {
+        self.receive_read_at(message, Instant::now());
+    }
+
+    /// The server sends `message`, and the driver reads it at `read_at`.
+    fn receive_read_at(&self, message: pulse::server_message::Message, read_at: Instant) {
         let bytes = pulse::ServerMessage {
             message: Some(message),
         }
         .encode_to_vec();
-        self.driver.inbound.try_send(bytes).unwrap();
+        self.driver
+            .inbound
+            .try_send(PulseInbound {
+                bytes,
+                received_at: read_at,
+            })
+            .unwrap();
     }
 
     /// The driver reports `status`.
@@ -479,6 +490,33 @@ fn a_drop_reports_every_held_peer_as_left() {
 
     assert_eq!(harness.left(), [address(W1), address(W2)]);
     assert_eq!(respawn_at(harness.session()), Some(23.0));
+}
+
+/// A movement is received when the driver read it off the transport, not when a later frame
+/// drains the queue: a frame this client spends elsewhere is not network lateness.
+#[test]
+fn a_movement_is_received_when_the_driver_read_it() {
+    let mut harness = Harness::established(10.0);
+    let read_at = Instant::now()
+        .checked_sub(Duration::from_millis(250))
+        .unwrap();
+    harness.receive_read_at(joined(1, W1), read_at);
+    harness.pump_at(10.5);
+
+    let receipts: Vec<_> = std::iter::from_fn(|| harness.updates.try_recv().ok())
+        .filter_map(|update| match update {
+            NetworkUpdate::Player(PlayerUpdate {
+                message: PlayerMessage::Movement { receipt, .. },
+                ..
+            }) => Some(receipt),
+            _ => None,
+        })
+        .collect();
+    let [Some(receipt)] = receipts.as_slice() else {
+        panic!("{receipts:?}")
+    };
+    assert_eq!(receipt.received_at, read_at);
+    assert_eq!(receipt.kind, crate::pulse::PulseSampleKind::Join);
 }
 
 /// A Pulse server that restarts closes every client with GRACEFUL.

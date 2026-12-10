@@ -38,6 +38,7 @@ use dcl_types::{
 
 use crate::{
     chat_reaction::{canonical_message_id, received_emoji, ChatReactionEvent},
+    pulse::PulseReceipt,
     scene_rooms::SceneRooms,
     scene_topics::SceneTopicRouter,
     Transport, TransportType,
@@ -190,6 +191,8 @@ pub enum PlayerMessage {
         /// Server tick in seconds. `f64`, and carried beside the `rfc4::Movement` rather than in
         /// its proto `float` timestamp, which is too narrow for an absolute millisecond tick.
         timestamp: f64,
+        /// How and when the state came in; `None` from a source that does not say.
+        receipt: Option<PulseReceipt>,
     },
     /// Pulse-decoded emote start, delivered natively for the same reason as
     /// [`PlayerMessage::Movement`]: an rfc4 `PlayerEmote` on a byte transport is a duplicate to be
@@ -224,11 +227,13 @@ impl std::fmt::Debug for PlayerMessage {
                 movement,
                 teleport,
                 timestamp,
+                receipt,
             } => f
                 .debug_struct("Movement")
                 .field("movement", movement)
                 .field("teleport", teleport)
                 .field("timestamp", timestamp)
+                .field("receipt", receipt)
                 .finish(),
             Self::EmoteStart {
                 urn,
@@ -692,6 +697,9 @@ pub struct PlayerPositionEvent {
     /// where position arrives quantized. `foreign_dynamics` dead-reckons inside this box instead of
     /// snapping to `translation`, so a slowly-moving peer doesn't jitter on the quantization grid.
     pub precision: Vec3,
+    /// For a Pulse state: its kind, sequence and clock epoch, and when the transport read it.
+    /// `None` on the legacy path.
+    pub receipt: Option<PulseReceipt>,
 }
 
 /// Scene-driven animation state for a foreign player, decoded from the standalone
@@ -824,6 +832,7 @@ fn apply_foreign_movement(
     now: f64,
     timestamp: f64,
     teleport: bool,
+    receipt: Option<PulseReceipt>,
     commands: &mut Commands,
     state: &mut GlobalCrdtState,
     position_events: &mut EventWriter<PlayerPositionEvent>,
@@ -884,6 +893,7 @@ fn apply_foreign_movement(
         remote_move_kind,
         teleport,
         precision,
+        receipt,
     });
 }
 
@@ -1128,6 +1138,7 @@ pub fn process_transport_updates(
                             movement,
                             teleport,
                             timestamp,
+                            receipt,
                         } => apply_foreign_movement(
                             &movement,
                             entity,
@@ -1135,6 +1146,7 @@ pub fn process_transport_updates(
                             time.elapsed_secs_f64(),
                             timestamp,
                             teleport,
+                            receipt,
                             &mut commands,
                             &mut state,
                             &mut position_events,
@@ -2651,6 +2663,54 @@ mod tests {
         assert_eq!(raised[0].sender, player);
         // its bounds are the reader's to enforce: the event carries what the peer sent
         assert_eq!(raised[0].reaction, reaction);
+    }
+
+    /// A Pulse state reaches `foreign_dynamics` with the receipt the decoder gave it: the time the
+    /// transport read it, not the time of the frame that applies it.
+    #[test]
+    fn a_pulse_movement_keeps_the_time_the_transport_read_it() {
+        use bevy::platform::time::Instant;
+        use std::time::Duration;
+
+        let (mut app, context) = presence_app();
+        let transport = spawn_transport(&mut app, context);
+        let startup = Instant::now();
+        let receipt = PulseReceipt {
+            kind: crate::pulse::PulseSampleKind::ResyncReply,
+            seq: 6,
+            clock_epoch: 2,
+            received_at: startup + Duration::from_millis(1250),
+        };
+        app.world()
+            .get::<GlobalCrdtState>(context)
+            .unwrap()
+            .get_sender()
+            .try_send(
+                PlayerUpdate {
+                    transport_id: transport,
+                    message: PlayerMessage::Movement {
+                        movement: Box::default(),
+                        teleport: false,
+                        timestamp: 3.0,
+                        receipt: Some(receipt),
+                    },
+                    address: Address::repeat_byte(0xab),
+                }
+                .into(),
+            )
+            .unwrap();
+        app.update();
+
+        let events = app
+            .world()
+            .resource::<Events<PlayerPositionEvent>>()
+            .iter_current_update_events()
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].receipt, Some(receipt));
+        // on the scale `Time<Real>` counts its elapsed time on
+        let real = Time::<bevy::time::Real>::new(startup);
+        assert_eq!(receipt.received_secs(&real), 1.25);
     }
 
     /// A room member that sends no data stays present on the room it joined, and avatar state

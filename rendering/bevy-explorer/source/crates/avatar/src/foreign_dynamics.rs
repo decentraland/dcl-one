@@ -724,6 +724,7 @@ mod tests {
                 remote_move_kind: None,
                 teleport,
                 precision: Vec3::ZERO,
+                receipt: None,
             });
         }
         app.update();
