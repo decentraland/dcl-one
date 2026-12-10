@@ -18,8 +18,15 @@ vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({
 }));
 vi.mock("../mana/useBuyManaByCard", () => ({ useBuyManaByCard: () => "on" }));
 
-import { advance, anotherTabWrites, fakeTimers, nodeOrder, setVisibility, transakNode, widgetSays } from "../mana/buyManaTestkit";
-import { pendingManaOrderKey, readPendingManaOrder, writePendingManaOrder, type PendingManaOrder } from "../mana/pendingManaOrder";
+import { advance, anotherTabWrites, fakeTimers, nodeOrder, setVisibility, transakNode, widgetSays, type Answer } from "../mana/buyManaTestkit";
+import {
+  claimManaFollow,
+  manaFollowerKey,
+  pendingManaOrderKey,
+  readPendingManaOrder,
+  writePendingManaOrder,
+  type PendingManaOrder,
+} from "../mana/pendingManaOrder";
 import LandManaNotice from "./LandManaNotice";
 
 const ACCOUNT = "0x4e9c4a2502fdf71e93ed8ed6ca9ddbd891d6f295";
@@ -119,7 +126,7 @@ describe("LandManaNotice", () => {
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(2));
     });
 
-    it("opens View status on the order, and an end in that dialog brings Buy MANA back, focused", async () => {
+    it("opens View status on the order beside the notice, and an end in that dialog brings Buy MANA back, focused", async () => {
       const node = transakNode();
       clients.signed = node.client;
       writePendingManaOrder(ACCOUNT, record());
@@ -130,6 +137,9 @@ describe("LandManaNotice", () => {
       fireEvent.click(screen.getByRole("button", { name: "View status" }));
       expect(await screen.findByRole("heading", { name: "Your MANA is on its way!" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Continue to Transak" })).toBeNull();
+      // Beside the notice, not inside its note.
+      const dialog = screen.getByRole("dialog");
+      expect(dialog.closest('[role="note"]')).toBeNull();
       // The dialog follows it now, at its own pace: the notice reads nothing more.
       const atOpen = node.reads("o-1");
       await advance(150);
@@ -138,6 +148,8 @@ describe("LandManaNotice", () => {
       await screen.findByRole("heading", { name: "You're all set!" });
       await waitFor(() => expect(words()).toHaveTextContent("LAND purchases require MANA."));
       expect(words()).toBe(region);
+      // The same dialog, through the notice's change of state.
+      expect(screen.getByRole("dialog")).toBe(dialog);
       fireEvent.click(screen.getByRole("button", { name: "Close" }));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buy MANA" }));
@@ -422,6 +434,22 @@ describe("LandManaNotice", () => {
       expect(node.reads("o-1")).toBe(2);
     });
 
+    it("reads no sooner than a poll after its last read when the tab is shown again", async () => {
+      const node = transakNode((id) => nodeOrder({ id, status: "PROCESSING" }));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      for (let flip = 0; flip < 5; flip += 1) {
+        setVisibility("hidden");
+        setVisibility("visible");
+        await advance(100);
+      }
+      expect(node.reads("o-1")).toBe(1);
+      await advance(500);
+      expect(node.reads("o-1")).toBe(2);
+    });
+
     it("starts a new order's follow with no backoff of its own, even right after the last one's failed read", async () => {
       const node = transakNode((id) => (id === "o-1" ? { status: 503, body: { ok: false, error: { code: "unavailable" } } } : nodeOrder({ id, status: "PROCESSING" })));
       clients.signed = node.client;
@@ -443,6 +471,155 @@ describe("LandManaNotice", () => {
       await advance(80);
       expect(node.reads("o-1")).toBe(0);
       setVisibility("visible");
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+    });
+
+    it("keeps another window's notice off the order through its own long backoff wait", async () => {
+      const node = transakNode(() => ({ status: 503, body: { error: "Service Unavailable" } }));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      await advance(2_000);
+      await advance(4_000);
+      expect(node.reads("o-1")).toBe(3);
+      // The third failure waits 8 polls, far past a claim's 2: the renewal as it scheduled that wait holds the lease.
+      await advance(4_000);
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(false);
+    });
+
+    it("lets another window's notice take the order over once a read of its own hangs past two polls", async () => {
+      const node = transakNode(() => new Promise<Answer>(() => undefined));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      await advance(1_000);
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      await advance(1_500);
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(true);
+    });
+
+    it("reads nothing while another window holds the order's lease, and takes it over once that lapses", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", until: Date.now() + 1_000 }));
+      show();
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      await advance(500);
+      expect(node.reads("o-1")).toBe(0);
+      await advance(600);
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+      expect(JSON.parse(localStorage.getItem(manaFollowerKey(ACCOUNT))!).tab).not.toBe("another-window");
+    });
+
+    it("leaves an end it read to the window whose notice took its lease while it read", async () => {
+      let reply: (answer: Answer) => void = () => undefined;
+      const node = transakNode(() => new Promise<Answer>((resolve) => (reply = resolve)));
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show();
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      // This read outlasted the lease, and another window's notice took it.
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", by: "notice", until: Date.now() + 100 }));
+      reply(nodeOrder({ id: "o-1", status: "COMPLETED", cryptoAmount: 40, network: "polygon" }));
+      await advance(5);
+      expect(screen.queryByRole("heading", { name: "You're all set!" })).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)).not.toBeNull();
+      expect(words()).toHaveTextContent("Your MANA is on its way.");
+    });
+
+    it("leaves the window's end to the window whose notice took its lease while a read ran past it", async () => {
+      let reply: (answer: Answer) => void = () => undefined;
+      const node = transakNode(() => new Promise<Answer>((resolve) => (reply = resolve)));
+      clients.signed = node.client;
+      // The order's 30-minute window closes 3 s from now.
+      writePendingManaOrder(ACCOUNT, record({ startedAt: Date.now() - TRANSAK_FOLLOW_MS + 3_000 }));
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      // This read outlasted its 2 s lease, and another window's notice took it.
+      await advance(2_500);
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", by: "notice", until: Date.now() + 60_000 }));
+      // The read comes back still pending once the window has closed.
+      await advance(1_000);
+      reply(nodeOrder({ id: "o-1", status: "PROCESSING" }));
+      await advance(5);
+      expect(screen.queryByRole("heading", { name: "We stopped checking this order" })).toBeNull();
+      expect(readPendingManaOrder(ACCOUNT)).not.toBeNull();
+      expect(words()).toHaveTextContent("Your MANA is on its way.");
+      await advance(3_000);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(node.reads("o-1")).toBe(1);
+      // The window that holds the lease ends the order: this one goes quiet with no dialog of its own.
+      anotherTabWrites(pendingManaOrderKey(ACCOUNT), null);
+      await waitFor(() => expect(words()).toHaveTextContent("LAND purchases require MANA."));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(node.reads("o-1")).toBe(1);
+    });
+
+    it("ends the window as it takes the lease back after its read past the window, with no further read", async () => {
+      let reply: (answer: Answer) => void = () => undefined;
+      const node = transakNode(() => new Promise<Answer>((resolve) => (reply = resolve)));
+      clients.signed = node.client;
+      // The order's 30-minute window closes 3 s from now.
+      writePendingManaOrder(ACCOUNT, record({ startedAt: Date.now() - TRANSAK_FOLLOW_MS + 3_000 }));
+      show(ACCOUNT, { ...PACE, noticePollMs: 1_000 });
+      await waitFor(() => expect(node.reads("o-1")).toBe(1));
+      // This read outlasted its 2 s lease, and another window's notice took it, for a read of its own as slow.
+      await advance(2_500);
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", by: "notice", until: Date.now() + 1_500 }));
+      await advance(1_000);
+      reply(nodeOrder({ id: "o-1", status: "PROCESSING" }));
+      await advance(5);
+      expect(screen.queryByRole("heading", { name: "We stopped checking this order" })).toBeNull();
+      // The other window's lease lapses mid-read: this notice takes it back and ends the window, rather than reading.
+      await advance(1_500);
+      expect(await screen.findByRole("heading", { name: "We stopped checking this order" })).toBeInTheDocument();
+      expect(node.reads("o-1")).toBe(1);
+      expect(readPendingManaOrder(ACCOUNT)).toBeNull();
+    });
+
+    it("gives its lease up when it stops reading, so another window's notice can read at once", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show();
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+      expect(localStorage.getItem(manaFollowerKey(ACCOUNT))).not.toBeNull();
+      setVisibility("hidden");
+      await waitFor(() => expect(localStorage.getItem(manaFollowerKey(ACCOUNT))).toBeNull());
+    });
+
+    it("keeps View status's dialog's lease as the notice stops for it, and frees it when the dialog closes", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      show();
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
+      const before = node.reads("o-1");
+      fireEvent.click(screen.getByRole("button", { name: "View status" }));
+      await screen.findByRole("heading", { name: "Your MANA is on its way!" });
+      await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(before));
+      // Another window's notice may not read while this dialog follows.
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(false);
+      // Hidden, this tab's notice doesn't take over once the dialog closes: the lease is free.
+      setVisibility("hidden");
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(claimManaFollow(ACCOUNT, "o-1", "notice", 1_000, { tab: "another-window" })).toBe(true);
+    });
+
+    it("lets View status's dialog read while another window's notice holds the lease", async () => {
+      const node = transakNode();
+      clients.signed = node.client;
+      writePendingManaOrder(ACCOUNT, record());
+      localStorage.setItem(manaFollowerKey(ACCOUNT), JSON.stringify({ orderId: "o-1", tab: "another-window", until: Date.now() + 60_000 }));
+      show();
+      await waitFor(() => expect(words()).toHaveTextContent("Your MANA is on its way."));
+      await advance(50);
+      expect(node.reads("o-1")).toBe(0);
+      fireEvent.click(screen.getByRole("button", { name: "View status" }));
       await waitFor(() => expect(node.reads("o-1")).toBeGreaterThan(0));
     });
 
