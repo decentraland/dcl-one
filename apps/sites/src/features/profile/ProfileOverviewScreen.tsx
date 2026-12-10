@@ -16,7 +16,6 @@ import type { ProfileVM } from "@/data/lib/catalyst/social/profile";
 
 import WearablePreview from "../wearable-preview/WearablePreview";
 
-import styles from "./ProfileOverviewScreen.module.css";
 import { CreationCard } from "./collectibles";
 import { useProfileBadges, useWornCollectibles } from "./hooks";
 import { ProfileShell, type ProfileShellTab } from "./ProfileShell";
@@ -86,17 +85,22 @@ function WornCollectibles({ urns, own }: { urns: readonly string[]; own: boolean
 function ProfileAvatar({ profile }: { profile: ProfileVM }) {
   const [ready, setReady] = useState(false);
   return (
-    <div className={styles.avatar}>
-      <AvatarBody imageUrl={ready ? undefined : profile.bodyUrl || undefined} name={profile.name} />
-      <div className={styles.live} role="img" aria-label={`${profile.name}'s avatar`} aria-hidden={!ready}>
-        <WearablePreview
-          profile={profile.address}
-          spin={false}
-          pauseOffscreen
-          onStatus={(status) => setReady(status === "ready")}
-        />
-      </div>
-    </div>
+    <AvatarBody
+      imageUrl={profile.bodyUrl || undefined}
+      name={profile.name}
+      preview={{
+        ready,
+        content: (
+          <WearablePreview
+            profile={profile.address}
+            controls={false}
+            spin={false}
+            pauseOffscreen
+            onStatus={(status) => setReady(status === "ready")}
+          />
+        ),
+      }}
+    />
   );
 }
 

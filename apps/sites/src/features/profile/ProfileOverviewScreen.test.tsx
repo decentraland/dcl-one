@@ -2,7 +2,7 @@ import { ChromeNavContext } from "@dcl/one-ui";
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter, RouterProvider } from "react-router";
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, type Mock, type MockInstance, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -440,6 +440,10 @@ describe("ProfileOverviewScreen avatar", () => {
       expect(vi.mocked(WearablePreview).mock.lastCall?.[0].profile).toBe(A);
     });
 
+    it("should disable the portrait's camera controls", () => {
+      expect(vi.mocked(WearablePreview).mock.lastCall?.[0].controls).toBe(false);
+    });
+
     it("should show the snapshot while the preview loads", () => {
       expect(screen.getByRole("img", { name: "Alice's avatar" }).getAttribute("src")).toBe(snapshot);
     });
@@ -458,9 +462,39 @@ describe("ProfileOverviewScreen avatar", () => {
   });
 
   describe("when a wallet has no profile", () => {
-    it("should keep the avatar column without requesting an outfit", () => {
+    beforeEach(() => {
       show(profile());
+    });
+
+    it("should keep the avatar column without requesting an outfit", () => {
+      expect(screen.getByRole("complementary").firstElementChild).toBeTruthy();
       expect(WearablePreview).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("when the viewed wallet changes after the avatar is ready", () => {
+    const otherAddress = "0x3be45f49b6c46e489dc89108bab84d0624903db2";
+    const otherSnapshot = "https://example.com/other-body.png";
+
+    beforeEach(() => {
+      client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      net.fetchUserBadges.mockResolvedValue([]);
+      const onTab = vi.fn();
+      const overview = (vm: ProfileVM) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <ProfileOverviewScreen profile={vm} hasProfile own={false} tabs={tabs} onTab={onTab} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      const view = render(overview(profile({ bodyUrl: snapshot })));
+      act(() => report("ready"));
+      view.rerender(overview(profile({ address: otherAddress, name: "Bob", bodyUrl: otherSnapshot })));
+    });
+
+    it("should show the new snapshot while loading the new wallet", () => {
+      expect(screen.getByRole("img", { name: "Bob's avatar" }).getAttribute("src")).toBe(otherSnapshot);
+      expect(vi.mocked(WearablePreview).mock.lastCall?.[0].profile).toBe(otherAddress);
     });
   });
 });
