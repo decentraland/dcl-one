@@ -80,7 +80,8 @@ export function EmoteSlot({
   number,
   width = 174,
   rotate = 0,
-  wheel = false
+  wheel = false,
+  highlighted = false
 }: {
   thumbnail?: string
   rarity?: string
@@ -90,6 +91,8 @@ export function EmoteSlot({
   rotate?: number
   /** On the emotes wheel: a light card under the glows and a lighter, smaller slot number. */
   wheel?: boolean
+  /** Under the pointer on the wheel: the thumbnail grows and the rim takes the brand gradient. */
+  highlighted?: boolean
 }): React.JSX.Element {
   const id = useId().replace(/:/g, '')
   const src = thumbnail
@@ -112,6 +115,11 @@ export function EmoteSlot({
           <clipPath id={`clip-${id}`}>
             <path d={FILL_PATH} />
           </clipPath>
+          {/* The highlighted rim: outer edge to inner edge, in the card's own (tilted) frame. */}
+          <linearGradient id={`rim-${id}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" className={styles.rimFrom} />
+            <stop offset="1" className={styles.rimTo} />
+          </linearGradient>
         </defs>
 
         {/* Purple base + the two rarity glows (main colour, then lighter accent). */}
@@ -124,7 +132,9 @@ export function EmoteSlot({
           {src && (
             <g transform={counter}>
               {/* Exact Figma placement: 108×108 at (38,20), square thumbnail fills the box. */}
-              <image href={src} x="37.9961" y="20" width="108" height="108" preserveAspectRatio="none" />
+              <g className={`${styles.thumb} ${highlighted ? styles.thumbHighlighted : ''}`.trim()}>
+                <image href={src} x="37.9961" y="20" width="108" height="108" preserveAspectRatio="none" />
+              </g>
             </g>
           )}
           {/* Folded corner flap + shadow + emote icon. */}
@@ -134,7 +144,7 @@ export function EmoteSlot({
           <circle cx="16.2543" cy="21.5305" r="1.87704" transform="rotate(-16 16.2543 21.5305)" fill="#FCFCFC" />
         </g>
 
-        <path d={BORDER_PATH} fill="none" stroke="#f1eff5" strokeWidth="4" />
+        <path d={BORDER_PATH} fill="none" stroke={highlighted ? `url(#rim-${id})` : '#f1eff5'} strokeWidth="4" />
       </svg>
       {number != null && <span className={`${styles.num} ${wheel ? styles.numWheel : ''}`.trim()} style={numStyle}>{number}</span>}
     </div>

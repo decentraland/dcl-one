@@ -16573,19 +16573,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmoteSlot.module.css",
-      "sha256": "7e40940c8550541de19f54d1713a6519e01aab0c4479fdd6dc75298e1387c22a"
+      "sha256": "86ad72f60bb0215a56ebe98db203cfb40cb66eea4e0aa99944cfd7069a8d4dd5"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
-      "sha256": "44752518f2ca170542e0f622787fcc3a919b29b4ae3c33b77084730a832a1496"
+      "sha256": "2317bc5b8cf781298b545d9dd840bf56c4b3ed074514a2b21689eec58f60d7df"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.module.css",
-      "sha256": "1c019238386fb1069172a82d35de14b844597841d746c44fae0f481cf80f831f"
+      "sha256": "4263086fcbed135c5c470050b8194de55adda1934d5bbdfdc47b2221e965c450"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
-      "sha256": "4fa59c7f9308d9ae27697eabc0f17aa27f2b5db6c7cb94e93d5f724bfce31c00"
+      "sha256": "fd07870e31d0852cbff4b739d8d3804bcc8fa7558b84a9e76773d33bcf1ca715"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
@@ -18073,7 +18073,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
-      "sha256": "43731dfca6aba96527d5084ef006ef16953d82cff36315fcfb1517db55a48ebf"
+      "sha256": "149ec7fd2b60fd27e1407d9389e14933e6867e438944ecf6b731800258578b45"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.test.tsx",
@@ -33217,6 +33217,21 @@
     {
       "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
       "to": "library/ui/apps/hud/features/emotes/EmotesWheel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
     },
     {

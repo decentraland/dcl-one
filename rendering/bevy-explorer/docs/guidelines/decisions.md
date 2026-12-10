@@ -1102,6 +1102,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The debug panel's controls and the scene editor's are silent.
   - Not ported: the backpack's equip and unequip sounds, the map's hover, click and zoom sounds,
     the notification toasts' sounds and the search fields' typing sound.
+- **The emotes wheel opens as B is pressed, and reads the top-row digits itself.** unity-explorer
+  toggles the wheel as B is released, and B held with a digit plays that slot without showing
+  it. Here B held with a digit opens the wheel and the digit plays from it, so the wheel shows
+  for that moment. The engine binds its quick emotes to the numpad alone, since the top-row
+  digits 1 to 4 are scene actions; the open wheel, which mutes those actions, reads the top row
+  as its own keys. Its centre button covers the whole hole of the wheel and lightens under the
+  pointer, where unity-explorer's is smaller and shows nothing, and a slot that holds no emote
+  neither highlights nor sounds, where unity-explorer's does.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the
