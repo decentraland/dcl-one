@@ -213,6 +213,7 @@ impl Pod {
             feature_flags: String::new(),
             registry: String::new(),
             ab_cdn: upstream.origin.clone(),
+            satellite_maps: String::new(),
         });
         settings.ab_cdn_cache_dir = tmp.0.join("cache");
         settings.ab_cdn_publication_dir = Some(mount.to_path_buf());

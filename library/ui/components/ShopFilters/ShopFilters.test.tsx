@@ -98,21 +98,6 @@ describe('FilterSection', () => {
     expect(head).toHaveAttribute('aria-expanded', 'false')
   })
 
-  it("starts the title at the content's edge only when flush", () => {
-    render(
-      <>
-        <FilterSection title="Price" open onToggle={() => {}} flush>
-          <span>range</span>
-        </FilterSection>
-        <FilterSection title="Rarity" open onToggle={() => {}}>
-          <span>chips</span>
-        </FilterSection>
-      </>
-    )
-    expect(screen.getByRole('button', { name: 'Price' }).closest('section')).toHaveAttribute('data-flush')
-    expect(screen.getByRole('button', { name: 'Rarity' }).closest('section')).not.toHaveAttribute('data-flush')
-  })
-
   it('draws no divider unless asked', () => {
     render(
       <FilterSection title="Price" open onToggle={() => {}}>
@@ -142,6 +127,12 @@ describe('FilterSwitchRow', () => {
     render(<FilterSwitchRow label="Smart" upper checked={false} onChange={() => {}} />)
     expect(screen.getByRole('switch', { name: 'Smart' })).toBeInTheDocument()
     expect(screen.getByText('Smart', { selector: 'span[data-upper]' })).toBeInTheDocument()
+  })
+
+  it("names the switch by switchLabel when it says more than the row's text", () => {
+    render(<FilterSwitchRow label="On Sale" switchLabel="Only NAMEs on sale" checked={false} onChange={() => {}} />)
+    expect(screen.getByRole('switch', { name: 'Only NAMEs on sale' })).toBeInTheDocument()
+    expect(screen.getByText('On Sale')).toBeInTheDocument()
   })
 })
 

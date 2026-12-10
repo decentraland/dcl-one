@@ -3609,6 +3609,7 @@ dependencies = [
  "bevy_kira_audio",
  "dcl_component",
  "futures-lite",
+ "half",
  "hex",
  "image",
  "itertools 0.14.0",
@@ -4578,6 +4579,14 @@ dependencies = [
  "quote",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "dcl-satellite-tiles"
+version = "0.1.0"
+dependencies = [
+ "basisu",
+ "image",
 ]
 
 [[package]]
@@ -7631,6 +7640,7 @@ dependencies = [
  "clap",
  "common",
  "console 0.1.0",
+ "dcl-satellite-tiles",
  "ddsfile",
  "draco-oxide-core",
  "draco-oxide-decoder",

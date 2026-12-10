@@ -191,6 +191,112 @@ describe('ShopCatalogueFilters price slider', () => {
     })
   })
 
+  describe('when focus moves from one price field to the other', () => {
+    function Pair() {
+      const [priceMin, setPriceMin] = useState('')
+      const [priceMax, setPriceMax] = useState('100')
+      return filters(priceMin, priceMax, setPriceMin, setPriceMax)
+    }
+    const fields = () => ({
+      min: screen.getByRole('spinbutton', { name: 'Minimum price in Credits' }),
+      max: screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })
+    })
+
+    it('should say nothing about the pair it moves over to fix, nor after the other field fixes it', () => {
+      render(<Pair />)
+      const { min, max } = fields()
+      fireEvent.change(min, { target: { value: '500' } })
+      fireEvent.blur(min, { relatedTarget: max })
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.change(max, { target: { value: '1000' } })
+      fireEvent.blur(max, { relatedTarget: null })
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('should say it once focus leaves the price range with the pair still inverted', () => {
+      render(<Pair />)
+      const { min, max } = fields()
+      fireEvent.change(min, { target: { value: '500' } })
+      fireEvent.blur(min, { relatedTarget: max })
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.blur(max, { relatedTarget: document.body })
+      expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual(['The minimum is above the maximum.'])
+    })
+  })
+
+  describe('when the host brings the typed bounds back late', () => {
+    // A host whose URL catches up after the keystrokes: each press of "catch up" brings back one sent bound.
+    function Lagging() {
+      const [priceMax, setPriceMax] = useState('')
+      const [waiting, setWaiting] = useState<string[]>([])
+      const catchUp = () => {
+        setPriceMax(waiting[0]!)
+        setWaiting(waiting.slice(1))
+      }
+      return (
+        <>
+          {filters('50', priceMax, noop, (value) => setWaiting((w) => [...w, value]))}
+          <button type="button" onClick={catchUp}>catch up</button>
+        </>
+      )
+    }
+
+    it('should say nothing while the late bounds pass through amounts under the minimum', () => {
+      render(<Lagging />)
+      const field = screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })
+      for (const value of ['1', '10', '100']) fireEvent.change(field, { target: { value } })
+      for (const shown of ['1', '10', '100']) {
+        fireEvent.click(screen.getByRole('button', { name: 'catch up' }))
+        expect(field).toHaveProperty('value', shown)
+        expect(screen.queryByRole('alert')).toBeNull()
+      }
+    })
+  })
+
+  describe('when the bounds change from outside while a field is being typed in', () => {
+    function Outside() {
+      const [priceMin, setPriceMin] = useState('50')
+      const [priceMax, setPriceMax] = useState('')
+      const back = () => {
+        setPriceMin('500')
+        setPriceMax('100')
+      }
+      return (
+        <>
+          {filters(priceMin, priceMax, setPriceMin, setPriceMax)}
+          <button type="button" onClick={back}>back</button>
+        </>
+      )
+    }
+
+    it('should say an inverted pair from there at once, without a blur', () => {
+      render(<Outside />)
+      const field = screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })
+      fireEvent.change(field, { target: { value: '1' } })
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'back' }))
+      expect(screen.getByRole('alert').textContent).toBe('The minimum is above the maximum.')
+    })
+
+    it('should say it too when the outside bound is one the typing passed through and the host already brought back', () => {
+      function Earlier() {
+        const [priceMax, setPriceMax] = useState('')
+        return (
+          <>
+            {filters('50', priceMax, noop, setPriceMax)}
+            <button type="button" onClick={() => setPriceMax('10')}>back</button>
+          </>
+        )
+      }
+      render(<Earlier />)
+      const field = screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })
+      for (const value of ['1', '10', '100']) fireEvent.change(field, { target: { value } })
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'back' }))
+      expect(screen.getByRole('alert').textContent).toBe('The minimum is above the maximum.')
+    })
+  })
+
   describe('when a handle drags an inverted pair back into order', () => {
     it('should clear the message while it is dragged, before its release', () => {
       render(filters('500', '100', noop, noop))

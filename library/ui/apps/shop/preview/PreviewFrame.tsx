@@ -42,6 +42,8 @@ export type PreviewFrameOptions = {
   zoomScale?: number;
   wheelZoom?: number;
   wheelStart?: number;
+  /** Hides the renderer's own controls (Unity's and Bevy's view switcher, emote and sound buttons); Babylon draws none. */
+  hideControls?: boolean;
   unity?: boolean;
   /**
    * The Bevy avatar preview (rendering/avatar-preview), from this site's /avatar-preview/ in place of wearable-preview.

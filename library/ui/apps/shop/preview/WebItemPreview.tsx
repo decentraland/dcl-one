@@ -36,8 +36,10 @@ type WebItemPreviewProps = {
 // can wear the item, otherwise a default one of a shape the item fits; the item alone in the item view; an emote on the
 // avatar. The Bevy avatar preview on every device with WebGL; the Unity renderer only once Bevy failed, with the
 // `unity-wearable-preview` flag on and a full device; where neither can draw, the item's thumbnail with its unavailable
-// note. Bevy and Unity ship their own view and emote controls, so the page draws its own only over a frame that reports
-// Babylon (Unity's own fallback).
+// note. Figma's view toggle: Bevy draws it itself (rendering/avatar-preview), so a wearable keeps Bevy's controls; the
+// page draws it over Unity (and over Babylon, Unity's own fallback), and mounts Unity with `hideControls` so its own
+// switcher stays hidden. An emote keeps Unity's and Bevy's controls, its playback among them; the page's playbar is
+// Babylon's.
 export function WebItemPreview({
   item,
   urn,
@@ -111,20 +113,25 @@ export function WebItemPreview({
     setDrawn(null)
   }, [mounted, frame])
 
+  // The page's item view (its toggle, over Unity and Babylon; Bevy picks its own, and each item opens on the avatar). Unity
+  // draws it itself from `type`, with the avatar's body shape and skin, so its item view only turns `type` to the item and
+  // keeps the avatar's options: it could not unset them anyway, as it applies an update key by key (PreviewFrame mounts it
+  // again for an unset one). The page never asks for Babylon itself, so its item view always keeps the avatar's options.
   const options: PreviewFrameOptions = {
     urns: urn ? [urn] : [],
-    profile: itemAlone ? undefined : wearsOwn ? account! : 'default',
-    bodyShape: itemAlone || wearsOwn ? undefined : body,
+    profile: wearsOwn ? account! : 'default',
+    bodyShape: wearsOwn ? undefined : body,
     type: isEmote ? undefined : itemAlone ? 'wearable' : 'avatar',
-    emote: isEmote || itemAlone ? undefined : 'fashion',
+    emote: isEmote ? undefined : 'fashion',
     disableBackground: true,
     // An emote's closer framing. Not for Bevy, which hides its own controls (its emote playback among them) wherever the
     // page frames the view itself, and the page's playbar is Babylon's only.
     wheelZoom: isEmote && drawing !== 'bevy' ? 1.5 : undefined,
     wheelStart: isEmote && drawing !== 'bevy' ? 100 : undefined,
+    hideControls: !isEmote && drawing === 'unity' ? true : undefined,
     ...(drawing ? rendererOptions(drawing, 'marketplace') : {})
   }
-  const ownControls = status === 'ready' && drawnBy === 'babylon'
+  const ready = status === 'ready'
 
   return (
     <PreviewSurface
@@ -134,8 +141,8 @@ export function WebItemPreview({
       overlay={mounted}
       loading={mounted && status === 'loading' && !item.thumbnail}
       unavailable={show3d && failed}
-      view={ownControls && !isEmote ? { current: view, select: setView } : undefined}
-      emote={ownControls && isEmote ? { replay, play: () => setReplay((n) => n + 1) } : undefined}
+      view={ready && !isEmote && drawnBy !== 'bevy' ? { current: view, select: setView } : undefined}
+      emote={ready && drawnBy === 'babylon' && isEmote ? { replay, play: () => setReplay((n) => n + 1) } : undefined}
       show={!show3d && canPreview && device?.webgl ? onShow : undefined}
       shapeNote={mismatch && !itemAlone ? body : undefined}
       renderer={drawnBy}
