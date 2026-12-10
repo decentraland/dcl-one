@@ -67,7 +67,7 @@ second one on its own realm.
 | --- | --- | --- |
 | `DCL_E2E_ACCOUNT_KEYS` | Zone test accounts' private keys, comma-separated, one per worker; never logged | none: the InWorld scenarios need one |
 | `DCL_E2E_WORKER` | Which account this run takes | `0` |
-| `DCL_E2E_BASE_DOMAIN`, `DCL_E2E_REALM`, `DCL_E2E_POSITION` | The backend, the realm (URL or world name) and the spawn parcel | `decentraland.zone`, `https://peer.decentraland.zone`, `100,100` |
+| `DCL_E2E_BASE_DOMAIN`, `DCL_E2E_REALM`, `DCL_E2E_POSITION` | The backend, the realm (URL or world name) and the spawn parcel. A realm the client would ask about before entering (`common::trusted_realm`: not loopback, a world name, Decentraland's or the backend's own) leaves a native client holding the world on its launch gate | `decentraland.zone`, `https://peer.decentraland.zone`, `100,100` |
 | `DCL_E2E_WEB_APP` | The web app folder to serve | `apps/bevy-explorer/dist/web` |
 | `DCL_E2E_WEB_URL` | An already served web app to open instead (zone's `/play` for a smoke); its HUD must carry `/hud_login`, or the boot fails saying so | unset |
 | `DCL_E2E_WEB_PORT`, `DCL_E2E_REALM_PORT` | The loopback ports of the app and of the visual realm | `18743`, `18744` |
