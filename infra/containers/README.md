@@ -10,6 +10,7 @@ are external. Explorer images: pipeline.
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
 | `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
+| `image-item-render` (`foundation-item-render:nix`, in `legacyPackages`) | `item_render` under lavapipe: the wearable validator's pictures | `/tmp`; the item files and the output folder the caller mounts |
 | `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 | `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
@@ -141,6 +142,14 @@ are external. Explorer images: pipeline.
   On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
   allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
   leases, the renderer's time limit plus a minute.
+- The wearable validator draws its pictures with the item-render image (`.#image-item-render`,
+  `infra/containers/item-render.nix`): the Explorer's `item_render` from the same renderer build as the
+  profile-images image, under lavapipe. Its entrypoint is `tini` and `item_render`; the caller passes
+  `--serve --out <dir>`, mounts the item files where its jobs' `file://` urls point and the output folder, and
+  names the catalyst that serves the base avatars with `--realm` or `DCL_PEER_BASE`. Its home directory, engine
+  cache and Mesa shader cache are under `/tmp`, so it runs with a read-only root and a writable `/tmp`; set
+  `LP_NUM_THREADS` to the container's CPU limit as for the profile-images image. `profile-images-images.yml`
+  builds it beside that image and draws a fixture hat worn and alone in it; nothing publishes it yet.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
