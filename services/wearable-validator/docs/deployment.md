@@ -6,8 +6,9 @@
 builds `foundation-wearable-validator:nix` for AMD64 and ARM64 Linux: Node 24 with the job, its rule book and their
 production dependencies (`infra/packages/wearable-validator.nix`), and the Explorer's `item_render` under Mesa's
 software Vulkan driver, so it needs no GPU. Its entrypoint is `tini`, its command `wearable-validator-job`.
-`profile-images-images.yml` builds it for linux/arm64 beside the profile-images image, which shares its renderer
-build, runs the self-test's render part in it, and publishes it to `QUAY_WEARABLE_VALIDATOR_REPOSITORY`. Pair it with
+`profile-images-images.yml` builds it for linux/arm64 in a job of its own after the profile-images image, which
+shares its renderer build, runs the self-test's render part in it, and publishes it to
+`QUAY_WEARABLE_VALIDATOR_REPOSITORY` when that variable is set. Pair it with
 the APIs image of the same commit: the job speaks the builder's validator routes.
 
 Run one container, one replica. It polls, so it needs no inbound port and no scheduler; a second replica would claim
@@ -45,13 +46,15 @@ any other user, the job starts the renderer as itself, without that isolation, a
 ## Checking a deployed container
 
 ```sh
-/bin/wearable-validator-self-test
+/bin/wearable-validator-self-test            # render and model
+/bin/wearable-validator-self-test claim      # only when named: it may claim a real request
 ```
 
 One JSON line per part, each falsifiable:
 
-- `claim`: a signed claim answered 200 or 204, which proves the secret, the route, the flag and the clocks agree. A
-  request it claims is not worked on; the builder offers it again once its lease lapses.
+- `claim`: a signed claim answered 200 or 204, which proves the secret, the route, the flag and the clocks agree. It
+  runs only when named: a request it claims is not worked on, and the builder offers it again only once its lease
+  lapses.
 - `render`: the image's fixture hat drawn for both body shapes, with `render-valid` passing.
 - `model`: one `thumbnail-honesty` call on the fixture's pictures, answered.
 

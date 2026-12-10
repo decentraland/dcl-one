@@ -107,6 +107,6 @@ gh repo clone decentraland/dcl-one && cd dcl-one
 git lfs install --local && git lfs pull
 ```
 
-Root code is [AGPL-3.0](LICENSE); the Explorer keeps Apache-2.0.
+Root code is [AGPL-3.0](LICENSE); a folder with a `LICENSE` of its own keeps it, such as the Explorer and the wearable validator (`library/wearable-validator`, `services/wearable-validator`), both Apache-2.0.
 
 Contributor contracts: [AGENTS.md](AGENTS.md), [DATABASE.md](DATABASE.md). Engineering references and [ADRs](docs/README.md) are tracked; working reports and private ledgers stay outside the public tree.

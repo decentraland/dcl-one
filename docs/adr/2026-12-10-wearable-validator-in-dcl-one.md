@@ -10,10 +10,10 @@ to collections published in the builder. The rule book runs in two places: the i
 `/create`, in the browser, and the review of a published collection. Both must report the same
 findings in the same words, so a creator sees in the editor what curation will say.
 
-Sites took the rule book from npm, pinned by hand, and trailed the rules curation applied. The
-job lived in `decentraland/wearable-validator` and was woken by an SQS queue that an SNS topic
-filled. The builder here records each request as a row and lets the validator claim it
-([decision](2026-11-21-builder-validator-pulls-reviews.md)); no job spoke that contract.
+The builder records each review request as a row and lets the validator claim it
+([decision](2026-11-21-builder-validator-pulls-reviews.md)): claims, leases, retries and the
+verdict's handling are the builder's. The rule book and a job that speaks that contract are
+what this decision places.
 
 The rules change often: a rules release is a governance act, and the manifest's numbers are
 read by the Blender toolkit as well. A review renders each item and asks a model about the
@@ -50,8 +50,13 @@ pictures. About one review a day is requested, 28 at most.
   a camera fitted to the item's bounds, so the item fills the picture whatever its size.
 - **The first release includes the visual checks.** The job does not go live with the
   deterministic checks alone: the render entry, its time under software rendering inside the
-  lease, base avatars from the node and the fixture corpus on the Explorer's pictures are part
-  of it.
+  lease and base avatars from the node are part of it. Verdicts that change because the
+  pictures are now the Explorer's are reviewed by the rule book's owner before this job
+  replaces the current one.
+- **The worker service review does not apply by its letter.** The job is a Node process that
+  claims over signed HTTP, not a `catalyst` subcommand fed by a PostgreSQL job table. Its
+  claim, lease and retry behaviour is the builder's validation-request contract, which the
+  builder's tests hold.
 
 ## Rejected options
 
@@ -71,15 +76,12 @@ pictures. About one review a day is requested, 28 at most.
 ## Consequences
 
 - A rule change is one pull request that reaches the editor and the review together.
-- Until the job here replaces the one in `decentraland/wearable-validator`, rule changes made
-  there reach this tree as snapshot commits that name the upstream commit.
 - The tree gains a Node workload with an image of its own.
 - A review waits up to a minute for the job's next claim.
 - The Explorer's avatar crates gain a consumer: a change that breaks the render entry is caught
   by its tests.
-- The pictures a review judges are the Explorer's. Verdicts of the visual checks are compared
-  on the fixture corpus before they may act on a curation; the thresholds and prompts that read
-  the pictures are recalibrated on them, as a rules release.
+- The pictures a review judges are the Explorer's. A change to the thresholds or prompts that
+  read them is a rules release.
 - A review needs the node's base wearables to be served: a node that cannot answer for them
   cannot draw.
 - New folders: `library/wearable-validator` and `services/wearable-validator`, both for
