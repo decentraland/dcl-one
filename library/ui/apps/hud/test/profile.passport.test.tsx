@@ -63,10 +63,13 @@ describe('profile passport', () => {
     expect(screen.getByText('0xkur...6b635')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Copy name' }))
     expect(writeText).toHaveBeenLastCalledWith('kurd')
-    expect((await screen.findByText('Name copied!')).parentElement).toContainElement(screen.getByRole('button', { name: 'Copy name' }))
+    // the notice beside the button, and the same words for assistive technology
+    const copyName = screen.getByRole('button', { name: 'Copy name' })
+    expect(await within(copyName.parentElement as HTMLElement).findAllByText('Name copied!')).toHaveLength(2)
+    expect(within(copyName.parentElement as HTMLElement).getByRole('status')).toHaveTextContent('Name copied!')
     fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
     expect(writeText).toHaveBeenLastCalledWith(profile.address)
-    expect(await screen.findByText('User ID copied!')).toBeInTheDocument()
+    expect(await screen.findAllByText('User ID copied!')).toHaveLength(2)
     vi.unstubAllGlobals()
   })
 
@@ -95,7 +98,7 @@ describe('profile passport', () => {
     render(<ProfilePassport profile={profile} relationship="friend" onMessage={vi.fn()} onCall={vi.fn()} onJump={vi.fn()} onReport={vi.fn()} onClose={vi.fn()} />)
     const actions = screen.getByRole('button', { name: 'Close' }).parentElement as HTMLElement
     expect(within(actions).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
-      'FRIENDREMOVE FRIEND',
+      'FRIEND REMOVE FRIEND',
       'Chat',
       'Call',
       'Jump to Location',
