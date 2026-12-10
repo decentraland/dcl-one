@@ -2831,7 +2831,12 @@ impl PlayerBounds {
     /// the bounded parcels may sit in a larger scene than the LAND, so the top leaves room for any.
     pub const WALL_BOTTOM: f32 = -20.0;
     pub const WALL_TOP: f32 = 10_000.0;
-    pub const WALL_HALF_THICKNESS: f32 = 0.25;
+    /// Only the inner face's place matters, so the walls are thick: a moving platform carries the
+    /// player up to 5 m in a frame without a sweep (user_input's avatar_movement), and a body whose
+    /// centre lands short of a wall's middle is pushed back out of it, onto the set. 10 m thick, the
+    /// middle is 5 m past the face. Each wall stays within the parcel off the set beside its edge
+    /// (10.3 m of its 16), and a run-on within the one off the set past its corner.
+    pub const WALL_HALF_THICKNESS: f32 = 5.0;
     /// How far out of the set's edge each wall's inner face stands: the avatar's radius, so a body
     /// whose centre is on a parcel of the set never reaches a wall.
     pub const WALL_OFFSET: f32 = crate::dynamics::PLAYER_COLLIDER_RADIUS;
@@ -2861,6 +2866,63 @@ impl PlayerBounds {
     /// Whether the world point is over a parcel of the set.
     pub fn holds_point(&self, point: Vec3) -> bool {
         self.holds(crate::partition::vec3_to_parcel(point))
+    }
+
+    /// Whether every parcel a straight path on the ground from `from` to `to` crosses is one of the
+    /// set, so a body carried along it (a scene's timed move, avatar physics off) is on the set
+    /// wherever it stops. A path through a corner counts the two parcels beside it as crossed. A
+    /// position that is not a number is never held.
+    pub fn holds_line(&self, from: Vec3, to: Vec3) -> bool {
+        let size = crate::partition::PARCEL_SIZE;
+        // parcel units, y north as parcels count it
+        let (a, b) = (
+            Vec2::new(from.x, -from.z) / size,
+            Vec2::new(to.x, -to.z) / size,
+        );
+        if !(a.is_finite() && b.is_finite()) {
+            return false;
+        }
+        let (mut cell, end) = (a.floor().as_ivec2(), b.floor().as_ivec2());
+        let d = b - a;
+        let axis = |d: f32, a: f32, cell: i32| -> (i32, f32, f32) {
+            if d > 0.0 {
+                (1, (cell as f32 + 1.0 - a) / d, 1.0 / d)
+            } else if d < 0.0 {
+                (-1, (cell as f32 - a) / d, -1.0 / d)
+            } else {
+                (0, f32::INFINITY, f32::INFINITY)
+            }
+        };
+        let (step_x, mut next_x, delta_x) = axis(d.x, a.x, cell.x);
+        let (step_y, mut next_y, delta_y) = axis(d.y, a.y, cell.y);
+        // one step per parcel boundary crossed, a corner taking both at once
+        let steps = (end - cell).abs().element_sum();
+        for _ in 0..=steps {
+            if !self.holds(cell) {
+                return false;
+            }
+            if cell == end {
+                return true;
+            }
+            if next_x < next_y {
+                cell.x += step_x;
+                next_x += delta_x;
+            } else if next_y < next_x {
+                cell.y += step_y;
+                next_y += delta_y;
+            } else {
+                if !self.holds(cell + IVec2::new(step_x, 0))
+                    || !self.holds(cell + IVec2::new(0, step_y))
+                {
+                    return false;
+                }
+                cell += IVec2::new(step_x, step_y);
+                next_x += delta_x;
+                next_y += delta_y;
+            }
+        }
+        // rounding never brings the walk to `end` within the steps it should take: hold back
+        self.holds(end) && cell == end
     }
 
     /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that

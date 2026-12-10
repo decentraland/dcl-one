@@ -139,8 +139,9 @@ pub fn apply_client(
         referrer.as_deref(),
     ));
 
-    // preview mode refuses realm changes, so nothing could ever release the hold
-    if *hold_world && !launch.preview {
+    // preview mode and a run held to its parcels refuse realm changes, so nothing could ever
+    // release the hold
+    if client.holds_world(*hold_world, launch.preview) {
         app.insert_resource(WorldHold);
     }
 

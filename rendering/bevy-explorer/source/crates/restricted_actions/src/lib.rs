@@ -268,13 +268,24 @@ fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
     target.with_y(target.y.max(0.0))
 }
 
-/// Whether a run held to its parcels (`--bounds`) lets a scene's move or walk end at `target`, so
-/// a scene larger than them cannot move the player off them: its parcel is one of them. The walls
-/// stand outside them, so a move there, instant or timed (it ends on the set, as a teleport to one of
-/// its parcels does), touches none; a walk to a part of an estate walled off from the player's
-/// stalls at the wall, as any walk into a wall does.
-fn bounds_allow(bounds: &PlayerBounds, target: Vec3) -> bool {
-    bounds.holds_point(target)
+/// Whether a run held to its parcels (`--bounds`) lets a scene's move or walk from `from` to
+/// `target`, so a scene larger than them cannot move the player off them. An instant move or a walk
+/// ends on one of them: the walls stand outside them, so the move touches none, and a walk to a part
+/// of an estate walled off from the player's stalls at the wall, as any walk into a wall does. A timed
+/// move carries the player with avatar physics off and may be cut short (by another move, a walk or
+/// the movement controller), so every parcel its straight path crosses must be one of them.
+fn bounds_allow(
+    bounds: &PlayerBounds,
+    pending: &PendingPlayerMove,
+    from: Vec3,
+    target: Vec3,
+) -> bool {
+    match pending {
+        PendingPlayerMove::Move {
+            duration: Some(_), ..
+        } => bounds.holds_line(from, target),
+        _ => bounds.holds_point(target),
+    }
 }
 
 pub fn handle_player_move_requests(
@@ -370,7 +381,12 @@ pub fn handle_player_move_requests(
                 // teleport or a realm change is; the check runs again once allowed (below), since
                 // the player may have moved while the question was open
                 if let (Some(bounds), Ok(scene)) = (bounds.as_deref(), scenes.get(scene_ent)) {
-                    if !bounds_allow(bounds, scene_move_target(&pending, scene.base)) {
+                    let target = scene_move_target(&pending, scene.base);
+                    let from = player
+                        .get(player_entity)
+                        .map(|(_, transform, _, _)| transform.translation)
+                        .unwrap_or(target);
+                    if !bounds_allow(bounds, &pending, from, target) {
                         warn!(
                             "player move request from {scene_ent:?}: {}",
                             PlayerBounds::HELD
@@ -407,7 +423,11 @@ pub fn handle_player_move_requests(
         }
 
         if let Some(bounds) = bounds.as_deref() {
-            if !bounds_allow(bounds, world_target) {
+            let from = player
+                .get(player_entity)
+                .map(|(_, transform, _, _)| transform.translation)
+                .unwrap_or(world_target);
+            if !bounds_allow(bounds, &pending, from, world_target) {
                 warn!(
                     "player move request from {scene_entity:?}: {}",
                     PlayerBounds::HELD
@@ -4034,15 +4054,21 @@ mod player_move_tests {
     }
 
     #[test]
-    fn a_timed_move_or_a_walk_to_a_held_parcel_goes_even_walled_apart_from_the_players() {
-        // held to 0,0 and 2,0, walled apart: a timed move ends on the set, as a teleport to one of its
-        // parcels does, and a walk heads off and stalls at the wall, as any walk into a wall does
+    fn a_timed_move_stays_on_the_set_all_the_way_while_a_walk_needs_only_its_end() {
+        // held to 0,0 and 2,0, walled apart. A timed move carries the player with avatar physics off and
+        // may be cut short halfway, so one to 2,0 across 1,0 is refused, while one within 0,0 goes
         let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
-        assert_ne!(
+        assert_eq!(
             scene_move(&mut app, scene, [40.0, 0.0, 8.0], Some(1.0)),
             Some(false)
         );
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+        assert_ne!(
+            scene_move(&mut app, scene, [4.0, 0.0, 4.0], Some(1.0)),
+            Some(false)
+        );
         assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+        // a walk to 2,0 heads off and stalls at the wall, as any walk into a wall does
         let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
         assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), None);
         assert!(app.world().get::<ActivePlayerMove>(player).is_some());

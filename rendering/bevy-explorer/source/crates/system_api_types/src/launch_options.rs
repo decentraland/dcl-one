@@ -272,6 +272,23 @@ const BOUNDS_MAX_COORD: i32 = i16::MAX as i32 - 1;
 /// lowest corner): entries separated by `;`, each `x,y` or `x1,y1,x2,y2`, with no empty entries,
 /// every coordinate within [`BOUNDS_MAX_COORD`], at most [`BOUNDS_MAX_PARCELS`] parcels, and
 /// entries covering at most [`BOUNDS_MAX_COVERED`] together.
+impl ClientOptions {
+    /// Whether `bounds` holds the player to parcels (a value that is not a parcel list holds
+    /// nothing). No realm change goes through then, so nothing may hold the world waiting for one.
+    pub fn bounded(&self) -> bool {
+        self.bounds
+            .as_deref()
+            .is_some_and(|value| parse_bounds(value).is_ok())
+    }
+
+    /// Whether to hold the world until its first realm change, for a run that `wants` it (no
+    /// destination yet, terms to accept, a realm awaiting consent): never in preview mode or a run
+    /// held to its parcels, which refuse every realm change, so nothing could ever release it.
+    pub fn holds_world(&self, wants: bool, preview: bool) -> bool {
+        wants && !preview && !self.bounded()
+    }
+}
+
 pub fn parse_bounds(value: &str) -> Result<Vec<[i32; 2]>, String> {
     let mut parcels: Vec<[i32; 2]> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -389,6 +406,23 @@ impl EngineRunOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_held_to_its_parcels_never_holds_the_world() {
+        let client = |bounds: Option<&str>| ClientOptions {
+            bounds: bounds.map(str::to_owned),
+            ..Default::default()
+        };
+        // no destination or terms to accept: held, unless in preview or bounded
+        assert!(client(None).holds_world(true, false));
+        assert!(!client(None).holds_world(true, true));
+        assert!(!client(Some("0,0;1,0")).holds_world(true, false));
+        assert!(!client(None).holds_world(false, false));
+        // a value that is not a parcel list bounds nothing, so the hold stays
+        assert!(!client(Some("nope")).bounded());
+        assert!(client(Some("nope")).holds_world(true, false));
+    }
+
     use clap::Parser;
 
     #[derive(Parser)]

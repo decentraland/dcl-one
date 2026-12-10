@@ -200,6 +200,53 @@ mod tests {
     }
 
     #[test]
+    fn a_straight_path_is_held_only_over_parcels_of_the_set() {
+        let at = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        // 0,0 and 2,0 apart: across 1,0 is not held, within either parcel it is
+        let apart = PlayerBounds::new(vec![IVec2::ZERO, IVec2::new(2, 0)]);
+        assert!(!apart.holds_line(at(8.0, -8.0), at(40.0, -8.0)));
+        assert!(apart.holds_line(at(1.0, -1.0), at(15.0, -15.0)));
+        assert!(apart.holds_line(at(8.0, -8.0), at(8.0, -8.0)));
+        // the L of 0,0, 1,0 and 1,1, with 0,1 left out: round the corner leg by leg it is held; straight
+        // across 0,1 it is not, and through the corner point both parcels beside it count
+        let ell = PlayerBounds::new(vec![IVec2::ZERO, IVec2::X, IVec2::ONE]);
+        assert!(ell.holds_line(at(8.0, -8.0), at(24.0, -8.0)));
+        assert!(ell.holds_line(at(24.0, -8.0), at(24.0, -24.0)));
+        assert!(!ell.holds_line(at(8.0, -12.0), at(20.0, -24.0)));
+        assert!(!ell.holds_line(at(8.0, -8.0), at(24.0, -24.0)));
+        // missing the corner by a hair, the path goes by 1,0 to reach 1,1
+        assert!(ell.holds_line(at(8.0, -8.0), at(24.0, -23.9)));
+        assert!(ell.holds_line(at(10.0, -2.0), at(30.0, -20.0)));
+        // the same both ways, and far from the origin
+        for offset in [IVec2::ZERO, IVec2::splat(-30_000)] {
+            let set = PlayerBounds::new(vec![
+                IVec2::ZERO + offset,
+                IVec2::X + offset,
+                IVec2::ONE + offset,
+            ]);
+            let shift = Vec3::new(
+                offset.x as f32 * PARCEL_SIZE,
+                0.0,
+                -(offset.y as f32) * PARCEL_SIZE,
+            );
+            assert!(
+                set.holds_line(at(10.0, -2.0) + shift, at(30.0, -20.0) + shift),
+                "{offset}"
+            );
+            assert!(
+                set.holds_line(at(30.0, -20.0) + shift, at(10.0, -2.0) + shift),
+                "{offset}"
+            );
+            assert!(
+                !set.holds_line(at(24.0, -24.0) + shift, at(8.0, -12.0) + shift),
+                "{offset}"
+            );
+        }
+        // a position that is not a number is never held
+        assert!(!apart.holds_line(at(8.0, -8.0), at(f32::NAN, -8.0)));
+    }
+
+    #[test]
     fn no_wall_stands_over_the_set_at_an_inner_corner() {
         // the L's inner corner at x 16, z -16: (0,1) is left out, and the walls of (0,0)'s north edge and of
         // (1,1)'s west edge cross inside it rather than running on over (0,0) or (1,1)
