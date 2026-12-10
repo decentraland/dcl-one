@@ -174,22 +174,27 @@ struct Capture {
     reading: bool,
     degraded: bool,
     avatars_ready: bool,
+    asset_wait_started: Option<Instant>,
     scene_assets_timed_out: bool,
 }
 
 impl Capture {
     fn scene_assets_ready(&mut self, loaded: bool) -> bool {
-        if !loaded
-            && !self.scene_assets_timed_out
-            && self.last_progress.elapsed() >= SCENE_ASSET_TIMEOUT
-        {
+        // The first asset check happens after the guest ticks have finished. Startup
+        // still counts toward the separate watchdog, even while the landscape loads.
+        if loaded {
+            self.asset_wait_started = None;
+            return true;
+        }
+        let started = self.asset_wait_started.get_or_insert_with(Instant::now);
+        if !self.scene_assets_timed_out && started.elapsed() >= SCENE_ASSET_TIMEOUT {
             eprintln!(
                 "satellite_capture: scene assets still pending, retaining available geometry"
             );
             self.scene_assets_timed_out = true;
             self.degraded = true;
         }
-        loaded || self.scene_assets_timed_out
+        self.scene_assets_timed_out
     }
 }
 
@@ -270,9 +275,10 @@ fn run(args: Args) -> Result<AppExit> {
         content_root(&job.content_server).to_owned(),
         comms::LocalSceneCommsPlugin,
     );
-    app.world()
-        .resource::<ipfs::IpfsResource>()
-        .set_bevy_variants_base(None, "satellite capture");
+    // Keep the client scene role. Server mode would also change what the guest renders.
+    let ipfs = app.world().resource::<ipfs::IpfsResource>();
+    ipfs.require_scene_content_map();
+    ipfs.set_bevy_variants_base(None, "satellite capture");
     app.add_plugins((
         bevy_kira_audio::AudioPlugin,
         livestream_manager::plugin::LivestreamManagerPlugin,
@@ -328,6 +334,7 @@ fn run(args: Args) -> Result<AppExit> {
         reading: false,
         degraded: false,
         avatars_ready: false,
+        asset_wait_started: None,
         scene_assets_timed_out: false,
     })
     .insert_resource(job)
@@ -780,6 +787,7 @@ mod tests {
                 reading: false,
                 degraded: false,
                 avatars_ready: false,
+                asset_wait_started: None,
                 scene_assets_timed_out: false,
             });
         add_capture_systems(&mut app);
@@ -802,6 +810,8 @@ mod tests {
             let mut capture = app.world_mut().resource_mut::<Capture>();
             assert!(!capture.scene_assets_ready(false));
             capture.last_progress -= SCENE_ASSET_TIMEOUT;
+            assert!(!capture.scene_assets_ready(false));
+            capture.asset_wait_started = Some(Instant::now() - SCENE_ASSET_TIMEOUT);
             assert!(capture.scene_assets_ready(false));
             assert!(capture.degraded);
             capture.last_progress = Instant::now();

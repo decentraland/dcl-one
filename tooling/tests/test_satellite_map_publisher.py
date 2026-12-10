@@ -491,12 +491,29 @@ class MapPublisherTests(unittest.TestCase):
             self.pub.rollback(self.root, (0, 0), old)
         self.assertFalse((self.root / "manifest.json").exists())
 
+    def isolated_capture(self, image, timeout=15):
+        network = {"Driver": "bridge", "Internal": True, "EnableIPv6": False, "Id": "c" * 64,
+                   "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}}
+        with patch.object(self.pub.subprocess, "check_output", return_value=json.dumps([network]).encode()):
+            return self.pub.ContainerCapture(image, timeout, None, "satellite-assets")
+
+    def test_container_refuses_unrestricted_networks(self):
+        image = "sha256:" + "a" * 64
+        for change in ({"Driver": "host"}, {"Internal": False}, {"EnableIPv6": True},
+                       {"Options": {}}, {"Options": None}, {"Id": "bridge"}):
+            network = {"Driver": "bridge", "Internal": True, "EnableIPv6": False, "Id": "c" * 64,
+                       "Options": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}, **change}
+            with self.subTest(change=change), patch.object(
+                    self.pub.subprocess, "check_output", return_value=json.dumps([network]).encode()):
+                with self.assertRaises(ValueError):
+                    self.pub.ContainerCapture(image, 15, None, "satellite-assets")
+
     def test_container_receives_only_job_and_result_mounts(self):
-        self.pub.ContainerCapture("sha256:" + "f" * 64, 30, None)
+        self.isolated_capture("sha256:" + "f" * 64)
         with self.assertRaises(ValueError):
-            self.pub.ContainerCapture("satellite-capture:latest", 30, None)
+            self.isolated_capture("satellite-capture:latest")
         # Record the launch boundary without requiring a GPU or Docker daemon.
-        capture = self.pub.ContainerCapture("fixture@sha256:" + "a" * 64, 15, None)
+        capture = self.isolated_capture("fixture@sha256:" + "a" * 64)
         output = Path(self.temp) / "output"
         output.mkdir()
         with (patch.object(self.pub.subprocess, "run") as run,
@@ -504,6 +521,7 @@ class MapPublisherTests(unittest.TestCase):
               patch.object(os, "getgid", return_value=1002, create=True)):
             capture({"tiles": []}, output)
         command = run.call_args_list[0].args[0]
+        self.assertEqual(command[command.index("--network") + 1], "c" * 64)
         self.assertIn("--read-only", command)
         self.assertIn("--cap-drop=ALL", command)
         self.assertIn("--security-opt=no-new-privileges", command)
@@ -520,7 +538,7 @@ class MapPublisherTests(unittest.TestCase):
         self.assertFalse(any("manifest" in mount or "docker.sock" in mount for mount in mounts))
 
     def test_container_is_removed_on_publisher_shutdown(self):
-        capture = self.pub.ContainerCapture("sha256:" + "a" * 64, 15, None)
+        capture = self.isolated_capture("sha256:" + "a" * 64)
         output = Path(self.temp) / "output"
         output.mkdir()
         with patch.object(self.pub.subprocess, "run", side_effect=[SystemExit(143), None]) as run:

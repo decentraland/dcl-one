@@ -837,13 +837,23 @@ export CAPTURE_IMAGE="$(docker image inspect --format '{{.Id}}' satellite-captur
 
 The Satellite map publisher workflow checks the Linux package on same-repository pull requests that touch the publisher, capture binary, package or fixture, on matching pushes to main and on manual runs. It builds the shipping image and renders the fixture through the publisher's Docker launcher. Check the uploaded logs and tiles for repeatability, viewer attachments, seam updates and missing content before enabling a worker on a shared realm.
 
-Install Python 3.11 or newer and Pillow in the publisher service’s Python environment. Create a dedicated publication directory owned by the service account and readable by the Catalyst account. The supplied unit uses umask 0022 for published JPEGs. The publisher restricts its private staging directory to its own account. Supply an immutable image reference available to its Docker daemon. Configure the capture network to reach the intended content and realm origins. Keep operator credentials, the Docker socket and the publication directory outside capture containers. The publisher mounts only the job and its output scratch space into each capture. Use the same writable filesystem for the publication directory across restarts, with advisory locking and atomic rename.
+Install Python 3.11 or newer and Pillow in the publisher service’s Python environment. Create a dedicated publication directory owned by the service account and readable by the Catalyst account. The supplied unit uses umask 0022 for published JPEGs. The publisher restricts its private staging directory to its own account. Supply an immutable image reference available to its Docker daemon. Keep operator credentials, the Docker socket and the publication directory outside capture containers. The publisher mounts only the job and its output scratch space into each capture. Use the same writable filesystem for the publication directory across restarts, with advisory locking and atomic rename.
+
+Use a dedicated [isolated Docker bridge](https://docs.docker.com/engine/network/port-publishing/#gateway-modes). Only attach the capture containers and read-only reverse proxies for the configured realm and content origins. Configure each proxy with a fixed upstream, allow only the required read paths and reject arbitrary destinations, redirects to other origins and CONNECT. Use network aliases and TLS certificates matching the configured names. The publisher itself must still reach the authoritative node from the host. A regular internal bridge exposes the host gateway. The launcher checks the bridge settings and uses its immutable network ID.
+
+```sh
+export CAPTURE_NETWORK=satellite-assets
+docker network create --internal --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$CAPTURE_NETWORK"
+# Connect the read-only proxies with their origin aliases before running the publisher.
+```
+
+For a native launcher (`--capture`), isolate the process in a network namespace that allows only those two read-only endpoints. Deny host services, metadata, link-local addresses and other private or public destinations. The native launcher is for trusted operators who supply this confinement. The renderer rejects scene file URLs missing from the deployed content map in either mode.
 
 ```sh
 umask 022
 python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" \
   --realm "$REALM_ORIGIN" --content-server "$CONTENT_URL" \
-  --capture-image "$CAPTURE_IMAGE" --section 3,3 once
+  --capture-image "$CAPTURE_IMAGE" --capture-network "$CAPTURE_NETWORK" --section 3,3 once
 ```
 
 Check `/satellite-maps/manifest.json` through the public gateway and decode a JPEG at each zoom level of the canary section. Start the watcher for that same section before deploying the test change.
@@ -851,20 +861,20 @@ Check `/satellite-maps/manifest.json` through the public gateway and decode a JP
 ```sh
 python3 tooling/satellite-map-publisher.py --root "$MAP_DIRECTORY" \
   --realm "$REALM_ORIGIN" --content-server "$CONTENT_URL" \
-  --capture-image "$CAPTURE_IMAGE" --section 3,3 watch
+  --capture-image "$CAPTURE_IMAGE" --capture-network "$CAPTURE_NETWORK" --section 3,3 watch
 ```
 
 Deploy a visible change in section (3,3) and verify that its new version reaches both an already-open map and a fresh map. Stop this canary watcher before enabling the full-map service. The worker reads active scenes again before switching the manifest. A superseded or unavailable snapshot keeps the previous version visible. A deployment that reaches the authority after that read is picked up on a later pass. Catalyst can cache the active scene list for up to five seconds.
 
 The worker reuses completed batches whose scene and terrain inputs still match after an interruption or a superseding deployment. A host JPEG encoder upgrade rebuilds only the coarser levels. Landscape, pipeline and readback failures stop publication.
 
-An outright capture failure leaves the current section in place. Check the worker logs and the affected section's `.publisher/staging/<section>/retry-<batch>` file for the next attempt. This retry schedule survives an interrupted pass. A scene model or NPC still pending after 120 seconds without tile progress can be omitted from a degraded batch. The 240-second watchdog still applies to stalled tile production.
+An outright capture failure leaves the current section in place. Check the worker logs and the affected section's `.publisher/staging/<section>/retry-<batch>` file for the next attempt. This retry schedule survives an interrupted pass. The 120-second wait for scene models and NPCs begins after the scene ticks finish. Assets still pending then can be omitted from a degraded batch. The 240-second watchdog still applies to stalled tile production.
 
 An individual scene or asset failure is logged and the worker renders the geometry that loaded. The renderer signals missing geometry with `8/.degraded` in its output directory. The publisher serves a distinct version and retries each affected batch after five minutes, doubling the delay up to six hours. Restarting preserves the delay. Changed batch inputs trigger immediate capture. Restore access to the missing content and check that the next successful retry publishes the complete section without a new deployment.
 
 Each retired version remains available for at least 24 hours after the section switches, including a rollback. The publisher removes expired versions and their receipts on later passes. The current version and any held rollback stay available. Size the volume for a day of changes alongside the active map and staging space.
 
-For unattended updates on Linux, put the checkout at `/opt/dcl-one` and install the user unit under the service account. Set `MAP_DIRECTORY`, `REALM_ORIGIN`, `CONTENT_URL` and the digest-pinned `CAPTURE_IMAGE` in `~/.config/dcl-one/satellite-map.env`, one `NAME=value` per line. For rootless Docker, also set `DOCKER_HOST` to the service account’s Docker socket URI. Pull the pinned capture image before starting the unit. Run these commands from the checkout.
+For unattended updates on Linux, put the checkout at `/opt/dcl-one` and install the user unit under the service account. Set `MAP_DIRECTORY`, `REALM_ORIGIN`, `CONTENT_URL`, the isolated `CAPTURE_NETWORK` and the digest-pinned `CAPTURE_IMAGE` in `~/.config/dcl-one/satellite-map.env`, one `NAME=value` per line. For rootless Docker, also set `DOCKER_HOST` to the service account’s Docker socket URI. Pull the pinned capture image before starting the unit. Run these commands from the checkout.
 
 ```sh
 install -Dm644 tooling/satellite-map-publisher.service ~/.config/systemd/user/satellite-map-publisher.service

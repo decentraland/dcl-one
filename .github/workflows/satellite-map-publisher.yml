@@ -13,6 +13,13 @@ on:
       - rendering/bevy-explorer/source/Cargo.toml
       - rendering/bevy-explorer/source/Cargo.lock
       - rendering/bevy-explorer/source/src/bin/satellite_capture.rs
+      - rendering/bevy-explorer/source/src/offline_app.rs
+      - rendering/bevy-explorer/source/src/headless/**
+      - rendering/bevy-explorer/source/crates/scene_runner/**
+      - rendering/bevy-explorer/source/crates/visuals/**
+      - rendering/bevy-explorer/source/crates/comms/**
+      - rendering/bevy-explorer/source/crates/common/**
+      - rendering/bevy-explorer/source/crates/ipfs/**
       - rendering/bevy-explorer/source/crates/dcl_deno_ipc/**
       - rendering/bevy-explorer/source/crates/dcl_wasmtime/**
       - rendering/bevy-explorer/source/crates/scene_host_sandbox/**
@@ -33,6 +40,13 @@ on:
       - rendering/bevy-explorer/source/Cargo.toml
       - rendering/bevy-explorer/source/Cargo.lock
       - rendering/bevy-explorer/source/src/bin/satellite_capture.rs
+      - rendering/bevy-explorer/source/src/offline_app.rs
+      - rendering/bevy-explorer/source/src/headless/**
+      - rendering/bevy-explorer/source/crates/scene_runner/**
+      - rendering/bevy-explorer/source/crates/visuals/**
+      - rendering/bevy-explorer/source/crates/comms/**
+      - rendering/bevy-explorer/source/crates/common/**
+      - rendering/bevy-explorer/source/crates/ipfs/**
       - rendering/bevy-explorer/source/crates/dcl_deno_ipc/**
       - rendering/bevy-explorer/source/crates/dcl_wasmtime/**
       - rendering/bevy-explorer/source/crates/scene_host_sandbox/**
@@ -91,7 +105,21 @@ jobs:
       - name: Render the deployment fixture through the production container launcher
         run: |
           export CAPTURE_IMAGE="$(cat "$RUNNER_TEMP/capture.id")"
-          bridge="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          export CAPTURE_NETWORK="$(docker network create --internal \
+            --opt com.docker.network.bridge.gateway_mode_ipv4=isolated satellite-smoke)"
+          trap 'docker rm -f satellite-fixture || true; docker network rm "$CAPTURE_NETWORK"' EXIT
+          docker run -d --name satellite-fixture --network "$CAPTURE_NETWORK" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/rendering/bevy-explorer/source/local-harness/satellite-capture/satellite_fixture.py,dst=/fixture.py,readonly" \
+            --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 \
+            python -B /fixture.py
+          for attempt in {1..15}; do
+            if docker exec satellite-fixture python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/about", timeout=3).read()'; then
+              break
+            fi
+            if [ "$attempt" = 15 ]; then exit 1; fi
+            sleep 1
+          done
           cat > "$RUNNER_TEMP/capture-in-container" <<'PY'
           #!/usr/bin/env python3
           import json, os, runpy, sys
@@ -99,11 +127,17 @@ jobs:
           publisher = runpy.run_path(str(Path(os.environ["GITHUB_WORKSPACE"]) / "tooling/satellite-map-publisher.py"))
           job, output = Path(sys.argv[2]), Path(sys.argv[4])
           output.mkdir()
-          publisher["ContainerCapture"](os.environ["CAPTURE_IMAGE"], 250, None)(json.loads(job.read_bytes()), output)
+          capture = publisher["ContainerCapture"](os.environ["CAPTURE_IMAGE"], 250, None, os.environ["CAPTURE_NETWORK"])
+          capture(json.loads(job.read_bytes()), output)
           PY
           chmod +x "$RUNNER_TEMP/capture-in-container"
           python -B rendering/bevy-explorer/source/local-harness/satellite-capture/smoke.py \
-            "$RUNNER_TEMP/capture-in-container" "$RUNNER_TEMP/capture-evidence" --fixture-host "$bridge"
+            "$RUNNER_TEMP/capture-in-container" "$RUNNER_TEMP/capture-evidence" --fixture-origin http://satellite-fixture:8080
+          docker logs satellite-fixture > "$RUNNER_TEMP/capture-evidence/fixture.log" 2>&1
+          if grep -Fq 'unexpected unlisted URL request' "$RUNNER_TEMP/capture-evidence/fixture.log"; then
+            echo "::error::The capture fetched a URL missing from the scene content map"
+            exit 1
+          fi
       - name: Retain the package verification output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

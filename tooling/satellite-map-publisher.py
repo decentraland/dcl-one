@@ -274,9 +274,22 @@ class NativeCapture:
 
 class ContainerCapture:
     """A fresh bounded Linux container per batch. Only the job and result directory are mounted."""
-    def __init__(self, image, timeout, device):
+    def __init__(self, image, timeout, device, network):
         if not re.fullmatch(r"(?:[a-zA-Z0-9][a-zA-Z0-9._:/-]*@)?sha256:[0-9a-f]{64}", image):
             raise ValueError("capture image must be pinned by SHA-256 digest")
+        if not network or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", network):
+            raise ValueError("specify the dedicated capture network")
+        # A normal internal bridge still exposes services on the host's bridge address.
+        # Pin the inspected ID so removing or replacing the network fails closed.
+        [net] = json.loads(subprocess.check_output(
+            ["docker", "network", "inspect", network], timeout=15, stdin=subprocess.DEVNULL))
+        options = net.get("Options") or {}
+        if (net.get("Driver") != "bridge" or net.get("Internal") is not True
+                or net.get("EnableIPv6") is not False
+                or options.get("com.docker.network.bridge.gateway_mode_ipv4") != "isolated"
+                or not re.fullmatch(r"[0-9a-f]{64}", net.get("Id", ""))):
+            raise ValueError("capture requires an internal IPv4 bridge with isolated gateway mode")
+        self.network = net["Id"]
         self.image = image
         self.timeout = timeout
         self.device = device
@@ -302,7 +315,7 @@ class ContainerCapture:
             uid = os.getuid() if hasattr(os, "getuid") else 65534
             gid = os.getgid() if hasattr(os, "getgid") else 65534
             command = ["docker", "run", "--rm", "--init", "--pull=never", "--name", name,
-                       "--user", f"{uid or 65534}:{gid or 65534}", "--read-only", "--cap-drop=ALL",
+                       "--network", self.network, "--user", f"{uid or 65534}:{gid or 65534}", "--read-only", "--cap-drop=ALL",
                        "--security-opt=no-new-privileges", "--pids-limit", "512",
                        "--memory", "4g", "--cpus", "4", "--tmpfs", "/tmp:rw,size=1g,mode=1777",
                        "--env", "HOME=/tmp", "--env", "DCL_PROFILE_DIR=/tmp/profile",
@@ -664,6 +677,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--capture", type=Path, help="trusted capture executable or isolated launcher")
     mode.add_argument("--capture-image", help="local sha256 image ID or repository image pinned as name@sha256:digest")
+    parser.add_argument("--capture-network", help="isolated Docker network with only read-only realm and content endpoints")
     parser.add_argument("--render-device", help="optional Linux render node for --capture-image")
     parser.add_argument("--renderer-revision", help="pinned identifier of renderer, assets and render settings")
     parser.add_argument("--section", type=parse_section, action="append", help="restrict to section (repeatable)")
@@ -690,6 +704,8 @@ def main():
         parser.error("watch/once require --realm, --content-server and a capture executable or image")
     if args.capture and not args.renderer_revision:
         parser.error("native capture requires --renderer-revision")
+    if bool(args.capture_image) != bool(args.capture_network):
+        parser.error("--capture-image and --capture-network must be supplied together")
     if args.render_device and (not args.capture_image or not re.fullmatch(r"/dev/dri/renderD[0-9]+", args.render_device)):
         parser.error("--render-device requires --capture-image and a /dev/dri/renderD* node")
     parts = urlsplit(args.realm)
@@ -701,7 +717,7 @@ def main():
     sections = args.section or [(x, y) for y in range(8) for x in range(8)]
     revision = [args.renderer_revision, args.capture_image]
     if args.capture_image:
-        capture = ContainerCapture(args.capture_image, args.timeout, args.render_device)
+        capture = ContainerCapture(args.capture_image, args.timeout, args.render_device, args.capture_network)
     else:
         capture = NativeCapture([str(args.capture.resolve(strict=True))], args.timeout)
     while True:

@@ -23,7 +23,7 @@ def put(entity, component, data):
     return struct.pack("<6I", 24 + len(data), 1, entity, component, 1, len(data)) + data
 
 
-def main_crdt(version):
+def main_crdt(version, origin):
     crdt = bytearray()
     # The west cuboid straddles the boundary between the two tile rows.
     red = (1, 1, 0, 1) if version == "changed" else (1, 0, 0, 1)
@@ -35,6 +35,8 @@ def main_crdt(version):
         crdt += put(entity, 1017, bytes_field(1, bytes_field(4, color)))
     if version == "missing":
         crdt += put(515, 1041, bytes_field(1, b"missing.glb"))
+        # This reachable URL is deliberately absent from the deployed content map.
+        crdt += put(516, 1041, bytes_field(1, (origin + "/unlisted-probe.glb").encode()))
     if version == "attached":
         # Large boxes parented to the player and camera must never obscure the map.
         for parent in (1, 2):
@@ -58,7 +60,7 @@ def cid(data):
     return "b" + base64.b32encode(digest).decode().lower().rstrip("=")
 
 
-def fixture(port=0, host="127.0.0.1"):
+def fixture(port=0, host="127.0.0.1", origin=None):
     files = {}
 
     def add(data):
@@ -74,7 +76,7 @@ def fixture(port=0, host="127.0.0.1"):
         }
         content = [
             {"file": "bin/index.js", "hash": add(SCENE_JS)},
-            {"file": "main.crdt", "hash": add(main_crdt(version))},
+            {"file": "main.crdt", "hash": add(main_crdt(version, origin))},
             {"file": "scene.json", "hash": add(json.dumps(metadata).encode())},
         ]
         if version == "missing":
@@ -83,11 +85,14 @@ def fixture(port=0, host="127.0.0.1"):
                   "content": content, "metadata": metadata}
         return add(json.dumps(entity).encode())
 
-    entities = {version: scene(version) for version in ("original", "changed", "missing", "attached")}
-
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = self.path.partition("?")[0]
+            if path == "/unlisted-probe.glb":
+                server.probe_seen = True
+                print("unexpected unlisted URL request", flush=True)
+                self.send_error(403)
+                return
             if path == "/about":
                 data = json.dumps(about).encode()
             elif path.startswith("/peer/content/contents/"):
@@ -103,7 +108,9 @@ def fixture(port=0, host="127.0.0.1"):
             self.wfile.write(data)
 
     server = ThreadingHTTPServer((host, port), Handler)
-    origin = f"http://{host}:{server.server_port}"
+    server.probe_seen = False
+    origin = origin or f"http://{host}:{server.server_port}"
+    entities = {version: scene(version) for version in ("original", "changed", "missing", "attached")}
     content = origin + "/peer/content/"
     about = {
         "healthy": True, "content": {"healthy": True, "publicUrl": content},
@@ -120,3 +127,9 @@ def fixture(port=0, host="127.0.0.1"):
                 "tiles": [{"level": 8, "x": 128, "y": y} for y in (120, 121)]}
 
     return server, job
+
+
+if __name__ == "__main__":
+    # The smoke container has no route to the host. Serve the same fixture on its private network.
+    server, _ = fixture(8080, "0.0.0.0", "http://satellite-fixture:8080")
+    server.serve_forever()

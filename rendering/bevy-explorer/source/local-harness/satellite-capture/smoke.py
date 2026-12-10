@@ -2,6 +2,7 @@
 
 Run with `python -B smoke.py PATH_TO_SATELLITE_CAPTURE EMPTY_ARTIFACT_DIRECTORY`.
 Build the matching dcl_deno_ipc executable alongside satellite_capture.
+Use Linux with Landlock ABI 3+ and seccomp. Restrict native egress to the fixture.
 """
 import argparse
 import json
@@ -74,13 +75,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("artifacts", type=Path)
-    parser.add_argument("--fixture-host", default="127.0.0.1", help="local address reachable by the renderer")
+    parser.add_argument("--fixture-origin", help="identical fixture running on the isolated capture network")
     args = parser.parse_args()
     binary, root = args.binary.resolve(strict=True), args.artifacts.resolve()
     root.mkdir(exist_ok=True, parents=True)
     if any(root.iterdir()):
         parser.error("artifacts directory must be empty")
-    server, job = fixture(host=args.fixture_host)
+    server, job = fixture(origin=args.fixture_origin)
     thread = Thread(target=server.serve_forever)
     thread.start()
     try:
@@ -96,6 +97,8 @@ def main():
         missing = run(binary, root, job("missing"), "missing", missing=True)
         # A broken model is absent. Both working primitives still reach the map.
         pixel_checks(original, missing, changed)
+        assert "unlisted-probe.glb" in (root / "missing.log").read_text(encoding="utf-8")
+        assert not server.probe_seen, "capture fetched an unlisted URL"
         mixed = job("changed")
         broken_id = cid(b"withheld neighbor")
         mixed["scenes"].append({"entityId": broken_id, "parcels": [[9, 1]]})
