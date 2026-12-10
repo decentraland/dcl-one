@@ -1,6 +1,6 @@
 //! One run: a scenario played through the sender, the network, the Pulse server and decoder into a
 //! [`Receiver`], on one virtual clock. Records the source's avatar at each of its frames and the
-//! observer's at each of its own.
+//! observer's at each of its own, with the source time the observer's playhead plays.
 
 use alloy_core::primitives::Address;
 use bevy::{math::Vec3, platform::time::Instant};
@@ -11,7 +11,13 @@ use super::{
     source::{Scenario, SOURCE_FRAME},
     Clip, Net, Receiver,
 };
-use crate::self_replica::{loopback::Loopback, server::TICK_SECS};
+use crate::{
+    foreign_dynamics::PlaybackProbe,
+    self_replica::{
+        loopback::Loopback,
+        server::{CLOCK_START_MS, TICK_SECS},
+    },
+};
 
 /// The source player's wallet.
 pub const SOURCE_WALLET: Address = Address::repeat_byte(0xaa);
@@ -49,6 +55,19 @@ pub struct Sample {
     pub yaw: f32,
     /// The clip the avatar plays and the transition it takes into it; `None` while it has none.
     pub selection: Option<(Clip, f32)>,
+    /// The observer's: the source's time its playhead plays, seconds on the rig's clock
+    /// ([`source_time`]); `None` for the source and for a receiver without a playhead.
+    pub t_play: Option<f64>,
+    /// The observer's: its playback's account of the frame, from a receiver that gives one.
+    pub playback: Option<PlaybackProbe>,
+}
+
+/// The source's time a server time stands for, seconds on the rig's clock. The server stamps each
+/// input with its arrival, on a clock that starts at [`CLOCK_START_MS`], so it is when the source
+/// sent the input plus its time up the sender's hop, taken here at the hop's set delay. The hop's
+/// jitter stays in: it misplaces the states in time, and a receiver's path shows it.
+fn source_time(server_secs: f64, net: &Net) -> f64 {
+    server_secs - (CLOCK_START_MS + net.pulse.one_way_ms) / 1000.0
 }
 
 pub struct Recording {
@@ -98,6 +117,8 @@ pub fn run(
                 pos: frame.pos,
                 yaw: frame.yaw,
                 selection: Some((frame.clip, frame.transition)),
+                t_play: None,
+                playback: None,
             });
             source_i += 1;
         } else if now == tick_t {
@@ -114,6 +135,11 @@ pub fn run(
                     pos: pose.pos,
                     yaw: pose.yaw,
                     selection: pose.anim,
+                    t_play: pose
+                        .playback
+                        .and_then(|playback| playback.t_play)
+                        .map(|server_secs| source_time(server_secs, net)),
+                    playback: pose.playback,
                 });
             }
             frame_t = match frames.hiccup {

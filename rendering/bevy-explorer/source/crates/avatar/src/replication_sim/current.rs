@@ -17,7 +17,7 @@ use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
 use super::{source::LANDING_TAIL, Arrival, Clip, Receiver, RemotePose};
 use crate::{
     animate::{animate, ActiveEmote},
-    foreign_dynamics::add_playback_systems,
+    foreign_dynamics::{add_playback_systems, RemoteTimeline},
 };
 
 /// What arrived since the last frame, for the transport stand-in to raise as events.
@@ -184,6 +184,105 @@ impl Receiver for CurrentReceiver {
             pos: transform.translation,
             yaw: transform.rotation.to_euler(EulerRot::YXZ).0,
             anim,
+            playback: world
+                .get::<RemoteTimeline>(self.avatar)
+                .map(RemoteTimeline::probe),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use comms::pulse::PulseSampleKind;
+
+    use super::*;
+    use crate::{
+        link_sim::Net,
+        replication_sim::{
+            rig::{run, Frames, SOURCE_WALLET},
+            source::Scenario,
+        },
+    };
+
+    /// A Pulse state as it came in: its kind, sequence, clock epoch and time of receipt, seconds.
+    type Receipt = (PulseSampleKind, u32, u32, f64);
+
+    /// What the playback took in, as the transport's events carry it, with each receipt read on the
+    /// receiver's real clock.
+    #[derive(Resource, Default)]
+    struct Taken(Vec<Receipt>);
+
+    fn take(
+        mut positions: EventReader<PlayerPositionEvent>,
+        real: Res<Time<Real>>,
+        mut taken: ResMut<Taken>,
+    ) {
+        for ev in positions.read() {
+            let receipt = ev.receipt.expect("a Pulse state carries its receipt");
+            taken.0.push((
+                receipt.kind,
+                receipt.seq,
+                receipt.clock_epoch,
+                receipt.received_secs(&real),
+            ));
+        }
+    }
+
+    /// The receive path behind the seam, and what reached it: each state's receipt with its
+    /// arrival on the rig's clock. The instant each receipt names is moved 10 s on, as if the
+    /// network's clock had started elsewhere.
+    struct Tapped {
+        receiver: CurrentReceiver,
+        arrived: Vec<Receipt>,
+    }
+
+    impl Receiver for Tapped {
+        fn receive(&mut self, at: f64, mut arrival: Arrival) {
+            if let Arrival::Movement { receipt, .. } = &mut arrival {
+                self.arrived
+                    .push((receipt.kind, receipt.seq, receipt.clock_epoch, at));
+                receipt.received_at += Duration::from_secs(10);
+            }
+            self.receiver.receive(at, arrival);
+        }
+
+        fn frame(&mut self, now: f64) -> Option<RemotePose> {
+            self.receiver.frame(now)
+        }
+    }
+
+    /// Each Pulse state reaches the playback as the decoder took it in (the join, the full states
+    /// that answer resyncs, the deltas, each with its sequence and clock epoch), read at its
+    /// arrival on the rig's clock by the receiver's own real clock, whatever instant the network's
+    /// clock started at.
+    #[test]
+    fn each_state_reaches_the_playback_as_the_decoder_took_it_in() {
+        let mut receiver = CurrentReceiver::new(SOURCE_WALLET);
+        receiver
+            .app
+            .init_resource::<Taken>()
+            .add_systems(PreUpdate, take.after(deliver));
+        let mut tapped = Tapped {
+            receiver,
+            arrived: Vec::new(),
+        };
+        run(
+            &Scenario::jog_start_stop(false),
+            &Net::N3,
+            Frames::at(60.0),
+            1,
+            &mut tapped,
+        );
+        let taken = &tapped.receiver.app.world().resource::<Taken>().0;
+        assert_eq!(taken.len(), tapped.arrived.len());
+        for (taken, arrived) in taken.iter().zip(&tapped.arrived) {
+            assert_eq!(taken.0, arrived.0);
+            assert_eq!((taken.1, taken.2), (arrived.1, arrived.2));
+            assert!((taken.3 - arrived.3).abs() < 1e-6, "{taken:?} {arrived:?}");
+        }
+        let kinds: Vec<PulseSampleKind> = taken.iter().map(|taken| taken.0).collect();
+        assert_eq!(kinds[0], PulseSampleKind::Join, "{kinds:?}");
+        assert!(kinds.contains(&PulseSampleKind::Full), "{kinds:?}");
+        assert!(kinds.contains(&PulseSampleKind::Delta), "{kinds:?}");
     }
 }
