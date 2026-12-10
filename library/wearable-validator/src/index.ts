@@ -1,6 +1,6 @@
 export { validate } from "./validate.js";
 export { loadInput, unpackZip, inputTooLarge, assertItemPath, InputLimitError, type LoadedInput, type UnpackedZip } from "./loader.js";
-export { digest, plannedCaptures } from "./logic/captures.js";
+export { digest, plannedCaptures, RenderError } from "./logic/captures.js";
 export { checks, registry, resolveCheck, explanations, fixes, details, docsUrl } from "./registry.js";
 export { sourceLinks } from "./source-links.js";
 export { parseItemReference, fetchCatalystItem, catalystFor, DEFAULT_CATALYST, TESTNET_CATALYST, type CatalystItem, type CatalystOptions } from "./catalyst.js";

@@ -2,7 +2,7 @@
  * V-07 Emote visual quality — the twenty timed frames thumbnail-honesty already takes, judged for intent, grounding,
  * the loop or rest ending, and whether the avatar moves at all. One prompt, one model call.
  */
-import { captureLabel, recipeRequests, rendererBuild, resolveCaptures } from "../../../logic/captures.js";
+import { captureLabel, recipeRequests, rendererBuild, resolveCaptures, reviewImage } from "../../../logic/captures.js";
 import { askReviewer, boundedText, coversEveryImage, errored, isExecution, knownIds, object, skipped, unreadable } from "../../../logic/review.js";
 import { manifest } from "../../../manifest/index.js";
 import { finding, type CheckDefinition, type CheckMeta, type Prompt, type ReviewImage } from "../../../types.js";
@@ -105,12 +105,7 @@ export const emoteQuality: CheckDefinition = {
     if (empty.length) return skipped(`The emote renders as nothing visible (${empty.map(({ capture }) => capture.request.id).join(", ")}); see render-valid.`);
 
     const loops = ctx.item.loop ?? ctx.item.emoteData?.loop ?? false;
-    const images: ReviewImage[] = captures.map((capture) => ({
-      id: capture.request.id,
-      label: `${captureLabel(capture.request)}. Item detail: this emote ${loops ? "loops" : "plays once and stops"}.`,
-      bytes: capture.bytes,
-      mimeType: "image/png" as const
-    }));
+    const images: ReviewImage[] = captures.map((capture) => reviewImage(ctx, capture, `${captureLabel(capture.request)}. Item detail: this emote ${loops ? "loops" : "plays once and stops"}.`));
     const outcome = await askReviewer(ctx, meta.name, emoteQualityPrompt, images);
     if (isExecution(outcome)) return outcome;
     const answer = parseEmoteQualityAnswer(outcome.answer, images.map((image) => image.id), { maxFindings: ctx.manifest.emoteQuality.maxFindings, maxTextLength: ctx.manifest.ai.maxTextLength });

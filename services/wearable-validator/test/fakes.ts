@@ -1,4 +1,4 @@
-/** Stand-ins for the render server, the model and the logger, so the job runs in tests with no Docker and no network. */
+/** Stand-ins for the renderer, the model and the logger, so the job runs in tests with no Docker and no network. */
 import type { ILoggerComponent } from "@well-known-components/interfaces";
 import { digest, manifest, type CaptureRecord, type Renderer, type ReviewRequest, type Reviewer } from "@dcl-regenesislabs/wearable-validator";
 import { renderedFrame } from "../../../library/wearable-validator/test/helpers/frames.js";
@@ -11,13 +11,13 @@ export function silentLogs(): ILoggerComponent {
 }
 
 export interface RenderCalls {
-  /** Render servers started: one per item that reached rendering. */
+  /** Items that reached rendering. */
   started: number;
-  /** Views drawn across every server. */
+  /** Views drawn across every item. */
   frames?: number;
 }
 
-/** A render server that answers every view at once, each drawing with bytes of its own: a view drawn twice would not match. */
+/** A renderer that answers every view at once, each drawing with bytes of its own: a view drawn twice would not match. */
 export function fakeRenderer(calls: RenderCalls): IRendererComponent {
   const size = manifest.rendering.imageSizePx;
   return {
@@ -36,7 +36,9 @@ export function fakeRenderer(calls: RenderCalls): IRendererComponent {
         },
         stop: async () => {}
       };
-    }
+    },
+    probe: async () => ({ ok: true, ms: 0 }),
+    stop: async () => {}
   };
 }
 

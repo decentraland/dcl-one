@@ -166,7 +166,7 @@
   },
   "rendering": {
     "imageSizePx": 512,
-    "recipeVersion": 5,
+    "recipeVersion": 6,
     "bodyShapes": [
       "urn:decentraland:off-chain:base-avatars:BaseMale",
       "urn:decentraland:off-chain:base-avatars:BaseFemale"

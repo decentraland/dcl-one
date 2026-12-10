@@ -5,12 +5,20 @@
  * the ordered CaptureRecords go back to the check, which hands them to services.reviewer.
  */
 import { imageSize } from "image-size";
-import { decodePngSafe, isPngBytes } from "./images.js";
-import type { CaptureRecord, CaptureRequest, CheckContext, RenderInput } from "../types.js";
+import { decodePngSafe, isPngBytes, onBackdrop } from "./images.js";
+import type { CaptureRecord, CaptureRequest, CheckContext, RenderInput, ReviewImage } from "../types.js";
 
 export async function digest(bytes: Uint8Array): Promise<string> {
   const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** A renderer that could not draw: `retryable` when another run may (a timeout, a download, a crashed process), not when the item is at fault. */
+export class RenderError extends Error {
+  constructor(message: string, readonly retryable: boolean) {
+    super(message);
+    this.name = "RenderError";
+  }
 }
 
 /** sha256 of JSON with recursively sorted keys — key order never changes an identity. */
@@ -78,9 +86,10 @@ export async function validCapture(capture: CaptureRecord, request: CaptureReque
 
 /**
  * supplied → render the missing → verify every key came back → write back to ctx.captures.
- * Returns a creator-facing reason instead of records when views are missing and no renderer is configured.
+ * Returns a creator-facing reason instead of records when views are missing and no renderer is configured, or when the
+ * renderer says the item is at fault (a RenderError that is not retryable) unless `itemFaults` asks for the error.
  */
-export async function resolveCaptures(ctx: CheckContext, requests: CaptureRequest[]): Promise<CaptureRecord[] | string> {
+export async function resolveCaptures(ctx: CheckContext, requests: CaptureRequest[], itemFaults: "skip" | "throw" = "skip"): Promise<CaptureRecord[] | string> {
   const { maxCaptureBytes } = ctx.manifest.rendering;
   const resolved = new Map<string, CaptureRecord>();
   const missing: CaptureRequest[] = [];
@@ -95,7 +104,14 @@ export async function resolveCaptures(ctx: CheckContext, requests: CaptureReques
     if (!renderer) return `Supply ${missing.length} missing or stale rendered views, or configure services.renderer to capture them.`;
     const input: RenderInput = { files: ctx.files, item: ctx.item, itemType: ctx.itemType, category: ctx.category! };
     const ahead = await recipeAhead(ctx, renderer.buildId, requests);
-    const generated = await renderer.capture(input, [...missing, ...ahead], ctx.signal);
+    let generated: CaptureRecord[];
+    try {
+      generated = await renderer.capture(input, [...missing, ...ahead], ctx.signal);
+    } catch (error) {
+      // the item is at fault and another run would end the same way: the check cannot measure it, a person decides
+      if (error instanceof RenderError && !error.retryable && itemFaults === "skip") return error.message;
+      throw error;
+    }
     for (const request of missing) {
       ctx.signal?.throwIfAborted();
       const capture = generated.find((value) => value.request.key === request.key);
@@ -234,4 +250,9 @@ export function captureLabel(request: CaptureRequest): string {
   const time = request.timeFraction === undefined ? "" : `, clip fraction ${request.timeFraction}`;
   const skin = request.skin ? ", skin rendered bright green" : "";
   return `${shape}: ${request.view}${pose}, azimuth ${request.azimuthDegrees} degrees${time}${skin}`;
+}
+
+/** A capture as the model is shown it: on the manifest's backdrop, labelled with its view. */
+export function reviewImage(ctx: CheckContext, capture: CaptureRecord, label = captureLabel(capture.request)): ReviewImage {
+  return { id: capture.request.id, label, bytes: onBackdrop(capture.bytes, ctx.manifest.rendering.background), mimeType: "image/png" };
 }

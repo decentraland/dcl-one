@@ -1,5 +1,5 @@
 /** V-01 Renders at all — a model the previewer draws as nothing is broken for everyone, whatever the other rules say. */
-import { captureRequest, inputDigest, rendererBuild, resolveCaptures } from "../../../logic/captures.js";
+import { captureRequest, inputDigest, RenderError, rendererBuild, resolveCaptures } from "../../../logic/captures.js";
 import { subjectRatio } from "../../../logic/pixels.js";
 import { finding, type CaptureRecord, type CaptureRequest, type CheckContext, type CheckDefinition, type CheckExecution, type CheckMeta, type Finding } from "../../../types.js";
 import { WEARABLES } from "../../docs.js";
@@ -63,7 +63,7 @@ export const renderValid: CheckDefinition = {
   describe: "the item draws something visible on every declared body shape",
   explanation: "Before anything else is judged, the item has to show up: a model that loads but draws nothing (missing textures, broken materials, wrong scale) is broken for everyone who equips it.",
   fix: "Open the exported GLB in the Builder preview or Blender's glTF import. If it shows nothing, re-export with textures embedded, materials assigned, and the mesh at avatar scale (about 2 m tall). If it shows but tiny, check its scale against the avatar.",
-  details: "Renders the item alone (wearables) or the avatar at the clip start (emotes) for each declared body shape, then measures how much of the frame is not backdrop: pixels whose red, green or blue sits farther than the manifest tolerance from the same channel of their row's first pixel, the backdrop. Below renderValid.minSubjectRatio the view counts as empty and fails; below renderValid.warnSubjectRatio it draws something but little, which is normal for small accessories and thin bands, so it is a warning to check the item's scale against the avatar.",
+  details: "Renders the item alone (wearables) or the avatar at the clip start (emotes) for each declared body shape, then measures how much of the frame is drawn: on a transparent picture, pixels whose alpha is above the manifest tolerance; on an opaque one, pixels whose red, green or blue sits farther than the tolerance from the same channel of their row's first pixel, the backdrop. An item the renderer cannot load or that draws nothing fails. Below renderValid.minSubjectRatio the view counts as empty and fails; below renderValid.warnSubjectRatio it draws something but little, which is normal for small accessories and thin bands, so it is a warning to check the item's scale against the avatar.",
   appliesTo: (ctx) =>
     ctx.category && ctx.manifest.facialCategories.includes(ctx.category) ? "facial textures are not rendered on the avatar yet" : true,
   run: async (ctx) => {
@@ -72,7 +72,20 @@ export const renderValid: CheckDefinition = {
     if (!build) return skipped("Configure services.renderer to render the item, or supply captures from one renderer build.");
     const requests = await renderValidRequests(ctx, build);
     if (typeof requests === "string") return skipped(requests);
-    const captures = await resolveCaptures(ctx, requests);
+    let captures: CaptureRecord[] | string;
+    try {
+      captures = await resolveCaptures(ctx, requests, "throw");
+    } catch (error) {
+      // the renderer refuses an item that does not load or draws nothing: the same verdict as an empty view
+      if (!(error instanceof RenderError) || error.retryable) throw error;
+      const where = requests[0].mainFile;
+      return {
+        status: "failed",
+        coverage: "complete",
+        findings: [finding(meta, "error", `"${where}" could not be drawn: ${error.message.replace(/^The renderer could not draw the item: /, "")}. Re-export with textures embedded and materials assigned, at avatar scale.`, { where })],
+        measured: "not drawn"
+      };
+    }
     if (typeof captures === "string") return skipped(captures);
     const { minSubjectRatio, warnSubjectRatio, backgroundTolerance } = ctx.manifest.renderValid;
     const findings: Finding[] = [];
