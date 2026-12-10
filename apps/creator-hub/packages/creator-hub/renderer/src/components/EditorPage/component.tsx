@@ -931,6 +931,7 @@ export function EditorPage() {
               <div className="title">{project.title}</div>
               <SaveStatus status={saveStatus} />
               <Tooltip
+                surface="dark-bold"
                 label={t('editor.header.actions.refresh')}
                 side="bottom"
                 portal
@@ -959,6 +960,7 @@ export function EditorPage() {
               )}
               {aiChatEnabled && (
                 <Tooltip
+                  surface="dark-bold"
                   label={aiOpen ? t('editor.ai.close') : t('editor.ai.open')}
                   side="bottom"
                   portal
@@ -973,6 +975,7 @@ export function EditorPage() {
                 </Tooltip>
               )}
               <Tooltip
+                surface="dark-bold"
                 label={t('editor.header.actions.optimize')}
                 side="bottom"
                 portal
@@ -987,6 +990,7 @@ export function EditorPage() {
                 </Button>
               </Tooltip>
               <Tooltip
+                surface="dark-bold"
                 label={t('editor.header.actions.code')}
                 side="bottom"
                 portal

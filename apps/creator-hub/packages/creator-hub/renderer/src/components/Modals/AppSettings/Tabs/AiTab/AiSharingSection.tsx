@@ -230,7 +230,10 @@ export function AiSharingSection() {
                     <p className={`${styles.line} ${styles.gray}`}>
                       {when(turn.startedAt)} · {turn.prompt.text}
                     </p>
-                    <Tooltip label={label('viewer_delete')}>
+                    <Tooltip
+                      surface="dark-bold"
+                      label={label('viewer_delete')}
+                    >
                       <span>
                         <IconButton
                           size="small"

@@ -45,7 +45,10 @@ export function SharingConsentCard({ sharing, onShareDecision, onShareNotNow }: 
     >
       <div className={styles.cardHeader}>
         <span className={chatStyles.billingTitle}>{t('editor.ai.sharing.card_title')}</span>
-        <Tooltip label={t('editor.ai.sharing.not_now')}>
+        <Tooltip
+          surface="dark-bold"
+          label={t('editor.ai.sharing.not_now')}
+        >
           <IconButton
             size="small"
             className={styles.close}
@@ -299,6 +302,7 @@ export function TurnRating({
         const pressed = rating === value;
         return (
           <Tooltip
+            surface="dark-bold"
             key={value}
             label={label}
           >

@@ -82,6 +82,7 @@ export function SceneRow(props: Props) {
       <td>
         <Meta>
           <Tooltip
+            surface="dark-bold"
             label={date.long}
             side="bottom"
             portal

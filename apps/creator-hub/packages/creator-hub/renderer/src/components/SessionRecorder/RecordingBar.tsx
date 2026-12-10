@@ -104,6 +104,7 @@ export function RecordingBar({
     >
       {onDiscard !== undefined && (
         <Tooltip
+          surface="dark-bold"
           label={t('editor.recording.discard')}
           side="top"
           portal
@@ -120,6 +121,7 @@ export function RecordingBar({
       )}
       <Waveform />
       <Tooltip
+        surface="dark-bold"
         label={t('editor.recording.stop')}
         side="top"
         portal
@@ -137,6 +139,7 @@ export function RecordingBar({
       </Tooltip>
       {onSend !== undefined && (
         <Tooltip
+          surface="dark-bold"
           label={t('editor.recording.send')}
           side="top"
           portal

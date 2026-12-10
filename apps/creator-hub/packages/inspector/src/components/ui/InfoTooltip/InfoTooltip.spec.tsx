@@ -56,13 +56,12 @@ describe('InfoTooltip', () => {
     });
   });
 
-  describe('when the tooltip has an arrow', () => {
+  describe('when the tooltip opens', () => {
     it('should draw a pointer at the trigger', () => {
       render(
         <InfoTooltip
           text="Sets the size."
           trigger={<button>Size</button>}
-          arrow
         />,
       );
 

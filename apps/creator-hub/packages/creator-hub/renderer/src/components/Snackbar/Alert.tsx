@@ -1,62 +1,156 @@
+import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from 'react';
 import { cx } from '/@/lib/cx';
-import Alert, { type AlertProps, type AlertSeverity } from '/@/atoms/Alert';
+import Button from '/@/atoms/Button';
 import IconButton from '/@/atoms/IconButton';
-
-import { CloseIcon } from '/@/atoms/icons-material';
+import { t } from '/@/modules/store/translation/utils';
 
 import styles from './Alert.module.css';
 
-const GLYPHS: Record<AlertSeverity, string> = {
-  success:
-    'M20,12A8,8 0 0,1 12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4C12.76,4 13.5,4.11 14.2,4.31L15.77,2.74C14.61,2.26 13.34,2 12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12M7.91,10.08L6.5,11.5L11,16L21,6L19.59,4.58L11,13.17L7.91,10.08Z',
-  info: 'M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z',
-  warning: 'M12 5.99L19.53 19H4.47L12 5.99M12 2L1 21h22L12 2zm1 14h-2v2h2v-2zm0-6h-2v4h2v-4z',
-  error:
-    'M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z',
+export type SnackbarSeverity = 'info' | 'success' | 'warning' | 'error';
+export type SnackbarTone = 'neutral' | SnackbarSeverity;
+
+const glyph = (path: ReactNode) => (
+  <svg
+    className={styles.glyph}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.75"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    focusable="false"
+  >
+    {path}
+  </svg>
+);
+
+const circle = (
+  <circle
+    cx="12"
+    cy="12"
+    r="9"
+  />
+);
+
+// The marks of the design system's toast: info, check-circle, alert (a circle) and warning-error (a triangle).
+const GLYPHS: Record<SnackbarSeverity, ReactNode> = {
+  info: glyph(
+    <>
+      {circle}
+      <path d="M12 11v5.5M12 7.75v.01" />
+    </>,
+  ),
+  success: glyph(
+    <>
+      {circle}
+      <path d="M8 12.25l2.75 2.75L16 9.5" />
+    </>,
+  ),
+  warning: glyph(
+    <>
+      {circle}
+      <path d="M12 7.5v5.5M12 16.25v.01" />
+    </>,
+  ),
+  error: glyph(
+    <>
+      <path d="M10.3 4.2 2.8 17.4A2 2 0 0 0 4.5 20.4h15a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z" />
+      <path d="M12 9.5v4.5M12 17v.01" />
+    </>,
+  ),
 };
 
-type Props = Omit<AlertProps, 'role' | 'variant' | 'closeLabel'>;
+type Props = Omit<HTMLAttributes<HTMLDivElement>, 'title' | 'role'> & {
+  /** The kind of message: picks the mark. */
+  severity?: SnackbarSeverity;
+  /** Replaces the mark of the severity, such as a spinner for work in progress. */
+  icon?: ReactNode;
+  /**
+   * Colours the border, the fill and the mark. Only for a notice without actions that must stand out;
+   * every other notice is neutral and tells its kind by its mark.
+   */
+  tone?: SnackbarTone;
+  title?: ReactNode;
+  /** One or two `SnackbarAction` buttons, before the close button. */
+  action?: ReactNode;
+  /** Shows the close button. */
+  onClose?: () => void;
+};
 
-/** The alert of every snackbar notice. With no severity it takes the success colours. */
+/** The surface of every snackbar notice: the design system's toast. */
 export function SnackbarAlert({
-  severity = 'success',
+  severity = 'info',
   icon,
+  tone = 'neutral',
+  title,
   action,
   onClose,
   className,
+  children,
   ...rest
 }: Props) {
-  const glyph = icon ?? (
-    <svg
-      className={styles.glyph}
-      viewBox="0 0 24 24"
-      focusable="false"
-      aria-hidden="true"
-    >
-      <path d={GLYPHS[severity]} />
-    </svg>
-  );
-  const close = onClose && (
-    <IconButton
-      size="small"
-      tone="inherit"
-      aria-label="Close"
-      title="Close"
-      onClick={onClose}
-    >
-      <CloseIcon fontSize="small" />
-    </IconButton>
-  );
-
+  const rich = action !== undefined || onClose !== undefined;
   return (
-    <Alert
+    <div
       {...rest}
       role="alert"
       data-snackbar-alert=""
-      severity={severity}
-      icon={glyph}
-      action={action ?? (close || undefined)}
-      className={cx(styles.alert, className)}
+      data-tone={tone}
+      data-rich={rich || undefined}
+      className={cx(styles.toast, className)}
+    >
+      <span
+        className={styles.icon}
+        aria-hidden="true"
+      >
+        {icon ?? GLYPHS[severity]}
+      </span>
+      <div className={styles.message}>
+        {title !== undefined ? <div className={styles.title}>{title}</div> : null}
+        {children}
+      </div>
+      {rich ? (
+        <div className={styles.actions}>
+          {action}
+          {onClose ? (
+            <IconButton
+              aria-label={t('modal.close')}
+              title={t('modal.close')}
+              className={styles.close}
+              onClick={onClose}
+            >
+              <svg
+                viewBox="0 0 14 14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                focusable="false"
+                aria-hidden="true"
+              >
+                <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
+              </svg>
+            </IconButton>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+type ActionProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'type'> & {
+  /** The action the notice asks for. The other one of a pair, such as Cancel, is secondary. */
+  primary?: boolean;
+};
+
+/** A button of a notice: the design system's 32px secondary (outlined) or primary (ruby) button. */
+export function SnackbarAction({ primary = false, className, ...rest }: ActionProps) {
+  return (
+    <Button
+      {...rest}
+      variant={primary ? 'primary' : 'ghost'}
+      size="sm"
+      className={cx(styles.action, className)}
     />
   );
 }

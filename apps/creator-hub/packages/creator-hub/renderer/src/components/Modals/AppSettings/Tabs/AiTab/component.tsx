@@ -145,6 +145,7 @@ function AgentConnect({
         {info.available ? (
           info.managedSignIn === true && (
             <Tooltip
+              surface="dark-bold"
               label={t('modal.app_settings.fields.ai_connect.sign_out_shared', {
                 agent: info.label,
               })}

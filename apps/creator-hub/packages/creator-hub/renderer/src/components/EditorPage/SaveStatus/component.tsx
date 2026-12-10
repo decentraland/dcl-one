@@ -31,6 +31,7 @@ export function SaveStatus({ status }: Props) {
         </span>
       ) : (
         <Tooltip
+          surface="dark-bold"
           label={t('editor.header.save_status.saved')}
           side="bottom"
           enterDelay={0}

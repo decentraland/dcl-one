@@ -50,11 +50,11 @@ const reasonLines = (reasons: string[]) => [
  */
 export const EARN_TOOLTIP = {
   side: 'top',
-  arrow: true,
+  surface: 'dark-bold',
   keepInViewport: true,
   maxWidth: 340,
   enterDelay: 100,
-  tipClassName: styles.tooltip,
+  tipClassName: 'tooltip-light-regular',
 } as const;
 
 export type ChipProps =

@@ -40,12 +40,13 @@ const DOCS_URL = 'https://docs.decentraland.org/creator/optimize-models';
 function InfoTip({ tip }: { tip: string }) {
   return (
     <Tooltip
+      surface="dark-bold"
       label={tip}
       side="top"
-      arrow
       portal
       keepInViewport
       maxWidth={300}
+      tipClassName="tooltip-light-regular"
     >
       <InfoOutlinedIcon
         className="info-tip"

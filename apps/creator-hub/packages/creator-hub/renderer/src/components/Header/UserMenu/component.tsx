@@ -23,9 +23,9 @@ export function UserMenu({ avatar, isSignedIn, onClickSignOut, onClickSignIn }: 
   return isSignedIn ? (
     <>
       <Tooltip
+        surface="dark-bold"
         label={t('navbar.user_menu.account_tooltip')}
         side="bottom"
-        tipClassName="AccountTooltip"
         portal
         labelChild
       >

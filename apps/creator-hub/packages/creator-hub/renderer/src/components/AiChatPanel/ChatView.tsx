@@ -361,6 +361,7 @@ function recordingChipLabel(recording: AiPendingRecording): string {
 function ClearMentionButton({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <Tooltip
+      surface="dark-bold"
       label={label}
       side="bottom"
       portal
@@ -968,6 +969,7 @@ export function ChatView(props: ChatViewProps) {
           />
           {!detached && onPopOut !== undefined && (
             <Tooltip
+              surface="dark-bold"
               label={t('editor.ai.pop_out')}
               side="bottom"
               portal
@@ -982,6 +984,7 @@ export function ChatView(props: ChatViewProps) {
             </Tooltip>
           )}
           <Tooltip
+            surface="dark-bold"
             label={t('editor.ai.close')}
             side="bottom"
             portal
@@ -1284,6 +1287,7 @@ export function ChatView(props: ChatViewProps) {
                     {att.name}
                   </span>
                   <Tooltip
+                    surface="dark-bold"
                     label={t('editor.ai.attach.remove')}
                     side="bottom"
                     portal
@@ -1315,6 +1319,7 @@ export function ChatView(props: ChatViewProps) {
                   {recordingChipLabel(recording)}
                 </span>
                 <Tooltip
+                  surface="dark-bold"
                   label={t('editor.ai.recording.remove')}
                   side="bottom"
                   portal
@@ -1371,6 +1376,7 @@ export function ChatView(props: ChatViewProps) {
               startAdornment={
                 <>
                   <Tooltip
+                    surface="dark-bold"
                     label={t('editor.ai.attach.button')}
                     side="bottom"
                     portal
@@ -1398,6 +1404,7 @@ export function ChatView(props: ChatViewProps) {
                   )}
                   {busy ? (
                     <Tooltip
+                      surface="dark-bold"
                       label={t('editor.ai.stop')}
                       side="bottom"
                       portal
@@ -1413,6 +1420,7 @@ export function ChatView(props: ChatViewProps) {
                     </Tooltip>
                   ) : (
                     <Tooltip
+                      surface="dark-bold"
                       label={t('editor.ai.send')}
                       side="bottom"
                       portal
