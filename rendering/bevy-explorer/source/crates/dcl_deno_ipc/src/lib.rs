@@ -1,6 +1,11 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-use anyhow::{anyhow, bail};
+mod host_output;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod inherited_fds;
+
+use anyhow::{anyhow, bail, Context};
 use bevy::log::{debug, error, warn};
 use common::structs::SceneJsFile;
 use common::sync::RwLockExt;
@@ -20,7 +25,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         RwLock,
@@ -28,7 +33,10 @@ use std::{
     time::Duration,
 };
 use system_bridge::SystemApi;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    process::Command,
+};
 
 // A frame over this ends the scene host. It must stay above the largest frame a host builds:
 // a CRDT snapshot carries a scene's whole store, which the scene runtime caps at 512 MiB.
@@ -38,6 +46,7 @@ pub const KILL_GRACE_PERIOD: Duration = Duration::from_secs(5);
 
 // a frame's buffer starts at most this large and grows only as its bytes arrive
 const FRAME_PREALLOCATION_BYTES: u64 = 1024 * 1024;
+const STARTUP_STDERR_DRAIN: Duration = Duration::from_secs(1);
 
 #[derive(Serialize, Deserialize)]
 pub struct NewSceneInfo {
@@ -126,94 +135,157 @@ fn ipc_socket_name() -> String {
 pub fn init_runtime() -> anyhow::Result<()> {
     let (init_sx, init_rx) = tokio::sync::oneshot::channel::<anyhow::Result<()>>();
 
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        let name_str = ipc_socket_name();
-        let name = name_str.clone().to_fs_name::<GenericFilePath>().unwrap();
-
-        let listener = rt.block_on(async { ListenerOptions::new().name(name).create_tokio() });
-        let listener = match listener {
-            Ok(l) => l,
-            Err(e) => {
-                error!("failed to create listener: {e}");
-                let _ = init_sx.send(Err(anyhow!(e)));
-                return;
-            }
-        };
-
-        let mut target = std::env::current_exe().unwrap();
-        target.pop();
-
-        // pop an extra folder when running tests
-        if target.file_name().and_then(|s| s.to_str()) == Some("deps") {
-            target.pop();
-        }
-
-        let mut target = target.join("dcl_deno_ipc");
-        if cfg!(windows) {
-            target.set_extension("exe");
-        }
-
-        let mut command = Command::new(&target);
-        command
-            .arg(name_str)
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-        if SCENES_IN_V8.load(Ordering::SeqCst) {
-            command.arg(V8_ARGUMENT);
-        }
-        // A console-subsystem child spawned by the GUI-subsystem app has no console to
-        // inherit, so windows pops a visible one; suppress it. The inherited handles
-        // still carry output to the parent's console when it has one (console builds).
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command
-            .spawn()
-            .unwrap_or_else(|_| panic!("failed to spawn deno binary at {target:?}"));
-
-        let stream = match rt.block_on(async { listener.accept().await }) {
-            Ok(stream) => stream,
-            Err(e) => {
-                error!("runtime initialization failed: {e}");
-                let _ = init_sx.send(Err(e.into()));
-                child.wait().unwrap();
-                return;
-            }
-        };
-
-        let (ipc_inbound, ipc_outbound) = stream.split();
-
-        let (new_scene_sx, new_scene_rx) = tokio::sync::mpsc::unbounded_channel();
-
-        *NEW_SCENE_SENDER.write_ignore_poison() = Some(new_scene_sx);
-
-        let _ = init_sx.send(Ok(()));
-
-        rt.block_on(run_host_connection(ipc_inbound, ipc_outbound, new_scene_rx));
-        let _ = child.kill();
-        let _ = child.wait();
-
-        // Orchestrated headless server only (EXIT_ON_SIDECAR_LOSS): the IPC loops ended,
-        // so the JS sidecar is gone and the engine can run no scene code. Nothing here
-        // can respawn it, and the parent's engine-down recovery never fires for a still-
-        // running process — so exit hard and let the supervisor restart the whole engine.
-        // Desktop/tests leave the flag false and end quietly (tests build a fresh runtime
-        // per app, where this is a normal shutdown, not a crash).
-        if EXIT_ON_SIDECAR_LOSS.load(Ordering::SeqCst) {
-            error!("dcl_deno_ipc runtime terminated (JS sidecar lost); exiting process");
-            std::process::exit(1);
-        }
-    });
+    std::thread::Builder::new()
+        .name("scene-host-ipc".to_owned())
+        .spawn(move || run_runtime(init_sx))
+        .context("start scene host IPC thread")?;
 
     init_rx.blocking_recv()?
+}
+
+fn run_runtime(init_sx: tokio::sync::oneshot::Sender<anyhow::Result<()>>) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("build scene host IPC runtime");
+    let (rt, mut child, stream) = match rt.and_then(|rt| {
+        let (child, stream) = rt.block_on(start_host())?;
+        Ok((rt, child, stream))
+    }) {
+        Ok(started) => started,
+        Err(e) => {
+            error!("runtime initialization failed: {e:#}");
+            let _ = init_sx.send(Err(e));
+            return;
+        }
+    };
+
+    let (ipc_inbound, ipc_outbound) = stream.split();
+    let (new_scene_sx, new_scene_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    *NEW_SCENE_SENDER.write_ignore_poison() = Some(new_scene_sx);
+
+    let _ = init_sx.send(Ok(()));
+    rt.block_on(async {
+        run_host_connection(ipc_inbound, ipc_outbound, new_scene_rx).await;
+        let _ = child.kill().await;
+    });
+
+    // The orchestrated headless server exits on sidecar loss so the supervisor
+    // can restart the engine. Desktop and tests can end the runtime quietly.
+    if EXIT_ON_SIDECAR_LOSS.load(Ordering::SeqCst) {
+        error!("dcl_deno_ipc runtime terminated (JS sidecar lost); exiting process");
+        std::process::exit(1);
+    }
+}
+
+async fn start_host() -> anyhow::Result<(
+    tokio::process::Child,
+    interprocess::local_socket::tokio::Stream,
+)> {
+    let name_str = ipc_socket_name();
+    let name = name_str.clone().to_fs_name::<GenericFilePath>()?;
+    let listener = ListenerOptions::new()
+        .name(name)
+        .create_tokio()
+        .context("create scene host listener")?;
+
+    let mut target = std::env::current_exe().context("find engine executable")?;
+    target.pop();
+    // Pop an extra folder when running tests.
+    if target.file_name().and_then(|s| s.to_str()) == Some("deps") {
+        target.pop();
+    }
+    let mut target = target.join("dcl_deno_ipc");
+    if cfg!(windows) {
+        target.set_extension("exe");
+    }
+
+    let mut command = Command::new(&target);
+    command
+        .arg(name_str)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if SCENES_IN_V8.load(Ordering::SeqCst) {
+        command.arg(V8_ARGUMENT);
+    }
+    #[cfg(target_os = "linux")]
+    inherited_fds::restrict(&mut command);
+    // A console-subsystem child launched by the GUI app has no console to
+    // inherit, so Windows opens a visible one unless we suppress it.
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("failed to spawn deno binary at {target:?}"))?;
+    let stream = connect_to_host(&listener, &mut child).await?;
+    Ok((child, stream))
+}
+
+async fn connect_to_host(
+    listener: &interprocess::local_socket::tokio::Listener,
+    child: &mut tokio::process::Child,
+) -> anyhow::Result<interprocess::local_socket::tokio::Stream> {
+    let pid = child.id().unwrap_or_default();
+    if let Some(stdout) = child.stdout.take() {
+        tokio::spawn(host_output::forward(
+            stdout,
+            pid,
+            host_output::Stream::Stdout,
+            None,
+        ));
+    }
+    let stderr_excerpt = host_output::StartupExcerpt::default();
+    let stderr = child.stderr.take().map(|stderr| {
+        tokio::spawn(host_output::forward(
+            stderr,
+            pid,
+            host_output::Stream::Stderr,
+            Some(stderr_excerpt.clone()),
+        ))
+    });
+
+    let connected = tokio::select! {
+        stream = listener.accept() => stream.context("accept scene host connection"),
+        status = child.wait() => match status {
+            Ok(status) => Err(anyhow!("scene host exited before connecting: {status}")),
+            Err(error) => Err(error).context("wait for scene host to connect"),
+        },
+    };
+    match connected {
+        Ok(stream) => {
+            stderr_excerpt.finish();
+            Ok(stream)
+        }
+        Err(error) => {
+            // Tokio's kill waits for the child's exit and reaps it. This is
+            // also safe if child.wait already observed its exit.
+            let error = match child.kill().await {
+                Ok(()) => error,
+                Err(cleanup) => anyhow!("{error:#}; could not reap the scene host: {cleanup}"),
+            };
+            // The child can exit before the log task reads its last pipe data.
+            if let Some(mut stderr) = stderr {
+                if tokio::time::timeout(STARTUP_STDERR_DRAIN, &mut stderr)
+                    .await
+                    .is_err()
+                {
+                    stderr.abort();
+                }
+            }
+            let excerpt = stderr_excerpt.finish();
+            if excerpt.is_empty() {
+                Err(error)
+            } else {
+                Err(anyhow!("{error:#}; scene host stderr: {excerpt}"))
+            }
+        }
+    }
 }
 
 // Serves one scene host until either direction ends. Runs on a current-thread runtime, since
@@ -239,10 +311,13 @@ async fn run_host_connection(
     let ended = tokio::select! {
         ended = &mut f_out => {
             f_in.abort();
+            let _ = f_in.await;
             ended
         }
         ended = &mut f_in => {
+            // Release the scene registration receiver before we report shutdown.
             f_out.abort();
+            let _ = f_out.await;
             ended
         }
     };
@@ -490,10 +565,10 @@ pub fn spawn_scene(
     scene_origin: bevy::prelude::Vec3,
     // The web relay uses this to wake on engine sends.
     _wake: dcl_types::SceneWake,
-) -> (
+) -> anyhow::Result<(
     tokio::sync::mpsc::UnboundedSender<RendererResponse>,
     Option<tokio::sync::oneshot::Sender<()>>,
-) {
+)> {
     let is_super = super_user.is_some();
     let id = scene_context.scene_id;
 
@@ -501,32 +576,31 @@ pub fn spawn_scene(
 
     let ipc_out = NEW_SCENE_SENDER.read_ignore_poison();
     let Some(ipc_out) = ipc_out.as_ref() else {
-        error!("scene {id:?} not started: ipc runtime is not initialized");
-        return (main_sx, None);
+        bail!("ipc runtime is not initialized");
     };
 
-    if let Err(e) = ipc_out.send(NewSceneCommand {
-        id: id.0.to_bits(),
-        info: NewSceneInfo {
-            initial_crdt_store,
-            scene_context,
-            presence_context,
-            scene_js: scene_js.0.to_string(),
-            crdt_component_interfaces,
-            storage_root,
-            inspect,
-            is_super,
-            scene_origin,
-        },
-        renderer_channel: thread_rx,
-        global_channel: global_update_receiver,
-        response_channel: renderer_sender,
-        system_api_sender: super_user,
-    }) {
-        error!("scene {id:?} not started: ipc channel closed ({e})");
-    }
+    ipc_out
+        .send(NewSceneCommand {
+            id: id.0.to_bits(),
+            info: NewSceneInfo {
+                initial_crdt_store,
+                scene_context,
+                presence_context,
+                scene_js: scene_js.0.to_string(),
+                crdt_component_interfaces,
+                storage_root,
+                inspect,
+                is_super,
+                scene_origin,
+            },
+            renderer_channel: thread_rx,
+            global_channel: global_update_receiver,
+            response_channel: renderer_sender,
+            system_api_sender: super_user,
+        })
+        .map_err(|_| anyhow!("ipc channel closed"))?;
 
-    (main_sx, None)
+    Ok((main_sx, None))
 }
 
 pub async fn write_msg<T: Serialize>(

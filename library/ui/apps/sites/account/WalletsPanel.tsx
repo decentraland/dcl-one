@@ -31,6 +31,8 @@ type WalletBalanceProps = {
   unavailable: boolean
   fetching: boolean
   onRetry: () => void
+  /** Beside the balance, such as Buy MANA for this network. */
+  action?: ReactNode
   children: ReactNode
 }
 
@@ -41,6 +43,7 @@ export function WalletBalance({
   unavailable,
   fetching,
   onRetry,
+  action,
   children
 }: WalletBalanceProps) {
   const titleId = useId()
@@ -48,12 +51,15 @@ export function WalletBalance({
   return (
     <section className={styles.card} aria-labelledby={titleId}>
       <div className={styles.balance}>
-        <h3 id={titleId} className={styles.network}>
-          <span className={styles.networkIcon} data-tone={tone}>
-            <Icon size={14} aria-hidden="true" />
-          </span>
-          {label}
-        </h3>
+        <div className={styles.head}>
+          <h3 id={titleId} className={styles.network}>
+            <span className={styles.networkIcon} data-tone={tone}>
+              <Icon size={14} aria-hidden="true" />
+            </span>
+            {label}
+          </h3>
+          {action}
+        </div>
         {amount !== undefined ? (
           <p className={styles.amount}>
             <Mana size={32} className={styles.mana} data-accent={accent} aria-hidden="true" />

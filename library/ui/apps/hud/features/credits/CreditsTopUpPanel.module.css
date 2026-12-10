@@ -47,22 +47,58 @@
   width: 20px;
   height: 20px;
 }
+/* A pack's Credits mark (Figma shop/credits): the 20px outline coin in the text's colour, beside its amount. */
+.mark {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--text);
+}
 .balanceValue {
   font-weight: var(--fw-semibold);
   color: var(--text);
 }
-/* The packs' modal: its width is its content's, whatever box the host's page gives elements, so four cards fill it edge
-   to edge whatever padding and border the modal draws around them. */
-.packsModal {
-  box-sizing: content-box;
+/* The packs' header (Figma Header): the title (heading/3) and the balance under it, 8px apart, centred. */
+.header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
+.heading {
+  margin: 0;
+  font-size: var(--type-22);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  text-align: center;
+  color: var(--text);
+}
+/* The balance (body/md on brand, then the price: the 16px coin and its amount in body/md-strong). */
+.headerBalance {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  font-size: var(--type-16);
+  line-height: 1.5;
+  color: var(--dcl-text-secondary-on-brand);
+}
+.headerBalance .coin {
+  width: 16px;
+  height: 16px;
+}
+/* The packs, four across and 16px apart (Figma Packs, 752px): wider than the modal's 672px column, they reach into its
+   padding, centred. 16px above them is room for a Recommended tag, half over a card's top edge. */
 .packs {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 28px 16px;
-  /* Room above the cards for a Recommended tag, half over a card's top edge. */
-  margin: 28px 0 0;
-  padding: 0;
+  width: max-content;
+  max-width: calc(4 * 176px + 3 * 16px);
+  margin: 0;
+  padding: 16px 0 0;
   list-style: none;
 }
 /* A pack (Figma credits-card, explorer, md): 176 wide, the amount and the picture on top and the price's button at

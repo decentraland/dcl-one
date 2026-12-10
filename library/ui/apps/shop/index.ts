@@ -13,6 +13,13 @@ export { ShopBrowseLayout } from './ShopBrowseLayout'
 export { ShopFilterBar, ShopOpenFilters, type ShopFilterChip } from './ShopFilterBar'
 export { ShopLoadMore } from './ShopLoadMore'
 export { ShopIndexNotice } from './ShopIndexNotice'
+export {
+  ShopBuyManaDialog,
+  type ShopBuyManaDialogProps,
+  type ShopBuyManaNetwork,
+  type ShopBuyManaOutcome,
+  type ShopBuyManaStep
+} from './ShopBuyManaDialog'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
   ShopLandFilters,

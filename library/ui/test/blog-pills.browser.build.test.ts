@@ -141,7 +141,7 @@ describe('when a category Tag renders', () => {
 })
 
 describe('when colours are forced', () => {
-  it('should draw every category pill in the system colours', async () => {
+  it('should draw every category pill, label and item tag in the system colours', async () => {
     await open(1440)
     await browser.session.send('Emulation.setEmulatedMedia', {
       features: [{ name: 'forced-colors', value: 'active' }]
@@ -159,7 +159,19 @@ describe('when colours are forced', () => {
         return { canvas, text }
       })()`)
       expect(system.canvas).not.toBe(system.text)
-      for (const id of ['tag-md', 'tag-communities', 'tag-about', 'tag-lg']) {
+      // The label's light and dark surfaces are translucent fills of their own, which outrank the plain root's Canvas
+      // unless the forced block names them; the item tag's likewise.
+      for (const id of [
+        'tag-md',
+        'tag-communities',
+        'tag-about',
+        'tag-lg',
+        'label-light',
+        'label-dark',
+        'label-secondary',
+        'label-none',
+        'tag-item'
+      ]) {
         const tag = await box(id)
         expect([id, tag.background, tag.color]).toEqual([id, system.canvas, system.text])
       }

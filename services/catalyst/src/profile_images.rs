@@ -4,11 +4,12 @@
 //! the avatar renderer and a GPU or a software Vulkan, and seconds per
 //! avatar, so it runs beside `serve` on the same database and blob store.
 //!
-//! The listener (`PROFILE_IMAGES_METRICS_BIND`) answers `/metrics`, `/health`
-//! (`OK` while the process is up), `/health/live` (`alive`) and
-//! `/health/ready`: 200 once the worker's loop has reached the database, 503
-//! with the reason before that, while the database is unreachable and after
-//! a renderer that could not start, until one starts again.
+//! The listener (`PROFILE_IMAGES_METRICS_BIND`) answers `/metrics` and the
+//! process's health check, `/health`: 200 once the worker's loop has reached
+//! the database, 503 with the reason before that, while the database is
+//! unreachable and after a renderer that could not start, until one starts
+//! again. `/health/ready` answers the same, and `/health/live` answers
+//! `alive` while the process is up, for deployments that probe those paths.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -142,26 +143,25 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
     dcl_metrics::Registry::new(&[worker::FAMILIES])
 }
 
-/// The probes beside `/metrics` and `/health`: `/health/live` while the
-/// process answers, `/health/ready` while the worker can draw.
+/// The routes beside `/metrics`: `/health` while the worker can draw, with
+/// `/health/ready` the same check and `/health/live` while the process answers.
 fn health_routes(health: Arc<worker::Health>) -> axum::Router {
     use crate::shared::routing::get;
+    let ready = get(move || {
+        let readiness = health.readiness();
+        async move {
+            let code = if readiness.is_ready() {
+                axum::http::StatusCode::OK
+            } else {
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            };
+            (code, readiness.label())
+        }
+    });
     axum::Router::new()
+        .route("/health", ready.clone())
+        .route("/health/ready", ready)
         .route("/health/live", get(|| async { "alive" }))
-        .route(
-            "/health/ready",
-            get(move || {
-                let readiness = health.readiness();
-                async move {
-                    let code = if readiness.is_ready() {
-                        axum::http::StatusCode::OK
-                    } else {
-                        axum::http::StatusCode::SERVICE_UNAVAILABLE
-                    };
-                    (code, readiness.label())
-                }
-            }),
-        )
 }
 
 #[cfg(test)]
@@ -185,8 +185,15 @@ mod tests {
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
+    /// `/health` and its alias `/health/ready` give the same answer.
+    async fn ready(app: &axum::Router) -> (StatusCode, String) {
+        let answer = ask(app, "/health").await;
+        assert_eq!(ask(app, "/health/ready").await, answer);
+        answer
+    }
+
     #[tokio::test]
-    async fn the_worker_is_alive_at_once_and_ready_only_while_it_can_draw() {
+    async fn the_worker_is_alive_at_once_and_healthy_only_while_it_can_draw() {
         let health = Arc::new(Health::default());
         let app = super::health_routes(health.clone());
         assert_eq!(
@@ -194,17 +201,14 @@ mod tests {
             (StatusCode::OK, "alive".into())
         );
         assert_eq!(
-            ask(&app, "/health/ready").await,
+            ready(&app).await,
             (StatusCode::SERVICE_UNAVAILABLE, "starting".into())
         );
         health.database(true);
-        assert_eq!(
-            ask(&app, "/health/ready").await,
-            (StatusCode::OK, "ready".into())
-        );
+        assert_eq!(ready(&app).await, (StatusCode::OK, "ready".into()));
         health.renderer(false);
         assert_eq!(
-            ask(&app, "/health/ready").await,
+            ready(&app).await,
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the avatar renderer cannot start".into()
@@ -213,13 +217,12 @@ mod tests {
         health.renderer(true);
         health.database(false);
         assert_eq!(
-            ask(&app, "/health/ready").await,
+            ready(&app).await,
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the database is unreachable".into()
             )
         );
-        // Still alive: a restart would not mend the database.
         assert_eq!(ask(&app, "/health/live").await.0, StatusCode::OK);
     }
 

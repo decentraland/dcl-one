@@ -1567,3 +1567,184 @@ async fn a_process_without_sync_drains_only_without_a_sync_leader() {
     drop(leader);
     db.drop().await;
 }
+
+/// One pass of the repair of older rows, walked two rows a chunk, run as a job
+/// with `tick` as the refresh interval; the pending gauge set to 7 before it.
+/// Returns the gauge once the pass is over, and the older rows it checked.
+async fn pending_gauge_after_a_repair_pass(db: &Db, tick: Duration) -> (Option<f64>, f64) {
+    use crate::jobs::Jobs;
+    for key in [DELETER_REPAIR_KEY, OLDER_ROWS_W0_KEY, OLDER_ROWS_CURSOR_KEY] {
+        sqlx::query("DELETE FROM content.system_properties WHERE key = $1")
+            .bind(key)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    let (_metrics, handle) = crate::sync::metrics::local_recorder();
+    crate::metrics::DELETER_PENDING.handle([]).set(7.0);
+    let drain = DeleterDrain::new(db.pool.clone()).with_caps(2, 1_000);
+    let mut schedule = Schedule::new(&LoopSettings {
+        tick,
+        older_rows_after: Duration::ZERO,
+    });
+    let (done_tx, done) = tokio::sync::oneshot::channel();
+    let jobs = Jobs::new();
+    jobs.spawn("deleter-drain", move |ctx| async move {
+        let pass = drain_pass(&ctx, &drain, &mut schedule, None).await;
+        done_tx.send(pass.map_err(|e| e.to_string())).unwrap();
+        Ok(())
+    });
+    assert_eq!(done.await.unwrap(), Ok(true));
+    assert!(
+        repair_done(&db.pool).await.unwrap(),
+        "the pass ran the repair"
+    );
+    jobs.shutdown(Duration::from_secs(5)).await;
+    let rendered = handle.render();
+    (
+        crate::sync::metrics::sample(&rendered, "content_deleter_pending_rows"),
+        crate::sync::metrics::sample(
+            &rendered,
+            "content_deleter_checked_total{source=\"older_rows\"}",
+        )
+        .unwrap_or(0.0),
+    )
+}
+
+#[tokio::test]
+async fn a_long_pass_exports_the_queue_gauges_once_per_tick() {
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let rows: Vec<Row> = (0..10)
+        .flat_map(|i| {
+            let p = format!("{i},0");
+            [
+                row("scene", &format!("bafyold{i}"), 1_000.0, &[&p]),
+                row("scene", &format!("bafynew{i}"), 2_000.0, &[&p]),
+            ]
+        })
+        .collect();
+    load(&db.pool, &rows, &[]).await;
+    sqlx::query("DELETE FROM content.deleter_pending")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    // Chunks of at most two rows, none as long as the tick: the pass leaves
+    // the gauge to its caller.
+    let (gauge, checked) = pending_gauge_after_a_repair_pass(&db, Duration::from_secs(3_600)).await;
+    assert!(
+        checked >= 4.0,
+        "the repair walked {checked} rows: one chunk"
+    );
+    assert_eq!(
+        gauge,
+        Some(7.0),
+        "a pass shorter than a tick exported the gauge"
+    );
+    // A tick shorter than a chunk: the pass exports the queue's depth (0)
+    // while it runs, though no caller reported it.
+    let (gauge, checked) = pending_gauge_after_a_repair_pass(&db, Duration::from_millis(1)).await;
+    assert!(
+        checked >= 4.0,
+        "the repair walked {checked} rows: one chunk"
+    );
+    assert_eq!(
+        gauge,
+        Some(0.0),
+        "a pass longer than a tick left the gauge as it found it"
+    );
+    db.drop().await;
+}
+
+/// The repair's cursor and its version mark are only ever raised. In a rolling
+/// deploy two processes can each finish a step of the repair: a chunk that ends
+/// below the cursor another process already stored leaves that cursor, and the
+/// version this binary records at the end never lowers one a newer binary
+/// recorded meanwhile.
+#[tokio::test]
+async fn the_repair_never_moves_its_cursor_or_version_back() {
+    let Some(db) = Db::new().await else {
+        return;
+    };
+    let rows: Vec<Row> = (0..4)
+        .map(|i| {
+            row(
+                "scene",
+                &format!("bafyraise{i}"),
+                1_000.0,
+                &[&format!("{i},0")],
+            )
+        })
+        .collect();
+    load(&db.pool, &rows, &[]).await;
+    let first = id_of(&db.pool, "bafyraise0").await;
+    let last = id_of(&db.pool, "bafyraise3").await;
+    let set = |key: &'static str, value: i64| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO content.system_properties (key, value) VALUES ($1, $2)
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(key)
+            .bind(value.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+
+    // The cursor: another process already stored one past this chunk's last row.
+    set(OLDER_ROWS_CURSOR_KEY, i64::from(last)).await;
+    let drain = DeleterDrain::new(db.pool.clone());
+    drain
+        .resolve(&[first], 1, Finish::Cursor(first))
+        .await
+        .unwrap();
+    assert_eq!(
+        property(&db.pool, OLDER_ROWS_CURSOR_KEY).await,
+        Some(last),
+        "a chunk that ended below the stored cursor moved it back"
+    );
+
+    // The version: this binary reads an older one, so its repair runs; a newer
+    // binary records its own while this one reads (here, as `W0` is stored),
+    // and this one's walk then finds nothing left and records its version.
+    sqlx::query("DELETE FROM content.deleter_pending")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM content.system_properties WHERE key = $1")
+        .bind(OLDER_ROWS_W0_KEY)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    set(DELETER_REPAIR_KEY, DELETER_REPAIR_VERSION - 1).await;
+    let newer = DELETER_REPAIR_VERSION + 1;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION content.test_newer_repair() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           UPDATE content.system_properties SET value = '{newer}' WHERE key = '{DELETER_REPAIR_KEY}';
+           RETURN NULL;
+         END $$;
+         CREATE TRIGGER test_newer_repair AFTER INSERT ON content.system_properties
+           FOR EACH ROW WHEN (NEW.key = '{OLDER_ROWS_W0_KEY}')
+           EXECUTE FUNCTION content.test_newer_repair();"
+    )))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        drain.step(true).await.unwrap(),
+        Step::OlderDone { recorded: true },
+        "the walk past the stored cursor found nothing and recorded its version"
+    );
+    assert_eq!(
+        property(&db.pool, DELETER_REPAIR_KEY).await.map(i64::from),
+        Some(newer),
+        "the version this binary recorded lowered a newer binary's"
+    );
+    db.drop().await;
+}

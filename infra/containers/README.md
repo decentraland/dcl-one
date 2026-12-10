@@ -85,10 +85,12 @@ are external. Explorer images: pipeline.
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
-  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health checks: `/health`
-  and `/health/live` while the process is up, and `/health/ready` with 200 once the worker has reached
-  the database and 503 with the reason before that, while the database is unreachable and after a
-  renderer that could not start. A probe or a scraper outside the pod cannot reach a loopback address:
+  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health check, `/health`:
+  200 once the worker has reached the database and 503 with the reason before that, while the database
+  is unreachable and after a renderer that could not start. Probe `/health` for readiness. It is not a
+  restart signal: a worker that cannot reach the database answers 503, and restarting it does not mend
+  the database. `/health/ready` gives the same answer and `/health/live` answers 200 while the process
+  is up, for probes already set on those paths. A probe or a scraper outside the pod cannot reach a loopback address:
   set the bind to the pod's (`0.0.0.0:5009`), as for Pulse and the message router, and restrict access
   to that port. Set
   `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
@@ -505,6 +507,13 @@ six settings:
 Without them, the routes answer 503 naming them. A partial set fails startup.
 Run `catalyst schema migrate` before deploying: it creates
 `shop.transak_access_token`, the one access token the replicas share.
+
+The Sites ask whether a node sells MANA by card with an unsigned
+`GET /shop-api/v1/transak/orders/availability`, once per tab every 10 minutes,
+from the wallets page and the LAND MANA notice. That request expects 503 on an
+unconfigured node and 401 on a configured one, before any Transak call. So a
+steady trickle of 503s or 401s on `/v1/transak/orders/{id}` in
+`dcl_http_requests_total` is that check, not a failure.
 
 **Never configure a node with the Transak partner key marketplace-server is
 serving with.** Transak invalidates the previous token on each refresh, and

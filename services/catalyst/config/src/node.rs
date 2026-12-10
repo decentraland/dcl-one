@@ -62,7 +62,7 @@ pub struct NodeConfig {
     pub index_metrics_bind: String,
 
     /// The standalone profile-images process's listener: `/metrics` and its
-    /// health checks (`/health`, `/health/live`, `/health/ready`). Loopback by
+    /// health check, `/health` (also `/health/live`, `/health/ready`). Loopback by
     /// default; it also accepts another address, for a cluster that probes or
     /// scrapes the worker from outside its pod and restricts access to it.
     #[arg(

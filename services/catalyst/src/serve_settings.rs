@@ -57,6 +57,11 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         stripe_webhook_secret: non_empty(&config.shop.stripe_webhook_secret),
         stripe_api_base: config.shop.stripe_api_base.clone(),
         credits_currency: config.shop.credits_currency.clone(),
+        new_account_card_age_days: config.shop.new_account_card_age_days,
+        new_account_card_daily_limit_usd_cents: config.shop.new_account_card_daily_limit_usd_cents,
+        new_account_card_weekly_limit_usd_cents: config
+            .shop
+            .new_account_card_weekly_limit_usd_cents,
         marketplace_markup_bps: config.shop.marketplace_markup_bps,
         mana_price_max_staleness_secs: {
             if let Some(warning) = config.price_staleness_warning() {

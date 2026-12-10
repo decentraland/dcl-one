@@ -457,6 +457,7 @@ jobs:
           grep -Fx 'test terrain::tests::soft_shadow_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test grass::tests::grass_wind_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test skinned_pipelines_test::skinned_meshes_draw_with_computed_skin_matrices ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
+          grep -Fx 'test post_processing_pipelines_test::post_processing_variants_compile_and_draw ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
       - name: Test imposter shader switching
         if: runner.os == 'Linux'
         env:
@@ -469,6 +470,20 @@ jobs:
             debug_imposters::tests::debug_imposter_colors_render -- --ignored --exact --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+      - name: Test particle shader pipelines
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          cargo test -p particle_system --lib --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/particle-system.jsonl
+          cargo test -p particle_system --lib --profile ci-test --locked plugin::tests:: -- --ignored --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-particle-shader-tests.log"
+          grep -Fx 'test plugin::tests::orientation_variants_compile ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
+          grep -Fx 'test plugin::tests::orientation_variants_compile_on_web_limits ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
+          grep -Fx 'test plugin::tests::every_simulate_pipeline_variant_compiles ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
+          grep -Fx 'test plugin::tests::a_moving_emitter_leaves_an_even_trail_on_the_gpu ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
       - name: Test the avatar renderer binary
         # The node's profile-image renderer. The bin needs its feature, which `cargo test --all` does not enable;
         # this is the feature set apps/bevy-explorer/build-avatar-render.py ships. Linux only, as the node is.

@@ -80,9 +80,11 @@
 //!   another peer it syncs from. The rebuild does not change this: its rows
 //!   list the files they replace too.
 //!
-//! A window the deleter repair superseded rows in carries `outdated = true`
-//! (its generation time is left as it was, so `/snapshots` keeps publishing
-//! the real one) and is regenerated at the job's next tick.
+//! A window in which a chunk of the deleter drain (`sync::deleter_drain`: a
+//! chunk of the queue, or of the once-per-database repair of older rows)
+//! superseded rows carries `outdated = true` (its generation time is left as
+//! it was, so `/snapshots` keeps publishing the real one) and is regenerated at
+//! the job's next tick.
 //!
 //! The schedule is kept in the database, not in one process: a pass that
 //! saw windows raises the `content.system_properties` key
@@ -90,8 +92,11 @@
 //! lowered). A process that has run no pass reads it once, at its first tick
 //! ready to generate. When the last completed pass is younger than the
 //! interval and every saved window's file is in the store, its first pass
-//! waits out the rest of the interval instead of running at once, so a deploy
-//! or a lease takeover does not repeat the pass another process just ran.
+//! waits out the rest of the interval instead of running at once, so a deploy,
+//! or a takeover by a process that has not read the mark yet, does not repeat the pass
+//! another process just ran. A process reads the mark once: one that loses the
+//! lease and later takes it back keeps its own schedule, and may pass sooner
+//! than an interval after another process's pass, as before the mark.
 //! A marked window and a requested pass still run at the next tick. A window
 //! boundary crossed between the last pass and a restart waits for the next
 //! interval, as it does without the restart: a day's window is written by the
@@ -119,6 +124,7 @@ use super::time_range::{self, SNAPSHOTS_INIT_TIMESTAMP_MS};
 use super::wire_types::{SnapshotMetadata, TimeRange, Timestamp};
 use super::{ContentState, SyncState};
 use crate::jobs::{JobContext, Jobs, PeriodicCfg};
+use crate::system_properties::RAISE_PROPERTY_TO_DB_NOW_MS_SQL;
 
 pub const SNAPSHOT_HEADER: &str = "### Decentraland json snapshot";
 
@@ -141,16 +147,10 @@ const CANCEL_CHECK_ROWS: u64 = 10_000;
 /// in epoch ms on the database clock.
 pub const PASS_COMPLETED_KEY: &str = "snapshot_pass_completed_at";
 
-/// Raises [`PASS_COMPLETED_KEY`] to the database clock's now; a writer with an older value
-/// cannot lower it.
-const MARK_PASS_COMPLETED_SQL: &str = "INSERT INTO content.system_properties (key, value) \
-     VALUES ('snapshot_pass_completed_at', (extract(epoch FROM now()) * 1000)::bigint::text) \
-     ON CONFLICT (key) DO UPDATE SET value = \
-     GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text";
-
-/// The age of [`PASS_COMPLETED_KEY`] in ms on the database clock; no row when no pass wrote it.
+/// The age of the mark at `$1` ([`PASS_COMPLETED_KEY`]) in ms on the database clock; no row
+/// when no pass wrote it.
 const PASS_COMPLETED_AGE_SQL: &str = "SELECT (extract(epoch FROM now()) * 1000)::bigint - value::bigint \
-     FROM content.system_properties WHERE key = 'snapshot_pass_completed_at'";
+     FROM content.system_properties WHERE key = $1";
 
 #[derive(Debug, thiserror::Error)]
 pub enum GenerationError {
@@ -313,7 +313,7 @@ impl SnapshotGenerator {
             return Ok(());
         }
         self.defer_to_the_last_pass().await;
-        // A window the deleter repair marked is regenerated at the next tick, not the next
+        // A window a deleter chunk marked is regenerated at the next tick, not the next
         // interval; a failed pass keeps its backoff.
         if !self.due() {
             let succeeded = self.last.lock().succeeded;
@@ -411,9 +411,7 @@ impl SnapshotGenerator {
         let outcome = self.pass(end_ms, rebuild, cancel, fence).await;
         if let Ok(summary) = &outcome
             && summary.windows > 0
-            && let Err(e) = sqlx::query(MARK_PASS_COMPLETED_SQL)
-                .execute(&self.content.pool)
-                .await
+            && let Err(e) = self.mark_pass_completed().await
         {
             warn!(error = %e, "could not record the completed snapshot pass; the next process to start passes at once");
         }
@@ -454,6 +452,16 @@ impl SnapshotGenerator {
         outcome
     }
 
+    /// Raises [`PASS_COMPLETED_KEY`] to the database clock's now, in one statement; a writer
+    /// with an older value cannot lower it.
+    async fn mark_pass_completed(&self) -> Result<(), sqlx::Error> {
+        sqlx::query(RAISE_PROPERTY_TO_DB_NOW_MS_SQL)
+            .bind(PASS_COMPLETED_KEY)
+            .execute(&self.content.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Once per process, before its first pass: when another process completed a pass less
     /// than an interval ago and every saved window's file is in the store, the first pass
     /// waits out the rest of that interval, as a pass this process had run would. The wait is
@@ -468,6 +476,7 @@ impl SnapshotGenerator {
             }
         }
         let age: Option<i64> = match sqlx::query_scalar(PASS_COMPLETED_AGE_SQL)
+            .bind(PASS_COMPLETED_KEY)
             .fetch_optional(&self.content.pool)
             .await
         {
@@ -781,7 +790,7 @@ struct SavedRow {
     time_range: TimeRange,
     generation_timestamp: Timestamp,
     number_of_entities: i64,
-    /// The deleter repair's mark: regenerate whatever the probe says.
+    /// A deleter chunk's mark: regenerate whatever the probe says.
     outdated: bool,
 }
 
@@ -903,7 +912,7 @@ pub struct OutdatedProbe {
 /// local unpublish since then touched it: a scene tombstoned after the
 /// generation shares a pointer with a deployment of the window (the scene
 /// itself, which the windows leave out once tombstoned), or the row is
-/// stamped at the epoch (the deleter repair's mark before the `outdated`
+/// stamped at the epoch (the whole-table repair's mark before the `outdated`
 /// column; a pass checks that column before calling this).
 ///
 /// Up to three reads, each planned per call (`persistent(false)`), in the
@@ -955,7 +964,7 @@ pub async fn probe_outdated(
     window: &TimeRange,
     generation_ms: Timestamp,
 ) -> Result<OutdatedProbe, GenerationError> {
-    // Rows the deleter repair marked before `content.snapshots.outdated` existed.
+    // Rows the whole-table repair marked before `content.snapshots.outdated` existed.
     if generation_ms == 0 {
         return Ok(OutdatedProbe {
             outdated: true,
@@ -1049,7 +1058,7 @@ async fn read_horizon_ms(pool: &PgPool) -> Result<Timestamp, GenerationError> {
     Ok(horizon.ms)
 }
 
-/// Whether the deleter repair marked a window (`outdated`, or the epoch an
+/// Whether a deleter chunk marked a window (`outdated`, or the epoch an
 /// older binary still writes during a rolling deploy) that no pass has
 /// regenerated yet. A scan of a few dozen rows.
 async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
@@ -1062,13 +1071,16 @@ async fn any_marked_window(pool: &PgPool) -> Result<bool, GenerationError> {
 }
 
 /// Advisory lock key the generator takes shared while it writes a window's row
-/// and the deleter repair takes exclusive while it marks windows outdated.
+/// and a deleter chunk takes exclusive while it supersedes rows and marks their
+/// windows outdated.
 pub const SNAPSHOT_ROWS_LOCK: i64 = 0x636f_6e74_656e_7473;
 
-/// The `content.system_properties` key counting deleter repairs that superseded rows.
+/// The `content.system_properties` key counting the deleter transactions that superseded
+/// rows (the drain's chunks; the name is from the whole-table repair's time).
 pub const DELETER_REPAIR_RUNS_KEY: &str = "deleter_repair_runs";
 
-/// The deleter repair count, read before a window read and again under the row lock.
+/// The [`DELETER_REPAIR_RUNS_KEY`] count, read before a window read and again under the
+/// row lock.
 async fn deleter_repair_runs<'e>(
     conn: impl sqlx::PgExecutor<'e>,
 ) -> Result<Option<String>, GenerationError> {
@@ -1104,8 +1116,9 @@ async fn generate_window(
     storage.store(&hash, bytes.clone()).await?;
 
     let mut tx = pool.begin().await?;
-    // The rows lock first: the deleter repair holds it exclusive for a long scan, and the store
-    // lock's shared side held across that wait would keep unlink batches and evictions out.
+    // The rows lock first: a deleter chunk holds it exclusive while it applies (its chain read
+    // again, about half a second at the chunk caps), and the store lock's shared side held
+    // across that wait would keep unlink batches and evictions out.
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SNAPSHOT_ROWS_LOCK)
         .execute(&mut *tx)
@@ -1334,8 +1347,8 @@ mod tests {
         result
     }
 
-    /// CA5's decision: the rest of the interval after the last completed pass, due now for an
-    /// age at or past the interval and for a negative one.
+    /// The first pass's wait: the rest of the interval after the last completed pass, and due
+    /// now (no wait) for an age at or past the interval and for a negative one.
     #[test]
     fn the_first_pass_waits_out_only_the_rest_of_the_interval() {
         let interval = Duration::from_secs(6 * 3600);
@@ -1385,8 +1398,9 @@ mod tests {
 
     async fn mark(pool: &sqlx::PgPool) -> Option<i64> {
         sqlx::query_scalar::<_, String>(
-            "SELECT value FROM content.system_properties WHERE key = 'snapshot_pass_completed_at'",
+            "SELECT value FROM content.system_properties WHERE key = $1",
         )
+        .bind(PASS_COMPLETED_KEY)
         .fetch_optional(pool)
         .await
         .unwrap()
@@ -1433,8 +1447,9 @@ mod tests {
 
         let aged =
             mark(&pool).await.unwrap() - i64::try_from(interval.as_millis()).unwrap() - 1_000;
-        sqlx::query("UPDATE content.system_properties SET value = $1 WHERE key = 'snapshot_pass_completed_at'")
+        sqlx::query("UPDATE content.system_properties SET value = $1 WHERE key = $2")
             .bind(aged.to_string())
+            .bind(PASS_COMPLETED_KEY)
             .execute(&pool)
             .await
             .unwrap();
@@ -1458,8 +1473,9 @@ mod tests {
             return;
         };
         let later = mark(&pool).await.unwrap() + 3_600_000;
-        sqlx::query("UPDATE content.system_properties SET value = $1 WHERE key = 'snapshot_pass_completed_at'")
+        sqlx::query("UPDATE content.system_properties SET value = $1 WHERE key = $2")
             .bind(later.to_string())
+            .bind(PASS_COMPLETED_KEY)
             .execute(&pool)
             .await
             .unwrap();
@@ -2010,8 +2026,8 @@ mod tests {
         jobs.shutdown(Duration::from_secs(2)).await;
     }
 
-    /// A window waiting behind the deleter repair's rows lock holds no store lock: an unlink batch
-    /// takes the exclusive side meanwhile, and the window is written once the repair ends.
+    /// A window waiting behind a deleter chunk's rows lock holds no store lock: an unlink batch
+    /// takes the exclusive side meanwhile, and the window is written once the chunk commits.
     #[tokio::test]
     async fn a_window_waiting_for_the_rows_lock_leaves_the_store_lock_free() {
         use crate::db::scratch::{OwnedDatabase, Schema};

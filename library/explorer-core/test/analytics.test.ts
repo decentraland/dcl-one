@@ -92,9 +92,9 @@ describe('page analytics', () => {
   it('takes the attribution params and the resumed session off the address bar, keeping the rest', () => {
     history.replaceState(null, '', '/?realm=main&utm_source=ads&gclid=g1&fbclid=f1&anon_user_id=abc&analyticsSession=s1&position=0,0')
     dropAttributionParams()
-    expect(location.search).toBe('?realm=main&position=0%2C0')
+    expect(location.search).toBe('?realm=main&position=0,0')
     dropAttributionParams()
-    expect(location.search).toBe('?realm=main&position=0%2C0')
+    expect(location.search).toBe('?realm=main&position=0,0')
     history.replaceState(null, '', '/')
   })
 
@@ -120,5 +120,13 @@ describe('page analytics', () => {
       ['Google Tag Linked', { ga_client_id: '123.456', ga_session_id: '1792673220', session_id: sessionId() }],
       ['Google Tag Linked', { ga_client_id: '7.8', ga_session_id: null, session_id: sessionId() }]
     ])
+  })
+
+  it('repeats a valid invite referrer from redirectTo onto the auth login URL', () => {
+    const mixed = '0xAbCdEf0123456789abcdef0123456789ABCDEF01'
+    const url = new URL(authLoginUrl(`https://play.example/?referrer=${mixed}`, []), 'https://play.example')
+    expect(url.searchParams.get('referrer')).toBe(mixed.toLowerCase())
+    const bad = new URL(authLoginUrl('https://play.example/?referrer=not-an-address', []), 'https://play.example')
+    expect(bad.searchParams.has('referrer')).toBe(false)
   })
 })

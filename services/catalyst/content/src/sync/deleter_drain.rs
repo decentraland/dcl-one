@@ -31,6 +31,7 @@ use tokio::time::Instant;
 
 use crate::jobs::JobContext;
 use crate::snapshot_gen::{DELETER_REPAIR_RUNS_KEY, SNAPSHOT_ROWS_LOCK};
+use crate::system_properties::RAISE_PROPERTY_SQL;
 
 /// At most this many queued (or older) rows per chunk.
 pub const CHUNK_IDS: i64 = 500;
@@ -202,12 +203,6 @@ const PICK_OLDER_SQL: &str = "SELECT id, cardinality(entity_pointers)::int8
 const DEQUEUE_SQL: &str = "DELETE FROM content.deleter_pending q
      USING unnest($1::int4[], $2::text[]) AS r(deployment, xmin)
      WHERE q.deployment = r.deployment AND q.xmin = r.xmin::xid";
-
-/// Raises a numeric `content.system_properties` value, never lowers it.
-const RAISE_PROPERTY_SQL: &str =
-    "INSERT INTO content.system_properties (key, value) VALUES ($1, $2)
-     ON CONFLICT (key) DO UPDATE SET value =
-         GREATEST(content.system_properties.value::bigint, EXCLUDED.value::bigint)::text";
 
 /// What a chunk did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -523,10 +518,12 @@ impl Default for LoopSettings {
     }
 }
 
-/// When the repair of older rows may start, and whether it is done.
+/// When the repair of older rows may start, whether it is done, and how often
+/// a pass exports the queue's gauges while it runs.
 pub struct Schedule {
     older_rows_at: Instant,
     older_rows_done: bool,
+    report_every: Duration,
 }
 
 impl Schedule {
@@ -534,6 +531,7 @@ impl Schedule {
         Self {
             older_rows_at: Instant::now() + settings.older_rows_after,
             older_rows_done: false,
+            report_every: settings.tick,
         }
     }
 }
@@ -543,6 +541,13 @@ impl Schedule {
 /// waits as long as the chunk took, so it uses at most half of a connection's
 /// time. Returns false once cancelled. A database error ends the pass: the
 /// caller tries again at its next tick.
+///
+/// The caller exports the queue's gauges before and after a pass. A pass
+/// that runs longer than a tick (the repair of older rows runs for many
+/// minutes) exports them again before its next chunk once a tick has passed
+/// since the last export. Each chunk is followed by a pause as long as it
+/// took, so two exports are at most a tick, one chunk, its pause and the
+/// queue read apart.
 pub async fn drain_pass(
     ctx: &JobContext,
     drain: &DeleterDrain,
@@ -550,12 +555,17 @@ pub async fn drain_pass(
     budget: Option<Duration>,
 ) -> Result<bool, sqlx::Error> {
     let mut worked = Duration::ZERO;
+    let mut reported = Instant::now();
     loop {
         if ctx.is_cancelled() {
             return Ok(false);
         }
         if budget.is_some_and(|budget| worked >= budget) {
             return Ok(true);
+        }
+        if reported.elapsed() >= schedule.report_every {
+            report_queue(drain).await;
+            reported = Instant::now();
         }
         let older_rows = !schedule.older_rows_done && Instant::now() >= schedule.older_rows_at;
         let started = Instant::now();

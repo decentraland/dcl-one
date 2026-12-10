@@ -4,8 +4,8 @@ use anyhow::Result;
 use bevy::{
     log::{
         debug, error, info,
-        tracing_subscriber::{self, EnvFilter},
-        warn,
+        tracing_subscriber::{self, fmt::writer::MakeWriterExt, EnvFilter},
+        warn, Level,
     },
     platform::collections::HashMap,
 };
@@ -121,6 +121,13 @@ impl ReplyChannels {
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or(EnvFilter::new("info")))
+        .with_ansi(false)
+        .without_time()
+        .with_writer(
+            std::io::stderr
+                .with_max_level(Level::WARN)
+                .or_else(std::io::stdout),
+        )
         .init();
 
     info!("IPC scene host initializing");
@@ -135,11 +142,6 @@ fn main() -> Result<()> {
     let name_str = env::args().nth(1).expect("No socket name provided");
     let name = name_str.to_fs_name::<GenericFilePath>()?;
 
-    // connect ipc stream
-    let stream = rt.block_on(async move { Stream::connect(name).await.unwrap() });
-
-    let (recv_half, send_half) = stream.split();
-
     let asked_for_v8 = env::args().nth(2).as_deref() == Some(dcl_deno_ipc::V8_ARGUMENT);
     let in_v8 = asked_for_v8 && cfg!(feature = "v8");
     if asked_for_v8 && !in_v8 {
@@ -150,6 +152,9 @@ fn main() -> Result<()> {
     if in_v8 {
         dcl_deno::init_runtime();
     }
+
+    let stream = rt.block_on(Stream::connect(name))?;
+    let (recv_half, send_half) = stream.split();
 
     // init context
     let (close_sx, close_rx) = tokio::sync::mpsc::unbounded_channel();

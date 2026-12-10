@@ -16,8 +16,10 @@
  *      receive admin commands through this channel and validate the sender's
  *      wallet address against the scene admin list before applying.
  *
- *   3. On load, each client seeds authoritative state from
- *      VideoScreen.defaultURL (deploy-time value, not writable via CRDT).
+ *   3. On load, each client seeds the authoritative `src` from
+ *      VideoScreen.defaultURL (deploy-time value), read before the first
+ *      await of the panel's start. It never reads VideoPlayer.src for it:
+ *      a visitor can write that component before the bus starts.
  *      A per-frame revert system enforces this state against any raw CRDT
  *      writes injected directly via LiveKit.
  *
@@ -34,16 +36,24 @@ import type { Entity, IEngine, PBVideoPlayer } from '@dcl/ecs';
 import { MessageBus } from '@dcl/sdk/message-bus';
 import { send as commsSend } from '~system/CommunicationsController';
 import { getExplorerComponents } from '../components';
-import { getComponents } from '../definitions';
+import { getComponents, LIVEKIT_STREAM_SRC } from '../definitions';
 import type { IPlayersHelper } from '../types';
 import { isPreview } from './fetch-utils';
 import type { SceneAdmin } from './ModerationControl';
-import { getVideoPlayers } from './VideoControl/utils';
+import { CAST_SRC_PREFIX, getVideoPlayers } from './VideoControl/utils';
 import { clearInterval, setInterval } from './utils';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-type VideoState = Pick<PBVideoPlayer, 'src' | 'playing' | 'volume' | 'loop'>;
+/** The section of the panel that put the room's stream on a screen: its `src` is the same for both. */
+type RoomSource = 'live' | 'dcl-cast';
+const parseRoomSource = (value: unknown): RoomSource | undefined =>
+  value === 'live' || value === 'dcl-cast' ? value : undefined;
+export type VideoSource = 'video-url' | RoomSource;
+type SetVideo = Partial<PBVideoPlayer> & { source?: RoomSource };
+type VideoState = Pick<PBVideoPlayer, 'src' | 'playing' | 'volume' | 'loop'> & {
+  source?: RoomSource;
+};
 
 type AnnouncementState = {
   text: string;
@@ -76,11 +86,35 @@ const MAX_REQUEST_ATTEMPTS = 10;
 // ── Public interface ─────────────────────────────────────────────────────────
 
 export interface AdminMessageBusInstance {
-  emitSetVideo(entity: Entity, props: Partial<PBVideoPlayer>): void;
+  emitSetVideo(entity: Entity, props: SetVideo): void;
+  /** What the screen plays, as every client keeps it from the bus: the one state of every admin's panel. */
+  source(entity: Entity): VideoSource | undefined;
+  /**
+   * The `src` of the screen as every client keeps it from the bus. It starts as the screen's
+   * `VideoScreen.defaultURL` (empty without one) and changes only with a message from an admin.
+   * The bus never takes it from the screen's `VideoPlayer.src`, which a visitor can write.
+   * `undefined`: the bus keeps no state for the screen.
+   */
+  src(entity: Entity): string | undefined;
   emitSetAnnouncement(text: string, author?: string, id?: string): void;
   emitClearAnnouncement(): void;
   emitSyncAdmins(): void;
   updateAdminList(admins: SceneAdmin[]): void;
+}
+
+/**
+ * The deploy-time `src` of each Admin Tools screen: its `VideoScreen.defaultURL`, empty without
+ * one. Call it before the first await of the panel's start, and give the result to
+ * `initAdminMessageBus`.
+ */
+export function readDefaultVideoSources(engine: IEngine): Map<Entity, string> {
+  const { VideoScreen } = getComponents(engine);
+  const defaults = new Map<Entity, string>();
+  for (const vp of getVideoPlayers(engine)) {
+    const entity = vp.entity as Entity;
+    defaults.set(entity, VideoScreen.getOrNull(entity)?.defaultURL || '');
+  }
+  return defaults;
 }
 
 let instance: AdminMessageBusInstance | null = null;
@@ -98,11 +132,12 @@ export function initAdminMessageBus(
   adminToolkitUiEntity: Entity,
   playersHelper?: IPlayersHelper,
   onRefetchAdmins?: () => void,
+  defaultSources: Map<Entity, string> = readDefaultVideoSources(engine),
 ): AdminMessageBusInstance {
   let sceneAdmins = admins;
 
   const { VideoPlayer, SyncComponents } = getExplorerComponents(engine);
-  const { TextAnnouncements, VideoScreen } = getComponents(engine);
+  const { TextAnnouncements } = getComponents(engine);
 
   const authoritativeVideo = new Map<Entity, VideoState>();
   const pendingRestarts = new Map<Entity, { src: string; elapsed: number; skipTick: boolean }>();
@@ -162,18 +197,18 @@ export function initAdminMessageBus(
   }
 
   // ── 2. Seed authoritative state ─────────────────────────────────────────────
-  // VideoPlayer: seeded from VideoScreen.defaultURL (deploy-time, trusted).
+  // VideoPlayer: `src` seeded from `defaultSources` (VideoScreen.defaultURL, deploy-time), never
+  // from the component.
   // TextAnnouncements: seeded as empty (no default announcement at deploy time).
 
   authoritativeAnnouncement = { text: '', author: '', id: '' };
 
   for (const vp of getVideoPlayers(engine)) {
     const entity = vp.entity as Entity;
-    const screen = VideoScreen.getOrNull(entity);
     const video = VideoPlayer.getOrNull(entity);
     if (!video) continue;
 
-    const src = screen?.defaultURL || video.src;
+    const src = defaultSources.get(entity) ?? '';
     authoritativeVideo.set(entity, {
       src,
       playing: video.playing,
@@ -204,11 +239,15 @@ export function initAdminMessageBus(
     ) {
       pendingRestarts.delete(entity);
     }
+    const kept = authoritativeVideo.get(entity);
     const updated: VideoState = {
-      src: payload.src ?? current.src,
+      // A message without a `src` keeps the bus's own: the component can hold a visitor's write.
+      src: payload.src ?? kept?.src ?? current.src,
       playing: restart ? false : (payload.playing ?? current.playing),
       volume: payload.volume ?? current.volume,
       loop: payload.loop ?? current.loop,
+      // A message with a `src` says which section sent it; any other message keeps it.
+      source: payload.src === undefined ? kept?.source : parseRoomSource(payload.source),
     };
     authoritativeVideo.set(entity, updated);
 
@@ -286,14 +325,32 @@ export function initAdminMessageBus(
     const video: SyncStatePayload['video'] = [];
     for (const vp of getVideoPlayers(engine)) {
       const entity = vp.entity as Entity;
-      const screen = VideoScreen.getOrNull(entity);
       const current = VideoPlayer.getOrNull(entity);
       if (!current) continue;
       const restarting = pendingRestarts.has(entity);
-      if (!restarting && current.src === (screen?.defaultURL || '')) continue;
-      const { src, playing, volume, loop } = current;
+      const kept = authoritativeVideo.get(entity);
+      const source = kept?.source;
+      // The bus's `src`, not the component's: the component can hold a visitor's write.
+      const src = kept?.src ?? current.src;
+      const defaultSrc = defaultSources.get(entity) ?? '';
+      const defaultSource =
+        defaultSrc === LIVEKIT_STREAM_SRC
+          ? 'live'
+          : defaultSrc.startsWith(CAST_SRC_PREFIX)
+            ? 'dcl-cast'
+            : undefined;
+      if (!restarting && src === defaultSrc && (source ?? defaultSource) === defaultSource)
+        continue;
+      const { playing, volume, loop } = current;
       // Include the target state so a partial reply cannot stop retries for a missing screen.
-      video.push({ entity: entity as number, src, playing: restarting || playing, volume, loop });
+      video.push({
+        entity: entity as number,
+        src,
+        playing: restarting || playing,
+        volume,
+        loop,
+        source,
+      });
     }
 
     const ta = TextAnnouncements.getOrNull(adminToolkitUiEntity);
@@ -318,6 +375,7 @@ export function initAdminMessageBus(
         playing: vs.playing,
         volume: vs.volume,
         loop: vs.loop,
+        source: parseRoomSource(vs.source),
       });
       const video = VideoPlayer.getMutableOrNull(entity);
       if (!video) continue;
@@ -414,8 +472,19 @@ export function initAdminMessageBus(
   // ── Instance ───────────────────────────────────────────────────────────────
 
   instance = {
-    emitSetVideo(entity: Entity, props: Partial<PBVideoPlayer>) {
+    emitSetVideo(entity: Entity, props: SetVideo) {
       emitMessage(MSG.SET_VIDEO, { entity, ...props } as Record<string, unknown>);
+    },
+
+    source(entity: Entity) {
+      const { src, source } = authoritativeVideo.get(entity) ?? {};
+      if (!src) return undefined;
+      if (!src.startsWith(CAST_SRC_PREFIX)) return 'video-url';
+      return source ?? (src === LIVEKIT_STREAM_SRC ? 'live' : 'dcl-cast');
+    },
+
+    src(entity: Entity) {
+      return authoritativeVideo.get(entity)?.src;
     },
 
     emitSetAnnouncement(text: string, author?: string, id?: string) {

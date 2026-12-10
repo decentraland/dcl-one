@@ -265,6 +265,76 @@
     }
   }
 
+  /* Figma `web-modal` with its title bar (web-modal/parts/title-bar, 3853:128536; web-modal/title-bar/…/desktop,
+   * 3853:128546): a 560px card, radius 16px, a 1px line of white at 10% along its top edge, Brand/Purple Dark under
+   * the Modal Glow (two radial glows of the mythic pink, at 30% off the top-right corner and 42% under the bottom
+   * edge, sized to the card). The bar is at least 64px high, 12px and 16px of padding, the heading/4 title
+   * start-aligned and the 32px close 16px after it, with a 2px line of white at 10% under it. The children sit 48px
+   * below the bar, 24px from the sides and the bottom, 32px apart, start-aligned. */
+  .root[data-layout='titled'] {
+    padding: 0;
+    border-top: 1px solid var(--dcl-transparencies-white-10);
+    background:
+      radial-gradient(
+        62% 45% at 92% -12%,
+        color-mix(in srgb, var(--dcl-rarities-mythic) 30%, transparent) 0%,
+        transparent 100%
+      ),
+      radial-gradient(
+        85% 30% at 50% 112%,
+        color-mix(in srgb, var(--dcl-rarities-mythic) 42%, transparent) 0%,
+        transparent 100%
+      ),
+      var(--dcl-bg-surface-brand);
+    text-align: start;
+  }
+
+  .root[data-layout='titled'][open] {
+    align-items: stretch;
+  }
+
+  .titleBar {
+    display: flex;
+    gap: var(--dcl-space-16);
+    align-items: center;
+    box-sizing: border-box;
+    min-height: var(--dcl-space-64);
+    padding: var(--dcl-space-12) var(--dcl-space-16);
+    border-bottom: 2px solid var(--dcl-transparencies-white-10);
+  }
+
+  .titleBar > .title:not([data-hidden]),
+  .titleGroup {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+  }
+
+  /* The title bar's title-group: the title and, under it 4px, the subtitle (the balance line). */
+  .titleGroup {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dcl-space-4);
+  }
+
+  .titleGroup > .title {
+    padding: 0;
+  }
+
+  .subtitle {
+    composes: text626f64792f6d64 from '../../foundations/typography/text-styles.module.css';
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--dcl-space-4);
+    align-items: center;
+    color: var(--dcl-text-secondary-on-brand);
+  }
+
+  .root[data-layout='titled'] > .body {
+    gap: var(--dcl-space-32);
+    padding: 0 var(--dcl-space-24) var(--dcl-space-24);
+  }
+
   .close {
     position: absolute;
     top: var(--dcl-space-12);
@@ -364,6 +434,10 @@
   @media (max-width: 767px) {
     .root {
       padding: var(--dcl-space-24);
+    }
+
+    .root[data-layout='titled'] {
+      padding: 0;
     }
 
     .root[open] {

@@ -374,6 +374,24 @@ describe('in-world shop', () => {
   const boots = (over: Record<string, unknown> = {}): Record<string, unknown> => catalogueRow({ id: `${CONTRACT}-2`, itemId: '2', name: 'Silver Boots', priceCredits: 250, ...over })
   const outfitTile = async (): Promise<HTMLElement> => (await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 })).parentElement!
 
+  it('heads the outfits with Buy the Look, and keeps Filters and Sort to the catalogue and the search where it searches', async () => {
+    serve({ outfits: [TWO_PIECE], byIds: [catalogueRow(), boots()] })
+    renderShop()
+    await openTab('All')
+    expect(await screen.findByRole('heading', { name: 'Buy the Look' }, { timeout: 5000 })).toBeInTheDocument()
+    // the home searches the catalogue, but its filters and sort are the catalogue's own
+    expect(screen.getByPlaceholderText('Search')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Sort by/ })).toBeNull()
+    await openTab('Emotes')
+    expect(screen.getByRole('button', { name: 'Filters' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Sort by/ })).toBeInTheDocument()
+    // favourites have nothing to search
+    await userEvent.click(screen.getByRole('tab', { name: 'Favourites' }))
+    expect(screen.queryByPlaceholderText(/^Search/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull()
+  })
+
   it('counts an outfit’s items and prices them when every one sells in credits', async () => {
     serve({ outfits: [TWO_PIECE], byIds: [catalogueRow(), boots()] })
     renderShop()
@@ -417,17 +435,6 @@ describe('in-world shop', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(within(tile).getByText('2 Items')).toBeInTheDocument()
     expect(within(tile).queryByText('500')).toBeNull()
-  })
-
-  it('takes a sort picked on the All home into the wearables catalogue', async () => {
-    const f = serve({ trending: [listingRow()], listings: [[listingRow()]] })
-    renderShop()
-    await openTab('All')
-    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
-    await userEvent.click(screen.getByText('Cheapest'))
-    expect(screen.getByRole('tab', { name: 'Wearables' })).toHaveAttribute('aria-selected', 'true')
-    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('sortBy')).toBe('cheapest'))
-    expect(calls(f, '/v3/catalog/unified').at(-1)!.searchParams.get('category')).toBe('wearable')
   })
 
   it('dresses the avatar in an outfit, keeping the body shape', async () => {

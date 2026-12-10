@@ -25,5 +25,8 @@ export const MOCK_SWITCHES = [
   // the players nearby reacting, with reactions shown on screen
   'mockreactions',
   // a scene asking for the Shop on a section
-  'mockshop'
+  'mockshop',
+  // the Gallery's camera reel: every fifth delete refused, and its size
+  'mockreel',
+  'mockphotos'
 ] as const

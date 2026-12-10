@@ -52,8 +52,8 @@ import {
   calendarHref,
   closedHref,
   DAY_PARAM,
+  dayKey,
   EVENTS_PATH,
-  MAX_DAY_OFFSET,
   dayFullLabel,
   dayLabel,
   eventCreator,
@@ -77,6 +77,8 @@ import {
   visibleDays,
   type Target,
 } from "./view";
+import { calendarBound, dayBounds, readDateRange, withDateRange } from "./date-range";
+import { EventsDateRange } from "./EventsDateRange";
 
 const STORY: StoryId = "admin/whats-on";
 const LEARN_MORE_PATH = "/blog/about-decentraland/how-to-make-and-run-an-event-in-decentraland";
@@ -140,7 +142,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
 
   const live = useQuery({ ...liveNowQuery(), refetchInterval: LIVE_NOW_REFRESH_MS });
   const upcoming = useQuery(upcomingQuery());
-  const calendar = useQuery(calendarQuery());
+  // A `?from=&to=` range shows the viewer's days (UTC's on the server render, the zone's after hydration), and
+  // its read is keyed the same in every zone.
+  const today = dayKey(now, zone);
+  const range = readDateRange(params, today);
+  // A range already over in the viewer's zone reads the undated calendar, though another zone's would bound it.
+  const calendar = useQuery(calendarQuery(range ? calendarBound(params, now) : undefined));
 
   const eventId = readEventId(params);
   const placeTargetParam = eventId ? null : readPlaceTarget(params);
@@ -175,9 +182,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     if (missing) close();
   }, [missing, close]);
 
-  // All Events: the visible days and their occurrences.
-  const offset = readDayOffset(params);
-  const days = useMemo(() => visibleDays(now, zone, offset, columns), [now, zone, offset, columns]);
+  // All Events: the visible days and their occurrences, inside the range when the URL names one.
+  const bounds = dayBounds(range, today);
+  const offset = Math.min(bounds.max, Math.max(bounds.min, readDayOffset(params)));
+  // Without a range the pager is the page's own: a full row of days, up to an offset of a year.
+  const dayCount = range ? Math.min(columns, bounds.max - offset + 1) : columns;
+  const days = useMemo(() => visibleDays(now, zone, offset, dayCount), [now, zone, offset, dayCount]);
   const buckets = useMemo(
     () =>
       bucketByDay(
@@ -312,7 +322,12 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
     [identity, mine.events, now, zone, pageOrigin, profiles, locale],
   );
 
-  const calendarStatus = calendar.data ? "ready" : calendar.isError || initial?.unavailable ? "unavailable" : "loading";
+  // The loader's failure stands for its own read only: a range chosen later is loading until its read settles.
+  const calendarStatus = calendar.data
+    ? "ready"
+    : calendar.isError || (initial?.unavailable && !calendar.isFetching)
+      ? "unavailable"
+      : "loading";
 
   return (
     <EventsPage
@@ -353,10 +368,10 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         id={ALL_EVENTS_ID}
         days={allDays}
         layout={columns === 1 ? "list" : "columns"}
-        canGoBack={offset > 0}
-        canGoForward={offset < MAX_DAY_OFFSET}
-        onPrevious={() => setDayOffset(Math.max(0, offset - columns))}
-        onNext={() => setDayOffset(Math.min(MAX_DAY_OFFSET, offset + columns))}
+        canGoBack={offset > bounds.min}
+        canGoForward={range ? offset + dayCount - 1 < bounds.max : offset < bounds.max}
+        onPrevious={() => setDayOffset(Math.max(bounds.min, offset - columns))}
+        onNext={() => setDayOffset(Math.min(bounds.max, offset + columns))}
         views={
           identity
             ? {
@@ -381,6 +396,18 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         }}
         status={calendarStatus}
         onRetry={() => void calendar.refetch()}
+        // The range filters All Events only: My Events lists all of the member's events.
+        controls={
+          mine.active ? undefined : (
+          <EventsDateRange
+            today={today}
+            range={range}
+            onChange={(next) =>
+              setParams((prev) => withDateRange(prev, next, today), { preventScrollReset: true })
+            }
+          />
+          )
+        }
       />
       <HostBanner createHref={CREATE_HREF} learnMoreHref={siteUrl(LEARN_MORE_PATH)} />
     </EventsPage>
