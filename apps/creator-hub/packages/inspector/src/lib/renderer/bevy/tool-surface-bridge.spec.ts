@@ -520,6 +520,57 @@ describe('createBevyToolSurface', () => {
       });
     });
 
+    describe('when a model is not in the engine yet', () => {
+      afterEach(() => vi.useRealTimers());
+
+      it('should load it again with every copy once it failed, until it is ready', async () => {
+        vi.useFakeTimers();
+        const states = ['loading', 'failed Path not found: models/pine.glb', 'ready 3'];
+        const sent: string[][] = [];
+        surface.disconnect();
+        surface = createBevyToolSurface({
+          forward: () => forward,
+          modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+          engineWindow: engineWindow as unknown as Window,
+          channel,
+          console: async (cmd, args) => {
+            if (args[0] === 'version')
+              return cmd === 'editor_instances' ? 'editor_instances 1' : '';
+            if (cmd === 'scene_content') {
+              sent.push([cmd, undefined as unknown as string]);
+              return '[]';
+            }
+            sent.push([args[0], args[1]]);
+            return args[0] === 'state' ? (states.shift() ?? 'ready 3') : 'ok';
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        surface.setInstances!('scatter-warm:pine', set());
+        surface.setInstances!('scatter:0,0:pine', set(1, 2));
+        await vi.advanceTimersByTimeAsync(0);
+        surface.setInstances!('scatter:0,0:pine', set(1, 2, 3));
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        expect(sent.filter(([op]) => op === 'state')).toHaveLength(3);
+        // Both sets of the model went, then came back whole: the live one with its newest copies.
+        const retry = sent.slice(sent.findIndex(([op]) => op === 'remove'));
+        expect(sent[sent.findIndex(([op]) => op === 'remove') - 1]).toEqual([
+          'scene_content',
+          undefined,
+        ]);
+        expect(retry.slice(0, 4)).toEqual([
+          ['remove', 'scatter-warm:pine'],
+          ['remove', 'scatter:0,0:pine'],
+          ['put', 'scatter-warm:pine'],
+          ['put', 'scatter:0,0:pine'],
+        ]);
+        // Ready: no more asking.
+        const asked = sent.length;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sent).toHaveLength(asked);
+      });
+    });
+
     describe('when the engine lacks the command', () => {
       beforeEach(async () => {
         start('');

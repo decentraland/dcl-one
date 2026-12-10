@@ -102,6 +102,14 @@ export type BevyToolSurface = RendererToolSurface & {
   disconnect(): void;
 };
 
+/** How soon after a set is put the bridge asks whether its model loaded, and again while it loads. */
+const INSTANCES_CHECK_MS = 250;
+/** The first wait before a model that failed to load is tried again; it doubles up to the next. */
+const INSTANCES_RETRY_MS = 500;
+const INSTANCES_RETRY_MAX_MS = 4_000;
+/** How long a model may keep failing before the bridge stops trying it again. */
+const INSTANCES_GIVE_UP_MS = 60_000;
+
 /** How long the engine has to show a saved model before a live mesh gives way anyway. */
 const MODEL_SHOWN_TIMEOUT_MS = 10_000;
 /** How `/model_ready` says the model did not come: it could not load or ran out of time. */
@@ -242,6 +250,55 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         liveInstances = 'no';
       });
   };
+  // Models being watched until they load. A model file the scene gained a moment ago (one just
+  // imported for the scatter brush) is not in the engine's list of the scene's files, so its
+  // load fails and would leave its sets empty for good. On a failure the engine reads the list
+  // again (`/scene_content`) and the model is loaded again, with every copy its sets hold.
+  const watchedModels = new Map<
+    string,
+    { since: number; delay: number; timer: ReturnType<typeof setTimeout> | null }
+  >();
+  const scheduleCheck = (src: string, ms: number) => {
+    const watch = watchedModels.get(src);
+    if (watch) watch.timer = setTimeout(() => void checkModel(src), ms);
+  };
+  const watchModel = (src: string) => {
+    if (watchedModels.has(src)) return;
+    watchedModels.set(src, { since: Date.now(), delay: INSTANCES_RETRY_MS, timer: null });
+    scheduleCheck(src, INSTANCES_CHECK_MS);
+  };
+  const checkModel = async (src: string) => {
+    const watch = watchedModels.get(src);
+    if (!watch) return;
+    watch.timer = null;
+    const ids = () => [...instanceSets].filter(([, set]) => set.src === src).map(([id]) => id);
+    const id = ids().find(i => instancesSent.get(i)?.src === src);
+    let state = '';
+    try {
+      if (id) state = await options.console!('editor_instances', ['state', id]);
+    } catch {
+      // the set went meanwhile
+    }
+    if (watchedModels.get(src) !== watch) return;
+    if (state === 'loading') return scheduleCheck(src, INSTANCES_CHECK_MS);
+    if (!state.startsWith('failed') || Date.now() - watch.since > INSTANCES_GIVE_UP_MS) {
+      watchedModels.delete(src);
+      return;
+    }
+    await options.console!('scene_content', []).catch(() => '');
+    // The engine keeps a failed model while any set holds it, so every set of it goes first.
+    const again = ids();
+    await Promise.all(
+      again.map(i => options.console!('editor_instances', ['remove', i]).catch(() => '')),
+    );
+    for (const i of again) {
+      instancesSent.delete(i);
+      sendInstances(i);
+    }
+    scheduleCheck(src, watch.delay);
+    watch.delay = Math.min(watch.delay * 2, INSTANCES_RETRY_MAX_MS);
+  };
+
   const sendInstances = (id: string) => {
     if (instancesInFlight.has(id)) {
       instancesStale.add(id);
@@ -255,6 +312,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       return; // over the engine's limits: the copies stay as they were
     }
     if (!args) return;
+    const op = args[0];
     const sending: ToolInstanceSet | null = next && {
       src: next.src,
       instances: new Map([...next.instances].map(([key, t]) => [key, copyTransform(t)])),
@@ -265,6 +323,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
         () => {
           if (sending) instancesSent.set(id, sending);
           else instancesSent.delete(id);
+          if (sending && op === 'put') watchModel(sending.src);
         },
         // The engine lost the set (a reboot) or refused the change: send it whole next.
         () => instancesSent.delete(id),
@@ -474,6 +533,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       if (liveMesh === 'yes') for (const id of meshes.keys()) sendMesh(id, null);
       meshes.clear();
       instanceSets.clear();
+      for (const watch of watchedModels.values()) if (watch.timer) clearTimeout(watch.timer);
+      watchedModels.clear();
       if (liveInstances === 'yes') for (const id of [...instancesSent.keys()]) sendInstances(id);
       options.iframe?.removeEventListener('pointerleave', onLeave);
       options.hostWindow?.removeEventListener('pointerup', onUp, true);
