@@ -15,6 +15,11 @@ import { WaterTab } from './WaterTab';
 import { Readout, ViewMenu } from './advanced';
 import { GenerateTab } from './GenerateTab';
 
+import flatArt from './presets/flat.jpg';
+import rollingArt from './presets/rolling.jpg';
+import valleyArt from './presets/valley.jpg';
+import islandArt from './presets/island.jpg';
+
 import styles from './TerrainPanel.module.css';
 
 const MODES: { mode: TerrainMode; label: string; icon: React.ReactNode }[] = [
@@ -25,14 +30,16 @@ const MODES: { mode: TerrainMode; label: string; icon: React.ReactNode }[] = [
   { mode: 'generate', label: 'Generate', icon: <TbWand /> },
 ];
 
-const PRESETS: { preset: Preset; label: string; hint: string }[] = [
-  { preset: 'flat', label: 'Flat', hint: 'Level ground at 0 m' },
-  { preset: 'rolling', label: 'Rolling hills', hint: 'Gentle grassy hills' },
-  { preset: 'valley', label: 'Valley with pond', hint: 'Hills around a pond' },
+// Pictures of each preset as the tool makes it on one parcel, taken in the Bevy viewport.
+const PRESETS: { preset: Preset; label: string; hint: string; art: string }[] = [
+  { preset: 'flat', label: 'Flat', hint: 'Level ground at 0 m', art: flatArt },
+  { preset: 'rolling', label: 'Rolling hills', hint: 'Gentle grassy hills', art: rollingArt },
+  { preset: 'valley', label: 'Valley with pond', hint: 'Hills around a pond', art: valleyArt },
   {
     preset: 'island',
     label: 'Island',
     hint: 'A hill with sandy shores, in a sea that fills the scene',
+    art: islandArt,
   },
 ];
 
@@ -174,10 +181,14 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
               role="radio"
               aria-checked={preset === p.preset}
               className={styles.preset}
-              data-preset={p.preset}
               onClick={() => setPreset(p.preset)}
             >
-              <span className={styles.presetArt} />
+              <img
+                className={styles.presetArt}
+                src={p.art}
+                alt=""
+                draggable={false}
+              />
               <span className={styles.itemTitle}>{p.label}</span>
               <span className={styles.hint}>{p.hint}</span>
             </button>
