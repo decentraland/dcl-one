@@ -310,7 +310,8 @@ async function startServer(options: Pick<NativeRendererOptions, "command" | "rea
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  // its own process group: the scene sidecar goes down with it
+  // its own process group, so a kill of the group takes the scene sidecar too; once the renderer has exited, the
+  // sidecar's own parent-death signal (Linux) has already ended it
   const child: ChildProcessWithoutNullStreams = spawn(command, ["--serve", "--out", out, "--realm", realm], {
     env, cwd: home, stdio: ["pipe", "pipe", "pipe"], detached: true, ...(user ? { uid: user.uid, gid: user.gid } : {})
   });
@@ -367,7 +368,8 @@ async function startServer(options: Pick<NativeRendererOptions, "command" | "rea
     },
     kill() {
       child.stdin.end();
-      // once the leader is reaped its pid, and so the group id, may belong to another process
+      // a reaped leader's pid, and so the group id, may belong to another process: the sidecar's own parent-death
+      // signal covers that case on Linux
       if (child.exitCode === null && child.signalCode === null) {
         try {
           if (child.pid) process.kill(-child.pid, "SIGKILL");
