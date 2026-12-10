@@ -212,6 +212,12 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(screen.getByTestId("resale-mana")).toHaveAttribute("aria-description", "A resale is paid in MANA, Decentraland's currency, on Polygon.");
     expect(screen.getByTestId("view-resellers").textContent).toBe("View all resellers");
     expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
+    // View all resellers scrolls to the resellers' list, under the Shop's pinned bars rather than behind them.
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+    onTestFinished(() => scrollTo.mockRestore());
+    fireEvent.click(screen.getByTestId("view-resellers"));
+    expect(await screen.findByTestId("resale-offers")).toBeTruthy();
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })));
   });
 
   it("a web3 visitor keeps the creator's price on screen while the rollout answers and the wider read lands", async () => {

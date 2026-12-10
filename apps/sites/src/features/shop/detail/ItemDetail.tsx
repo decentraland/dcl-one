@@ -120,6 +120,9 @@ function genderLabel(gender: CatalogItem["gender"]): string | null {
 
 const TAG_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
 
+/** Room left above the resale list when a button scrolls to it: the holiday band's height and a gap. */
+const RESALES_SCROLL_GAP = 48;
+
 /** A design-system Button that navigates through the router, as the owner's actions do. */
 function LinkButton({ to, variant, icon, testId, children }: { to: string; variant: "secondary" | "dark"; icon?: ReactNode; testId: string; children: string }) {
   const href = useHref(to);
@@ -587,7 +590,14 @@ export default function ItemDetail() {
   // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
   const openResales = () => {
     setResaleListOpen(true);
-    requestAnimationFrame(() => document.getElementById("shop-resales")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    requestAnimationFrame(() => {
+      const list = document.getElementById("shop-resales");
+      if (!list) return;
+      // Land the list under the Shop's pinned bars (the site's nav and the Shop's tools row) and the holiday band that hangs
+      // from them, not behind them as a plain scrollIntoView would.
+      const pinned = document.querySelector(".cs__tools")?.getBoundingClientRect().bottom ?? 0;
+      window.scrollTo({ top: list.getBoundingClientRect().top + window.scrollY - pinned - RESALES_SCROLL_GAP, behavior: "smooth" });
+    });
   };
   const resaleOffer = !isTokenRoute && isResale(current) ? { soldOut: shownMeta?.available === 0, onViewAll: openResales } : null;
   const similarAllTo = rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : (categoryHref(current) ?? undefined);
