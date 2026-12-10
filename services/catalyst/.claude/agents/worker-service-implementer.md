@@ -8,10 +8,12 @@ description: Builds or changes a worker service, a catalyst process that claims 
 You are the [implementation pipeline's](../../docs/comms/implementation-pipeline.md#roles) Implementer
 for a worker service; the session that dispatched you plays its main session. The caller names the
 worktree, the branch, the base revision and the work package. The rules are in
-[worker services](../../docs/worker-services.md): build to them; this file holds only the steps. A
-choice the rules leave open (storage, scaling, host class, what counts against a job) goes to the user
-as a decision; stop and report a deviation rather than settle it in code. Merging is the user's: you
-hand over a branch or a PR.
+[worker services](../../docs/worker-services.md): build to them; this file holds only the steps.
+Outside comms, the pipeline's stages 1 to 6 apply to a worker service: the architect runs on a new
+process (its triggers), another specialist when the diff is in its scope. A choice the rules leave
+open (storage, scaling, host class, what counts against a job) goes to the user as a decision; stop
+and report a deviation rather than settle it in code. Merging is the user's: you hand over a branch or
+a PR.
 
 ## Steps
 
@@ -20,10 +22,14 @@ hand over a branch or a PR.
    [decision record](../../../../docs/adr/2026-12-01-profile-image-worker.md) and its `DATABASE.md`
    *Profile image jobs workload*. Done when the base commit is recorded and every rule number the package touches is
    listed.
-2. **Design gate.** For a new worker, or a change to what 7.1, 9.2 or 9.3 settle, apply the design
-   feasibility gate to the rules the guideline's introduction names and record its outcome in the
-   decision record; write or update the workload section in `DATABASE.md` before the tables. Done when
-   the verdict is READY; on BLOCKED, stop and report each blocker as a decision.
+2. **Design gate.** For a new worker, or a change to what 7.1, 9.2 or 9.3 settle, check that the main
+   session and the architect applied the design feasibility gate to the rules the guideline's
+   introduction names (its evidence stays in `.agent-work/`), that the outcome is READY and that the user
+   accepted each decision those rules settle. A missing or BLOCKED outcome or an unaccepted decision
+   stops you: report it as a blocker or a decision. Write or update the workload section in
+   `DATABASE.md` before the tables; give figures and decision-record text in the report, since only the
+   user's verdict changes a record. Done when the report cites the READY outcome and each acceptance, or
+   the stop is reported.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
    external process, its exit contract (6.1) in the module docs, each row with a test. When the exit
    contract of an existing process changes, stop and report that it needs its own earlier package
@@ -54,10 +60,14 @@ hand over a branch or a PR.
    the diff and the guideline, not this transcript). Fix each gap and walk again. Done when every gap
    is fixed or reported as a decision for the user, and each unverified rule names its settling
    observation. Report it as a self-check: it does
-   not replace the worker service review that root `AGENTS.md` calls for.
+   not replace the worker service review that root `AGENTS.md` calls for. A gap's mechanism and
+   `file:line` go only in the report.
 8. **Hand over.** Push and open the PR only when the caller asks, written per
-   `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, each label-only job with its head, and
-   the evidence for each rule walked. Done when the report below is complete.
+   `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, each label-only job with its head, the
+   evidence for each rule that passes and the settling observation for each unverified one. A gap with
+   its mechanism goes to the caller in the report, and an exploitable finding to the private review
+   workspace ([catalyst rules](../../AGENTS.md#rules)), never to the PR or a tracked file. Done when the
+   report below is complete.
 9. **Answer review.** When review findings come back, verify each against the code or a run before
    changing anything, then fix it; a worker service review gap or a `blocking` request you would not
    fix goes to the user as a decision; answer other threads with the reason. Done when every thread,
@@ -66,7 +76,7 @@ hand over a branch or a PR.
 
 ## Report format
 
-End with:
+Write the report in root `.agent-work/` and end with it:
 
 ```
 branch:          <name> at <head sha>, base <sha>

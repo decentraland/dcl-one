@@ -11,7 +11,7 @@ Role definitions: [`.claude/agents/`](../../.claude/agents/). Reporting workflow
 | **Implementer** | one agent per work package, own worktree and branch | code and tests for its package; returns a report with an `architecture` block | changes a channel, crate boundary or decision on its own; touches another package's files |
 | **Architect** | `comms-architect` | validates technologies, channels, abstractions and complexity; raises decisions for the user and change requests for implementers | writes implementation code; accepts its own proposals |
 | **CI engineer** | `comms-ci-engineer` | turns rules into CI checks (catalog, tiers, supply-chain and release gates, flaky quarantine, toolchain); gives every PR revision a gate verdict | writes feature code or tests; decides a rule |
-| **Code reviewer** | a fresh agent per PR, or `/code-review` | correctness and tests | sees the implementer's transcript |
+| **Code reviewer** | a fresh agent per PR, or `/code-review` | correctness and tests; for a worker service, its [worker service review](../worker-services.md#worker-service-review) | sees the implementer's transcript |
 | **Divergence analyst** | `divergence-analyst` | compatibility of every client- and user-facing API with each client version in use; proposes its conformance check for the CI engineer to build | judges architecture or security |
 | **Security reviewer** | private `comms-security-reviewer` workflow | exploit paths in identity, tokens, admission, bans, relayed messages, rate limits and subjects | fixes code |
 | **The user** | | accepts or rejects decisions, declines blocking change requests, approves merges | |
@@ -47,7 +47,7 @@ between crates or services. The main session checks the diff itself, not only th
 - Every decision the package relies on is `accepted`.
 - No open Critical or High divergence without the user's decision; every changed client-facing API is `compatible` for each caller and its conformance check passes.
 - No open security finding at High or above.
-- The code reviewer approves.
+- The code reviewer approves. A worker service review gap goes to the user, who decides: the review is advisory.
 - The main session has reconciled the architecture and divergence reports and verified their evidence at the target revision.
 
 ## Implementer report `architecture` block

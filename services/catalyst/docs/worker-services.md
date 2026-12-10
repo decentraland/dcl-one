@@ -20,7 +20,7 @@ are taken once the worker runs.
 
 Root `AGENTS.md` says which changes take this review. A reviewer in fresh context reads the whole diff
 against its merge base and the final head's CI results, never the implementer's transcript. Walk, from
-the diff's file list:
+the diff (its paths and its text):
 
 - a numbered section from 1 to 10, when the diff adds or changes its subject (a `serve` answer for
   the worker's output is section 10's);
@@ -29,18 +29,17 @@ the diff's file list:
 - section 13, when what ships changes: the image, the schema, settings or endpoints;
 - rule 14.1, when the diff adds or changes a sentence that states behaviour;
 - rule 14.2, at the first review and after a base merge;
-- a documentation-only diff: rule 14.1, rule 14.2 at the first review and after a base merge, and
-  each section whose workload or decision-record text it changes.
+- for a diff of documentation only, instead of the first four bullets: the rules whose **Pass** cites
+  the text it changes (the workload section, the decision record).
 
 Nothing else is walked, and rules outside the walk are not listed. For each rule walked, read first the
 evidence the pull request states for it (the implementer gives it per rule), and open code
 only where a rule has none or the evidence does not show its Pass. Where a Pass names a test, open
 the test's body and confirm it asserts the claim (11.1). Each rule gets **pass**, **gap**,
 **unverified** (with the smallest observation that would settle it) or **not applicable**. A figure
-or proof that needs the running worker, a deployment or production-size data (1.2, 2.4, 6.2, 9.2,
-9.3, 10.1, 10.2, 13.1) is unverified until observed, naming the run that will give it, and a gap
-only when no such run is planned. Report each
-gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
+or proof that needs the running worker, a deployment or production-size data (1.2's measured share,
+2.4's `EXPLAIN`, 6.2, 9.2, 9.3, 10.1, 10.2, 13.1) is unverified until observed, naming the run that
+will give it, and a gap only when no such run is planned. Report each gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
 rule with its observation; then one line of the rule numbers that pass and one of those not
 applicable. Keep exploitable findings in the private review workspace, never in tracked files
 ([catalyst rules](../AGENTS.md#rules)).
@@ -99,14 +98,16 @@ to the user, who decides; an unresolved gap is not approval.
 
 ## 3. What a job's attempts pay for
 
-- **3.1 Charge attempts to the input alone.** List every way a claimed job can end and classify each
-  failure by its cause. A failure the input causes (refused, too large, wrong format) counts. A process
-  that cannot start is uncounted, and the worker claims nothing for a while and reports not ready: the
-  next jobs would meet the same host. An outage of a shared dependency (network, store, database,
-  peers) is uncounted, waits on its own capped backoff and counts only after a bounded run of them in
-  a row. A stop is uncounted and due at once; a lost lease writes nothing and is logged as lost. So an
-  outage fails no job, and a job that can never pass still ends. **Pass:** the table is in the module
-  doc, one test per row at the production attempt limit.
+- **3.1 Charge attempts to the job alone.** List every way a claimed job can end and classify each
+  failure by its cause. A failure the input causes (refused, too large, wrong format) counts. A crash
+  or panic counts when the job ran alone, since it cannot be told from its input (so a host too small
+  for one job fails its jobs; a shared run is 3.2's). A process that cannot start is uncounted, and the
+  worker claims nothing for a while and reports not ready: the next jobs would meet the same host. An
+  outage of a shared dependency (network, store, database, peers) is uncounted, waits on its own
+  capped backoff and counts only after a bounded run of them in a row. A stop is uncounted and due at
+  once; a lost lease writes nothing and is logged as lost. So a short outage fails no job, and a job
+  that can never pass still ends. **Pass:** the table is in the module doc with a row for each ending
+  named here, one test per row at the production attempt limit.
 - **3.2 Fail one job, not its batch.** Each claimed job ends closed, failed or returned by its own
   statement. Retry each entry of a failed shared run alone, uncounted, and count failures only on a job
   run alone, so a bad input blames no neighbour and one that keeps crashing still ends `failed`.
@@ -136,8 +137,9 @@ to the user, who decides; an unresolved gap is not approval.
 ## 5. Worker loop, stop and health
 
 - **5.1 Stop within the platform's grace.** On the stop signal claim nothing more (the wait prefers the
-  stop; every database wait races cancellation), let the run finish for a grace, then end it and give
-  its jobs back by token, uncounted and due at once, in one bounded step. **Pass:** the total from the
+  stop; every database wait before the give-back races cancellation), let the run finish for a grace,
+  then end it and give its jobs back by token, uncounted and due at once, in one step with a bound of
+  its own that cancellation does not cut. **Pass:** the total from the
   signal, database waits included, fits the termination grace the deployment docs state; a test stops a
   worker mid-run, with the database slow, and finds its jobs queued uncounted.
 - **5.2 One health endpoint, set where the dependency is reached.** Answer one `/health` on the worker's
@@ -159,7 +161,7 @@ to the user, who decides; an unresolved gap is not approval.
 
 - **6.1 Write the exit contract by the caller's action:** done, input refused (counts), a dependency
   failed and may pass later (uncounted retry). Outputs completed before the exit are kept whatever the
-  code; a code outside the contract with nothing produced is a crash. Write it on both sides, decide
+  code; a code outside the contract with nothing produced is a crash, which 3.1 charges. Write it on both sides, decide
   in one function with a table test, test how per-item results combine, and merge a contract change
   in the process before the worker that relies on it. **Pass:** both sides' tests pin
   the numbers. *Example (the deciding function and its table test):* `fault_of` in
@@ -298,7 +300,7 @@ to the user, who decides; an unresolved gap is not approval.
 
 - **13.1 Track the deployment from the first change.** The PR carries a **deployment list**: image,
   publishing, release pin, manifest, configuration and secrets, probes, scraping and alerts, feature
-  switch, backfill, and the URL each environment sends clients to. After deploy, prove it with a fresh
+  switch, backfill, the CDN header check (10.2) and the URL each environment sends clients to. After deploy, prove it with a fresh
   real input through the public path. **Pass:** in the PR, every item has a state and an owner; after
   deploy, the proof is recorded with what it did not observe and what happens to work from before the
   worker.
@@ -320,6 +322,6 @@ to the user, who decides; an unresolved gap is not approval.
 - **14.2 Two gates.** Approval and the exact head's required checks are separate gates
   ([PR merge verification](../../../docs/pr-merge-verification.md)). Keep stacked branches short. Ask
   for a whole-diff review once code, image and workflows are in, and after a large base merge: a review
-  of the newest commit misses older defects. **Pass:** the merge candidate is verified as PR merge
-  verification says, checks added on the target since the branch was cut included; the whole-diff
-  review names its head.
+  of the newest commit misses older defects. **Pass:** the whole-diff review names its head and
+  stacked branches are short; the merge candidate's verification (checks added on the target since the
+  branch was cut included) is the merge step's, not the review's.
