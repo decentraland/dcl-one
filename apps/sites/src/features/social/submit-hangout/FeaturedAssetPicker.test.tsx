@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { searchFeaturedAssets, type FeaturedAsset } from "@/data/lib/catalyst/landings/hangout-options";
@@ -27,9 +27,26 @@ describe("when searching featured assets", () => {
   it("should debounce the query and select the returned catalogue asset", async () => {
     await user.type(screen.getByRole("textbox", { name: "Search featured items or collections" }), "music");
     expect(searchFeaturedAssets).not.toHaveBeenCalled();
-    await user.click(await screen.findByRole("button", { name: /Music wearable\s*Item/ }));
+    await user.click(await screen.findByRole("button", { name: "Music wearable" }));
     expect(searchFeaturedAssets).toHaveBeenCalledWith("music", expect.any(AbortSignal));
     expect(onChange).toHaveBeenCalledWith(asset.urn);
+  });
+
+  describe("and both an item and a collection match", () => {
+    let collection: FeaturedAsset;
+    beforeEach(async () => {
+      collection = { ...asset, urn: asset.urn.replace(/:\d+$/, ""), kind: "collection" };
+      vi.mocked(searchFeaturedAssets).mockResolvedValueOnce([asset, collection]);
+      await user.type(screen.getByRole("textbox", { name: "Search featured items or collections" }), "music");
+    });
+
+    it("should pick the collection with the same name from its own group", async () => {
+      const items = await screen.findByRole("list", { name: "Items" });
+      const collections = screen.getByRole("list", { name: "Collections" });
+      expect(within(items).getByRole("button", { name: asset.name })).toBeTruthy();
+      await user.click(within(collections).getByRole("button", { name: collection.name }));
+      expect(onChange).toHaveBeenCalledExactlyOnceWith(collection.urn);
+    });
   });
 
   describe("and an earlier search is still pending", () => {
@@ -46,11 +63,11 @@ describe("when searching featured assets", () => {
     it("should abort the previous query and ignore its stale results", async () => {
       await user.clear(screen.getByRole("textbox", { name: "Search featured items or collections" }));
       await user.type(screen.getByRole("textbox", { name: "Search featured items or collections" }), "second");
-      await screen.findByRole("button", { name: /Music wearable\s*Item/ });
+      await screen.findByRole("button", { name: "Music wearable" });
       await act(async () => { resolveFirst([{ ...asset, name: "Stale wearable" }]); });
       expect(firstSignal.aborted).toBe(true);
-      expect(screen.queryByRole("button", { name: /Stale wearable\s*Item/ })).toBeNull();
-      expect(screen.getByRole("button", { name: /Music wearable\s*Item/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Stale wearable" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Music wearable" })).toBeTruthy();
     });
     it("should abort the pending lookup when the picker unmounts", () => {
       view.unmount();
@@ -68,10 +85,10 @@ describe("when searching featured assets", () => {
       expect(screen.getByRole("alert").textContent).toContain("Catalogue unavailable");
       expect(screen.getByRole("alert").dataset.tone).toBe("error");
       await user.click(screen.getByRole("button", { name: "Retry asset search" }));
-      await screen.findByRole("button", { name: /Music wearable\s*Item/ });
+      await screen.findByRole("button", { name: "Music wearable" });
       expect(searchFeaturedAssets).toHaveBeenCalledTimes(2);
       expect(searchFeaturedAssets).toHaveBeenLastCalledWith("music", expect.any(AbortSignal));
-      expect(screen.getByRole("button", { name: /Music wearable\s*Item/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Music wearable" })).toBeTruthy();
       expect(screen.queryByRole("alert")).toBeNull();
     });
   });

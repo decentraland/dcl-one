@@ -751,6 +751,15 @@ const messages = {
   ],
   Collection: ['Colección', 'Collection', '系列', '컬렉션', 'コレクション'],
   Item: ['Elemento', 'Objet', '道具', '아이템', 'アイテム'],
+  Collections: ['Colecciones', 'Collections', '系列', '컬렉션', 'コレクション'],
+  Items: ['Elementos', 'Objets', '道具', '아이템', 'アイテム'],
+  'By {creator}': [
+    'Por {creator}',
+    'Par {creator}',
+    '作者：{creator}',
+    '{creator} 제작',
+    '作者：{creator}'
+  ],
   Community: ['Comunidad', 'Communauté', '社区', '커뮤니티', 'コミュニティ'],
   'Untitled community': [
     'Comunidad sin nombre',
