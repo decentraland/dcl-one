@@ -10680,8 +10680,9 @@ network: an ownership change files it anew.
   read by the request itself.
 - **The background refresh.** It opens a catalogue read of its own, holds it
   only for the statement, and runs in a read scope of its own (route
-  `creator-directory refresh`), so its statement has the read routes' 10 s
-  bound. One that does not fill its key (refused, failed, filed under other
+  `creator-directory refresh`) with no deadline, so each of its statements
+  has the read routes' 10 s bound in full, whatever the pool or the gate took
+  before it. One that does not fill its key (refused, failed, filed under other
   sources, panicked or cancelled) holds the key off for 60 s before another
   starts.
 - **What it reads.** Every approved creator, with its catalogue counts, its

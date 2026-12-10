@@ -619,7 +619,8 @@ pub struct CreatorSearchHit {
 /// and its `OFFSET 0` keeps the planner from pulling the subquery up, which
 /// would inline `p.avatar` back into each of its three uses. The rows are the
 /// ones the statement gave when each use read `entity_metadata` itself
-/// (asserted against that statement in `directory_tests`).
+/// (asserted against that statement in `directory_refresh_tests`, which also
+/// pins the plan's one read per row).
 const CREATOR_DIRECTORY_SQL: &str = "WITH creators AS ( \
        SELECT lower(creator) AS address, count(*)::int8 AS items, count(DISTINCT contract_address)::int8 AS collections \
        FROM shop.items WHERE search_is_collection_approved = true AND creator IS NOT NULL GROUP BY 1 \
@@ -791,7 +792,10 @@ async fn compute_directory(
 /// the key cools down ([`DIRECTORY_REFRESH_COOLDOWN`]). The refresh outlives
 /// the request and inherits nothing from it: it opens a catalogue read of its
 /// own, holds it only for the fetch, and runs in a read scope of its own
-/// ([`DIRECTORY_REFRESH_ROUTE`]). The request id goes to its log lines only.
+/// ([`DIRECTORY_REFRESH_ROUTE`]) with no deadline, so each of its statements
+/// gets the whole [`crate::db::read_scope::STATEMENT_BOUND`], however long
+/// the pool or the gate took before it. The request id goes to its log lines
+/// only.
 fn refresh_in_background(state: &SharedState, key: &str) {
     if !state.readers.claim_refresh(key, DIRECTORY_REFRESH_COOLDOWN) {
         return;
@@ -805,11 +809,7 @@ fn refresh_in_background(state: &SharedState, key: &str) {
     let request_id = crate::db::read_scope::current()
         .map(|scope| scope.request_id().to_owned())
         .unwrap_or_default();
-    let scope = crate::db::read_scope::ReadScope::new(
-        DIRECTORY_REFRESH_ROUTE,
-        request_id,
-        Some(crate::db::read_scope::STATEMENT_BOUND),
-    );
+    let scope = crate::db::read_scope::ReadScope::new(DIRECTORY_REFRESH_ROUTE, request_id, None);
     tokio::spawn(crate::db::read_scope::scope(scope, claim.run()));
 }
 
@@ -821,10 +821,11 @@ enum RefreshOutcome {
     Filled,
     /// Its read reported other sources: it filed the directory under theirs.
     Elsewhere,
-    /// The catalogue refused its read.
+    /// The catalogue gate refused a source of its read.
     Refused,
-    /// Its read or its query failed, or the computation it waited on ended
-    /// with no outcome.
+    /// Its read could not be opened (a pool acquire, `BEGIN`, a failed or cut
+    /// gate statement), its query failed, or the computation it waited on
+    /// ended with no outcome.
     Failed,
     /// It ended with no outcome: it panicked, or its task was cancelled.
     Aborted,
@@ -838,6 +839,18 @@ impl RefreshOutcome {
             Self::Refused => "refused",
             Self::Failed => "failed",
             Self::Aborted => "aborted",
+        }
+    }
+
+    /// The outcome of a read the catalogue did not open: [`Self::Refused`]
+    /// when its gate refused a source, [`Self::Failed`] when the read itself
+    /// failed (`refused: None`). On a route those answer 503 and 500 today;
+    /// the outcome follows the refusal, not the status a route makes of it.
+    fn of_refusal(refusal: &catalogue::Refusal) -> Self {
+        if refusal.refused.is_some() {
+            Self::Refused
+        } else {
+            Self::Failed
         }
     }
 }
@@ -860,7 +873,7 @@ impl RefreshClaim {
     }
 
     async fn refresh(&self) -> RefreshOutcome {
-        let read = match catalogue::preflight(
+        let read = match catalogue::preflight_checked(
             &self.state,
             Purpose::Describe,
             &[Mirror::Items],
@@ -870,12 +883,14 @@ impl RefreshClaim {
         {
             Ok(read) => read,
             Err(refusal) => {
+                let outcome = RefreshOutcome::of_refusal(&refusal);
                 tracing::warn!(
                     key = %self.key,
-                    status = %refusal.status(),
-                    "creator directory refresh refused"
+                    outcome = outcome.label(),
+                    refused = ?refusal.refused,
+                    "creator directory refresh could not open its read"
                 );
-                return RefreshOutcome::Refused;
+                return outcome;
             }
         };
         let key = directory_key(&read.sources());

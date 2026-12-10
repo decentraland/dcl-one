@@ -3371,12 +3371,12 @@ The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and
 - `catalyst_shop_creator_directory_refresh_seconds{outcome}` is the duration of each background refresh, from its start to its end; its `_count` counts the refreshes. `outcome` is one of:
   - `filled`: it filled its key;
   - `elsewhere`: its read had other catalogue sources, and it filed the directory under theirs;
-  - `refused`: the catalogue refused its read;
-  - `failed`: the read or the statement failed;
+  - `refused`: the catalogue gate refused a source of its read;
+  - `failed`: its read could not be opened (a pool acquire, `BEGIN`, a failed or cut gate statement), or the statement failed;
   - `aborted`: it panicked or was cancelled.
 
   Every outcome but `filled` holds the key off for 60 s before another refresh starts.
-- `dcl_read_requests_total{route="creator-directory refresh"}` counts the refreshes, and `dcl_read_statements_cancelled_total{route="creator-directory refresh",statement="search.creator_directory"}` the ones the 10 s statement bound cut.
+- `dcl_read_requests_total{route="creator-directory refresh"}` counts the refreshes, and `dcl_read_statements_cancelled_total{route="creator-directory refresh",statement="search.creator_directory"}` the ones the 10 s statement bound cut. The refresh's scope has no deadline: each statement gets the whole 10 s, however long the pool or the gate took before it.
 
 **What to read after the deploy.**
 - Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.

@@ -277,10 +277,14 @@ async fn a_directory_kept_for_an_hour_or_none_is_read_by_the_request() {
         }
         let lock = stall(&pool).await;
         let request = cold(&state);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        eventually(
+            "the request's own statement waits on the stall",
+            Duration::from_secs(5),
+            async || directory_statements(&pool).await.len() == 1,
+        )
+        .await;
         assert!(!request.is_finished(), "kept: {kept}: the request waits");
         assert_eq!(state.readers.refresh_state(&key), None, "kept: {kept}");
-        assert_eq!(directory_statements(&pool).await.len(), 1, "kept: {kept}");
         lock.rollback().await.unwrap();
         assert_eq!(request.await.unwrap().as_deref(), Some(name));
     }
@@ -503,8 +507,27 @@ async fn a_refresh_that_panics_or_is_cancelled_cools_its_key_down() {
     );
 }
 
+/// A request's deadline, far shorter than the refresh's statement bound.
+const REQUEST_DEADLINE: Duration = Duration::from_secs(1);
+/// How long every connection of the pool is held while the refresh waits for
+/// one: past [`REQUEST_DEADLINE`], and enough to tell a bound counted from
+/// the refresh's connection from one counted from its claim.
+const POOL_HELD: Duration = Duration::from_secs(3);
+
+/// An expired request in a read scope with a 1 s deadline starts a refresh
+/// that takes nothing from that scope, and whose statements each get the
+/// whole 10 s bound, however long it waited before. The pool sets a
+/// connection's `statement_timeout` when it hands the connection over
+/// (`read_scope::prepare`), and the refresh's read runs its gate and its
+/// directory statement on one connection. So the wait that would come off a
+/// deadline is the wait for that connection: every connection is held past
+/// the request's deadline, and the directory statement, stalled, is still cut
+/// the whole bound after it began, not the bound after the claim. Another
+/// session's `statement_timeout` can't be read from outside it, so the cut's
+/// timing shows the bound: an unbounded or longer statement would still be
+/// waiting.
 #[tokio::test]
-async fn a_refresh_reads_in_its_own_scope_whose_bound_cuts_a_stalled_statement() {
+async fn a_refresh_reads_in_its_own_scope_and_gives_each_statement_the_whole_bound() {
     let Some((pool, state)) = setup().await else {
         return;
     };
@@ -518,37 +541,64 @@ async fn a_refresh_reads_in_its_own_scope_whose_bound_cuts_a_stalled_statement()
     );
     state.readers.forget(Ttl::M15, &key);
     let lock = stall(&pool).await;
-    let started = std::time::Instant::now();
-    assert_eq!(
-        ask(&state, &mut read(&state).await).await.as_deref(),
-        Some("Before")
+    let mut held = read(&state).await;
+    // Every other connection the pool may open, held: the refresh waits for
+    // one until they go back.
+    let mut hogs = Vec::new();
+    for _ in 2..pool.options().get_max_connections() {
+        hogs.push(pool.acquire().await.unwrap());
+    }
+    let request = crate::db::read_scope::ReadScope::new(
+        "/test/search",
+        "search-request",
+        Some(REQUEST_DEADLINE),
     );
+    let claimed = std::time::Instant::now();
+    let name = crate::db::read_scope::scope(request, ask(&state, &mut held)).await;
+    assert_eq!(
+        name.as_deref(),
+        Some("Before"),
+        "the kept directory answers"
+    );
+    // Held past the request's deadline: a refresh in the request's scope
+    // would get the bound's floor once it has a connection.
+    tokio::time::sleep(POOL_HELD).await;
+    assert_eq!(
+        state.readers.refresh_state(&key),
+        Some(RefreshState::Running),
+        "the refresh waits for a connection"
+    );
+    drop(hogs);
+    drop(held);
     eventually(
-        "the refresh waits on the stalled statement, in its own scope",
+        "the directory statement waits on the stall, in the refresh's own scope",
         Duration::from_secs(5),
         async || {
             directory_statements(&pool).await == [(REFRESH_SCOPE.to_string(), "Lock".to_string())]
         },
     )
     .await;
-    // The lock is never released: the scope's statement bound ends the
-    // refresh, and the key cools down.
+    // Seen at most one poll after it began.
+    let statement_seen = std::time::Instant::now();
+    // The stall is never released: the statement bound ends the refresh, and
+    // the key cools down.
+    let bound = crate::db::read_scope::STATEMENT_BOUND;
     eventually(
         "the statement bound cuts the refresh",
-        crate::db::read_scope::STATEMENT_BOUND + Duration::from_secs(5),
+        bound + Duration::from_secs(5),
         async || state.readers.refresh_state(&key) == Some(RefreshState::Cooling),
     )
     .await;
-    // Another session's `statement_timeout` can't be read from outside it:
-    // the cut itself shows the bound. The scope starts after `started`, and
-    // the bound runs from the scope's start, so the cut lands within a
-    // second of the 10 s on either side; an unbounded or longer statement
-    // would still be waiting on the lock.
-    let elapsed = started.elapsed();
-    let bound = crate::db::read_scope::STATEMENT_BOUND;
+    let since_statement = statement_seen.elapsed();
+    let since_claim = claimed.elapsed();
     assert!(
-        elapsed >= bound - Duration::from_secs(1) && elapsed <= bound + Duration::from_secs(2),
-        "cut by the 10 s bound: {elapsed:?}"
+        since_statement >= bound - Duration::from_secs(1)
+            && since_statement <= bound + Duration::from_secs(2),
+        "the directory statement has the whole bound: cut {since_statement:?} after it began"
+    );
+    assert!(
+        since_claim >= bound + POOL_HELD - Duration::from_secs(1),
+        "the bound runs from the statement, not from the claim: cut {since_claim:?} after it"
     );
     assert!(directory_statements(&pool).await.is_empty());
     lock.rollback().await.unwrap();
@@ -557,8 +607,72 @@ async fn a_refresh_reads_in_its_own_scope_whose_bound_cuts_a_stalled_statement()
         &[
             r#"catalyst_shop_creator_directory_refresh_seconds_count{outcome="failed"} 1"#,
             r#"dcl_read_statements_cancelled_total{route="creator-directory refresh",statement="search.creator_directory",reason="statement_bound"} 1"#,
+            r#"dcl_read_requests_total{route="creator-directory refresh"} 1"#,
+            r#"dcl_read_requests_total{route="/test/search"} 1"#,
         ],
     );
+    assert!(
+        !handle
+            .render()
+            .contains(r#"dcl_read_statements_cancelled_total{route="/test/search""#),
+        "nothing is cut under the request's route"
+    );
+}
+
+/// A read the catalogue did not open counts `refused` only when its gate
+/// refused a source; a read that failed (`refused: None`: a pool acquire,
+/// `BEGIN`, a failed or cut gate statement) counts `failed`.
+#[test]
+fn a_refused_source_counts_refused_and_a_read_that_failed_counts_failed() {
+    let refusal = |refused| catalogue::Refusal {
+        refused,
+        may_fall_back_to_graph: false,
+    };
+    assert_eq!(
+        RefreshOutcome::of_refusal(&refusal(Some((
+            crate::chain_index::source::Source::ItemsMirror,
+            "no complete pass".to_string(),
+        )))),
+        RefreshOutcome::Refused
+    );
+    assert_eq!(
+        RefreshOutcome::of_refusal(&refusal(None)),
+        RefreshOutcome::Failed
+    );
+}
+
+/// The lateral `p` computes the first avatar once per row: one node of the
+/// directory statement's plan outputs that expression alone (a `Result` under
+/// the nested loop on PostgreSQL 17 and 18). Without `OFFSET 0`, the planner
+/// pulls the subquery up, each of the three uses carries the expression
+/// inline, and no node does.
+#[tokio::test]
+async fn the_directory_plan_reads_the_first_avatar_once_per_row() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (VERBOSE, FORMAT JSON) {CREATOR_DIRECTORY_SQL}"
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    fn nodes<'a>(node: &'a serde_json::Value, all: &mut Vec<&'a serde_json::Value>) {
+        all.push(node);
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            nodes(child, all);
+        }
+    }
+    let mut all = Vec::new();
+    nodes(&plan[0]["Plan"], &mut all);
+    let avatar_alone = all
+        .iter()
+        .filter(|node| match node["Output"].as_array().map(Vec::as_slice) {
+            Some([only]) => only.as_str().is_some_and(|e| e.contains("'avatars'")),
+            _ => false,
+        })
+        .count();
+    assert_eq!(avatar_alone, 1, "{plan:#}");
 }
 
 /// The parse-once statement against the parse-per-use one, each row as its
