@@ -1867,6 +1867,7 @@ fn event_scene_ready(
 }
 
 fn message_bus_recipient(
+    data: &[u8],
     peer: Option<Address>,
     authoritative: bool,
     server: bool,
@@ -1874,7 +1875,9 @@ fn message_bus_recipient(
     // A client routes authoritative-scene traffic to the auth server. WE are the
     // auth server, so keep the scene's intended recipient (targeted peer or broadcast)
     // — otherwise the server would address messages to itself and clients never receive them.
-    if authoritative && !server {
+    // Strings are the deprecated `MessageBus`: they still go from player to player.
+    let string = data.first() == Some(&(dcl_types::CommsMessageType::String as u8));
+    if authoritative && !server && !string {
         NetworkMessageRecipient::AuthServer
     } else {
         peer.map(NetworkMessageRecipient::Peer)
@@ -1884,9 +1887,9 @@ fn message_bus_recipient(
 
 /// Sends a scene's message bus and topic messages on the room that carries the scene; with no
 /// such room they are dropped. Until the room is connected they wait in its channel. A client
-/// routes an authoritative scene's message bus to the auth server, so a message bus send whose
-/// scene is unknown is dropped, never broadcast. Topic messages are always broadcast: every
-/// subscriber is a peer in the room.
+/// routes an authoritative scene's binary messages to the auth server, so a message bus send
+/// whose scene is unknown is dropped, never broadcast. Its strings and topic messages are always
+/// broadcast: every listener is a peer in the room.
 fn send_scene_messages(
     mut events: EventReader<RpcCallEvent>,
     scene_rooms: SceneRooms,
@@ -1905,7 +1908,8 @@ fn send_scene_messages(
                 };
                 let authoritative = ctx.authoritative_multiplayer;
                 debug!("messagebus sent from scene {hash}: {data:?} (auth = {authoritative})");
-                let recipient = message_bus_recipient(*recipient, authoritative, server_mode());
+                let recipient =
+                    message_bus_recipient(data, *recipient, authoritative, server_mode());
                 (data, recipient, false)
             }
             RpcCall::PublishSceneTopic { data } => {
@@ -3333,37 +3337,59 @@ mod scene_message_tests {
     }
 
     #[test]
-    fn a_clients_authoritative_scene_sends_its_message_bus_to_the_auth_server() {
+    fn a_clients_authoritative_scene_sends_only_its_binary_messages_to_the_auth_server() {
         let mut app = sending_app();
         let mut room_rx = client_room(&mut app, "bafyscene");
         let scene = spawn_scene(&mut app, "bafyscene", true);
         send(&mut app, scene, "bafyscene", both());
+        // a binary message that is not CRDT, which the engine passes on as it is
+        for data in [vec![CommsMessageType::Binary as u8, 2, 0], vec![9, 9]] {
+            app.world_mut().send_event(RpcCallEvent {
+                origin: RpcOrigin::Scene {
+                    entity: scene,
+                    hash: "bafyscene".into(),
+                },
+                call: RpcCall::SendMessageBus {
+                    data,
+                    recipient: None,
+                },
+            });
+        }
+        app.update();
+        // a topic message, a string, a binary message and a frame of no known kind
         assert!(matches!(
             sent(&mut room_rx)[..],
             [
                 NetworkMessageRecipient::All,
+                NetworkMessageRecipient::All,
+                NetworkMessageRecipient::AuthServer,
                 NetworkMessageRecipient::AuthServer
             ]
         ));
     }
 
     #[test]
-    fn only_a_clients_message_bus_goes_to_the_auth_server() {
+    fn only_a_clients_binary_messages_go_to_the_auth_server() {
         let peer = Address::repeat_byte(0xab);
+        let binary = [CommsMessageType::Binary as u8, 2, 0];
         assert!(matches!(
-            message_bus_recipient(Some(peer), true, false),
+            message_bus_recipient(&binary, Some(peer), true, false),
             NetworkMessageRecipient::AuthServer
         ));
         assert!(matches!(
-            message_bus_recipient(None, true, true),
+            message_bus_recipient(&[], None, true, false),
+            NetworkMessageRecipient::AuthServer
+        ));
+        assert!(matches!(
+            message_bus_recipient(&binary, None, true, true),
             NetworkMessageRecipient::All
         ));
         assert!(matches!(
-            message_bus_recipient(Some(peer), true, true),
+            message_bus_recipient(&binary, Some(peer), true, true),
             NetworkMessageRecipient::Peer(to) if to == peer
         ));
         assert!(matches!(
-            message_bus_recipient(None, false, false),
+            message_bus_recipient(&binary, None, false, false),
             NetworkMessageRecipient::All
         ));
     }

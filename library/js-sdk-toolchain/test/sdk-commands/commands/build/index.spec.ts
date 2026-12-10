@@ -293,11 +293,12 @@ describe('bundle script utilities', () => {
       expect(result.watchFiles).toEqual(['/test/project/src/scripts/movePlayer.ts'])
     })
 
-    it('should boot asset-packs in editor scenes', async () => {
+    it('should boot asset-packs with syncEntity in editor scenes that sync entities', async () => {
       const compositeData = { scripts: new Map(), compositeLines: [], watchFiles: [], withErrors: false }
 
       const result = await generateInitializeScriptsModule(mockComponents, '/test/project', compositeData, {
-        editorScene: true
+        editorScene: true,
+        networked: true
       })
 
       expect(result.contents).toContain("import { initAssetPacks } from '@dcl/asset-packs/dist/scene-entrypoint'")

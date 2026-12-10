@@ -499,7 +499,8 @@ State, in every build:
   readings. `sceneRooms`, `room`, `running`, `isolated` and `subscribedScenes` describe routing.
   `published`, `publishDropped`, `received` and `receiveDropped` count topic packets, including
   rejected banned senders in both received and dropped. `bannedSenderDrops`, `filteredInboundCrdt`,
-  `filteredOutboundCrdt` and `invalidMessages` cover the engine's message policy across channels;
+  `filteredOutboundCrdt`, `rateLimitedStrings` and `invalidMessages` cover the engine's message
+  policy across channels;
   `binaryPayloadLimit` is 13,269 bytes on egress. Counters are cumulative since startup, and
   filtering counts packets whose CRDT records changed.
 - `/scene_profile [seconds]`: the functions the script of the scene the player stands in

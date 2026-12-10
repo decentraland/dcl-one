@@ -89,4 +89,71 @@ describe('MessageBus', () => {
       expect(sendMock.mock.calls.map(([request]) => request.message)).toEqual(['first', 'second'])
     })
   })
+
+  describe('when a scene sends more than it may', () => {
+    let buses: MessageBus[]
+    let sendMock: jest.Mock
+    let now: number
+    const sent = async () => {
+      for (let i = 0; i < 500; i++) await Promise.resolve()
+      return sendMock.mock.calls.length
+    }
+    const emitFromEachBus = (count: number) => {
+      for (let i = 0; i < count; i++) buses[i % buses.length].emit('moved', { i })
+    }
+
+    beforeEach(() => {
+      now = 1_000_000
+      jest.spyOn(Date, 'now').mockImplementation(() => now)
+      jest.spyOn(console, 'error').mockImplementation(() => undefined)
+      sendMock = jest.fn().mockResolvedValue(undefined)
+      jest.doMock('~system/CommunicationsController', () => ({ send: sendMock }), { virtual: true })
+      jest.doMock('../../packages/@dcl/sdk/src/observables', () => ({
+        onCommsMessage: { add: jest.fn(), notifyObservers: jest.fn() }
+      }))
+      jest.isolateModules(() => {
+        const { MessageBus: Bus } = require('../../packages/@dcl/sdk/src/message-bus')
+        buses = [new Bus(), new Bus()]
+      })
+    })
+
+    afterEach(() => {
+      jest.resetModules()
+      jest.restoreAllMocks()
+    })
+
+    it('should send a burst of 60 between all its buses and drop the rest', async () => {
+      emitFromEachBus(100)
+
+      expect(await sent()).toBe(60)
+    })
+
+    it('should send 30 more for each second that passes', async () => {
+      emitFromEachBus(100)
+      now += 1000
+      emitFromEachBus(100)
+
+      expect(await sent()).toBe(90)
+    })
+
+    it('should not save up more than the burst while it sends nothing', async () => {
+      emitFromEachBus(100)
+      now += 60_000
+      emitFromEachBus(100)
+
+      expect(await sent()).toBe(120)
+    })
+
+    it('should say once that messages are dropped', async () => {
+      emitFromEachBus(100)
+
+      expect(jest.mocked(console.error).mock.calls).toEqual([[expect.stringContaining('at most 30 messages a second')]])
+    })
+
+    it('should say nothing while the scene stays within its allowance', async () => {
+      emitFromEachBus(60)
+
+      expect(console.error).not.toHaveBeenCalled()
+    })
+  })
 })

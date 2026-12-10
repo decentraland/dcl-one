@@ -130,6 +130,10 @@ impl SceneTopicRouter<'_, '_> {
         self.traffic.filtered_inbound += 1;
     }
 
+    pub(crate) fn record_rate_limited(&mut self) {
+        self.traffic.rate_limited += 1;
+    }
+
     pub(crate) fn drop_topic_message(&mut self) {
         self.traffic.received += 1;
         self.traffic.receive_dropped += 1;
@@ -168,6 +172,7 @@ fn scene_topics_command(
                 "filteredInboundCrdt": traffic.filtered_inbound,
                 "filteredOutboundCrdt": traffic.filtered_outbound,
                 "invalidMessages": traffic.invalid,
+                "rateLimitedStrings": traffic.rate_limited,
                 "binaryPayloadLimit": dcl_types::MAX_BINARY_MESSAGE_BYTES,
                 "unavailable": {"room": "No scene room", "running": "No scene room"},
             })

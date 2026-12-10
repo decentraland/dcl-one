@@ -2,6 +2,7 @@ import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
 import { spawn } from 'child_process'
 import {
+  multiplayerServerOnDemand,
   spawnAuthServer,
   startMultiplayerServer,
   waitForServerReady
@@ -381,5 +382,35 @@ describe('multiplayer-server', () => {
         expect(logged()).toContain('is not ready after 1s')
       })
     })
+  })
+})
+
+describe('when the preview starts the multiplayer server on demand', () => {
+  let spawnServer: jest.Mock<Promise<boolean>, []>
+  let server: ReturnType<typeof multiplayerServerOnDemand>
+
+  beforeEach(() => {
+    spawnServer = jest.fn(() => Promise.resolve(true))
+    server = multiplayerServerOnDemand(spawnServer)
+  })
+
+  it('should not start a server for a scene that needs none', () => {
+    server.start(false)
+    expect(spawnServer).not.toHaveBeenCalled()
+    expect(server.ready()).toBeUndefined()
+  })
+
+  it('should start the server once a later build needs it', async () => {
+    server.start(false)
+    server.start(true)
+    expect(spawnServer).toHaveBeenCalledTimes(1)
+    await expect(server.ready()).resolves.toBe(true)
+  })
+
+  it('should keep the one server through the builds that follow', () => {
+    server.start(true)
+    server.start(false)
+    server.start(true)
+    expect(spawnServer).toHaveBeenCalledTimes(1)
   })
 })

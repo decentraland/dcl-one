@@ -6,6 +6,7 @@ import i18next from 'i18next'
 
 import type { CliComponents } from '../../components'
 import { getBaseCoords, getFiles, getValidSceneJson, validateFilesSizes } from '../../logic/scene-validations'
+import type { SceneWithMultiplayer } from '../../logic/scene-validations'
 import { declareArgs } from '../../logic/args'
 import { CliError } from '../../logic/error'
 import { printProgressInfo, printSuccess } from '../../logic/beautiful-logs'
@@ -210,6 +211,9 @@ export async function main(options: Options): Promise<ProgrammaticDeployResult |
       { ...options, args: { '--dir': projectRoot, '--watch': false, '--production': true, _: [] } },
       project
     )
+    // sceneJson was read before the build, which decides whether the scene needs its server.
+    const built: SceneWithMultiplayer = project.scene
+    Object.assign(sceneJson, { authoritativeMultiplayer: built.authoritativeMultiplayer })
   }
 
   // Obtain list of files to deploy

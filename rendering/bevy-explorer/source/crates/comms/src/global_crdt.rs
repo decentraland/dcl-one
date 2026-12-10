@@ -91,6 +91,7 @@ pub struct DiscardPlayerUpdates(pub bool);
 impl Plugin for GlobalCrdtPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DiscardPlayerUpdates>();
+        app.init_resource::<Time<Real>>();
 
         // the shared context: the client's single player view, which every transport and
         // scene resolves to unless a room-specific context exists for its hash. An
@@ -1440,6 +1441,9 @@ fn resolve_remote_anim(
 pub struct SceneMessageBus<'w, 's> {
     string_senders: Local<'s, HashMap<String, RpcEventSender>>,
     binary_senders: Local<'s, HashMap<String, RpcStreamSender<(String, Vec<u8>)>>>,
+    string_limits: Local<'s, crate::scene_messages::StringLimits>,
+    // real time: a slow frame still refills what its seconds are worth
+    time: Res<'w, Time<Real>>,
     scene_rooms: SceneRooms<'w, 's>,
     scene_topics: SceneTopicRouter<'w, 's>,
     realm: Res<'w, common::structs::CurrentRealm>,
@@ -1508,15 +1512,27 @@ impl SceneMessageBus<'_, '_> {
 
         match comms_type {
             CommsMessageType::String => {
-                if let Some(sender) = self.string_senders.get(&scene.scene_id) {
-                    let _ = sender.send(
-                        json!({
-                            "message": String::from_utf8(scene.data).unwrap_or_default(),
-                            "sender": address,
-                        })
-                        .to_string(),
-                    );
+                let Some(sender) = self.string_senders.get(&scene.scene_id) else {
+                    return;
+                };
+                // the scene's server is trusted; players are not
+                if !authoritative
+                    && !self.string_limits.allows(
+                        &scene.scene_id,
+                        &address,
+                        self.time.elapsed_secs_f64(),
+                    )
+                {
+                    self.scene_topics.record_rate_limited();
+                    return;
                 }
+                let _ = sender.send(
+                    json!({
+                        "message": String::from_utf8(scene.data).unwrap_or_default(),
+                        "sender": address,
+                    })
+                    .to_string(),
+                );
             }
             CommsMessageType::Binary => {
                 if let Some(sender) = self.binary_senders.get(&scene.scene_id) {
@@ -1917,6 +1933,7 @@ mod tests {
     fn presence_app() -> (App, Entity) {
         let mut app = App::new();
         app.init_resource::<Time>();
+        app.init_resource::<Time<Real>>();
         app.init_resource::<DiscardPlayerUpdates>();
         app.init_resource::<common::structs::PreviewMode>();
         app.add_event::<RpcCallEvent>();
@@ -2079,6 +2096,88 @@ mod tests {
             ("presentation-bot:session".to_owned(), frame[1..].to_vec())
         );
         assert!(bus_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_players_strings_are_limited_and_the_servers_are_not() {
+        use crate::scene_rooms::test_support::spawn_client_room;
+        let (mut app, context) = presence_app();
+        let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
+        let (loud, quiet) = (Address::repeat_byte(0xab), Address::repeat_byte(0xcd));
+        for peer in [loud, quiet] {
+            queue_joined(&mut app, context, room, peer);
+        }
+        app.update();
+        let (mut bus_rx, _topics_rx) = subscribe_scene(&mut app, "bafyscene");
+        let mut heard = |app: &mut App, sender: String| {
+            app.update();
+            std::iter::from_fn(|| bus_rx.try_recv().ok())
+                .filter(|event| {
+                    serde_json::from_str::<serde_json::Value>(event).unwrap()["sender"] == sender
+                })
+                .count()
+        };
+        let string = || vec![1, b'h', b'i'];
+
+        for _ in 0..130 {
+            queue_scene_message(&mut app, context, room, loud, string());
+        }
+        assert_eq!(heard(&mut app, format!("{loud:#x}")), 120);
+        queue_scene_message(&mut app, context, room, quiet, string());
+        assert_eq!(heard(&mut app, format!("{quiet:#x}")), 1);
+        for _ in 0..130 {
+            queue_presenter_message(
+                &app,
+                context,
+                room,
+                "authoritative-server",
+                "bafyscene",
+                string(),
+            );
+        }
+        assert_eq!(heard(&mut app, "authoritative-server".to_owned()), 130);
+
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_secs(1));
+        for _ in 0..130 {
+            queue_scene_message(&mut app, context, room, loud, string());
+        }
+        assert_eq!(heard(&mut app, format!("{loud:#x}")), 60);
+        assert_eq!(
+            app.world()
+                .resource::<crate::scene_messages::SceneMessageTraffic>()
+                .rate_limited,
+            80
+        );
+    }
+
+    #[test]
+    fn strings_for_a_scene_nobody_listens_to_use_no_allowance() {
+        use crate::scene_rooms::test_support::spawn_client_room;
+        let (mut app, context) = presence_app();
+        let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
+        let peer = Address::repeat_byte(0xab);
+        queue_joined(&mut app, context, room, peer);
+        app.update();
+
+        for _ in 0..130 {
+            queue_scene_message(&mut app, context, room, peer, vec![1, b'h', b'i']);
+        }
+        app.update();
+        let (mut bus_rx, _topics_rx) = subscribe_scene(&mut app, "bafyscene");
+        for _ in 0..130 {
+            queue_scene_message(&mut app, context, room, peer, vec![1, b'h', b'i']);
+        }
+        app.update();
+
+        assert_eq!(std::iter::from_fn(|| bus_rx.try_recv().ok()).count(), 120);
+        assert_eq!(
+            app.world()
+                .resource::<crate::scene_messages::SceneMessageTraffic>()
+                .rate_limited,
+            10
+        );
     }
 
     #[test]
