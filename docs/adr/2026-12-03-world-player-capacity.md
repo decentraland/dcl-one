@@ -65,7 +65,9 @@ allow its last token lifetime, verification leeway, final second and occupancy
 sample age to elapse. With five-minute tokens and synchronized clocks this is
 six minutes and six seconds. If either the reservation store or occupancy
 observation is unavailable, admission returns a retryable refusal.
-Public presence continues to report observed participants.
+Public presence continues to report observed participants. Capacity is resource
+accounting, not online status: who is online is decided by Pulse (see
+[Pulse is the online authority](2026-12-10-pulse-is-the-online-authority.md)).
 
 A current ban refuses reissuance. A kick ends a session. LiveKit can still accept an unexpired JWT, so a
 moderation action alone cannot release an unobserved grant safely. Retiring
