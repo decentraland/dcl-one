@@ -295,6 +295,7 @@
       "owners": [],
       "paths": [
         "/library/wearable-validator/",
+        "/services/wearable-validator/",
         "/.github/workflows/wearable-validator.yml"
       ]
     },

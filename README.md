@@ -13,6 +13,7 @@ conformance capture corpus and internal docs stay in the private repository.
 | Path | Contents |
 | --- | --- |
 | `services/catalyst/` | Rust workspace: the `catalyst` binary (APIs, content, comms, worlds, shop, social) |
+| `services/wearable-validator/` | The wearable validator's review job: TypeScript, claims the builder's validation requests ([ADR](docs/adr/2026-12-10-wearable-validator-in-dcl-one.md)) |
 | `apps/sites/` | Web sites |
 | `apps/dcl-scene-cli/` | The scene SDK toolchain (`dcl-scene-cli`) |
 | `apps/creator-hub/` | Creator Hub desktop: pnpm workspace with the Electron app, `@dcl/inspector` and `@dcl/asset-packs` ([ADR](docs/adr/2026-11-09-creator-hub-in-dcl-one.md)) |
