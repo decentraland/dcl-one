@@ -81,12 +81,13 @@ doc="${CATALYST_TEST_DOC_SHARD:-$index}"
 same=$(cut -f1,2 "$logs/binaries" | LC_ALL=C sort | LC_ALL=C uniq -d)
 [ -z "$same" ] || { echo "catalyst-test: two test binaries have one source file and kind: $same" >&2; exit 1; }
 # The cut reads the list, recorded times and n. Socket groups are assigned first, then other
-# binaries, longest first within each phase. The cost models four concurrent binaries followed
-# by the socket phase. Each node_* and sockets_* group is spread across shards.
+# binaries, longest first within each phase. The cost models two effective concurrent slots
+# followed by the socket phase and any shard-pinned provisioned/doc extras. Each node_* and
+# sockets_* group is spread across shards.
 # A binary without a time keeps the round-robin place
 # (every n-th from the i-th) and runs first, as it may be long.
 LC_ALL=C sort "$logs/binaries" | python3 -c '
-import heapq, re, sys
+import heapq, os, re, sys
 index, total, recorded, slices_of = int(sys.argv[1]), int(sys.argv[2]), {}, {}
 for line in open(sys.argv[3], encoding="utf-8"):
     if line.strip() and not line.startswith("#"):
@@ -119,8 +120,14 @@ time = lambda row: row[3]
 socket = lambda row: re.search("/sockets_[^/]*$", row[2]) is not None
 group = lambda row: row[4]
 order = lambda shard: sorted(shard, key=lambda row: (time(row) is not None, -(time(row) or 0)))
+extra = [0] * total
+if total > 1:
+    for env_name, secs in (("CATALYST_TEST_PROVISIONED_SHARD", 115), ("CATALYST_TEST_DOC_SHARD", 60)):
+        val = os.environ.get(env_name, "")
+        if val.isdigit() and 1 <= int(val) <= total:
+            extra[int(val) - 1] += secs
 SLOTS = 2  # effective concurrent slots on 4-core runners (each binary runs 4 test threads + shared Postgres)
-def cost(shard):
+def cost(shard, shard_index):
     slots = [0] * SLOTS
     work = 0
     for row in order(shard):
@@ -128,7 +135,8 @@ def cost(shard):
             duration = time(row) or 0
             work += duration
             heapq.heappush(slots, heapq.heappop(slots) + duration)
-    return (max(slots) + sum(time(row) or 0 for row in shard if socket(row)), work)
+    overhead = extra[shard_index]
+    return (max(slots) + sum(time(row) or 0 for row in shard if socket(row)) + overhead, work + overhead)
 missing = sorted({row[0] for row in rows if time(row) is None})
 if missing:
     print("catalyst-test: no recorded time, cut round-robin (refresh tooling/catalyst-test-durations.tsv): "
@@ -137,10 +145,10 @@ shards = [[] for _ in range(total)]
 for number, row in enumerate(rows):
     if time(row) is None:
         shards[number % total].append(row)
-# Reserve the serial socket phase before filling the four concurrent slots.
+# Reserve the serial socket phase before filling the two effective concurrent slots.
 for row in sorted((row for row in rows if time(row) is not None), key=lambda row: (not socket(row), -time(row))):
     taken = [sum(group(other) == group(row) for other in shard) if group(row) else 0 for shard in shards]
-    best = min((i for i in range(total) if taken[i] == min(taken)), key=lambda i: (cost(shards[i] + [row]), i))
+    best = min((i for i in range(total) if taken[i] == min(taken)), key=lambda i: (cost(shards[i] + [row], i), i))
     shards[best].append(row)
 for row in order(shards[index - 1]):
     print(row[2])

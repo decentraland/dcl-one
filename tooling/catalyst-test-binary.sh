@@ -77,8 +77,16 @@ selected = sorted(names)[part - 1 :: total]
 if not selected:
     print("test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s")
     sys.exit(0)
-if sum(len(n) + 1 for n in selected) > 196608:
-    sys.exit(f"catalyst-test: slice {part}/{total} of {binary} exceeds arg budget; increase slices in tooling/catalyst-test-durations.tsv")
+argv = [binary, "--exact", *selected]
+arg_bytes = sum(len(a.encode("utf-8")) + 1 + 8 for a in argv) + 8
+env_bytes = sum(len(k.encode("utf-8")) + len(v.encode("utf-8")) + 2 + 8 for k, v in os.environ.items()) + 8
+try:
+    sys_arg_max = os.sysconf("SC_ARG_MAX")
+except (AttributeError, OSError, ValueError):
+    sys_arg_max = 262144
+budget = min(196608, max(32768, sys_arg_max - env_bytes - 16384))
+if arg_bytes > budget:
+    sys.exit(f"catalyst-test: slice {part}/{total} of {binary} exceeds arg budget ({arg_bytes} > {budget}); increase slices in tooling/catalyst-test-durations.tsv")
 os.execv(binary, [binary, "--exact", *selected])
 ' "$binary" "$slice_part" "$slice_total" > "$log" 2>&1 &
 fi

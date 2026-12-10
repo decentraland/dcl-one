@@ -992,14 +992,14 @@ class InventoryTests(unittest.TestCase):
                 code, _, _ = cut_lines(rows, "1/3", bad_table)
                 self.assertNotEqual(code, 0)
 
-        # The checked-in tooling/catalyst-test-durations.tsv slices shop/src/lib.rs across 3 shards cleanly.
+        # The checked-in tooling/catalyst-test-durations.tsv slices shop/src/lib.rs into 2 slices across 3 shards cleanly.
         real_table = (ROOT / "tooling/catalyst-test-durations.tsv").read_text()
         self.assertIn("shop/src/lib.rs\tlib\t", real_table)
         shards = [cut_lines(rows, f"{index}/3", real_table) for index in (1, 2, 3)]
         self.assertEqual([c for c, _, _ in shards], [0, 0, 0])
         shop_slices = [line for _, lines, _ in shards for line in lines if line.startswith("/deps/catalyst_shop\tslice=")]
-        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/3" for p in range(1, 4)])
-        self.assertEqual([sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards], [1, 1, 1])
+        self.assertEqual(sorted(shop_slices), [f"/deps/catalyst_shop\tslice={p}/2" for p in range(1, 3)])
+        self.assertEqual(sorted(sum(line.startswith("/deps/catalyst_shop\tslice=") for line in lines) for _, lines, _ in shards), [0, 1, 1])
 
     def test_binary_runner_slices_partition_all_tests_disjointly_and_fail_closed(self):
         with tempfile.TemporaryDirectory(prefix="sliced-binary-") as temporary:

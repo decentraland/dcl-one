@@ -344,7 +344,7 @@ TEST_SCRIPT = [
     'if time(row) is None:',
     'shards[number % total].append(row)',
     'for row in sorted((row for row in rows if time(row) is not None), key=lambda row: (not socket(row), -time(row))):',
-    'best = min((i for i in range(total) if taken[i] == min(taken)), key=lambda i: (cost(shards[i] + [row]), i))',
+    'best = min((i for i in range(total) if taken[i] == min(taken)), key=lambda i: (cost(shards[i] + [row], i), i))',
     'shards[best].append(row)',
     'for row in order(shards[index - 1]):',
     'print(row[2])',

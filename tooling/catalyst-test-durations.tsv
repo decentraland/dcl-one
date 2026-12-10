@@ -76,7 +76,7 @@ scene-supervisor/src/lib.rs	lib	1
 scene-supervisor/src/main.rs	bin	0
 scene-supervisor/tests/pod.rs	test	13
 shared/src/lib.rs	lib	5
-shop/src/lib.rs	lib	676	3
+shop/src/lib.rs	lib	676	2
 social/src/lib.rs	lib	182
 src/lib.rs	lib	54
 src/main.rs	bin	5
