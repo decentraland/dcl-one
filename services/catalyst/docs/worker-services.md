@@ -9,8 +9,8 @@ pod, or when its capacity scales apart from the API's. The first is `catalyst pr
 
 A builder reads every rule; a reviewer reads the review section and the sections its walk selects,
 with the headings as the index. Each rule carries its reason, so it holds for a worker that does other
-work. **Pass** is what a reviewer checks; *Example* cites the first worker only where its code shows
-the rule. The **host class** is the kind of machine the pods run on: processor architecture, cores,
+work. **Pass** is what a reviewer checks; *Example* cites existing code or a section that shows the
+rule, in the first worker where it can. The **host class** is the kind of machine the pods run on: processor architecture, cores,
 and whether it has a GPU. Settle 7.1, 9.2 and the placement half of 9.3 through the
 [design feasibility gate](../../../docs/design-feasibility.md) before building.
 
@@ -26,7 +26,8 @@ the diff's file list:
 - section 13, when what ships changes: the image, the schema, settings or endpoints;
 - rule 14.1, when the diff adds or changes a sentence that states behaviour;
 - rule 14.2, at the first review and after a base merge;
-- a documentation-only diff: rule 14.1 alone.
+- a documentation-only diff: rule 14.1, rule 14.2 at the first review, and each section whose
+  workload or decision-record text it changes.
 
 Nothing else is walked, and rules outside the walk are not listed. For each rule walked, read first the
 evidence the pull request states for it (the implementer gives it per rule), and open code
@@ -131,10 +132,10 @@ to the user, who decides; an unresolved gap is not approval.
   listener ([one health endpoint per process](../../../docs/adr/2026-11-24-serve-readiness.md#one-health-endpoint-per-process)),
   setting each readiness flag only where the code reaches that dependency. Start the listener first; a
   dependency that is down, the database included, is reported as not ready, and start-up exits only on
-  a configuration error or a schema-version mismatch (13.2). Liveness depends on nothing outside the
-  process. **Pass:** tests: a job that never reaches the dependency leaves readiness unchanged, and a
-  worker started with the database down answers not ready instead of exiting; the liveness handler
-  reads nothing outside the process.
+  a configuration error or a schema mismatch (`DATABASE.md` *Bootstrap, schema versions and local
+  writes*). Liveness depends on nothing outside the process. **Pass:** tests: a job that never reaches
+  the dependency leaves readiness unchanged, and a worker started with the database down answers not
+  ready instead of exiting; the liveness handler reads nothing outside the process.
 - **5.3 Load what `serve` loads.** For each concern shared with `serve` (storage settings, content
   policies such as a denylist, identity and peer URLs, secrets, pool size, ports), the worker loads the
   same values, or the difference is intended, logged at start when it turns a feature off, and set in
@@ -144,9 +145,10 @@ to the user, who decides; an unresolved gap is not approval.
 ## 6. An external process the worker runs
 
 - **6.1 Write the exit contract by the caller's action:** done, input refused (counts), a dependency
-  failed and may pass later (uncounted retry); anything else is a crash. Write it on both sides, map
-  every code in one function with a table test, test how per-item results combine, and merge a
-  contract change in the process before the worker that relies on it. **Pass:** both sides' tests pin
+  failed and may pass later (uncounted retry). Outputs completed before the exit are kept whatever the
+  code; a code outside the contract with nothing produced is a crash. Write it on both sides, decide
+  in one function with a table test, test how per-item results combine, and merge a contract change
+  in the process before the worker that relies on it. **Pass:** both sides' tests pin
   the numbers. *Example:* `fault_of` in `render.rs`.
 - **6.2 Retry blips inside the process,** from an explicit list (for HTTP, for example: 5xx except 501,
   408, 425, 429, connection and body errors); a failure that recurs identically on every run is
@@ -179,7 +181,7 @@ to the user, who decides; an unresolved gap is not approval.
   reuses outputs reuses one only when it reads back, and hashes every input that changes it, a missing
   value encoded distinctly, with a version raised when the hash or the output changes. **Pass:** the
   decision record states the lifetime; the provenance column exists; tests cover an unreadable output
-  and a missing input. *Example:* `RENDER_VERSION` in `worker.rs`.
+  and a missing input.
 - **7.4 Retire every row.** Size retention against the worst-case enqueue rate, repeat its predicates in
   the outer `DELETE` so it spares a row just reopened, and give every status and priority a rule,
   claims whose lease ended long ago with no worker left included. **Pass:** the workload section has a
@@ -227,10 +229,11 @@ to the user, who decides; an unresolved gap is not approval.
   worst-case queue and run time on the host class, and its first wait outlasts any failure memory below
   it. **Pass:** the PR gives each consumer's retry window beside the measured worst case, and each
   window is the longer; each other user of the changed code is built and tested.
-- **10.2 Mark "not yet" answers `no-store`.** Every answer for an output not produced yet, and every
-  error, carries `Cache-Control: no-store`, verified through the real CDN after deploy: a CDN rule can
-  override the origin. **Pass:** a test per answer reads the header; the deployment proof (13.1) shows
-  the CDN passing it. *Example:* `images.rs`.
+- **10.2 Mark "not yet" answers `no-store`.** Every answer that can change once the work is done or a
+  dependency recovers (not produced yet, unavailable, a transient failure) carries
+  `Cache-Control: no-store`; a permanent refusal may be cached. Verify it through the real CDN after
+  deploy: a CDN rule can override the origin. **Pass:** a test per answer reads the header; the
+  deployment proof (13.1) shows the CDN passing it. *Example:* `images.rs`.
 
 ## 11. Checks
 
