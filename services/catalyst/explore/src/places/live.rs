@@ -10,7 +10,8 @@
 //! for an unknown answer), at most 16 lookups in flight; without comms the
 //! answer is `null` ("unknown"), never an empty room. Comms reads the
 //! participants only of rooms one shared `ListRooms` lists, whatever count it
-//! reports; while that listing fails the answer is unknown.
+//! reports; when that listing or a listed room's read fails the answer is
+//! unknown.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

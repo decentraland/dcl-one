@@ -9,7 +9,7 @@ read LiveKit itself; the gatekeeper reads it and says so when it cannot. Ownersh
 because the presence archive reads it that way.
 
 Explore's live counts (`CommsState::live_participants`) read only rooms one shared `ListRooms`
-lists, and are unknown while that listing fails.
+lists, and are unknown when that listing or a listed room's read fails.
 
 ## Why
 
@@ -85,8 +85,9 @@ The wallets in the room of scene `sceneId` (the entity hash) in `realm`.
 - A listed room's participants are read with `ListParticipants`. With psrpc participant reads
   on, that read goes to the node hosting the room; for a room no node hosts it waits for the
   psrpc timeout (about 3 s) and answers `503 {"code": "unavailable", "msg": "no response from
-  servers"}`, which is an error. This happens for a room LiveKit's store still lists after its
-  node stopped without closing it, and the gatekeeper logs a warning for it.
+  servers"}`, which is an error. This happens for an orphaned room, which LiveKit's store still
+  lists after its node stopped without closing it; the gatekeeper logs a warning for it, and
+  presence recovery re-homes it ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)), after which its roster answers again.
   `200 {"participants": []}`, and `404 {"code": "not_found", "msg": "requested room does not
   exist"}` from a room closing between the two calls, are empty. Every other non-2xx is an
   error, any other 404 included. A 2xx without the `participants` array, or with a duplicate
@@ -136,7 +137,7 @@ The gatekeeper error envelope, `{"error": "<label or message>", "message"?: "...
 Every 503 carries `Retry-After: 1`.
 
 The list makes one LiveKit call, and the roster one or two (`ListRooms`, then
-`ListParticipants` for a listed room), under the gatekeeper's 5 s admin deadline. The
+`ListParticipants` for a listed room), each under the gatekeeper's 5 s admin deadline. The
 controller's 5 s client timeout covers the whole request, so it usually fires first; either
 way the controller gets an error, never an empty room.
 

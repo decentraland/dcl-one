@@ -67,10 +67,15 @@ the player report routes under the gatekeeper's own mount (the intake is the
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants`: reads only rooms one shared `ListRooms` (kept 3 s) lists, whatever count it reports, and is unknown while that listing fails | explore live counts, the presence archive |
+| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants`: reads only rooms one shared `ListRooms` (kept 3 s, a failure too) lists, whatever count it reports, and is unknown when that listing or a listed room's read fails. A room created after a listing reads empty for up to about 33 s (the 3 s listing plus Explore's 30 s cache) | explore live counts |
+| `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
+
+Known gap: `handlers::participants` (the presence archive and `GET /scene-participants`) does not
+ask `ListRooms` first, so a read of a room no node hosts still waits about 3 s for LiveKit's 503,
+and it answers that failure as an empty room.
 
 ## Placement
 
@@ -643,10 +648,13 @@ sorted complete current view keep their exact predecessors until reseeding; abse
 old wallets can still retire to free capacity.
 
 Fenced recovery first asks LiveKit whether the wallet already holds its island room:
-`ListRooms` names the room, and only a listed room's participant is read. A room whose node
-stopped without closing it stays listed, and its read answers 503 after about 3 s. A failed read delays that wallet's next reconciliation 10 s, then 20 s, then 30 s for
-each further failure, well inside the realm row's 90 s lapse; a successful read or a new
-desire resets the delay. The failure is logged with LiveKit's status.
+`ListRooms` names the room, and only a listed room's participant is read. An orphaned room,
+left listed by a node that stopped without closing it, answers that read 503 after about 3 s
+until presence recovery re-homes it ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)). The listing and the read together are cut at
+4 s, inside the 10 s recovery budget. A failed or cut read delays that wallet's next
+reconciliation 10 s, then 20 s, then 30 s for each further failure, well inside the realm row's
+90 s lapse; a successful read or a new desire resets the delay, and a read begun before a new
+desire sets none. The failure is logged with LiveKit's status.
 
 Discovery runs as a cooperative future inside the existing subscriber job. It
 retains one complete bounded target vector and rotates through 128-target batches,

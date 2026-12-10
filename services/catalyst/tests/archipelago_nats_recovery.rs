@@ -529,9 +529,7 @@ impl ControlledLivekit {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (url, task) = catalyst::shared::livekit::test_support::serve(app).await;
         Self {
             url,
             removals,

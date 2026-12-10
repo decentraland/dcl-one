@@ -66,6 +66,8 @@ struct FakeGateway {
     holds_calls: AtomicUsize,
     /// The LiveKit status every island occupant read fails with while set.
     occupant_error: Mutex<Option<u16>>,
+    /// Island occupant reads never answer while set, as a stalled LiveKit.
+    occupant_stalled: AtomicBool,
     mint_parked: AtomicBool,
     mint_pause: Mutex<Option<Arc<Notify>>>,
     mint_entered: Notify,
@@ -201,6 +203,9 @@ impl ClusterGateway for FakeGateway {
         room: &str,
         wallet: &str,
     ) -> Result<IslandOccupant, OccupantError> {
+        if self.occupant_stalled.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
         if let Some(status) = *self.occupant_error.lock() {
             return Err(crate::gatekeeper::livekit::RoomServiceError::Status(status).into());
         }
@@ -831,7 +836,7 @@ impl AssignmentFence for OccupantReports {
         self.inner.lock_realm(wallet, session).await
     }
 
-    fn selected_occupant_failed(&self, _wallet: &str) {
+    fn selected_occupant_failed(&self, _wallet: &str, _generation: Option<u64>) {
         self.reports.lock().push(false);
     }
 
@@ -875,6 +880,30 @@ async fn fenced_occupant_reads_report_each_outcome_and_log_a_failure() {
     assert_eq!(authority.reports.lock().first(), Some(&false));
     assert!(authority.reports.lock()[1..].iter().all(|read| *read));
     assert!(authority.reports.lock().len() > 1);
+}
+
+/// A stalled occupant read ends at its own deadline, inside the recovery budget, as a reported
+/// failure.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_fenced_occupant_read_is_reported_failed_before_the_recovery_deadline() {
+    let authority = Arc::new(OccupantReports {
+        inner: FakeAssignmentFence {
+            owner_session: SESSION_A.into(),
+            previous: Some("island-current".into()),
+            previous_expires_at: Some(1),
+            commits: Arc::new(Mutex::new(Vec::new())),
+            commit_error: false,
+        },
+        reports: Mutex::new(Vec::new()),
+    });
+    let h = harness_with_fence(config(), Some(authority.clone()));
+    h.snapshot(WALLET, "current", SESSION_A);
+    h.gateway.occupant_stalled.store(true, Ordering::Relaxed);
+    let started = tokio::time::Instant::now();
+    h.connect(WALLET, SESSION_A).await;
+    assert!(started.elapsed() < Duration::from_millis(config().recovery_deadline_ms));
+    assert!(h.gateway.minted().is_empty());
+    assert_eq!(*authority.reports.lock(), vec![false]);
 }
 
 #[tokio::test]

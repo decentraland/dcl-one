@@ -32,6 +32,7 @@ pub struct FakeLivekit {
     pub participants_reply: Mutex<Option<Reply>>,
     /// Never answer, as a LiveKit that accepted the call and stalled.
     pub hang: AtomicBool,
+    /// Every call as (method, room); `ListRooms` names its filter, or `""`.
     calls: Mutex<Vec<(String, String)>>,
 }
 
@@ -56,11 +57,6 @@ impl FakeLivekit {
     fn roster(&self, room: &str) -> Option<Vec<Value>> {
         let roster = self.rosters.lock().get(room).cloned();
         roster.or_else(|| self.host_every_room.load(Ordering::Relaxed).then(Vec::new))
-    }
-
-    /// Every call as (method, room); `ListRooms` names its filter, or `""`.
-    pub fn calls(&self) -> Vec<(String, String)> {
-        self.calls.lock().clone()
     }
 
     /// The methods called, in order.

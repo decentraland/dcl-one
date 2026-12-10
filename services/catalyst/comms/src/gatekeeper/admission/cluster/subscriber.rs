@@ -78,10 +78,17 @@ impl GatewayError {
     }
 }
 
-/// A failed island occupant read. Both sources display only a status or failure class, which is
+/// Bounds a fenced recovery's island occupant read (`ListRooms`, then `GetParticipant`) inside
+/// the 10 s recovery budget, so a slow LiveKit ends as a reported failure. A healthy read takes
+/// well under a second and a room no node answers for 503s after about 3 s.
+const OCCUPANT_READ_DEADLINE: Duration = Duration::from_secs(4);
+
+/// A failed island occupant read. Every variant displays only a status or failure class, which is
 /// safe to log.
 #[derive(Debug, thiserror::Error)]
 pub enum OccupantError {
+    #[error("island occupant read timed out")]
+    Deadline,
     #[error(transparent)]
     Livekit(#[from] crate::gatekeeper::livekit::RoomServiceError),
     #[error(transparent)]
@@ -1611,11 +1618,20 @@ impl ClusterSubscriber {
         wallet: &str,
         room: &str,
     ) -> Option<IslandOccupant> {
-        let occupant = self.gateway.island_occupant(room, wallet).await;
+        let generation = self
+            .assignment_fence
+            .as_ref()
+            .and_then(|authority| authority.selected_occupant_generation(wallet));
+        let occupant = tokio::time::timeout(
+            OCCUPANT_READ_DEADLINE,
+            self.gateway.island_occupant(room, wallet),
+        )
+        .await
+        .unwrap_or(Err(OccupantError::Deadline));
         if let Some(authority) = &self.assignment_fence {
             match &occupant {
                 Ok(_) => authority.selected_occupant_read(wallet),
-                Err(_) => authority.selected_occupant_failed(wallet),
+                Err(_) => authority.selected_occupant_failed(wallet, generation),
             }
         }
         match occupant {

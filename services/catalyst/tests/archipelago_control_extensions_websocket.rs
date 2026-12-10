@@ -581,9 +581,7 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
         "/twirp/livekit.RoomService/RemoveParticipant",
         post(|| async { Json(serde_json::json!({})) }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let media_url = format!("http://{}", listener.local_addr().unwrap());
-    let media_task = tokio::spawn(async move { axum::serve(listener, media).await.unwrap() });
+    let (media_url, media_task) = catalyst::shared::livekit::test_support::serve(media).await;
     let mut gatekeeper = Arc::try_unwrap(archipelago::gatekeeper_with_livekit(
         None,
         archipelago::configured_livekit(&media_url),

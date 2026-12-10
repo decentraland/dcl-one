@@ -427,8 +427,8 @@ impl CommsState {
     /// `/scene-participants` (a Genesis scene by its pointer in realm `main`,
     /// a world by its room), `None` without LiveKit or when no scene stands at
     /// the pointer (the old route's 400/404, which the places client read as
-    /// unknown, as while `ListRooms` fails). A room [`Self::listed_rooms`] does not list is
-    /// empty without a call.
+    /// unknown). A room [`Self::listed_rooms`] does not list is empty without a call; a failed
+    /// listing, or a failed read of a listed room, is unknown.
     pub async fn live_participants(&self, world: bool, key: &str) -> Option<Vec<String>> {
         if !self.livekit.configured {
             return None;
@@ -448,27 +448,52 @@ impl CommsState {
         }
         let answer = self.room_service().list_participants(&room).await;
         crate::gatekeeper::livekit::warn_if_unanswered(&room, &answer);
-        let identities: Vec<String> = match answer {
-            Ok(participants) => participants.into_iter().map(|p| p.identity).collect(),
-            Err(error) => {
-                tracing::debug!(%error, %room, "ListParticipants failed; answering an empty roster");
-                Vec::new()
+        match answer {
+            Ok(participants) => {
+                let identities: Vec<String> =
+                    participants.into_iter().map(|p| p.identity).collect();
+                Some(wallet_addresses(&identities))
             }
-        };
-        Some(wallet_addresses(&identities))
+            Err(error) => {
+                tracing::debug!(%error, %room, "ListParticipants failed; the roster is unknown");
+                None
+            }
+        }
     }
 
-    /// Every room `ListRooms` lists, shared for [`LISTED_ROOMS_TTL`]; `None` on failure.
+    /// Every room `ListRooms` lists, shared for [`LISTED_ROOMS_TTL`]; a failure, `None`, is kept
+    /// as long, so a LiveKit that is down is not listed in full on every request.
     async fn listed_rooms(&self) -> Option<std::sync::Arc<std::collections::HashSet<String>>> {
-        self.listed_rooms
+        let Ok(rooms) = self
+            .listed_rooms
             .get_or_fetch_shared((), || async {
-                let rooms = self.room_service().list_rooms().await.map_err(|error| {
-                    tracing::debug!(%error, "ListRooms failed; live rosters are unknown");
-                })?;
-                Ok::<_, ()>(std::sync::Arc::new(rooms.into_iter().collect()))
+                // `room_counts` refuses a 200 without the `rooms` array.
+                let listed = self.room_service().room_counts().await;
+                let failing = listed.is_err();
+                let was_failing = self
+                    .listing_failing
+                    .swap(failing, std::sync::atomic::Ordering::Relaxed);
+                Ok::<_, std::convert::Infallible>(match listed {
+                    Ok(counts) => {
+                        if was_failing {
+                            tracing::info!("ListRooms answers again; live rosters are known");
+                        }
+                        Some(std::sync::Arc::new(
+                            counts.into_iter().map(|(room, _)| room).collect(),
+                        ))
+                    }
+                    Err(error) if !was_failing => {
+                        tracing::warn!(%error, "ListRooms failed; live rosters are unknown until it answers");
+                        None
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "ListRooms still fails");
+                        None
+                    }
+                })
             })
-            .await
-            .ok()
+            .await;
+        rooms
     }
 }
 

@@ -277,8 +277,13 @@ pub trait AssignmentFence: Send + Sync {
     fn selected_maintenance_urgent(&self, _wallet: &str) -> bool {
         false
     }
-    /// A failed island occupant read: the wallet's next maintenance pass waits longer.
-    fn selected_occupant_failed(&self, _wallet: &str) {}
+    /// The wallet's desire, taken before an island occupant read.
+    fn selected_occupant_generation(&self, _wallet: &str) -> Option<u64> {
+        None
+    }
+    /// A failed island occupant read begun at `generation`: the wallet's next maintenance pass
+    /// waits longer, unless a new desire came since.
+    fn selected_occupant_failed(&self, _wallet: &str, _generation: Option<u64>) {}
     /// A completed island occupant read: maintenance returns to its usual pace.
     fn selected_occupant_read(&self, _wallet: &str) {}
     fn observe_selected_hint(
@@ -675,16 +680,25 @@ impl AssignmentFence for PgAssignmentFence {
             state.owned.is_some() || state.attempt.is_some()
         })
     }
-    fn selected_occupant_failed(&self, wallet: &str) {
+    fn selected_occupant_generation(&self, wallet: &str) -> Option<u64> {
+        let slot = self.selected.lock().get(wallet).cloned()?;
+        let generation = slot.desired.lock().generation;
+        Some(generation)
+    }
+    fn selected_occupant_failed(&self, wallet: &str, generation: Option<u64>) {
         let Some(slot) = self.selected.lock().get(wallet).cloned() else {
             return;
         };
+        // `retry_at` before `desired`, as the reconciliation batch takes them.
+        let mut retry_at = slot.retry_at.lock();
+        if generation != Some(slot.desired.lock().generation) {
+            return;
+        }
         let failures = slot
             .occupant_failures
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .saturating_add(1);
         let wait = occupant_backoff(failures);
-        let mut retry_at = slot.retry_at.lock();
         *retry_at = (*retry_at).max(tokio::time::Instant::now() + wait);
     }
     fn selected_occupant_read(&self, wallet: &str) {
@@ -2072,8 +2086,9 @@ mod tests {
         assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
         tokio::time::advance(Duration::from_secs(5)).await;
         assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
+        let generation = fence.selected_occupant_generation(wallet);
         for wait in [10, 20, 30, 30] {
-            fence.selected_occupant_failed(wallet);
+            fence.selected_occupant_failed(wallet, generation);
             tokio::time::advance(Duration::from_secs(wait - 1)).await;
             assert!(
                 fence
@@ -2086,14 +2101,14 @@ mod tests {
             assert_eq!(fence.selected_reconciliation_batch(128, 128).await, due);
         }
         fence.selected_occupant_read(wallet);
-        fence.selected_occupant_failed(wallet);
+        fence.selected_occupant_failed(wallet, generation);
         tokio::time::advance(Duration::from_secs(10)).await;
         assert_eq!(
             fence.selected_reconciliation_batch(128, 128).await,
             due,
             "a completed read restarts the pace"
         );
-        fence.selected_occupant_failed(wallet);
+        fence.selected_occupant_failed(wallet, generation);
         fence.observe_selected_hint(
             wallet,
             &PeerClusterChange {
@@ -2105,6 +2120,20 @@ mod tests {
             fence.selected_reconciliation_batch(128, 128).await,
             due,
             "a new desire is due at once"
+        );
+        assert_eq!(
+            fence.selected.lock()[wallet]
+                .occupant_failures
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        // A read begun before the new desire fails late: the usual 5 s pace, no backoff.
+        fence.selected_occupant_failed(wallet, generation);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(
+            fence.selected_reconciliation_batch(128, 128).await,
+            due,
+            "a late failure from an older desire"
         );
         assert_eq!(
             fence.selected.lock()[wallet]
