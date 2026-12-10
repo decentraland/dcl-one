@@ -86,7 +86,6 @@ jobs:
           test -x "$toolchain/rustc"
           echo "$toolchain" >> "$GITHUB_PATH"
       - name: Restore the Rust dependency cache
-        id: deps
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           # Only the Nix rustc enters the key; see development.yml.
@@ -96,25 +95,9 @@ jobs:
           shared-key: cast-presenter-${{ hashFiles('flake.lock') }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
           cache-on-failure: true
-      - name: Check whether the dependency cache restored an entry
-        id: deps-restored
-        run: |
-          if [ -d services/catalyst/target-cast-presenter/debug/deps ]; then restored=true; else restored=false; fi
-          echo "restored=$restored" >> "$GITHUB_OUTPUT"
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.deps-restored.outputs.restored == 'true' }}
-          cache-version: dcl-cast-presenter-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Run the presenter's tests with the real cast-bot and livekit-server
         # --include-ignored runs the LiveKit test the Development workflow's shards leave out.
-        env:
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
         run: |
-          status=0
           nix develop .#ci --no-update-lock-file --command \
             cargo test --manifest-path services/catalyst/Cargo.toml --locked -p catalyst-comms --lib cast_presenter:: \
-            -- --include-ignored --nocapture || status=$?
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
-          exit "$status"
+            -- --include-ignored --nocapture

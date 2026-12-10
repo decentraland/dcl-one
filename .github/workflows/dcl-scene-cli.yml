@@ -49,37 +49,13 @@ jobs:
         run: python3 apps/bevy-explorer/prepare-native-cache.py
       # The crate builds and caches under the services/catalyst workspace's target.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: deps
         with:
           workspaces: services/catalyst -> target
           key: dcl-scene-cli-linux
           save-if: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1' }}
-      - name: Check whether the dependency cache restored an entry
-        id: deps-restored
-        run: |
-          if [ -d services/catalyst/target/release/deps ]; then restored=true; else restored=false; fi
-          echo "restored=$restored" >> "$GITHUB_OUTPUT"
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.deps-restored.outputs.restored == 'true' }}
-          cache-version: dcl-scene-cli-${{ runner.os }}-${{ runner.arch }}-v1
       - name: Build dcl-scene-cli
         working-directory: services/catalyst
-        env:
-          CARGO_INCREMENTAL: '0'
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! cargo build --release --locked -p dcl-scene-cli; then
-            if [ -n "${RUSTC_WRAPPER:-}" ]; then
-              export RUSTC_WRAPPER=
-              cargo build --release --locked -p dcl-scene-cli
-            else
-              exit 1
-            fi
-          fi
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
+        run: cargo build --release --locked -p dcl-scene-cli
       - name: Check the executable starts
         run: services/catalyst/target/release/dcl-scene-cli --version
       # Kept 90 days, so the newest build of main stays downloadable.

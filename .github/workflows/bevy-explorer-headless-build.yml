@@ -91,18 +91,6 @@ jobs:
           done
       - name: Restore the path dependencies' cached file times
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
-      - name: Check whether the dependency cache restored an entry
-        id: deps-restored
-        shell: bash
-        run: |
-          if [ -d "target/${{ matrix.target }}/release/deps" ] || [ -d target/release/deps ]; then restored=true; else restored=false; fi
-          echo "restored=$restored" >> "$GITHUB_OUTPUT"
-      - name: Set up optional compiler cache
-        id: compiler-cache
-        uses: ./.github/actions/setup-sccache
-        with:
-          enabled: ${{ steps.deps-restored.outputs.restored == 'true' }}
-          cache-version: dcl-bevy-headless-pkg-${{ matrix.platform }}-v1
       - name: Take the scene runtime from its job
         uses: ./.github/actions/bevy-explorer-scene-runtime
         with:
@@ -110,19 +98,7 @@ jobs:
       - name: Build the local headless app
         # below the job limit on the optional row: a step limit fails the job, the job limit cancels it
         timeout-minutes: ${{ matrix.platform == 'linux-arm64' && 130 || 100 }}
-        env:
-          CARGO_INCREMENTAL: '0'
-          RUSTC_WRAPPER: ${{ steps.compiler-cache.outputs.ready == 'true' && 'sccache' || '' }}
-        run: |
-          if ! python ../../../apps/bevy-explorer/build-headless.py --target ${{ matrix.target }} --scene-runtime-cache ../../../.cache/scene-runtime; then
-            if [ -n "${RUSTC_WRAPPER:-}" ]; then
-              export RUSTC_WRAPPER=
-              python ../../../apps/bevy-explorer/build-headless.py --target ${{ matrix.target }} --scene-runtime-cache ../../../.cache/scene-runtime
-            else
-              exit 1
-            fi
-          fi
-          [ "${{ steps.compiler-cache.outputs.ready }}" != true ] || sccache --show-stats || true
+        run: python ../../../apps/bevy-explorer/build-headless.py --target ${{ matrix.target }} --scene-runtime-cache ../../../.cache/scene-runtime
       - name: Record the path dependencies' file times for the cache
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Stamp snapshot version

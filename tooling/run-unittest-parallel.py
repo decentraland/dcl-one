@@ -19,24 +19,40 @@ RAN_RE = re.compile(r'^Ran (\d+) tests? in ([0-9.]+)s$', re.M)
 
 
 def discover_files(start_dir, patterns):
-    directory = Path(start_dir)
+    directory = Path(start_dir).resolve()
     if not directory.is_dir():
         raise ValueError(f'Test directory not found: {directory}')
-    entries = sorted(p for p in directory.iterdir() if p.is_file())
+    entries = []
+    for root, dirs, files in os.walk(directory):
+        # Match unittest discover: skip cache/hidden dirs and only recurse into packages.
+        dirs[:] = sorted(
+            d for d in dirs
+            if not d.startswith('.') and d != '__pycache__' and (Path(root) / d / '__init__.py').is_file()
+        )
+        for name in sorted(files):
+            path = Path(root) / name
+            if path.is_file():
+                entries.append(path)
     selected = {}
     for pattern in patterns:
         matched = [p for p in entries if fnmatch.fnmatch(p.name, pattern)]
         if not matched:
             raise ValueError(f'Pattern {pattern!r} matched no files in {directory}')
         for path in matched:
-            selected[path.name] = path
+            rel = path.relative_to(directory).as_posix()
+            selected[rel] = path
     # Schedule larger test files first to minimize tail latency without a duration table.
-    return sorted(selected.values(), key=lambda p: (-p.stat().st_size, p.name))
+    return sorted(selected.values(), key=lambda p: (-p.stat().st_size, p.relative_to(directory).as_posix()))
 
 
 def run_one(start_dir, path, verbose):
+    directory = Path(start_dir).resolve()
+    rel = path.relative_to(directory).as_posix()
     started = time.monotonic()
-    cmd = [sys.executable, '-m', 'unittest', 'discover', '-s', str(start_dir), '-p', path.name]
+    cmd = [
+        sys.executable, '-m', 'unittest', 'discover',
+        '-s', str(path.parent), '-t', str(directory), '-p', path.name,
+    ]
     if verbose:
         cmd.append('-v')
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -45,7 +61,7 @@ def run_one(start_dir, path, verbose):
     matches = RAN_RE.findall(output)
     count = int(matches[-1][0]) if matches else 0
     ok = proc.returncode == 0 and count > 0
-    return path.name, ok, proc.returncode, count, elapsed, output
+    return rel, ok, proc.returncode, count, elapsed, output
 
 
 def main(argv=None):
