@@ -1813,7 +1813,9 @@ floor never remove a file a content deployment commits: the history prune
 and content's partial-upload cleanup, which deletes up to 20 expired
 uploads' `content.pending_deployments` rows and unlinks the files they wrote
 (`pending_deployment_files.written`) that no reference names in one
-transaction under the exclusive lock. It reads the world scenes' content
+transaction under the exclusive lock; an upload whose files one hold did not
+all settle keeps its row and clears `written` on those it settled, so the next
+run starts from the rest. It reads the world scenes' content
 lists before taking the lock and, under it, only the rows written since; a
 lock still busy after 30 s ends the run, and uploads that wrote no file go
 without it. An upload a newer deployment overtook is released the same way

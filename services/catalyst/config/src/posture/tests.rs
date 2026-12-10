@@ -35,6 +35,29 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
     Config::parse_env_with_flags_for_tests(all, flags).unwrap()
 }
 
+#[test]
+fn worlds_mirror_filters_are_opt_in() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let defaults = parsed(&[db, (ENV, "mirror")]).worlds_content;
+    assert!(defaults.worlds_content_mirror_scheduled_names.is_empty());
+    assert!(!defaults.worlds_content_mirror_public_only);
+    let configured = parsed(&[
+        db,
+        (ENV, "mirror"),
+        (
+            "WORLDS_CONTENT_MIRROR_SCHEDULED_NAMES",
+            "a.dcl.eth,b.dcl.eth",
+        ),
+        ("WORLDS_CONTENT_MIRROR_PUBLIC_ONLY", "true"),
+    ])
+    .worlds_content;
+    assert_eq!(
+        configured.worlds_content_mirror_scheduled_names,
+        "a.dcl.eth,b.dcl.eth"
+    );
+    assert!(configured.worlds_content_mirror_public_only);
+}
+
 /// The posture expands from the environment before the arguments are
 /// parsed. A command-line override that hands a network back to the mirror
 /// after the posture took it as owned (its mirror left off; on mainnet its

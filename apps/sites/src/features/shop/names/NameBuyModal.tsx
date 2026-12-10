@@ -10,6 +10,7 @@ import { useNavigate } from "react-router";
 import { Alert, Button, CartItem, DclLogo, GeneralExternalLink, GeneralVerified, InputWebCreatorTools, JumpInCTA, Modal, PaymentOption, ProgressBar, ShopNameCardArt } from "@dcl/one-ui";
 import type { UnityCreditPack } from "@catalyst-api/credits/UnityCreditPack";
 import { isShopApiError } from "@shop/api/client";
+import { CARD_CLOSED, cardRefusal, decodeCardPurchases, type CardPurchases } from "@shop/credits/credits";
 import { type ShopClient } from "@shop/api/shop";
 import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, creditsFloor, formatMana, usdCents, type ManaWei } from "@shop/model/money";
@@ -97,6 +98,9 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   // after the latest one. A first read that fails stays "fresh": with no figure shown, the server decides.
   const [balanceRead, setBalanceRead] = useState<"fresh" | "stale" | "failed">("fresh");
   const balanceReads = useRef(0);
+  // The node's card switch, from the same read (`cardPurchases`): off, no Credits are offered for sale
+  // here, and a note says why. Unknown until the read lands.
+  const [card, setCard] = useState<CardPurchases | undefined>(undefined);
   const credits = useResource(
     wallet.account
       ? (signal) => {
@@ -104,7 +108,10 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           const latest = () => !signal.aborted && read === balanceReads.current;
           return client.credits.balance(wallet.account!, { signal }).then(
             (r) => {
-              if (latest()) setBalanceRead("fresh");
+              if (latest()) {
+                setBalanceRead("fresh");
+                setCard(decodeCardPurchases(r.cardPurchases));
+              }
               return usdCents(Number(r.usd?.balanceCents ?? 0));
             },
             (e: unknown) => {
@@ -116,6 +123,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       : null,
     [wallet.account, client],
   );
+  const cardClosed = card === "paused" ? card : null;
   const readBalanceAgain = () => {
     balanceReads.current += 1;
     setBalanceRead("stale");
@@ -423,6 +431,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         {outageText("credits", creditsState.missing)}
       </Alert>
     ) : null,
+    noFunds && cardClosed && !iapMode ? (
+      <Alert key="card" tone="info" data-testid="namebuy-card-closed">
+        {CARD_CLOSED[cardClosed]}
+      </Alert>
+    ) : null,
   ].filter((note) => note !== null);
 
   const steps = (
@@ -565,7 +578,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
         <Button size="lg" viewport="responsive" variant="secondary" onClick={onClose}>
           Cancel
         </Button>
-        {noFunds && !iapMode ? (
+        {noFunds && !iapMode && !cardClosed ? (
           <Button ref={buyCreditsRef} size="lg" viewport="responsive" onClick={() => setPhase("topUp")}>
             Buy Credits
           </Button>
@@ -699,7 +712,9 @@ function TopUp({
       }
     } catch (e) {
       setOrderedFor(null);
-      if (!(e instanceof ReviewEndedError)) setError("We couldn't start the Credits checkout. Nothing was charged; please try again.");
+      const refused = cardRefusal(e);
+      if (refused) setError(CARD_CLOSED[refused]);
+      else if (!(e instanceof ReviewEndedError)) setError("We couldn't start the Credits checkout. Nothing was charged; please try again.");
       setBusy(false);
     }
   };
