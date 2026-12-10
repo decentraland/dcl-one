@@ -58,12 +58,13 @@ pub async fn assign(
         return Ok(None);
     }
     lock_worlds(conn, std::slice::from_ref(&world.to_string())).await?;
-    // The world's active parcels against this footprint as a hash semi-join:
-    // `parcels && $2` compares each footprint element by element with this
-    // one, and a world can hold tens of thousands of parcels, all under the
-    // locks taken above.
+    // A world can hold tens of thousands of active parcels, and this runs
+    // under the locks taken above, so its parcels are probed against this
+    // footprint as a hash semi-join. `FOR UPDATE` cannot take `DISTINCT`,
+    // hence `identity IN (…)`, bounded to the world's active rows on both
+    // sides so that a generic plan cannot read other worlds.
     let overlapped: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT identity FROM explore.world_scene_place WHERE identity IN ( \
+        "SELECT identity FROM explore.world_scene_place WHERE world_name = $1 AND active AND identity IN ( \
            SELECT p.identity FROM explore.world_scene_place p CROSS JOIN LATERAL unnest(p.parcels) AS x(parcel) \
            WHERE p.world_name = $1 AND p.active AND x.parcel IN (SELECT unnest($2::text[]))) \
          ORDER BY identity FOR UPDATE",
