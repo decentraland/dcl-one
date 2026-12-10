@@ -109,7 +109,7 @@ export function EmotesWheel({
             <span className={styles.title}>EMOTES</span>
             <span className={styles.customise}>Customise [E]</span>
             <span id={hintId} className={styles.hint}>
-              Hold <b>[b+num]</b> to run an emote while the wheel is closed
+              Press <b>[num]</b> to play a slot's emote
             </span>
           </span>
         </button>

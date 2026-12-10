@@ -2,8 +2,8 @@
 // BackpackEmotesTests (emote-wheel.test.ts, backpack-emotes.test.ts): the wheel showing what the
 // Backpack assigned, and an emote played from B and a digit. The Backpack lists its slots as
 // `<slot> <emote or None>` (backpack.ts emoteSlots); the wheel names them `Emote slot <n>` with
-// `: <emote>` when one is set (emote-wheel.test.ts), and its hint reads "Hold [b+num] to run an
-// emote while the wheel is closed".
+// `: <emote>` when one is set (emote-wheel.test.ts), and its hint reads "Press [num] to play a
+// slot's emote".
 //
 // | Suite case   | Here                                                                                | Class   |
 // | Wheel        | B opens the wheel; each of its ten slots names the emote the Backpack's slot holds   | Port    |

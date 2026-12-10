@@ -38,7 +38,7 @@ describe('emotes wheel slot play', () => {
     render(<EmotesWheel emotes={s.emotes} onCustomise={onCustomise} />)
     const centre = screen.getByRole('button', { name: 'Customise [E]' })
     expect(centre).toContainElement(screen.getByText('EMOTES'))
-    expect(centre).toHaveAccessibleDescription(/while the wheel is closed/)
+    expect(centre).toHaveAccessibleDescription("Press [num] to play a slot's emote")
     expect(centre).toHaveAttribute('data-ui-sound', 'press') // the pointer crosses it between slots: no highlight
     fireEvent.click(screen.getByText('EMOTES')) // anywhere in the centre, not only its label
     expect(onCustomise).toHaveBeenCalledTimes(1)
