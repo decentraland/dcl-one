@@ -355,6 +355,26 @@
     margin-left: auto;
   }
 
+  /* priceStatus: a status in the price's place (Not for sale, Sold out), in body/xs-strong and Text/Secondary as the
+     web shop-card's not-for-sale label is grey and small. It keeps to the tags' row while its longest word fits beside
+     them, taking the room left and wrapping in it (two lines as tall as the tag beside the widest labels); a word that
+     can't fit there ("unavailable" beside LEGENDARY) takes the status to its own line under them, as an amount does.
+     The tags keep their width, so the status never runs into them. */
+  .meta[data-price-status] > .tags {
+    flex: none;
+  }
+
+  .meta[data-price-status] > .price {
+    flex: 1 1 0;
+    justify-content: flex-end;
+    min-width: min-content;
+    color: var(--dcl-text-secondary);
+    font-size: var(--dcl-font-size-body-xs);
+    font-weight: 600;
+    line-height: 1.1;
+    text-align: right;
+  }
+
   /* The price leads the row (the NAMEs card has no tags before it). */
   .meta[data-price-align='start'] {
     justify-content: flex-start;
@@ -490,9 +510,22 @@
     height: 100%;
   }
 
+  /* flapSize="large": the design's size=large CategoryFlap at any width, as the in-world Shop's explorer-shop-card
+     (Figma DCL-ONE Design System 17087:98111) draws it: about 74px, its 26px glyph 6.7px from the corner. */
+  .card[data-flap='large'] .flap {
+    width: 74.47px;
+    height: 74.2px;
+    padding: 6.7px 0 0 6.7px;
+  }
+
+  .card[data-flap='large'] .flapIcon {
+    width: 26px;
+    height: 26px;
+  }
+
   /* The web shop-card's category flap is the design's size=large one on desktop: about 74px, its glyph 26px at
      6.7px from the corner. Up to 720px wide it keeps the regular 45px flap with a 16px glyph, as the thumbnails
-     shrink (the in-world card always does). */
+     shrink (the in-world card asks for its own size, flapSize). */
   @media (min-width: 721px) {
     .catalogue .flap {
       width: 74.47px;
@@ -767,40 +800,42 @@
     }
   }
 
+  /* 6px inside the thumbnail's top right, as the discount badge sits 6px inside its bottom left. */
   .favoriteSlot {
     position: absolute;
-    top: 4.75px;
-    right: 4.75px;
+    top: 6px;
+    right: 6px;
     z-index: 4;
   }
+  /* The design system's favorite-counter, light/sm (a card's): a 24px White pill holding a 16px heart and the count in
+     label/tag Black, space/4 apart and 6px in (space/6 has no token); Pearl on hover, and the heart filled in the
+     brand's ruby once saved. With no count it is the heart alone, in a 24px circle. */
   .favorite {
+    composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
+
     position: relative;
     display: inline-flex;
+    box-sizing: border-box;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: var(--dcl-space-4);
     min-width: 24px;
     height: 24px;
     padding: 0;
     border: 0;
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--dcl-neutrals-white) 85%, transparent);
-    color: var(--dcl-neutrals-onix);
-    font-family: inherit;
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-neutrals-white);
+    color: var(--dcl-neutrals-black);
     cursor: pointer;
     transition:
       opacity 140ms ease,
-      transform 140ms ease,
       background 140ms ease;
   }
   .favorite[data-count] {
-    padding: 0 7px 0 5px;
+    padding: 0 6px;
   }
   .favorite[data-on] svg {
     color: var(--dcl-brand-ruby);
-  }
-  .favorite svg {
-    margin-top: 2px;
   }
   .favorite::after {
     content: '';
@@ -809,10 +844,6 @@
     border-radius: 50%;
   }
   .favoriteCount {
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 1;
-    color: var(--dcl-neutrals-onix);
     font-variant-numeric: tabular-nums;
   }
   @media (hover: hover) {
@@ -825,14 +856,7 @@
       opacity: 1;
     }
     .favorite:hover {
-      background: var(--dcl-neutrals-white);
-      transform: scale(1.12);
+      background: var(--dcl-neutrals-pearl);
     }
-    .favorite:hover svg {
-      color: var(--dcl-brand-ruby);
-    }
-  }
-  .favorite:active {
-    transform: scale(0.94);
   }
 }

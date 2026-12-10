@@ -39,6 +39,8 @@ export type InputFieldProps = Omit<
   allowPasswordReveal?: boolean
   revealLabel?: string
   hideLabel?: string
+  /** `false` hides a number field's native increment and decrement arrows, for amounts typed by hand. */
+  steppers?: boolean
 }
 
 export function InputField({
@@ -57,6 +59,7 @@ export function InputField({
   allowPasswordReveal = false,
   revealLabel = 'Show password',
   hideLabel = 'Hide password',
+  steppers = true,
   type = 'text',
   id,
   className,
@@ -107,6 +110,10 @@ export function InputField({
   const messageIds = fieldMessageIds(inputId, { description, error, counter, hint })
   const { descriptionId, errorId, counterId, hintId } = messageIds
   const suffixId = suffix?.trim() ? `${inputId}-suffix` : undefined
+  // A field the caller marks invalid without a message of its own (a pair refused together, whose message sits
+  // under both) still draws the invalid border, as the shared select and textarea do.
+  const ariaInvalid = nativeInput['aria-invalid']
+  const invalid = !!errorId || Boolean(ariaInvalid && ariaInvalid !== 'false')
   const ids =
     [describedBy, descriptionId, errorId, suffixId, counterId, hintId].filter(Boolean).join(' ') ||
     undefined
@@ -127,7 +134,7 @@ export function InputField({
       <div className={styles.fieldRow}>
         <div
           className={surface === 'web' ? `${styles.field} ${styles.webField}` : styles.field}
-          data-invalid={!!errorId || undefined}
+          data-invalid={invalid || undefined}
         >
           {hasRenderableContent(leadingIcon) ? (
             <span className={styles.icon} aria-hidden="true">
@@ -142,6 +149,7 @@ export function InputField({
             aria-invalid={errorId ? true : nativeInput['aria-invalid']}
             aria-describedby={ids}
             className={styles.input}
+            data-steppers={steppers ? undefined : 'hidden'}
           />
           {suffixId ? (
             <span id={suffixId} className={styles.suffix}>

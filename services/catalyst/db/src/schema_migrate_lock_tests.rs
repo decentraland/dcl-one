@@ -3,7 +3,6 @@
 //! on sleeps, before they start the sessions they time.
 
 use super::*;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A database with the full layout and the tables `ul.a`, `ul.b`, `ul.x`
@@ -83,11 +82,7 @@ async fn timed(pool: &PgPool, sql: &str, lock_ms: u64) -> Result<Duration, Strin
             tx.commit().await.unwrap();
             Ok(started.elapsed())
         }
-        Err(e) => Err(e
-            .as_database_error()
-            .and_then(|d| d.code())
-            .map(|c| c.into_owned())
-            .unwrap_or_else(|| e.to_string())),
+        Err(e) => Err(sqlstate(&e).unwrap_or_else(|| e.to_string())),
     }
 }
 
@@ -130,10 +125,17 @@ fn waits_without(waited: &str, mode: &str, other: &str) -> String {
     )
 }
 
-/// The server's `deadlock_timeout`, in milliseconds.
+/// The server's `deadlock_timeout`, in milliseconds, pinned to
+/// PostgreSQL's default: the bounds these tests compute from it assume 1 s,
+/// so another value fails here instead of silently moving them.
 async fn server_dt(pool: &PgPool) -> u64 {
     let mut conn = pool.acquire().await.unwrap();
-    deadlock_timeout_ms(&mut conn).await.unwrap()
+    let dt = deadlock_timeout_ms(&mut conn).await.unwrap();
+    assert_eq!(
+        dt, 1_000,
+        "these tests' bounds assume deadlock_timeout = 1s; the server has {dt} ms"
+    );
+    dt
 }
 
 /// `tables` resolved and merged as the run builds its set.
@@ -355,26 +357,6 @@ async fn a_table_absent_at_the_start_stays_out_of_the_set() {
     db.drop().await;
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Captured {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
 /// A failed attempt on an ACCESS EXCLUSIVE table names its readers:
 /// the warning lists the reader's pid, its AccessShareLock and its kind.
 #[tokio::test(flavor = "current_thread")]
@@ -383,14 +365,7 @@ async fn a_failed_attempt_names_the_readers_of_the_table() {
         return;
     };
     let pool = db.pool.clone();
-    let logs = Captured::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
+    let (logs, _capture) = crate::test_logs::capture();
     let (holder, holder_pid) = holding(&pool, "SELECT count(*) FROM ul.a").await;
     let run = spawn_migrate(
         &pool,
@@ -400,13 +375,17 @@ async fn a_failed_attempt_names_the_readers_of_the_table() {
         )]),
     );
     let failed = "the up-front table lock wasn't granted";
-    tokio::time::timeout(Duration::from_secs(30), async {
+    let logged = tokio::time::timeout(Duration::from_secs(30), async {
         while !logs.text().contains(failed) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
-    .await
-    .expect("a failed attempt is logged");
+    .await;
+    if logged.is_err() {
+        // Whether the run had stopped before an attempt, or attempted unseen.
+        let run = tokio::time::timeout(Duration::from_secs(5), run).await;
+        panic!("no failed attempt was logged; the run: {run:?}");
+    }
     holder.commit().await.unwrap();
     run.await.unwrap().unwrap();
     let text = logs.text();
@@ -456,7 +435,7 @@ async fn the_holders_are_this_databases_sessions() {
         .await
         .unwrap()
         .iter()
-        .map(|h| h.pid)
+        .filter_map(|h| h.pid)
         .collect();
     tx.rollback().await.unwrap();
     assert_eq!(
@@ -467,6 +446,58 @@ async fn the_holders_are_this_databases_sessions() {
     local.rollback().await.unwrap();
     elsewhere.rollback().await.unwrap();
     other.drop().await;
+    db.drop().await;
+}
+
+/// The holders report reads `pg_stat_activity` afresh. PostgreSQL keeps one
+/// copy of it per transaction, taken at the first read: a session that
+/// connected after the run's first read and took its lock then had no row
+/// in that copy, and read as a hidden session (joined inner, as not there
+/// at all).
+#[tokio::test(flavor = "current_thread")]
+async fn the_holders_report_sees_a_session_that_came_after_its_first_read() {
+    let Some(db) = fixture("uh-fresh").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let mut tx = pool.begin().await.unwrap();
+    let _: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let options = pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .application_name("late-holder");
+    let mut late = <sqlx::PgConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    let late_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut late)
+        .await
+        .unwrap();
+    sqlx::raw_sql("BEGIN; SELECT count(*) FROM ul.a")
+        .execute(&mut late)
+        .await
+        .unwrap();
+    let rows = table_holders(&mut tx, "ul.a", TableLock::AccessExclusive)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    <sqlx::PgConnection as sqlx::Connection>::close(late)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            rows[0].pid,
+            rows[0].application.as_str(),
+            rows[0].backend_type.as_deref()
+        ),
+        (Some(late_pid), "late-holder", Some("client backend")),
+        "{rows:?}"
+    );
     db.drop().await;
 }
 
@@ -608,11 +639,7 @@ async fn a_statement_the_set_misses_waits_at_most_the_bound() {
     .await
     .expect("the guard bounds the wait")
     .expect_err("the reader outlasts the bound");
-    assert_eq!(
-        err.as_database_error().and_then(|d| d.code()).as_deref(),
-        Some("55P03"),
-        "{err:?}"
-    );
+    assert_eq!(sqlstate(&err).as_deref(), Some("55P03"), "{err:?}");
     assert!(
         started.elapsed() >= Duration::from_millis(4_500),
         "{:?}",
@@ -642,7 +669,8 @@ fn render(targets: &[LockTarget]) -> String {
 /// The table and mode every statement of every step of this binary
 /// locks, as [`lock_targets`] reads it, one line per statement in order
 /// (`-` for none: the backfills and the functions). A new step adds its
-/// lines here; a statement form `lock_targets` doesn't match doesn't compile.
+/// lines here. A statement form `lock_targets` doesn't match reads as `-`,
+/// and the strict upgrade tests then report the locks it really takes.
 #[test]
 fn main_steps_lock_these_tables() {
     let linted = lint_steps(&parse_steps(crate::MIGRATIONS_SQL)).unwrap();
@@ -684,8 +712,8 @@ fn an_attempt_waits_at_most_its_budget() {
 }
 
 /// Each `LOCK` waits for what is left of the
-/// attempt: with a 2 s budget over two tables, a holder of the first that
-/// ends 1.2 s into our wait still lets the first attempt succeed (a 1 s
+/// attempt: with a 4 s budget over two tables, a holder of the first that
+/// ends 2.6 s into our wait still lets the first attempt succeed (a 2 s
 /// share would have timed out).
 #[tokio::test]
 async fn each_lock_waits_for_what_is_left_of_the_attempt() {
@@ -698,7 +726,7 @@ async fn each_lock_waits_for_what_is_left_of_the_attempt() {
     let run = spawn_lock_up_front(
         &pool,
         &[("ul.a", AE), ("ul.b", AE)],
-        2_000,
+        4_000,
         dt,
         cancellable_worker,
     );
@@ -708,7 +736,9 @@ async fn each_lock_waits_for_what_is_left_of_the_attempt() {
         "our attempt waiting for ul.a",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    // Past a per-lock share of the budget (2 s for two tables) by 600 ms,
+    // and 1.4 s short of the whole budget.
+    tokio::time::sleep(Duration::from_millis(2_600)).await;
     holder.commit().await.unwrap();
     let attempts = run.await.unwrap().unwrap();
     assert_eq!(attempts.len(), 1, "{attempts:?}");
@@ -781,9 +811,360 @@ async fn a_table_is_locked_once_in_the_strongest_mode_its_steps_need() {
     db.drop().await;
 }
 
+/// The set the run predicts for `migrations`, as (table, mode).
+async fn predicted(pool: &PgPool, migrations: &str) -> Vec<(String, TableLock)> {
+    let linted = lint_steps(&parse_steps(migrations)).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let set = up_front_set(&mut tx, linted.iter().flat_map(|(_, s)| s))
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    set.into_iter().map(|l| (l.name, l.lock)).collect()
+}
+
+/// One step drops the CHECK `x_c_check` on `x`, the next adds a foreign
+/// key of the same name on `x` referencing `a`. The add is predicted as the
+/// drop leaves the constraints, so it runs and `a` is in the set; read from
+/// the start-of-run catalog it was predicted skipped, and the strict run
+/// failed on `a`'s lock.
+#[tokio::test]
+async fn a_constraint_dropped_then_added_again_is_predicted_to_run() {
+    let Some(db) = fixture("uf-readd").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let migrations = steps(&[
+        (
+            "9361_drop_check",
+            "ALTER TABLE ul.x DROP CONSTRAINT IF EXISTS x_c_check;",
+        ),
+        (
+            "9362_add_fk",
+            "ALTER TABLE ul.x ADD CONSTRAINT x_c_check FOREIGN KEY (id) REFERENCES ul.a (id);",
+        ),
+    ]);
+    assert_eq!(
+        predicted(&pool, &migrations).await,
+        [("ul.x".to_owned(), AE), ("ul.a".to_owned(), SRE)]
+    );
+    let done = migrate(&pool, crate::SCHEMA_SQL, &migrations)
+        .await
+        .unwrap();
+    assert_eq!(done.exclusive_lock_tables, ["ul.x", "ul.a"]);
+    let kind: String = sqlx::query_scalar(
+        "SELECT contype::text FROM pg_constraint \
+         WHERE conrelid = 'ul.x'::regclass AND conname = 'x_c_check'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kind, "f");
+    db.drop().await;
+}
+
+/// One step adds a foreign key from `c` to `t`, a later one drops it. The
+/// drop is predicted as the add leaves the constraints, so both tables are
+/// in the set in ACCESS EXCLUSIVE, the mode the drop takes; read from the
+/// start-of-run catalog the drop resolved to nothing, and the strict run
+/// failed on the upgrade from SHARE ROW EXCLUSIVE.
+#[tokio::test]
+async fn a_constraint_added_then_dropped_is_predicted_with_both_tables() {
+    let Some(db) = fixture("uf-adddrop").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let migrations = steps(&[
+        (
+            "9363_add_fk",
+            "ALTER TABLE ul.c ADD CONSTRAINT c_t_fk FOREIGN KEY (t_id) REFERENCES ul.t (id);",
+        ),
+        (
+            "9364_drop_fk",
+            "ALTER TABLE ul.c DROP CONSTRAINT IF EXISTS c_t_fk;",
+        ),
+    ]);
+    assert_eq!(
+        predicted(&pool, &migrations).await,
+        [("ul.c".to_owned(), AE), ("ul.t".to_owned(), AE)]
+    );
+    let done = migrate(&pool, crate::SCHEMA_SQL, &migrations)
+        .await
+        .unwrap();
+    assert_eq!(done.exclusive_lock_tables, ["ul.c", "ul.t"]);
+    assert!(!has_constraint(&pool, "ul.c", "c_t_fk").await);
+    db.drop().await;
+}
+
+/// The set locks each table alone (`LOCK TABLE ONLY`): a reader of an
+/// inheritance child of a table in the set doesn't hold the attempt up, and
+/// the child is left unlocked. Without ONLY the lock recursed into the
+/// child and waited a budget of its own there.
+#[tokio::test]
+async fn the_set_locks_a_parent_without_its_children() {
+    let Some(db) = fixture("uf-only").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    sqlx::raw_sql("CREATE TABLE ul.a_child () INHERITS (ul.a)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (holder, _) = holding(&pool, "SELECT count(*) FROM ONLY ul.a_child").await;
+    let mut tx = pool.begin().await.unwrap();
+    let set = set_of(&mut tx, &[("ul.a", AE)]).await;
+    let dt = server_dt(&pool).await;
+    let attempts = lock_up_front(
+        &mut tx,
+        &set,
+        attempt_budget_ms(set.len(), dt),
+        dt,
+        &cancellable_worker,
+    )
+    .await
+    .unwrap();
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    let child: Vec<String> = sqlx::query_scalar(
+        "SELECT mode FROM pg_locks WHERE pid = pg_backend_pid() \
+           AND locktype = 'relation' AND relation = 'ul.a_child'::regclass",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert!(child.is_empty(), "{child:?}");
+    tx.rollback().await.unwrap();
+    holder.commit().await.unwrap();
+    db.drop().await;
+}
+
+/// A prepared transaction holds its locks with no session: never a worker
+/// to cancel, so a conflicting one rules the probe out, even read as a
+/// server process; the report names its gid and what ends it.
+#[test]
+fn a_prepared_transaction_rules_the_probe_out_and_is_named_by_its_gid() {
+    let prepared = Holder {
+        pid: None,
+        prepared: Some("deploy-42".into()),
+        application: "-".into(),
+        mode: "ShareUpdateExclusiveLock".into(),
+        age: "00:05:00".into(),
+        backend_type: None,
+        server_process: true,
+        wraparound: None,
+    };
+    assert!(!cancellable_worker(&prepared));
+    let worker = row(
+        1,
+        "ShareUpdateExclusiveLock",
+        Some("autovacuum worker"),
+        true,
+    );
+    assert!(probe_wanted(
+        std::slice::from_ref(&worker),
+        &cancellable_worker
+    ));
+    assert!(!probe_wanted(
+        &[worker, prepared.clone()],
+        &cancellable_worker
+    ));
+    let text = prepared.to_string();
+    assert!(
+        text.contains("prepared transaction 'deploy-42' ShareUpdateExclusiveLock")
+            && text.contains("ROLLBACK PREPARED 'deploy-42'"),
+        "{text}"
+    );
+}
+
+/// A prepared transaction holding a table of the set is one of its holders:
+/// its lock has no pid in `pg_locks`, so the report keeps it (no inner join
+/// to the sessions, no `<>` on the pid), finds its gid, and the attempts'
+/// log names it; it never takes the probe. The server needs
+/// `max_prepared_transactions` above 0: tooling/dev.py starts the test
+/// cluster with 2. A server with 0 skips the test, except in CI.
+#[tokio::test(flavor = "current_thread")]
+async fn a_prepared_transaction_is_reported_by_its_gid() {
+    let Some(db) = fixture("uf-prepared").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let max: String = sqlx::query_scalar("SHOW max_prepared_transactions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    if max == "0" {
+        assert_ne!(
+            std::env::var("GITHUB_ACTIONS").as_deref(),
+            Ok("true"),
+            "tooling/dev.py starts the test cluster with max_prepared_transactions=2"
+        );
+        eprintln!("skipping: max_prepared_transactions = 0");
+        db.drop().await;
+        return;
+    }
+    let (logs, _capture) = crate::test_logs::capture();
+    // A gid is server-wide; the scratch database's name is unique.
+    let gid: String = sqlx::query_scalar("SELECT 'uf-prepared-' || current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    for sql in [
+        "BEGIN".to_owned(),
+        "LOCK TABLE ul.b IN SHARE UPDATE EXCLUSIVE MODE".to_owned(),
+        format!("PREPARE TRANSACTION '{gid}'"),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    drop(conn);
+    // Everything that can fail runs in a task of its own, so that the
+    // rollback below always runs; the asserts come after it.
+    let holders = {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            let mut tx = pool.begin().await.unwrap();
+            let rows = table_holders(&mut tx, "ul.b", AE).await.unwrap();
+            tx.rollback().await.unwrap();
+            rows
+        })
+        .await
+    };
+    let attempts = tokio::time::timeout(
+        Duration::from_secs(30),
+        spawn_lock_up_front(&pool, &[("ul.b", AE)], 100, 1_000, cancellable_worker),
+    )
+    .await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("ROLLBACK PREPARED '{gid}'")))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let holders = holders.expect("the holders are read");
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    let held = &holders[0];
+    assert_eq!(
+        (
+            held.pid,
+            held.prepared.as_deref(),
+            held.mode.as_str(),
+            held.server_process
+        ),
+        (None, Some(gid.as_str()), "ShareUpdateExclusiveLock", false),
+        "{held:?}"
+    );
+    let failed = attempts
+        .expect("the attempts end")
+        .expect("the attempts don't panic");
+    assert!(
+        matches!(failed, Err(MigrateError::ExclusiveLock { .. })),
+        "{failed:?}"
+    );
+    let text = logs.text();
+    assert!(
+        text.lines()
+            .any(|l| l.contains("the up-front table lock wasn't granted")
+                && l.contains(&format!("prepared transaction '{gid}'"))),
+        "{text}"
+    );
+    assert!(!text.contains("probed an autovacuum"), "{text}");
+    db.drop().await;
+}
+
+/// A run that backfills with a non-empty set warns before it locks, naming
+/// the step and the set's tables, and reports the step; a run without a
+/// backfill reports none.
+#[tokio::test(flavor = "current_thread")]
+async fn a_backfill_under_the_set_is_warned_about_and_reported() {
+    let Some(db) = fixture("uf-backfill").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let (logs, _capture) = crate::test_logs::capture();
+    let done = migrate(
+        &pool,
+        crate::SCHEMA_SQL,
+        &steps(&[
+            (
+                "9365_column",
+                "ALTER TABLE ul.t ADD COLUMN IF NOT EXISTS h int;",
+            ),
+            ("9366_backfill", "UPDATE ul.t SET h = id WHERE h IS NULL;"),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.backfills_under_lock, ["9366_backfill"]);
+    let text = logs.text();
+    assert!(
+        text.lines().any(|l| l.contains("backfill or rewrite")
+            && l.contains("9366_backfill")
+            && l.contains("ul.t")),
+        "{text}"
+    );
+    let done = migrate(
+        &pool,
+        crate::SCHEMA_SQL,
+        &steps(&[(
+            "9367_column",
+            "ALTER TABLE ul.t ADD COLUMN IF NOT EXISTS k int;",
+        )]),
+    )
+    .await
+    .unwrap();
+    assert!(done.backfills_under_lock.is_empty(), "{done:?}");
+    db.drop().await;
+}
+
+/// A cancelled attempt (57014, `pg_cancel_backend`) is no lock timeout:
+/// `lock_up_front` returns the error at once, with no pause and no retry
+/// (a retry would wait another 3 s budget on the held table).
+#[tokio::test]
+async fn a_cancelled_attempt_fails_at_once() {
+    let Some(db) = fixture("uf-cancel").await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let (holder, _) = holding(&pool, "SELECT count(*) FROM ul.a").await;
+    let run = spawn_lock_up_front(&pool, &[("ul.a", AE)], 3_000, 1_000, cancellable_worker);
+    wait_for(
+        &pool,
+        &waits_without("ul.a", "AccessExclusiveLock", "ul.b"),
+        "our attempt waiting for ul.a",
+    )
+    .await;
+    let cancelled: bool = sqlx::query_scalar(
+        "SELECT pg_cancel_backend(pid) FROM pg_locks \
+         WHERE locktype = 'relation' AND relation = 'ul.a'::regclass \
+           AND NOT granted AND mode = 'AccessExclusiveLock'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(cancelled);
+    let at = Instant::now();
+    let err = tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("the attempt ends at once")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        at.elapsed() < Duration::from_millis(2_000),
+        "{:?}",
+        at.elapsed()
+    );
+    match err {
+        MigrateError::Sqlx(e) => assert_eq!(sqlstate(&e).as_deref(), Some("57014"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    holder.commit().await.unwrap();
+    db.drop().await;
+}
+
 fn row(pid: i32, mode: &str, backend_type: Option<&str>, server_process: bool) -> Holder {
     Holder {
-        pid,
+        pid: Some(pid),
+        prepared: None,
         application: "-".into(),
         mode: mode.into(),
         age: "-".into(),
@@ -908,7 +1289,7 @@ async fn the_probe_holds_nothing_of_the_set_and_stalls_no_reader_or_writer() {
         &[("ul.a", AE), ("ul.b", AE)],
         budget_ms,
         3_000,
-        move |h| h.pid == stand_in_pid,
+        move |h| h.pid == Some(stand_in_pid),
     );
     let probing = waits_without("ul.b", "ShareUpdateExclusiveLock", "ul.a");
     wait_for(&pool, &probing, "the probe waiting for ul.b alone").await;
@@ -1239,11 +1620,7 @@ async fn a_lock_the_targets_miss_waits_at_most_the_bound() {
     .await
     .expect("the bound ends the wait")
     .expect_err("the writer outlasts the bound");
-    assert_eq!(
-        err.as_database_error().and_then(|d| d.code()).as_deref(),
-        Some("55P03"),
-        "{err:?}"
-    );
+    assert_eq!(sqlstate(&err).as_deref(), Some("55P03"), "{err:?}");
     assert!(
         started.elapsed() >= Duration::from_millis(4_500),
         "{:?}",
@@ -1300,6 +1677,12 @@ async fn every_step_form_takes_only_the_locks_its_targets_name() {
         return;
     };
     let pool = db.pool.clone();
+    // The server's side of the lexer's two sets (`pg_newline`, `pg_space`):
+    // a bare `\r` ends a `--` comment, and `\v` is whitespace.
+    for sql in ["SELECT 1 -- x\r+ 1", "SELECT 1\x0B+ 1"] {
+        let sum: i32 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+        assert_eq!(sum, 2, "{sql:?}");
+    }
     sqlx::raw_sql(
         "ALTER TABLE ul.b ADD COLUMN a_id int; \
          ALTER TABLE ul.b ADD CONSTRAINT b_a_fk FOREIGN KEY (a_id) REFERENCES ul.a (id); \
@@ -1793,6 +2176,7 @@ const MAIN_STEP_LOCKS: &str = r#"
 0111 shop.name_transfers ACCESS EXCLUSIVE
 0112 shop.escrow_actions ACCESS EXCLUSIVE
 0113 social.world_admission_reservations ACCESS EXCLUSIVE
+0114 -
 0115 explore.event ACCESS EXCLUSIVE
 0115 -
 0116 ops.rate_limit_buckets ACCESS EXCLUSIVE
@@ -1810,6 +2194,7 @@ const MAIN_STEP_LOCKS: &str = r#"
 0121 shop.land_listing ACCESS EXCLUSIVE
 0122 shop.nft SHARE UPDATE EXCLUSIVE
 0123 shop.land_listing ACCESS EXCLUSIVE
+0124 social.player_report_evidence ACCESS EXCLUSIVE
 0125 shop.land_listing ACCESS EXCLUSIVE
 0126 credits.purchases ACCESS EXCLUSIVE
 0126 credits.purchases ACCESS EXCLUSIVE
@@ -1826,5 +2211,9 @@ const MAIN_STEP_LOCKS: &str = r#"
 0130 shop.campaigns ACCESS EXCLUSIVE
 0130 shop.campaigns ACCESS EXCLUSIVE
 0130 -
+0131 explore_api.mirror_passes SHARE UPDATE EXCLUSIVE
+0132 land_authz.token_right ACCESS EXCLUSIVE
+0133 index ops.blob_handoff_pins_expires_at_idx
 0134 -
+0135 shop.land_data ACCESS EXCLUSIVE
 "#;

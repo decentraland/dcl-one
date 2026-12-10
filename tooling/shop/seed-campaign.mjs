@@ -1,6 +1,8 @@
 // Writes a Shop campaign to a node from a spec file: uploads the banner art,
 // upserts the campaign, then sets its collections and its single items. Each
-// step replaces what the node holds, so running it again converges.
+// step replaces what the node holds, so running it again converges. The
+// campaign is stored off until its collections and items are set, so running
+// it on a live campaign takes it off the Shop for the few seconds that lasts.
 //
 //   SHOP_API=https://<node>/shop-api MARKET_ADMIN_TOKEN=<token> node tooling/shop/seed-campaign.mjs <spec.json> [--assets <dir>] [--dry-run]
 //
