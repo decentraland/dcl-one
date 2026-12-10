@@ -1,10 +1,10 @@
-use std::marker::PhantomData;
+use std::{cell::OnceCell, marker::PhantomData};
 
 use alloy_core::primitives::Address;
 use bevy::{
     app::{HierarchyPropagatePlugin, Propagate},
     ecs::{entity::Entities, system::SystemParam},
-    platform::collections::HashMap,
+    platform::collections::{HashMap, HashSet},
     prelude::*,
     render::mesh::MeshTag,
 };
@@ -126,15 +126,43 @@ struct Targets<'w, 's> {
     >,
     scene_contexts: SceneCrdtContexts<'w, 's>,
     changed_avatars: Query<'w, 's, (), Or<(Added<AttachPoints>, Changed<AvatarShape>)>>,
-    new_players: Query<'w, 's, (), Added<ForeignPlayer>>,
+    new_players: Query<'w, 's, &'static ForeignPlayer, Added<ForeignPlayer>>,
 }
 
+/// What appeared this frame that an attachment still waiting for its target may follow.
+enum Arrivals {
+    None,
+    /// An avatar body appeared or changed.
+    Avatars,
+    /// Players joined these crdt contexts.
+    Players(HashSet<Entity>),
+}
+
+/// Players by crdt context and address, built at most once per run.
+type PlayerIndex = OnceCell<HashMap<(Entity, Address), Entity>>;
+
 impl Targets<'_, '_> {
-    /// A target appeared or changed this frame, so attachments that missed one may find it.
-    fn arrived(&self) -> bool {
+    fn arrivals(&self) -> Arrivals {
         match *self.mode {
-            AttachTargets::Avatars => !self.changed_avatars.is_empty(),
-            AttachTargets::Players => !self.new_players.is_empty(),
+            AttachTargets::Avatars if !self.changed_avatars.is_empty() => Arrivals::Avatars,
+            AttachTargets::Players if !self.new_players.is_empty() => Arrivals::Players(
+                self.new_players
+                    .iter()
+                    .map(|player| player.context)
+                    .collect(),
+            ),
+            _ => Arrivals::None,
+        }
+    }
+
+    /// Whether `arrivals` may hold the target of an attachment in `scene`.
+    fn may_have_arrived(&self, arrivals: &Arrivals, scene: Option<&SceneEntity>) -> bool {
+        match arrivals {
+            Arrivals::None => false,
+            Arrivals::Avatars => true,
+            Arrivals::Players(contexts) => scene
+                .and_then(|scene| self.scene_contexts.of(scene.root))
+                .is_some_and(|context| contexts.contains(&context)),
         }
     }
 
@@ -144,6 +172,7 @@ impl Targets<'_, '_> {
         attach: &PbAvatarAttach,
         scene: Option<&SceneEntity>,
         report: bool,
+        index: &PlayerIndex,
     ) -> Option<Target<'_>> {
         match (*self.mode, attach.avatar_id.as_deref()) {
             (AttachTargets::Avatars, None) => {
@@ -186,12 +215,17 @@ impl Targets<'_, '_> {
                     .ok()
                     .zip(scene.and_then(|scene| self.scene_contexts.of(scene.root)));
                 let found = found.and_then(|(address, context)| {
-                    self.players
-                        .iter()
-                        .filter(|(_, player, _)| {
-                            player.context == context && player.address == address
-                        })
-                        .min_by_key(|(player, ..)| *player)
+                    let index = index.get_or_init(|| {
+                        let mut index = HashMap::default();
+                        for (entity, player, _) in self.players.iter() {
+                            index
+                                .entry((player.context, player.address))
+                                .and_modify(|first: &mut Entity| *first = (*first).min(entity))
+                                .or_insert(entity);
+                        }
+                        index
+                    });
+                    self.players.get(*index.get(&(context, address))?).ok()
                 });
                 if found.is_none() && report {
                     debug!("AvatarAttach target {id:?} not found");
@@ -223,16 +257,20 @@ fn update_attached(
         unsync(&mut commands, removed, &visibility_component);
     }
 
-    let arrived = targets.arrived();
+    let arrivals = targets.arrivals();
+    let index = PlayerIndex::new();
     // stand-in anchors, made for a player only once something attaches to them
     let mut new_points = HashMap::<Entity, AttachPoints>::default();
     for (ent, attach, scene, current_sync) in attachments.iter() {
         // the anchors despawn with their player
         let target_gone = current_sync.is_some_and(|sync| !entities.contains(sync.sync_to));
-        if !attach.is_changed() && !target_gone && (current_sync.is_some() || !arrived) {
+        if !attach.is_changed()
+            && !target_gone
+            && (current_sync.is_some() || !targets.may_have_arrived(&arrivals, scene))
+        {
             continue;
         }
-        let Some(target) = targets.find(&attach.0, scene, attach.is_changed()) else {
+        let Some(target) = targets.find(&attach.0, scene, attach.is_changed(), &index) else {
             if current_sync.is_some() {
                 unsync(&mut commands, ent, &visibility_component);
             }
@@ -255,9 +293,10 @@ fn update_attached(
                 target.player,
             ),
             DisableCollisions,
-            AttachedToPlayer {
+            // `unsync` removes it, which takes the marker off the entity and its children
+            Propagate(AttachedToPlayer {
                 is_primary: target.is_primary,
-            },
+            }),
         ));
         debug!("syncing {ent:?} to {sync_entity:?}");
     }
@@ -629,6 +668,7 @@ mod tests {
         let attached = spawn_attached(&mut app, Some(ADDRESS), AvatarAnchorPointType::AaptHead);
 
         app.update();
+        app.update();
         assert_eq!(translation(&app, attached), Vec3::new(2.0, 1.65, 3.0));
         assert!(app
             .world()
@@ -646,11 +686,36 @@ mod tests {
         let attached = spawn_attached(&mut app, None, AvatarAnchorPointType::AaptPosition);
 
         app.update();
+        app.update();
         assert_eq!(translation(&app, attached), Vec3::new(4.0, 0.0, 1.0));
         assert!(app
             .world()
             .get::<AttachedToPlayer>(attached)
             .is_some_and(|a| a.is_primary));
+    }
+
+    #[test]
+    fn on_the_client_detaching_takes_the_attached_marker_off_the_entity_and_its_children() {
+        let mut app = client_app();
+        let local = spawn_avatar(&mut app, "local", Vec3::ZERO);
+        app.world_mut()
+            .entity_mut(local)
+            .insert(PrimaryUser::default());
+        let attached = spawn_attached(&mut app, None, AvatarAnchorPointType::AaptPosition);
+        let child = app.world_mut().spawn(ChildOf(attached)).id();
+        app.update();
+        app.update();
+        assert!(app.world().get::<AttachedToPlayer>(attached).is_some());
+        assert!(app.world().get::<AttachedToPlayer>(child).is_some());
+
+        app.world_mut()
+            .entity_mut(attached)
+            .remove::<AvatarAttachment>();
+        app.update();
+        app.update();
+
+        assert!(app.world().get::<AttachedToPlayer>(attached).is_none());
+        assert!(app.world().get::<AttachedToPlayer>(child).is_none());
     }
 
     #[test]

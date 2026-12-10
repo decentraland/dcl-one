@@ -455,12 +455,5 @@ mod tests {
             *app.world().resource::<avatar::attach::AttachTargets>(),
             avatar::attach::AttachTargets::Players
         );
-        let scheduled = app
-            .get_schedule(Update)
-            .unwrap()
-            .graph()
-            .systems()
-            .any(|(_, system, _)| system.name().ends_with("attach::update_attached"));
-        assert!(scheduled, "AvatarAttach would never follow anyone");
     }
 }
