@@ -1457,10 +1457,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The baked trees, bushes and stones** keep unity-explorer's layouts (Genesis City's and the
   Worlds'), prototypes, scale ranges, footprints, first level of detail, the trees' and bushes'
   collider shapes, material values and occupancy rule, and differ in these ways.
-  - Each instance within the Landscape Distance of the player (horizontally, checked again when
-    the player changes parcel) is listed, and one that draws its model or its impostor is an
-    entity with that as its child; bevy batches the shared meshes. Unity hands the whole layout
-    to a GPU instancing package that culls by distance.
+  - An instance is listed while it stands within the Landscape Distance of the player
+    (horizontally, checked again when the player changes parcel) and no further than its kind
+    can draw: with the impostors on, a bush out to about 480 m, a stone to about 415 m and a
+    tree to between 1.0 and 1.3 km. One that draws its model or its impostor is an entity with
+    that as its child; bevy batches the shared meshes. Unity hands the whole layout to a GPU
+    instancing package that culls by distance.
   - The trees and bushes far off draw impostors baked with boimp, the explorer's own impostor
     library, from the converted models, instead of Unity's impostors, which come from a bought
     package and are not read. They switch at the screen heights of Unity's own level-of-detail
@@ -1496,8 +1498,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     meshes, and nothing below it; they have no impostor in Unity either.
   - An instance that draws nothing has no entity and no colliders. Unity keeps the colliders
     near the characters only; the nearest anything stops drawing is a stone about 71 m from the
-    camera, and the camera stays within 50 m of the player, so what the player touches keeps
-    its colliders.
+    camera, and the camera is taken to stay within 50 m of the player, so what the player
+    touches keeps its colliders.
+  - That 50 m is an assumption, not a limit: what an instance draws is measured from the
+    camera, the list from the player, and a scene's cinematic camera can stand anywhere. Past
+    50 m the farthest trees are missing on the side away from the player, and from about 70 m a
+    small stone beside the player draws nothing and so has no collider.
   - The classes are worked out again only once the camera has moved a metre, and an instance's
     only once the camera has moved as far as its nearest switch or a hundredth of its distance,
     so a far instance may switch up to that late.

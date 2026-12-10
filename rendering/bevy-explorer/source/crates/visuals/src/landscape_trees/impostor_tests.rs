@@ -39,7 +39,7 @@ use crate::solids::Solid;
 const TREES: [usize; 3] = [5, 6, 7];
 
 #[test]
-fn lod_thresholds_match_unity() {
+fn each_prototype_switches_at_its_own_screen_heights() {
     for tree in TREES {
         assert_eq!(lod_for(tree, 0.1), Lod::Impostor, "{tree}");
         assert_eq!(lod_for(tree, 0.01), Lod::Culled, "{tree}");
@@ -998,12 +998,13 @@ fn bake_landscape_impostors() {
     assert!(misfits.is_empty(), "{misfits:#?}");
 }
 
-/// What the classes cost at the default and the farthest landscape distance, from the city's east
-/// edge with every parcel of the layout counted as empty land (more than the client ever has in
-/// range): the first pass, which works out every class and spawns the nearest `SPAWN_BUDGET`
-/// instances that draw, the frames until the rest have spawned, a pass after each one-step move,
-/// and a frame with the camera still. Timings in this build's profile; run in release for the
-/// client's figures:
+/// What the list and the classes cost at the default and the farthest landscape distance, from
+/// the city's east edge with every parcel of the layout counted as empty land (more than the
+/// client ever has in range): the first list, the first pass, which works out every class and
+/// spawns the nearest `SPAWN_BUDGET` instances that draw, the frames until the rest have spawned,
+/// a pass after each one-step move, a frame with the camera still, and the list made again one
+/// parcel on, as `update_trees` does on a parcel crossing. Timings in this build's profile; run
+/// in release for the client's figures:
 ///
 /// ```text
 /// cargo test -p visuals lod_pass_cost -- --ignored --nocapture
@@ -1022,13 +1023,17 @@ fn lod_cost_at(distance: f32) {
         terrain::TerrainTargets,
     };
 
-    use super::{desired_trees, lod::update_lods, lod::TreeInstances};
+    use super::{desired_trees, listing_distances, lod::update_lods, lod::TreeInstances, Listing};
     use crate::terrain::TerrainSurface;
 
     let layout = layout(false);
     let edge = Vec3::new(150.0 * 16.0 + 8.0, 0.0, -8.0);
-    let desired = desired_trees(&layout, edge, distance, |_| true);
-    let total = desired.len();
+    let distances = listing_distances(distance, true);
+    let mut listing = Listing::default();
+    let started = Instant::now();
+    desired_trees(&layout, edge, distances, |_| true, &mut listing);
+    let first_scan = started.elapsed();
+    let total = listing.desired.len();
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
@@ -1059,7 +1064,7 @@ fn lod_cost_at(distance: f32) {
     let surface = TerrainSurface::settled(&TerrainTargets::default());
     app.world_mut()
         .resource_scope(|world, mut instances: Mut<TreeInstances>| {
-            instances.replace(&mut world.commands(), &surface, desired);
+            instances.replace(&mut world.commands(), &surface, &mut listing.desired);
         });
     app.world_mut().flush();
 
@@ -1093,17 +1098,18 @@ fn lod_cost_at(distance: f32) {
 
     // the player crossing into the next parcel: the instances in range again, and the change
     let started = Instant::now();
-    let next = desired_trees(&layout, edge - Vec3::X * 16.0, distance, |_| true);
+    let next = edge - Vec3::X * 16.0;
+    desired_trees(&layout, next, distances, |_| true, &mut listing);
     let scan = started.elapsed();
     let started = Instant::now();
     app.world_mut()
         .resource_scope(|world, mut instances: Mut<TreeInstances>| {
-            instances.replace(&mut world.commands(), &surface, next);
+            instances.replace(&mut world.commands(), &surface, &mut listing.desired);
         });
     app.world_mut().flush();
     let replace = started.elapsed();
     println!(
-        "at {distance} m: {total} instances in range; mesh / impostor / culled {counts:?}; \
+        "at {distance} m: {total} instances listed, the first list in {first_scan:?}; mesh / impostor / culled {counts:?}; \
          first pass {first:?}, then {fill_frames} frames to spawn the rest in {fill:?}, a frame after a step {moving:?}, a still frame {still:?}; \
          on a parcel change, the scan {scan:?} and the update of the list {replace:?}; \
          batches: {model_batches} of models, {impostor_batches} of impostors over {impostors} impostors"

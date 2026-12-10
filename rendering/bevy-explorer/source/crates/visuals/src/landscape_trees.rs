@@ -36,10 +36,11 @@ use crate::{
     terrain::{TerrainSet, TerrainSurface},
 };
 use layout::{
-    hidden_by_occupancy, TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL, WORLDS_LABEL,
+    reaches_occupied, TreeInstance, TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL,
+    WORLDS_LABEL,
 };
 use lod::{
-    farthest_draw, impostor_box, impostor_centre, impostor_step_scale, update_lods, ImpostorDraw,
+    draw_reach, impostor_box, impostor_centre, impostor_step_scale, update_lods, ImpostorDraw,
     ImpostorsEnabled, ModelRange, TreeInstances, IMPOSTOR_SCALES,
 };
 use material::{
@@ -507,16 +508,21 @@ struct Landscape<'w> {
     layouts: Res<'w, Assets<TreeLayout>>,
 }
 
-/// The farthest the camera stands from the player, horizontally, in metres: the drone view's
-/// orbit is about 12 m, and a scene's own camera stays near the scene the player is in. The
-/// classes are measured from the camera, the list from the player.
+/// The farthest the camera is taken to stand from the player, horizontally, in metres: the drone
+/// view's orbit is about 12 m, and a scene's own camera is taken to stay near the scene the player
+/// is in. The classes are measured from the camera, the list from the player, so a camera a scene
+/// holds further off sees the farthest instances on the player's side only.
 const CAMERA_REACH: f32 = 50.0;
 
-/// How far from the player, horizontally, an instance is listed: within the Landscape Distance,
-/// and no further than any instance can draw from a camera within [`CAMERA_REACH`] of the player,
-/// wherever in their parcel the player has walked since the list was made.
-fn listing_distance(distance: f32, impostors: bool) -> f32 {
-    distance.min(farthest_draw(impostors) + CAMERA_REACH + PARCEL_SIZE * std::f32::consts::SQRT_2)
+/// How far from the player, horizontally, each prototype's instances are listed: within the
+/// Landscape Distance, and no further than the prototype can draw from a camera within
+/// [`CAMERA_REACH`] of the player, wherever in their parcel the player has walked since the list
+/// was made.
+fn listing_distances(distance: f32, impostors: bool) -> [f32; 8] {
+    std::array::from_fn(|prototype| {
+        let reach = draw_reach(prototype, impostors) + CAMERA_REACH;
+        distance.min(reach + PARCEL_SIZE * std::f32::consts::SQRT_2)
+    })
 }
 
 /// The most instances that start to draw in one frame (`lod::update_lods`). Filling the Landscape
@@ -534,51 +540,105 @@ struct TreeState {
     generation: Option<u64>,
     /// Something changed that the trees have not followed yet.
     pending: bool,
+    listing: Listing,
 }
 
 /// An instance: its parcel and its index among the parcel's instances.
 type Key = (IVec2, u32);
 
-/// The layout's instances within `distance` metres of `player` (horizontally), with their
-/// prototype and their transform at height 0. `empty` says which parcels are confirmed empty
-/// landscape; any other parcel counts as occupied and hides an instance that reaches it.
-fn desired_trees(
-    layout: &TreeLayout,
-    player: Vec3,
-    distance: f32,
-    empty: impl Fn(IVec2) -> bool,
-) -> HashMap<Key, (usize, Transform)> {
-    let centre = vec3_to_parcel(player);
-    let radius = tree_radius_parcels(distance);
-    let (min, max_excl) = layout.bounds();
-    let from = (centre - radius).max(min);
-    let to = (centre + radius + 1).min(max_excl);
-    let mut desired = HashMap::new();
-    for y in from.y..to.y {
-        for x in from.x..to.x {
-            let parcel = IVec2::new(x, y);
-            if !empty(parcel) {
-                continue;
-            }
-            for (index, instance) in layout.instances(parcel).iter().enumerate() {
-                let transform = instance.transform(parcel, |_, _| 0.0);
-                let position = transform.translation.xz();
-                if position.distance(player.xz()) > distance {
-                    continue;
-                }
-                let prototype = usize::from(instance.prototype);
-                let reach = PROTOTYPES[prototype].radius * transform.scale.x;
-                if hidden_by_occupancy(position, reach, |parcel| !empty(parcel)) {
-                    continue;
-                }
-                desired.insert((parcel, index as u32), (prototype, transform));
+/// What a list of the instances in range is worked out in, kept from one list to the next so
+/// that a parcel crossing allocates nothing.
+#[derive(Default)]
+struct Listing {
+    /// The instances in range; `TreeInstances::replace` empties it.
+    desired: HashMap<Key, TreeInstance>,
+    parcels: EmptyParcels,
+}
+
+/// Which parcels of a rectangle are empty landscape, each asked once.
+#[derive(Default)]
+struct EmptyParcels {
+    min: IVec2,
+    size: IVec2,
+    /// Row by row from `min`, x first.
+    empty: Vec<bool>,
+}
+
+impl EmptyParcels {
+    /// Ask `empty` about each parcel from `min` to `max_excl`.
+    fn fill(&mut self, min: IVec2, max_excl: IVec2, empty: impl Fn(IVec2) -> bool) {
+        self.min = min;
+        self.size = (max_excl - min).max(IVec2::ZERO);
+        self.empty.clear();
+        for y in min.y..min.y + self.size.y {
+            for x in min.x..min.x + self.size.x {
+                self.empty.push(empty(IVec2::new(x, y)));
             }
         }
     }
-    desired
+
+    /// Whether `parcel` is empty landscape; no parcel outside the rectangle is.
+    fn get(&self, parcel: IVec2) -> bool {
+        let offset = parcel - self.min;
+        offset.cmpge(IVec2::ZERO).all()
+            && offset.cmplt(self.size).all()
+            && self.empty[(offset.y * self.size.x + offset.x) as usize]
+    }
 }
 
-/// Keep the layout's instances in range of the player ([`listing_distance`]), and the drawn ones
+/// List in `listing.desired` the layout's instances on empty land near `player`: each within its
+/// prototype's distance in `distances` (horizontally, in metres). `empty` says which parcels are
+/// confirmed empty landscape; any other parcel counts as occupied and hides an instance that
+/// reaches it.
+fn desired_trees(
+    layout: &TreeLayout,
+    player: Vec3,
+    distances: [f32; 8],
+    empty: impl Fn(IVec2) -> bool,
+    listing: &mut Listing,
+) {
+    let Listing { desired, parcels } = listing;
+    desired.clear();
+    let centre = vec3_to_parcel(player);
+    let radius = tree_radius_parcels(distances.iter().copied().fold(0.0, f32::max));
+    let (min, max_excl) = layout.bounds();
+    let from = (centre - radius).max(min);
+    let to = (centre + radius + 1).min(max_excl);
+    // an instance reaches no further than the parcels around its own
+    parcels.fill(from - 1, to + 1, empty);
+    // parcel coordinates grow north, which is bevy -z
+    let player = Vec2::new(player.x, -player.z);
+    let squared = distances.map(|distance| distance * distance);
+    for y in from.y..to.y {
+        for x in from.x..to.x {
+            let parcel = IVec2::new(x, y);
+            let instances = layout.instances(parcel);
+            if instances.is_empty() || !parcels.get(parcel) {
+                continue;
+            }
+            let occupied = |east: i32, north: i32| !parcels.get(parcel + IVec2::new(east, north));
+            // most parcels of open land have no occupied parcel around them
+            let open = (-1..=1).all(|north| (-1..=1).all(|east| !occupied(east, north)));
+            let corner = parcel.as_vec2() * PARCEL_SIZE;
+            for (index, instance) in instances.iter().enumerate() {
+                let prototype = usize::from(instance.prototype);
+                let local = instance.local();
+                if (corner + local).distance_squared(player) > squared[prototype] {
+                    continue;
+                }
+                if !open {
+                    let reach = PROTOTYPES[prototype].radius * instance.scale_xz();
+                    if reaches_occupied(local, reach, occupied) {
+                        continue;
+                    }
+                }
+                desired.insert((parcel, index as u32), *instance);
+            }
+        }
+    }
+}
+
+/// Keep the layout's instances in range of the player ([`listing_distances`]), and the drawn ones
 /// on the terrain. What each draws, if anything, `update_lods` decides after.
 fn update_trees(
     mut commands: Commands,
@@ -630,11 +690,12 @@ fn update_trees(
         state.centre = Some(centre);
         state.pending = false;
         // unknown parcels stay clear until the realm says they are empty
-        let reach = listing_distance(distance.0, impostors.0);
-        let desired = desired_trees(layout, position, reach, |parcel| {
+        let distances = listing_distances(distance.0, impostors.0);
+        let empty = |parcel: IVec2| {
             surface.contains(parcel) && pointers.occupancy(parcel) == Occupancy::Empty
-        });
-        instances.replace(&mut commands, &surface, desired);
+        };
+        desired_trees(layout, position, distances, empty, &mut state.listing);
+        instances.replace(&mut commands, &surface, &mut state.listing.desired);
     }
 
     // only the heights move a tree: the layout, the step count and the parcels whose values

@@ -4,7 +4,7 @@ Date: 2026-12-02T09:32:26+00:00
 
 ---
 diff --git a/crates/bevy_render/src/view/visibility/range.rs b/crates/bevy_render/src/view/visibility/range.rs
-index 4c264e0778543f64e5baa39f3bd913c76ec55b25..877baf303d44587fdd710bdda95463c157f66cff 100644
+index 4c264e0778543f64e5baa39f3bd913c76ec55b25..69a961b1e67046de5d88836449e4404d2f35deb1 100644
 --- a/crates/bevy_render/src/view/visibility/range.rs
 +++ b/crates/bevy_render/src/view/visibility/range.rs
 @@ -21,7 +21,7 @@ use bevy_math::{vec4, FloatOrd, Vec4};
@@ -16,7 +16,7 @@ index 4c264e0778543f64e5baa39f3bd913c76ec55b25..877baf303d44587fdd710bdda95463c1
  use nonmax::NonMaxU16;
  use wgpu::{BufferBindingType, BufferUsages};
  
-@@ -253,31 +253,42 @@ impl Default for RenderVisibilityRanges {
+@@ -253,31 +253,44 @@ impl Default for RenderVisibilityRanges {
  }
  
  impl RenderVisibilityRanges {
@@ -65,7 +65,9 @@ index 4c264e0778543f64e5baa39f3bd913c76ec55b25..877baf303d44587fdd710bdda95463c1
 +                    .and_then(|next| NonMaxU16::try_from(next).ok())
 +                    .unwrap_or_else(|| {
 +                        once!(tracing::warn!(
-+                            "More than {} distinct `VisibilityRange`s are in use;                              additional ranges will share GPU slot 0 and may be                              culled or crossfaded incorrectly.",
++                            "More than {} distinct `VisibilityRange`s are in use; \
++                             additional ranges will share GPU slot 0 and may be \
++                             culled or crossfaded incorrectly.",
 +                            u16::MAX
 +                        ));
 +                        NonMaxU16::default()
@@ -78,7 +80,7 @@ index 4c264e0778543f64e5baa39f3bd913c76ec55b25..877baf303d44587fdd710bdda95463c1
  
          self.entities.insert(
              entity,
-@@ -288,6 +299,28 @@ impl RenderVisibilityRanges {
+@@ -288,6 +301,28 @@ impl RenderVisibilityRanges {
          );
      }
  
@@ -107,7 +109,7 @@ index 4c264e0778543f64e5baa39f3bd913c76ec55b25..877baf303d44587fdd710bdda95463c1
      /// Returns the index in the GPU buffer corresponding to the visible range
      /// for the given entity.
      ///
-@@ -451,6 +484,7 @@ pub fn extract_visibility_ranges(
+@@ -451,6 +486,7 @@ pub fn extract_visibility_ranges(
      for (entity, visibility_range) in visibility_ranges_query.iter() {
          render_visibility_ranges.insert(entity.into(), visibility_range);
      }
