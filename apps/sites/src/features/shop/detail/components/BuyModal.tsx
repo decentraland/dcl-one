@@ -227,8 +227,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const creditsQuote = credits?.quote?.method === "credits" ? credits.quote : null;
   const priceCredits = creditsQuote ? creditsCeil(creditsQuote.quoted) : (display.priceCredits ?? 0);
   // A buyer holding MANA chooses how to pay, as upstream's method step: MANA alone, or the Credits first and MANA for
-  // the rest, may cover what the Credits do not.
-  const holdsMana = co.session.kind === "web3" && (co.manaBalance ?? 0n) > 0n && !!mana;
+  // the rest, may cover what the Credits do not. The MANA option is there only for a buyer shown it (a web2 account
+  // holding MANA too, `offersMana`), so holding some decides.
+  const holdsMana = (co.manaBalance ?? 0n) > 0n && !!mana;
   const manaPays = holdsMana && mana?.state.kind === "ready";
   const mixed = holdsMana ? (mana?.mixed ?? null) : null;
   const manaRail = manaPays || !!mixed;
