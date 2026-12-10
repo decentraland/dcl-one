@@ -287,7 +287,7 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
-  describe("when a touch starts on the mobile clip controls", () => {
+  describe("when a pointer starts on the mobile clip controls", () => {
     beforeEach(() => {
       wide = false;
       clips = ["A", "B", "C"].map((name) => ({
@@ -313,33 +313,45 @@ describe("carousel pointer lifecycle", () => {
       fireEvent.pointerUp(control, { ...end, buttons: 0 });
     }
 
-    it("should advance from the play overlay without playing the old clip", () => {
-      const control = slideControl("Play: A");
-      swipe(control, -90);
-      expect(fireEvent.click(control)).toBe(false);
-      expect(screen.getByRole("group", { name: "2 of 3" })).toBeTruthy();
-      expect(play).not.toHaveBeenCalled();
-    });
+    it.each(["mouse", "touch"])(
+      "should advance from the play overlay with %s without playing the old clip",
+      (pointerType) => {
+        const control = slideControl("Play: A");
+        swipe(control, -90, pointerType);
+        expect(fireEvent.click(control)).toBe(false);
+        expect(screen.getByRole("group", { name: "2 of 3" })).toBeTruthy();
+        expect(play).not.toHaveBeenCalled();
+      },
+    );
 
-    it.each(["Pause: A", "Mute"])(
-      "should go back from the playing clip's %s control",
-      (name) => {
+    it.each([
+      ["Pause: A", "touch"],
+      ["Mute", "touch"],
+      ["Pause: A", "mouse"],
+    ])(
+      "should go back from the playing clip's %s control with %s",
+      (name, pointerType) => {
         fireEvent.click(slideControl("Play: A"));
-        swipe(slideControl(name), 90);
+        swipe(slideControl(name), 90, pointerType);
         expect(screen.getByRole("group", { name: "3 of 3" })).toBeTruthy();
         expect(play).toHaveBeenCalledOnce();
       },
     );
 
-    it("should keep a mouse drag on the play button out of slide navigation", () => {
+    it("should leave the next clip stopped when it slides under the pointer", () => {
       swipe(slideControl("Play: A"), -90, "mouse");
-      expect(screen.getByRole("group", { name: "1 of 3" })).toBeTruthy();
+      const next = screen.getByRole("group", { name: "2 of 3" });
+      fireEvent.mouseEnter(within(next).getByRole("button", { name: "Play: B" }));
+      expect(play).not.toHaveBeenCalled();
     });
 
-    it("should keep a touch drag on a pagination button out of slide navigation", () => {
-      swipe(screen.getByRole("button", { name: "Slide 2" }), -90);
-      expect(screen.getByRole("group", { name: "1 of 3" })).toBeTruthy();
-    });
+    it.each(["mouse", "touch"])(
+      "should keep a %s drag on a pagination button out of slide navigation",
+      (pointerType) => {
+        swipe(screen.getByRole("button", { name: "Slide 2" }), -90, pointerType);
+        expect(screen.getByRole("group", { name: "1 of 3" })).toBeTruthy();
+      },
+    );
   });
 
   describe("when the controls wrap around", () => {

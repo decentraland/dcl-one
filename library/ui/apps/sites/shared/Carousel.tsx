@@ -176,12 +176,7 @@ function Carousel<T>({
       event.target.closest(
         'button, input, select, textarea, [role="button"], [contenteditable="true"]'
       )
-    if (
-      control &&
-      !(event.pointerType === 'touch' && control.hasAttribute('data-carousel-swipe'))
-    ) {
-      return
-    }
+    if (control && !control.hasAttribute('data-carousel-swipe')) return
     drag.current = { x: event.clientX, y: event.clientY }
     dragged.current = false
     if (animated) settle()

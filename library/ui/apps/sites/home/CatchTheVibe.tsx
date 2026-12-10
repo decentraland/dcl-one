@@ -28,7 +28,7 @@ type CatchTheVibeProps = {
   hangOut?: { label: string; href: string; onClick?: () => void }
 }
 
-// Hover previews only where a pointer can hover and the visitor accepts motion.
+// In the carousel, a slide can move under a stationary pointer. Playback there is explicit.
 const HOVER_PREVIEW = '(hover: hover) and (prefers-reduced-motion: no-preference)'
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)'
 
@@ -159,7 +159,8 @@ function VibeCard({
     return () => reduced.removeEventListener('change', onChange)
   }, [stop])
 
-  const hoverPreview = () => window.matchMedia(HOVER_PREVIEW).matches
+  const hoverPreview = () =>
+    window.matchMedia(WIDE).matches && window.matchMedia(HOVER_PREVIEW).matches
 
   return (
     <Root
