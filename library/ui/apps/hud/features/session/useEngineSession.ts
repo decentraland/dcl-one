@@ -11,7 +11,7 @@ import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/feat
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
 import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
-import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type SituationalReaction } from '@explorer-core/engine/protocol'
+import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 import { useStoredProfile } from '../login/useStoredProfile'
@@ -44,6 +44,7 @@ import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
+import { startBrowserKeyGuard } from '../browserKeys/browserKeyGuard'
 import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, keyHintFor, setBindingsSnapshot, useBindingsSnapshot } from '../../lib/bindingLabels'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { isInputLocked, subscribeInputLock } from '@explorer-core/lib/inputLock'
@@ -151,6 +152,9 @@ import type {
 // press-a-key capture, or the HUD's own declared `text` focus. Engine fields live on the
 // canvas, so document.activeElement can't see them.
 type EngineFocusWindow = Window & { __engineTextFocus?: boolean }
+// The page leaves fullscreen on a Cancel that finds the cursor free and nothing the engine sees to
+// close (deploy/web/engine/boot.js __bevyExitFullscreen): this tells it the HUD closes something there.
+type HudCancelWindow = Window & { __hudTakesCancel?: () => boolean }
 
 // Unity's wording (CommunityCardController *_ERROR_MESSAGE); the raw HTTP error only goes to the log.
 // The screen the mock holds (`?mock=1&mockhold=…`): a property of the entry link, read once as the
@@ -274,7 +278,7 @@ export interface BackpackState {
   /** Where the Shop draws its stage image on screen, for the scene to draw behind the preview avatar, and how its
    *  page draws the avatar (the catalogue's framing, unless given); null gives the preview the Backpack's backdrop
    *  back. */
-  stage: (rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming) => void
+  stage: (rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming, theme?: PreviewStageTheme) => void
   /** The Shop's nametag over the preview avatar, drawn by the engine; null takes it away. */
   nametag: (nametag: PreviewNametag | null) => void
   /** Play an emote on the preview avatar (again for every call); null stops it. */
@@ -2376,7 +2380,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'bindings':
-          setBindingsSnapshot(msg.bindings)
+          setBindingsSnapshot(msg.bindings, msg.defaults)
           break
         case 'inputCaptured':
           if (captureRef.current?.id === msg.id) {
@@ -4610,8 +4614,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const focusPreview = useCallback((focus: PreviewFocus) => {
     driverRef.current?.send({ kind: 'previewFocus', focus })
   }, [])
-  const stagePreview = useCallback((rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming) => {
-    driverRef.current?.send(framing != null ? { kind: 'previewStage', rect, framing } : { kind: 'previewStage', rect })
+  const stagePreview = useCallback((rect: { x: number; y: number; width: number; height: number } | null, framing?: PreviewStageFraming, theme?: PreviewStageTheme) => {
+    driverRef.current?.send({ kind: 'previewStage', rect, ...(framing != null ? { framing } : {}), ...(theme != null ? { theme } : {}) })
   }, [])
   const nametagPreview = useCallback((nametag: PreviewNametag | null) => {
     driverRef.current?.send({ kind: 'previewNametag', nametag })
@@ -5664,6 +5668,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     if (inShell) postToShell({ type: 'bevy-shell:session', live: sessionLive })
   }, [sessionLive])
+  // It asks too while a bound Ctrl, or Cmd on macOS, is held, when Ctrl+W (Cmd+W) would close the tab:
+  // the shell hears the bound keys and the hold from here, and locks the bound keys in fullscreen
+  // (browserKeyGuard.tsx).
+  useEffect(() => (inShell ? startBrowserKeyGuard() : undefined), [])
+  // The debug panel holds no input, so the engine cannot see it: while it is open, a Cancel in
+  // fullscreen closes it (the Cancel dispatch below) rather than leaving fullscreen.
+  useEffect(() => {
+    const page = window as HudCancelWindow
+    page.__hudTakesCancel = isDebugPanelOpen
+    return () => {
+      delete page.__hudTakesCancel
+    }
+  }, [])
 
   // The screens a phase shows (the loading screen's own are the engine's: LOADING_START / END /
   // TIMEOUT come from `crates/analytics/src/loading.rs`).
