@@ -864,7 +864,8 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   `aria-haspopup="menu"` plays `contextMenuOpen`; a dropdown's field and options press without a
   highlight; a slider plays `sliderStep` as it moves. A disabled control is silent.
 - **A control that needs another sound** says so with `data-ui-sound`: `soft`, `press` (no
-  highlight, for a dense grid), `tab` (a button that selects a page, as the menu's page list),
+  highlight, for a dense grid, and for the emotes wheel's centre, which the pointer crosses between
+  slots), `tab` (a button that selects a page, as the menu's page list),
   `menu` (a button that opens a menu and has no `aria-haspopup`), `equip` or `unequip` (a button
   that puts an item on or takes it off: `backpackEquip` and `backpackUnequip`, on the item card's
   EQUIP and UNEQUIP, a slot's unequip and an outfit's EQUIP), `map` (the map's markers and the
