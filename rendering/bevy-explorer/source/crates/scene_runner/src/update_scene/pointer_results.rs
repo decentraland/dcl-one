@@ -56,7 +56,9 @@ use dcl_component::{
     SceneComponentId, SceneEntityId,
 };
 use dcl_types::interface::CrdtType;
-use input_manager::{InputManager, InputPriority, InputType, MouseInteractionComponent};
+use input_manager::{
+    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses,
+};
 
 pub trait IaToDcl {
     fn to_dcl(&self) -> InputAction;
@@ -1795,6 +1797,7 @@ fn send_action_events(
     synthetic: Res<SyntheticPointer>,
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
+    mut presses: Local<ScenePresses>,
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
@@ -1802,29 +1805,9 @@ fn send_action_events(
     // (a drag lock, and the cursor lock with it) ends with the key. The scene roots hear walking
     // start and stop instead (`WalkToggle`: a tap keeps it on until the next one), whatever entity
     // took the key's press.
-    let walk = CommonInputAction::IaWalk;
-    let key_downs = || {
-        input_mgr
-            .iter_scene_just_down()
-            .copied()
-            .filter(|ia| *ia != walk)
-            .chain(
-                input_mgr
-                    .just_down(walk, InputPriority::Scene)
-                    .then_some(walk),
-            )
-            .map(|ia| ia.to_dcl())
-    };
-    let key_ups = || {
-        input_mgr
-            .iter_scene_just_up()
-            .copied()
-            .filter(|ia| *ia != walk)
-            .chain(input_mgr.just_up(walk).then_some(walk))
-            .map(|ia| ia.to_dcl())
-    };
+    let edges = input_mgr.scene_edges(&mut presses);
 
-    for down in key_downs() {
+    for down in edges.down.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1903,14 +1886,14 @@ fn send_action_events(
             events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
         }
     }
-    if input_mgr.iter_scene_just_down().any(|ia| *ia == walk) {
+    if input_mgr.walk_started() {
         events_and_consumers.push((PointerEventType::PetDown, InputAction::IaWalk, None));
     }
 
     // Release lifecycle. The Release category covers PetUp and PetDragEnd —
     // resolved independently from the press so a PetUp-only entity doesn't
     // outbid a PetDown-only proximity candidate for the press itself.
-    for up in key_ups() {
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1938,7 +1921,7 @@ fn send_action_events(
             events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
         }
     }
-    if input_mgr.iter_scene_just_up().any(|ia| *ia == walk) {
+    if input_mgr.walk_stopped() {
         events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
     }
 
@@ -1971,7 +1954,7 @@ fn send_action_events(
     }
 
     // send drag ends
-    for up in key_ups() {
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         if let Some(cap) = action_target.entities.remove(&up) {
             send_action_event(
                 &pointer_requests,

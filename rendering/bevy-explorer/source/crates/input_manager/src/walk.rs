@@ -2,8 +2,8 @@
 //! as a right-button tap toggles the camera lock. A player can then tap the key and press forward
 //! without forming the chord the key makes with it (Ctrl+W closes the browser tab).
 //!
-//! Scenes see the result as the key: [`InputManager::iter_scene_just_down`] and
-//! [`InputManager::iter_scene_just_up`] report `IaWalk` down when walking starts and up when it
+//! Scenes see the result as the key: [`InputManager::walk_started`] and
+//! [`InputManager::walk_stopped`] report `IaWalk` down when walking starts and up when it
 //! stops, so a scene's root events show it held while walking is toggled on. They are the scene's
 //! root events: an entity's pointer events hear the key itself go down and up, as any button's,
 //! so a press an entity captures ends with the key. The SDK's `isPressed` takes the latest down or
@@ -105,8 +105,8 @@ mod tests {
 
     fn read(input: InputManager, toggle: Res<WalkToggle>, mut seen: ResMut<Seen>) {
         let walk = CommonInputAction::IaWalk;
-        seen.downs += input.iter_scene_just_down().filter(|a| **a == walk).count();
-        seen.ups += input.iter_scene_just_up().filter(|a| **a == walk).count();
+        seen.downs += usize::from(input.walk_started());
+        seen.ups += usize::from(input.walk_stopped());
         seen.walking = toggle.active;
         // as photo mode reads it (camera_reel's move_photo_camera)
         seen.photo_slow = input.is_down(walk, InputPriority::Ui);
