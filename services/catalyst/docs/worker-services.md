@@ -26,8 +26,8 @@ the diff's file list:
 - section 13, when what ships changes: the image, the schema, settings or endpoints;
 - rule 14.1, when the diff adds or changes a sentence that states behaviour;
 - rule 14.2, at the first review and after a base merge;
-- a documentation-only diff: rule 14.1, rule 14.2 at the first review, and each section whose
-  workload or decision-record text it changes.
+- a documentation-only diff: rule 14.1, rule 14.2 at the first review and after a base merge, and
+  each section whose workload or decision-record text it changes.
 
 Nothing else is walked, and rules outside the walk are not listed. For each rule walked, read first the
 evidence the pull request states for it (the implementer gives it per rule), and open code

@@ -17,8 +17,8 @@ hand over a branch or a PR.
 
 1. **Pin.** Create or check out the named branch at the base in the worktree. Read the rules, the
    closest existing queue in `DATABASE.md`, and the first worker's
-   [decision record](../../../../docs/adr/2026-12-01-profile-image-worker.md) with its *Profile image
-   jobs workload*. Done when the base commit is recorded and every rule number the package touches is
+   [decision record](../../../../docs/adr/2026-12-01-profile-image-worker.md) and its `DATABASE.md`
+   *Profile image jobs workload*. Done when the base commit is recorded and every rule number the package touches is
    listed.
 2. **Design gate.** Apply the design feasibility gate to the rules the guideline's introduction names,
    and write the workload section in `DATABASE.md` before the tables. Done when the verdict is READY;
