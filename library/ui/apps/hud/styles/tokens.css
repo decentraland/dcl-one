@@ -188,6 +188,9 @@
   --dur-capture: 500ms; /* photo mode: the flash and the fly-to-gallery of a taken photo */
   --dur-capture-pause: 100ms; /* photo mode: between the flash and the fly */
   --dur-photo-hud: 200ms; /* photo mode: its HUD fades in and out */
+  --photo-mode-shoot-hover: #e2284b; /* photo mode: Shoot hovered */
+  --photo-mode-shoot-pressed: #cc2444; /* photo mode: Shoot pressed */
+  --photo-mode-close-hover: rgba(255, 255, 255, 0.031); /* photo mode: the close button hovered */
   --dur-lobby-preview: 150ms; /* Settings, Lobby: the preview fades to another background */
   --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
 
