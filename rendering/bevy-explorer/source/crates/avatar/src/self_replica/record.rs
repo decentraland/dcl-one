@@ -6,11 +6,14 @@
 //!   reports them).
 //! - `frame`, one a rendered frame from the first after the start: `i`, `t` and `dt` (real
 //!   seconds since the start, the one clock of both sides), `player` and `ghost` ([`Side`]; `ghost`
-//!   is null until its first state arrived), and `io`: what the frame sent (`sent` frames, `anims`
-//!   of them with a scene animation packet) and what reached the ghost (`movements`, `anims`).
+//!   is null until its first state arrived; its `play` is [`playback_json`]'s), and `io`: what the
+//!   frame sent (`sent` frames, `sentAnims` of them with a scene animation packet) and what reached
+//!   the ghost (`movements`, `teleports` of them flagged as a teleport, `anims`).
 //! - `net`, when `/net_impair` changes the conditions mid-run: `t` and `net`.
-//! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first) and
-//!   `links` (what each hop of the loopback did with its sends).
+//! - `teleport`, when the player is moved at once: `t`, `pos` (engine space, where it was moved to)
+//!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
+//! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
+//!   header) and `links` (what each hop of the loopback did with its sends).
 
 use bevy::prelude::*;
 use serde_json::{json, Value};
@@ -20,7 +23,7 @@ use crate::remote_timeline::delay::DelayMode;
 
 use super::{loopback::LoopbackStats, server::CLOCK_START_MS};
 
-pub(super) const FORMAT: &str = "dcl-self-replica/1";
+pub(super) const FORMAT: &str = "dcl-self-replica/2";
 
 /// One clip on an avatar's animation player in a frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +76,8 @@ pub(super) struct FrameIo {
     pub(super) sent: u32,
     pub(super) sent_anims: u32,
     pub(super) movements: u32,
+    /// Movements that reached the ghost flagged as a teleport.
+    pub(super) teleports: u32,
     pub(super) anims: u32,
 }
 
@@ -158,16 +163,18 @@ pub(super) fn delay_mode_name(mode: DelayMode) -> &'static str {
 
 /// The ghost's playback in a frame: `mode`, `d` (the target delay, s), `tPlay` (the playhead,
 /// server seconds), `tSrc` (the playhead on the recording's clock: when the state it plays reached
-/// the server model, one uplink delay after the player sent it), `lead` (how far the newest state
-/// is ahead of the playhead, s), `rate`, `hardReset`, `extrapolating`, `correction` (m),
-/// `buffered` and `farTier`.
-pub(super) fn playback_json(probe: &PlaybackProbe) -> Value {
+/// the server model, one uplink delay after the player sent it), `tSent` (`t_sent`: when the
+/// player sent the state the playhead plays, on the recording's clock, so `t - tSent` is how far
+/// the ghost plays behind the player), `lead` (how far the newest state is ahead of the playhead,
+/// s), `rate`, `hardReset`, `extrapolating`, `correction` (m), `buffered` and `farTier`.
+pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
     let server_zero = CLOCK_START_MS / 1000.0;
     json!({
         "mode": delay_mode_name(probe.mode),
         "d": round(probe.target_delay, 4),
         "tPlay": probe.t_play.map(|t| round(t, 4)),
         "tSrc": probe.t_play.map(|t| round(t - server_zero, 4)),
+        "tSent": t_sent.map(|t| round(t, 4)),
         "lead": probe
             .t_play
             .zip(probe.newest_server_secs)
@@ -186,7 +193,7 @@ pub(super) fn frame_line(
     t: f64,
     dt: f64,
     player: &Side,
-    ghost: Option<(&Side, &PlaybackProbe)>,
+    ghost: Option<(&Side, &PlaybackProbe, Option<f64>)>,
     io: &FrameIo,
 ) -> String {
     json!({
@@ -195,15 +202,16 @@ pub(super) fn frame_line(
         "t": round(t, 5),
         "dt": round(dt, 5),
         "player": side_json(player),
-        "ghost": ghost.map(|(side, probe)| {
+        "ghost": ghost.map(|(side, probe, t_sent)| {
             let mut ghost = side_json(side);
-            ghost["play"] = playback_json(probe);
+            ghost["play"] = playback_json(probe, t_sent);
             ghost
         }),
         "io": {
             "sent": io.sent,
             "sentAnims": io.sent_anims,
             "movements": io.movements,
+            "teleports": io.teleports,
             "anims": io.anims,
         },
     })
@@ -305,7 +313,7 @@ mod tests {
             2.75,
             0.016,
             &side,
-            Some((&side, &probe)),
+            Some((&side, &probe, Some(2.41))),
             &FrameIo::default(),
         ))
         .unwrap();
@@ -317,6 +325,7 @@ mod tests {
         let play = &line["ghost"]["play"];
         assert_eq!(play["mode"], "responsive");
         assert_eq!(play["tSrc"], 2.5);
+        assert_eq!(play["tSent"], 2.41);
         assert_eq!(play["lead"], 0.1);
         let without: Value =
             serde_json::from_str(&frame_line(0, 0.0, 0.0, &side, None, &FrameIo::default()))

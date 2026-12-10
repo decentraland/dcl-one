@@ -422,21 +422,30 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
 - What other players see of the player: `/self_replica start [--offset <m>] [--seed <n>]
   [--delay-mode responsive|smooth] [--out <path>]` shows a ghost of the player, drawn `--offset`
   metres east of where it plays (1 by default). It plays what this client sends other players,
-  sent back through a model of the network between two clients (the Pulse server's ticks
-  included) and the receive path of remote avatars, on a clock of its own; nothing of it goes
-  out, and scenes do not see it. It records the player and the ghost frame by frame on one clock:
-  `/self_replica drain` replies the JSON Lines recorded since the last drain (a header, one
+  sent back through a model of the network between two clients (the Pulse server's ticks and
+  teleports included) and the receive path of remote avatars, on a clock of its own; nothing of
+  it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
+  `self_replica start` as the holder. It records the player and the ghost frame by frame on one
+  clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
+  most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one
   `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
-  clip and clip weights, and the ghost's playback delay, playhead, rate, hard resets and
-  extrapolation; a `net` line when the conditions change; a `footer` on stop), or `--out` writes
-  them to a file instead (native only). `/self_replica status` replies JSON (`running`, `net`,
-  `ghost`, `recording`, `links`), and `/self_replica stop` removes the ghost. `/net_impair
-  [profile] [--delay ms] [--jitter ms] [--jitter-shape uniform|nr] [--tail share] [--tail-mean ms]
-  [--tail-max ms] [--loss share] [--burst sends] [--reorder share] [--reorder-ms ms] [--path
-  both|pulse|livekit]` sets that model's conditions, and only those, from the next send on:
-  `clean`, the replication rig's `n0` to `n6` (`n5-livekit-late`, `n5-pulse-late`) or `custom`,
-  with any parameter changed; `nr` is RFC 8868's non-reordering jitter, under which a late send
-  holds back the ones behind it. Without arguments it replies the current conditions. The
+  clip and clip weights, and the ghost's playback delay, playhead, the time the player sent what
+  it plays (`tSent`), rate, hard resets and extrapolation; a `net` line when the conditions
+  change; a `teleport` line when the player is moved at once; a `footer` on stop), or `--out`
+  writes them to a file instead (native only), which the stop closes. `/self_replica status`
+  replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and `/self_replica stop`
+  removes the ghost. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
+  uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
+  [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
+  and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
+  (`n5-livekit-late`, `n5-pulse-late`), their non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
+  `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`) or `custom`, with any parameter changed.
+  `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
+  it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
+  keep the rig's uniform jitter, whose independent draws reorder sends and so lose the ones the
+  sequenced Pulse channel then finds stale: use them to compare with the rig's cells, and the
+  `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback
+  under delay and jitter alone. Without arguments it replies the current conditions. The
   recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 

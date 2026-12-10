@@ -7,7 +7,12 @@
 //! The ghost is a remote avatar to that receive path and to nothing else: it is no
 //! `ForeignPlayer`, so comms holds nothing of it, scenes do not see it and nothing of it goes out.
 //! Its states play on a clock of their own, as a sender's own clock does, apart from the Pulse
-//! connection's clock that every real remote avatar shares.
+//! connection's clock that every real remote avatar shares. So the clock floor the playback learns
+//! (`ClockFloor`, the offset between the server's clock and this client's) is learnt from the
+//! ghost's own deltas alone, from its first one: a real remote avatar reads the Pulse connection's
+//! floor (`PulseClock`), which every avatar on that connection settles, so one first heard in a
+//! settled session plays on the settled offset from its first state. The ghost starts as an avatar
+//! first heard on a fresh connection does.
 //!
 //! Each frame, in order: the server model's ticks due and what reached the observer by now are
 //! handed to the ghost as the transports hand a remote player's (`PreUpdate`); the frames
@@ -31,26 +36,31 @@ use bevy_console::ConsoleCommand;
 use common::{
     dynamics::landed,
     structs::{
-        AvatarDynamicState, Clips, ForeignAvatar, HeadSync, MoveKind, PointAtSync, PrimaryUser,
-        SceneDrivenAnim,
+        AvatarDynamicState, Clips, ForeignAvatar, HeadSync, MoveKind, PlayerTeleported,
+        PointAtSync, PrimaryUser, SceneDrivenAnim,
     },
 };
 use comms::{
     broadcast_position::SentFrames,
     global_crdt::{
-        position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
+        movement_sync, position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
         RemoteAnimState,
     },
     pulse::{from_movement, PulseParcelGrid, PulseReceipt},
 };
-use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
-use dcl_component::proto_components::kernel::comms::rfc4;
+use console::{
+    reply::refusal, AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand,
+};
+use dcl_component::{
+    proto_components::{kernel::comms::rfc4, pulse},
+    transform_and_parent::DclTranslation,
+};
 use serde_json::{json, Value};
 use wallet::Wallet;
 
 use crate::{
     animate::{ActiveEmote, ActiveEmoteSource, AvatarAnimPlayer},
-    foreign_dynamics::{RemoteTimeline, SENDER_CLOCK_EPOCH},
+    foreign_dynamics::{DelayModeOverride, RemoteTimeline, SENDER_CLOCK_EPOCH},
     remote_timeline::delay::DelayMode,
     AvatarSelection, AvatarShape,
 };
@@ -60,8 +70,30 @@ use record::{FrameIo, PlayingClip, Selection, Side};
 use server::TICK_SECS;
 
 /// Lines kept for `drain` at most, about ten minutes of frames at 60 per second; past it the
-/// oldest go.
+/// oldest go. The header is kept apart and never goes.
 const MAX_WAITING_LINES: usize = 36_000;
+/// Lines one `drain` replies by default, about eight seconds of frames at 60 per second.
+const DEFAULT_DRAIN_LINES: usize = 500;
+/// Lines one `drain` replies at most (`--max-lines`).
+const MAX_DRAIN_LINES: usize = 5_000;
+/// What holds the ghost while it runs, as a second `start`'s refusal names it.
+const HOLDER: &str = "self_replica start";
+/// The debug panel's fields, as `/self_replica status` replies them.
+const STATUS_FIELDS: &[(&str, &str)] = &[
+    ("Running", "running"),
+    ("Network conditions", "net.profile"),
+    ("Ghost placed", "ghost.placed"),
+    ("Ghost delay mode", "delayMode"),
+    ("Ghost playback delay target (s)", "ghost.play.d"),
+    ("Ghost playback rate", "ghost.play.rate"),
+    ("Frames recorded", "recording.frames"),
+    ("Lines waiting to be drained", "recording.waiting"),
+    ("Pulse inputs lost on the way up", "links.pulseUp.lost"),
+    (
+        "Pulse messages lost on the way down",
+        "links.pulseDown.lost",
+    ),
+];
 /// How far east the ghost is drawn from where it plays by default, metres: beside the player,
 /// not inside it.
 const DEFAULT_OFFSET_EAST: f32 = 1.0;
@@ -76,21 +108,7 @@ impl Plugin for SelfReplicaPlugin {
             .add_debug_section(DebugSection {
                 title: "Self replica",
                 query: "/self_replica status",
-                fields: &[
-                    ("Running", "running"),
-                    ("Network conditions", "net.profile"),
-                    ("Ghost placed", "ghost.placed"),
-                    ("Ghost delay mode", "delayMode"),
-                    ("Ghost playback delay target (s)", "ghost.play.d"),
-                    ("Ghost playback rate", "ghost.play.rate"),
-                    ("Frames recorded", "recording.frames"),
-                    ("Lines waiting to be drained", "recording.waiting"),
-                    ("Pulse inputs lost on the way up", "links.pulseUp.lost"),
-                    (
-                        "Pulse messages lost on the way down",
-                        "links.pulseDown.lost",
-                    ),
-                ],
+                fields: STATUS_FIELDS,
                 actions: &[],
                 inputs: &[
                     DebugInput {
@@ -110,12 +128,18 @@ impl Plugin for SelfReplicaPlugin {
                             ("Clean", "clean"),
                             ("N0: 5 ms", "n0"),
                             ("N1: 40 ± 10 ms", "n1"),
+                            ("N1, non-reordering", "n1-nr"),
                             ("N2: poor Wi-Fi", "n2"),
+                            ("N2, non-reordering", "n2-nr"),
                             ("N3: 10% loss", "n3"),
                             ("N4: 500 ms stall", "n4"),
+                            ("N4, non-reordering", "n4-nr"),
                             ("N5: LiveKit 150 ms late", "n5-livekit-late"),
+                            ("N5: LiveKit late, non-reordering", "n5-livekit-late-nr"),
                             ("N5: Pulse 150 ms late", "n5-pulse-late"),
+                            ("N5: Pulse late, non-reordering", "n5-pulse-late-nr"),
                             ("N6: 150 ± 30 ms", "n6"),
+                            ("N6, non-reordering", "n6-nr"),
                         ]),
                     },
                 ],
@@ -126,6 +150,7 @@ impl Plugin for SelfReplicaPlugin {
 fn add_replica_systems(app: &mut App) {
     app.init_resource::<SelfReplica>()
         .init_resource::<Impairment>()
+        .add_event::<PlayerTeleported>()
         .add_systems(PreUpdate, deliver_to_ghost)
         .add_systems(PostUpdate, send_to_loopback)
         .add_systems(Last, record_frame);
@@ -138,18 +163,32 @@ pub(crate) struct SelfReplicaGhost;
 /// Where the recording goes: kept for `drain`, or written to a file as it goes.
 #[derive(Default)]
 struct Recording {
+    /// The header while it waits for `drain`, kept apart so that no dropped line takes it.
+    header: Option<String>,
     waiting: VecDeque<String>,
     frames: u64,
     dropped: u64,
+    /// The file `--out` names, kept after the stop closes it.
+    out: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
-    file: Option<(String, std::io::BufWriter<std::fs::File>)>,
+    file: Option<std::io::BufWriter<std::fs::File>>,
     write_error: Option<String>,
 }
 
 impl Recording {
+    /// The recording's first line.
+    fn begin(&mut self, header: String) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.file.is_some() {
+            self.push(header);
+            return;
+        }
+        self.header = Some(header);
+    }
+
     fn push(&mut self, line: String) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((_, file)) = self.file.as_mut() {
+        if let Some(file) = self.file.as_mut() {
             use std::io::Write as _;
             if self.write_error.is_none() {
                 if let Err(e) = writeln!(file, "{line}") {
@@ -165,21 +204,31 @@ impl Recording {
         self.waiting.push_back(line);
     }
 
-    fn drain(&mut self) -> String {
-        self.waiting.drain(..).collect::<Vec<_>>().join("\n")
+    /// Up to `max_lines` of the lines waiting, oldest first: the header first, while it waits.
+    fn drain(&mut self, max_lines: usize) -> String {
+        let header = if max_lines > 0 {
+            self.header.take()
+        } else {
+            None
+        };
+        let rest = max_lines.saturating_sub(usize::from(header.is_some()));
+        let rest = self.waiting.drain(..rest.min(self.waiting.len()));
+        header
+            .into_iter()
+            .chain(rest)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
-    fn out(&self) -> Option<&str> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((path, _)) = &self.file {
-            return Some(path);
-        }
-        None
+    /// Lines waiting for `drain`, the header among them.
+    fn waiting(&self) -> usize {
+        self.waiting.len() + usize::from(self.header.is_some())
     }
 
-    fn flush(&mut self) {
+    /// Write what is buffered and close the file, which stays named in `out`.
+    fn close(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((_, file)) = self.file.as_mut() {
+        if let Some(mut file) = self.file.take() {
             use std::io::Write as _;
             if let Err(e) = file.flush() {
                 self.write_error.get_or_insert(e.to_string());
@@ -190,9 +239,9 @@ impl Recording {
     fn json(&self) -> Value {
         json!({
             "frames": self.frames,
-            "waiting": self.waiting.len(),
+            "waiting": self.waiting(),
             "dropped": self.dropped,
-            "out": self.out(),
+            "out": self.out,
             "writeError": self.write_error,
         })
     }
@@ -204,7 +253,6 @@ struct Run {
     /// Real seconds at the start: zero on the loopback's clock and the recording's.
     start_real: f64,
     next_tick_ms: f64,
-    wallet: Address,
     offset_east: f32,
     delay_mode: DelayMode,
     seed: u64,
@@ -228,6 +276,7 @@ pub(crate) struct SelfReplica {
 }
 
 /// How a run starts.
+#[derive(Clone)]
 struct StartOptions {
     offset_east: f32,
     seed: u64,
@@ -253,7 +302,8 @@ fn open_out(path: Option<String>) -> Result<Recording, String> {
         let file = std::fs::File::create(&path)
             .map_err(|e| format!("cannot write the recording to `{path}`: {e}"))?;
         Ok(Recording {
-            file: Some((path, std::io::BufWriter::new(file))),
+            out: Some(path),
+            file: Some(std::io::BufWriter::new(file)),
             ..Default::default()
         })
     }
@@ -277,7 +327,10 @@ fn start(
     options: StartOptions,
 ) -> Result<Value, String> {
     if replica.run.is_some() {
-        return Err("the self replica is running: /self_replica stop first".to_owned());
+        return Err(refusal(
+            "the self replica is running: /self_replica stop first",
+            Some(json!({ "holder": HOLDER })),
+        ));
     }
     let mut recording = open_out(options.out)?;
     let (transform, shape) = player;
@@ -296,6 +349,8 @@ fn start(
             Propagate(RenderLayers::default()),
             HeadSync::default(),
             PointAtSync::default(),
+            // the delay mode it plays in from its first state
+            DelayModeOverride(options.delay_mode),
             shape.clone(),
             AvatarSelection {
                 scene: None,
@@ -321,7 +376,7 @@ fn start(
         "delayMode": record::delay_mode_name(options.delay_mode),
         "net": impairment_json(impairment),
     });
-    recording.push(header.to_string());
+    recording.begin(header.to_string());
     let reply = json!({
         "started": true,
         "ghost": format!("{ghost:?}"),
@@ -329,7 +384,7 @@ fn start(
         "seed": options.seed,
         "offsetEast": options.offset_east,
         "delayMode": record::delay_mode_name(options.delay_mode),
-        "out": recording.out(),
+        "out": recording.out,
     });
     replica.recording = recording;
     replica.run = Some(Run {
@@ -338,7 +393,6 @@ fn start(
         start_real,
         // the server's first tick comes a tick after the start
         next_tick_ms: TICK_SECS * 1000.0,
-        wallet,
         offset_east: options.offset_east,
         delay_mode: options.delay_mode,
         seed: options.seed,
@@ -349,8 +403,8 @@ fn start(
     Ok(reply)
 }
 
-/// Despawn the ghost and end the recording with its footer. What is left of it stays for
-/// `drain` until the next start.
+/// Despawn the ghost and end the recording with its footer, closing its file. What is left of it
+/// stays for `drain` until the next start.
 fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
     let run = replica.run.take()?;
     commands.entity(run.ghost).try_despawn();
@@ -364,7 +418,7 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
         "links": links,
     });
     recording.push(footer.to_string());
-    recording.flush();
+    recording.close();
     Some(json!({
         "stopped": true,
         "recording": recording.json(),
@@ -374,8 +428,9 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
 
 /// Show a ghost of the player beside it, played from what this client sends other players
 /// through the network conditions `/net_impair` sets and the receive path of remote avatars, and
-/// record both frame by frame on one clock. `start` replies once the ghost is spawned; `drain`
-/// replies with the recording's lines since the last drain (JSON Lines, the header first);
+/// record both frame by frame on one clock. `start` replies once the ghost is spawned, and is
+/// refused while it runs; `drain` replies the oldest of the recording's lines not yet drained
+/// (JSON Lines, the header first), at most `--max-lines` of them: drain until the reply is empty;
 /// `status` replies JSON; `stop` removes the ghost and ends the recording with its footer
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/self_replica")]
@@ -396,6 +451,9 @@ struct SelfReplicaCommand {
     /// (native client only)
     #[arg(long)]
     out: Option<String>,
+    /// drain: the most lines one reply carries (500 by default, 5000 at most)
+    #[arg(long)]
+    max_lines: Option<usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -455,7 +513,13 @@ fn self_replica_command(
             None => input.reply_ok(json!({"stopped": false}).to_string()),
         },
         "status" => input.reply_ok(status(&replica, &impairment, &ghosts).to_string()),
-        "drain" => input.reply_ok(replica.recording.drain()),
+        "drain" => match command.max_lines.unwrap_or(DEFAULT_DRAIN_LINES) {
+            0 => input.reply_failed("--max-lines 0 drains nothing: give at least 1"),
+            n if n > MAX_DRAIN_LINES => input.reply_failed(format!(
+                "--max-lines {n} is more than {MAX_DRAIN_LINES}: drain in several replies"
+            )),
+            n => input.reply_ok(replica.recording.drain(n)),
+        },
         other => input.reply_failed(format!(
             "action `{other}`: use start, stop, status or drain"
         )),
@@ -474,6 +538,7 @@ fn status(
         "unavailable": {
             "ghost": "The self replica is not running",
             "links": "The self replica is not running",
+            "delayMode": "The self replica is not running",
         },
     });
     let Some(run) = &replica.run else {
@@ -490,7 +555,9 @@ fn status(
         "entity": format!("{:?}", run.ghost),
         "placed": probe.is_some(),
         "position": ghost.map(|(transform, _)| transform.translation().to_array()),
-        "play": probe.as_ref().map(record::playback_json),
+        "play": probe
+            .as_ref()
+            .map(|probe| record::playback_json(probe, t_sent(&run.loopback, probe))),
     });
     report["links"] = record::links_json(&run.loopback.stats());
     report["unavailable"] = json!({
@@ -506,14 +573,15 @@ fn status(
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/net_impair")]
 struct NetImpairCommand {
-    /// `clean`, `n0` to `n6` (`n5-livekit-late`, `n5-pulse-late`) or `custom` (clean, with the
-    /// non-reordering jitter)
+    /// `clean`, `n0` to `n6` (`n5-livekit-late`, `n5-pulse-late`), their non-reordering twins
+    /// (`n1-nr`, `n2-nr`, `n4-nr`, `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`) or `custom`
+    /// (clean, with the non-reordering jitter)
     profile: Option<String>,
     /// One-way delay of each hop, milliseconds
     #[arg(long)]
     delay: Option<f64>,
     /// How far the delay varies, milliseconds: the bound either way (`uniform`) or the standard
-    /// deviation (`nr`)
+    /// deviation (`nr`, at most a third of the delay)
     #[arg(long)]
     jitter: Option<f64>,
     /// `uniform` (independent draws that can reorder) or `nr` (RFC 8868's non-reordering jitter:
@@ -585,20 +653,27 @@ fn net_impair_command(
     };
     new.label = label(&new.label, &changes);
     *impairment = new;
-    let SelfReplica { run, recording } = &mut *replica;
-    if let Some(run) = run {
-        let now_ms = run.now_ms(&real);
-        run.loopback.set_net(&from_now(&impairment.net, now_ms));
-        recording.push(
-            json!({
-                "type": "net",
-                "t": now_ms / 1000.0,
-                "net": impairment_json(&impairment),
-            })
-            .to_string(),
-        );
-    }
+    change_net(&mut replica, &impairment, &real);
     input.reply_ok(impairment_json(&impairment).to_string());
+}
+
+/// Run a running replica's loopback under `impairment` from now on, an observer stall starting
+/// as long after now as the conditions name, and mark the change in the recording.
+fn change_net(replica: &mut SelfReplica, impairment: &Impairment, real: &Time<Real>) {
+    let SelfReplica { run, recording } = replica;
+    let Some(run) = run else {
+        return;
+    };
+    let now_ms = run.now_ms(real);
+    run.loopback.set_net(&from_now(&impairment.net, now_ms));
+    recording.push(
+        json!({
+            "type": "net",
+            "t": now_ms / 1000.0,
+            "net": impairment_json(impairment),
+        })
+        .to_string(),
+    );
 }
 
 /// The profile and the options given, as `/net_impair` takes them.
@@ -631,9 +706,17 @@ fn label(profile: &str, changes: &Changes) -> String {
     label
 }
 
-/// The ghost's position event for a state that came back: the receive path's own, drawn
-/// `offset_east` metres east, and timed on the ghost's own clock, apart from the Pulse
-/// connection's.
+/// A state that came back, drawn `offset_east` metres east of where it plays: its position and
+/// what it points at.
+fn offset_movement(movement: &rfc4::Movement, offset_east: f32) -> rfc4::Movement {
+    let mut movement = movement.clone();
+    movement.position_x += offset_east;
+    movement.point_at_x += offset_east;
+    movement
+}
+
+/// The ghost's position event for a state that came back: the receive path's own, timed on the
+/// ghost's own clock, apart from the Pulse connection's.
 fn ghost_position_event(
     movement: &rfc4::Movement,
     ghost: Entity,
@@ -641,26 +724,56 @@ fn ghost_position_event(
     timestamp: f64,
     teleport: bool,
     receipt: PulseReceipt,
-    offset_east: f32,
 ) -> PlayerPositionEvent {
-    let mut movement = movement.clone();
-    movement.position_x += offset_east;
     let receipt = PulseReceipt {
         clock_epoch: SENDER_CLOCK_EPOCH,
         ..receipt
     };
-    position_event(&movement, ghost, now, timestamp, teleport, Some(receipt))
+    position_event(movement, ghost, now, timestamp, teleport, Some(receipt))
+}
+
+/// The sender a scene animation packet came from, as LiveKit hands a packet with its sender's
+/// identity: the address it names as its origin, the wallet this client had when it sent it. A
+/// packet that names none, or none that parses, comes from nobody it could name, and the receive
+/// path drops it as it drops such a packet from another player.
+fn anim_sender(anim: &rfc4::SceneDrivenAnimation) -> Address {
+    anim.origin_address
+        .as_deref()
+        .and_then(|origin| origin.parse().ok())
+        .unwrap_or(Address::ZERO)
+}
+
+/// The teleport the client sends the Pulse server when its player is moved at once to `position`
+/// (engine space), as `send_teleport_at` builds it; `None` off the Pulse grid.
+fn teleport_request(position: Vec3) -> Option<pulse::TeleportRequest> {
+    let dcl = Vec3::from_array(DclTranslation::from_bevy_translation(position).0);
+    let (parcel_index, local) = PulseParcelGrid::default().encode_to_parcel(dcl)?;
+    Some(pulse::TeleportRequest {
+        parcel_index,
+        position_x: pulse::TeleportRequest::position_x_quantized(local.x),
+        position_y: pulse::TeleportRequest::position_y_quantized(local.y),
+        position_z: pulse::TeleportRequest::position_z_quantized(local.z),
+        realm: String::new(),
+    })
+}
+
+/// When the player sent the state the ghost's playhead plays, seconds on the recording's clock.
+fn t_sent(loopback: &Loopback, probe: &crate::foreign_dynamics::PlaybackProbe) -> Option<f64> {
+    loopback
+        .sent_ms_at(probe.t_play?)
+        .map(|sent_ms| sent_ms / 1000.0)
 }
 
 /// Run the server model's ticks due, and hand the ghost what reached it by now as the transports
-/// hand a remote player's.
+/// hand a remote player's: its head and pointing from every movement, as comms inserts a remote
+/// player's, and its movements and animations to the playback.
 fn deliver_to_ghost(
+    mut commands: Commands,
     mut replica: ResMut<SelfReplica>,
     real: Res<Time<Real>>,
     time: Res<Time>,
     mut positions: EventWriter<PlayerPositionEvent>,
     mut anims: EventWriter<PlayerSceneAnimEvent>,
-    mut timelines: Query<&mut RemoteTimeline, With<SelfReplicaGhost>>,
 ) {
     let Some(run) = replica.run.as_mut() else {
         return;
@@ -680,42 +793,59 @@ fn deliver_to_ghost(
                 receipt,
             } => {
                 run.io.movements += 1;
+                run.io.teleports += u32::from(teleport);
+                let movement = offset_movement(&movement, run.offset_east);
+                commands
+                    .entity(run.ghost)
+                    .try_insert(movement_sync(&movement));
                 positions.write(ghost_position_event(
-                    &movement,
-                    run.ghost,
-                    now,
-                    timestamp,
-                    teleport,
-                    receipt,
-                    run.offset_east,
+                    &movement, run.ghost, now, timestamp, teleport, receipt,
                 ));
             }
             Arrival::SceneAnim(anim) => {
                 run.io.anims += 1;
+                let sender = anim_sender(&anim);
                 if let Some(event) =
-                    scene_anim_event(&mut run.anim_state, run.ghost, run.wallet, anim, now)
+                    scene_anim_event(&mut run.anim_state, run.ghost, sender, anim, now)
                 {
                     anims.write(event);
                 }
             }
         }
     }
-    if let Ok(mut timeline) = timelines.get_mut(run.ghost) {
-        timeline.set_delay_mode(run.delay_mode);
-    }
 }
 
-/// Put what `broadcast_position` sent this frame into the loopback, as the Pulse and LiveKit
-/// transports take it.
+/// Put what this client sent this frame into the loopback, as the Pulse and LiveKit transports
+/// take it: the teleport its player made, marked in the recording, then the frames
+/// `broadcast_position` sent.
 fn send_to_loopback(
     mut replica: ResMut<SelfReplica>,
     tap: Option<ResMut<SentFrames>>,
     real: Res<Time<Real>>,
+    mut teleports: EventReader<PlayerTeleported>,
 ) {
-    let (Some(run), Some(mut tap)) = (replica.run.as_mut(), tap) else {
+    // the latest teleport of the frame, as the client coalesces them
+    let teleport = teleports.read().last().map(|teleport| teleport.position);
+    let SelfReplica { run, recording } = &mut *replica;
+    let (Some(run), Some(mut tap)) = (run.as_mut(), tap) else {
         return;
     };
     let now_ms = run.now_ms(&real);
+    if let Some(position) = teleport {
+        let request = teleport_request(position);
+        recording.push(
+            json!({
+                "type": "teleport",
+                "t": now_ms / 1000.0,
+                "pos": position.to_array(),
+                "sent": request.is_some(),
+            })
+            .to_string(),
+        );
+        if let Some(request) = request {
+            run.loopback.teleport(now_ms, request);
+        }
+    }
     for frame in tap.0.drain(..) {
         run.io.sent += 1;
         run.io.sent_anims += u32::from(frame.scene_driven_animation.is_some());
@@ -893,7 +1023,9 @@ fn record_frame(
         run.now_ms(&real) / 1000.0,
         real.delta_secs_f64(),
         &player_side,
-        ghost.as_ref().map(|(side, probe)| (side, probe)),
+        ghost
+            .as_ref()
+            .map(|(side, probe)| (side, probe, t_sent(&run.loopback, probe))),
         &run.io,
     );
     recording.push(line);
@@ -904,7 +1036,11 @@ fn record_frame(
 #[cfg(test)]
 mod tests {
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy, transform::TransformPlugin};
-    use comms::{broadcast_position::BroadcastPositionPlugin, global_crdt::ForeignPlayer};
+    use common::structs::PlayerAddress;
+    use comms::{
+        broadcast_position::{BroadcastPositionPlugin, SentFrame},
+        global_crdt::ForeignPlayer,
+    };
 
     use super::*;
     use crate::{foreign_dynamics::add_playback_systems, link_sim::Net};
@@ -914,6 +1050,10 @@ mod tests {
     /// How fast the player walks east, metres per second.
     const SPEED: f32 = 2.0;
 
+    /// The scene animation events handed on, in order: whose, and the animation.
+    #[derive(Resource, Default)]
+    struct HandedAnims(Vec<(Entity, Option<String>)>);
+
     /// The client's sender and remote avatar playback with the self replica, and a player
     /// standing at the origin.
     fn app() -> (App, Entity) {
@@ -921,9 +1061,20 @@ mod tests {
         app.add_plugins((MinimalPlugins, TransformPlugin))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .init_resource::<Wallet>()
+            .init_resource::<HandedAnims>()
             .add_event::<PlayerPositionEvent>()
             .add_event::<PlayerSceneAnimEvent>()
-            .add_plugins(BroadcastPositionPlugin);
+            .add_plugins(BroadcastPositionPlugin)
+            .add_systems(
+                Update,
+                |mut events: EventReader<PlayerSceneAnimEvent>, mut handed: ResMut<HandedAnims>| {
+                    handed.0.extend(
+                        events
+                            .read()
+                            .map(|ev| (ev.player, ev.anim.as_ref().map(|a| a.urn.clone()))),
+                    );
+                },
+            );
         add_playback_systems(&mut app);
         add_replica_systems(&mut app);
         let player = app
@@ -940,7 +1091,17 @@ mod tests {
         (app, player)
     }
 
-    fn start_run(app: &mut App, net: Net, offset_east: f32) {
+    fn options(offset_east: f32) -> StartOptions {
+        StartOptions {
+            offset_east,
+            seed: 1,
+            delay_mode: DelayMode::Responsive,
+            out: None,
+        }
+    }
+
+    /// Start the self replica under `net`, and reply as `/self_replica start` does.
+    fn try_start(app: &mut App, net: Net, options: StartOptions) -> Result<Value, String> {
         app.insert_resource(Impairment {
             label: net.name.to_owned(),
             net,
@@ -959,29 +1120,42 @@ mod tests {
                         &impairment,
                         &real,
                         None,
-                        StartOptions {
-                            offset_east,
-                            seed: 1,
-                            delay_mode: DelayMode::Responsive,
-                            out: None,
-                        },
+                        options.clone(),
                     )
-                    .unwrap();
                 },
             )
-            .unwrap();
+            .unwrap()
     }
 
-    /// Walk the player east for `secs`, a frame an update.
-    fn walk(app: &mut App, player: Entity, secs: f64) {
+    fn start_run(app: &mut App, net: Net, offset_east: f32) {
+        try_start(app, net, options(offset_east)).unwrap();
+    }
+
+    fn stop_run(app: &mut App) {
+        app.world_mut()
+            .run_system_once(|mut commands: Commands, mut replica: ResMut<SelfReplica>| {
+                stop(&mut commands, &mut replica).unwrap();
+            })
+            .unwrap();
+        app.update();
+    }
+
+    /// Walk the player east for `secs` from `from_x` metres east of where it would have walked to
+    /// by now, a frame an update.
+    fn walk_from(app: &mut App, player: Entity, secs: f64, from_x: f32) {
         for _ in 0..(secs / FRAME.as_secs_f64()).round() as usize {
             app.update();
             let t = app.world().resource::<Time<Real>>().elapsed_secs();
-            let x = SPEED * t;
+            let x = from_x + SPEED * t;
             let mut entity = app.world_mut().entity_mut(player);
             entity.get_mut::<Transform>().unwrap().translation.x = x;
             entity.get_mut::<AvatarDynamicState>().unwrap().velocity = Vec3::X * SPEED;
         }
+    }
+
+    /// Walk the player east for `secs`, a frame an update.
+    fn walk(app: &mut App, player: Entity, secs: f64) {
+        walk_from(app, player, secs, 0.0);
     }
 
     fn ghost(app: &mut App) -> Entity {
@@ -991,9 +1165,23 @@ mod tests {
             .unwrap()
     }
 
+    /// Every line the recording holds, drained.
+    fn drain_all(app: &mut App) -> Vec<Value> {
+        app.world_mut()
+            .resource_mut::<SelfReplica>()
+            .recording
+            .drain(usize::MAX)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn frames(lines: &[Value]) -> Vec<&Value> {
+        lines.iter().filter(|l| l["type"] == "frame").collect()
+    }
+
     /// what the player sends comes back to the ghost through the remote avatars' playback: the
-    /// ghost follows the player's path a playback delay behind, drawn beside it, and is nobody
-    /// comms knows of
+    /// ghost follows the player's path a playback delay behind, drawn beside it
     #[test]
     fn the_ghost_follows_the_player_through_the_remote_avatar_playback() {
         let (mut app, player) = app();
@@ -1002,7 +1190,6 @@ mod tests {
 
         let ghost = ghost(&mut app);
         let world = app.world();
-        assert!(world.get::<ForeignPlayer>(ghost).is_none());
         let player_x = world
             .get::<GlobalTransform>(player)
             .unwrap()
@@ -1020,6 +1207,23 @@ mod tests {
         assert!(probe.rate.is_some() && !probe.hard_reset, "{probe:?}");
     }
 
+    /// the ghost is a remote avatar to the playback and nobody to comms and scenes: no entity
+    /// carries what they know a player by, while the ghost plays
+    #[test]
+    fn the_ghost_is_nobody_comms_or_scenes_know() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N0, 1.0);
+        walk(&mut app, player, 1.0);
+        let ghost = ghost(&mut app);
+        assert!(app.world().get::<RemoteTimeline>(ghost).is_some());
+        let known = app
+            .world_mut()
+            .query_filtered::<Entity, Or<(With<ForeignPlayer>, With<PlayerAddress>)>>()
+            .iter(app.world())
+            .count();
+        assert_eq!(known, 0);
+    }
+
     /// the ghost's states play on a clock of their own: the Pulse connection's clock, which real
     /// remote avatars share, never takes them
     #[test]
@@ -1035,6 +1239,277 @@ mod tests {
         );
     }
 
+    /// the ghost turns its head and points as the player does, from every movement that comes
+    /// back, as comms sets a remote player's: not only as it was when the ghost was spawned
+    #[test]
+    fn the_ghost_takes_the_head_and_pointing_of_every_movement() {
+        let (mut app, player) = app();
+        app.world_mut().entity_mut(player).insert((
+            HeadSync {
+                yaw_deg: 40.0,
+                pitch_deg: 0.0,
+                yaw_enabled: true,
+                pitch_enabled: false,
+            },
+            PointAtSync::default(),
+        ));
+        start_run(&mut app, Net::N1, 1.0);
+        walk(&mut app, player, 1.0);
+        let ghost = ghost(&mut app);
+        let head = *app.world().get::<HeadSync>(ghost).unwrap();
+        assert!(
+            head.yaw_enabled && (head.yaw_deg - 40.0).abs() < 3.0,
+            "yaw {} ({})",
+            head.yaw_deg,
+            head.yaw_enabled
+        );
+
+        app.world_mut().entity_mut(player).insert((
+            HeadSync {
+                yaw_deg: 90.0,
+                ..head
+            },
+            PointAtSync {
+                target_world: Vec3::new(5.0, 1.0, -3.0),
+                is_pointing: true,
+            },
+        ));
+        walk(&mut app, player, 1.0);
+        let head = *app.world().get::<HeadSync>(ghost).unwrap();
+        assert!(
+            (head.yaw_deg - 90.0).abs() < 3.0,
+            "yaw {} ({})",
+            head.yaw_deg,
+            head.yaw_enabled
+        );
+        let point = *app.world().get::<PointAtSync>(ghost).unwrap();
+        assert!(
+            point.is_pointing,
+            "{} ({})",
+            point.target_world, point.is_pointing
+        );
+        // pointed at from beside the player: the target drawn as far east as the ghost
+        let target = point.target_world;
+        assert!(
+            (target.x - 6.0).abs() < 0.1 && (target.z - -3.0).abs() < 0.1,
+            "{} ({})",
+            point.target_world,
+            point.is_pointing
+        );
+    }
+
+    /// `--delay-mode smooth` plays the ghost in that mode from its first state on, not from the
+    /// frame after
+    #[test]
+    fn the_ghost_plays_in_its_delay_mode_from_its_first_state() {
+        let (mut app, player) = app();
+        try_start(
+            &mut app,
+            Net::N1,
+            StartOptions {
+                delay_mode: DelayMode::Smooth,
+                ..options(1.0)
+            },
+        )
+        .unwrap();
+        walk(&mut app, player, 1.5);
+        let lines = drain_all(&mut app);
+        let modes: Vec<&Value> = frames(&lines)
+            .into_iter()
+            .filter(|frame| !frame["ghost"].is_null())
+            .map(|frame| &frame["ghost"]["play"]["mode"])
+            .collect();
+        assert!(modes.len() > 30, "{} frames with the ghost", modes.len());
+        assert!(modes.iter().all(|mode| *mode == "smooth"), "{modes:?}");
+    }
+
+    /// a scene animation reaches the ghost from the wallet that sent it, which the packet names,
+    /// whatever wallet the client had when the replica started
+    #[test]
+    fn the_ghost_takes_an_animation_from_the_wallet_that_sent_it() {
+        let (mut app, player) = app();
+        // no wallet at the start
+        start_run(&mut app, Net::N0, 1.0);
+        walk(&mut app, player, 0.5);
+        let sender = Address::repeat_byte(0xbb);
+        let movement = rfc4::Movement {
+            position_x: 1.0,
+            position_z: 1.0,
+            ..Default::default()
+        };
+        let anim = rfc4::SceneDrivenAnimation {
+            scene_hash: Some("bafyscene".into()),
+            content_hash: Some("bafywalk".into()),
+            speed: Some(1.0),
+            origin_address: Some(format!("{sender:#x}")),
+            sequence: Some(1),
+            ..Default::default()
+        };
+        app.world_mut()
+            .resource_mut::<SentFrames>()
+            .0
+            .push(SentFrame {
+                movement,
+                scene_driven_animation: Some(anim),
+            });
+        walk(&mut app, player, 0.5);
+        let ghost = ghost(&mut app);
+        let handed = &app.world().resource::<HandedAnims>().0;
+        let to_ghost: Vec<_> = handed.iter().filter(|(to, _)| *to == ghost).collect();
+        assert_eq!(to_ghost.len(), 1, "{handed:?}");
+        let urn = to_ghost[0].1.as_ref().expect("the animation, not a clear");
+        assert!(urn.contains("bafywalk"), "{urn}");
+        // a packet that names no sender is dropped, as from another player
+        assert_eq!(
+            anim_sender(&rfc4::SceneDrivenAnimation::default()),
+            Address::ZERO
+        );
+    }
+
+    /// a teleport of the player goes to the server model as the client sends one, comes back to
+    /// the ghost as a teleport, and is marked in the recording
+    #[test]
+    fn a_teleport_reaches_the_ghost_as_one_and_is_marked() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        walk(&mut app, player, 1.0);
+        let to = Vec3::new(10.0, 0.0, 0.0);
+        app.world_mut()
+            .entity_mut(player)
+            .get_mut::<Transform>()
+            .unwrap()
+            .translation = to;
+        app.world_mut()
+            .send_event(PlayerTeleported { position: to })
+            .unwrap();
+        walk_from(&mut app, player, 1.0, 10.0 - SPEED * 1.0);
+        let lines = drain_all(&mut app);
+        let marks: Vec<&Value> = lines.iter().filter(|l| l["type"] == "teleport").collect();
+        assert_eq!(marks.len(), 1, "{marks:?}");
+        assert_eq!(marks[0]["pos"], json!([10.0, 0.0, 0.0]));
+        assert_eq!(marks[0]["sent"], true);
+        // after the mark: the join may come flagged as one too
+        let marked = marks[0]["t"].as_f64().unwrap();
+        let teleports: u64 = frames(&lines)
+            .iter()
+            .filter(|f| f["t"].as_f64().unwrap() > marked)
+            .map(|f| f["io"]["teleports"].as_u64().unwrap())
+            .sum();
+        assert_eq!(teleports, 1, "teleports reaching the ghost");
+        let stats = app
+            .world()
+            .resource::<SelfReplica>()
+            .run
+            .as_ref()
+            .map(|run| run.loopback.stats().pulse_up);
+        assert!(stats.is_some_and(|up| up.sent > 0));
+    }
+
+    /// `/net_impair` mid-run changes the loopback from then on, its stall timed from the change,
+    /// and marks the change in the recording
+    #[test]
+    fn a_change_of_conditions_mid_run_applies_from_then() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N0, 1.0);
+        walk(&mut app, player, 1.0);
+        app.insert_resource(Impairment {
+            label: "n4".into(),
+            net: Net::N4,
+        });
+        app.world_mut()
+            .run_system_once(
+                |mut replica: ResMut<SelfReplica>,
+                 impairment: Res<Impairment>,
+                 real: Res<Time<Real>>| {
+                    change_net(&mut replica, &impairment, &real);
+                },
+            )
+            .unwrap();
+        walk(&mut app, player, 4.0);
+        let lines = drain_all(&mut app);
+        let marks: Vec<&Value> = lines.iter().filter(|l| l["type"] == "net").collect();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0]["net"]["name"], Net::N4.name);
+        let changed = marks[0]["t"].as_f64().unwrap();
+        assert!((0.9..1.1).contains(&changed), "{changed}");
+        // N4's observer stall, 2 s to 2.5 s after the change: nothing reaches the ghost inside
+        // it, which a stall timed from the start (2 s to 2.5 s into the run) would not hold
+        let reached = |from: f64, to: f64| -> u64 {
+            frames(&lines)
+                .iter()
+                .filter(|f| (from..to).contains(&f["t"].as_f64().unwrap()))
+                .map(|f| f["io"]["movements"].as_u64().unwrap())
+                .sum()
+        };
+        assert!(reached(changed + 0.3, changed + 2.0) > 10);
+        assert_eq!(reached(changed + 2.1, changed + 2.5), 0);
+        // what the stall held comes out at its end, a resync's round trip later where the
+        // uniform jitter reordered the deltas it held
+        assert!(reached(changed + 2.5, changed + 2.8) > 0);
+    }
+
+    /// The value at a debug panel field's path, as the panel reads it, and the reason it gives
+    /// when there is none.
+    fn field<'a>(status: &'a Value, path: &str) -> (Option<&'a Value>, Option<&'a str>) {
+        let value = path
+            .split('.')
+            .try_fold(status, |value, key| value.get(key))
+            .filter(|value| !value.is_null());
+        let mut prefix = path;
+        let reason = loop {
+            if let Some(reason) = status["unavailable"][prefix].as_str() {
+                break Some(reason);
+            }
+            match prefix.rfind('.') {
+                Some(dot) => prefix = &prefix[..dot],
+                None => break None,
+            }
+        };
+        (value, reason)
+    }
+
+    fn status_now(app: &mut App) -> Value {
+        app.world_mut()
+            .run_system_once(
+                |replica: Res<SelfReplica>,
+                 impairment: Res<Impairment>,
+                 ghosts: Query<
+                    (&GlobalTransform, Option<&RemoteTimeline>),
+                    With<SelfReplicaGhost>,
+                >| status(&replica, &impairment, &ghosts),
+            )
+            .unwrap()
+    }
+
+    /// the status carries every field the debug panel shows while the ghost plays, and names why
+    /// one is missing when it is stopped
+    #[test]
+    fn the_status_has_every_field_the_panel_shows() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N3, 1.0);
+        walk(&mut app, player, 2.0);
+        let running = status_now(&mut app);
+        for (label, path) in STATUS_FIELDS {
+            assert!(
+                field(&running, path).0.is_some(),
+                "{label} ({path}): {running}"
+            );
+        }
+        assert!(running["ghost"]["play"]["d"].as_f64().unwrap() > 0.0);
+        assert!(running["links"]["pulseUp"]["lost"].as_u64().unwrap() > 0);
+        assert!(running["ghost"]["play"]["tSent"].as_f64().is_some());
+
+        stop_run(&mut app);
+        let stopped = status_now(&mut app);
+        for (label, path) in STATUS_FIELDS {
+            let (value, reason) = field(&stopped, path);
+            assert!(
+                value.is_some() || reason.is_some(),
+                "{label} ({path}): {stopped}"
+            );
+        }
+    }
+
     /// the recording holds the header, then one frame a frame with the player and, once a state
     /// reached it, the ghost and its playback, on one clock; stopping removes the ghost and the
     /// tap and ends the recording with its footer
@@ -1044,36 +1519,25 @@ mod tests {
         start_run(&mut app, Net::N1, 1.0);
         walk(&mut app, player, 2.0);
         let ghost = ghost(&mut app);
-        app.world_mut()
-            .run_system_once(|mut commands: Commands, mut replica: ResMut<SelfReplica>| {
-                stop(&mut commands, &mut replica).unwrap();
-            })
-            .unwrap();
-        app.update();
+        stop_run(&mut app);
         assert!(app.world().get_entity(ghost).is_err());
         assert!(app.world().get_resource::<SentFrames>().is_none());
 
-        let lines: Vec<Value> = app
-            .world_mut()
-            .resource_mut::<SelfReplica>()
-            .recording
-            .drain()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let lines = drain_all(&mut app);
         assert_eq!(lines[0]["type"], "header");
         assert_eq!(lines[0]["format"], record::FORMAT);
         assert_eq!(lines[0]["net"]["name"], Net::N1.name);
         let footer = lines.last().unwrap();
         assert_eq!(footer["type"], "footer");
-        let frames: Vec<&Value> = lines.iter().filter(|l| l["type"] == "frame").collect();
+        let frames = frames(&lines);
         assert_eq!(footer["frames"], frames.len());
         assert!(footer["links"]["pulseUp"]["sent"].as_u64().unwrap() > 10);
         assert!(frames
             .windows(2)
             .all(|w| w[0]["t"].as_f64() < w[1]["t"].as_f64()));
         let last = frames.last().unwrap();
-        assert!(last["ghost"]["play"]["tSrc"].as_f64().unwrap() < last["t"].as_f64().unwrap());
+        let play = &last["ghost"]["play"];
+        assert!(play["tSrc"].as_f64().unwrap() < last["t"].as_f64().unwrap());
         // the ghost is recorded where it plays, beside the player's path, not offset from it
         let ghost_x = last["ghost"]["pos"][0].as_f64().unwrap();
         let player_x = last["player"]["pos"][0].as_f64().unwrap();
@@ -1084,6 +1548,92 @@ mod tests {
             .any(|f| f["io"]["movements"].as_u64() > Some(0)));
     }
 
+    /// the playhead's send time is when the player sent what it plays: an uplink hop of N1
+    /// (40 ± 10 ms) before the server model took it
+    #[test]
+    fn the_playhead_is_timed_from_when_the_player_sent_it() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        walk(&mut app, player, 2.0);
+        let lines = drain_all(&mut app);
+        let uplinks: Vec<f64> = frames(&lines)
+            .iter()
+            .filter_map(|f| {
+                let play = &f["ghost"]["play"];
+                Some(play["tSrc"].as_f64()? - play["tSent"].as_f64()?)
+            })
+            .collect();
+        assert!(uplinks.len() > 60, "{} frames", uplinks.len());
+        assert!(
+            uplinks.iter().all(|up| (0.029..=0.051).contains(up)),
+            "{uplinks:?}"
+        );
+    }
+
+    /// a second start is refused while the ghost runs, naming what holds it
+    #[test]
+    fn a_second_start_is_refused_naming_its_holder() {
+        let (mut app, _) = app();
+        start_run(&mut app, Net::N0, 1.0);
+        let refused = try_start(&mut app, Net::N0, options(1.0)).unwrap_err();
+        let refused: Value = serde_json::from_str(&refused).unwrap();
+        assert!(refused["refused"].as_str().unwrap().contains("running"));
+        assert_eq!(refused["cause"]["holder"], HOLDER);
+    }
+
+    /// a drain replies at most the lines asked, oldest first, the header first; the header
+    /// outlasts the lines dropped past the limit
+    #[test]
+    fn a_drain_replies_its_lines_in_parts_the_header_first() {
+        let mut recording = Recording::default();
+        recording.begin("header".into());
+        for i in 0..MAX_WAITING_LINES + 2 {
+            recording.push(i.to_string());
+        }
+        assert_eq!(recording.dropped, 2);
+        assert_eq!(recording.waiting(), MAX_WAITING_LINES + 1);
+        assert_eq!(recording.drain(3), "header\n2\n3");
+        assert_eq!(recording.drain(2), "4\n5");
+        assert_eq!(recording.drain(0), "");
+        recording.drain(MAX_WAITING_LINES);
+        assert_eq!(recording.drain(5), "");
+        assert_eq!(recording.waiting(), 0);
+    }
+
+    /// `--out` writes the recording to its file, header to footer, and the stop closes it
+    #[test]
+    fn the_stop_closes_the_recordings_file() {
+        let path = std::env::temp_dir().join(format!(
+            "self-replica-{}-{:?}.jsonl",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let out = path.to_string_lossy().into_owned();
+        let (mut app, player) = app();
+        try_start(
+            &mut app,
+            Net::N0,
+            StartOptions {
+                out: Some(out.clone()),
+                ..options(1.0)
+            },
+        )
+        .unwrap();
+        walk(&mut app, player, 0.5);
+        stop_run(&mut app);
+        let recording = &app.world().resource::<SelfReplica>().recording;
+        assert!(recording.file.is_none(), "the file is still open");
+        assert_eq!(recording.json()["out"], out);
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let lines: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines[0]["type"], "header");
+        assert_eq!(lines.last().unwrap()["type"], "footer");
+    }
+
     #[test]
     fn delay_modes_and_profiles_are_named() {
         assert_eq!(delay_mode("smooth"), Ok(DelayMode::Smooth));
@@ -1092,7 +1642,7 @@ mod tests {
             .unwrap_err()
             .contains("responsive or smooth"));
         assert_eq!(DelayMode::default(), DelayMode::Responsive);
-        assert!(impair::PROFILES.iter().any(|(name, _)| *name == "n4"));
+        assert!(impair::profiles().any(|(name, _)| name == "n4"));
         assert_eq!(
             label(
                 "n1",

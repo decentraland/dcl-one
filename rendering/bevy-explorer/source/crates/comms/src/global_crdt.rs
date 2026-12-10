@@ -861,18 +861,7 @@ fn apply_foreign_movement(
     position_events: &mut EventWriter<PlayerPositionEvent>,
 ) {
     debug!("movement data: {m:?}");
-    commands.entity(entity).try_insert((
-        HeadSync {
-            yaw_deg: m.head_yaw,
-            pitch_deg: m.head_pitch,
-            yaw_enabled: m.head_ik_yaw_enabled,
-            pitch_enabled: m.head_ik_pitch_enabled,
-        },
-        PointAtSync {
-            target_world: Vec3::new(m.point_at_x, m.point_at_y, m.point_at_z),
-            is_pointing: m.is_pointing_at,
-        },
-    ));
+    commands.entity(entity).try_insert(movement_sync(m));
     let event = position_event(m, entity, now, timestamp, teleport, receipt);
     let dcl_transform = DclTransformAndParent {
         translation: event.translation,
@@ -887,6 +876,23 @@ fn apply_foreign_movement(
         &dcl_transform,
     );
     position_events.write(event);
+}
+
+/// The head and pointing a foreign player's [`rfc4::Movement`] sets on its avatar, inserted from
+/// every movement as it arrives.
+pub fn movement_sync(m: &rfc4::Movement) -> (HeadSync, PointAtSync) {
+    (
+        HeadSync {
+            yaw_deg: m.head_yaw,
+            pitch_deg: m.head_pitch,
+            yaw_enabled: m.head_ik_yaw_enabled,
+            pitch_enabled: m.head_ik_pitch_enabled,
+        },
+        PointAtSync {
+            target_world: Vec3::new(m.point_at_x, m.point_at_y, m.point_at_z),
+            is_pointing: m.is_pointing_at,
+        },
+    )
 }
 
 /// The [`PlayerPositionEvent`] a foreign player's [`rfc4::Movement`] gives `foreign_dynamics`:

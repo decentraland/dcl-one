@@ -1,6 +1,8 @@
 //! What the self replica's recording reads of a remote avatar's playback, and the one setting it
 //! changes: the delay mode its ghost plays in.
 
+use bevy::prelude::Component;
+
 use super::RemoteTimeline;
 use crate::remote_timeline::delay::{DelayController, DelayMode, Tier};
 
@@ -45,14 +47,20 @@ impl RemoteTimeline {
         }
     }
 
-    /// Play in `mode` from now on. A change starts the delay over, as on a first state: the
-    /// statistics measured in the other mode do not carry over.
-    pub(crate) fn set_delay_mode(&mut self, mode: DelayMode) {
-        if self.delay.mode() != mode {
-            self.delay = DelayController::new(mode, self.cadence.tier());
+    /// A new avatar's playback, in the delay mode `mode` names, else in the default one.
+    pub(super) fn in_mode(mode: Option<&DelayModeOverride>) -> Self {
+        let mut timeline = Self::new();
+        if let Some(DelayModeOverride(mode)) = mode {
+            timeline.delay = DelayController::new(*mode, timeline.cadence.tier());
         }
+        timeline
     }
 }
+
+/// The delay mode a remote avatar plays in from its first state, when not the default: the self
+/// replica's ghost carries it from its spawn.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DelayModeOverride(pub(crate) DelayMode);
 
 /// The Pulse clock's offset that every remote avatar on the Pulse connection plays by, for tests
 /// that check what leaves it alone.

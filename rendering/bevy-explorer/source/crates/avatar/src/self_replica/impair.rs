@@ -1,14 +1,17 @@
 //! The network conditions of the self replica's loopback: the replication rig's conditions by
-//! name, and any of their parameters changed.
+//! name, their non-reordering twins, and any of their parameters changed.
 
 use bevy::prelude::*;
 use serde_json::json;
 
-use crate::link_sim::{Jitter, LinkSpec, Net, Tail};
+use crate::link_sim::{Jitter, LinkSpec, Net, Tail, TRUNCATION_STD};
 
 /// The conditions by name: `clean`, the replication rig's N0 to N6, and `custom`, which starts
-/// clean with the non-reordering jitter for its parameters to change.
-pub(super) const PROFILES: [(&str, Net); 10] = [
+/// clean with the non-reordering jitter for its parameters to change. The rig's jitter is uniform,
+/// and its independent draws reorder sends, which the sequenced Pulse channel then drops as stale:
+/// a loss the conditions do not name. [`NON_REORDERING`] gives each rig condition with jitter a
+/// twin without it.
+const PROFILES: [(&str, Net); 10] = [
     ("clean", Net::CLEAN),
     ("n0", Net::N0),
     ("n1", Net::N1),
@@ -29,6 +32,54 @@ pub(super) const PROFILES: [(&str, Net); 10] = [
         ),
     ),
 ];
+
+/// The rig's conditions with jitter, each as its twin `<name>-nr` names it: RFC 8868's
+/// non-reordering jitter of the same spread (a uniform draw within ±J has a standard deviation of
+/// J/√3), so no send overtakes another but the reorder share a condition names itself (N2's).
+const NON_REORDERING: [(&str, &str, &str); 6] = [
+    ("n1", "n1-nr", "N1 40 ms, NR σ 5.8 ms"),
+    (
+        "n2",
+        "n2-nr",
+        "N2 80 ms, NR σ 23 ms, reorder, 2% burst loss",
+    ),
+    ("n4", "n4-nr", "N4 500 ms stall, NR"),
+    (
+        "n5-livekit-late",
+        "n5-livekit-late-nr",
+        "N5 LiveKit +150 ms, NR",
+    ),
+    ("n5-pulse-late", "n5-pulse-late-nr", "N5 Pulse +150 ms, NR"),
+    ("n6", "n6-nr", "N6 150 ms, NR σ 17 ms"),
+];
+
+/// `spec` with its uniform jitter turned into a non-reordering one of the same spread.
+fn non_reordering(spec: LinkSpec) -> LinkSpec {
+    LinkSpec {
+        jitter_shape: Jitter::NonReordering,
+        jitter_ms: spec.jitter_ms / 3f64.sqrt(),
+        ..spec
+    }
+}
+
+/// Every profile by name: [`PROFILES`], then the twins of [`NON_REORDERING`].
+pub(super) fn profiles() -> impl Iterator<Item = (&'static str, Net)> {
+    PROFILES
+        .into_iter()
+        .chain(NON_REORDERING.map(|(base, profile, name)| {
+            let (_, net) = PROFILES
+                .into_iter()
+                .find(|(known, _)| *known == base)
+                .expect("a rig profile");
+            let twin = Net {
+                name,
+                pulse: non_reordering(net.pulse),
+                livekit: non_reordering(net.livekit),
+                ..net
+            };
+            (profile, twin)
+        }))
+}
 
 /// The tail's mean and maximum when only its share is given, milliseconds: a mean well past the
 /// usual jitter, and no delay past a second.
@@ -100,12 +151,11 @@ pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
 /// The conditions `profile` names with `changes` made to them, checked.
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
     let name = profile.to_ascii_lowercase();
-    let mut net = PROFILES
-        .iter()
+    let mut net = profiles()
         .find(|(known, _)| *known == name)
-        .map(|(_, net)| *net)
+        .map(|(_, net)| net)
         .ok_or_else(|| {
-            let names: Vec<&str> = PROFILES.iter().map(|(name, _)| *name).collect();
+            let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
             format!("profile `{profile}`: use one of {}", names.join(", "))
         })?;
     let delay_ms = millis("delay", changes.delay_ms)?;
@@ -180,11 +230,28 @@ pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment,
     if livekit {
         change(&mut net.livekit);
     }
+    for (path, spec) in [("pulse", &net.pulse), ("livekit", &net.livekit)] {
+        check_non_reordering(path, spec)?;
+    }
     let changed = *changes != Changes::default();
     if changed {
         net.name = "custom";
     }
     Ok(Impairment { label: name, net })
+}
+
+/// Refuse a non-reordering jitter whose cut reaches below a zero delay: the link would then hold
+/// the short draws at zero and lengthen the mean delay past the one asked for.
+fn check_non_reordering(path: &str, spec: &LinkSpec) -> Result<(), String> {
+    let reach = TRUNCATION_STD * spec.jitter_ms;
+    if spec.jitter_shape == Jitter::NonReordering && reach > spec.one_way_ms {
+        return Err(format!(
+            "the {path} path's nr jitter of {} ms reaches {reach} ms either way, past its delay of \
+             {} ms: give a jitter of at most a third of the delay",
+            spec.jitter_ms, spec.one_way_ms
+        ));
+    }
+    Ok(())
 }
 
 /// `net` with its observer stall moved to start that long after `now_ms`, when the conditions
@@ -247,6 +314,11 @@ mod tests {
         assert_eq!(Impairment::default().net, Net::CLEAN);
         let custom = impairment("custom", &none).unwrap().net;
         assert_eq!(custom.pulse.jitter_shape, Jitter::NonReordering);
+        // the rig's own conditions are left as they are
+        assert_eq!(
+            impairment("n2", &none).unwrap().net.pulse.jitter_shape,
+            Jitter::Uniform
+        );
         assert!(impairment("n7", &none)
             .unwrap_err()
             .contains("n5-livekit-late"));
@@ -322,6 +394,78 @@ mod tests {
         .contains("both, pulse or livekit"));
         assert_eq!(jitter_shape("NR"), Ok(Jitter::NonReordering));
         assert_eq!(jitter_shape("uniform"), Ok(Jitter::Uniform));
+    }
+
+    /// each rig condition with jitter has a twin of the same delays, loss, stall and reorder
+    /// share whose jitter keeps the order at the same spread, within the delay it is cut at
+    #[test]
+    fn the_rigs_jittery_conditions_have_non_reordering_twins() {
+        let none = Changes::default();
+        for (base, profile, _) in NON_REORDERING {
+            let base = impairment(base, &none).unwrap().net;
+            let twin = impairment(profile, &none).unwrap().net;
+            for (base, twin) in [(base.pulse, twin.pulse), (base.livekit, twin.livekit)] {
+                assert!(base.jitter_ms > 0.0 && base.jitter_shape == Jitter::Uniform);
+                assert_eq!(twin.jitter_shape, Jitter::NonReordering, "{profile}");
+                // the same standard deviation as the uniform draw's
+                let uniform_deviation = base.jitter_ms / 3f64.sqrt();
+                assert!(
+                    (twin.jitter_ms - uniform_deviation).abs() < 1e-9,
+                    "{profile}"
+                );
+                assert_eq!(
+                    LinkSpec {
+                        jitter_ms: base.jitter_ms,
+                        jitter_shape: Jitter::Uniform,
+                        ..twin
+                    },
+                    base,
+                    "{profile}"
+                );
+                assert!(
+                    TRUNCATION_STD * twin.jitter_ms <= twin.one_way_ms,
+                    "{profile}"
+                );
+            }
+            assert_eq!(twin.observer_stall, base.observer_stall);
+        }
+        assert!(profiles().any(|(name, _)| name == "n2-nr"));
+    }
+
+    /// a non-reordering jitter cut below a zero delay is refused, on the path it is asked of
+    #[test]
+    fn a_non_reordering_jitter_past_a_third_of_the_delay_is_refused() {
+        let nr = |delay_ms, jitter_ms, path: Option<&str>| {
+            impairment(
+                "custom",
+                &Changes {
+                    delay_ms: Some(delay_ms),
+                    jitter_ms: Some(jitter_ms),
+                    path: path.map(str::to_owned),
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(nr(60.0, 20.0, None).is_ok());
+        let refused = nr(50.0, 20.0, None).unwrap_err();
+        assert!(
+            refused.contains("pulse path") && refused.contains("a third"),
+            "{refused}"
+        );
+        assert!(nr(50.0, 20.0, Some("livekit"))
+            .unwrap_err()
+            .contains("livekit path"));
+        // a uniform jitter can reach past it: the rig's conditions do
+        assert!(impairment(
+            "custom",
+            &Changes {
+                delay_ms: Some(10.0),
+                jitter_ms: Some(20.0),
+                jitter_shape: Some("uniform".into()),
+                ..Default::default()
+            }
+        )
+        .is_ok());
     }
 
     #[test]

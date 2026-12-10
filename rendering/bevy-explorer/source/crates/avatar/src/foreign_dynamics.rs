@@ -84,7 +84,7 @@ const BLEND_IDLE: f32 = 0.05;
 const TILT_BLEND_SECS: f32 = 0.1;
 
 pub(crate) mod playback_probe;
-pub(crate) use playback_probe::PlaybackProbe;
+pub(crate) use playback_probe::{DelayModeOverride, PlaybackProbe};
 
 pub struct PlayerMovementPlugin;
 
@@ -668,7 +668,11 @@ fn ingest_remote_samples(
     mut commands: Commands,
     mut move_events: EventReader<PlayerPositionEvent>,
     mut players: Query<
-        (Option<&mut RemoteTimeline>, Option<&mut PendingSceneAnim>),
+        (
+            Option<&mut RemoteTimeline>,
+            Option<&mut PendingSceneAnim>,
+            Option<&DelayModeOverride>,
+        ),
         With<ForeignAvatar>,
     >,
     mut pulse_clock: ResMut<PulseClock>,
@@ -679,14 +683,14 @@ fn ingest_remote_samples(
     // frame reaches it.
     let mut first_seen = EntityHashMap::<RemoteTimeline>::default();
     for ev in move_events.read() {
-        let Ok((timeline, pending)) = players.get_mut(ev.player) else {
+        let Ok((timeline, pending, mode)) = players.get_mut(ev.player) else {
             continue;
         };
         let received = Received::from_event(ev, &real);
         let Some(mut timeline) = timeline else {
             first_seen
                 .entry(ev.player)
-                .or_insert_with(RemoteTimeline::new)
+                .or_insert_with(|| RemoteTimeline::in_mode(mode))
                 .ingest(received, frame_dt_real, &mut pulse_clock.0);
             continue;
         };

@@ -25,7 +25,7 @@
 use std::collections::VecDeque;
 
 /// How far a non-reordering jitter's draws may fall from the mean, in standard deviations.
-const TRUNCATION_STD: f64 = 3.0;
+pub(crate) const TRUNCATION_STD: f64 = 3.0;
 
 /// How each send's delay varies around [`LinkSpec::one_way_ms`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -252,6 +252,9 @@ impl<T> Link<T> {
             Jitter::Uniform => (self.draw() * 2.0 - 1.0) * self.spec.jitter_ms,
             Jitter::NonReordering => self.truncated_gaussian() * self.spec.jitter_ms,
         };
+        // A draw below a zero delay is held at zero, which lengthens the mean once the jitter
+        // reaches that far (`/net_impair` refuses a non-reordering jitter past a third of the
+        // delay for it).
         let mut delay = (self.spec.one_way_ms + jitter).max(0.0);
         if let Some(tail) = self.spec.tail.filter(|tail| tail.share > 0.0) {
             if self.draw() < tail.share {
