@@ -1,3 +1,4 @@
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -25,7 +26,7 @@ export type Who = "signedOut" | "web2" | "web3";
 
 export type Mounted = { shop: FakeShop; wallet: FakeWallet; host: ShopWalletHost; client: QueryClient; router: ReturnType<typeof createMemoryRouter> };
 
-export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; wallet?: FakeWallet; host?: Partial<ShopWalletHost>; marketplace?: boolean | null }): Mounted & ReturnType<typeof render> {
+export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; wallet?: FakeWallet; host?: Partial<ShopWalletHost>; marketplace?: boolean | null; manaHeld?: boolean | null }): Mounted & ReturnType<typeof render> {
   // These are the Marketplace's pages: its rollout is on unless a test says otherwise (market/access.tsx still
   // asks for a web3 session).
   // `null` declares nothing: the page asks the flags service (a test stubs it).
@@ -47,7 +48,10 @@ export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; 
   const view = render(
     <QueryClientProvider client={client}>
       <ShopWalletProvider host={host}>
-        <RouterProvider router={router} />
+        {/* Whether a web2 account holds Polygon MANA (the Marketplace's `mana` audience); unread unless a test says. */}
+        <ShopManaHeldContext.Provider value={opts.manaHeld ?? null}>
+          <RouterProvider router={router} />
+        </ShopManaHeldContext.Provider>
       </ShopWalletProvider>
     </QueryClientProvider>,
   );

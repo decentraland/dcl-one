@@ -28,13 +28,15 @@ export function TransferForm({ token, blocked = null }: { token: TokenRecord; bl
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
-  const provider = useShopProvider();
+  const collection = isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote");
+  // A Polygon collection's transfer is relayed, so a web2 account's in-app signer may sign it; anything else sends a
+  // transaction that needs a web3 wallet's gas.
+  const provider = useShopProvider({ managed: collection });
   const id = useId();
   const [to, setTo] = useState("");
   const [confirming, setConfirming] = useState(false);
   const write = useWrite();
   const problem = to.trim() ? transferProblem(to, account) : null;
-  const collection = isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote");
   const canTransfer = blocked === null;
   const tokenHref = shopPath("tokenDetail", { contractAddress: token.contractAddress, tokenId: token.tokenId });
 
@@ -138,7 +140,7 @@ export function TokenTransferView({ token }: { token: TokenRecord }) {
         {blocked ? (
           <TransferForm token={token} blocked={blocked} />
         ) : (
-          <WalletGate what="Transferring an item">
+          <WalletGate what="Transferring an item" managed={isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote")}>
             <TransferForm token={token} />
           </WalletGate>
         )}

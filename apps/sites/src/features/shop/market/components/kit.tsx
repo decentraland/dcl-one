@@ -30,10 +30,15 @@ export function EnsureQueryClient({ children }: { children: ReactNode }) {
   return <QueryClientProvider client={fallbackClient}>{children}</QueryClientProvider>;
 }
 
-/** The connected web3 wallet's provider; null for a web2 session (it has no wallet to sign with). */
-export function useShopProvider(): Eip1193Provider | null {
+/**
+ * The provider a write signs with: the connected web3 wallet's. With `managed`, a web2 account's in-app signer too: it
+ * signs typed data only, so only a write that never sends a transaction of its own may take it (a relayed Polygon
+ * meta-transaction, an off-chain trade).
+ */
+export function useShopProvider({ managed = false }: { managed?: boolean } = {}): Eip1193Provider | null {
   const wallet = useShopWallet();
-  return useMemo(() => (wallet.session.kind === "web3" ? (wallet.host?.provider?.() ?? null) : null), [wallet.session.kind, wallet.host]);
+  const signs = wallet.session.kind === "web3" || (managed && wallet.session.kind === "web2");
+  return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
 }
 
 export function ShopPage({ title, actions, children, className }: { title: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
@@ -87,16 +92,16 @@ export function WalletRequired({ what }: { what: string }) {
  * a web2 session is told to connect a wallet, and a wallet moved to another account is an explicit
  * switch (sign in again as it, or move the wallet back), never a silent signature for someone else.
  */
-export function WalletGate({ what, children }: { what: string; children: ReactNode }) {
-  const block = useWalletBlock(what);
+export function WalletGate({ what, managed = false, children }: { what: string; managed?: boolean; children: ReactNode }) {
+  const block = useWalletBlock(what, { managed });
   return <>{block ?? children}</>;
 }
 
 /** What stands in for a write's form when it cannot sign for the signed-in account; null when it can. */
-export function useWalletBlock(what: string): ReactNode | null {
+export function useWalletBlock(what: string, { managed = false }: { managed?: boolean } = {}): ReactNode | null {
   const wallet = useShopWallet();
-  const provider = useShopProvider();
-  if (wallet.session.kind !== "web3" || !provider) return <WalletRequired what={what} />;
+  const provider = useShopProvider({ managed });
+  if (!provider) return <WalletRequired what={what} />;
   if (wallet.accountMismatch && wallet.walletAccount && wallet.account)
     return (
       <div className="mk-note mk-note--warning" role="alert" data-testid="shop-account-mismatch">

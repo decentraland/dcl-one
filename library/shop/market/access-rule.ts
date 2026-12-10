@@ -7,10 +7,27 @@ import type { Session } from "../model/settlement";
 /** `pending` while the flag has not answered or the wallet session is still being read back: show neither. */
 export type MarketplaceAccess = "pending" | "on" | "off";
 
-export function marketplaceAccess(flag: boolean | null, wallet: { session: Session; resolving: boolean }, offered: boolean): MarketplaceAccess {
+/**
+ * Who a Marketplace feature is for, with its rollout flag on:
+ * - `everyone`: what only reads (rankings, accounts, shared favorites lists, LAND's page) and transferring what one owns;
+ * - `mana`: what shows or spends MANA on Polygon (resales, offers): a web3 wallet session, or a web2 account holding
+ *   Polygon MANA it can spend through the relay (`manaHeld`). A web2 account without MANA keeps the Credits Shop;
+ * - `web3`: what a web3 wallet alone can do: anything on Ethereum, which needs gas a web2 account cannot pay, and
+ *   selling, accepting an offer and managing LAND.
+ */
+export type MarketplaceAudience = "everyone" | "mana" | "web3";
+
+export function marketplaceAccess(
+  flag: boolean | null,
+  wallet: { session: Session; resolving: boolean; manaHeld?: boolean | null },
+  offered: boolean,
+  audience: MarketplaceAudience = "mana",
+): MarketplaceAccess {
   if (!offered || flag === false) return "off";
   if (flag === null || wallet.resolving) return "pending";
-  return wallet.session.kind === "web3" ? "on" : "off";
+  if (audience === "everyone" || wallet.session.kind === "web3") return "on";
+  // A web2 account's MANA still being read counts as none: most hold none, and their pages should not wait on it.
+  return audience === "mana" && wallet.session.kind === "web2" && wallet.manaHeld === true ? "on" : "off";
 }
 
 /** A cart line the Marketplace sells: a resale (an existing token, LAND and NAME resale included) or a rental. A

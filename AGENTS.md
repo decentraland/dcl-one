@@ -142,9 +142,12 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - Prefer the smallest readable implementation: no forwarding layers, internal HTTP hops or per-service pools; direct SQL and a passed transaction for atomic writes.
 - A new crate needs an independent consumer or a concrete build requirement.
 - Preserve external API paths and room names when code moves.
-- Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists), shown
-  only to a web3 wallet session while the `dapps-shop-marketplace-features` rollout is on
-  (`library/shop/market/access-rule.ts`); web2 sessions never see them. Web3 means a web3 sign-in sites recorded
+- Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists) behind
+  the `dapps-shop-marketplace-features` rollout, each for its audience (`library/shop/market/access-rule.ts`):
+  `everyone` (rankings, accounts, favorites lists, LAND's page, transferring what one owns), `mana` (resales and bids
+  on Polygon: a web3 session, or a web2 account holding Polygon MANA it can spend through the relay) and `web3`
+  (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND). A web2 account signs only
+  relayed writes, with its in-app signer. Web3 means a web3 sign-in sites recorded
   (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension alone. One
   exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code

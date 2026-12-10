@@ -112,13 +112,16 @@ describe("My items", () => {
     await waitFor(() => expect(m.shop.requests.some((r) => r.url.searchParams.get("isOnSale") === "true")).toBe(true));
   });
 
-  it("without the Marketplace (a web2 session, or the rollout off), owned items carry no manage actions and no LAND or Bids", async () => {
+  it("LAND is anyone's section; Bids only for who can make offers (web3, or web2 holding MANA); none with the rollout off", async () => {
     const web2 = mountShop({ path: "/shop/my-items?section=land", who: "web2", routes: [nfts(), importable(0)] });
-    const tiles = await screen.findAllByTestId("shop-asset-tile");
-    expect(within(tiles[0]!).queryByRole("link", { name: "Update price" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Lands" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Lands" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryByRole("button", { name: "Bids" })).toBeNull();
     web2.unmount();
+    const off = mountShop({ path: "/shop/my-items?section=land", who: "web3", marketplace: false, routes: [nfts(), importable(0)] });
+    await screen.findAllByTestId("shop-asset-tile");
+    expect(screen.queryByRole("button", { name: "Lands" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Bids" })).toBeNull();
+    off.unmount();
     mountShop({ path: "/shop/my-items", who: "web3", marketplace: false, routes: [nfts(), importable(0)] });
     expect(within((await screen.findAllByTestId("shop-asset-tile"))[0]!).queryByRole("link", { name: "Transfer" })).toBeNull();
   });
@@ -380,10 +383,11 @@ describe("Transfer", () => {
     expect(screen.getByRole("button", { name: "Transfer" })).toBeDisabled();
   });
 
-  it("signed out, the transfer page is not drawn: the visitor goes to the overview, with no read made", async () => {
+  it("signed out, the transfer page asks to sign in, with no form", async () => {
     const m = mountShop({ path: `/shop/token/${BOOK.collection}/105312/transfer`, who: "signedOut", routes: [nfts([owned(BOOK.reseller)])] });
-    await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/overview"));
-    expect(m.shop.requests.some((r) => r.url.pathname === "/v1/nfts")).toBe(false);
+    expect(await screen.findByText("Get Started")).toBeInTheDocument();
+    expect(m.router.state.location.pathname).toBe(`/shop/token/${BOOK.collection}/105312/transfer`);
+    expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 
   it("a wallet moved to another account never signs for the session: the switch is explicit", async () => {
@@ -394,10 +398,25 @@ describe("Transfer", () => {
     expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 
-  it("a web2 session owning the token never reaches the transfer page: transfers are the Marketplace's", async () => {
+  it("a web2 owner transfers a Polygon wearable through the relay, signing with its in-app wallet", async () => {
     const wallet = fakeWallet();
-    const m = mountShop({ path: `/shop/token/${BOOK.collection}/105312/transfer`, who: "web2", wallet, routes: [nfts([owned(wallet.address)])] });
-    await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/overview"));
+    chain();
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/transfer`, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([owned(wallet.address)])] });
+    const input = await screen.findByPlaceholderText("0x...");
+    fireEvent.change(input, { target: { value: BOOK.reseller } });
+    fireEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Proceed" }));
+    expect(await screen.findByTestId("shop-transfer-done")).toBeInTheDocument();
+    const inner = decodeFunctionData({ abi: COLLECTION_V2_ABI, data: relayed[0]! }).args![1] as Hex;
+    expect(decodeFunctionData({ abi: ERC721_ABI, data: inner }).functionName).toBe("transferFrom");
+  });
+
+  it("a web2 owner of a NAME (on Ethereum, which needs gas) is told it needs a web3 wallet, with no form", async () => {
+    const wallet = fakeWallet();
+    const name = nftRow({ tokenId: "105312", name: "nacho", category: "ens", owner: wallet.address });
+    mountShop({ path: `/shop/token/${BOOK.collection}/105312/transfer`, who: "web2", wallet, host: { provider: () => wallet }, routes: [nfts([name])] });
+    expect(await screen.findByText(/Transferring an item needs a web3 wallet/)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("0x...")).toBeNull();
   });
 });
 
@@ -414,6 +433,37 @@ describe("Place a bid: MANA only", () => {
       await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/overview"));
       m.unmount();
     }
+  });
+
+  it("a web2 account holding MANA places a Polygon bid with its in-app signer: approval relayed, trade signed and posted", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const posted: unknown[] = [];
+    mountShop({
+      path: `/shop/token/${BOOK.collection}/77/bid`,
+      who: "web2",
+      wallet,
+      manaHeld: true,
+      host: { provider: () => wallet },
+      routes: [
+        nfts([listed]),
+        { method: "GET", path: /^\/v1\/bids$/, reply: () => ({ body: { ok: true, data: { results: [], total: 0, page: 0, pages: 0, limit: 1000 } } }) },
+        { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => { posted.push(body); return { status: 201, body: { ok: true, data: { ...(body as object), id: "bid-2", contract: MARKET } } }; } },
+      ],
+    });
+    fireEvent.change(await screen.findByPlaceholderText("1000"), { target: { value: "2.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Bid" }));
+    const confirm = await screen.findByTestId("shop-bid-confirm");
+    fireEvent.change(within(confirm).getByRole("textbox", { name: "Confirm the price" }), { target: { value: "2.5" } });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Proceed" }));
+    expect(await screen.findByTestId("shop-bid-done")).toHaveTextContent("2.5 MANA");
+    expect(posted).toHaveLength(1);
+    expect((posted[0] as { signer: string }).signer.toLowerCase()).toBe(wallet.address.toLowerCase());
+  });
+
+  it("a web2 account holding no MANA never reaches the bid page", async () => {
+    const m = mountShop({ path: `/shop/token/${BOOK.collection}/77/bid`, who: "web2", manaHeld: false, routes: [nfts([listed])] });
+    await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/overview"));
   });
 
   it("web3: places a bid (MANA approval relayed, trade signed and posted) with the phases shown", async () => {
