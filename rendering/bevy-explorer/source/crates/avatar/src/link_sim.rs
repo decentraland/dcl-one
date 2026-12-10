@@ -1,7 +1,9 @@
 //! A seeded model of one network path, for replaying the movement and animation of another player
-//! under chosen network conditions: delay, jitter, loss in bursts, reordering and a stall. It knows
-//! nothing of Bevy or of what it carries, and draws from its own generator, so the same seed gives
-//! the same deliveries on every run and platform.
+//! under chosen network conditions: delay, jitter, rare long delays, loss in bursts, reordering and
+//! a stall. It knows nothing of Bevy or of what it carries, and draws from its own generator, so
+//! the same seed gives the same deliveries on every run and platform. The replication rig's tests
+//! replay scripted players through it, and the self replica (`crate::self_replica`) sends this
+//! client's own player through it.
 //!
 //! A [`Link`] is one direction of one connection, and each send names the delivery of its channel:
 //! Pulse inputs and deltas go unreliable and sequenced, Pulse joins, full states, emotes and
@@ -22,13 +24,44 @@
 
 use std::collections::VecDeque;
 
+/// How far a non-reordering jitter's draws may fall from the mean, in standard deviations.
+const TRUNCATION_STD: f64 = 3.0;
+
+/// How each send's delay varies around [`LinkSpec::one_way_ms`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Jitter {
+    /// Off by up to [`LinkSpec::jitter_ms`] either way, drawn uniformly and independently: a send
+    /// can overtake the one before it.
+    #[default]
+    Uniform,
+    /// RFC 8868's non-reordering bounded delay variation: off by a Gaussian of standard deviation
+    /// [`LinkSpec::jitter_ms`], cut at three of them, and no send arrives before the one sent
+    /// before it on the link. A send held back holds back the ones behind it, which then arrive
+    /// together. Only [`LinkSpec::reorder`] reorders.
+    NonReordering,
+}
+
+/// Rare long delays on top of the jitter, as a congested or wireless hop adds them: this share of
+/// sends takes an extra delay drawn from an exponential distribution of this mean, cut at the
+/// maximum. Under [`Jitter::NonReordering`] the sends behind a delayed one wait for it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tail {
+    /// The share of sends delayed, in `[0, 1]`.
+    pub share: f64,
+    pub mean_ms: f64,
+    pub max_ms: f64,
+}
+
 /// The conditions of one direction of a path.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinkSpec {
     /// The delay every send takes, before jitter.
     pub one_way_ms: f64,
-    /// Each send's delay is off by up to this, either way, drawn uniformly.
+    /// How far each send's delay varies: the bound either way under [`Jitter::Uniform`], the
+    /// standard deviation under [`Jitter::NonReordering`].
     pub jitter_ms: f64,
+    pub jitter_shape: Jitter,
+    pub tail: Option<Tail>,
     /// The share of sends lost, in `[0, 1)`.
     pub loss: f64,
     /// The mean number of sends a loss lasts. `1` or less loses each send on its own; more loses
@@ -37,6 +70,8 @@ pub struct LinkSpec {
     /// The share of sends held back by an extra [`Self::reorder_delay_ms`], so that later sends
     /// overtake them.
     pub reorder: f64,
+    /// How long a reordered send is held back; `None` for [`Self::reorder_delay_ms`]'s default.
+    pub reorder_ms: Option<f64>,
     /// The path is blocked from the first time to the second: sends made then, and sends on their
     /// way that would arrive then, wait in it and leave together at its end.
     pub stall: Option<(f64, f64)>,
@@ -48,17 +83,20 @@ impl LinkSpec {
         Self {
             one_way_ms,
             jitter_ms: 0.0,
+            jitter_shape: Jitter::Uniform,
+            tail: None,
             loss: 0.0,
             burst_len: 1.0,
             reorder: 0.0,
+            reorder_ms: None,
             stall: None,
         }
     }
 
-    /// How long a reordered send is held back beyond its delay: long enough to land behind the
-    /// next send at a 10 Hz cadence or faster.
+    /// How long a reordered send is held back beyond its delay: [`Self::reorder_ms`], or by
+    /// default the jitter, and no less than 20 ms.
     pub fn reorder_delay_ms(&self) -> f64 {
-        self.jitter_ms.max(20.0)
+        self.reorder_ms.unwrap_or(self.jitter_ms.max(20.0))
     }
 
     /// How long a reliable channel waits before sending a lost send again the first time: the
@@ -125,6 +163,9 @@ pub struct Link<T> {
     reliable: VecDeque<Reliable<T>>,
     /// The newest send the sequenced channel delivered.
     newest_sequenced: Option<u64>,
+    /// The latest arrival so far, which no later send may come before under
+    /// [`Jitter::NonReordering`].
+    clump_floor_ms: f64,
     in_flight: Vec<InFlight<T>>,
     stats: LinkStats,
 }
@@ -140,9 +181,16 @@ impl<T> Link<T> {
             last_reliable_arrival_ms: f64::NEG_INFINITY,
             reliable: VecDeque::new(),
             newest_sequenced: None,
+            clump_floor_ms: f64::NEG_INFINITY,
             in_flight: Vec::new(),
             stats: LinkStats::default(),
         }
+    }
+
+    /// Change the conditions from the next transmission on. Sends already on their way keep the
+    /// arrival they were given.
+    pub fn set_spec(&mut self, spec: LinkSpec) {
+        self.spec = spec;
     }
 
     pub fn stats(&self) -> LinkStats {
@@ -150,6 +198,7 @@ impl<T> Link<T> {
     }
 
     /// Sends still in the path.
+    #[cfg(test)]
     pub fn in_flight(&self) -> usize {
         self.in_flight.len() + self.reliable.len()
     }
@@ -184,20 +233,52 @@ impl<T> Link<T> {
         self.losing
     }
 
-    /// When a transmission at `sent_ms` that the path does not lose arrives.
+    /// A standard normal draw cut at [`TRUNCATION_STD`]: a draw past it is drawn again.
+    fn truncated_gaussian(&mut self) -> f64 {
+        loop {
+            // Box-Muller; `1 - draw` is in (0, 1], so its logarithm is finite
+            let radius = (-2.0 * (1.0 - self.draw()).ln()).sqrt();
+            let z = radius * (std::f64::consts::TAU * self.draw()).cos();
+            if z.abs() <= TRUNCATION_STD {
+                return z;
+            }
+        }
+    }
+
+    /// When a transmission at `sent_ms` that the path does not lose arrives. Transmissions come
+    /// in time order.
     fn arrival(&mut self, sent_ms: f64) -> f64 {
-        let jitter = (self.draw() * 2.0 - 1.0) * self.spec.jitter_ms;
+        let jitter = match self.spec.jitter_shape {
+            Jitter::Uniform => (self.draw() * 2.0 - 1.0) * self.spec.jitter_ms,
+            Jitter::NonReordering => self.truncated_gaussian() * self.spec.jitter_ms,
+        };
         let mut delay = (self.spec.one_way_ms + jitter).max(0.0);
-        if self.spec.reorder > 0.0 && self.draw() < self.spec.reorder {
+        if let Some(tail) = self.spec.tail.filter(|tail| tail.share > 0.0) {
+            if self.draw() < tail.share {
+                let extra = -tail.mean_ms * (1.0 - self.draw()).ln();
+                delay += extra.clamp(0.0, tail.max_ms.max(0.0));
+            }
+        }
+        let reordered = self.spec.reorder > 0.0 && self.draw() < self.spec.reorder;
+        if reordered {
             delay += self.spec.reorder_delay_ms();
         }
-        match self.spec.stall {
+        let arrival = match self.spec.stall {
             Some((start, end))
                 if (start..end).contains(&sent_ms) || (start..end).contains(&(sent_ms + delay)) =>
             {
                 end + delay
             }
             _ => sent_ms + delay,
+        };
+        // A reordered send is overtaken: the sends behind it wait neither for it nor, on its
+        // account, for each other.
+        if self.spec.jitter_shape == Jitter::NonReordering && !reordered {
+            let arrival = arrival.max(self.clump_floor_ms);
+            self.clump_floor_ms = arrival;
+            arrival
+        } else {
+            arrival
         }
     }
 
@@ -312,6 +393,120 @@ impl<T> Link<T> {
         }
         delivered
     }
+}
+
+/// The network between the source player and the observer. Each path is two hops, the source's
+/// connection and the observer's, and `pulse` and `livekit` set each hop of their own path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Net {
+    pub name: &'static str,
+    pub pulse: LinkSpec,
+    pub livekit: LinkSpec,
+    /// Only the observer's hop stalls: everything sent to it from the first time to the second, in
+    /// milliseconds of the run, and everything on its way that would arrive then, leaves together
+    /// at its end (see [`LinkSpec::stall`]).
+    pub observer_stall: Option<(f64, f64)>,
+}
+
+impl Net {
+    pub const fn both(name: &'static str, spec: LinkSpec) -> Self {
+        Self {
+            name,
+            pulse: spec,
+            livekit: spec,
+            observer_stall: None,
+        }
+    }
+
+    /// Whether the conditions are clean enough for the stricter thresholds.
+    #[cfg(test)]
+    pub fn clean(&self) -> bool {
+        let quiet = |spec: &LinkSpec| spec.jitter_ms <= 10.0 && spec.loss == 0.0;
+        quiet(&self.pulse) && quiet(&self.livekit) && self.observer_stall.is_none()
+    }
+
+    /// The mean time the Pulse path takes over both hops, seconds.
+    #[cfg(test)]
+    pub fn pulse_delay(&self) -> f64 {
+        2.0 * self.pulse.one_way_ms / 1000.0
+    }
+
+    /// No delay, jitter or loss on either path.
+    pub const CLEAN: Net = Net::both("clean", LinkSpec::delay(0.0));
+    /// N0: a clean path, 5 ms each hop.
+    pub const N0: Net = Net::both("N0 clean", LinkSpec::delay(5.0));
+    /// N1: 40 ± 10 ms each hop.
+    pub const N1: Net = Net::both(
+        "N1 40±10 ms",
+        LinkSpec {
+            jitter_ms: 10.0,
+            ..LinkSpec::delay(40.0)
+        },
+    );
+    /// N2, poor Wi-Fi: 80 ± 40 ms each hop, some reordering, 2 % lost in bursts.
+    pub const N2: Net = Net::both(
+        "N2 80±40 ms, reorder, 2% burst loss",
+        LinkSpec {
+            jitter_ms: 40.0,
+            loss: 0.02,
+            burst_len: 3.0,
+            reorder: 0.05,
+            ..LinkSpec::delay(80.0)
+        },
+    );
+    /// N3: 30 ms each hop, 10 % of unreliable sends lost.
+    pub const N3: Net = Net::both(
+        "N3 30 ms, 10% loss",
+        LinkSpec {
+            loss: 0.1,
+            ..LinkSpec::delay(30.0)
+        },
+    );
+    /// N4: N1 with the observer's hop stalled for 500 ms mid-run.
+    pub const N4: Net = Net {
+        observer_stall: Some((2000.0, 2500.0)),
+        ..Net::both(
+            "N4 500 ms stall",
+            LinkSpec {
+                jitter_ms: 10.0,
+                ..LinkSpec::delay(40.0)
+            },
+        )
+    };
+    /// N5: N1 with LiveKit 150 ms slower than Pulse over both hops.
+    pub const N5_LIVEKIT_LATE: Net = Net {
+        name: "N5 LiveKit +150 ms",
+        pulse: LinkSpec {
+            jitter_ms: 10.0,
+            ..LinkSpec::delay(40.0)
+        },
+        livekit: LinkSpec {
+            jitter_ms: 10.0,
+            ..LinkSpec::delay(115.0)
+        },
+        observer_stall: None,
+    };
+    /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
+    pub const N5_PULSE_LATE: Net = Net {
+        name: "N5 Pulse +150 ms",
+        pulse: LinkSpec {
+            jitter_ms: 10.0,
+            ..LinkSpec::delay(115.0)
+        },
+        livekit: LinkSpec {
+            jitter_ms: 10.0,
+            ..LinkSpec::delay(40.0)
+        },
+        observer_stall: None,
+    };
+    /// N6: 150 ± 30 ms each hop.
+    pub const N6: Net = Net::both(
+        "N6 150±30 ms",
+        LinkSpec {
+            jitter_ms: 30.0,
+            ..LinkSpec::delay(150.0)
+        },
+    );
 }
 
 #[cfg(test)]
@@ -594,5 +789,186 @@ mod tests {
             "retries lost {retry_loss}, the chain's {expected}, inside a burst {}",
             1.0 - 1.0 / burst_len
         );
+    }
+
+    /// Deliver one numbered send every `every_ms`, `sends` of them, on an unreliable channel, and
+    /// give each send's delay, in the order sent; `None` for a lost one.
+    fn delays(spec: LinkSpec, seed: u64, every_ms: f64, sends: u32) -> Vec<Option<f64>> {
+        let mut link = Link::new(spec, seed);
+        for n in 0..sends {
+            link.send(f64::from(n) * every_ms, Delivery::Unreliable, n);
+        }
+        let mut delays = vec![None; sends as usize];
+        for (at, n) in link.deliver(f64::INFINITY) {
+            delays[n as usize] = Some(at - f64::from(n) * every_ms);
+        }
+        delays
+    }
+
+    fn non_reordering(one_way_ms: f64, jitter_ms: f64) -> LinkSpec {
+        LinkSpec {
+            jitter_ms,
+            jitter_shape: Jitter::NonReordering,
+            ..LinkSpec::delay(one_way_ms)
+        }
+    }
+
+    /// sends far enough apart that none waits for another: the delay is a Gaussian around the
+    /// one-way delay with the jitter as its deviation, cut at three deviations
+    #[test]
+    fn non_reordering_jitter_is_a_truncated_gaussian() {
+        let sigma = 10.0;
+        let delays: Vec<f64> = delays(non_reordering(100.0, sigma), 21, 1000.0, 20_000)
+            .into_iter()
+            .map(|d| d.unwrap() - 100.0)
+            .collect();
+        let n = delays.len() as f64;
+        let mean = delays.iter().sum::<f64>() / n;
+        let deviation = (delays.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / n).sqrt();
+        assert!(mean.abs() < 0.3, "mean {mean}");
+        // a normal cut at three deviations keeps 98.7% of its own
+        assert!(
+            (deviation - 0.987 * sigma).abs() < 0.2,
+            "deviation {deviation}"
+        );
+        assert!(delays.iter().all(|d| d.abs() <= 3.0 * sigma));
+        let past_one = delays.iter().filter(|d| d.abs() > sigma).count() as f64 / n;
+        assert!(
+            (past_one - 0.315).abs() < 0.015,
+            "past one deviation {past_one}"
+        );
+    }
+
+    /// sends closer together than the jitter: none overtakes the one before it, and a late one
+    /// holds back the ones behind it, which arrive together with it
+    #[test]
+    fn non_reordering_jitter_keeps_the_order_and_clumps() {
+        let mut link = Link::new(non_reordering(50.0, 10.0), 4);
+        for n in 0..5000u32 {
+            link.send(f64::from(n) * 5.0, Delivery::Unreliable, n);
+        }
+        let delivered = link.deliver(f64::INFINITY);
+        assert_eq!(delivered.len(), 5000);
+        assert!(delivered.windows(2).all(|w| w[0].1 < w[1].1));
+        let clumped = delivered.windows(2).filter(|w| w[0].0 == w[1].0).count();
+        assert!(clumped > 500, "{clumped} sends arrived with the one before");
+
+        // the same spread drawn independently reorders
+        let uniform = LinkSpec {
+            jitter_shape: Jitter::Uniform,
+            ..non_reordering(50.0, 17.0)
+        };
+        let mut link = Link::new(uniform, 4);
+        for n in 0..5000u32 {
+            link.send(f64::from(n) * 5.0, Delivery::Unreliable, n);
+        }
+        let delivered = link.deliver(f64::INFINITY);
+        assert!(delivered.windows(2).any(|w| w[0].1 > w[1].1));
+    }
+
+    /// the tail delays its share of sends by an exponential of its mean, cut at its maximum
+    #[test]
+    fn a_tail_delays_its_share_exponentially() {
+        let tail = Tail {
+            share: 0.05,
+            mean_ms: 80.0,
+            max_ms: 10_000.0,
+        };
+        let spec = LinkSpec {
+            tail: Some(tail),
+            ..LinkSpec::delay(20.0)
+        };
+        let extra: Vec<f64> = delays(spec, 8, 20_000.0, 40_000)
+            .into_iter()
+            .map(|d| d.unwrap() - 20.0)
+            .filter(|d| *d > 0.0)
+            .collect();
+        let share = extra.len() as f64 / 40_000.0;
+        assert!((share - 0.05).abs() < 0.005, "share {share}");
+        let mean = extra.iter().sum::<f64>() / extra.len() as f64;
+        assert!((mean - 80.0).abs() < 6.0, "mean {mean}");
+        // memoryless: past the mean, e⁻¹ of them
+        let past_mean = extra.iter().filter(|d| **d > 80.0).count() as f64 / extra.len() as f64;
+        assert!((past_mean - (-1.0f64).exp()).abs() < 0.04, "{past_mean}");
+
+        let capped = LinkSpec {
+            tail: Some(Tail {
+                max_ms: 50.0,
+                ..tail
+            }),
+            ..spec
+        };
+        let delays = delays(capped, 8, 20_000.0, 10_000);
+        assert!(delays.iter().all(|d| d.unwrap() <= 70.0));
+        assert!(delays.iter().any(|d| d.unwrap() == 70.0));
+    }
+
+    /// on a non-reordering link the sends behind a tail-delayed one wait for it
+    #[test]
+    fn a_tail_holds_back_the_sends_behind_it() {
+        let spec = LinkSpec {
+            tail: Some(Tail {
+                share: 0.01,
+                mean_ms: 200.0,
+                max_ms: 1000.0,
+            }),
+            ..non_reordering(40.0, 0.0)
+        };
+        let delays = delays(spec, 3, 10.0, 20_000);
+        let late = delays.iter().filter(|d| d.unwrap() > 40.0).count();
+        // each tail delay of about 200 ms holds back about 20 sends behind it
+        assert!(late > 20_000 / 100 * 5, "{late} late sends");
+        let mut link = Link::new(spec, 3);
+        for n in 0..20_000u32 {
+            link.send(f64::from(n) * 10.0, Delivery::Unreliable, n);
+        }
+        let delivered = link.deliver(f64::INFINITY);
+        assert!(delivered.windows(2).all(|w| w[0].1 < w[1].1));
+    }
+
+    /// on a non-reordering link only the reorder share is overtaken, by the sends behind it
+    #[test]
+    fn reordering_is_its_own_rare_share() {
+        let spec = LinkSpec {
+            reorder: 0.01,
+            reorder_ms: Some(150.0),
+            ..non_reordering(40.0, 5.0)
+        };
+        let mut link = Link::new(spec, 6);
+        let sends = 20_000u32;
+        for n in 0..sends {
+            link.send(f64::from(n) * 50.0, Delivery::Unreliable, n);
+        }
+        let order: Vec<u32> = link
+            .deliver(f64::INFINITY)
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        // a send overtaken by the next ones comes after a later one
+        let overtaken = order.windows(2).filter(|w| w[0] > w[1]).count() as f64 / f64::from(sends);
+        assert!((overtaken - 0.01).abs() < 0.003, "{overtaken}");
+
+        let mut link = Link::new(
+            LinkSpec {
+                reorder: 0.0,
+                ..spec
+            },
+            6,
+        );
+        for n in 0..sends {
+            link.send(f64::from(n) * 50.0, Delivery::Unreliable, n);
+        }
+        let delivered = link.deliver(f64::INFINITY);
+        assert!(delivered.windows(2).all(|w| w[0].1 < w[1].1));
+    }
+
+    /// a new spec applies from the next send on; a send on its way keeps its arrival
+    #[test]
+    fn a_new_spec_applies_from_the_next_send() {
+        let mut link = Link::new(LinkSpec::delay(10.0), 1);
+        link.send(0.0, Delivery::Unreliable, 0);
+        link.set_spec(LinkSpec::delay(100.0));
+        link.send(1.0, Delivery::Unreliable, 1);
+        assert_eq!(link.deliver(f64::INFINITY), vec![(10.0, 0), (101.0, 1)]);
     }
 }

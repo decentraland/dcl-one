@@ -60,14 +60,8 @@ pub(crate) enum DelayMode {
     Responsive,
     /// The 95th percentile plus 10 ms, about 180 ms in the same conditions. Nearly every
     /// segment is interpolated between two received states, so turns and stops keep their
-    /// shape, for about 35 ms more latency.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "kept to compare with the default in tests; playback uses the default"
-        )
-    )]
+    /// shape, for about 35 ms more latency. Remote avatars play the default; the self replica
+    /// can play its ghost in either mode to compare them.
     Smooth,
 }
 
@@ -241,6 +235,10 @@ impl DelayController {
     pub(crate) fn set_tier(&mut self, tier: Tier) {
         self.tier = tier;
         self.retarget();
+    }
+
+    pub(crate) fn mode(&self) -> DelayMode {
+        self.mode
     }
 
     /// Target delay behind the server clock, seconds.

@@ -1,0 +1,333 @@
+//! The network conditions of the self replica's loopback: the replication rig's conditions by
+//! name, and any of their parameters changed.
+
+use bevy::prelude::*;
+use serde_json::json;
+
+use crate::link_sim::{Jitter, LinkSpec, Net, Tail};
+
+/// The conditions by name: `clean`, the replication rig's N0 to N6, and `custom`, which starts
+/// clean with the non-reordering jitter for its parameters to change.
+pub(super) const PROFILES: [(&str, Net); 10] = [
+    ("clean", Net::CLEAN),
+    ("n0", Net::N0),
+    ("n1", Net::N1),
+    ("n2", Net::N2),
+    ("n3", Net::N3),
+    ("n4", Net::N4),
+    ("n5-livekit-late", Net::N5_LIVEKIT_LATE),
+    ("n5-pulse-late", Net::N5_PULSE_LATE),
+    ("n6", Net::N6),
+    (
+        "custom",
+        Net::both(
+            "custom",
+            LinkSpec {
+                jitter_shape: Jitter::NonReordering,
+                ..LinkSpec::delay(0.0)
+            },
+        ),
+    ),
+];
+
+/// The tail's mean and maximum when only its share is given, milliseconds: a mean well past the
+/// usual jitter, and no delay past a second.
+const TAIL_MEAN_MS: f64 = 100.0;
+const TAIL_MAX_MS: f64 = 1000.0;
+
+/// The conditions the loopback runs under, with what set them.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub(super) struct Impairment {
+    /// The profile named and the parameters changed, as given.
+    pub(super) label: String,
+    pub(super) net: Net,
+}
+
+impl Default for Impairment {
+    fn default() -> Self {
+        Self {
+            label: "clean".to_owned(),
+            net: Net::CLEAN,
+        }
+    }
+}
+
+/// The parameters `/net_impair` changes, each on both paths unless `path` names one.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(super) struct Changes {
+    pub(super) delay_ms: Option<f64>,
+    pub(super) jitter_ms: Option<f64>,
+    pub(super) jitter_shape: Option<String>,
+    pub(super) tail: Option<f64>,
+    pub(super) tail_mean_ms: Option<f64>,
+    pub(super) tail_max_ms: Option<f64>,
+    pub(super) loss: Option<f64>,
+    pub(super) burst: Option<f64>,
+    pub(super) reorder: Option<f64>,
+    pub(super) reorder_ms: Option<f64>,
+    pub(super) path: Option<String>,
+}
+
+fn share(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
+    match value {
+        Some(v) if !(0.0..=1.0).contains(&v) => {
+            Err(format!("--{name} {v} is not a share between 0 and 1"))
+        }
+        other => Ok(other),
+    }
+}
+
+fn millis(name: &str, value: Option<f64>) -> Result<Option<f64>, String> {
+    match value {
+        Some(v) if !(0.0..=60_000.0).contains(&v) => {
+            Err(format!("--{name} {v} is not between 0 and 60000 ms"))
+        }
+        other => Ok(other),
+    }
+}
+
+/// The jitter shape a name gives: `uniform` or `nr` (non-reordering).
+pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
+    match name.to_ascii_lowercase().as_str() {
+        "uniform" => Ok(Jitter::Uniform),
+        "nr" | "non-reordering" => Ok(Jitter::NonReordering),
+        other => Err(format!(
+            "jitter shape `{other}`: use uniform or nr (non-reordering)"
+        )),
+    }
+}
+
+/// The conditions `profile` names with `changes` made to them, checked.
+pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
+    let name = profile.to_ascii_lowercase();
+    let mut net = PROFILES
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, net)| *net)
+        .ok_or_else(|| {
+            let names: Vec<&str> = PROFILES.iter().map(|(name, _)| *name).collect();
+            format!("profile `{profile}`: use one of {}", names.join(", "))
+        })?;
+    let delay_ms = millis("delay", changes.delay_ms)?;
+    let jitter_ms = millis("jitter", changes.jitter_ms)?;
+    let shape = changes
+        .jitter_shape
+        .as_deref()
+        .map(jitter_shape)
+        .transpose()?;
+    let tail = share("tail", changes.tail)?;
+    let tail_mean_ms = millis("tail-mean", changes.tail_mean_ms)?;
+    let tail_max_ms = millis("tail-max", changes.tail_max_ms)?;
+    let loss = share("loss", changes.loss)?;
+    if loss.is_some_and(|loss| loss >= 1.0) {
+        return Err("--loss 1 loses everything: use less than 1".to_owned());
+    }
+    let burst = match changes.burst {
+        Some(b) if !(1.0..=100.0).contains(&b) => {
+            return Err(format!("--burst {b} is not between 1 and 100 sends"))
+        }
+        other => other,
+    };
+    let reorder = share("reorder", changes.reorder)?;
+    let reorder_ms = millis("reorder-ms", changes.reorder_ms)?;
+    let (pulse, livekit) = match changes.path.as_deref().map(str::to_ascii_lowercase) {
+        None => (true, true),
+        Some(path) => match path.as_str() {
+            "both" => (true, true),
+            "pulse" => (true, false),
+            "livekit" => (false, true),
+            other => return Err(format!("path `{other}`: use both, pulse or livekit")),
+        },
+    };
+    let change = |spec: &mut LinkSpec| {
+        if let Some(v) = delay_ms {
+            spec.one_way_ms = v;
+        }
+        if let Some(v) = jitter_ms {
+            spec.jitter_ms = v;
+        }
+        if let Some(v) = shape {
+            spec.jitter_shape = v;
+        }
+        if tail.is_some() || tail_mean_ms.is_some() || tail_max_ms.is_some() {
+            let current = spec.tail.unwrap_or(Tail {
+                share: 0.0,
+                mean_ms: TAIL_MEAN_MS,
+                max_ms: TAIL_MAX_MS,
+            });
+            spec.tail = Some(Tail {
+                share: tail.unwrap_or(current.share),
+                mean_ms: tail_mean_ms.unwrap_or(current.mean_ms),
+                max_ms: tail_max_ms.unwrap_or(current.max_ms),
+            });
+        }
+        if let Some(v) = loss {
+            spec.loss = v;
+        }
+        if let Some(v) = burst {
+            spec.burst_len = v;
+        }
+        if let Some(v) = reorder {
+            spec.reorder = v;
+        }
+        if let Some(v) = reorder_ms {
+            spec.reorder_ms = Some(v);
+        }
+    };
+    if pulse {
+        change(&mut net.pulse);
+    }
+    if livekit {
+        change(&mut net.livekit);
+    }
+    let changed = *changes != Changes::default();
+    if changed {
+        net.name = "custom";
+    }
+    Ok(Impairment { label: name, net })
+}
+
+/// `net` with its observer stall moved to start that long after `now_ms`, when the conditions
+/// take effect.
+pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
+    Net {
+        observer_stall: net
+            .observer_stall
+            .map(|(start, end)| (now_ms + start, now_ms + end)),
+        ..*net
+    }
+}
+
+fn spec_json(spec: &LinkSpec) -> serde_json::Value {
+    json!({
+        "oneWayMs": spec.one_way_ms,
+        "jitterMs": spec.jitter_ms,
+        "jitterShape": match spec.jitter_shape {
+            Jitter::Uniform => "uniform",
+            Jitter::NonReordering => "nr",
+        },
+        "tail": spec.tail.map(|tail| json!({
+            "share": tail.share,
+            "meanMs": tail.mean_ms,
+            "maxMs": tail.max_ms,
+        })),
+        "loss": spec.loss,
+        "burst": spec.burst_len,
+        "reorder": spec.reorder,
+        "reorderMs": spec.reorder_delay_ms(),
+    })
+}
+
+/// The conditions as `/net_impair` and the recording report them. `stall` is the observer's stall
+/// in milliseconds after the conditions took effect.
+pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
+    let net = &impairment.net;
+    json!({
+        "profile": impairment.label,
+        "name": net.name,
+        "pulse": spec_json(&net.pulse),
+        "livekit": spec_json(&net.livekit),
+        "stall": net.observer_stall.map(|(start, end)| [start, end]),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiles_are_the_rigs_conditions_by_name() {
+        let none = Changes::default();
+        assert_eq!(impairment("N1", &none).unwrap().net, Net::N1);
+        assert_eq!(impairment("clean", &none).unwrap().net, Net::CLEAN);
+        assert_eq!(
+            impairment("n5-pulse-late", &none).unwrap().net,
+            Net::N5_PULSE_LATE
+        );
+        assert_eq!(Impairment::default().net, Net::CLEAN);
+        let custom = impairment("custom", &none).unwrap().net;
+        assert_eq!(custom.pulse.jitter_shape, Jitter::NonReordering);
+        assert!(impairment("n7", &none)
+            .unwrap_err()
+            .contains("n5-livekit-late"));
+    }
+
+    #[test]
+    fn changes_apply_to_the_paths_named_and_rename_the_conditions() {
+        let changes = Changes {
+            delay_ms: Some(60.0),
+            jitter_shape: Some("nr".into()),
+            tail: Some(0.02),
+            path: Some("livekit".into()),
+            ..Default::default()
+        };
+        let net = impairment("n1", &changes).unwrap().net;
+        assert_eq!(net.name, "custom");
+        assert_eq!(net.pulse, Net::N1.pulse);
+        assert_eq!(net.livekit.one_way_ms, 60.0);
+        assert_eq!(net.livekit.jitter_ms, 10.0);
+        assert_eq!(net.livekit.jitter_shape, Jitter::NonReordering);
+        assert_eq!(
+            net.livekit.tail,
+            Some(Tail {
+                share: 0.02,
+                mean_ms: TAIL_MEAN_MS,
+                max_ms: TAIL_MAX_MS
+            })
+        );
+        let both = impairment(
+            "custom",
+            &Changes {
+                loss: Some(0.1),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .net;
+        assert_eq!((both.pulse.loss, both.livekit.loss), (0.1, 0.1));
+    }
+
+    #[test]
+    fn values_out_of_range_are_refused() {
+        let refused = |changes: Changes| impairment("clean", &changes).unwrap_err();
+        assert!(refused(Changes {
+            loss: Some(1.0),
+            ..Default::default()
+        })
+        .contains("--loss"));
+        assert!(refused(Changes {
+            reorder: Some(-0.1),
+            ..Default::default()
+        })
+        .contains("--reorder"));
+        assert!(refused(Changes {
+            delay_ms: Some(f64::NAN),
+            ..Default::default()
+        })
+        .contains("--delay"));
+        assert!(refused(Changes {
+            burst: Some(0.5),
+            ..Default::default()
+        })
+        .contains("--burst"));
+        assert!(refused(Changes {
+            jitter_shape: Some("gauss".into()),
+            ..Default::default()
+        })
+        .contains("uniform or nr"));
+        assert!(refused(Changes {
+            path: Some("websocket".into()),
+            ..Default::default()
+        })
+        .contains("both, pulse or livekit"));
+        assert_eq!(jitter_shape("NR"), Ok(Jitter::NonReordering));
+        assert_eq!(jitter_shape("uniform"), Ok(Jitter::Uniform));
+    }
+
+    #[test]
+    fn a_stall_starts_after_the_conditions_take_effect() {
+        let net = from_now(&Net::N4, 10_000.0);
+        assert_eq!(net.observer_stall, Some((12_000.0, 12_500.0)));
+        assert_eq!(from_now(&Net::N1, 10_000.0), Net::N1);
+    }
+}

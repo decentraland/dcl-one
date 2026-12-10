@@ -419,6 +419,25 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   which does not mean the scene there is ready (`/teleport --wait` waits for that).
   `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
   a scene holds the camera.
+- What other players see of the player: `/self_replica start [--offset <m>] [--seed <n>]
+  [--delay-mode responsive|smooth] [--out <path>]` shows a ghost of the player, drawn `--offset`
+  metres east of where it plays (1 by default). It plays what this client sends other players,
+  sent back through a model of the network between two clients (the Pulse server's ticks
+  included) and the receive path of remote avatars, on a clock of its own; nothing of it goes
+  out, and scenes do not see it. It records the player and the ghost frame by frame on one clock:
+  `/self_replica drain` replies the JSON Lines recorded since the last drain (a header, one
+  `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
+  clip and clip weights, and the ghost's playback delay, playhead, rate, hard resets and
+  extrapolation; a `net` line when the conditions change; a `footer` on stop), or `--out` writes
+  them to a file instead (native only). `/self_replica status` replies JSON (`running`, `net`,
+  `ghost`, `recording`, `links`), and `/self_replica stop` removes the ghost. `/net_impair
+  [profile] [--delay ms] [--jitter ms] [--jitter-shape uniform|nr] [--tail share] [--tail-mean ms]
+  [--tail-max ms] [--loss share] [--burst sends] [--reorder share] [--reorder-ms ms] [--path
+  both|pulse|livekit]` sets that model's conditions, and only those, from the next send on:
+  `clean`, the replication rig's `n0` to `n6` (`n5-livekit-late`, `n5-pulse-late`) or `custom`,
+  with any parameter changed; `nr` is RFC 8868's non-reordering jitter, under which a late send
+  holds back the ones behind it. Without arguments it replies the current conditions. The
+  recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC

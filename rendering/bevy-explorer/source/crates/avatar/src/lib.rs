@@ -72,6 +72,8 @@ mod hover_glow;
 mod ik_debug;
 #[cfg(feature = "explorer")]
 pub mod jump_marker;
+#[cfg(feature = "explorer")]
+pub(crate) mod link_sim;
 pub mod mask_material;
 pub mod material_cache;
 #[cfg(feature = "explorer")]
@@ -94,6 +96,8 @@ mod two_bone_ik;
 mod outline_emission;
 #[cfg(all(test, feature = "explorer"))]
 mod replication_sim;
+#[cfg(feature = "explorer")]
+mod self_replica;
 #[cfg(test)]
 mod tests;
 
@@ -250,6 +254,7 @@ impl Plugin for AvatarPlugin {
         app.add_plugins(PointAtIkPlugin);
         app.add_plugins(PointAtMarkerPlugin);
         app.add_plugins(pause_hidden::PauseHiddenAvatarsPlugin);
+        app.add_plugins(self_replica::SelfReplicaPlugin);
         app.add_systems(
             Update,
             (

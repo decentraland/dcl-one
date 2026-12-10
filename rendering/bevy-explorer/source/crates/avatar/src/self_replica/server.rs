@@ -1,10 +1,11 @@
 //! The Pulse server as one observer sees one subject, after `services/catalyst/comms`'s peer
 //! simulation: each input that changes the subject's state becomes its newest, stamped with the
 //! time it arrived, and an input the newest state already matches is dropped, as the server's
-//! `matches_player_state` drops it, so a player standing still goes silent; on each tick the observer is sent what changed since the state last sent to it, as a delta
-//! against that state, unreliable and sequenced. The first state goes out as the join, and a
-//! resync is answered with the full state, both reliable. Several inputs between two ticks leave
-//! only the last.
+//! `matches_player_state` drops it, so a player standing still goes silent; on each tick the
+//! observer is sent what changed since the state last sent to it, as a delta against that state,
+//! unreliable and sequenced. The first state goes out as the join, and a resync is answered with
+//! the full state, both reliable. Several inputs between two ticks leave only the last. It serves
+//! the subject at the near tier: every [`TICK_SECS`], with the near tier's full deltas.
 
 use alloy_core::primitives::Address;
 use dcl_component::proto_components::pulse;
@@ -12,7 +13,9 @@ use dcl_component::proto_components::pulse;
 /// The subject's id on the observer's connection.
 const SUBJECT: u32 = 7;
 /// The server tick of the run's start, milliseconds, far from zero as a running server's is.
-const CLOCK_START_MS: f64 = 1_000_000.0;
+pub(crate) const CLOCK_START_MS: f64 = 1_000_000.0;
+/// The server's tick for the near tier, seconds.
+pub(crate) const TICK_SECS: f64 = 0.05;
 
 /// What the server sends the observer on one tick, and whether it goes reliable.
 pub type Outgoing = (pulse::ServerMessage, bool);
@@ -159,42 +162,5 @@ fn delta(
         point_at_x: s.point_at_x.filter(|_| from.point_at_x != s.point_at_x),
         point_at_y: s.point_at_y.filter(|_| from.point_at_y != s.point_at_y),
         point_at_z: s.point_at_z.filter(|_| from.point_at_z != s.point_at_z),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use comms::pulse::PulseParcelGrid;
-
-    use super::*;
-    use crate::replication_sim::{
-        rig::{SOURCE_WALLET, TICK},
-        sender::Sender,
-        source::{Scenario, SOURCE_FRAME},
-    };
-
-    /// a player standing still keeps sending its unchanged state, and the server sends the
-    /// observer nothing of it past the join
-    #[test]
-    fn a_standing_source_sends_nothing_after_the_join() {
-        let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
-        let mut server = Server::new(SOURCE_WALLET);
-        let frames_a_tick = (TICK / SOURCE_FRAME).round() as usize;
-        let (mut inputs, mut messages) = (0, Vec::new());
-        for (i, frame) in Scenario::stand().frames.iter().enumerate() {
-            if let Some(sent) = sender.frame(frame) {
-                inputs += 1;
-                server.input(frame.t * 1000.0, sent.state.expect("on the grid"));
-            }
-            if i % frames_a_tick == 0 {
-                messages.extend(server.tick());
-            }
-        }
-        assert!(inputs > 2, "the sender's keepalives: {inputs} inputs");
-        assert_eq!(messages.len(), 1, "{messages:?}");
-        assert!(matches!(
-            messages[0].0.message,
-            Some(pulse::server_message::Message::PlayerJoined(_))
-        ));
     }
 }

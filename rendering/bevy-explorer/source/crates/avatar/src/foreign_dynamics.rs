@@ -53,8 +53,9 @@ use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddCo
 use serde_json::json;
 
 /// The clock epoch of states that come without a Pulse receipt. Their time is the sender's own
-/// clock, which no Pulse epoch shares, so a Pulse state after them starts a new clock.
-const SENDER_CLOCK_EPOCH: u32 = u32::MAX;
+/// clock, which no Pulse epoch shares, so a Pulse state after them starts a new clock. The self
+/// replica stamps its ghost's states with it too: they come back on a clock of their own.
+pub(crate) const SENDER_CLOCK_EPOCH: u32 = u32::MAX;
 
 /// How far behind the playhead, server seconds, samples are kept past the segment it plays. A
 /// delay that grows at once (a fast attack, a new clock offset) sends the playhead back to its
@@ -81,6 +82,9 @@ const BLEND_IDLE: f32 = 0.05;
 /// Time constant of the scene clip's lean following its newest value, seconds: about one movement
 /// interval, so a new lean blends in instead of snapping.
 const TILT_BLEND_SECS: f32 = 0.1;
+
+pub(crate) mod playback_probe;
+pub(crate) use playback_probe::PlaybackProbe;
 
 pub struct PlayerMovementPlugin;
 
@@ -348,7 +352,7 @@ impl RemoteGait {
 /// One remote avatar's playback: its received states on the clock that stamped them, a playhead a
 /// measured delay behind the newest one, and the pose drawn there.
 #[derive(Component)]
-struct RemoteTimeline {
+pub(crate) struct RemoteTimeline {
     /// The clock floor of this avatar's states without a receipt: they carry their sender's own
     /// clock, which no other avatar shares. Pulse states read [`PulseClock`].
     sender_clock: ClockFloor,
