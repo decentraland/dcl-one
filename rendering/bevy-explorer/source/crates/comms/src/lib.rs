@@ -2,7 +2,7 @@
 
 pub mod access_status;
 pub mod adapter;
-pub mod anim_announce;
+mod anim_announce;
 pub mod archipelago;
 mod automation;
 pub mod broadcast_position;
@@ -14,7 +14,7 @@ pub mod global_crdt;
 #[cfg(feature = "livekit")]
 pub mod livekit;
 pub mod moderation;
-pub mod movement_animation;
+mod movement_animation;
 pub mod nearby_mutes;
 pub mod preview;
 #[cfg(feature = "livekit")]
@@ -38,6 +38,10 @@ mod transport_debug;
 #[cfg(feature = "livekit")]
 pub mod voice_chat;
 pub mod websocket_room;
+
+// for the avatar crate's replication tests, which send as `broadcast_position` does
+pub use anim_announce::{Announcement, ClipAnnouncer};
+pub use movement_animation::{wire_animation, JumpCount};
 
 use std::marker::PhantomData;
 

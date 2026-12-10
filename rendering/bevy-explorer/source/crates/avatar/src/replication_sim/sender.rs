@@ -4,15 +4,10 @@
 
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
-use common::structs::LocomotionSpeeds;
+use common::{movement_clip::ClipMotion, structs::LocomotionSpeeds};
 use comms::{
-    anim_announce::{Announcement, ClipAnnouncer},
-    movement_animation::{wire_animation, JumpCount},
-    pulse::{
-        from_movement,
-        movement_pacing::{Change, MovementPacer},
-        PulseParcelGrid,
-    },
+    pulse::{from_movement, Change, MovementPacer, PulseParcelGrid},
+    wire_animation, Announcement, ClipAnnouncer, JumpCount,
 };
 use dcl_component::{
     proto_components::{kernel::comms::rfc4, pulse},
@@ -63,10 +58,15 @@ impl Sender {
 
     /// What the source client sends on the frame `frame`, if it sends.
     pub fn frame(&mut self, frame: &SourceFrame) -> Option<Sent> {
+        // the scene's clip names the motion; with none, the player's move kind does
+        let motion = match frame.scene_clip {
+            Some(_) => frame.motion,
+            None => ClipMotion::of_move_kind(frame.move_kind),
+        };
         // the jump count updates every frame, before the pacing
         let jump_count = self
             .jump_count
-            .update(frame.grounded, frame.motion, frame.jump_in_flight);
+            .update(frame.grounded, motion, frame.jump_in_flight);
         let hashes = frame
             .scene_clip
             .map(|(clip, _)| (SCENE_HASH.to_owned(), clip.scene_name().to_owned()));
@@ -112,13 +112,7 @@ impl Sender {
             }
         });
 
-        let animation = wire_animation(
-            frame.vel,
-            &self.speeds,
-            frame.grounded,
-            frame.motion,
-            jump_count,
-        );
+        let animation = wire_animation(frame.vel, &self.speeds, frame.grounded, motion, jump_count);
         let position = DclTranslation::from_bevy_translation(frame.pos);
         let movement = rfc4::Movement {
             timestamp: frame.t as f32,

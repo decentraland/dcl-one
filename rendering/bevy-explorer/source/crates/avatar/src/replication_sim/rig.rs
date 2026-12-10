@@ -2,7 +2,6 @@
 //! [`Receiver`], on one virtual clock. Records the source's avatar at each of its frames and the
 //! observer's at each of its own.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use alloy_core::primitives::Address;
@@ -15,7 +14,7 @@ use super::{
     sender::Sender,
     server::Server,
     source::{Scenario, SOURCE_FRAME},
-    Arrival, Clip, Crossfade, Net, Receiver,
+    Arrival, Clip, Net, Receiver,
 };
 
 /// The source player's wallet.
@@ -45,18 +44,8 @@ pub struct Sample {
     pub t: f64,
     pub pos: Vec3,
     pub yaw: f32,
-    /// Each clip's share of the pose.
-    pub weights: BTreeMap<Clip, f32>,
-}
-
-impl Sample {
-    /// The clip with the largest share.
-    pub fn dominant(&self) -> Option<Clip> {
-        self.weights
-            .iter()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(clip, _)| *clip)
-    }
+    /// The clip the avatar plays and the transition it takes into it; `None` while it has none.
+    pub selection: Option<(Clip, f32)>,
 }
 
 pub struct Recording {
@@ -78,20 +67,22 @@ enum Delivered {
 struct Path<T> {
     up: Link<T>,
     down: Link<T>,
+    delivery: Delivery,
 }
 
 impl<T> Path<T> {
     fn new(up: LinkSpec, down: LinkSpec, delivery: Delivery, seed: u64) -> Self {
         Self {
-            up: Link::new(up, delivery, seed),
-            down: Link::new(down, delivery, seed ^ 0x5555),
+            up: Link::new(up, seed),
+            down: Link::new(down, seed ^ 0x5555),
+            delivery,
         }
     }
 
     /// The relay forwards each send as it arrives.
     fn relay(&mut self, now_ms: f64) {
         for (at, payload) in self.up.deliver(now_ms) {
-            self.down.send(at, payload);
+            self.down.send(at, self.delivery, payload);
         }
     }
 }
@@ -110,21 +101,19 @@ pub fn run(
         stall: net.observer_stall,
         ..spec
     };
-    let seed = seed.wrapping_mul(16);
-    // Pulse: inputs up, then the server's ticks down on two channels; resync requests go back up
-    let mut inputs = Link::new(net.pulse, Delivery::UnreliableSequenced, seed + 1);
-    let mut down_unreliable = Link::new(
-        observer_hop(net.pulse),
-        Delivery::UnreliableSequenced,
-        seed + 2,
-    );
-    let mut down_reliable = Link::new(observer_hop(net.pulse), Delivery::ReliableOrdered, seed + 3);
-    let mut resyncs = Link::new(net.pulse, Delivery::ReliableOrdered, seed + 4);
+    // the server's ticks fall where they will against the source's frames: one of 50 phases
+    let mut tick_t = TICK * (seed % 50) as f64 / 50.0;
+    let draws = seed.wrapping_mul(16);
+    // Pulse: inputs up, then the server's ticks down on the observer's connection, whose two
+    // channels share its losses; resync requests go back up
+    let mut inputs = Link::new(net.pulse, draws + 1);
+    let mut down = Link::new(observer_hop(net.pulse), draws + 2);
+    let mut resyncs = Link::new(net.pulse, draws + 4);
     let mut livekit = Path::new(
         net.livekit,
         observer_hop(net.livekit),
         Delivery::Unreliable,
-        seed + 5,
+        draws + 5,
     );
 
     let mut sender = Sender::new(SOURCE_WALLET, grid);
@@ -133,17 +122,12 @@ pub fn run(
     let clock = Instant::now();
     let instant = |t: f64| clock + Duration::from_secs_f64(t);
 
-    let mut source_fade = Crossfade::default();
     let mut source = Vec::with_capacity(scenario.frames.len());
-    let mut observer_fade = Crossfade::default();
     let mut observer = Vec::new();
 
     let end = scenario.duration + TAIL;
     let mut source_i = 0usize;
-    // the server's ticks fall where they will against the source's frames
-    let mut tick_t = TICK * (seed % 50) as f64 / 50.0;
     let mut frame_t = 1.0 / frames.fps;
-    let mut last_frame_t = 0.0;
     loop {
         let source_t = source_i as f64 * SOURCE_FRAME;
         let now = source_t.min(tick_t).min(frame_t);
@@ -157,19 +141,17 @@ pub fn run(
             frame.t = source_t;
             if let Some(sent) = sender.frame(&frame) {
                 if let Some(state) = sent.state {
-                    inputs.send(now_ms, state);
+                    inputs.send(now_ms, Delivery::UnreliableSequenced, state);
                 }
                 if let Some(anim) = sent.anim {
-                    livekit.up.send(now_ms, anim);
+                    livekit.up.send(now_ms, livekit.delivery, anim);
                 }
             }
-            source_fade.play(frame.clip, frame.transition);
-            source_fade.advance(SOURCE_FRAME as f32);
             source.push(Sample {
                 t: source_t,
                 pos: frame.pos,
                 yaw: frame.yaw,
-                weights: source_fade.weights(),
+                selection: Some((frame.clip, frame.transition)),
             });
             source_i += 1;
         } else if now == tick_t {
@@ -180,19 +162,19 @@ pub fn run(
                 server.resync(request);
             }
             if let Some((message, reliable)) = server.tick() {
-                if reliable {
-                    down_reliable.send(now_ms, message);
+                let delivery = if reliable {
+                    Delivery::ReliableOrdered
                 } else {
-                    down_unreliable.send(now_ms, message);
-                }
+                    Delivery::UnreliableSequenced
+                };
+                down.send(now_ms, delivery, message);
             }
             tick_t += TICK;
         } else {
             livekit.relay(now_ms);
-            let mut arrived: Vec<(f64, Delivered)> = down_unreliable
+            let mut arrived: Vec<(f64, Delivered)> = down
                 .deliver(now_ms)
                 .into_iter()
-                .chain(down_reliable.deliver(now_ms))
                 .map(|(at, message)| (at, Delivered::Pulse(message)))
                 .chain(
                     livekit
@@ -227,30 +209,27 @@ pub fn run(
                                 teleport,
                             },
                         ),
-                        PulseEvent::Resync(request) => resyncs.send(at_ms, request),
+                        PulseEvent::Resync(request) => {
+                            resyncs.send(at_ms, Delivery::ReliableOrdered, request)
+                        }
                         _ => {}
                     }
                 }
             }
             for event in decoder.retry_resyncs(instant(now)) {
                 if let PulseEvent::Resync(request) = event {
-                    resyncs.send(now_ms, request);
+                    resyncs.send(now_ms, Delivery::ReliableOrdered, request);
                 }
             }
 
             if let Some(pose) = receiver.frame(now) {
-                if let Some((clip, transition)) = pose.anim {
-                    observer_fade.play(clip, transition);
-                }
-                observer_fade.advance((now - last_frame_t) as f32);
                 observer.push(Sample {
                     t: now,
                     pos: pose.pos,
                     yaw: pose.yaw,
-                    weights: observer_fade.weights(),
+                    selection: pose.anim,
                 });
             }
-            last_frame_t = now;
             frame_t = match frames.hiccup {
                 Some((every, long))
                     if ((frame_t + 1.0 / frames.fps) / every).floor()

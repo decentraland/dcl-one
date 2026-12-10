@@ -4,6 +4,12 @@
 //! the shift that best lines the observer's positions up with the source's while it moves (the
 //! smallest median distance over shifts up to [`MAX_LATENCY`]). Every other measure compares the
 //! observer at `t` with the source at `t - L`.
+//!
+//! The clip measures compare the observer's clips with a reference: the shifted source's clip
+//! selections played on the observer's own frames by the same clip player stand-in ([`Crossfade`]),
+//! which is what a receiver that copied the source exactly would show. A clip starts only on a
+//! frame, so the reference keeps each frame rate's own steps out of the clip measures, as the jerk
+//! tests keep the source's own motion out of the jerks.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +17,7 @@ use bevy::math::Vec3;
 
 use super::{
     rig::{Recording, Sample},
-    Clip,
+    Clip, Crossfade,
 };
 
 /// The longest latency searched, seconds.
@@ -26,14 +32,18 @@ const CHANGE_WINDOW: f64 = 0.1;
 /// A clip change of the observer matches one of the source's to the same clip, past `L`, within
 /// this; each change matches at most one, nearest pairs first.
 const CHANGE_SEARCH: f64 = 1.0;
-/// A frame's jump is a step larger than this, metres, or than three frames at the source's top
-/// speed.
+/// Each jerk test compares a frame of the observer with the shifted source at the same instants,
+/// so only what the source does not do itself counts: a take-off or a landing is the source's own,
+/// at any frame rate.
+///
+/// A frame's jump: a step off the source's own by more than this, metres, or than three frames at
+/// the source's top speed.
 const JERK_STEP: f32 = 0.3;
 /// A frame's lurch: the frame off the straight line between its neighbours, as of its own time,
-/// by more than this, metres. It is a distance on screen, so the same pop counts at any frame
-/// rate; at 60 frames a second it is the 15 m/s change of velocity from one frame to the next.
+/// by more than this beyond the source's own deviation at those instants, metres. At 60 frames a
+/// second it is a change of velocity 15 m/s larger than the source's from one frame to the next.
 const JERK_DEVIATION: f32 = 0.125;
-/// A frame's turn beyond this, degrees.
+/// A frame's turn off the source's own turn by more than this, degrees.
 const JERK_TURN: f32 = 45.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,20 +60,21 @@ pub struct Metrics {
     pub pos_max_cm: f32,
     /// Difference of facing, degrees.
     pub yaw_p95_deg: f32,
-    /// Difference of the highest point reached, cm.
+    /// Difference of the highest point reached, cm, from the shifted source's at the observer's
+    /// frames.
     pub peak_cm: f32,
     /// Frames whose step, velocity change or turn no smooth motion makes.
     pub jerks: usize,
-    /// Share of frames whose dominant clip is the shifted source's, away from its clip changes.
+    /// Share of frames whose dominant clip is the reference's, away from its clip changes.
     pub clip_match: f32,
-    /// Total variation distance between the two sides' clip weights.
+    /// Total variation distance between the observer's clip weights and the reference's.
     pub weights_p50: f32,
     pub weights_p95: f32,
-    /// The largest gap between a clip change on the observer and the source's, past `L`, ms.
+    /// The largest gap between a clip change of the observer and the reference's, ms.
     pub anim_offset_ms: f64,
-    /// Clip changes of the source the observer never made.
+    /// Clip changes of the reference the observer never made.
     pub missed_changes: usize,
-    /// Clip changes of the observer that match none of the source's: a clip that flickers.
+    /// Clip changes of the observer that match none of the reference's: a clip that flickers.
     pub extra_changes: usize,
 }
 
@@ -117,13 +128,38 @@ fn weights_distance(a: &BTreeMap<Clip, f32>, b: &BTreeMap<Clip, f32>) -> f32 {
         / 2.0
 }
 
-/// When the dominant clip changes, and to which.
-fn changes(samples: &[&Sample]) -> Vec<(f64, Clip)> {
-    samples
-        .windows(2)
-        .filter_map(|w| {
-            let now = w[1].dominant()?;
-            (w[0].dominant() != Some(now)).then_some((w[1].t, now))
+/// Each frame's clip shares, as the clip player stand-in plays the selections of frames at their
+/// times: a clip selected on a frame starts on that frame.
+fn play(frames: impl IntoIterator<Item = (f64, Option<(Clip, f32)>)>) -> Vec<BTreeMap<Clip, f32>> {
+    let mut fade = Crossfade::default();
+    let mut last = None;
+    frames
+        .into_iter()
+        .map(|(t, selection)| {
+            fade.advance(last.map_or(0.0, |last| (t - last) as f32));
+            last = Some(t);
+            if let Some((clip, transition)) = selection {
+                fade.play(clip, transition);
+            }
+            fade.weights()
+        })
+        .collect()
+}
+
+/// The clip with the largest share.
+fn dominant(weights: &BTreeMap<Clip, f32>) -> Option<Clip> {
+    weights
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(clip, _)| *clip)
+}
+
+/// When the dominant clip changes, of frames at `times` with `weights`, and to which.
+fn changes(times: &[f64], weights: &[BTreeMap<Clip, f32>]) -> Vec<(f64, Clip)> {
+    (1..times.len())
+        .filter_map(|i| {
+            let now = dominant(&weights[i])?;
+            (dominant(&weights[i - 1]) != Some(now)).then_some((times[i], now))
         })
         .collect()
 }
@@ -133,11 +169,10 @@ pub fn measure(recording: &Recording) -> Metrics {
     let Some(placed) = recording.observer.first().map(|s| s.t) else {
         panic!("the observer never placed the avatar");
     };
-    let observer: Vec<&Sample> = recording
+    let settled = recording
         .observer
-        .iter()
-        .filter(|s| s.t >= placed + SETTLE)
-        .collect();
+        .partition_point(|s| s.t < placed + SETTLE);
+    let observer = &recording.observer[settled..];
 
     // the latency: the shift that lines up the moving stretches best
     let mut best: Option<(f64, f32)> = None;
@@ -158,33 +193,37 @@ pub fn measure(recording: &Recording) -> Metrics {
     }
     let latency = best.map_or(recording.path_delay, |(shift, _)| shift);
 
+    // the clip shares on the observer's frames, its own and the reference's, from its first frame
+    let all = &recording.observer;
+    let observed = play(all.iter().map(|o| (o.t, o.selection)));
+    let reference = play(
+        all.iter()
+            .map(|o| (o.t, source_at(source, o.t - latency).selection)),
+    );
+    let times: Vec<f64> = observer.iter().map(|o| o.t).collect();
+    let (observed, reference) = (&observed[settled..], &reference[settled..]);
+
     let mut pos = Vec::new();
     let mut yaw = Vec::new();
     let mut weights = Vec::new();
     let (mut matched, mut compared) = (0usize, 0usize);
-    let source_changes = changes(&source.iter().collect::<Vec<_>>());
-    for o in &observer {
+    let source_changes = changes(&times, reference);
+    for (i, o) in observer.iter().enumerate() {
         let s_t = o.t - latency;
-        let s = source_at(source, s_t);
         pos.push((o.pos - source_pos(source, s_t)).length() * 100.0);
-        yaw.push(angle_deg(o.yaw, s.yaw).abs());
-        weights.push(weights_distance(&o.weights, &s.weights));
+        yaw.push(angle_deg(o.yaw, source_at(source, s_t).yaw).abs());
+        weights.push(weights_distance(&observed[i], &reference[i]));
         let near_change = source_changes
             .iter()
-            .any(|(t, _)| (t - s_t).abs() <= CHANGE_WINDOW);
+            .any(|(t, _)| (t - o.t).abs() <= CHANGE_WINDOW);
         if !near_change {
             compared += 1;
-            matched += usize::from(o.dominant() == s.dominant());
+            matched += usize::from(dominant(&observed[i]) == dominant(&reference[i]));
         }
     }
 
-    // each clip change of the source, made by the observer: one to one, nearest pairs first
-    let observer_changes = changes(&observer);
-    let first = observer.first().map_or(f64::INFINITY, |o| o.t - latency);
-    let source_changes: Vec<(f64, Clip)> = source_changes
-        .into_iter()
-        .filter(|(t, _)| *t > first)
-        .collect();
+    // each clip change of the reference, made by the observer: one to one, nearest pairs first
+    let observer_changes = changes(&times, observed);
     let mut pairs: Vec<(f64, usize, usize)> = source_changes
         .iter()
         .enumerate()
@@ -193,7 +232,7 @@ pub fn measure(recording: &Recording) -> Metrics {
                 .iter()
                 .enumerate()
                 .filter(move |(_, (_, o_clip))| o_clip == clip)
-                .map(move |(j, (o_t, _))| (o_t - t - latency, i, j))
+                .map(move |(j, (o_t, _))| (o_t - t, i, j))
         })
         .filter(|(gap, _, _)| gap.abs() <= CHANGE_SEARCH)
         .collect();
@@ -214,23 +253,28 @@ pub fn measure(recording: &Recording) -> Metrics {
     let missed_changes = source_matched.iter().filter(|m| !**m).count();
     let extra_changes = observer_matched.iter().filter(|m| !**m).count();
 
-    // frames no smooth motion makes
+    // frames no smooth motion makes, beyond what the source does itself
     let top_speed = source
         .windows(2)
         .map(|w| (w[1].pos - w[0].pos).length() / (w[1].t - w[0].t) as f32)
         .fold(0.0, f32::max);
+    let shifted = |t: f64| source_pos(source, t - latency);
     let mut jerks = 0;
     for (i, w) in observer.windows(2).enumerate() {
         let dt = (w[1].t - w[0].t) as f32;
-        let step = w[1].pos - w[0].pos;
+        let step = (w[1].pos - w[0].pos) - (shifted(w[1].t) - shifted(w[0].t));
         let jumped = step.length() > JERK_STEP.max(3.0 * top_speed * dt);
         // the frame before this step, off the line from the one before it to this one
         let lurched = i.checked_sub(1).is_some_and(|before| {
-            let before = observer[before];
+            let before = &observer[before];
             let along = ((w[0].t - before.t) / (w[1].t - before.t)) as f32;
-            (w[0].pos - before.pos.lerp(w[1].pos, along)).length() > JERK_DEVIATION
+            let observed = w[0].pos - before.pos.lerp(w[1].pos, along);
+            let own = shifted(w[0].t) - shifted(before.t).lerp(shifted(w[1].t), along);
+            (observed - own).length() > JERK_DEVIATION
         });
-        let turned = angle_deg(w[1].yaw, w[0].yaw).abs() > JERK_TURN;
+        let source_turn =
+            source_at(source, w[1].t - latency).yaw - source_at(source, w[0].t - latency).yaw;
+        let turned = angle_deg(w[1].yaw - w[0].yaw, source_turn).abs() > JERK_TURN;
         jerks += usize::from(jumped || lurched || turned);
     }
 
@@ -238,9 +282,9 @@ pub fn measure(recording: &Recording) -> Metrics {
         .iter()
         .map(|s| s.pos.y)
         .fold(f32::NEG_INFINITY, f32::max);
-    let source_peak = source
+    let source_peak = observer
         .iter()
-        .map(|s| s.pos.y)
+        .map(|o| shifted(o.t).y)
         .fold(f32::NEG_INFINITY, f32::max);
     let peak_cm = (observer_peak - source_peak).abs() * 100.0;
 
@@ -278,7 +322,7 @@ mod tests {
             t,
             pos: Vec3::new(0.0, 0.0, -4.0 * moving),
             yaw: 0.0,
-            weights: BTreeMap::from([(clip, 1.0)]),
+            selection: Some((clip, 0.0)),
         }
     }
 
@@ -315,6 +359,49 @@ mod tests {
         assert!(m.clip_match > 0.99, "{m:?}");
     }
 
+    /// The run with an air jump's instant take-off at 2 s, 12.6 m/s up.
+    fn take_off_at(t: f64) -> Sample {
+        let mut s = run_at(t);
+        let air = (t - 2.0).max(0.0) as f32;
+        s.pos.y = (12.6 * air - 20.0 * air * air).max(0.0);
+        s
+    }
+
+    /// the source's own take-off is no jerk at any frame rate, even on an observer frame, where a
+    /// line between frames misses it most (12.6 m/s × 33 ms / 2 = 21 cm at 30 fps); a pop of the
+    /// observer's is one
+    #[test]
+    fn a_late_copy_of_a_take_off_has_no_jerks() {
+        for fps in [30.0, 60.0, 144.0] {
+            let source = samples(60.0, 0.0, 3.5, take_off_at);
+            let copy = |t: f64| Sample {
+                t,
+                pos: source_pos(&source, t - 0.12),
+                ..take_off_at(t - 0.12)
+            };
+            let observer = samples(fps, 0.12, 3.5, copy);
+            let popped = samples(fps, 0.12, 3.5, |t| {
+                let mut s = copy(t);
+                if (2.5..2.5 + 1.0 / fps).contains(&t) {
+                    s.pos.x += 0.3;
+                }
+                s
+            });
+            let m = measure(&Recording {
+                source: source.clone(),
+                observer,
+                path_delay: 0.02,
+            });
+            assert_eq!(m.jerks, 0, "{fps} fps: {m:?}");
+            let m = measure(&Recording {
+                source,
+                observer: popped,
+                path_delay: 0.02,
+            });
+            assert!(m.jerks > 0, "{fps} fps: {m:?}");
+        }
+    }
+
     /// an observer that stops 0.5 m short and plays the clip late shows both
     #[test]
     fn a_short_and_late_copy_shows_its_gap_and_its_late_clip() {
@@ -325,7 +412,7 @@ mod tests {
                 s.t = t;
                 s.pos.z = s.pos.z.max(-6.0);
                 if t < 1.3 {
-                    s.weights = BTreeMap::from([(Clip::Idle, 1.0)]);
+                    s.selection = Some((Clip::Idle, 0.0));
                 }
                 s
             }),
@@ -347,7 +434,7 @@ mod tests {
                 let mut s = run_at(t - 0.1);
                 s.t = t;
                 if (2.0..2.1).contains(&t) {
-                    s.weights = BTreeMap::from([(Clip::Walk, 1.0)]);
+                    s.selection = Some((Clip::Walk, 0.0));
                 }
                 s
             }),

@@ -3,11 +3,14 @@
 //! nothing of Bevy or of what it carries, and draws from its own generator, so the same seed gives
 //! the same deliveries on every run and platform.
 //!
-//! Each channel of a transport is its own [`Link`]: Pulse inputs and deltas go unreliable and
-//! sequenced, Pulse joins, full states, emotes and resyncs go reliable and ordered, and LiveKit
-//! data goes unreliable. A reliable channel loses nothing: a lost send is sent again after a
-//! retransmission timeout that doubles on each retry, and what follows it waits for it, as ENet's
-//! reliable channel does.
+//! A [`Link`] is one direction of one connection, and each send names the delivery of its channel:
+//! Pulse inputs and deltas go unreliable and sequenced, Pulse joins, full states, emotes and
+//! resyncs go reliable and ordered, and LiveKit data goes unreliable. The channels of a link share
+//! its path: one chain of losses, one generator of delays and one stall, so a burst that loses a
+//! delta also holds back the reliable send beside it. The loss chain steps once a transmission, in
+//! the order the link is given them. A reliable channel loses nothing: a lost send is sent again
+//! after a retransmission timeout that doubles on each retry, and what follows it on that channel
+//! waits for it, as ENet's reliable channel does.
 //!
 //! It models each channel's delivery rather than running ENet's own wire, as the Pulse transport's
 //! seeded tests in `comms` do: a model is fast enough to replay many runs in a unit test, and it
@@ -61,7 +64,7 @@ impl LinkSpec {
     }
 }
 
-/// How a channel delivers.
+/// How a channel delivers. A link carries at most one channel of each kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
     /// Each send arrives once or not at all, in whatever order the path leaves them.
@@ -82,42 +85,42 @@ pub struct LinkStats {
     pub retransmits: u64,
     /// Sends handed over by [`Link::deliver`].
     pub delivered: u64,
-    /// Sends a sequenced channel dropped because a newer one arrived first.
+    /// Sends the sequenced channel dropped because a newer one arrived first.
     pub dropped_stale: u64,
 }
 
 struct InFlight<T> {
     arrival_ms: f64,
     index: u64,
+    delivery: Delivery,
     payload: T,
 }
 
-/// One direction of one channel.
+/// One direction of one connection, with its channels.
 pub struct Link<T> {
     spec: LinkSpec,
-    delivery: Delivery,
     random: u64,
     /// Whether the Gilbert-Elliott chain is in its losing state.
     losing: bool,
     next_index: u64,
     /// The arrival of the last reliable send, which every later one waits for.
     last_reliable_arrival_ms: f64,
-    newest_delivered: Option<u64>,
+    /// The newest send the sequenced channel delivered.
+    newest_sequenced: Option<u64>,
     in_flight: Vec<InFlight<T>>,
     stats: LinkStats,
 }
 
 impl<T> Link<T> {
-    pub fn new(spec: LinkSpec, delivery: Delivery, seed: u64) -> Self {
+    pub fn new(spec: LinkSpec, seed: u64) -> Self {
         Self {
             spec,
-            delivery,
             // xorshift never leaves zero
             random: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
             losing: false,
             next_index: 0,
             last_reliable_arrival_ms: f64::NEG_INFINITY,
-            newest_delivered: None,
+            newest_sequenced: None,
             in_flight: Vec::new(),
             stats: LinkStats::default(),
         }
@@ -176,12 +179,12 @@ impl<T> Link<T> {
         leaves + delay
     }
 
-    /// Put `payload` in the path at `now_ms`.
-    pub fn send(&mut self, now_ms: f64, payload: T) {
+    /// Put `payload` in the path at `now_ms`, on the channel that delivers as `delivery`.
+    pub fn send(&mut self, now_ms: f64, delivery: Delivery, payload: T) {
         self.stats.sent += 1;
         let index = self.next_index;
         self.next_index += 1;
-        let arrival_ms = match self.delivery {
+        let arrival_ms = match delivery {
             Delivery::Unreliable | Delivery::UnreliableSequenced => {
                 if self.lose() {
                     self.stats.lost += 1;
@@ -205,6 +208,7 @@ impl<T> Link<T> {
         self.in_flight.push(InFlight {
             arrival_ms,
             index,
+            delivery,
             payload,
         });
     }
@@ -228,15 +232,16 @@ impl<T> Link<T> {
         });
         let mut delivered = Vec::with_capacity(due.len());
         for sent in due {
-            if self.delivery == Delivery::UnreliableSequenced
-                && self
-                    .newest_delivered
+            if sent.delivery == Delivery::UnreliableSequenced {
+                if self
+                    .newest_sequenced
                     .is_some_and(|newest| sent.index < newest)
-            {
-                self.stats.dropped_stale += 1;
-                continue;
+                {
+                    self.stats.dropped_stale += 1;
+                    continue;
+                }
+                self.newest_sequenced = Some(sent.index.max(self.newest_sequenced.unwrap_or(0)));
             }
-            self.newest_delivered = Some(sent.index.max(self.newest_delivered.unwrap_or(0)));
             self.stats.delivered += 1;
             delivered.push((sent.arrival_ms, sent.payload));
         }
@@ -248,12 +253,18 @@ impl<T> Link<T> {
 mod tests {
     use super::*;
 
-    /// Send one numbered payload every `every_ms` until `until_ms`, then deliver everything.
-    fn run(link: &mut Link<u32>, every_ms: f64, until_ms: f64) -> Vec<(f64, u32)> {
+    /// Send one numbered payload every `every_ms` until `until_ms` on the channel that delivers
+    /// as `delivery`, then deliver everything.
+    fn run(
+        link: &mut Link<u32>,
+        delivery: Delivery,
+        every_ms: f64,
+        until_ms: f64,
+    ) -> Vec<(f64, u32)> {
         let mut t = 0.0;
         let mut n = 0;
         while t < until_ms {
-            link.send(t, n);
+            link.send(t, delivery, n);
             n += 1;
             t += every_ms;
         }
@@ -262,8 +273,8 @@ mod tests {
 
     #[test]
     fn a_clean_path_delivers_everything_after_the_delay_in_order() {
-        let mut link = Link::new(LinkSpec::delay(40.0), Delivery::Unreliable, 1);
-        let delivered = run(&mut link, 10.0, 1000.0);
+        let mut link = Link::new(LinkSpec::delay(40.0), 1);
+        let delivered = run(&mut link, Delivery::Unreliable, 10.0, 1000.0);
         assert_eq!(delivered.len(), 100);
         for (i, (at, n)) in delivered.iter().enumerate() {
             assert_eq!(*n, i as u32);
@@ -273,8 +284,8 @@ mod tests {
 
     #[test]
     fn nothing_arrives_before_its_time() {
-        let mut link = Link::new(LinkSpec::delay(40.0), Delivery::Unreliable, 1);
-        link.send(0.0, 7);
+        let mut link = Link::new(LinkSpec::delay(40.0), 1);
+        link.send(0.0, Delivery::Unreliable, 7);
         assert!(link.deliver(39.9).is_empty());
         assert_eq!(link.deliver(40.0), vec![(40.0, 7)]);
         assert_eq!(link.in_flight(), 0);
@@ -286,9 +297,9 @@ mod tests {
             jitter_ms: 15.0,
             ..LinkSpec::delay(50.0)
         };
-        let mut link = Link::new(spec, Delivery::Unreliable, 3);
+        let mut link = Link::new(spec, 3);
         for i in 0..1000 {
-            link.send(i as f64, i);
+            link.send(i as f64, Delivery::Unreliable, i);
         }
         let delivered = link.deliver(f64::INFINITY);
         assert_eq!(delivered.len(), 1000);
@@ -306,8 +317,8 @@ mod tests {
                 burst_len,
                 ..LinkSpec::delay(10.0)
             };
-            let mut link = Link::new(spec, Delivery::Unreliable, 11);
-            let delivered = run(&mut link, 1.0, 100_000.0);
+            let mut link = Link::new(spec, 11);
+            let delivered = run(&mut link, Delivery::Unreliable, 1.0, 100_000.0);
             let mut got = vec![false; 100_000];
             for (_, n) in &delivered {
                 got[*n as usize] = true;
@@ -335,16 +346,16 @@ mod tests {
             reorder: 0.3,
             ..LinkSpec::delay(30.0)
         };
-        let mut link = Link::new(spec, Delivery::UnreliableSequenced, 5);
-        let delivered = run(&mut link, 10.0, 2000.0);
+        let mut link = Link::new(spec, 5);
+        let delivered = run(&mut link, Delivery::UnreliableSequenced, 10.0, 2000.0);
         let order: Vec<u32> = delivered.iter().map(|(_, n)| *n).collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
         let stats = link.stats();
         assert!(stats.dropped_stale > 0);
         assert_eq!(stats.delivered + stats.dropped_stale, stats.sent);
 
-        let mut plain = Link::new(spec, Delivery::Unreliable, 5);
-        let order: Vec<u32> = run(&mut plain, 10.0, 2000.0)
+        let mut plain = Link::new(spec, 5);
+        let order: Vec<u32> = run(&mut plain, Delivery::Unreliable, 10.0, 2000.0)
             .iter()
             .map(|(_, n)| *n)
             .collect();
@@ -358,8 +369,8 @@ mod tests {
             jitter_ms: 10.0,
             ..LinkSpec::delay(40.0)
         };
-        let mut link = Link::new(spec, Delivery::ReliableOrdered, 9);
-        let delivered = run(&mut link, 10.0, 5000.0);
+        let mut link = Link::new(spec, 9);
+        let delivered = run(&mut link, Delivery::ReliableOrdered, 10.0, 5000.0);
         assert_eq!(delivered.len(), 500);
         let order: Vec<u32> = delivered.iter().map(|(_, n)| *n).collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]));
@@ -381,8 +392,8 @@ mod tests {
             stall: Some((100.0, 600.0)),
             ..LinkSpec::delay(20.0)
         };
-        let mut link = Link::new(spec, Delivery::Unreliable, 2);
-        let delivered = run(&mut link, 50.0, 1000.0);
+        let mut link = Link::new(spec, 2);
+        let delivered = run(&mut link, Delivery::Unreliable, 50.0, 1000.0);
         for (at, n) in delivered {
             let sent = n as f64 * 50.0;
             let expected = if (100.0..600.0).contains(&sent) {
@@ -405,12 +416,48 @@ mod tests {
         };
         let deliveries = |seed| {
             run(
-                &mut Link::new(spec, Delivery::Unreliable, seed),
+                &mut Link::new(spec, seed),
+                Delivery::Unreliable,
                 7.0,
                 3000.0,
             )
         };
         assert_eq!(deliveries(42), deliveries(42));
         assert_ne!(deliveries(42), deliveries(43));
+    }
+
+    /// the channels of one link share its losses: a reliable send right beside a lost unreliable
+    /// one is mostly lost too, and sent again
+    #[test]
+    fn a_burst_hits_every_channel_of_its_link() {
+        let spec = LinkSpec {
+            loss: 0.1,
+            burst_len: 5.0,
+            ..LinkSpec::delay(40.0)
+        };
+        let mut link = Link::new(spec, 13);
+        let sends = 10_000u32;
+        for i in 0..sends {
+            let t = f64::from(i) * 50.0;
+            link.send(t, Delivery::UnreliableSequenced, 2 * i);
+            link.send(t, Delivery::ReliableOrdered, 2 * i + 1);
+        }
+        let mut got = vec![false; sends as usize];
+        let mut resent = vec![false; sends as usize];
+        for (at, n) in link.deliver(f64::INFINITY) {
+            let i = (n / 2) as usize;
+            if n % 2 == 0 {
+                got[i] = true;
+            } else {
+                resent[i] = at > i as f64 * 50.0 + 40.0;
+            }
+        }
+        let lost: Vec<usize> = (0..got.len()).filter(|i| !got[*i]).collect();
+        let share = lost.iter().filter(|i| resent[**i]).count() as f64 / lost.len() as f64;
+        // the chain stays losing for a mean of five transmissions
+        assert!(
+            share > 0.6,
+            "{share} of the reliable sends beside a loss went again"
+        );
     }
 }

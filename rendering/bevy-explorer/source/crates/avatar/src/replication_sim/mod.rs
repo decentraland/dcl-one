@@ -9,8 +9,8 @@
 //! [`current`] puts the client's own receive path behind it.
 //!
 //! A cell is one scenario under one set of network conditions. The tests in `cells` hold each cell
-//! to the thresholds it should meet; a cell the current receiver misses stays in the suite,
-//! ignored, with the gap it shows as the reason.
+//! to the thresholds it should meet; a cell lists the measures the current receiver misses, so
+//! every cell runs, and a new miss or a fixed one fails it.
 //!
 //! The clip player is a stand-in ([`Crossfade`]): it hands the pose from clip to clip linearly
 //! over each selection's transition, as the avatar's animation transitions do, without loading any
@@ -28,8 +28,11 @@ mod source;
 use std::collections::BTreeMap;
 
 use bevy::math::Vec3;
+use collectibles::EmoteUrn;
 use dcl_component::proto_components::kernel::comms::rfc4;
 use link_sim::LinkSpec;
+
+use crate::animate::{URN_DOUBLE_JUMP, URN_GLIDE, URN_IDLE, URN_JUMP, URN_RUN, URN_WALK};
 
 /// The clip an avatar shows, as both sides name it. Jog and run are one clip: the velocity
 /// fallback has one clip for both.
@@ -78,18 +81,26 @@ impl Clip {
             .find(|clip| clip.scene_name().eq_ignore_ascii_case(name))
     }
 
-    /// The clip an observer's selection plays, from its urn. A scene clip's urn ends
-    /// `{scene}-{content}-{loop}`.
-    pub fn of_urn(urn: &str) -> Option<Self> {
-        let name = urn.rsplit(':').next().unwrap_or(urn);
-        match name {
-            "idle_male" => Some(Clip::Idle),
-            "walk" => Some(Clip::Walk),
-            "run" => Some(Clip::Run),
-            "jump" => Some(Clip::Air),
-            "double_jump" => Some(Clip::DoubleJump),
-            "glide" => Some(Clip::Glide),
-            scene => scene.split('-').nth(1).and_then(Clip::of_scene_name),
+    /// The clip an observer's selection plays, from its urn: one of the engine's own clips that
+    /// `animate` picks, or a scene clip, whose urn ends `{scene}-{content}-{loop}`.
+    pub fn of_urn(urn: &EmoteUrn) -> Option<Self> {
+        let engine = [
+            (&*URN_IDLE, Clip::Idle),
+            (&*URN_WALK, Clip::Walk),
+            (&*URN_RUN, Clip::Run),
+            (&*URN_JUMP, Clip::Air),
+            (&*URN_DOUBLE_JUMP, Clip::DoubleJump),
+            (&*URN_GLIDE, Clip::Glide),
+        ];
+        match engine.into_iter().find(|(engine, _)| *engine == urn) {
+            Some((_, clip)) => Some(clip),
+            None => urn
+                .as_str()
+                .rsplit(':')
+                .next()?
+                .split('-')
+                .nth(1)
+                .and_then(Clip::of_scene_name),
         }
     }
 }
@@ -323,15 +334,13 @@ mod tests {
 
     #[test]
     fn urns_name_their_clips() {
+        let of = |urn: &str| Clip::of_urn(&EmoteUrn::new(urn).unwrap());
+        assert_eq!(of("idle_male"), Some(Clip::Idle));
+        assert_eq!(of("run"), Some(Clip::Run));
         assert_eq!(
-            Clip::of_urn("urn:decentraland:off-chain:base-emotes:idle_male"),
-            Some(Clip::Idle)
-        );
-        assert_eq!(Clip::of_urn("run"), Some(Clip::Run));
-        assert_eq!(
-            Clip::of_urn("urn:decentraland:off-chain:scene-emote:movement-Jog-false"),
+            of("urn:decentraland:off-chain:scene-emote:movement-Jog-false"),
             Some(Clip::Run)
         );
-        assert_eq!(Clip::of_urn("wave"), None);
+        assert_eq!(of("wave"), None);
     }
 }

@@ -72,7 +72,7 @@ fn end_landing(
 ) {
     let now = time.elapsed_secs_f64();
     for mut emote in &mut avatars {
-        let landing = !emote.repeat && Clip::of_urn(emote.urn.as_str()) == Some(Clip::Air);
+        let landing = !emote.repeat && Clip::of_urn(&emote.urn) == Some(Clip::Air);
         if !landing {
             *since = None;
             continue;
@@ -168,7 +168,7 @@ impl Receiver for CurrentReceiver {
         let transform = world.get::<Transform>(self.avatar)?;
         let anim = world.get::<ActiveEmote>(self.avatar).map(|emote| {
             (
-                Clip::of_urn(emote.urn.as_str()).unwrap_or(Clip::Other),
+                Clip::of_urn(&emote.urn).unwrap_or(Clip::Other),
                 emote.transition_seconds(),
             )
         });

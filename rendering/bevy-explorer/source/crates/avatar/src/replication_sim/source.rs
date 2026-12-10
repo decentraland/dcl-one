@@ -3,12 +3,10 @@
 //! scene's constants (`movement-scene/src/constants.ts`).
 
 use bevy::prelude::*;
-use common::movement_clip::ClipMotion;
+use common::{movement_clip::ClipMotion, structs::MoveKind};
 
 use super::Clip;
-use crate::animate::{
-    FALLBACK_STILL_SPEED, FALLBACK_TRANSITION, FALLBACK_WALK_SPEED, VELOCITY_DAMPING_SECS,
-};
+use crate::animate::{fallback_gait, FALLBACK_TRANSITION, VELOCITY_DAMPING_SECS};
 
 /// Seconds between the source client's frames.
 pub const SOURCE_FRAME: f64 = 1.0 / 60.0;
@@ -18,7 +16,7 @@ const GROUND_ACCEL: f32 = 20.0;
 /// How fast the avatar turns to face where it moves, rad/s.
 const TURN_RATE: f32 = 10.0;
 /// A walk and a jog, m/s: either side of the velocity fallback's run threshold
-/// ([`FALLBACK_WALK_SPEED`]).
+/// (`animate`'s `FALLBACK_WALK_SPEED`).
 const WALK: f32 = 1.5;
 const JOG: f32 = 6.0;
 /// The jump's slowdown on its way up and the fall's gravity, m/s².
@@ -55,8 +53,12 @@ pub struct SourceFrame {
     pub yaw: f32,
     pub vel: Vec3,
     pub grounded: bool,
-    /// What the clip says of the motion (jumps and the glider), for the wire's animation fields.
+    /// What the movement scene's clip says of the motion (jumps and the glider), for the wire's
+    /// animation fields while [`Self::scene_clip`] is set.
     pub motion: ClipMotion,
+    /// What `animate` makes of the player's own motion when no scene drives the avatar: the wire's
+    /// animation fields come from it then. The engine has no air jump or glider of its own.
+    pub move_kind: MoveKind,
     /// A jump of the engine's is in flight.
     pub jump_in_flight: bool,
     /// The clip the source's own avatar shows, and the transition it takes into it.
@@ -69,13 +71,10 @@ pub struct SourceFrame {
 
 /// The fallback's own choice of clip from the damped velocity, and its transition.
 fn fallback_clip(damped: Vec3) -> (Clip, f32) {
-    let speed = damped.xz().length();
-    let clip = if speed <= FALLBACK_STILL_SPEED {
-        Clip::Idle
-    } else if speed <= FALLBACK_WALK_SPEED {
-        Clip::Walk
-    } else {
-        Clip::Run
+    let clip = match fallback_gait(damped.xz().length()) {
+        MoveKind::Walk => Clip::Walk,
+        MoveKind::Jog => Clip::Run,
+        _ => Clip::Idle,
     };
     (clip, FALLBACK_TRANSITION)
 }
@@ -95,9 +94,10 @@ pub struct Scenario {
 struct Input {
     /// The horizontal velocity the ground accelerates toward.
     want: Vec3,
-    /// Start a jump this frame (on the ground) or an air jump (in the air).
+    /// Start a jump this frame (on the ground) or, under the movement scene, an air jump (in the
+    /// air).
     jump: bool,
-    /// Hold the glider open.
+    /// Hold the glider open, under the movement scene.
     glide: bool,
     /// Under the movement scene.
     scene: bool,
@@ -121,6 +121,7 @@ struct Body {
     yaw: f32,
     air: Air,
     jumped: bool,
+    took_off: Option<f64>,
     landed_at: Option<f64>,
 }
 
@@ -153,9 +154,10 @@ impl Body {
             Air::Ground if input.jump => {
                 self.air = Air::Rise;
                 self.jumped = true;
+                self.took_off = Some(t);
                 self.vel.y = (2.0 * JUMP_RISE_DECEL * JUMP_HEIGHT).sqrt();
             }
-            Air::Rise | Air::Fall if input.jump => {
+            Air::Rise | Air::Fall if input.jump && input.scene => {
                 self.air = Air::DoubleJump { since: t };
                 self.vel.y = (2.0 * JUMP_RISE_DECEL * DOUBLE_JUMP_HEIGHT).sqrt();
             }
@@ -230,6 +232,17 @@ impl Body {
             Air::Ground if landing => (Clip::Air, 0.1),
             Air::Ground => fallback_clip(self.damped),
         };
+        // `animate`'s jump: the first half of the rise to a jump's peak under the engine's gravity
+        let just_jumped = self.took_off.is_some_and(|at| {
+            t - at < f64::from((JUMP_HEIGHT * GRAVITY * 2.0).sqrt() / GRAVITY / 2.0)
+        });
+        let move_kind = match clip {
+            Clip::Idle => MoveKind::Idle,
+            Clip::Walk => MoveKind::Walk,
+            Clip::Run => MoveKind::Jog,
+            _ if just_jumped => MoveKind::Jump,
+            _ => MoveKind::Falling,
+        };
         SourceFrame {
             t,
             pos: self.pos,
@@ -237,6 +250,7 @@ impl Body {
             vel: self.vel,
             grounded,
             motion,
+            move_kind,
             jump_in_flight: self.jumped && !grounded,
             clip,
             transition,
@@ -255,6 +269,7 @@ impl Scenario {
             yaw: 0.0,
             air: Air::Ground,
             jumped: false,
+            took_off: None,
             landed_at: None,
         };
         let frames = (0..=(duration / SOURCE_FRAME).round() as usize)
@@ -374,21 +389,25 @@ impl Scenario {
         })
     }
 
-    /// S11: a jump and an air jump near its apex.
+    /// S11: a jump and an air jump near its apex, under the movement scene, which has the air jump.
     pub fn double_jump() -> Self {
-        Self::record("S11 double jump", 4.0, |t| Input {
+        Self::record("S11 double jump, movement scene", 4.0, |t| Input {
             jump: Self::once(t, 1.0) || Self::once(t, 1.22),
+            scene: true,
             ..Default::default()
         })
     }
 
-    /// S12: a jump, an air jump, the glider open north for 2 s, closed in the air, and the fall.
+    /// S12: under the movement scene, which has the glider: a jump, an air jump, the glider open
+    /// north for 2 s, closed in the air, and the fall.
     pub fn glide() -> Self {
-        Self::record("S12 glide, closed in the air", 6.0, |t| Input {
-            want: Self::north_between(t, 1.0, 4.5, GLIDE_HORIZONTAL_SPEED),
-            jump: Self::once(t, 1.0) || Self::once(t, 1.22),
-            glide: (1.5..3.9).contains(&t),
-            ..Default::default()
+        Self::record("S12 glide closed in the air, movement scene", 6.0, |t| {
+            Input {
+                want: Self::north_between(t, 1.0, 4.5, GLIDE_HORIZONTAL_SPEED),
+                jump: Self::once(t, 1.0) || Self::once(t, 1.22),
+                glide: (1.5..3.9).contains(&t),
+                scene: true,
+            }
         })
     }
 }
@@ -427,6 +446,22 @@ mod tests {
             .unwrap();
         assert!(closing.pos.y > 0.3, "closes at {}", closing.pos.y);
         assert!(s.frames.last().unwrap().grounded);
+    }
+
+    /// the engine has no air jump: without the movement scene a second press in the air does
+    /// nothing, and the move kind the sender reads then names no air jump or glide
+    #[test]
+    fn without_the_scene_there_is_no_air_jump() {
+        let s = Scenario::record("air jump without the scene", 4.0, |t| Input {
+            jump: Scenario::once(t, 1.0) || Scenario::once(t, 1.22),
+            ..Default::default()
+        });
+        assert!(s.frames.iter().all(|f| f.clip != Clip::DoubleJump));
+        assert!(s
+            .frames
+            .iter()
+            .all(|f| ClipMotion::of_move_kind(f.move_kind).jumps() <= 1));
+        assert!(s.frames.iter().any(|f| f.move_kind == MoveKind::Jump));
     }
 
     #[test]
