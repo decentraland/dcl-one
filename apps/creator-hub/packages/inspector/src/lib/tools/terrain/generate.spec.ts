@@ -154,22 +154,51 @@ describe('generate', () => {
 });
 
 describe('the island preset', () => {
-  it('raises its sea bed off 0 m, stands above its sea and has sand at the shore', () => {
+  const island = (f: TerrainField) => {
+    const { heights, sea } = generate(f, { kind: 'preset', preset: 'island', seed: 7 });
+    f.heights.set(heights);
+    return sea!;
+  };
+
+  it('stands above its sea, with sand under the sea and at the shore', () => {
     const f = field();
     const { heights, paint, sea } = generate(f, { kind: 'preset', preset: 'island', seed: 7 });
     expect(sea).toBeGreaterThan(0);
-    const corner = heights[f.index(0, 0)];
-    const middle = heights[f.index(f.columns >> 1, f.rows >> 1)];
-    expect(corner).toBeGreaterThan(0);
-    expect(corner).toBeLessThan(sea!);
-    expect(middle).toBeGreaterThan(sea! + 1);
-    // Every cell under the sea is sand.
+    expect(heights[f.index(f.columns >> 1, f.rows >> 1)]).toBeGreaterThan(sea! + 1);
     for (let row = 0; row < f.cellRows; row++) {
       for (let col = 0; col < f.cellColumns; col++) {
         if (heights[f.index(col, row)] < sea! - 0.2) expect(paint![f.cellIndex(col, row)]).toBe(3);
       }
     }
     expect(generate(f, { kind: 'preset', preset: 'valley', seed: 7 }).sea).toBeUndefined();
+  });
+
+  it('lays its sea bed shallow by the shore and deeper towards the edge, never under 0 m', () => {
+    const f = field();
+    const sea = island(f);
+    // Along the line from the middle to the east edge, past the beach.
+    const depth = (x: number) => sea - f.sample(x, 8);
+    expect(depth(13)).toBeGreaterThan(0);
+    expect(depth(13)).toBeLessThan(0.6);
+    expect(depth(15.5)).toBeGreaterThan(depth(13) + 0.6);
+    expect(Math.min(...f.heights)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('grows its hill with the scene, so a wide island is not flat', () => {
+    const small = field();
+    const big = new TerrainField(
+      {
+        base: { x: 0, y: 0 },
+        parcels: [0, 1, 2].flatMap(x => [0, 1, 2].map(y => ({ x, y }))),
+      },
+      undefined,
+      LEGACY_CELL_SIZE,
+    );
+    island(small);
+    island(big);
+    const top = (f: TerrainField) => Math.max(...f.heights);
+    expect(top(big)).toBeGreaterThan(top(small) * 2.5);
+    expect(top(big)).toBeLessThanOrEqual(big.maxHeight / 2 + 0.3);
   });
 });
 

@@ -78,6 +78,8 @@ import type { GlbNode } from './glb';
 import type { GenerateRecipe, HeightPicture, Preset } from './generate';
 import { generate, heightPicture } from './generate';
 import {
+  DEFAULT_DEPTH_RANGE,
+  WATER_DEPTH_COLOURS,
   WATER_NORMAL_PATH,
   bakeWater,
   fitsWater,
@@ -2771,11 +2773,15 @@ export async function startTerrainSession(
         // The island's sea, flooding from the lowest ground around it.
         const shore = made.sea !== undefined ? lowestPoint(field) : null;
         if (made.sea !== undefined && shore) {
+          // Coloured by depth, so the shallows by the shore show lighter than the open sea.
           water.push({
             id: 'sea',
             ...shore,
             level: Math.round(made.sea * 100) / 100,
             style: 'tropical',
+            shallow: [...WATER_DEPTH_COLOURS.tropical.shallow],
+            deep: [...WATER_DEPTH_COLOURS.tropical.deep],
+            depthRange: DEFAULT_DEPTH_RANGE,
           });
         }
       }

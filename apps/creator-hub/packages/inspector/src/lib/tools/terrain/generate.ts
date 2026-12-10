@@ -49,10 +49,14 @@ export type GreyImage = {
 export type Generated = { heights: Float32Array; paint?: Uint8Array; sea?: number };
 
 /**
- * The island preset, in metres at full height: a sea bed raised off 0 m so the shore can
- * drop under the sea, and a sea level between it and the island's top.
+ * The island preset, in metres at full height: the sea level, the hill's top on a one-parcel
+ * scene (it grows with the scene's width), and how far below the sea the bed starts at the
+ * shore before it falls to 0 m at the scene's edge.
  */
-export const ISLAND = { bed: 0.4, sea: 1.6, top: 5.5 } as const;
+export const ISLAND = { sea: 1.6, top: 5.5, shelf: 0.25 } as const;
+
+/** Half the width of a one-parcel scene, metres: the size the island's hill is drawn for. */
+const ONE_PARCEL_HALF = 8;
 
 /** How far above the sea the island's sandy shore reaches, metres. */
 const BEACH = 0.5;
@@ -167,12 +171,18 @@ function blur(field: TerrainField, heights: Float32Array, passes: number): Float
   return current;
 }
 
+/** Metres from the scene's middle to the middle of its nearest side. */
+function halfWidth(field: TerrainField): number {
+  const cx = (field.xOf(0) + field.xOf(field.columns - 1)) / 2;
+  const cz = (field.zOf(0) + field.zOf(field.rows - 1)) / 2;
+  return Math.max(1, Math.min(field.xOf(field.columns - 1) - cx, field.zOf(field.rows - 1) - cz));
+}
+
 /** Distance from the scene's middle, 0 there and 1 at the nearest side's middle. */
 function centreDistance(field: TerrainField, col: number, row: number): number {
   const cx = (field.xOf(0) + field.xOf(field.columns - 1)) / 2;
   const cz = (field.zOf(0) + field.zOf(field.rows - 1)) / 2;
-  const half = Math.min(field.xOf(field.columns - 1) - cx, field.zOf(field.rows - 1) - cz);
-  return Math.hypot(field.xOf(col) - cx, field.zOf(row) - cz) / Math.max(1, half);
+  return Math.hypot(field.xOf(col) - cx, field.zOf(row) - cz) / halfWidth(field);
 }
 
 const smoothstep = (t: number) => {
@@ -185,6 +195,12 @@ function preset(field: TerrainField, { preset: kind, seed }: PresetRecipe): Gene
   const scale = Math.min(1, field.maxHeight / 12);
   const noise = (col: number, row: number, size: number) =>
     fbm(field.xOf(col), field.zOf(row), seed, size, 4, 0.45);
+  // The island keeps its shape on a wider scene: its hill grows with the width, within the
+  // scene's height limit.
+  const islandTop = Math.min(
+    ISLAND.top * scale * Math.max(1, halfWidth(field) / ONE_PARCEL_HALF),
+    field.maxHeight / 2,
+  );
   for (let row = 0; row < field.rows; row++) {
     for (let col = 0; col < field.columns; col++) {
       const d = centreDistance(field, col, row);
@@ -201,15 +217,17 @@ function preset(field: TerrainField, { preset: kind, seed }: PresetRecipe): Gene
           h = 3 * scale + noise(col, row, 12) * 2 * scale - 2.6 * scale * (1 - smoothstep(d / 0.6));
           break;
         case 'island': {
-          // A sea bed off 0 m; a flat beach a little above the sea out to half way; a hill
-          // in the middle.
+          // A sea bed just under the sea at the shore that falls to 0 m towards the scene's
+          // edge; a flat beach a little above the sea out to half way; a hill in the middle.
+          const sea = ISLAND.sea * scale;
           const beach = (ISLAND.sea + BEACH / 2) * scale;
+          const bed = (sea - ISLAND.shelf * scale) * (1 - smoothstep((d - 0.55) / 0.55));
           const land = 1 - smoothstep((d - 0.5) / 0.25);
           const hill = 1 - smoothstep(d / 0.5);
           h =
-            ISLAND.bed * scale +
-            (beach - ISLAND.bed * scale) * land +
-            (ISLAND.top * scale - beach) * hill * hill +
+            bed +
+            (beach - bed) * land +
+            (islandTop - beach) * hill * hill +
             (noise(col, row, 8) - 0.5) * 0.4 * scale;
           break;
         }

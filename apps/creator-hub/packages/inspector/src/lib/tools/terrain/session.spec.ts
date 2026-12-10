@@ -373,7 +373,11 @@ describe('the terrain session with model previews', () => {
       expect(dataLayer.importAsset).toHaveBeenCalledTimes(1);
       expect(srcsMatching(/water-sea\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
       const [sea] = session.getState().water;
-      expect(sea).toMatchObject({ id: 'sea', style: 'tropical' });
+      expect(sea).toMatchObject({ id: 'sea', style: 'tropical', depthRange: 2 });
+      // Coloured by depth: lighter shallows than open sea.
+      expect(sea.shallow).toBeDefined();
+      expect(sea.deep).toBeDefined();
+      expect(decodeSettings(files.get(SETTINGS_PATH)!).water[0].shallow).toEqual(sea.shallow);
       const field = new TerrainField(
         { base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] },
         decodeSettings(files.get(SETTINGS_PATH)!).edges,
