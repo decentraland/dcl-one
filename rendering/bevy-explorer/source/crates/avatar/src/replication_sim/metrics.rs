@@ -83,7 +83,8 @@ pub struct Metrics {
     pub extra_changes: usize,
 }
 
-/// The value at quantile `q` of `values`, nearest rank; zero for none.
+/// The value at quantile `q` of `values`, nearest rank: the smallest value with a share `q` of
+/// them at or below it. Zero for none.
 fn quantile(values: &mut [f32], q: f32) -> f32 {
     if values.is_empty() {
         return 0.0;

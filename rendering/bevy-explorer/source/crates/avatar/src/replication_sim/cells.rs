@@ -78,35 +78,51 @@ enum Miss {
     ExtraChanges,
 }
 
-/// The worst of two runs' measures.
+/// The worst of two runs' measures. A measure that is not a number in either run stays one, so
+/// [`misses`] still fails it.
 fn worst(a: Metrics, b: Metrics) -> Metrics {
     Metrics {
-        latency_ms: a.latency_ms.max(b.latency_ms),
+        latency_ms: keep_nan(a.latency_ms, b.latency_ms, f64::max),
         latency_past_network_ms: match (a.latency_past_network_ms, b.latency_past_network_ms) {
-            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), Some(b)) => Some(keep_nan(a, b, f64::max)),
             (a, b) => a.or(b),
         },
-        pos_p50_cm: a.pos_p50_cm.max(b.pos_p50_cm),
-        pos_p95_cm: a.pos_p95_cm.max(b.pos_p95_cm),
-        pos_max_cm: a.pos_max_cm.max(b.pos_max_cm),
-        yaw_p95_deg: a.yaw_p95_deg.max(b.yaw_p95_deg),
-        peak_cm: a.peak_cm.max(b.peak_cm),
+        pos_p50_cm: keep_nan(a.pos_p50_cm, b.pos_p50_cm, f32::max),
+        pos_p95_cm: keep_nan(a.pos_p95_cm, b.pos_p95_cm, f32::max),
+        pos_max_cm: keep_nan(a.pos_max_cm, b.pos_max_cm, f32::max),
+        yaw_p95_deg: keep_nan(a.yaw_p95_deg, b.yaw_p95_deg, f32::max),
+        peak_cm: keep_nan(a.peak_cm, b.peak_cm, f32::max),
         jerks: a.jerks.max(b.jerks),
-        clip_match: a.clip_match.min(b.clip_match),
-        weights_p50: a.weights_p50.max(b.weights_p50),
-        weights_p95: a.weights_p95.max(b.weights_p95),
-        anim_offset_ms: if a.anim_offset_ms.abs() >= b.anim_offset_ms.abs() {
-            a.anim_offset_ms
-        } else {
-            b.anim_offset_ms
-        },
+        clip_match: keep_nan(a.clip_match, b.clip_match, f32::min),
+        weights_p50: keep_nan(a.weights_p50, b.weights_p50, f32::max),
+        weights_p95: keep_nan(a.weights_p95, b.weights_p95, f32::max),
+        anim_offset_ms: keep_nan(a.anim_offset_ms, b.anim_offset_ms, |a, b| {
+            if a.abs() >= b.abs() {
+                a
+            } else {
+                b
+            }
+        }),
         missed_changes: a.missed_changes.max(b.missed_changes),
         extra_changes: a.extra_changes.max(b.extra_changes),
     }
 }
 
+/// `pick` of `a` and `b`, or whichever is not a number: `f32::max` and its kin drop a NaN.
+fn keep_nan<T: Copy + Into<f64>>(a: T, b: T, pick: impl Fn(T, T) -> T) -> T {
+    if a.into().is_nan() {
+        a
+    } else if b.into().is_nan() {
+        b
+    } else {
+        pick(a, b)
+    }
+}
+
 /// How far from its bar, as a share of the bar, a measure may land either side of it without
-/// failing its cell. Counts (jerks, clip changes) have no such band: they are whole numbers.
+/// failing its cell. Counts (jerks, clip changes) have no such band. They come from float
+/// thresholds too, so another platform can still move one, but they are held exact on purpose:
+/// a change of a count shows.
 const ON_THE_BAR: f64 = 0.15;
 
 /// What `m` misses of `bar` with every limit but the counts' scaled by `scale`, each with its
@@ -310,15 +326,15 @@ cells! {
     walk_n1: Scenario::walk(), Net::N1 => [ClipOffset];
     walk_n2: Scenario::walk(), Net::N2 => [ClipOffset];
     walk_n3: Scenario::walk(), Net::N3 => [ClipOffset];
-    walk_n4: Scenario::walk(), Net::N4 => [ClipOffset];
+    walk_n4: Scenario::walk(), Net::N4 => [ClipOffset, ExtraChanges];
     walk_n6: Scenario::walk(), Net::N6 => [];
 
     jog_clean: Scenario::jog_start_stop(false), Net::N0 => [PosP50, PosP95, Jerks, ClipOffset, ExtraChanges];
     jog_n1: Scenario::jog_start_stop(false), Net::N1 => [PosP50, PosP95, Jerks, ClipOffset, ExtraChanges];
     jog_n2: Scenario::jog_start_stop(false), Net::N2 => [PosP95, Jerks, ClipOffset];
     jog_n3: Scenario::jog_start_stop(false), Net::N3 => [Jerks, ClipOffset];
-    jog_n4: Scenario::jog_start_stop(false), Net::N4 => [PosP95, Jerks, ClipOffset];
-    jog_n6: Scenario::jog_start_stop(false), Net::N6 => [PosP95, Jerks, MissedChanges];
+    jog_n4: Scenario::jog_start_stop(false), Net::N4 => [PosP95, Jerks];
+    jog_n6: Scenario::jog_start_stop(false), Net::N6 => [PosP95, Jerks, ClipOffset];
 
     jog_scene_clean: Scenario::jog_start_stop(true), Net::N0 => [PosP50, PosP95, Jerks, ClipOffset];
     jog_scene_n1: Scenario::jog_start_stop(true), Net::N1 => [PosP50, PosP95, Jerks, ClipOffset];
@@ -330,22 +346,22 @@ cells! {
     jog_scene_n6: Scenario::jog_start_stop(true), Net::N6 => [PosP95, Jerks, ClipOffset];
 
     start_after_standing_clean: Scenario::start_after_standing(), Net::N0 => [Latency, PosP95, WeightsP95, ClipOffset, ExtraChanges];
-    start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency, PosP95, WeightsP95, ClipOffset, ExtraChanges];
-    start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [Latency, PosP95, Jerks, WeightsP95, ClipOffset];
+    start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency, PosP95, ClipOffset, ExtraChanges];
+    start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [PosP95, Jerks, ClipOffset];
     start_after_standing_n3: Scenario::start_after_standing(), Net::N3 => [Latency, PosP95, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    start_after_standing_n6: Scenario::start_after_standing(), Net::N6 => [Latency, PosP95, Jerks, ClipOffset];
+    start_after_standing_n6: Scenario::start_after_standing(), Net::N6 => [Latency, PosP95, ClipOffset];
 
     reverse_clean: Scenario::reverse(), Net::N0 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges, ExtraChanges];
     reverse_n1: Scenario::reverse(), Net::N1 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges, ExtraChanges];
-    reverse_n2: Scenario::reverse(), Net::N2 => [PosP95, Jerks, ClipOffset];
+    reverse_n2: Scenario::reverse(), Net::N2 => [PosP95, Yaw, Jerks, ClipOffset];
     reverse_n3: Scenario::reverse(), Net::N3 => [Jerks, ClipOffset];
-    reverse_n6: Scenario::reverse(), Net::N6 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges];
+    reverse_n6: Scenario::reverse(), Net::N6 => [PosP95, Yaw, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
 
     zigzag_clean: Scenario::zigzag(), Net::N0 => [PosP50, PosP95, Yaw, Jerks, ClipOffset, ExtraChanges];
-    zigzag_n1: Scenario::zigzag(), Net::N1 => [PosP50, PosP95, Yaw, Jerks, ClipMismatch, ClipOffset, ExtraChanges];
+    zigzag_n1: Scenario::zigzag(), Net::N1 => [PosP50, PosP95, Yaw, Jerks, ClipOffset, ExtraChanges];
     zigzag_n2: Scenario::zigzag(), Net::N2 => [PosP95, Yaw, Jerks, ClipOffset];
     zigzag_n3: Scenario::zigzag(), Net::N3 => [PosP95, Yaw, Jerks, ClipOffset];
-    zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95, Yaw, Jerks, ClipOffset];
+    zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95, Yaw, Jerks];
 
     stand_clean: Scenario::stand(), Net::N0 => [];
     stand_n2: Scenario::stand(), Net::N2 => [];
@@ -357,15 +373,15 @@ cells! {
     jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Peak, Jerks];
     jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Peak, Jerks];
 
-    jump_running_clean: Scenario::jump_running(false), Net::N0 => [Peak, Jerks, ClipOffset, ExtraChanges];
+    jump_running_clean: Scenario::jump_running(false), Net::N0 => [PosP95, Peak, Jerks, ExtraChanges];
     jump_running_n1: Scenario::jump_running(false), Net::N1 => [PosP95, Peak, Jerks, ClipOffset, ExtraChanges];
-    jump_running_n2: Scenario::jump_running(false), Net::N2 => [PosP95, Jerks, ClipOffset];
+    jump_running_n2: Scenario::jump_running(false), Net::N2 => [PosP95, Peak, Jerks, ClipOffset];
     jump_running_n3: Scenario::jump_running(false), Net::N3 => [PosP95, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    jump_running_n6: Scenario::jump_running(false), Net::N6 => [PosP95, Peak, Jerks, ClipOffset, MissedChanges];
+    jump_running_n6: Scenario::jump_running(false), Net::N6 => [PosP95, Peak, Jerks, ClipOffset];
 
-    jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [Peak, Jerks, WeightsP95, ClipOffset];
-    jump_running_scene_n1: Scenario::jump_running(true), Net::N1 => [PosP95, Peak, Jerks];
-    jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [PosP95, Peak, Jerks];
+    jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
+    jump_running_scene_n1: Scenario::jump_running(true), Net::N1 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
+    jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [PosP95, Peak, Jerks, ClipOffset];
     jump_running_scene_n5_livekit_late: Scenario::jump_running(true), Net::N5_LIVEKIT_LATE => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset];
     jump_running_scene_n5_pulse_late: Scenario::jump_running(true), Net::N5_PULSE_LATE => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset];
 
@@ -374,7 +390,7 @@ cells! {
     double_jump_n2: Scenario::double_jump(), Net::N2 => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
     double_jump_n3: Scenario::double_jump(), Net::N3 => [Peak, Jerks, WeightsP95, ClipOffset];
 
-    glide_clean: Scenario::glide(), Net::N0 => [PosP50, PosP95, Peak, Jerks, ClipOffset];
+    glide_clean: Scenario::glide(), Net::N0 => [PosP50, PosP95, Peak, Jerks, WeightsP95, ClipOffset];
     glide_n1: Scenario::glide(), Net::N1 => [PosP50, PosP95, Peak, Jerks, WeightsP95, ClipOffset];
     glide_n2: Scenario::glide(), Net::N2 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
     glide_n3: Scenario::glide(), Net::N3 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
@@ -412,35 +428,8 @@ fn jog_n1_with_frame_hiccups() {
         Scenario::jog_start_stop(false),
         Net::N1,
         &[(4, HICCUPS), (5, HICCUPS)],
-        &[Miss::PosP50, Miss::PosP95],
+        &[Miss::PosP50, Miss::PosP95, Miss::Jerks],
     );
-}
-
-/// Every scenario plays through once on a clean path and measures finite numbers, whatever the
-/// thresholds: the rig and the metrics run end to end.
-#[test]
-fn every_scenario_runs_through_the_rig() {
-    for scenario in &every_scenario() {
-        let m = measure_cell(scenario, &Net::N0, &[(1, Frames::at(60.0))], || {
-            CurrentReceiver::new(SOURCE_WALLET)
-        });
-        let finite = [
-            m.latency_ms,
-            m.latency_past_network_ms.unwrap_or(0.0),
-            m.pos_p50_cm.into(),
-            m.pos_p95_cm.into(),
-            m.pos_max_cm.into(),
-            m.yaw_p95_deg.into(),
-            m.peak_cm.into(),
-            m.clip_match.into(),
-            m.weights_p50.into(),
-            m.weights_p95.into(),
-            m.anim_offset_ms,
-        ]
-        .iter()
-        .all(|v| v.is_finite());
-        assert!(finite, "{}: {}", scenario.name, report(&m));
-    }
 }
 
 /// A receiver that shows the source exactly, a fixed time late, whatever arrives: its pose and
@@ -520,4 +509,45 @@ fn an_exact_copy_scores_next_to_nothing() {
             );
         }
     }
+}
+
+/// A measure that is not a number in one run stays one in the cell's worst, whichever run it
+/// comes from, and fails the cell.
+#[test]
+fn the_worst_of_runs_keeps_a_measure_that_is_not_a_number() {
+    let finite = Metrics {
+        latency_ms: 100.0,
+        latency_past_network_ms: Some(50.0),
+        pos_p50_cm: 1.0,
+        pos_p95_cm: 2.0,
+        pos_max_cm: 3.0,
+        yaw_p95_deg: 1.0,
+        peak_cm: 1.0,
+        jerks: 0,
+        clip_match: 1.0,
+        weights_p50: 0.0,
+        weights_p95: 0.0,
+        anim_offset_ms: 10.0,
+        missed_changes: 0,
+        extra_changes: 0,
+    };
+    let broken = Metrics {
+        latency_past_network_ms: Some(f64::NAN),
+        pos_p95_cm: f32::NAN,
+        clip_match: f32::NAN,
+        anim_offset_ms: f64::NAN,
+        ..finite
+    };
+    for m in [worst(finite, broken), worst(broken, finite)] {
+        assert!(m.latency_past_network_ms.is_some_and(f64::is_nan), "{m:?}");
+        assert!(m.pos_p95_cm.is_nan(), "{m:?}");
+        assert!(m.clip_match.is_nan(), "{m:?}");
+        assert!(m.anim_offset_ms.is_nan(), "{m:?}");
+        let missed: Vec<Miss> = misses(&m, &CLEAN, 1.0)
+            .into_iter()
+            .map(|(miss, _)| miss)
+            .collect();
+        assert!(missed.contains(&Miss::PosP95), "{missed:?}");
+    }
+    assert!(misses(&worst(finite, finite), &CLEAN, 1.0).is_empty());
 }

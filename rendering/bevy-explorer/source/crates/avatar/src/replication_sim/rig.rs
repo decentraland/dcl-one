@@ -24,6 +24,13 @@ pub(super) const TICK: f64 = 0.05;
 /// How long the observer is recorded past the end of the scenario, seconds.
 const TAIL: f64 = 1.0;
 
+/// The Pulse server's first tick for `seed`, seconds: the ticks fall where they will against the
+/// source's frames, one of 50 phases. The seed is scrambled first, so neighbouring seeds land
+/// far apart in the tick.
+fn first_tick(seed: u64) -> f64 {
+    TICK * ((seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) % 50) as f64 / 50.0
+}
+
 /// When the observer renders its frames.
 #[derive(Debug, Clone, Copy)]
 pub struct Frames {
@@ -101,8 +108,7 @@ pub fn run(
         stall: net.observer_stall,
         ..spec
     };
-    // the server's ticks fall where they will against the source's frames: one of 50 phases
-    let mut tick_t = TICK * (seed % 50) as f64 / 50.0;
+    let mut tick_t = first_tick(seed);
     let draws = seed.wrapping_mul(16);
     // Pulse: inputs up, then the server's ticks down on the observer's connection, whose two
     // channels share its losses; resync requests go back up
@@ -245,5 +251,23 @@ pub fn run(
         source,
         observer,
         path_delay: net.pulse_delay(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The three runs of a cell, seeds 1, 2 and 3, meet the server's ticks at phases at least a
+    /// fifth of a tick apart.
+    #[test]
+    fn neighbouring_seeds_meet_the_ticks_at_spread_phases() {
+        let phases = [1, 2, 3].map(first_tick);
+        for (i, a) in phases.iter().enumerate() {
+            assert!((0.0..TICK).contains(a), "{phases:?}");
+            for b in &phases[i + 1..] {
+                assert!((a - b).abs() >= TICK / 5.0, "{phases:?}");
+            }
+        }
     }
 }
