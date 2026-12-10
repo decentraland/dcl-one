@@ -44,8 +44,6 @@ not run. -->
 <!-- Follow repository-root AGENTS.md and services/catalyst/docs/comms/README.md.
 Apply docs/design-feasibility.md before code-quality review when its trigger applies;
 carry any unresolved design blocker into the verdict even if implementation checks pass.
-Apply the worker service review in services/catalyst/docs/worker-services.md when
-root AGENTS.md calls for it.
 Apply rendering/bevy-explorer/docs/guidelines/contributing.md#public-prose:
 preserve named client facts. Porting PRs follow the source-attribution workflow in
 rendering/bevy-explorer/docs/guidelines/porting-from-unity.md; keep other implementation

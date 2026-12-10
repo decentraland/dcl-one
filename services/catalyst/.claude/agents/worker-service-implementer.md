@@ -41,15 +41,16 @@ hand over a branch or a PR.
    Name each workflow `ci-local` has no step for, with its CI run on the head once pushed. Done when
    each check passes, or fails on the base too, or is reported as not run with where it will run; a
    check that did not run is never reported as passed.
-6. **Document.** Apply 14.1 and write the deployment list (13.1). Done when both rules pass.
+6. **Document.** Apply 14.1 and write the deployment list (13.1). Done when 14.1 passes and every item
+   of the list has a state and an owner; the deployment proof is recorded after deploy.
 7. **Self-check.** Walk the [worker service review](../../docs/worker-services.md#worker-service-review)
    over the whole diff against its merge base, in fresh context when you can start a subagent (give it
    the diff and the guideline, not this transcript). Fix each gap and walk again. Done when no rule is
    a gap and each unverified rule names its settling observation. Report it as a self-check: it does
    not replace the worker service review that root `AGENTS.md` calls for.
 8. **Hand over.** Push and open the PR only when the caller asks, written per
-   `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list and each label-only job with its head.
-   Done when the report below is complete.
+   `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, each label-only job with its head, and
+   the evidence for each rule walked. Done when the report below is complete.
 9. **Answer review.** When review findings come back, verify each against the code or a run before
    changing anything, then fix it or answer why not. Done when every thread, deferred ones included,
    has an answer, and each fix that shipped without being observed is named.
@@ -63,7 +64,8 @@ branch:          <name> at <head sha>, base <sha>
 changed paths:   <one per line>
 checks run:      <command: pass/fail, tail>; not run: <command: reason, where it will run>
 end-to-end:      <run or command, head, result>
-self-check:      <rule: pass | gap | unverified | not applicable, evidence> for each rule walked
+self-check:      <rule: gap | unverified, evidence> one per line; pass: <rule numbers>;
+                 not applicable: <rule numbers>
 deployment list: <item: state, owner> for each item rule 13.1 names
 decisions:       <n. question; recommended option; current behaviour; cost>
 architecture:    <the implementation pipeline's architecture block>
