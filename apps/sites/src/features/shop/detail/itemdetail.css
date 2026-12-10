@@ -738,9 +738,10 @@ button.shop-pdp__textlink {
   .shop-pdp .shop-detail__manage {
     order: 4;
   }
+  /* The buy section's rule stays on top of it, as on desktop (Figma's pdp-buy-section). */
   .shop-pdp .shop-detail__divider {
-    order: 5;
-    margin-top: 16px;
+    order: 3;
+    margin-top: 32px;
   }
   .shop-pdp .shop-pdp__ctas,
   .shop-pdp .shop-detail__offer,
