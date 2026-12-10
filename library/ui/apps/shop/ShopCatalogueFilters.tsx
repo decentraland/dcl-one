@@ -1,7 +1,7 @@
 // from: shop@32377959:app/src/components/Filters/Filters.tsx (+ Filters.styles.ts),
 //       app/src/components/CategoryFilter/CategoryFilter.tsx (+ CategoryFilter.styles.ts)
 
-import { useId, useState, type ComponentType, type KeyboardEvent } from 'react'
+import { useId, useState, type ComponentType, type FocusEvent, type KeyboardEvent } from 'react'
 
 import { t } from '../../../shop/discovery/intl'
 import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
@@ -182,16 +182,38 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
   }
   // The fields show a dragged handle's price, else the typed one. The inverted-pair message judges those, and waits
   // for the entry to settle: each keystroke applies, so typing a Max of 100 over a Min of 50 passes through 1 and 10,
-  // which must not interrupt a screen reader. A keystroke holds the message back; a blur or an Enter lets it show. A
-  // handle has nothing to announce: it stops at the other one, so it never leaves the pair inverted.
+  // which must not interrupt a screen reader. A keystroke holds the message back; focus leaving the price range (not
+  // moving from one field to the other, which is how a pair gets fixed) or an Enter lets it show. So do bounds that
+  // arrive from outside (Back/Forward, a cleared chip). The props trail the keystrokes (a host's URL catches up in a
+  // transition), so the fields keep what they sent and not brought back yet: props with one of those are the typing's
+  // echo, and props with anything else came from outside. A handle has nothing to announce: it stops at the other one,
+  // so it never leaves the pair inverted.
   const [settled, setSettled] = useState(true)
+  const [seen, setSeen] = useState({ min: priceMin, max: priceMax })
+  const [sent, setSent] = useState<{ min: readonly string[]; max: readonly string[] }>({ min: [], max: [] })
+  if (priceMin !== seen.min || priceMax !== seen.max) {
+    const echo = (waiting: readonly string[], now: string, before: string) => now === before || waiting.includes(now)
+    const after = (waiting: readonly string[], now: string) => waiting.slice(waiting.indexOf(now) + 1)
+    setSeen({ min: priceMin, max: priceMax })
+    if (echo(sent.min, priceMin, seen.min) && echo(sent.max, priceMax, seen.max)) {
+      setSent({
+        min: priceMin === seen.min ? sent.min : after(sent.min, priceMin),
+        max: priceMax === seen.max ? sent.max : after(sent.max, priceMax)
+      })
+    } else {
+      setSent({ min: [], max: [] })
+      setSettled(true)
+    }
+  }
   const minShown = drag.min !== undefined ? minText(drag.min) : priceMin
   const maxShown = drag.max !== undefined ? maxText(drag.max) : priceMax
   const amount = (text: string) => (text && !Number.isNaN(Number(text)) ? Number(text) : undefined)
   const low = amount(minShown)
   const high = amount(maxShown)
   const inverted = low != null && high != null && low > high
-  const settle = () => setSettled(true)
+  const settleOnLeave = (event: FocusEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSettled(true)
+  }
   const settleOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') setSettled(true)
   }
@@ -251,65 +273,67 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
               onToggle={() => setOpenPrice((o) => !o)}
               summary={priceSummary}
             >
-              <PriceRange
-                min={{
-                  label: t('assets.min'),
-                  'aria-label': t('assets.minPriceAria'),
-                  value: minShown,
-                  onChange: (value) => {
-                    setSettled(false)
-                    props.onPriceMin(value)
-                  },
-                  onBlur: settle,
-                  onKeyDown: settleOnEnter
-                }}
-                max={{
-                  label: t('assets.max'),
-                  'aria-label': t('assets.maxPriceAria'),
-                  value: maxShown,
-                  onChange: (value) => {
-                    setSettled(false)
-                    props.onPriceMax(value)
-                  },
-                  onBlur: settle,
-                  onKeyDown: settleOnEnter
-                }}
-                to={t('assets.priceTo')}
-                error={settled && inverted ? t('assets.priceInverted') : undefined}
-                slider={{
-                  low: priceToSliderPos(sliderMin),
-                  high: priceToSliderPos(sliderMax),
-                  max: PRICE_SLIDER_STEPS,
-                  lowLabel: t('assets.minPriceSliderAria'),
-                  highLabel: t('assets.maxPriceSliderAria'),
-                  lowValueText: sliderMin.toLocaleString('en-US'),
-                  highValueText: sliderMax.toLocaleString('en-US'),
-                  // A handle that reaches the other one takes its exact price: a typed bound can fall between two
-                  // steps of the slider, and rounding it to a step would filter on a price nobody chose.
-                  onChange: (handle, position) =>
-                    setDrag((d) => {
-                      if (handle === 'low') {
-                        const ceiling = d.max ?? committedMax
-                        const price = position >= priceToSliderPos(ceiling) ? ceiling : sliderPosToPrice(position)
-                        return { ...d, min: Math.min(price, ceiling) }
-                      }
-                      const floor = d.min ?? committedMin
-                      const price = position <= priceToSliderPos(floor) ? floor : sliderPosToPrice(position)
-                      return { ...d, max: Math.max(price, floor) }
-                    }),
-                  onCommit: commitSlide
-                }}
-                ends={[
-                  <>
-                    <Icon name="credits" size={16} />
-                    {sliderMin.toLocaleString('en-US')}
-                  </>,
-                  <>
-                    <Icon name="credits" size={16} />
-                    {sliderMax.toLocaleString('en-US')}
-                  </>
-                ]}
-              />
+              <div onBlur={settleOnLeave}>
+                <PriceRange
+                  min={{
+                    label: t('assets.min'),
+                    'aria-label': t('assets.minPriceAria'),
+                    value: minShown,
+                    onChange: (value) => {
+                      setSettled(false)
+                      setSent((s) => ({ ...s, min: [...s.min, value] }))
+                      props.onPriceMin(value)
+                    },
+                    onKeyDown: settleOnEnter
+                  }}
+                  max={{
+                    label: t('assets.max'),
+                    'aria-label': t('assets.maxPriceAria'),
+                    value: maxShown,
+                    onChange: (value) => {
+                      setSettled(false)
+                      setSent((s) => ({ ...s, max: [...s.max, value] }))
+                      props.onPriceMax(value)
+                    },
+                    onKeyDown: settleOnEnter
+                  }}
+                  to={t('assets.priceTo')}
+                  error={settled && inverted ? t('assets.priceInverted') : undefined}
+                  slider={{
+                    low: priceToSliderPos(sliderMin),
+                    high: priceToSliderPos(sliderMax),
+                    max: PRICE_SLIDER_STEPS,
+                    lowLabel: t('assets.minPriceSliderAria'),
+                    highLabel: t('assets.maxPriceSliderAria'),
+                    lowValueText: sliderMin.toLocaleString('en-US'),
+                    highValueText: sliderMax.toLocaleString('en-US'),
+                    // A handle that reaches the other one takes its exact price: a typed bound can fall between two
+                    // steps of the slider, and rounding it to a step would filter on a price nobody chose.
+                    onChange: (handle, position) =>
+                      setDrag((d) => {
+                        if (handle === 'low') {
+                          const ceiling = d.max ?? committedMax
+                          const price = position >= priceToSliderPos(ceiling) ? ceiling : sliderPosToPrice(position)
+                          return { ...d, min: Math.min(price, ceiling) }
+                        }
+                        const floor = d.min ?? committedMin
+                        const price = position <= priceToSliderPos(floor) ? floor : sliderPosToPrice(position)
+                        return { ...d, max: Math.max(price, floor) }
+                      }),
+                    onCommit: commitSlide
+                  }}
+                  ends={[
+                    <>
+                      <Icon name="credits" size={16} />
+                      {sliderMin.toLocaleString('en-US')}
+                    </>,
+                    <>
+                      <Icon name="credits" size={16} />
+                      {sliderMax.toLocaleString('en-US')}
+                    </>
+                  ]}
+                />
+              </div>
             </ShopFilterSection>
           )}
 

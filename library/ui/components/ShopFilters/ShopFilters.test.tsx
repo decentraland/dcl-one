@@ -143,6 +143,12 @@ describe('FilterSwitchRow', () => {
     expect(screen.getByRole('switch', { name: 'Smart' })).toBeInTheDocument()
     expect(screen.getByText('Smart', { selector: 'span[data-upper]' })).toBeInTheDocument()
   })
+
+  it("names the switch by switchLabel when it says more than the row's text", () => {
+    render(<FilterSwitchRow label="On Sale" switchLabel="Only NAMEs on sale" checked={false} onChange={() => {}} />)
+    expect(screen.getByRole('switch', { name: 'Only NAMEs on sale' })).toBeInTheDocument()
+    expect(screen.getByText('On Sale')).toBeInTheDocument()
+  })
 })
 
 describe('ShopFiltersSheet', () => {

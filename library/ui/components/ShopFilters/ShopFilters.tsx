@@ -84,8 +84,10 @@ export function FilterSection({
 
 export type FilterSwitchRowProps = {
   icon?: ReactNode
-  /** The row's text and the switch's accessible name. */
+  /** The row's text, and the switch's accessible name unless `switchLabel` gives one. */
   label: string
+  /** The switch's accessible name when it says more than the row's text ("Only NAMEs on sale" on an On Sale row). */
+  switchLabel?: string
   /** Shows the label in capitals, as the design writes SMART; its accessible name keeps the label as given. */
   upper?: boolean
   checked: boolean
@@ -94,7 +96,7 @@ export type FilterSwitchRowProps = {
 }
 
 /** A bold/menu-item row with a trailing sm switch (28x18): an on/off filter such as On Sale or SMART. */
-export function FilterSwitchRow({ icon, label, upper = false, checked, onChange, testId }: FilterSwitchRowProps) {
+export function FilterSwitchRow({ icon, label, switchLabel, upper = false, checked, onChange, testId }: FilterSwitchRowProps) {
   return (
     <div className={styles.switchRow}>
       {icon}
@@ -104,7 +106,7 @@ export function FilterSwitchRow({ icon, label, upper = false, checked, onChange,
       <Switch
         appearance="hud"
         className={styles.switch}
-        label={label}
+        label={switchLabel ?? label}
         labelHidden
         checked={checked}
         onCheckedChange={onChange}

@@ -404,7 +404,8 @@ export function Modal({
           </div>
         ) : closeButton ? (
           <CloseButton
-            variant={detailed ? 'filled' : 'plain'}
+            variant={detailed ? 'filled' : layout === 'sheet' ? 'thick' : 'plain'}
+            size={layout === 'sheet' ? 'lg' : undefined}
             className={styles.close}
             aria-label={closeLabel}
             onClick={dismiss}

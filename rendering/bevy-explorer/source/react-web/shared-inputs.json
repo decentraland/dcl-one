@@ -18641,7 +18641,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "3f16da165bbf5e79cae51a1331424d7ead5ca22deb933c22109f50074c84cb76"
+      "sha256": "b3b2d9169f2bf520b6f0b7b40f4352a5d732d190c973ce154c420d7f3405e658"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -19113,11 +19113,11 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.module.css",
-      "sha256": "c375377aa735951e53483a81cb3263f41fe7f152e9a1f83ec403137440893c11"
+      "sha256": "c02cfb04dc4446f7ebb81342ebe1ce892005d2350cad33959e56835500db1b6f"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "sha256": "1dcd163591c5114ffbf532e90fdd78bd5532f9217ac15f608b30b0fdd0bc7756"
+      "sha256": "5116d47ab35bd0db8f689167ff8139c8c97df027cfab6632ccf10762419d7e6d"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
@@ -20961,11 +20961,11 @@
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",
-      "sha256": "313d4ff7e28b39ba0dbced927e78853975e8695f287ad1d1483c0c77eff16905"
+      "sha256": "c26b4feb7833ce31cdd3be1ffadcae4a174d02d2a5226dff15b242034e42128f"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.tsx",
-      "sha256": "8c8cd3ae3aac00e085ae26d7faf8dc793efcce8e6a8ea64dd198101cf6ba6538"
+      "sha256": "c83abe6f4970ec144c1bed6fc43a40faf570a904733296bc2185cae7d2505233"
     },
     {
       "path": "library/ui/components/CodeInput/CodeInput.module.css",
@@ -21229,11 +21229,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "6b0fd33161b54a12511c595b329cb202b0b992427a7d1ce197f06de826ea1f85"
+      "sha256": "134573bb6c22c1f0a94155e335885e7ed6db537d005acf1dfe7a0554ea869de4"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "97935b8e71047baf6e2bce67af0eb36a72319b070c005fce728809784e57922c"
+      "sha256": "5bec13d398418475643e377e28fbd7229bf70ab19d0e8fc457bbcca107ba67e1"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -21549,11 +21549,11 @@
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
-      "sha256": "6eaf126a5103b506e0537e6808387103130605b8d289d7bcd1ba71f837963087"
+      "sha256": "b1d519617c02e73986186996db66dc2c2fb906ac5d50b95f71fbe912ef13da90"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.tsx",
-      "sha256": "74df34fb62f06e0243179fcfa9087691575897ffa6643391825019d5e9f9d9ea"
+      "sha256": "8d8fab71c5d13bf381256db684790eecdfea8a6c90ca11d89f7e9423afffae9f"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -67316,17 +67316,17 @@
     },
     {
       "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "to": "library/ui/components/Switch/Switch.tsx",
+      "to": "library/ui/components/ShopFilters/ShopFilters.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "to": "library/ui/components/Switch/Switch.tsx",
+      "to": "library/ui/components/ShopFilters/ShopFilters.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "to": "library/ui/components/Switch/Switch.tsx",
+      "to": "library/ui/components/ShopFilters/ShopFilters.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81398,6 +81398,21 @@
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
       "to": "library/ui/link.helpers.ts",
       "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopFilters/ShopFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/ShopFilters/ShopFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/ShopFilters/ShopFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
     },
     {
       "from": "library/ui/components/ShopFilters/ShopFilters.tsx",

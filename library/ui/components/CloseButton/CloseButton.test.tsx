@@ -35,6 +35,22 @@ describe('CloseButton', () => {
     })
   })
 
+  describe('when the thick look is large', () => {
+    it('should draw the 36px cross and record the size', () => {
+      render(<CloseButton variant="thick" size="lg" />)
+      const button = screen.getByRole('button', { name: 'Close' })
+      expect(button).toHaveAttribute('data-size', 'lg')
+      expect(button.querySelector('svg')).toHaveAttribute('width', '36')
+    })
+  })
+
+  describe('when another look is given a size', () => {
+    it('should keep its one size', () => {
+      render(<CloseButton variant="plain" size="lg" />)
+      expect(screen.getByRole('button', { name: 'Close' })).not.toHaveAttribute('data-size')
+    })
+  })
+
   describe('when pressed', () => {
     it('calls onClick for a click, Enter and Space', async () => {
       const onClick = vi.fn()

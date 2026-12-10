@@ -70,6 +70,29 @@ describe('when the Shop filters open in the phone sheet', () => {
     expect([s.content.y - s.sheet.y, s.content.x, s.content.width]).toEqual([72, 0, 390])
   })
 
+  it("should close with Figma's close: a 48px button 16px from the top and the edge, with the 36px thick cross", async () => {
+    await open()
+    const close = await browser.evaluate<{
+      variant: string | null
+      size: string | null
+      button: number[]
+      cross: number[]
+    }>(`(()=>{
+      const d = document.querySelector('dialog[open]')
+      const button = [...d.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Close')
+      const s = d.getBoundingClientRect(), b = button.getBoundingClientRect(), r = button.querySelector('svg').getBoundingClientRect()
+      return { variant: button.getAttribute('data-variant'), size: button.getAttribute('data-size'),
+        button: [b.width, b.height, b.x - s.x, b.y - s.y], cross: [r.width, r.height, r.x + r.width / 2 - s.x, r.y + r.height / 2 - s.y] }
+    })()`)
+    // Figma's close instance: 48 by 48 at (326, 16) in the 390px sheet, general/close-thick 36 by 36 inside it.
+    expect(close).toEqual({
+      variant: 'thick',
+      size: 'lg',
+      button: [48, 48, 326, 16],
+      cross: [36, 36, 350, 40]
+    })
+  })
+
   it('should keep a 52px action 16px over the bottom, with space/16 over it', async () => {
     await open()
     const s = await sheet()
@@ -134,6 +157,48 @@ describe('when the filter sections draw their titles', () => {
         rarity: left(rarity.querySelector('span')) - left(rarity), chevrons: [chevron(price), chevron(rarity)] }
     })()`)
     expect(edges).toEqual({ price: 0, min: 0, field: 0, rarity: 12, chevrons: [12, 12] })
+  })
+})
+
+describe("when a section's title is longer than the 291px filters column", () => {
+  it('should keep its chevron 16 by 16', async () => {
+    await open()
+    const size = await browser.evaluate<string>(`(()=>{
+      const head = [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === 'Rarity')
+      head.closest('section').style.width = '291px'
+      head.querySelector('span').textContent = 'Seltenheitsstufenauswahlmöglichkeiten der Sammlerstücke und ihrer Varianten'
+      const marks = head.querySelectorAll('svg')
+      const r = marks[marks.length - 1].getBoundingClientRect()
+      return r.width + 'x' + r.height
+    })()`)
+    expect(size).toBe('16x16')
+  })
+})
+
+describe("when the host's own font differs", () => {
+  it("should draw the titles, the switch rows and a closed section's summary in their text styles, not the host's, the summary in text/secondary, and the rest in the library's Inter", async () => {
+    await open()
+    const fonts = await browser.evaluate<string[]>(`(async()=>{
+      document.documentElement.style.setProperty('--shop-sans', 'monospace')
+      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim().startsWith(name))
+      const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '5')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      head('Price').click()
+      for (let n = 0; n < 50 && !head('Price').parentElement.querySelector('p'); n++) await new Promise((r) => setTimeout(r, 20))
+      const font = (e) => { const cs = getComputedStyle(e); return [cs.fontFamily, cs.fontWeight, cs.fontSize, cs.lineHeight, cs.textTransform].join(' / ') }
+      const row = document.querySelector('[role="switch"]').parentElement
+      const panel = head('Rarity').closest('section').parentElement
+
+      return [font(head('Rarity').querySelector('span')), font(row), font(head('Price').parentElement.querySelector('p')), getComputedStyle(head('Price').parentElement.querySelector('p')).color, 'panel: ' + getComputedStyle(panel).fontFamily]
+    })()`)
+    expect(fonts).toEqual([
+      'Inter, sans-serif / 600 / 14px / 21px / none',
+      'Inter, sans-serif / 600 / 14px / 21px / none',
+      'Inter, sans-serif / 400 / 12px / normal / capitalize',
+      'rgb(160, 155, 168)',
+      'panel: Inter, sans-serif'
+    ])
   })
 })
 
