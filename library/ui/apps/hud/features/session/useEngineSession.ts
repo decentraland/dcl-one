@@ -2828,6 +2828,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
           setRealmName(msg.realm)
+          // from the report the minimap reads Genesis City from, so the two cannot disagree
+          setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : worldOfRealm(msg.realm))
           setArrivedRealm(null)
           break
         case 'homeScene':
@@ -2978,8 +2980,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setSceneTitle(msg.title)
           setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: msg.realm ?? '' })
           {
-            const here = donatePlaceOf(msg)
-            setLinkRealm(here == null ? null : 'world' in here ? here.world : DEFAULT_REALM)
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
             const sceneKey = donateSceneKey(msg)

@@ -1078,6 +1078,8 @@ export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
   satelliteView: SatelliteView | null
+  /** A scene preview's realm, which has no place to link to. */
+  preview?: boolean
 }
 
 /** Title of the scene the player is standing in, for the minimap header. Resolved by parcel
