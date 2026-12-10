@@ -70,6 +70,29 @@ describe('when the Shop filters open in the phone sheet', () => {
     expect([s.content.y - s.sheet.y, s.content.x, s.content.width]).toEqual([72, 0, 390])
   })
 
+  it("should close with Figma's close: a 48px button 16px from the top and the edge, with the 36px thick cross", async () => {
+    await open()
+    const close = await browser.evaluate<{
+      variant: string | null
+      size: string | null
+      button: number[]
+      cross: number[]
+    }>(`(()=>{
+      const d = document.querySelector('dialog[open]')
+      const button = [...d.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Close')
+      const s = d.getBoundingClientRect(), b = button.getBoundingClientRect(), r = button.querySelector('svg').getBoundingClientRect()
+      return { variant: button.getAttribute('data-variant'), size: button.getAttribute('data-size'),
+        button: [b.width, b.height, b.x - s.x, b.y - s.y], cross: [r.width, r.height, r.x + r.width / 2 - s.x, r.y + r.height / 2 - s.y] }
+    })()`)
+    // Figma's close instance: 48 by 48 at (326, 16) in the 390px sheet, general/close-thick 36 by 36 inside it.
+    expect(close).toEqual({
+      variant: 'thick',
+      size: 'lg',
+      button: [48, 48, 326, 16],
+      cross: [36, 36, 350, 40]
+    })
+  })
+
   it('should keep a 52px action 16px over the bottom, with space/16 over it', async () => {
     await open()
     const s = await sheet()
@@ -114,26 +137,99 @@ describe('when a filter section is open', () => {
 })
 
 describe('when the filter sections draw their titles', () => {
-  it("should start the Price title at the price fields' edge, as filter-price does, and keep space/12 elsewhere", async () => {
+  it("should start every section's title, and a closed section's summary, at the content's edge as Price's sits over its fields, the chevron space/12 from the right", async () => {
     await open()
+    // Rarity picks Epic and closes, so a closed section's summary shows too.
+    await browser.evaluate(`(async()=>{
+      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === name)
+      head('Rarity').click()
+      await new Promise((r) => setTimeout(r, 50))
+      ;[...document.querySelectorAll('label, button')].find((e) => e.textContent.trim() === 'Epic').click()
+      await new Promise((r) => setTimeout(r, 50))
+      head('Rarity').click()
+      await new Promise((r) => setTimeout(r, 50))
+    })()`)
     const edges = await browser.evaluate<{
-      price: number
+      titles: Record<string, number>
+      chevrons: number[]
+      summary: { text: string; left: number }
       min: number
       field: number
-      rarity: number
-      chevrons: number[]
     }>(`(()=>{
-      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === name)
+      const heads = [...document.querySelectorAll('section > button[aria-expanded]')]
       const left = (e) => Math.round(e.getBoundingClientRect().left)
-      const price = head('Price'), rarity = head('Rarity')
+      // Where an element's text starts, its padding past: the summary's box starts at the edge either way.
+      const textLeft = (e) => { const r = document.createRange(); r.selectNodeContents(e); return Math.round(r.getBoundingClientRect().left) }
+      const edge = left(heads[0].closest('section'))
+      const chevron = (h) => { const s = h.querySelectorAll('svg'); return Math.round(h.getBoundingClientRect().right - s[s.length - 1].getBoundingClientRect().right) }
+      const rarity = heads.find((h) => h.textContent.trim() === 'Rarity')
+      const summary = rarity.parentElement.querySelector('p')
       const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
       const label = input.labels[0]
       const field = [...input.closest('[data-surface]').children].find((c) => c !== label && c.contains(input))
-      const chevron = (h) => { const s = h.querySelectorAll('svg'); return Math.round(h.getBoundingClientRect().right - s[s.length - 1].getBoundingClientRect().right) }
-      return { price: left(price.querySelector('span')) - left(price), min: left(label.firstElementChild ?? label) - left(price), field: left(field) - left(price),
-        rarity: left(rarity.querySelector('span')) - left(rarity), chevrons: [chevron(price), chevron(rarity)] }
+      return {
+        titles: Object.fromEntries(heads.map((h) => [h.textContent.trim(), left(h.querySelector('span')) - edge])),
+        chevrons: [...new Set(heads.map(chevron))],
+        summary: { text: summary.textContent, left: textLeft(summary) - edge },
+        min: left(label.firstElementChild ?? label) - edge,
+        field: left(field) - edge
+      }
     })()`)
-    expect(edges).toEqual({ price: 0, min: 0, field: 0, rarity: 12, chevrons: [12, 12] })
+    expect(edges).toEqual({
+      titles: { 'Shop All': 0, Price: 0, Rarity: 0, Status: 0 },
+      chevrons: [12],
+      summary: { text: 'Epic', left: 0 },
+      min: 0,
+      field: 0
+    })
+  })
+})
+
+describe("when a section's title is longer than the 291px filters column", () => {
+  it('should keep its chevron 16 by 16', async () => {
+    await open()
+    const size = await browser.evaluate<string>(`(()=>{
+      const head = [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === 'Rarity')
+      head.closest('section').style.width = '291px'
+      head.querySelector('span').textContent = 'Seltenheitsstufenauswahlmöglichkeiten der Sammlerstücke und ihrer Varianten'
+      const marks = head.querySelectorAll('svg')
+      const r = marks[marks.length - 1].getBoundingClientRect()
+      return r.width + 'x' + r.height
+    })()`)
+    expect(size).toBe('16x16')
+  })
+})
+
+describe("when the host's own font differs", () => {
+  it("should draw the titles, the switch rows and a closed section's summary in their text styles, not the host's, the summary in the sheet's on-brand secondary (text/secondary outside a sheet), and the rest in the library's Inter", async () => {
+    await open()
+    const fonts = await browser.evaluate<string[]>(`(async()=>{
+      document.documentElement.style.setProperty('--shop-sans', 'monospace')
+      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim().startsWith(name))
+      const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '5')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      head('Price').click()
+      for (let n = 0; n < 50 && !head('Price').parentElement.querySelector('p'); n++) await new Promise((r) => setTimeout(r, 20))
+      const font = (e) => { const cs = getComputedStyle(e); return [cs.fontFamily, cs.fontWeight, cs.fontSize, cs.lineHeight, cs.textTransform].join(' / ') }
+      const row = document.querySelector('[role="switch"]').parentElement
+      const panel = head('Rarity').closest('section').parentElement
+      // The same section outside the sheet, as the desktop panel draws it on the page.
+      const outside = document.body.appendChild(document.createElement('div'))
+      outside.appendChild(head('Price').closest('section').cloneNode(true))
+      const desktop = getComputedStyle(outside.querySelector('p')).color
+      outside.remove()
+
+      return [font(head('Rarity').querySelector('span')), font(row), font(head('Price').parentElement.querySelector('p')), getComputedStyle(head('Price').parentElement.querySelector('p')).color, 'desktop: ' + desktop, 'panel: ' + getComputedStyle(panel).fontFamily]
+    })()`)
+    expect(fonts).toEqual([
+      'Inter, sans-serif / 600 / 14px / 21px / none',
+      'Inter, sans-serif / 600 / 14px / 21px / none',
+      'Inter, sans-serif / 400 / 12px / normal / capitalize',
+      'rgb(207, 205, 212)',
+      'desktop: rgb(160, 155, 168)',
+      'panel: Inter, sans-serif'
+    ])
   })
 })
 

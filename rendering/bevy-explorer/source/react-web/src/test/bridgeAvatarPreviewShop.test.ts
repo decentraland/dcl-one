@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
-import type { PageToScene } from '@explorer-core/engine/protocol'
+import { PREVIEW_MIN_ZOOM, type PageToScene } from '@explorer-core/engine/protocol'
 
 const ecs = vi.hoisted(() => {
   type Record_ = Record<string, unknown>
@@ -42,12 +42,27 @@ const ecs = vi.hoisted(() => {
     CameraLayers: component('CameraLayers'),
     Material: { setPbrMaterial: () => undefined },
     MeshRenderer: { setCylinder: () => undefined },
+    PostProcessing: component('PostProcessing'),
     PrimaryPointerInfo: component('PrimaryPointerInfo'),
     TextureCamera: component('TextureCamera'),
+    Tonemapping: { TONEMAP_DEFAULT: 0, TONEMAP_NONE: 1, TONEMAP_ACES: 2 },
     Transform: component('Transform')
   }
-  const reset = (): void => stores.forEach((s) => s.clear())
-  return { stores, module, reset }
+  // what each camera carried as PostProcessing when its TextureCamera was created
+  const effectsAtCamera: unknown[] = []
+  const camera = module.TextureCamera
+  module.TextureCamera = {
+    ...camera,
+    create: (e: number, value?: Record_) => {
+      effectsAtCamera.push(stores.get('PostProcessing')!.get(e))
+      return camera.create(e, value)
+    }
+  }
+  const reset = (): void => {
+    stores.forEach((s) => s.clear())
+    effectsAtCamera.length = 0
+  }
+  return { stores, module, reset, effectsAtCamera }
 })
 
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/ecs.js', () => ecs.module)
@@ -453,6 +468,20 @@ describe("the Backpack's camera", () => {
     shop.emit({ kind: 'previewZoom', zoom: 2, anchor: 0.5 } as PageToScene)
     expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range / 2, 9)
   })
+
+  it("zooms the Shop's stage out about the avatar's feet, as far as PREVIEW_MIN_ZOOM, and back in", async () => {
+    const shop = await openShop('catalog')
+    const at = shop.height()
+    shop.emit({ kind: 'previewZoom', zoom: 0.5, anchor: 0.2 } as PageToScene)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range / 0.5, 9)
+    // the view's centre rises with it, so the feet (height 0) stay where the framing shows them
+    expect(shop.height() - at).toBeCloseTo(SHOP_FRAMING.centerY / 0.5 - SHOP_FRAMING.centerY, 9)
+    shop.emit({ kind: 'previewZoom', zoom: 0.05, anchor: 0.5 } as PageToScene)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range / PREVIEW_MIN_ZOOM, 9)
+    shop.emit({ kind: 'previewZoom', zoom: 1, anchor: 0.5 } as PageToScene)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range, 9)
+    expect(shop.height()).toBeCloseTo(at, 9)
+  })
 })
 
 describe("the Shop's avatar preview", () => {
@@ -744,6 +773,17 @@ describe("the outfit pictures' queues", () => {
     expect(await first).toBe('data:image/png;base64,PNG')
     expect(consoleCommand.mock.calls).toEqual([['texture_camera_screenshot', ['14', '480']]])
     expect(offScreen()).toHaveLength(2)
+  })
+
+  it('asks for no image effects on the preview camera and on a picture camera, set before each camera is', async () => {
+    const { captureAvatarThumbnail, frames } = await openBackpack()
+    const shown = ecs.effectsAtCamera.length
+    expect(shown).toBeGreaterThan(0)
+    expect(ecs.effectsAtCamera).toEqual(Array(shown).fill({ tonemapping: 1 }))
+
+    void captureAvatarThumbnail()
+    await frames(2)
+    expect(ecs.effectsAtCamera).toEqual(Array(shown + 1).fill({ tonemapping: 1 }))
   })
 })
 
