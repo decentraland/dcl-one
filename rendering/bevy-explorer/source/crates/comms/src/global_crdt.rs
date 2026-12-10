@@ -146,6 +146,7 @@ impl Plugin for GlobalCrdtPlugin {
         );
         app.add_event::<PlayerPositionEvent>();
         app.add_event::<PlayerSceneAnimEvent>();
+        app.init_resource::<PulseCarriesSceneAnimation>();
         app.add_event::<ProfileEvent>();
         app.add_event::<ChatEvent>();
         app.add_event::<ReactionEvent>();
@@ -655,16 +656,17 @@ impl LocalAudioSource {
     }
 }
 
-/// A positional update for a foreign player from the Pulse-decoded movement stream. Position only;
-/// scene-driven animation travels separately as [`PlayerSceneAnimEvent`].
+/// A positional update for a foreign player from the Pulse-decoded movement stream, with the
+/// scene-driven animation it brought.
 #[derive(Event)]
 pub struct PlayerPositionEvent {
     pub player: Entity,
-    /// Local receive time (`time.elapsed_secs_f64()`) — drives the interpolation catch-up window.
+    /// Local receive time (`time.elapsed_secs_f64()`): with `timestamp`, it places the server's
+    /// clock on the local one.
     pub time: f64,
-    /// The source clock for this update, in seconds: the Pulse server tick, or the sender's own
-    /// clock on the LiveKit path. Only ever compared against a previous value from the same
-    /// source, to reject reordered/duplicate packets.
+    /// The server's clock when it took this update in, in seconds: the Pulse server tick. It
+    /// orders updates, rejecting reordered/duplicate packets, and `foreign_dynamics` plays each
+    /// update, and the clip it brought, a delay after it.
     ///
     /// `f64` because a Pulse tick is absolute milliseconds (~2.4e9). In `f32` that has a 256ms
     /// quantum, so consecutive deltas collapse onto one value and the strictly-newer gate drops
@@ -692,17 +694,31 @@ pub struct PlayerPositionEvent {
     /// where position arrives quantized. `foreign_dynamics` dead-reckons inside this box instead of
     /// snapping to `translation`, so a slowly-moving peer doesn't jitter on the quantization grid.
     pub precision: Vec3,
+    /// What this update changed in the player's scene-driven animation; `None` when it changed
+    /// nothing. `foreign_dynamics` applies it when the interpolated avatar reaches this position.
+    pub scene_anim: Option<ForeignSceneAnim>,
 }
 
-/// Scene-driven animation state for a foreign player, decoded from the standalone
-/// `SceneDrivenAnimation` packet (LiveKit). `time` is the local receive time; `foreign_dynamics`
-/// holds the clip for the foreign-position interpolation lag from there so it lands with the
-/// visible (delayed) avatar rather than the freshly-arrived data.
+/// Whether the Pulse server this client is connected to carries scene-driven animation in the
+/// player state (see `pulse::FEATURE_SCENE_ANIMATION`). While it does not, a clip travels in the
+/// standalone `SceneDrivenAnimation` packet over LiveKit: this client sends that packet and plays
+/// the ones it receives.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PulseCarriesSceneAnimation(pub bool);
+
+/// A foreign player's scene-driven animation from the standalone `SceneDrivenAnimation` packet
+/// (LiveKit). `time` is the local receive time: the packet carries no server time.
 #[derive(Event)]
 pub struct PlayerSceneAnimEvent {
     pub player: Entity,
     pub time: f64,
-    /// Resolved animation; `None` clears any active one.
+    pub scene_anim: ForeignSceneAnim,
+}
+
+/// A foreign player's scene-driven animation as an update states it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeignSceneAnim {
+    /// The clip the player plays from this update on; `None` when it plays none.
     pub anim: Option<SceneDrivenAnimationRequest>,
     /// Render-only avatar lean (pitch, roll) in degrees, composed onto the interpolated yaw in
     /// `foreign_dynamics`. `(0, 0)` is upright.
@@ -782,7 +798,9 @@ impl RemoteAnimState {
 }
 
 /// Retain only live players' entries in `map`, but only once it holds more entries than there
-/// are live players (see [`RemoteAnimState::prune_players`]).
+/// are live players. Keys are only ever live players when inserted, so a map can only hold stale
+/// keys worth scanning for once it outgrows the live player count; below that it is left alone,
+/// keeping the per-frame cost O(1).
 fn prune_player_map<V>(
     map: &mut HashMap<Entity, V>,
     live_players: usize,
@@ -843,9 +861,9 @@ fn apply_foreign_movement(
     ));
     let pos = Vec3::new(m.position_x, m.position_y, -m.position_z);
     let vel = Vec3::new(m.velocity_x, m.velocity_y, -m.velocity_z);
-    // Yaw only — the render-only lean is no longer composed here. It rides the
-    // SceneDrivenAnimation packet and is applied in `foreign_dynamics`, so the
-    // transform other clients read (and this CRDT entry) stays the bare yaw.
+    // Yaw only — the render-only lean is not composed here. It rides the scene-driven
+    // animation and is applied in `foreign_dynamics`, so the transform other clients read
+    // (and this CRDT entry) stays the bare yaw.
     let rot = Quat::from_rotation_y(-m.rotation_y / 360.0 * TAU);
     let dcl_transform = DclTransformAndParent {
         translation: DclTranslation::from_bevy_translation(pos),
@@ -884,6 +902,7 @@ fn apply_foreign_movement(
         remote_move_kind,
         teleport,
         precision,
+        scene_anim: m.scene_driven_animation.as_ref().map(foreign_scene_anim),
     });
 }
 
@@ -1188,10 +1207,11 @@ pub fn process_transport_updates(
                             });
                         }
                         PlayerMessage::PlayerData(Message::SceneDrivenAnimation(sda)) => {
-                            // Standalone scene-driven animation (decoupled from movement). Order by the
-                            // sender's monotonic sequence — LiveKit is unreliable, so drop reordered /
-                            // duplicate datagrams. `foreign_dynamics` holds the resolved anim for the
-                            // foreign-position interpolation lag so it lands with the visible avatar.
+                            // Standalone scene-driven animation, the path used while the Pulse server
+                            // does not carry it (`PulseCarriesSceneAnimation`). Order by the sender's
+                            // monotonic sequence — LiveKit is unreliable, so drop reordered / duplicate
+                            // datagrams. `foreign_dynamics` plays the resolved anim with the player's
+                            // delayed positions, or drops it while Pulse carries the animation.
                             let sequence = sda.sequence();
                             if remote_anim
                                 .last_sequence
@@ -1209,8 +1229,7 @@ pub fn process_transport_updates(
                                 anim_events.write(PlayerSceneAnimEvent {
                                     player: entity,
                                     time: time.elapsed_secs_f64(),
-                                    anim,
-                                    tilt,
+                                    scene_anim: ForeignSceneAnim { anim, tilt },
                                 });
                             }
                         }
@@ -1344,8 +1363,7 @@ pub fn process_transport_updates(
 // `scene_hash` clears the state; absent hash fields (None) reuse the last cached pair
 // for this entity so we keep animating between keepalives. Returns `None` when the
 // sender has no active scene-driven animation. The resolved state is emitted as a
-// `PlayerSceneAnimEvent` so `foreign_dynamics` can apply it when the interpolated
-// position reaches the SDA's server timestamp.
+// `PlayerSceneAnimEvent` for `foreign_dynamics` to play.
 pub struct CachedRemoteAnim {
     scene_hash: String,
     content_hash: String,
@@ -1433,6 +1451,32 @@ fn resolve_remote_anim(
         sounds: anim.sound_content_hashes,
         movement_scene: false,
     })
+}
+
+/// The animation a movement's rider states: the clip it names (none for an empty or missing hash),
+/// with the seek and sounds the rider brought.
+fn foreign_scene_anim(anim: &rfc4::SceneDrivenAnimation) -> ForeignSceneAnim {
+    let request = match (anim.scene_hash.as_deref(), anim.content_hash.as_deref()) {
+        (Some(scene), Some(content)) if !scene.is_empty() => Some(SceneDrivenAnimationRequest {
+            src: String::new(),
+            urn: format!("urn:decentraland:off-chain:scene-emote:{scene}-{content}-false"),
+            scene_hash: scene.to_owned(),
+            content_hash: content.to_owned(),
+            r#loop: anim.r#loop(),
+            speed: anim.speed.unwrap_or(1.0),
+            // Foot-IK on remote avatars gates on this.
+            idle: anim.idle(),
+            transition_seconds: anim.transition_seconds.unwrap_or(EMOTE_TRANSITION_SECONDS),
+            seek: anim.playback_time,
+            sounds: anim.sound_content_hashes.clone(),
+            movement_scene: false,
+        }),
+        _ => None,
+    };
+    ForeignSceneAnim {
+        anim: request,
+        tilt: (anim.tilt_pitch(), anim.tilt_roll()),
+    }
 }
 
 /// Scene bus subscriptions and delivery policy used by transport processing.
@@ -1910,6 +1954,43 @@ mod tests {
         // a ride-along that outlives the clear has no cached clip to revive
         assert!(resolve(anim_packet(sender, None, false)).is_none());
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn a_rider_naming_a_clip_resolves_to_its_scene_emote() {
+        let anim = foreign_scene_anim(&rfc4::SceneDrivenAnimation {
+            scene_hash: Some("scene".to_owned()),
+            content_hash: Some("clip".to_owned()),
+            speed: Some(1.5),
+            r#loop: Some(true),
+            playback_time: Some(0.25),
+            sound_content_hashes: vec!["step".to_owned()],
+            tilt_roll: Some(10.0),
+            ..Default::default()
+        });
+        let request = anim.anim.expect("the clip resolves");
+        assert_eq!(
+            request.urn,
+            "urn:decentraland:off-chain:scene-emote:scene-clip-false"
+        );
+        assert_eq!(request.speed, 1.5);
+        assert!(request.r#loop);
+        assert_eq!(request.transition_seconds, EMOTE_TRANSITION_SECONDS);
+        assert_eq!(request.seek, Some(0.25));
+        assert_eq!(request.sounds, ["step"]);
+        assert_eq!(anim.tilt, (0.0, 10.0));
+    }
+
+    #[test]
+    fn a_rider_without_a_clip_clears_it() {
+        for (scene, content) in [(Some(""), None), (None, None), (Some("scene"), None)] {
+            let anim = foreign_scene_anim(&rfc4::SceneDrivenAnimation {
+                scene_hash: scene.map(str::to_owned),
+                content_hash: content,
+                ..Default::default()
+            });
+            assert_eq!(anim.anim, None, "{scene:?}");
+        }
     }
 
     /// The presence pipeline as the plugin wires it, on a bare world: one shared context, the

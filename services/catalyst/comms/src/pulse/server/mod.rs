@@ -30,7 +30,8 @@ use crate::pulse::simulation::{
     HandshakeProtocol, OutgoingMessage, PacketMode, PeerConnectionState, PeerSimulation, PeerState,
 };
 use crate::pulse::snapshot::{
-    EmoteInput, IdentityBoard, PeerSnapshotPublisher, ProfileBoard, SnapshotBoard, TickBoards,
+    EmoteInput, IdentityBoard, PeerSnapshotPublisher, ProfileBoard, SceneContentTable,
+    SnapshotBoard, TickBoards,
 };
 use crate::pulse::transport::webtransport::{WtConfig, WtHost};
 use crate::pulse::transport::{Event, Host, HostConfig, Packet, Transports};
@@ -63,10 +64,15 @@ pub const FEATURE_DELTA_BATCH_BASELINE: u32 = 1 << 1;
 pub const FEATURE_DELTA_BATCH_DICTIONARY: u32 = 1 << 2;
 pub const FEATURE_APPLICATION_RELAY: u32 = 1 << 3;
 pub const FEATURE_DELTA_BATCH_SAMPLE_TICK: u32 = 1 << 4;
+/// The peer reads the scene-driven animation of the subjects it observes: `SceneAnimation` in a
+/// full state, the `SceneAnimationChange` list of a delta, and `SceneContentKey`. A peer without
+/// it is sent none of the three.
+pub const FEATURE_SCENE_ANIMATION: u32 = 1 << 5;
 pub const SERVER_FEATURES: u32 = FEATURE_DELTA_BATCH
     | FEATURE_DELTA_BATCH_BASELINE
     | FEATURE_DELTA_BATCH_DICTIONARY
-    | FEATURE_DELTA_BATCH_SAMPLE_TICK;
+    | FEATURE_DELTA_BATCH_SAMPLE_TICK
+    | FEATURE_SCENE_ANIMATION;
 
 fn grantable_features(features: u32) -> u32 {
     if features & (FEATURE_DELTA_BATCH_BASELINE | FEATURE_DELTA_BATCH_DICTIONARY) == 0 {
@@ -181,11 +187,43 @@ fn top_level_has_arm(mut data: &[u8], first: u64, last: u64) -> bool {
 }
 
 mod validate {
-    use crate::protocol::pulse::decentraland::pulse::{PlayerState, TeleportRequest};
+    use crate::protocol::pulse::decentraland::pulse::{
+        PlayerState, SceneAnimation, SceneContentRegistration, TeleportRequest,
+    };
     use crate::pulse::interest::ParcelEncoder;
+    use crate::pulse::messages::spec;
+
+    /// Longest scene or content hash a registered scene file may have, in bytes. A content
+    /// identifier is well under it; a preview scene's hash, which encodes the file's absolute
+    /// path, can run to a few hundred bytes.
+    pub const MAX_SCENE_CONTENT_HASH_BYTES: usize = 512;
+    /// Most sounds one input may trigger.
+    pub const MAX_SCENE_ANIMATION_SOUNDS: usize = 8;
 
     pub fn player_state(state: &PlayerState, encoder: &ParcelEncoder) -> bool {
-        encoder.is_valid_index(state.parcel_index) && state.are_quantized_fields_in_range()
+        encoder.is_valid_index(state.parcel_index)
+            && state.are_quantized_fields_in_range()
+            && state.scene_animation.as_ref().is_none_or(scene_animation)
+    }
+
+    /// Every code within its field's range and the seek finite, so the held state compares and
+    /// relays as sent.
+    pub fn scene_animation(anim: &SceneAnimation) -> bool {
+        let within = |code: Option<u32>, max: u32| code.is_none_or(|code| code <= max);
+        within(anim.speed, spec::SCENE_ANIMATION_SPEED.max_code())
+            && within(
+                anim.transition_seconds,
+                spec::SCENE_ANIMATION_TRANSITION.max_code(),
+            )
+            && within(anim.tilt_pitch, spec::SCENE_ANIMATION_TILT.max_code())
+            && within(anim.tilt_roll, spec::SCENE_ANIMATION_TILT.max_code())
+            && anim.sounds.len() <= MAX_SCENE_ANIMATION_SOUNDS
+            && anim.playback_time.is_none_or(f32::is_finite)
+    }
+
+    pub fn scene_content(registration: &SceneContentRegistration) -> bool {
+        let hash_ok = |hash: &str| !hash.is_empty() && hash.len() <= MAX_SCENE_CONTENT_HASH_BYTES;
+        hash_ok(&registration.scene_hash) && hash_ok(&registration.content_hash)
     }
 
     pub fn teleport(req: &TeleportRequest, encoder: &ParcelEncoder) -> bool {
@@ -206,6 +244,7 @@ mod validate {
 pub struct PulseServer {
     pub peers: HashMap<u32, PeerState>,
     pub board: SnapshotBoard,
+    scene_content: SceneContentTable,
     pub grids: RealmSpatialGrids,
     pub encoder: ParcelEncoder,
     pub cell_mapper: SceneListenerCellMapper,
@@ -307,6 +346,7 @@ impl PulseServer {
         Self {
             peers: HashMap::new(),
             board: SnapshotBoard::new(max_peers, ring_capacity),
+            scene_content: SceneContentTable::default(),
             grids,
             encoder,
             cell_mapper,
@@ -1016,6 +1056,14 @@ impl PulseServer {
             | client_message::Message::EmoteStop(_) => {
                 self.gameplay_limiter.try_accept_discrete(peer, now)
             }
+            // A budget of their own, and one over it is dropped, not refused: the inputs that
+            // name its index keep the clip the server holds.
+            client_message::Message::SceneContent(_) => {
+                if !self.gameplay_limiter.try_accept_registration(peer, now) {
+                    return Action::Ignore;
+                }
+                true
+            }
             client_message::Message::ProfileAnnouncement(_)
             | client_message::Message::Resync(_)
             | client_message::Message::Handshake(_)
@@ -1041,11 +1089,9 @@ impl PulseServer {
                 if !validate::player_state(&state, &self.encoder) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
                 }
-                if self
-                    .board
-                    .try_read(peer)
-                    .is_some_and(|current| current.matches_player_state(&state))
-                {
+                if self.board.try_read(peer).is_some_and(|current| {
+                    current.matches_player_state(&state, self.board.scene_content(peer))
+                }) {
                     return Action::Ignore;
                 }
                 PeerSnapshotPublisher {
@@ -1108,6 +1154,22 @@ impl PulseServer {
             }
             client_message::Message::EmoteStop(_) => {
                 self.publish_emote_stop(peer, now, EmoteStopReason::Cancelled);
+                Action::Applied
+            }
+            client_message::Message::SceneContent(registration) => {
+                if !validate::scene_content(&registration) {
+                    return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
+                }
+                let content = self
+                    .scene_content
+                    .intern(&registration.scene_hash, &registration.content_hash);
+                if !self
+                    .board
+                    .scene_content_mut(peer)
+                    .register(registration.index, content)
+                {
+                    return self.reject_gameplay(peer, DisconnectReason::InvalidInputField);
+                }
                 Action::Applied
             }
             client_message::Message::ProfileAnnouncement(p) => {

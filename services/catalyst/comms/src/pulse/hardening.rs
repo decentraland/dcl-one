@@ -1271,6 +1271,13 @@ pub const DEFAULT_DISCRETE_RATE_PER_SEC: u32 = 20;
 
 pub const DEFAULT_DISCRETE_BURST: u32 = 16;
 
+/// Scene file registrations (`SceneContentRegistration`) a peer may send each second, and how
+/// many it may send at once. One over the budget is dropped. An input can name a new clip and 8
+/// new sounds, so the burst covers several such inputs delivered together.
+pub const SCENE_CONTENT_RATE_PER_SEC: u32 = 20;
+
+pub const SCENE_CONTENT_BURST: u32 = 64;
+
 #[derive(Clone, Copy, Default)]
 struct GameplayBucket {
     tokens: u8,
@@ -1302,11 +1309,13 @@ impl BucketParams {
 struct PeerBuckets {
     input: GameplayBucket,
     discrete: GameplayBucket,
+    registration: GameplayBucket,
 }
 
 pub struct GameplayRateLimiter {
     input: BucketParams,
     discrete: BucketParams,
+    registration: BucketParams,
     peers: std::collections::HashMap<u32, PeerBuckets>,
 }
 
@@ -1320,6 +1329,7 @@ impl GameplayRateLimiter {
         Self {
             input: BucketParams::new(input_max_hz, input_burst),
             discrete: BucketParams::new(discrete_rate_per_sec, discrete_burst),
+            registration: BucketParams::new(SCENE_CONTENT_RATE_PER_SEC, SCENE_CONTENT_BURST),
             peers: std::collections::HashMap::new(),
         }
     }
@@ -1338,6 +1348,11 @@ impl GameplayRateLimiter {
         }
         let bucket = &mut self.peers.entry(peer).or_default().discrete;
         Self::charge(bucket, &self.discrete, now_ms)
+    }
+
+    pub fn try_accept_registration(&mut self, peer: u32, now_ms: u32) -> bool {
+        let bucket = &mut self.peers.entry(peer).or_default().registration;
+        Self::charge(bucket, &self.registration, now_ms)
     }
 
     pub fn release(&mut self, peer: u32) {

@@ -2205,6 +2205,7 @@ async fn run_uses_the_configured_simulation_base_tick() {
 }
 
 mod listener_grant;
+mod scene_animation;
 mod scene_listener;
 mod socket_errors;
 
@@ -2364,7 +2365,7 @@ fn baseline_input_boundaries_invalid_gameplay_is_terminal() {
         ),
         (
             client_message::Message::Input(PlayerStateInput {
-                state: Some(invalid),
+                state: Some(invalid.clone()),
             }),
             DisconnectReason::InvalidInputField,
         ),
@@ -2531,36 +2532,36 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
         let mut srv = PulseServer::new();
         authed(&mut srv, 1, "wallet");
         let mut state = valid_state(0);
-        let input = |state| {
+        let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
-                state: Some(state),
+                state: Some(state.clone()),
             }))
         };
-        srv.dispatch(1, 0, &input(state), 0, 0);
+        srv.dispatch(1, 0, &input(&state), 0, 0);
         change(&mut state);
-        srv.dispatch(1, 0, &input(state), 0, 100);
+        srv.dispatch(1, 0, &input(&state), 0, 100);
         assert_eq!(srv.board.last_seq(1), 1);
-        srv.dispatch(1, 0, &input(state), 0, 200);
+        srv.dispatch(1, 0, &input(&state), 0, 200);
         assert_eq!(srv.board.last_seq(1), 1);
     }
     let mut srv = PulseServer::new();
     authed(&mut srv, 1, "wallet");
     let mut state = valid_state(0);
-    let input = |state| {
+    let input = |state: &PlayerState| {
         client_msg(client_message::Message::Input(PlayerStateInput {
-            state: Some(state),
+            state: Some(state.clone()),
         }))
     };
     state.state_flags = PlayerAnimationFlags::PointingAt as u32;
     state.point_at_x = Some(1);
-    srv.dispatch(1, 0, &input(state), 0, 0);
+    srv.dispatch(1, 0, &input(&state), 0, 0);
     assert_eq!(srv.board.try_read(1).unwrap().point_at_x, None);
     state.point_at_x = Some(2);
-    srv.dispatch(1, 0, &input(state), 0, 100);
+    srv.dispatch(1, 0, &input(&state), 0, 100);
     assert_eq!(srv.board.last_seq(1), 0);
     state.point_at_y = Some(3);
     state.point_at_z = Some(4);
-    srv.dispatch(1, 0, &input(state), 0, 200);
+    srv.dispatch(1, 0, &input(&state), 0, 200);
     assert_eq!(srv.board.last_seq(1), 1);
     for axis in 0..3 {
         match axis {
@@ -2568,18 +2569,18 @@ fn baseline_input_boundaries_raw_fields_and_pointing_aggregate() {
             1 => state.point_at_y = Some(4),
             _ => state.point_at_z = Some(5),
         }
-        srv.dispatch(1, 0, &input(state), 0, 300 + axis * 100);
+        srv.dispatch(1, 0, &input(&state), 0, 300 + axis * 100);
         assert_eq!(srv.board.last_seq(1), 2 + axis);
     }
     state.state_flags = 0;
-    srv.dispatch(1, 0, &input(state), 0, 700);
+    srv.dispatch(1, 0, &input(&state), 0, 700);
     assert_eq!(srv.board.try_read(1).unwrap().point_at_x, None);
     state.point_at_x = Some(7);
-    srv.dispatch(1, 0, &input(state), 0, 800);
+    srv.dispatch(1, 0, &input(&state), 0, 800);
     assert_eq!(srv.board.last_seq(1), 5);
     state.point_at_x = Some(1 << 17);
     assert_eq!(
-        srv.dispatch(1, 0, &input(state), 0, 900),
+        srv.dispatch(1, 0, &input(&state), 0, 900),
         Action::Reject {
             reply: None,
             reason: DisconnectReason::InvalidInputField
@@ -2669,15 +2670,15 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
             );
         }
         srv.simulate(1050);
-        let input = |state| {
+        let input = |state: &PlayerState| {
             client_msg(client_message::Message::Input(PlayerStateInput {
-                state: Some(state),
+                state: Some(state.clone()),
             }))
         };
-        srv.dispatch(1, 0, &input(valid_state(0)), 0, 1100);
+        srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1100);
         srv.simulate(1150);
         let baseline = srv.board.last_seq(1);
-        srv.dispatch(1, 0, &input(valid_state(0)), 0, 1200);
+        srv.dispatch(1, 0, &input(&valid_state(0)), 0, 1200);
         assert!(
             !srv.simulate(1250).iter().any(|m| m.target == 0),
             "duplicate movement emitted observer traffic"
@@ -2685,7 +2686,7 @@ fn baseline_input_boundaries_duplicate_has_no_outbound_and_resync_respects_histo
         for n in 1..=changes {
             let mut state = valid_state(0);
             state.position_x += n;
-            srv.dispatch(1, 0, &input(state), 0, 1300 + n * 100);
+            srv.dispatch(1, 0, &input(&state), 0, 1300 + n * 100);
         }
         assert_eq!(srv.board.try_read_seq(1, baseline).is_some(), retained);
         srv.peers.get_mut(&0).unwrap().request_resync(1, baseline);

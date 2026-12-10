@@ -1,0 +1,50 @@
+# ADR: Scene-driven animation rides the Pulse player state
+
+- Status: Proposed
+- Date: 2026-12-09
+
+## Context
+
+A scene can play a clip on the player's avatar. The movement scene plays every walk, run, jump and glide clip this way, and other scenes play their own. Other players learned the clip from a `SceneDrivenAnimation` packet of its own, sent over LiveKit and the websocket room, while position, emotes and profile announcements travel over Pulse.
+
+The two streams share no clock. A receiver held each clip for about one Pulse packet and then played it, so a clip could start ahead of or behind the position it was played at. A player reachable over Pulse but not in the same LiveKit room moved without any clips.
+
+Pulse itself sends an observer a subject's state on its sweeps: every 50, 100 or 200 ms by distance, and only the latest state of each sweep. The receipt time of an update therefore says little about when the player made it, and the network adds its own delay to each packet. The server stamps every state with the time it took it in.
+
+## Decision
+
+The clip is part of the player state Pulse carries: `SceneAnimation` (`pulse_shared.proto`), field 19 of `PlayerState`, and the `SceneAnimationChange` list, field 23 of `PlayerStateDeltaTier0`. A remote player's positions and clips play by the server's time.
+
+- **Scene files by key.** A clip or a sound is a file of a scene. On the wire it is a small number in place of its scene and content hashes.
+  - *Up.* The sender registers each file once on a connection, reliably (`SceneContentRegistration`), under an index, and its inputs name the index. An index is used once: each registration takes the next, from 1. The server holds the latest 256 of a connection; a sender that needs a file whose index has been retired registers it again under a new one. An input that names an index the server does not hold, because the registration is still on its way, keeps the clip the server holds. Registrations have a budget of their own on the server, 20 a second with 64 held, and one over it is dropped, not refused. The Explorer registers at most 10 a second with 16 held: a clip that has to wait is not named on that input, which restates the animation last sent, and is registered on a later one; a seek or sounds of that input are lost. It registers a file again 16 indices before the file's index retires, and names no file the server would refuse.
+  - *Down.* The server gives each file an id of its own, the same for every sender that registers it, and never gives the id to another file. It sends an observer the id's hashes once, reliably (`SceneContentKey`), ahead of the first state that names it. Once an observer has been told more than 256 ids, it forgets those whose files nothing names any more. A delta can still arrive before its key: the client holds that change, up to 32 for a subject, and plays its clip at the change's own time when the key arrives.
+- **Input.** `PlayerStateInput` carries the clip while one plays; without it, none plays. Speed (steps of 1/32), transition (steps of 0.025 s) and lean (steps of about 0.7°, upright exact) are quantized; loop and idle are flags. A seek and the sounds go out only on the send that carries them. A clip change is sent at once. A seek, new sounds, or a change of speed (over 3 %), transition, loop or idle is sent at the next regular slot.
+- **Server.** The server keeps the clip with each subject's snapshot, as the sender's codes, with a count of the seeks and sets of sounds it has accepted. An input that changes only the animation is published as a new sequence, so the scheduled sweep sends it as a delta although position and velocity did not change. An emote start and a teleport keep the clip. A delta lists every change of the clip since the observer's baseline, at every interest tier, read from the subject's snapshot history: each with how long before the delta's tick the server took it in and the subject's position, velocity and yaw then (left out for a change that came with the state the delta leads to). Each states what differs from the one before it; a seek or sounds go with their count. A delta lists at most 8 changes in at most 900 bytes; past that the oldest are left out. Deltas are still sent only on the sweep. A full state, a join included, carries the clip without a seek or sounds. Batched deltas (`PlayerStateDeltaBatch`) do not carry it. A registration with an empty hash, one over 512 bytes (a preview scene names its files by their encoded path) or an index not above the last, and an input with a code out of range, more than 8 sounds or a seek that is not finite, are refused as an invalid field.
+- **Receiver.** The decoder turns each listed change into a movement of its own, at the server time and pose of the change. A full state is news only when its clip differs, and never replays a seek or sounds. For each remote player the Explorer places the server's clock on its own by the least delayed update of the last 5 to 10 seconds, and plays every update a delay after its server time. The delay is the largest lateness of the player's recent updates plus 20 ms; an update over 0.5 s late is not counted. It forgets 20 ms per second of updates, and none through a silence. It grows by at most 0.1 s and shrinks by at most 0.05 s each second, so a player that crosses a distance band drifts to the new cadence; a playout more than 0.3 s later than it should be, as after a first state stamped long ago, moves there at once. The avatar is at an update's position when that update plays and dead-reckons from it until the next one. An update that arrives after its time is approached over 0.1 s, and after a longer run of dead-reckoning a moving player (updates were lost) over as long as that run, up to 0.5 s. A clip, with its lean, starts when its update plays. A teleport and a first placement snap, and their clip lands at once.
+- **A server that does not carry it.** The server states the capability in its handshake response (`protocol_features`); one that states none, as the Pulse server deployed before this change does, cannot carry the clip. On such a connection, and while there is none, the Explorer keeps to the standalone `SceneDrivenAnimation` packet over LiveKit: it sends that packet as before, names no clip in its Pulse inputs and registers no file, and plays the packets it receives. The packet has no server time, so a clip is taken as made when it arrives and plays the player's delay after that. While the server carries the clip, the Explorer neither sends the packet nor plays one it receives.
+
+## Alternatives
+
+- **Keep LiveKit and align on the last Pulse packet.** That was the previous behaviour: no shared clock, and nothing for a peer outside the room.
+- **A Pulse message of its own, relayed when it arrives.** The clip then travels apart from its position, and nothing orders the two.
+- **A message of its own, sent in the scheduled sweep with its offset from the sweep tick.** The offset gives a time, but the clip still arrives in another packet than its position.
+- **Play each update one measured packet interval after its receipt.** The interval differs by distance band and a silence reads as a long interval, so the first clip after a player stood still was held for as long as the player stood.
+- **Hold every update for the sender's interval as well, and only ever interpolate.** Smoother under loss, at 100 ms more delay at every distance.
+- **Hashes in every state that names a clip.** About 120 bytes for each clip change to each observer, and as much again from the sender on a change, on its repeats and once a second.
+- **One file for all the movement clips, named by an index into it.** The same saving for one scene's clips only, and it changes how scenes are authored.
+- **Reuse a sender's index for another file.** An input can reach the server before the registration that changes what its index means, and would play the old file.
+- **No LiveKit path at all, with the Pulse server updated first.** The Explorer is deployed against servers with and without this change at once, and would show no remote clips on the ones without.
+
+## Consequences
+
+- A capability bit, `FEATURE_SCENE_ANIMATION` (bit 5 of `protocol_features`), which the Explorer sets in its handshake. The server sends the clip in a full state, the change list in a delta and the keys only to an observer that set it. The Unity client and an older Explorer do not set it, and are sent no animation. An input that changes only the clip is still a new sequence, so they are sent a delta with no changed field for it.
+- On a Pulse server without this change, Explorers exchange clips over LiveKit as before, a newer one with an older one included; positions still play by the server's time. On a server with it, an older Explorer still uses the LiveKit packet, so between it and a newer one the clips do not pass in either direction.
+- The LiveKit path is code to remove once no server without the capability is left.
+- An observer on batched deltas that set the bit is sent the keys and the clip in full states; a batch carries no change list.
+- An observer sent one delta for several changes, a far tier for example, receives each of them, up to the 8 a delta lists. One that falls further behind, or is sent a full state, receives only the latest clip, seek and set of sounds.
+- A remote player is shown later than its updates arrive: about 70 ms near and about 220 ms at the farthest band, more on a jittery link.
+- The server's stamp is the time the update reached it, so the delay between the sender and the server is not corrected.
+- A seek or sounds on a lost input are lost, as before. A lost clip change is repaired by the next input, which names the clip again.
+- Two players that use the same file each register it; an observer is sent its key once.
+- The hashes travel reliably, so a preview scene's long hashes no longer count against a datagram.
+- The rfc4 `SceneDrivenAnimation` message stays in the protocol.
