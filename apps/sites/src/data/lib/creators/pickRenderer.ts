@@ -13,6 +13,9 @@ export const UNITY_HIDPI_MIN_HW_CONCURRENCY = 8
 /** `none`: neither renderer can draw here, and the previews show their load-failed state. */
 export type CreatorsRenderer = 'bevy' | 'unity' | 'none'
 
+/** A renderer that draws in a frame. */
+export type FrameRenderer = Exclude<CreatorsRenderer, 'none'>
+
 export type RendererReason =
   | 'bevy-default'
   | 'flag-off'

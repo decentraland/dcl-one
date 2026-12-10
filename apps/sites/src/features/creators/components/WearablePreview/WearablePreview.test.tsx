@@ -114,6 +114,20 @@ describe('WearablePreview', () => {
     expect(onUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it("addresses the draft's files to the preview's own origin only, under either renderer", () => {
+    const blob = { id: 'item' } as WearableWithBlobs
+    const { unmount } = render(<WearablePreview id="preview" renderer="bevy" blob={blob} />)
+    let posted = vi.spyOn(frame().contentWindow!, 'postMessage').mockImplementation(() => undefined)
+    fromFrame(PreviewMessageType.READY)
+    expect(posted.mock.calls.map(([, target]) => target)).toEqual([ORIGIN])
+    unmount()
+
+    render(<WearablePreview id="preview" renderer="unity" blob={blob} />)
+    posted = vi.spyOn(frame().contentWindow!, 'postMessage').mockImplementation(() => undefined)
+    fromFrame(PreviewMessageType.READY, {}, frame().contentWindow, UNITY_ORIGIN)
+    expect(posted.mock.calls.map(([, target]) => target)).toEqual([UNITY_ORIGIN])
+  })
+
   it('keeps blobs out of the mount URL and sends them once the preview says it is ready', () => {
     const blobs = [{ id: 'other-draft' } as WearableWithBlobs]
     // no host passes `blobs` as a prop today (the editor sends them through the bridge); the frame must still never
@@ -224,6 +238,18 @@ describe('WearablePreview', () => {
     fromFrame(PreviewMessageType.ERROR, { message: 'late' })
     act(() => vi.advanceTimersByTime(60_000))
     expect(onRendererFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the start deadline when the preview is unmounted before it', () => {
+    vi.useFakeTimers()
+    const onRendererFailed = vi.fn()
+    const { unmount } = render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
+
+    act(() => vi.advanceTimersByTime(30_000))
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
   })
 
   it('stops the Bevy start deadline once the engine has started, whether or not it has drawn', () => {

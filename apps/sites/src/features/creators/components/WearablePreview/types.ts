@@ -7,6 +7,7 @@ import type {
   PreviewUnityMode,
   WearableWithBlobs
 } from '@dcl/schemas'
+import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 
 /** The part of the wearable-preview controller protocol the app calls; another implementation has to answer exactly these. */
 export type WearablePreviewController = {
@@ -25,7 +26,7 @@ export type WearablePreviewController = {
 export type WearablePreviewProps = {
   id: string
   /** `bevy`: the Bevy avatar preview this site serves at /avatar-preview/; `unity`: wearable-preview's Unity renderer. */
-  renderer: 'bevy' | 'unity'
+  renderer: FrameRenderer
   blob?: WearableWithBlobs | EmoteWithBlobs
   profile?: string
   bodyShape?: BodyShape

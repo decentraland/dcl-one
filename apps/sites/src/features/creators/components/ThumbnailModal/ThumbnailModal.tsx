@@ -12,6 +12,7 @@ import {
 import { ZoomControls } from '../ZoomControls'
 import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
 import { Env, config } from '@/data/lib/creators/config'
+import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { BuilderServerError, COLLECTION_LOCKED_STATUS } from '@/data/lib/creators/builder'
 import { MAX_THUMBNAIL_FILE_SIZE, THUMBNAIL_PATH, toMB } from '@/data/lib/creators/itemFiles'
@@ -93,8 +94,8 @@ export function ThumbnailModal({ type, contents, loadError = false, onSave, onCl
   const renderer = usePreviewRenderer()
   // The renderer whose preview failed in this modal: its frame gives way to the load-failed state. A Bevy frame that
   // failed to start also moves the page to the next renderer, which mounts afresh.
-  const [failedRenderer, setFailedRenderer] = useState<string | null>(null)
-  const drawer = renderer === 'bevy' || renderer === 'unity' ? renderer : null
+  const [failedRenderer, setFailedRenderer] = useState<FrameRenderer | null>(null)
+  const drawer: FrameRenderer | null = renderer === 'bevy' || renderer === 'unity' ? renderer : null
   const previewFailed = renderer === 'none' || (drawer !== null && failedRenderer === drawer)
   const isEmote = type === ItemType.EMOTE
   // A new blob reference remounts the preview iframe, so keep it stable across local state changes.
