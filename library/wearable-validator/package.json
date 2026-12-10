@@ -1,0 +1,81 @@
+{
+  "name": "@dcl-regenesislabs/wearable-validator",
+  "version": "0.4.0",
+  "license": "Apache-2.0",
+  "description": "The Decentraland wearable & emote rule book as code — every check runnable separately, in node and the browser.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./ai": {
+      "types": "./dist/adapters/ai.d.ts",
+      "import": "./dist/adapters/ai.js"
+    },
+    "./native": {
+      "types": "./dist/adapters/native.d.ts",
+      "import": "./dist/adapters/native.js"
+    }
+  },
+  "bin": {
+    "wearable-validator": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/decentraland/wearable-validator.git",
+    "directory": "packages/wearable-validator"
+  },
+  "homepage": "https://github.com/decentraland/wearable-validator/tree/main/packages/wearable-validator#readme",
+  "bugs": "https://github.com/decentraland/wearable-validator/issues",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
+    "gen:sources": "tsx generate-source-links.ts"
+  },
+  "dependencies": {
+    "@dcl/schemas": "^27.2.0",
+    "@gltf-transform/core": "^4.2.1",
+    "@gltf-transform/extensions": "^4.2.1",
+    "commander": "^12.1.0",
+    "fast-png": "^6.3.0",
+    "image-size": "^2.0.4",
+    "jpeg-js": "^0.4.4",
+    "jsqr": "^1.4.0",
+    "jszip": "^3.10.1",
+    "music-metadata": "^11.0.0",
+    "pako": "2.2.0"
+  },
+  "devDependencies": {
+    "@dcl/hashing": "3.0.4",
+    "@earendil-works/pi-ai": "0.84.1",
+    "@types/node": "^22.0.0",
+    "@types/pako": "2.0.4",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "0.84.1"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    }
+  },
+  "imports": {
+    "#test/*": "./test/*"
+  }
+}
