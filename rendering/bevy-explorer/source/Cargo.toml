@@ -27,6 +27,11 @@ path = "src/bin/avatar_render.rs"
 required-features = ["avatar_render"]
 
 [[bin]]
+name = "item_render"
+path = "src/bin/item_render.rs"
+required-features = ["avatar_render"]
+
+[[bin]]
 name = "satellite_capture"
 path = "src/bin/satellite_capture.rs"
 required-features = ["satellite_capture"]
