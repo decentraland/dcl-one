@@ -480,7 +480,8 @@ export default function ItemDetail() {
   // The checkout's own read (one key, one cache): Buy now's dialog and the cart then show it without asking again.
   // A web2 account's too: one that holds MANA is offered it (offersMana).
   const manaQ = useManaBalance(session.kind !== "signedOut" ? account : null, manaChain);
-  const manaBalance = manaQ.data != null ? (manaQ.data as ManaWei) : null;
+  // A web2 account pays MANA only through the relay: with it off, it is shown none (useCheckout's `shownMana`).
+  const manaBalance = manaQ.data != null && !(session.kind === "web2" && services.gasless === false) ? (manaQ.data as ManaWei) : null;
 
   const urnForTraits = shownMeta?.urn ?? current.urn ?? (isPolygon(current.chainId) ? itemUrn(current) : null);
   const vrmQ = useShopQuery(urnForTraits && current.category === "wearable" ? ["item-vrm", urnForTraits] : null, () => fetchVrmExportBlocked(urnForTraits!), { staleMs: 30 * 60_000 });

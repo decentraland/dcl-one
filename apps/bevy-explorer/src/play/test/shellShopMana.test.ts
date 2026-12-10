@@ -2306,6 +2306,33 @@ describe('the in-world purchase with MANA', () => {
       expect(relayedTo(m)).toEqual([STORE])
     })
 
+    it('takes an in-app wallet’s first MANA purchase through Authorize MANA: the approve, then the sale, both relayed', async () => {
+      // No allowance yet: the guard lets the approve go only from the buyer's AUTHORIZE, a managed wallet's too.
+      const w = world()
+      const p = page(w, { kind: 'managed' })
+      await p.payMana()
+      const auth = await p.until('authorize')
+      expect(auth.view).toMatchObject({ step: 'authorize', venue: 'the Collection Store', required: BigInt(PRICE) })
+      expect(relayedTo(w)).toEqual([])
+      auth.handlers.onAuthorize?.()
+      await p.until('success')
+      expect(relayedTo(w)).toEqual([MANA, STORE])
+      expect(w.wallet.sent).toHaveLength(0)
+      expect(p.shown.some((s) => s.view.step === 'wallet')).toBe(false)
+      expect(p.events.at(-1)).toMatchObject({ state: 'succeeded' })
+    })
+
+    it('sends nothing for an in-app wallet that cancels Authorize MANA', async () => {
+      const w = world()
+      const p = page(w, { kind: 'managed' })
+      await p.payMana()
+      ;(await p.until('authorize')).handlers.onClose()
+      await vi.waitFor(() => expect(p.events.at(-1)).toMatchObject({ state: 'cancelled' }))
+      await new Promise((r) => setTimeout(r, 30))
+      expect(relayedTo(w)).toEqual([])
+      expect(signatures(w)).toHaveLength(0)
+    })
+
     it('doesn’t ask again once the allowance stands: one signature, one relayed sale', async () => {
       const w = world({ allowance: maxUint256 })
       const p = page(w)

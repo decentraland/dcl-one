@@ -597,7 +597,9 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       op.manaSending = true
       try {
         result = await svc.run(
-          { ctx, store, guard: createSpendGuard(), requestApproval: (request) => authorize(op, request, ctx, terms, attempt, working, cart?.progress) },
+          // The guard lets an approve go only from the buyer's AUTHORIZE (`mayApprove`): every wallet's approval takes that
+          // step, an in-app (managed) wallet's too, whose signer would otherwise sign it unasked.
+          { ctx, store, guard: createSpendGuard(), requestApproval: (request) => authorize(op, request, ctx, terms, attempt, working, cart?.progress), approvalStepAlways: true },
           group,
           resolved
         )

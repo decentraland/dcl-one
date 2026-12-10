@@ -11,7 +11,7 @@ import { useCartRevalidation } from "../cart/revalidate";
 import { checkoutSummary, type CheckoutSummary } from "@shop/cart/machine";
 import { useCart, useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/shop/wallet-account";
 import { offerQuote, type CartLine, type PurchaseOffer, type PurchaseState } from "@shop/model/purchase";
-import { offersMana, PAYMENT_METHODS, type Eligibility, type PaymentMethod, type Session } from "@shop/model/settlement";
+import { PAYMENT_METHODS, type Eligibility, type PaymentMethod, type Session } from "@shop/model/settlement";
 import { outageText } from "@shop/payment/copy";
 import { presentPayment, presentUnpriced, shownRule, type PaymentPresentation } from "@shop/payment/present";
 import { ruleFor } from "@shop/payment/rule";
@@ -234,6 +234,9 @@ export function useCheckout(
   const manaQuery = useManaBalance(session.kind !== "signedOut" ? account : null, settlementChainId());
   const balance = balanceQuery.data;
   const manaBalance = manaQuery.data ?? null;
+  // What decides whether MANA is shown: a web2 account pays it only through the relay (its signer holds no gas), so with
+  // the relay off it is shown none, a saved MANA choice included (the line then asks how to pay; Credits stay).
+  const shownMana = (session.kind === "web2" && services.gasless === false ? null : manaBalance) as ManaWei | null;
 
   const source = useOfferSource();
   const fetchOffers = useMemo(() => services.fetchOffers === undefined ? cartOfferFetcher(source, session) : services.fetchOffers, [services.fetchOffers, source, session]);
@@ -260,22 +263,22 @@ export function useCheckout(
     for (const line of lines) {
       const offer = offers[line.id];
       out[line.id] = offer
-        ? presentPayment(offer, session, { creditsBalance: balance?.balanceCents ?? null, manaBalance: manaBalance as ManaWei | null, split, report: () => {} })
+        ? presentPayment(offer, session, { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, split, report: () => {} })
         : unpriced
-          ? presentUnpriced(shownRule(lineRule(line, session), session, manaBalance as ManaWei | null))
+          ? presentUnpriced(shownRule(lineRule(line, session), session, shownMana))
           : null;
     }
     return out;
-  }, [lines, offers, session, balance?.balanceCents, manaBalance, unpriced, split]);
+  }, [lines, offers, session, balance?.balanceCents, shownMana, unpriced, split]);
 
   const partition = useMemo(() => {
     if (lines.length === 0) return null;
     return partitionCart(
       lines.map((line) => ({ line, offer: offers[line.id] ?? null })),
       session,
-      { creditsBalance: balance?.balanceCents ?? null, manaBalance: manaBalance as ManaWei | null, report: () => {} },
+      { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
     );
-  }, [lines, offers, session, balance?.balanceCents, manaBalance]);
+  }, [lines, offers, session, balance?.balanceCents, shownMana]);
 
   const refusedByLine = useMemo(() => Object.fromEntries((partition?.refused ?? []).map((r) => [r.lineId, r])), [partition]);
 
@@ -332,10 +335,17 @@ export function useCheckout(
   }, [attempts]);
   const walletKind = wallet.host?.walletKind ?? null;
 
-  // A MANA group this buyer can't pay: no web3 wallet and no MANA held in the account.
+  // A MANA group this buyer can't pay. A web3 wallet pays any. Otherwise every line must offer it MANA without asking
+  // for a wallet: a web2 account holding MANA on a credits-eligible Polygon line does; one holding none is shown no MANA,
+  // and a MANA-only line (a bundle, a resale, a line settling with gas) asks for a wallet whatever the account holds.
   const walletNeededKeys = useMemo(
-    () => (offersMana(session, manaBalance) ? [] : (partition?.groups ?? []).filter((g) => g.key.method === "mana").map((g) => g.keyId)),
-    [partition, session, manaBalance],
+    () =>
+      session.kind === "web3"
+        ? []
+        : (partition?.groups ?? [])
+            .filter((g) => g.key.method === "mana" && !g.lineIds.every((id) => views[id]?.options.some((o) => o.method === "mana" && o.state.kind !== "walletRequired")))
+            .map((g) => g.keyId),
+    [partition, session.kind, views],
   );
 
   const blocks = useMemo(() => {
@@ -611,7 +621,8 @@ export function useCheckout(
         return;
       }
       const unfinished = state.groups.filter((g) => g.status !== "confirmed" && g.status !== "submitted" && g.status !== "pending");
-      const groups = (partition?.groups ?? []).filter((g) => unfinished.some((u) => u.keyId === g.keyId));
+      // Only groups this buyer can pay, as a fresh confirmation would take (walletNeededKeys).
+      const groups = payableGroups.filter((g) => unfinished.some((u) => u.keyId === g.keyId));
       reviewedCart.current = reviewOf(groups);
       const resolved = groups.length ? ((await settle(groups)) ?? new Map<string, ResolvedLine>()) : new Map<string, ResolvedLine>();
       // A group with a line settlement left out doesn't run (runGroup skips it), so the review keeps only those that do.
@@ -623,7 +634,7 @@ export function useCheckout(
       reviewedCart.current = null;
       setRunning(false);
     }
-  }, [services.cart, deps, partition, settle, finish, canResume, watchInFlight, reviewOf]);
+  }, [services.cart, deps, partition, payableGroups, settle, finish, canResume, watchInFlight, reviewOf]);
 
   const discardCheckout = useCallback(async () => {
     const state = services.cart.getSnapshot().checkout;
