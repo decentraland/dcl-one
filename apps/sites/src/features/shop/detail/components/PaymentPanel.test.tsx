@@ -31,6 +31,7 @@ function show(
     manaBalance?: ManaWei | null;
     setupUrl?: string;
     revalidation?: GuidanceRevalidation | null;
+    sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
   } = {},
 ) {
   const onBuy = vi.fn();
@@ -50,6 +51,7 @@ function show(
         manaBalance={opts.manaBalance}
         setupUrl={opts.setupUrl}
         revalidation={opts.revalidation}
+        sale={opts.sale}
         onRetry={onRetry}
         onBuy={onBuy}
         onAddToCart={onAddToCart}
@@ -194,6 +196,47 @@ describe("an eligible primary wearable (a store mint)", () => {
     show(withCreditsOutage(storeMint(web2())), web2());
     expect(screen.queryByTestId("pay-mana")).toBeNull();
     expect(screen.getByTestId("payment-outage")).toBeTruthy();
+  });
+});
+
+describe("a creator's sale on the Credits price (Figma pdp-buy-section, type=offer)", () => {
+  const until = Date.now() + 3 * 86_400_000;
+
+  it("should strike the price before the sale next to the current one, with the time left as a tag, in the price row", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 15, until, offerStock: null, unitsLeft: null } });
+    const row = screen.getByTestId("item-price");
+    const was = screen.getByTestId("detail-price-was");
+    expect(row).toContainElement(was);
+    expect(was.tagName).toBe("S");
+    expect(was.textContent).toContain("15");
+    expect(was.textContent).toContain("Original price: 15 Credits");
+    const timer = screen.getByTestId("detail-countdown");
+    expect(row).toContainElement(timer);
+    expect(timer).toHaveAttribute("data-variant", "label");
+    expect(timer.textContent).toMatch(/^Ends in \d+d/);
+  });
+
+  it("should draw the coupon's scale under the price row when the coupon limits the offer, and no units hint", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 15, until, offerStock: { claimed: 12, total: 24 }, unitsLeft: 3 } });
+    const stock = screen.getByTestId("detail-offer-stock");
+    expect(stock.textContent).toContain("Limited offer stock");
+    expect(stock.textContent).toContain("12 of 24 claimed");
+    expect(stock.textContent).toContain("50% claimed");
+    expect(screen.queryByTestId("detail-units-left")).toBeNull();
+  });
+
+  it("should say how few units are left at that price when the coupon sets no limit worth a bar", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 50, until, offerStock: null, unitsLeft: 8 } });
+    expect(screen.getByTestId("detail-units-left").textContent).toBe("Only 8 left at this price");
+    expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
+  });
+
+  it("should draw none of it while MANA is the price shown", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 15, until, offerStock: { claimed: 12, total: 24 }, unitsLeft: 3 } });
+    fireEvent.click(screen.getByTestId("pay-mana"));
+    expect(screen.queryByTestId("detail-price-was")).toBeNull();
+    expect(screen.queryByTestId("detail-countdown")).toBeNull();
+    expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
   });
 });
 

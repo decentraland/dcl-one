@@ -506,6 +506,39 @@ describe("the item route (a collection item, sold by its creator)", () => {
   });
 });
 
+describe("a creator's sale (Figma pdp-buy-section, type=offer)", () => {
+  // Item 9 is the fixtures' running sale (14 Credits instead of 20, 3 left), from both listing reads.
+  const sale = (coupon: { used: number; checks: { uses: string } } | null = null) => {
+    const row = { ...catalogFixtures.saleWearable(), coupon };
+    return { "/v3/catalog/shop": () => ({ data: [row], total: 1 }), "/v3/catalog/unified": () => ({ data: [row], total: 1 }) };
+  };
+  const SALES_ON = { "dapps-shop-creator-sales": true };
+
+  it("should draw the price before the sale and the time left in the buy section's price row, and no sale tag on the name", async () => {
+    itemPage({ itemId: "9", offers: { kind: "storeMint" }, remoteFlags: SALES_ON, overrides: sale() });
+    const was = await screen.findByTestId("detail-price-was");
+    expect(screen.getByTestId("item-price")).toContainElement(was);
+    expect(was.textContent).toContain("20");
+    expect(screen.getByTestId("item-price")).toContainElement(screen.getByTestId("detail-countdown"));
+    expect(screen.queryByTestId("detail-sale-badge")).toBeNull();
+    expect(document.querySelector(".shop-pdp__name .shop-saletag")).toBeNull();
+  });
+
+  it("should say the few units left at that price when the coupon has more uses left than the stock", async () => {
+    itemPage({ itemId: "9", offers: { kind: "storeMint" }, remoteFlags: SALES_ON, overrides: sale({ used: 1, checks: { uses: "1000000" } }) });
+    expect((await screen.findByTestId("detail-units-left")).textContent).toBe("Only 3 left at this price");
+    expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
+  });
+
+  it("should draw the coupon's scale when the coupon runs out with the stock", async () => {
+    itemPage({ itemId: "9", offers: { kind: "storeMint" }, remoteFlags: SALES_ON, overrides: sale({ used: 2, checks: { uses: "5" } }) });
+    const stock = await screen.findByTestId("detail-offer-stock");
+    expect(stock.textContent).toContain("2 of 5 claimed");
+    expect(stock.textContent).toContain("40% claimed");
+    expect(screen.queryByTestId("detail-units-left")).toBeNull();
+  });
+});
+
 describe("the description", () => {
   const LONG = "A hat for the discerning nacho, stitched by hand from the finest corn. ".repeat(3).trim();
   const answers: CatalogAnswers = { "/v1/items": { data: [{ ...ITEM_META, data: { wearable: { ...ITEM_META.data.wearable, description: LONG } } }], total: 1 } };

@@ -4,7 +4,7 @@
 import { useEffect, useId, useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, ShopOfferStock, ShopSaleTimer } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { pdpText } from "@shop/detail/lib/copy";
@@ -57,6 +57,12 @@ export type PaymentPanelProps = {
   /** False while the page has no line to add: what it sells isn't known yet, or its read failed. */
   canAdd?: boolean;
   stock?: { supply: number; max: number } | null;
+  /**
+   * A creator's running sale on the Credits price (Figma pdp-buy-section, type=offer): the price before it, struck next
+   * to the current one with the time left as a tag, then the coupon's scale when it limits the offer, or the few units
+   * left at that price. Drawn only while Credits is the price shown.
+   */
+  sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
   setupUrl?: string;
   revalidation?: GuidanceRevalidation | null;
   onRetry(): void;
@@ -168,6 +174,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
 
   const stock = props.stock ?? null;
   const inDialog = !!props.onBuyNow;
+  const sale = current.method === "credits" ? (props.sale ?? null) : null;
   return (
     <div className="shop-pay" data-testid="payment-panel" data-mana-only={manaOnly || undefined}>
       <div className="shop-pay__block">
@@ -176,6 +183,15 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             <span className="shop-pay__caption">{t("itemDetail.price")}</span>
             <div className="shop-pay__price" data-testid="item-price">
               <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+              {sale ? (
+                <>
+                  <s className="shop-pay__was" data-testid="detail-price-was">
+                    <span aria-hidden="true">{sale.was.toLocaleString("en-US")}</span>
+                    <span className="shop-pay__sr">{t("itemDetail.wasPrice", { price: t("assetCard.credits", { count: sale.was }) })}</span>
+                  </s>
+                  <ShopSaleTimer until={sale.until} appearance="tag" testId="detail-countdown" />
+                </>
+              ) : null}
             </div>
           </div>
           {stock ? (
@@ -187,6 +203,13 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </div>
           ) : null}
         </div>
+        {sale?.offerStock ? (
+          <ShopOfferStock claimed={sale.offerStock.claimed} total={sale.offerStock.total} testId="detail-offer-stock" />
+        ) : sale?.unitsLeft != null ? (
+          <p className="shop-pay__units" data-testid="detail-units-left">
+            {t("assetCard.unitsLeftAtThisPrice", { count: sale.unitsLeft })}
+          </p>
+        ) : null}
         {rows.length > 1 && !inDialog ? (
           <fieldset className="shop-pay__options">
             <legend>{t("itemDetail.payWith")}</legend>

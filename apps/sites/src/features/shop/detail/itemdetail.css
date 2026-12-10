@@ -185,8 +185,7 @@
   color: var(--dcl-text-primary);
   overflow-wrap: anywhere;
 }
-.shop-pdp .shop-saletag,
-.shop-pdp [data-testid="detail-sale-badge"] {
+.shop-pdp .shop-saletag {
   align-self: flex-start;
 }
 
@@ -341,25 +340,6 @@
   margin: var(--dcl-space-48) 0 0;
   border: 0;
   border-top: 1px solid var(--dcl-transparencies-white-20);
-}
-
-.shop-pdp .shop-detail__sale {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin-top: 16px;
-}
-.shop-pdp .shop-detail__was {
-  color: var(--pdp-gray3);
-  text-decoration: line-through;
-  font-size: 20px;
-}
-.shop-pdp .shop-detail__units {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--pdp-red);
 }
 
 .shop-pdp .shop-detail__manage {
@@ -746,7 +726,6 @@ button.shop-pdp__textlink {
   .shop-pdp .shop-detail__permissions {
     order: 2;
   }
-  .shop-pdp .shop-detail__sale,
   .shop-pdp .shop-pay,
   .shop-pdp .shop-pdp__nfs,
   .shop-pdp .shop-detail__manage {

@@ -68,6 +68,31 @@
   gap: 8px;
   color: var(--dcl-text-primary);
 }
+/* Figma pdp-buy-section, type=offer: the price before the sale, struck in body/md text/secondary, then the time left. */
+.shop-pay__was {
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--dcl-text-secondary);
+  text-decoration: line-through;
+}
+.shop-pay__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* The few units left at the sale's price, when the coupon itself sets no limit worth a bar. */
+.shop-pay__units {
+  margin: 0;
+  font-size: var(--dcl-font-size-body-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--dcl-feedback-error);
+}
 .shop-pay__price[data-variant="none"] {
   display: inline-flex;
   gap: 6px;

@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, GeneralHideUi, RarityTag, ShopBadgeSkeleton, ShopOfferStock, ShopSaleTimer, Tag, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Button, EmptyState, GeneralHideUi, RarityTag, ShopBadgeSkeleton, Tag, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -29,7 +29,6 @@ import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { DetailCollection, DetailCreator } from "./components/DetailBadges";
 
 import Rail from "../discovery/components/Rail";
-import { ShopSaleTag as SaleTag } from "@dcl/one-ui";
 import SuggestedForYouRow, { RAIL_SIZE as SUGGESTED_RAIL_SIZE, useSuggestedForYou } from "../discovery/components/SuggestedForYouRow";
 import { suggestedHiddenReason } from "@shop/discovery/lib/suggestionEvents";
 import { indexUnavailable } from "@shop/discovery/freshness";
@@ -44,7 +43,7 @@ import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { MAX_SUPPLY, rarityDescription, rarityGlowCoreRgb, rarityGlowRgb, rarityLabel } from "@shop/discovery/lib/rarity";
 import { recordViewed } from "../discovery/lib/recently-viewed";
 import { itemRoute, routeSegment, tokenRoute } from "@shop/discovery/lib/routes";
-import { saleDiscountPct, saleUnitsHint } from "@shop/discovery/lib/sale";
+import { offerStockShown, saleUnitsHint } from "@shop/discovery/lib/sale";
 import { mergeSuggestions, SUGGESTIONS_TARGET } from "@shop/discovery/lib/suggestions";
 
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
@@ -703,7 +702,16 @@ export default function ItemDetail() {
   const supply = isTokenRoute ? null : (current.available ?? null);
   const maxSupply = MAX_SUPPLY[rarity.toLowerCase()];
   const outOfStock = !isTokenRoute && supply === 0;
-  const unitsLeft = showCompareAt ? saleUnitsHint(current.saleUnitsLeft) : null;
+  // Figma pdp-buy-section, type=offer: the sale is drawn in the buy section's price row (PaymentPanel), the coupon's
+  // scale only when the coupon runs out before the stock.
+  const sale = showCompareAt
+    ? {
+        was: current.compareAtCredits!,
+        until: current.saleEndsAt,
+        offerStock: offerStockShown(current.coupon?.checks?.uses ? { used: current.coupon.used, uses: Number(current.coupon.checks.uses) } : null, supply),
+        unitsLeft: saleUnitsHint(current.saleUnitsLeft),
+      }
+    : null;
   const owns = isTokenRoute && !!ownedQ.data;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
@@ -794,7 +802,6 @@ export default function ItemDetail() {
               <div className="shop-pdp__about">
                 <div className="shop-pdp__intro">
                   <div className="shop-pdp__name">
-                    {showCompareAt ? <SaleTag pct={saleDiscountPct(current.compareAtCredits!, current.priceCredits)} size="lg" testId="detail-sale-badge" /> : null}
                     <div className="shop-pdp__head">
                       <h1 className="shop-pdp__title">
                         {current.name}
@@ -927,17 +934,6 @@ export default function ItemDetail() {
 
               <hr className="shop-detail__divider" />
 
-              {showCompareAt ? (
-                <div className="shop-detail__sale">
-                  <span className="shop-detail__was" data-testid="detail-price-was">
-                    {t("assetCard.credits", { count: current.compareAtCredits! })}
-                  </span>
-                  <ShopSaleTimer until={current.saleEndsAt} testId="detail-countdown" />
-                  {current.coupon?.checks?.uses ? <ShopOfferStock claimed={current.coupon.used} total={Number(current.coupon.checks.uses)} testId="detail-offer-stock" /> : null}
-                  {unitsLeft != null ? <p className="shop-detail__units">{t("assetCard.unitsLeftAtThisPrice", { count: unitsLeft })}</p> : null}
-                </div>
-              ) : null}
-
               {owns ? (
                 <div className="shop-detail__manage" data-testid="manage-actions">
                   <p>{t("itemDetail.ownToken")}</p>
@@ -988,6 +984,7 @@ export default function ItemDetail() {
                   atStockCap={atStockCap}
                   canAdd={!!cartInput}
                   stock={stock}
+                  sale={sale}
                   setupUrl={services.walletSetupUrl}
                   revalidation={offersRevalidation(offers.status, offers.retry)}
                   onRetry={purchase.kind === "pending" ? () => identityReads.forEach((q) => q.refetch()) : offers.retry}

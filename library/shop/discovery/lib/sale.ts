@@ -92,3 +92,23 @@ export function saleUnitsHint(saleUnitsLeft: number | undefined): number | null 
   if (saleUnitsLeft <= 0 || saleUnitsLeft > SALE_UNITS_HINT_MAX) return null
   return Math.floor(saleUnitsLeft)
 }
+
+/**
+ * The coupon's scale the item page draws as "Limited offer stock" (Figma pdp-buy-section, type=offer), or null.
+ *
+ * Only a coupon that runs out before the item's stock limits the offer: its uses left are then the units left at that
+ * price, and "12 of 24 claimed" says so. A coupon with more uses left than the stock has no limit worth a bar (a
+ * creator's sale is often a coupon of a million uses): the stock already shows what remains. Zero, negative and
+ * non-finite counts say nothing, as does an unknown stock.
+ */
+export function offerStockShown(
+  coupon: { used: number; uses: number } | null | undefined,
+  stockLeft: number | null | undefined,
+): { claimed: number; total: number } | null {
+  if (!coupon || stockLeft == null || !Number.isFinite(stockLeft) || stockLeft <= 0) return null
+  const { used, uses } = coupon
+  if (!Number.isFinite(uses) || uses <= 0 || !Number.isFinite(used)) return null
+  const claimed = Math.min(uses, Math.max(0, Math.floor(used)))
+  if (claimed >= uses || uses - claimed > stockLeft) return null
+  return { claimed, total: uses }
+}

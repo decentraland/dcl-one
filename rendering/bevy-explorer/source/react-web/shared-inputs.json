@@ -14622,7 +14622,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "e16d9d274653b98511ea8c50dda090631a9280ec4830a6af11db3d417187d5e1"
+      "sha256": "807c4032ce39b2bbea38780f172d5bcd948ea5fb5963015fe430c3b8e63edb6a"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -14642,7 +14642,7 @@
     },
     {
       "path": "library/shop/discovery/lib/sale.ts",
-      "sha256": "4b33c29d53c326bcc39ac6841af5f16154058ca72d912815044fd1d130e60d65"
+      "sha256": "76ec4fc81d163e0647b3e1a9f21c4867bb547c265dba2e4a67f0da990f99ff95"
     },
     {
       "path": "library/shop/discovery/lib/urlFilters.ts",
@@ -18986,11 +18986,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopOfferStatus.module.css",
-      "sha256": "b0d36cbc9266e4be5917417cc65d2248add79deaa152ff48fbe2dddef3ed99be"
+      "sha256": "213b877df97019d2a0fb364305e6e2299805eeccb09893ab70ee5f9aa408b6f4"
     },
     {
       "path": "library/ui/apps/shop/ShopOfferStatus.tsx",
-      "sha256": "1b270fbd6c4d4a01a0fd164c7369034dc74e63c8d08463210f588130a73c5f63"
+      "sha256": "ade92ba56de5ea02a7dca350f89d51c38250100ea4e337d3ac81dd8378f9c9a3"
     },
     {
       "path": "library/ui/apps/shop/ShopOutfitDetail.module.css",
@@ -21606,7 +21606,7 @@
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
-      "sha256": "e65c7e151ed283b0fa896499e0dc3bab8cc94d08bdbccd63450109b3fe84b22d"
+      "sha256": "605f8a072d85e8687cfbd862b2c201245095eba496f34263f5464e687e8a326f"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.tsx",
@@ -21826,11 +21826,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "e4761c5529a8146968226bd7c5b4201e51b71f1429f7145d7fe0dcac89153f47"
+      "sha256": "323395280c13c7b7d621a0fe388fffd4890f77b8022c7fddcfe1304a535370ea"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "928a1810f2eeb2377c250b28213eb9fccc3ed8e4d0721982d6c705becf146530"
+      "sha256": "28ce26ed6b092ddc24e4814d0cd64cc25251220e7908bea904eb4eed7f7ded6a"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
@@ -66195,6 +66195,21 @@
     {
       "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
       "to": "library/ui/components/ProgressBar/ProgressBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
       "kind": "test:runtime"
     },
     {
