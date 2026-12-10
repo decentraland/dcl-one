@@ -15,6 +15,7 @@ import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
 import { confirmRejectInvite, MemberRow, openCommunityModal, SECTION_LOAD_ERROR } from './CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
+import { roleLabel } from '@explorer-core/features/communities/roles'
 import { RequestRowActions, type RequestAnswer } from './RequestRowActions'
 import { openProfileCard } from '../profileCard/ProfileCard'
 import { openPassport } from '../profile/Passport'
@@ -69,8 +70,8 @@ function MyCommunityRow({
   requests: number
   onOpen: () => void
 }): React.JSX.Element {
-  const managed = c.role === 'owner' || c.role === 'moderator'
-  const role = c.role.charAt(0).toUpperCase() + c.role.slice(1)
+  const role = roleLabel(c.role)
+  const managed = role != null
   const requestsText = `${requests} Request${requests > 1 ? 's' : ''} Received`
   const metaId = useId()
   const streamId = useId()
