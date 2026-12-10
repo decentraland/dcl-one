@@ -6,8 +6,8 @@ import { CommunityModal, openCommunityModal } from '../../features/communities/C
 import { openCommunityCreateModal, openCommunityEditModal, readCommunityPicture } from '../../features/communities/CommunityCreateModal'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { PopupHost, ToastHost, closeTopPopup, resetPopups } from '../../design'
-import type { Community, CommunityDetailMessage, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
-import type { CommunitiesState, CommunitySave } from '../../features/session/useEngineSession'
+import type { Community, CommunityDetailMessage, CommunityMember, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
+import type { CommunitiesState, CommunityMembers, CommunitySave } from '../../features/session/useEngineSession'
 import { fakeProfileState, fakeSession } from '../harness'
 import type { CardAction } from '../../features/chat/ProfileCardPresentation'
 import { setPlaceLike } from '@explorer-core/features/map/mapApi'
@@ -275,7 +275,6 @@ describe('community modal clicks', () => {
   const detail = (over: Partial<CommunityDetailMessage> = {}): CommunityDetailMessage => ({
     kind: 'communityDetail',
     id: 'c1',
-    members: [],
     places: [],
     events: [],
     photos: [],
@@ -470,7 +469,6 @@ describe('community card places', () => {
   const withPlaces = (places: CommunityDetailMessage['places']): CommunityDetailMessage => ({
     kind: 'communityDetail',
     id: 'c1',
-    members: [],
     places,
     events: [],
     photos: []
@@ -559,7 +557,7 @@ describe('community card place actions', () => {
         <PopupHost />
         <CommunityModal
           community={community({ id: 'c1', name: 'Builders', role })}
-          detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [place], events: [], photos: [] }}
+          detail={{ kind: 'communityDetail', id: 'c1', places: [place], events: [], photos: [] }}
           onJoin={vi.fn()}
           onRequestToJoin={vi.fn()}
           onCancelRequest={vi.fn()}
@@ -1174,7 +1172,9 @@ describe('community card members', () => {
   const plain = { address: '0xabcd1234', name: 'Plain', role: 'member', hasClaimedName: false }
   const me = { address: '0xme', name: 'Me', role: 'member', hasClaimedName: true }
   const members = [owner, mod, plain, me]
-  const withMembers: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', members, places: [], events: [], photos: [] }
+  const noDetail: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', places: [], events: [], photos: [] }
+  const listOf = (rows: CommunityMember[], over: Partial<CommunityMembers> = {}): CommunityMembers => ({ id: 'c1', members: rows, total: rows.length, loading: false, loadingMore: false, ...over })
+  const withMembers = listOf(members)
 
   function renderCard(role: string, over: Partial<React.ComponentProps<typeof CommunityModal>> = {}) {
     const spies = {
@@ -1184,7 +1184,7 @@ describe('community card members', () => {
     const card = (props: Partial<React.ComponentProps<typeof CommunityModal>>): React.JSX.Element => (
       <>
         <PopupHost />
-        <CommunityModal community={community({ id: 'c1', name: 'Builders', role })} detail={withMembers} me={{ address: '0xME', name: 'Me' }} {...spies} {...props} />
+        <CommunityModal community={community({ id: 'c1', name: 'Builders', role })} detail={noDetail} members={withMembers} me={{ address: '0xME', name: 'Me' }} {...spies} {...props} />
       </>
     )
     const { rerender } = render(card(over))
@@ -1223,6 +1223,70 @@ describe('community card members', () => {
     await openMembers()
     await userEvent.click(screen.getByRole('button', { name }))
     expect(s.onFriend).toHaveBeenCalledWith(plain, action)
+  })
+
+  it("uses the friendship the member's row carries while the friends list has no answer", async () => {
+    const s = renderCard('member', { members: listOf([owner, { ...mod, friendship: 'friend' }, { ...plain, friendship: 'requested' }, me]) })
+    await openMembers()
+    // the owner's row says nothing: none
+    expect(screen.getAllByRole('button', { name: /ADD FRIEND/ })).toHaveLength(1)
+    await userEvent.click(screen.getByRole('button', { name: /Cancel Request/ }))
+    expect(s.onFriend).toHaveBeenCalledWith(expect.objectContaining({ address: plain.address }), 'cancel')
+  })
+
+  it("lets the friends list's answer win over the row's friendship", async () => {
+    renderCard('member', { relationship: () => 'none', members: listOf([owner, { ...mod, friendship: 'friend' }, { ...plain, friendship: 'requested' }, me]) })
+    await openMembers()
+    expect(screen.getAllByRole('button', { name: /ADD FRIEND/ })).toHaveLength(3)
+  })
+
+  it('marks a claimed name with the verified badge and an unclaimed one with its #tag', async () => {
+    renderCard('member')
+    await openMembers()
+    const row = (name: string): HTMLElement => screen.getByRole('button', { name: `View ${name}'s profile` })
+    expect(within(row('Boss')).getByLabelText('verified')).toBeInTheDocument()
+    expect(within(row('Plain')).queryByLabelText('verified')).toBeNull()
+  })
+
+  it('says the members are loading until the first page arrives, with no detail needed', async () => {
+    const s = renderCard('member', { detail: null, members: listOf([], { loading: true }) })
+    await openMembers()
+    // the members and the events, each still to arrive
+    expect(screen.getAllByText('Loading…')).toHaveLength(2)
+    s.rerender({ detail: null, members: withMembers })
+    // the events alone
+    expect(screen.getAllByText('Loading…')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: "View Plain's profile" })).toBeInTheDocument()
+  })
+
+  it('reads the next page of members when the end of the list comes into view, and not once all are shown', async () => {
+    const seen: Array<() => void> = []
+    class Observer {
+      constructor(private readonly cb: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+      observe(): void {
+        seen.push(() => this.cb([{ isIntersecting: true }]))
+      }
+      disconnect(): void {}
+    }
+    vi.stubGlobal('IntersectionObserver', Observer)
+    try {
+      const onLoadMoreMembers = vi.fn()
+      const s = renderCard('member', { members: listOf(members, { total: 9 }), onLoadMoreMembers })
+      await openMembers()
+      expect(seen).toHaveLength(1)
+      act(() => seen[0]())
+      expect(onLoadMoreMembers).toHaveBeenCalledTimes(1)
+      // the page on its way shows its spinner
+      s.rerender({ members: listOf(members, { total: 9, loadingMore: true }), onLoadMoreMembers })
+      expect(document.querySelector('[class*="loadingMore"]')).not.toBeNull()
+      // every member shown: nothing left to watch for
+      seen.length = 0
+      s.rerender({ members: listOf(members), onLoadMoreMembers })
+      expect(document.querySelector('[class*="loadingMore"]')).toBeNull()
+      expect(seen).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('gives a friend no friendship button', async () => {
@@ -1335,7 +1399,7 @@ describe('community card members', () => {
     await act(async () => actions.find((a) => a.label === 'Demote Moderator')?.onClick())
     expect(s.onMemberAction).toHaveBeenCalledWith('c1', '0xmod', 'demote')
     expect(screen.getByRole('button', { name: 'More options for Mod' })).toBeDisabled()
-    s.rerender({ detail: { ...withMembers, members: [owner, { ...mod, role: 'member' }, plain, me] } })
+    s.rerender({ members: listOf([owner, { ...mod, role: 'member' }, plain, me]) })
     expect(screen.getByRole('button', { name: 'More options for Mod' })).toBeEnabled()
   })
 })

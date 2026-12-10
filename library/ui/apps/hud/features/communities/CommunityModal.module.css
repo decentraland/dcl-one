@@ -649,3 +649,9 @@
 .sectionGrid {
   grid-template-columns: 1fr;
 }
+/* a further page of member rows on its way */
+.loadingMore {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0;
+}

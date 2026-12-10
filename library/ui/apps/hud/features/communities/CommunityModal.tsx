@@ -1,11 +1,11 @@
 // Community detail modal — matches Unity's CommunityCardView: a wide card with a header
 // (thumbnail, name, public/private, members, description, open-chat, Join/Joined, ⋮),
 // ANNOUNCEMENTS / MEMBERS / PLACES / PHOTOS tabs, and an Upcoming Events sidebar. Data
-// (members/places/events) arrives via the bridge `communityDetail` relay; the announcements are
-// read a page at a time (Announcements.tsx).
+// (places/events/photos) arrives via the bridge `communityDetail` relay; the announcements
+// (Announcements.tsx), the members and the Members tab's sections are read a page at a time.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -42,20 +42,20 @@ import type {
   CommunityMember,
   CommunityMemberAction,
   CommunityMemberSection,
-  CommunityMemberSectionMessage,
   CommunityRequestMember,
   CommunityPhoto,
   CommunityPlace,
   DiscoverPlace
 } from '@explorer-core/engine/protocol'
-import type { CommunityPosts } from '../session/useEngineSession'
+import type { CommunityMemberSectionRead, CommunityMembers, CommunityPosts } from '../session/useEngineSession'
 import { Announcements } from './Announcements'
+import { LoadMore } from './LoadMore'
 import { inCommunityStream, startCallWith, streamAct, streamGate, streamLive, streamPending } from '../voiceChat/callGate'
 import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, Spinner } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -114,15 +114,6 @@ function PinIcon(): React.JSX.Element {
     </svg>
   )
 }
-function Verified(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-      <path d="M12 2l2.4 1.8 3-.3 1 2.8 2.6 1.5-.9 2.9.9 2.9-2.6 1.5-1 2.8-3-.3L12 22l-2.4-1.8-3 .3-1-2.8L3 16.2l.9-2.9L3 10.4l2.6-1.5 1-2.8 3 .3L12 2z" fill="#4d8dff" />
-      <path d="M8.5 12l2.2 2.2 4.5-4.5" stroke="#fff" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
 /** The row's friendship buttons, as unity-explorer's member row: Add Friend, Accept Friend, Request
  *  Sent (Cancel Request on hover) and Blocked (Unblock on hover). Friends get none. */
 export type FriendAction = 'add' | 'accept' | 'cancel' | 'unblock'
@@ -196,7 +187,7 @@ export function MemberRow({
         <span className={styles.memberInfo}>
           <span className={styles.memberName} style={{ color }}>
             {base}
-            {member.hasClaimedName === true ? <Verified /> : <span className={styles.memberTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
+            {member.hasClaimedName === true ? <VerifiedBadge size={14} /> : <span className={styles.memberTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
           </span>
           {label && <span className={styles.memberRole}>{label}</span>}
         </span>
@@ -225,6 +216,21 @@ export function MemberRow({
 function MemberTabs({ tabs, value, requests, onChange }: { tabs: MemberTab[]; value: MemberTab; requests: number; onChange: (tab: MemberTab) => void }): React.JSX.Element {
   const items: TabItem<MemberTab>[] = tabs.map((t) => ({ id: t, label: SECTION_LABEL[t], ...(t === 'requests' && requests > 0 ? { badge: requests } : {}) }))
   return <Tabs variant="subtab" className={styles.memberTabs} items={items} value={value} onChange={onChange} aria-label="Member sections" />
+}
+
+/** The end of a paged list of member rows: reads the next page when it comes into view, and shows
+ *  that one is on its way. */
+function MoreRows({ count, total, loadingMore, onLoadMore }: { count: number; total: number; loadingMore: boolean; onLoadMore: () => void }): React.JSX.Element {
+  return (
+    <>
+      {count < total && <LoadMore count={count} onVisible={onLoadMore} />}
+      {loadingMore && (
+        <div className={styles.loadingMore}>
+          <Spinner variant="thin" size={20} />
+        </div>
+      )}
+    </>
+  )
 }
 
 /** A linked place: cover, name, like rate and position, and delete for a place the user owns. With
@@ -356,7 +362,7 @@ const SECTION_EMPTY: Record<CommunityMemberSection, { title: string; body?: stri
 export const SECTION_LOAD_ERROR = 'There was an error loading this list. Please try again.'
 
 // one object, so a card without sections keeps the same props between renders
-const NO_SECTIONS: Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>> = {}
+const NO_SECTIONS: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>> = {}
 
 export const LINK_COPIED = 'Link successfully copied!'
 
@@ -389,13 +395,15 @@ export function confirmRejectInvite(community: Community): Promise<boolean> {
 export function CommunityModal({
   community,
   detail,
+  members = null,
+  onLoadMoreMembers,
   error = null,
   failure = null,
   inWorld = true,
   notifications = null,
   onNotifications,
   me = null,
-  relationship = () => 'none',
+  relationship = () => undefined,
   onJoin,
   onRequestToJoin,
   onCancelRequest,
@@ -413,6 +421,7 @@ export function CommunityModal({
   onRejectInvite,
   sections = NO_SECTIONS,
   onLoadSection,
+  onLoadMoreSection,
   onManageRequest,
   onUnban,
   posts = null,
@@ -424,6 +433,10 @@ export function CommunityModal({
 }: {
   community: Community
   detail: CommunityDetailMessage | null
+  /** The Members tab's members, read a page at a time; null until the first read starts. */
+  members?: CommunityMembers | null
+  /** The end of the members read so far came into view. */
+  onLoadMoreMembers?: () => void
   /** Why the community could not be read, said on the card. */
   error?: string | null
   /** The last action on this community that failed (it was toasted): a new one releases the
@@ -442,8 +455,9 @@ export function CommunityModal({
   onLeave: (id: string) => void
   /** The signed-in user: their own row has no menu, and a transfer shows them handing over. */
   me?: { address: string; name: string; picture?: string } | null
-  /** The signed-in user's friendship with a member, for the row's button. */
-  relationship?: (address: string) => Relationship
+  /** The signed-in user's friendship with a member, for the row's button; undefined while the
+   *  friends list has no answer, and the member's own row says it then. */
+  relationship?: (address: string) => Relationship | undefined
   /** A member row's friendship button. */
   onFriend?: (member: CommunityMember, action: FriendAction) => void
   /** A member row's click: their passport. */
@@ -467,9 +481,11 @@ export function CommunityModal({
   onAcceptInvite?: (id: string, inviteId: string) => void
   onRejectInvite?: (id: string, inviteId: string) => void
   /** The Members tab's other sections, for owners and moderators, as last read. */
-  sections?: Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>>
+  sections?: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>
   /** Read one of those sections (on opening it, and Join Requests on opening a private card). */
   onLoadSection?: (section: CommunityMemberSection) => void
+  /** The end of a section's rows read so far came into view. */
+  onLoadMoreSection?: (section: CommunityMemberSection) => void
   /** Answer a member's join request, or cancel an invite sent to them. */
   onManageRequest?: (member: CommunityRequestMember, intention: 'accepted' | 'rejected' | 'cancelled') => void
   onUnban?: (member: CommunityRequestMember) => void
@@ -492,7 +508,7 @@ export function CommunityModal({
   useEffect(() => {
     setRemoving(new Set())
     setActing(new Set())
-  }, [detail, sections])
+  }, [detail, members, sections])
   useEffect(() => {
     if (error == null && failure == null) return
     setRemoving(new Set())
@@ -505,7 +521,7 @@ export function CommunityModal({
   const inviteId = !member ? community.pendingInviteId : undefined
   const [memberTab, setMemberTab] = useState<MemberTab>('members')
   const manager = community.role === 'owner' || community.role === 'moderator'
-  const memberTabs: MemberTab[] = manager ? ['members', 'banned', ...(isPrivate ? (['requests'] as const) : []), 'invites'] : ['members']
+  const memberTabs: MemberTab[] = manager ? ['members', ...(isPrivate ? (['requests'] as const) : []), 'invites', 'banned'] : ['members']
   const shownTab: MemberTab = memberTabs.includes(memberTab) ? memberTab : 'members'
   const requestsCount = sections.requests?.total ?? 0
   // the Join Requests counter is read when a private card opens for its owner or moderator
@@ -748,8 +764,6 @@ export function CommunityModal({
               onDelete={(postId) => onDeletePost?.(postId)}
               onLike={(postId, like) => onLikePost?.(postId, like)}
             />
-          ) : loading ? (
-            <div className={styles.empty}>Loading…</div>
           ) : tab === 'members' && memberTabs.length > 1 && shownTab !== 'members' ? (
             <>
               <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />
@@ -772,47 +786,57 @@ export function CommunityModal({
                   return <EmptyState variant="inline" title={empty.title} subtitle={empty.body} />
                 }
                 return (
-                  <div className={`${styles.memberGrid} ${styles.sectionGrid}`}>
-                    {read.members.map((m) => (
-                      <MemberRow
-                        key={m.address}
-                        member={m}
-                        self={noControls(m.address)}
-                        busy={acting.has(m.address)}
-                        menuOpen={menuFor === m.address}
-                        actions={rowActions(shownTab, m)}
-                        onView={() => onViewProfile(m.address)}
-                        onMenu={(anchor) => {
-                          setMenuFor(m.address)
-                          onMemberMenu(m, anchor, [], () => setMenuFor(null))
-                        }}
-                      />
-                    ))}
-                  </div>
+                  <>
+                    <div className={`${styles.memberGrid} ${styles.sectionGrid}`}>
+                      {read.members.map((m) => (
+                        <MemberRow
+                          key={m.address}
+                          member={m}
+                          self={noControls(m.address)}
+                          busy={acting.has(m.address)}
+                          menuOpen={menuFor === m.address}
+                          actions={rowActions(shownTab, m)}
+                          onView={() => onViewProfile(m.address)}
+                          onMenu={(anchor) => {
+                            setMenuFor(m.address)
+                            onMemberMenu(m, anchor, [], () => setMenuFor(null))
+                          }}
+                        />
+                      ))}
+                    </div>
+                    <MoreRows count={read.members.length} total={read.total} loadingMore={read.loadingMore === true} onLoadMore={() => onLoadMoreSection?.(shownTab)} />
+                  </>
                 )
               })()}
             </>
           ) : tab === 'members' ? (
             <>
             {memberTabs.length > 1 && <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />}
-            {detail.members.length > 0 ? (
-              <div className={styles.memberGrid}>
-                {detail.members.map((m) => (
-                  <MemberRow
-                    key={m.address}
-                    member={m}
-                    self={noControls(m.address)}
-                    relationship={relationship(m.address)}
-                    busy={acting.has(m.address)}
-                    menuOpen={menuFor === m.address}
-                    onView={() => onViewProfile(m.address)}
-                    onFriend={(action) => onFriend(m, action)}
-                    onMenu={(anchor) => openMemberMenu(m, anchor)}
-                  />
-                ))}
-              </div>
+            {members == null || members.loading ? (
+              <div className={styles.empty}>Loading…</div>
+            ) : members.members.length > 0 ? (
+              <>
+                <div className={styles.memberGrid}>
+                  {members.members.map((m) => (
+                    <MemberRow
+                      key={m.address}
+                      member={m}
+                      self={noControls(m.address)}
+                      relationship={relationship(m.address) ?? m.friendship ?? 'none'}
+                      busy={acting.has(m.address)}
+                      menuOpen={menuFor === m.address}
+                      onView={() => onViewProfile(m.address)}
+                      onFriend={(action) => onFriend(m, action)}
+                      onMenu={(anchor) => openMemberMenu(m, anchor)}
+                    />
+                  ))}
+                </div>
+                <MoreRows count={members.members.length} total={members.total} loadingMore={members.loadingMore} onLoadMore={() => onLoadMoreMembers?.()} />
+              </>
             ) : <div className={styles.empty}>No members to show.</div>}
             </>
+          ) : loading ? (
+            <div className={styles.empty}>Loading…</div>
           ) : tab === 'places' ? (
             detail.places.length > 0 || (canModify && onEdit != null) ? (
               <div className={styles.placeGrid}>
@@ -905,6 +929,10 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
   useEffect(() => {
     loadDetail(communityId)
   }, [loadDetail, communityId])
+  const { loadMembers } = communities
+  useEffect(() => {
+    loadMembers(communityId)
+  }, [loadMembers, communityId])
   // a private community's announcements are read only by its members (the service refuses anyone else)
   const { loadPosts } = communities
   const readsPosts = community != null && (community.privacy !== 'private' || isMemberRole(community.role))
@@ -961,6 +989,8 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       stream={stream}
       community={community}
       detail={detail}
+      members={communities.members?.id === communityId ? communities.members : null}
+      onLoadMoreMembers={communities.loadMoreMembers}
       error={error}
       failure={failure}
       inWorld={session.phase === 'world'}
@@ -971,7 +1001,7 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       onCancelRequest={communities.cancelRequest}
       onLeave={communities.leave}
       me={session.profile.data ?? null}
-      relationship={(address) => relationshipOf(friends, address)}
+      relationship={(address) => (friends.available && !friends.loading ? relationshipOf(friends, address) : undefined)}
       onFriend={(member, action) => {
         const user = { address: member.address, name: member.name, picture: member.picture }
         if (action === 'add') openFriendRequest('send', user)
@@ -1008,6 +1038,7 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       onRejectInvite={(id, inviteId) => communities.manageRequest(id, inviteId, 'rejected')}
       sections={communities.memberSections}
       onLoadSection={(section) => communities.loadMemberSection(communityId, section)}
+      onLoadMoreSection={(section) => communities.loadMoreMemberSection(communityId, section)}
       onManageRequest={(m, intention) => communities.manageRequest(communityId, m.requestId, intention, m.address)}
       onUnban={(m) => communities.unban(communityId, m.address)}
       posts={communities.posts?.id === communityId ? communities.posts : null}
