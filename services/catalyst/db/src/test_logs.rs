@@ -49,3 +49,23 @@ pub(crate) fn capture() -> (
     let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     (logs, (tracing::subscriber::set_default(subscriber), second))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The only callers of this line are this test and the thread it starts.
+    fn warn_once() {
+        tracing::warn!("a line only this test logs");
+    }
+
+    /// A line that another thread, with no capture, reaches first is still
+    /// captured on this one.
+    #[test]
+    fn a_line_another_thread_reached_first_is_captured() {
+        let (logs, _capture) = capture();
+        std::thread::spawn(warn_once).join().unwrap();
+        warn_once();
+        assert!(logs.text().contains("a line only this test logs"));
+    }
+}

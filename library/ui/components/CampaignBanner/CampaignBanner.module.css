@@ -1,5 +1,6 @@
 .banner {
   position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   box-sizing: border-box;
@@ -13,6 +14,7 @@
 .art img {
   position: absolute;
   inset: 0;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
@@ -22,7 +24,7 @@
 
 .action {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: flex;
 }
 
@@ -42,7 +44,8 @@
 .banner[data-variant='web'] {
   aspect-ratio: 1920 / 300;
   max-height: 300px;
-  padding-inline: var(--dcl-space-64);
+  /* A host lands the action on its page's content edge through --campaign-banner-inset. */
+  padding-inline: var(--campaign-banner-inset, var(--dcl-space-64));
 }
 
 .banner[data-variant='inWorld'] {
@@ -65,12 +68,41 @@
   flex-shrink: 0;
 }
 
-/* Past the art's own width the art stays centred, the fill on either side. */
+/* Past the art's own width the art stays centred, never upscaled, its edges faded into a blurred copy of itself on
+   either side. Each side samples the art's edge nearest it, stretched to 600% so the fill carries the art's light and
+   none of its subject; overscanned top and bottom so the blur does not fade out at the strip's edges. */
 @media (min-width: 1921px) {
+  .banner[data-variant='web']::before,
+  .banner[data-variant='web']::after {
+    content: '';
+    position: absolute;
+    top: -6%;
+    bottom: -6%;
+    z-index: 0;
+    background-image: var(--campaign-art);
+    background-size: 600% 100%;
+    filter: blur(32px);
+    pointer-events: none;
+  }
+
+  .banner[data-variant='web']::before {
+    left: -6%;
+    right: 50%;
+    background-position: left center;
+  }
+
+  .banner[data-variant='web']::after {
+    left: 50%;
+    right: -6%;
+    background-position: right center;
+  }
+
   .banner[data-variant='web'] .art img {
     left: 50%;
     width: 1920px;
     transform: translateX(-50%);
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 140px, #000 calc(100% - 140px), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 140px, #000 calc(100% - 140px), transparent);
   }
 }
 
