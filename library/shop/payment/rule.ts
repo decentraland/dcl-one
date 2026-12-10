@@ -6,7 +6,7 @@
 import type { AssetKind, SaleKind } from "../model/asset";
 import { isPolygon, nativeGasRequired, type ChainId } from "../model/chain";
 import type { PurchaseOffer } from "../model/purchase";
-import type { Eligibility, Reason, Session } from "../model/settlement";
+import { paysManaOn, type Eligibility, type Reason, type Session } from "../model/settlement";
 
 /** The restrictions that make a line MANA only; empty means credits-eligible. */
 export function restrictions(kind: AssetKind, sale: SaleKind, chainId: ChainId, bundle: boolean): Reason[] {
@@ -25,14 +25,11 @@ export function restrictions(kind: AssetKind, sale: SaleKind, chainId: ChainId, 
 
 export function present(restricted: Reason[], session: Session, manaChain: ChainId): Eligibility {
   if (restricted.length === 0) {
-    switch (session.kind) {
-      case "web3":
-        return { allowed: ["credits", "mana"], default: "credits", reasons: ["creditsFirst", "manaSecond"], guidance: null };
-      case "web2":
-        return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst"], guidance: null };
-      case "signedOut":
-        return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst", "signInForCredits"], guidance: null };
-    }
+    // MANA second wherever the session can pay it (`paysManaOn`): a web3 wallet, or a web2 account on a gasless settlement.
+    if (paysManaOn(session, manaChain)) return { allowed: ["credits", "mana"], default: "credits", reasons: ["creditsFirst", "manaSecond"], guidance: null };
+    if (session.kind === "signedOut") return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst", "signInForCredits"], guidance: null };
+    // a web2 account where MANA needs gas its in-app signer lacks
+    return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst"], guidance: null };
   }
   const guidance =
     session.kind === "web3"

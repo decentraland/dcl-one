@@ -13870,7 +13870,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "084c6a21226dd6cce6ef5156cc9e409a5895304550dabb3cf28c159401c8b820"
+      "sha256": "b96531431ddf8b7f6876a416917364ce191f9a7d069550ab84df9f607b5452e2"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -16702,19 +16702,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmoteSlot.module.css",
-      "sha256": "7e40940c8550541de19f54d1713a6519e01aab0c4479fdd6dc75298e1387c22a"
+      "sha256": "86ad72f60bb0215a56ebe98db203cfb40cb66eea4e0aa99944cfd7069a8d4dd5"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
-      "sha256": "44752518f2ca170542e0f622787fcc3a919b29b4ae3c33b77084730a832a1496"
+      "sha256": "b2b8d3512fa188f560f5c8ee66b50a0bfbc4c9eb56d330c20700085c4309c51f"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.module.css",
-      "sha256": "1c019238386fb1069172a82d35de14b844597841d746c44fae0f481cf80f831f"
+      "sha256": "08a7342eda72ae0d7e839addd3f7178e63af66e159c2e419c7408c99f41000f8"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
-      "sha256": "4fa59c7f9308d9ae27697eabc0f17aa27f2b5db6c7cb94e93d5f724bfce31c00"
+      "sha256": "f290fcedf8fd508434a89f597d739057b32f59b37abfac2dc9b5a1bc977eacf4"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
@@ -17378,11 +17378,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.module.css",
-      "sha256": "f59391dd1d370988fcb2e2d5dcc70d889e1a2bd8970800cc659bc0670fd11700"
+      "sha256": "f40d4e674dd238720a9ea317018c5de764c6b9945c9e46e322d247d59808f572"
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "sha256": "933b28d469efd714cec64ad24ec3910353170a04e8916cd511638c6ffbcd2d0d"
+      "sha256": "a9659adc12ceb3c37aa27f22a7ab82b95b8bde814f17d1a69054c1cb66b62bba"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
@@ -17550,7 +17550,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "acd7aa4ed9409e017032eaa43dfcf99b31e4e515bd574a37a095a0c33eee342d"
+      "sha256": "1c3c5aca8e2d74d75fc1143a471a86325d9f1c0d6c7e1dab9bac34102289ae99"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -17562,7 +17562,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "e22da9f8dcae24a55598b829df1de449ddd460d43cd2a2baabde7f065d875cb2"
+      "sha256": "d3efaf7b9314b704437854b33437f9c5ee680a3aefa7c92f8fb88802a37d86a7"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
@@ -17822,7 +17822,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "3fb7a4688d109dbf4b0fb2c2155ec6f1f5fa588f71280fa71e39ce26b6b7eca6"
+      "sha256": "92e70fb2cd60e1c90ea0069015c9fa85d222f4be280b3ce5c0df35b2b977dde0"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -17854,7 +17854,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "d9ce5dc786465cd1ed0c64407f4436a499ca363c77974bffa3a7390ffac4e812"
+      "sha256": "c253ddd13117b3725e51d7fd5b1de93db877d3f303a7268de0eeec9707d3e405"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -17886,7 +17886,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/bindingLabels.test.ts",
-      "sha256": "4871b31beb7010063d19b6269c87d075dc7db0d985376b3e205473c2a647c859"
+      "sha256": "f8b3f3b06a39a3c0023351b411f4ca905a344ed8b4c1fbc42339e25d044ffd3d"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-actions.tsx",
@@ -18218,7 +18218,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
-      "sha256": "43731dfca6aba96527d5084ef006ef16953d82cff36315fcfb1517db55a48ebf"
+      "sha256": "07686bb3ef4dfb2149aef4845a5ce5bab12691b3c9cded1da9ce8339205d02de"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.test.tsx",
@@ -18438,7 +18438,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
-      "sha256": "fcc631d81926ff079e0131386f86aa18ac4c197e8683ba5fbc755acf196f3955"
+      "sha256": "078c4cec4fb76d97278fc56c6936009544302943f83c87d7942d07e18e6b7785"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
@@ -18522,7 +18522,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
-      "sha256": "8ff9ee1e03eb28f743a82fdbff0a67c650818abc0ff60e54b294a5aca7907242"
+      "sha256": "2d622bc7639154d6e160386f95945c9f167f46414808b3325b8675fcb4a669a1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sliderCancel.test.tsx",
@@ -33634,6 +33634,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
       "to": "library/ui/apps/hud/lib/useWindowKeyDown.ts",
       "kind": "native:runtime"
     },
@@ -44400,6 +44415,21 @@
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
       "kind": "test:runtime"
     },
     {

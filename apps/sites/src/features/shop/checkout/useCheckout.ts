@@ -13,12 +13,12 @@ import { useCart, useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/s
 import { offerQuote, type CartLine, type PurchaseOffer, type PurchaseState } from "@shop/model/purchase";
 import { PAYMENT_METHODS, type Eligibility, type PaymentMethod, type Session } from "@shop/model/settlement";
 import { outageText } from "@shop/payment/copy";
-import { presentPayment, presentUnpriced, type PaymentPresentation } from "@shop/payment/present";
+import { presentPayment, presentUnpriced, shownRule, type PaymentPresentation } from "@shop/payment/present";
 import { ruleFor } from "@shop/payment/rule";
 import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
-import { useBalance, useManaBalance } from "../credits/hooks";
+import { manaRelayed, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
 import { bindTopUpReturn, stashTopUpReturn } from "../credits/returns";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
@@ -33,7 +33,7 @@ import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import type { ManaWei, UsdCents } from "@shop/model/money";
+import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
 
 /** The blocker of a cart the credit balance does not cover: the summary offers a top-up instead of stating it. */
@@ -77,7 +77,7 @@ function pricedTermsOf(line: CartLine | undefined, offer: PurchaseOffer | null |
   if (!line) return "missing";
   const quote = offer ? offerQuote(offer, method) : null;
   const price = !quote ? "none" : quote.method === "credits" ? `credits:${quote.quoted}` : `mana:${quote.amount}`;
-  const refusal = partitionCart([{ line: { ...line, method }, offer: offer ?? null }], session).refused[0]?.code ?? "sellable";
+  const refusal = partitionCart([{ line: { ...line, method }, offer: offer ?? null }], session, { everyMethod: true }).refused[0]?.code ?? "sellable";
   return [line.quantity, method, price, refusal].join("|");
 }
 
@@ -230,9 +230,16 @@ export function useCheckout(
   const lines = useMemo(() => (heldBack.length ? allLines.filter((l) => !heldBack.includes(l.id)) : allLines), [allLines, heldBack]);
 
   const balanceQuery = useBalance(account);
-  const manaQuery = useManaBalance(session.kind === "web3" ? account : null, settlementChainId());
+  // A web3 wallet's MANA, or a web2 account's: the account that holds MANA is offered it (offersMana).
+  const manaQuery = useManaBalance(session.kind !== "signedOut" ? account : null, settlementChainId());
   const balance = balanceQuery.data;
   const manaBalance = manaQuery.data ?? null;
+  // What decides whether MANA is shown (with the relay off a web2 account is shown none; its lines then ask how to pay).
+  const relayed = manaRelayed(services.gasless);
+  const shownMana = shownManaBalance(session, manaBalance, relayed);
+  // A web2 account's saved MANA choice waits for its MANA read (until then MANA isn't offered to it): the cart is still
+  // checking rather than refusing the line. A read that fails leaves MANA out, and the line asks how to pay.
+  const manaReading = session.kind === "web2" && relayed && manaQuery.isLoading && allLines.some((l) => l.method === "mana");
 
   const source = useOfferSource();
   const fetchOffers = useMemo(() => services.fetchOffers === undefined ? cartOfferFetcher(source, session) : services.fetchOffers, [services.fetchOffers, source, session]);
@@ -259,29 +266,36 @@ export function useCheckout(
     for (const line of lines) {
       const offer = offers[line.id];
       out[line.id] = offer
-        ? presentPayment(offer, session, { creditsBalance: balance?.balanceCents ?? null, manaBalance: manaBalance as ManaWei | null, split, report: () => {} })
+        ? presentPayment(offer, session, { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, split, report: () => {} })
         : unpriced
-          ? presentUnpriced(lineRule(line, session))
+          ? presentUnpriced(shownRule(lineRule(line, session), session, shownMana))
           : null;
     }
     return out;
-  }, [lines, offers, session, balance?.balanceCents, manaBalance, unpriced, split]);
+  }, [lines, offers, session, balance?.balanceCents, shownMana, unpriced, split]);
 
   const partition = useMemo(() => {
     if (lines.length === 0) return null;
     return partitionCart(
       lines.map((line) => ({ line, offer: offers[line.id] ?? null })),
       session,
-      { creditsBalance: balance?.balanceCents ?? null, manaBalance: manaBalance as ManaWei | null, report: () => {} },
+      { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
     );
-  }, [lines, offers, session, balance?.balanceCents, manaBalance]);
+  }, [lines, offers, session, balance?.balanceCents, shownMana]);
 
-  const refusedByLine = useMemo(() => Object.fromEntries((partition?.refused ?? []).map((r) => [r.lineId, r])), [partition]);
+  // While a web2 account's MANA read is pending, a line saved as MANA is refused only because MANA isn't offered yet: the
+  // refusal waits for the read (the cart is checking meanwhile), and every other refusal shows.
+  const refusals = useMemo(
+    () => (partition?.refused ?? []).filter((r) => !(manaReading && r.code === "methodNotAllowed" && r.method === "mana")),
+    [partition, manaReading],
+  );
+  const refusedByLine = useMemo(() => Object.fromEntries(refusals.map((r) => [r.lineId, r])), [refusals]);
 
   const review: ReviewState = useMemo(() => {
     if (allLines.length === 0) return { kind: "empty" };
     if (lines.length === 0) return { kind: "current" };
     if (!fetchOffers) return { kind: "outage", reason: "no-quote-route" };
+    if (manaReading) return { kind: "checking", seenRecently: false };
     switch (revalidation.status) {
       case "idle":
       case "checking":
@@ -293,7 +307,7 @@ export function useCheckout(
       case "current":
         return { kind: "current" };
     }
-  }, [allLines.length, lines.length, fetchOffers, revalidation.status, revalidation.seenRecently, revalidation.changes]);
+  }, [allLines.length, lines.length, fetchOffers, manaReading, revalidation.status, revalidation.seenRecently, revalidation.changes]);
 
   const reviewChanges = useMemo(() => revalidation.changes.filter((c) => c.kind !== "quoteUnavailable"), [revalidation.changes]);
   const quoteOutage = useMemo(() => {
@@ -331,9 +345,17 @@ export function useCheckout(
   }, [attempts]);
   const walletKind = wallet.host?.walletKind ?? null;
 
+  // A MANA group this buyer can't pay. A web3 wallet pays any. Otherwise every line must offer it MANA without asking
+  // for a wallet: a web2 account holding MANA on a credits-eligible Polygon line does; one holding none is shown no MANA,
+  // and a MANA-only line (a bundle, a resale, a line settling with gas) asks for a wallet whatever the account holds.
   const walletNeededKeys = useMemo(
-    () => (session.kind === "web3" ? [] : (partition?.groups ?? []).filter((g) => g.key.method === "mana").map((g) => g.keyId)),
-    [partition, session.kind],
+    () =>
+      session.kind === "web3"
+        ? []
+        : (partition?.groups ?? [])
+            .filter((g) => g.key.method === "mana" && !g.lineIds.every((id) => views[id]?.options.some((o) => o.method === "mana" && o.state.kind !== "walletRequired")))
+            .map((g) => g.keyId),
+    [partition, session.kind, views],
   );
 
   const blocks = useMemo(() => {
@@ -348,7 +370,7 @@ export function useCheckout(
     if (reviewChanges.some((c) => c.kind === "priceChanged")) add("priceChanged", "Prices changed since you added these items. Accept the new prices to continue.");
     if (reviewChanges.some((c) => c.kind !== "priceChanged")) add("itemsChanged", "Some items changed since you added them. See the note on each item.");
     for (const method of quoteOutage) add("quoteOutage", outageText(method, null));
-    const refused = partition?.refused.filter((r) => r.code !== "quoteUnavailable" && r.code !== "offerUnavailable") ?? [];
+    const refused = refusals.filter((r) => r.code !== "quoteUnavailable" && r.code !== "offerUnavailable");
     if (refused.some((r) => r.code === "methodNotAllowed" && r.allowed.length > 0)) add("methodNotAllowed", "Some items can't be paid the way they're set. Choose how to pay for them.");
     if (refused.some((r) => r.code !== "methodNotAllowed" || r.allowed.length === 0)) add("refused", "Some items can't be bought as they are. See the note on each item.");
     if (partition?.creditsShort) add("creditsShort", CREDITS_SHORT);
@@ -360,7 +382,7 @@ export function useCheckout(
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, partition, provider, checkout, running]);
+  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
   const payableGroups = useMemo(() => (partition?.groups ?? []).filter((g) => !walletNeededKeys.includes(g.keyId)), [partition, walletNeededKeys]);
@@ -413,13 +435,15 @@ export function useCheckout(
     [],
   );
 
-  /** What a run needs, for the confirmation `review` (a read that starts nothing takes `NO_REVIEW`). */
+  /** What a run needs, for the confirmation `review` (a read that starts nothing takes `NO_REVIEW`). A web2 account's
+   *  in-app signer would sign a MANA allowance unasked, so it gets the Authorize step a wallet does, as in-world. */
+  const web2 = session.kind === "web2";
   const deps = useCallback(
     (review: ReviewToken): CheckoutDeps | null => {
       const ctx = railContext(review);
-      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current } : null;
+      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, approvalStepAlways: web2 } : null;
     },
-    [railContext, services.cart, requestApproval],
+    [railContext, services.cart, requestApproval, web2],
   );
 
   const settle = useCallback(
@@ -609,7 +633,8 @@ export function useCheckout(
         return;
       }
       const unfinished = state.groups.filter((g) => g.status !== "confirmed" && g.status !== "submitted" && g.status !== "pending");
-      const groups = (partition?.groups ?? []).filter((g) => unfinished.some((u) => u.keyId === g.keyId));
+      // Only groups this buyer can pay, as a fresh confirmation would take (walletNeededKeys).
+      const groups = payableGroups.filter((g) => unfinished.some((u) => u.keyId === g.keyId));
       reviewedCart.current = reviewOf(groups);
       const resolved = groups.length ? ((await settle(groups)) ?? new Map<string, ResolvedLine>()) : new Map<string, ResolvedLine>();
       // A group with a line settlement left out doesn't run (runGroup skips it), so the review keeps only those that do.
@@ -621,7 +646,7 @@ export function useCheckout(
       reviewedCart.current = null;
       setRunning(false);
     }
-  }, [services.cart, deps, partition, settle, finish, canResume, watchInFlight, reviewOf]);
+  }, [services.cart, deps, partition, payableGroups, settle, finish, canResume, watchInFlight, reviewOf]);
 
   const discardCheckout = useCallback(async () => {
     const state = services.cart.getSnapshot().checkout;
