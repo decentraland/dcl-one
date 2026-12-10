@@ -2,10 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { componentModulePaths, isComponentModulePath } from '../component-generation.mjs'
 import { moduleSpecifiers } from '../module-graph.mjs'
+import { childNodes, parseSource, stringValue, type SyntaxNode } from './syntax.js'
 
 const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], {
   cwd: import.meta.dirname
@@ -28,26 +28,32 @@ describe('when the dependency-free import reader scans the tracked Figma tooling
     expect(candidates.length).toBeGreaterThan(50)
   })
 
-  // Every import, re-export and literal dynamic import in the TypeScript syntax tree.
+  // The tree of a tracked module. A file the parser refuses has an empty tree, which would hide every loader.
+  const parsed = (text: string, file: string) => {
+    const { program, errors } = parseSource(file, text)
+    expect(errors).toEqual([])
+    return program
+  }
+
+  const literal = (node: SyntaxNode | null) => {
+    const value = stringValue(node)
+    return value === undefined || node?.type !== 'Literal' ? [] : [value]
+  }
+
+  // Every import, re-export and literal dynamic import in the syntax tree.
   const parsedSpecifiers = (text: string, file: string) => {
     const found: string[] = []
-    const visit = (node: ts.Node) => {
+    const visit = (node: SyntaxNode) => {
       if (
-        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-        node.moduleSpecifier &&
-        ts.isStringLiteral(node.moduleSpecifier)
+        node.type === 'ImportDeclaration' ||
+        node.type === 'ExportNamedDeclaration' ||
+        node.type === 'ExportAllDeclaration' ||
+        node.type === 'ImportExpression'
       )
-        found.push(node.moduleSpecifier.text)
-      else if (
-        ts.isCallExpression(node) &&
-        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        node.arguments[0] &&
-        ts.isStringLiteral(node.arguments[0])
-      )
-        found.push(node.arguments[0].text)
-      ts.forEachChild(node, visit)
+        found.push(...literal(node.source))
+      childNodes(node).forEach(visit)
     }
-    visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true))
+    visit(parsed(text, file))
     return found.sort()
   }
 
@@ -55,23 +61,26 @@ describe('when the dependency-free import reader scans the tracked Figma tooling
   // the callee of an immediate .resolve() call: the loaders the reader must refuse.
   const parsedLoaders = (text: string, file: string) => {
     const found: string[] = []
-    const visit = (node: ts.Node) => {
-      if (ts.isIdentifier(node) && ['require', 'getBuiltinModule'].includes(node.text))
-        found.push(node.text)
-      if (ts.isIdentifier(node) && node.text === 'createRequire') {
-        const call = node.parent
+    const visit = (node: SyntaxNode, ...parents: SyntaxNode[]) => {
+      const name = node.type === 'Identifier' ? node.name : ''
+      if (['require', 'getBuiltinModule'].includes(name)) found.push(name)
+      if (name === 'createRequire') {
+        const [call, member, outer] = parents
         const sanctioned =
-          ts.isImportSpecifier(call) ||
-          (ts.isCallExpression(call) &&
-            call.expression === node &&
-            ts.isPropertyAccessExpression(call.parent) &&
-            call.parent.name.text === 'resolve' &&
-            ts.isCallExpression(call.parent.parent))
-        if (!sanctioned) found.push(node.text)
+          call?.type === 'ImportSpecifier' ||
+          (call?.type === 'CallExpression' &&
+            call.callee === node &&
+            member?.type === 'MemberExpression' &&
+            member.object === call &&
+            !member.computed &&
+            member.property.name === 'resolve' &&
+            outer?.type === 'CallExpression' &&
+            outer.callee === member)
+        if (!sanctioned) found.push(name)
       }
-      ts.forEachChild(node, visit)
+      for (const child of childNodes(node)) visit(child, node, ...parents)
     }
-    visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true))
+    visit(parsed(text, file))
     return found
   }
 
@@ -79,7 +88,7 @@ describe('when the dependency-free import reader scans the tracked Figma tooling
     expect(parsedLoaders(read(file).toString('utf8'), file)).toEqual([])
   })
 
-  it.each(candidates)('should list the same specifiers as the TypeScript parser for %s', (file) => {
+  it.each(candidates)('should list the same specifiers as the syntax tree for %s', (file) => {
     const text = read(file).toString('utf8')
     expect(moduleSpecifiers(text, file, true).sort()).toEqual(parsedSpecifiers(text, file))
   })

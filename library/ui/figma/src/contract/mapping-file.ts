@@ -1,5 +1,6 @@
-import ts from 'typescript'
 import { readFile } from 'node:fs/promises'
+import type { ESTree } from 'rolldown/utils'
+import { childNodes, parseSource, type SyntaxNode } from '../syntax.js'
 import { diagnostic, type Diagnostic } from './diagnostics.js'
 
 // The subset of a Code Connect template (.figma.ts) this MCP reads statically. Templates are never
@@ -183,6 +184,44 @@ function parseLocals(source: string, file: string, issues: Diagnostic[]): Mappin
   return locals
 }
 
+// A text placeholder is written into the example with its HTML entities escaped (`resolve.ts`). That makes it inert
+// as element text and as an ordinary attribute value. It does not where the text is read as code or as a URL: the
+// body of a script or style element, and an attribute that holds a URL, CSS or an event handler.
+const RAW_TEXT_ELEMENT = /^(?:script|style)$/i
+// On a host element the attribute name decides what the browser does with the text, so the refusal there is a
+// boundary: every name that starts with `on`, in any letter case (HTML reads `onclick`, `onClick` and `ONCLICK` as the
+// same handler), and the names that hold a URL or CSS, with the ones React and a router give them (`xlinkHref`, `to`).
+// The URL names are not exhaustive: `cite`, `ping`, `background`, `manifest` and the values of an SVG animation also
+// name a URL.
+const HOST_ACTIVE_ATTRIBUTE =
+  /^(?:on|(?:(?:xlink:?)?href|src|srcset|srcdoc|action|formaction|poster|data|to|style)$)/i
+// On a component of a `figma.tsx` example a prop name catches mistakes and is not a boundary: the component decides
+// what a prop does, and the protections are the entity escaping, the review of the mapping, the consumer's type check,
+// and React, which drops a string given as a handler and a `javascript:` URL. Refused there are the names a component
+// passes on to a host element by convention: `on` followed by a capital, and the URL and CSS props in React's
+// spelling. Every other name (`online`, `onboardingTitle`, `to`, `data`) is a prop like any other.
+const COMPONENT_ACTIVE_PROP =
+  /^(?:on[A-Z]|(?:href|xlinkHref|src|srcSet|srcDoc|action|formAction|poster|style)$)/
+
+function attributeName({ name }: ESTree.JSXAttribute): string {
+  return name.type === 'JSXIdentifier' ? name.name : `${name.namespace.name}:${name.name.name}`
+}
+
+// A capital initial or a member (`Tabs.Item`) names a component. Every other element is a host element, and so is
+// every element of a `figma.code` or `figma.html` example, where the letter case of a tag means nothing.
+function isComponent(kind: string | undefined, element: SyntaxNode | undefined): boolean {
+  if (kind !== 'tsx' || element?.type !== 'JSXOpeningElement') return false
+  const { name } = element
+  return (
+    name.type === 'JSXMemberExpression' ||
+    (name.type === 'JSXIdentifier' && /^[A-Z]/.test(name.name))
+  )
+}
+
+function isActiveAttribute(name: string, component: boolean): boolean {
+  return (component ? COMPONENT_ACTIVE_PROP : HOST_ACTIVE_ATTRIBUTE).test(name)
+}
+
 function parseMappingSource(raw: string, file: string): ParsedMapping {
   const issues: Diagnostic[] = []
   const header = parseHeader(raw)
@@ -198,7 +237,7 @@ function parseMappingSource(raw: string, file: string): ParsedMapping {
     )
   }
 
-  const example = /example:\s*figma\.(?:tsx|code|html)`([\s\S]*?)`/.exec(source)?.[1]
+  const [, kind, example] = /example:\s*figma\.(tsx|code|html)`([\s\S]*?)`/.exec(source) ?? []
   const importsBlock = /imports:\s*\[([\s\S]*?)\]/.exec(source)?.[1]
   const imports = importsBlock
     ? [...importsBlock.matchAll(new RegExp(STRING, 'g'))].map((m) => pick(m[1], m[2])!)
@@ -213,33 +252,72 @@ function parseMappingSource(raw: string, file: string): ParsedMapping {
   const locals = parseLocals(source, file, issues)
   const substitutions = [...(example ?? '').matchAll(/\$\{([^}]+)\}/g)]
   const template = (example ?? '').replace(/\$\{[^}]+\}/g, (match) => 'X'.repeat(match.length))
-  const syntax = ts.createSourceFile(
-    'usage.tsx',
-    template,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX
-  )
-  for (const match of substitutions) {
+  const placed = substitutions.filter((match) => {
     const local = locals.find((item) => item.local === match[1]!.trim())
-    if (!local || (local.kind !== 'text' && local.kind !== 'string')) continue
-    const owner = (node: ts.Node): ts.Node | undefined => {
-      if (node.getStart(syntax) > match.index || node.end < match.index + match[0].length)
-        return undefined
-      return ts.forEachChild(node, owner) ?? node
-    }
-    const node = owner(syntax)
-    if (
-      !node ||
-      !(ts.isJsxText(node) || (ts.isStringLiteral(node) && ts.isJsxAttribute(node.parent)))
+    return local?.kind === 'text' || local?.kind === 'string'
+  })
+  // The example is parsed as written, one expression: a text placeholder is placed only in a tree the parser accepts.
+  const { program, errors } = parseSource('usage.tsx', template)
+  // An attribute whose whole value is a placeholder that is not text (`selected=${selected}`) never parses, and the
+  // parser's message carries no position: the refusal names the attribute instead.
+  const [valueless] = substitutions.flatMap((match) => {
+    const name = /[\w:.-]+=$/.exec(example!.slice(0, match.index))
+    return name && !placed.includes(match) ? [`${name[0]}${match[0]}`] : []
+  })
+  if (placed.length && errors.length)
+    issues.push(
+      diagnostic(
+        'unsupported-construct',
+        `${file}: the example does not parse, so its text placeholders cannot be placed: ${
+          valueless
+            ? `the whole value of \`${valueless}\` is a placeholder that is not text. Write the whole attribute in the enum value (for example \` selected={true}\`) and keep only the placeholder in the example`
+            : errors[0]
+        }`
+      )
     )
-      issues.push(
-        diagnostic(
-          'unsupported-construct',
-          `${file}: text placeholders are supported only in JSX text or quoted attributes, not JavaScript expressions`
+  else
+    for (const match of placed) {
+      // The nodes that hold the placeholder, from the innermost one outwards.
+      const holders = (node: SyntaxNode): SyntaxNode[] => {
+        if (node.start > match.index || node.end < match.index + match[0].length) return []
+        for (const child of childNodes(node)) {
+          const found = holders(child)
+          if (found.length) return [...found, node]
+        }
+        return [node]
+      }
+      const [node, parent, ...ancestors] = holders(program)
+      const attribute = parent?.type === 'JSXAttribute' ? parent : undefined
+      if (
+        !node ||
+        !(
+          node.type === 'JSXText' ||
+          (node.type === 'Literal' && typeof node.value === 'string' && attribute)
         )
       )
-  }
+        issues.push(
+          diagnostic(
+            'unsupported-construct',
+            `${file}: text placeholders are supported only in JSX text or quoted attributes, not JavaScript expressions`
+          )
+        )
+      else if (
+        attribute
+          ? isActiveAttribute(attributeName(attribute), isComponent(kind, ancestors[0]))
+          : [parent, ...ancestors].some(
+              (holder) =>
+                holder?.type === 'JSXElement' &&
+                holder.openingElement.name.type === 'JSXIdentifier' &&
+                RAW_TEXT_ELEMENT.test(holder.openingElement.name.name)
+            )
+      )
+        issues.push(
+          diagnostic(
+            'unsupported-construct',
+            `${file}: text placeholders are not supported in a script or style element, nor in a URL, style or event handler attribute`
+          )
+        )
+    }
   return {
     file,
     header,

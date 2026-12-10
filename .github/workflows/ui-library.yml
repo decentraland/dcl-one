@@ -217,9 +217,9 @@ jobs:
           # A main build stays the receipt for its gallery bytes until the gallery changes again
           # (tooling/ui-gallery-receipt.py), so it is kept longer.
           retention-days: ${{ github.event_name == 'push' && 90 || 14 }}
-      # The gallery's HUD canvas compiles the Explorer HUD, checked under the profile and the TypeScript 7 its hosts
-      # use. Last, and run whatever check failed before it, so a type error here hides no other one; not after a
-      # failed install, which leaves nothing to check with.
+      # The gallery's HUD canvas compiles the Explorer HUD, checked under the profile its hosts use. Last, and run
+      # whatever check failed before it, so a type error here hides no other one; not after a failed install, which
+      # leaves nothing to check with.
       - name: Type-check the gallery's HUD canvas
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: node node_modules/typescript-7/bin/tsc -p gallery/tsconfig.hud.json
+        run: pnpm exec tsc -p gallery/tsconfig.hud.json

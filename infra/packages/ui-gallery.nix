@@ -14,7 +14,7 @@ let
     pnpm = pnpm';
     src = depsSrc;
     fetcherVersion = 4;
-    hash = "sha256-AjE4ZbyjzgdodInsh+EOV02/U3E+HhJHIDuCAjCPMZw=";
+    hash = "sha256-SDoTa1iPBbmD5pj9T/Oqv8qNrakhI997BsaJDHqjnr8=";
   };
   # A changed lockfile renames the fixed-output derivation, so a stale hash fails instead of reusing old modules.
   pnpmDepsKey = builtins.substring 0 12

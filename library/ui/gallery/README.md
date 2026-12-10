@@ -32,7 +32,7 @@ pnpm review                                          # optional: the Figma refer
 pnpm review:build --base ./ && pnpm exec vite build --config gallery/vite.config.ts
 node gallery/scripts/check-build.mjs figma/review/review-dist [--prefix /nested/prefix/]
 pnpm exec vite build --config gallery/vite.config.ts --mode hosted && node gallery/scripts/check-build.mjs gallery/dist --hosted
-pnpm exec tsc -p gallery/tsconfig.json && node node_modules/typescript-7/bin/tsc -p gallery/tsconfig.hud.json
+pnpm exec tsc -p gallery/tsconfig.json && pnpm exec tsc -p gallery/tsconfig.hud.json
 ```
 
 `--mode hosted` builds the gallery alone into `gallery/dist`, without the Figma reference: the build Sites serves and pull request previews publish.

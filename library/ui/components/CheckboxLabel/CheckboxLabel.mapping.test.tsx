@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { createElement } from 'react'
 import { render, screen } from '@testing-library/react'
-import ts from 'typescript'
+import { transformSync } from 'rolldown/utils'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { CheckboxLabel } from './CheckboxLabel'
 
@@ -32,9 +32,9 @@ async function usageFor(position: 'End' | 'Start') {
 
 // Renders the resolver's usage as written, with the caller's help text in scope.
 function renderUsage(usage: string, help: string) {
-  const code = ts.transpileModule(`const element = (${usage})`, {
-    compilerOptions: { jsx: ts.JsxEmit.React, jsxFactory: 'createElement' }
-  }).outputText
+  const { code } = transformSync('usage.tsx', `const element = (${usage})`, {
+    jsx: { runtime: 'classic', pragma: 'createElement' }
+  })
   const element = new Function('createElement', 'CheckboxLabel', 'help', `${code}\nreturn element`)(
     createElement,
     CheckboxLabel,

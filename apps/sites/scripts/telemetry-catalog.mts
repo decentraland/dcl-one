@@ -1,25 +1,48 @@
-import ts from "typescript6";
+// The compiler's API for scripts. The package names these entry points `unstable`: they can change in any
+// release, so `typescript` is pinned to an exact version and this script is the only file that imports them.
+import * as ts from "typescript/unstable/ast";
+import {
+  API,
+  isNumberLiteralType,
+  isStringLiteralType,
+  isUnionType,
+  SignatureKind,
+  SymbolFlags,
+  TypeFlags,
+  type Checker,
+  type Signature,
+  type Type,
+} from "typescript/unstable/sync";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Node } from "oxc-parser";
+import { runAsCommand } from "./run-as-command.mts";
+import { ParseError, forEachChild, parseProgram } from "./syntax-tree.mts";
 
 const SITES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const APP = path.join(SITES, "src");
-const CORE = path.join(APP, "core");
-const EVENTS_DIR = path.join(CORE, "lib", "telemetry", "events");
-const EVENTS_ENTRY = path.join(CORE, "lib", "telemetry", "events.ts");
-const TRACK_FILE = path.join(CORE, "lib", "telemetry", "track.ts");
-const CONTRACT_PATH = path.join(CORE, "lib", "telemetry", "telemetry-contract.json");
 
-const mode = process.argv.includes("--check")
-  ? "check"
-  : process.argv.includes("--draft")
-    ? "draft"
-    : process.argv.includes("--write")
-      ? "write"
-      : process.argv.includes("--contract")
-        ? "contract"
-        : "report";
+/** The files of an app that the script reads and writes, from the directory that holds its tsconfig.json. */
+export type Layout = {
+  root: string;
+  app: string;
+  eventsDir: string;
+  eventsEntry: string;
+  trackFile: string;
+  contractPath: string;
+};
+
+export function layoutOf(root: string): Layout {
+  const telemetry = path.join(root, "src", "core", "lib", "telemetry");
+  return {
+    root,
+    app: path.join(root, "src"),
+    eventsDir: path.join(telemetry, "events"),
+    eventsEntry: path.join(telemetry, "events.ts"),
+    trackFile: path.join(telemetry, "track.ts"),
+    contractPath: path.join(telemetry, "telemetry-contract.json"),
+  };
+}
 
 type Surface = [slug: string, typeName: string, match: RegExp];
 
@@ -37,39 +60,100 @@ type Shape = { loose: boolean; props: PropInfo[] };
 type PropAcc = { types: Set<string>; present: number; optional: boolean };
 type EventEntry = { props: Map<string, PropAcc>; sites: string[]; shapeCount: number };
 type DynamicEntry = { site: string; callee: string; argType?: string };
-type HarvestResult = { events: Map<string, EventEntry>; dynamic: DynamicEntry[] };
+export type HarvestResult = { events: Map<string, EventEntry>; dynamic: DynamicEntry[] };
 
-function isTrackContextParam(checker: ts.TypeChecker, sig: ts.Signature, index: number): boolean {
-  const p = sig.parameters[index];
+/** The app's source files and the type checker they are bound to. */
+export type CheckedSources = { checker: Checker; sources: ts.SourceFile[] };
+
+/**
+ * An answer of the type checker that the API declares as possibly absent. An absent one is an error that names
+ * the call: a call skipped for it would read as "not a track call", and the catalog check would pass without it.
+ */
+function answered<T>(answer: T | undefined, question: string, site: string): T {
+  if (answer === undefined) throw new Error(`${site}: the type checker gave no ${question}`);
+  return answer;
+}
+
+function isTrackContextParam(checker: Checker, sig: Signature, index: number, site: string): boolean {
+  const p = sig.getParameters()[index];
   if (!p) return false;
-  const decl = p.valueDeclaration ?? p.declarations?.[0];
-  if (!decl) return false;
-  const t = checker.getTypeOfSymbolAtLocation(p, decl);
+  // The type comes from the symbol: its declaration can be in a file outside src/, which is never fetched.
+  const t = answered(checker.getTypeOfSymbol(p), `type for parameter ${index + 1} of the callee`, site);
   return checker.typeToString(t) === "TrackContext";
 }
 
-function loadProgram(): ts.Program {
-  const configPath = path.join(SITES, "tsconfig.json");
-  const host: ts.ParseConfigFileHost = {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic: (d: ts.Diagnostic) => {
-      throw new Error(ts.flattenDiagnosticMessageText(d.messageText, "\n"));
-    },
-  };
-  const parsed = ts.getParsedCommandLineOfConfigFile(configPath, {}, host);
-  if (!parsed) throw new Error(`failed to parse ${configPath}`);
-  return ts.createProgram({
-    rootNames: parsed.fileNames,
-    options: parsed.options,
-  });
+/** `typeToString` takes the checker's type-format flags as a number; bit 0 prints a long type in full. */
+const NO_TRUNCATION = 1;
+
+/**
+ * TypeScript 7.0.2: the compiler process panics ("slice bounds out of range") when it sends a file in which a
+ * numeric literal ends nearer to the start of the file than its normalized text is long. `const WEI = 1e18;`
+ * on the first line does: the literal is sent as 1000000000000000000. Spaces before the first line move the
+ * literal and change neither a type nor a line number, so the compiler reads a file that fails behind them.
+ * Only the files under src/ are fetched from the compiler, here, so only they can need it.
+ */
+const PADDING = " ".repeat(32);
+
+/** That panic, as the API throws it: the message is the compiler's stack trace. */
+function isNumericLiteralPanic(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.startsWith("panic: runtime error: slice bounds out of range") &&
+    error.message.includes("recordExtendedData_NumericLiteral")
+  );
 }
 
-/** `page()` and `identify()` in telemetry/track.ts: they take a TrackContext but send no event. */
-function isPageOrIdentify(sig: ts.Signature): boolean {
-  const decl = sig.getDeclaration();
+/**
+ * The app's source files, parsed and bound to a type checker. The compiler is the child process `api` owns; it
+ * reads the text of a file in `padded` from there, and is told of each file added to it.
+ */
+export function loadProgram(api: API, padded: Map<string, string>, at: Layout): CheckedSources {
+  const configPath = path.join(at.root, "tsconfig.json");
+  let changed: string[] = [];
+  for (;;) {
+    const snapshot = api.updateSnapshot({
+      openProjects: [configPath],
+      ...(changed.length > 0 ? { fileChanges: { changed } } : {}),
+    });
+    const project = snapshot.getProject(configPath);
+    if (!project) throw new Error(`failed to open ${configPath}`);
+    const sources: ts.SourceFile[] = [];
+    changed = [];
+    for (const file of project.program.getSourceFileNames()) {
+      if (!file.startsWith(at.app + path.sep)) continue;
+      let source: ts.SourceFile | undefined;
+      try {
+        source = project.program.getSourceFile(file);
+      } catch (error) {
+        if (padded.has(file) || !isNumericLiteralPanic(error)) throw error;
+        padded.set(file, PADDING + fs.readFileSync(file, "utf8"));
+        changed.push(file);
+        continue;
+      }
+      if (!source) throw new Error(`the program lists ${file} but the compiler has no source file for it`);
+      sources.push(source);
+    }
+    if (changed.length === 0) {
+      // On stderr, so a run shows whether the workaround still fires.
+      for (const file of padded.keys()) {
+        console.error(`telemetry-catalog: padded ${path.relative(at.root, file)} for the TypeScript 7.0.2 numeric literal panic`);
+      }
+      return { checker: project.checker, sources };
+    }
+    snapshot.dispose();
+  }
+}
+
+/**
+ * `page()` and `identify()` in telemetry/track.ts: they take a TrackContext but send no event. Resolving a
+ * declaration fetches its file, so only a declaration in track.ts, which is loaded, is resolved.
+ */
+function isPageOrIdentify(sig: Signature, track: ts.SourceFile): boolean {
+  const handle = sig.declaration;
+  if (!handle || handle.kind !== ts.SyntaxKind.FunctionDeclaration || handle.path !== track.path) return false;
+  const decl = handle.resolve();
   if (!decl || !ts.isFunctionDeclaration(decl) || !decl.name) return false;
-  if (decl.name.text !== "page" && decl.name.text !== "identify") return false;
-  return decl.getSourceFile().fileName === TRACK_FILE;
+  return decl.name.text === "page" || decl.name.text === "identify";
 }
 
 function calleeName(node: ts.CallExpression): string | null {
@@ -79,11 +163,10 @@ function calleeName(node: ts.CallExpression): string | null {
   return null;
 }
 
-function isForwardedParam(checker: ts.TypeChecker, expr: ts.Expression): boolean {
+function isForwardedParam(checker: Checker, expr: ts.Expression): boolean {
   if (!ts.isIdentifier(expr)) return false;
   const sym = checker.getSymbolAtLocation(expr);
-  const decl = sym?.valueDeclaration;
-  return !!decl && ts.isParameter(decl);
+  return sym?.valueDeclaration?.kind === ts.SyntaxKind.Parameter;
 }
 
 function isCastExpr(expr: ts.Expression): boolean {
@@ -91,18 +174,18 @@ function isCastExpr(expr: ts.Expression): boolean {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   return (
     ts.isAsExpression(e) ||
-    ts.isTypeAssertionExpression(e) ||
+    ts.isTypeAssertion(e) ||
     ts.isSatisfiesExpression(e)
   );
 }
 
-function stringLiterals(checker: ts.TypeChecker, expr: ts.Expression): string[] | null {
-  const t = checker.getTypeAtLocation(expr);
-  if (t.isStringLiteral()) return [t.value];
-  if (t.isUnion()) {
+function stringLiterals(checker: Checker, expr: ts.Expression, site: string): string[] | null {
+  const t = answered(checker.getTypeAtLocation(expr), "type for the event name", site);
+  if (isStringLiteralType(t)) return [t.value];
+  if (isUnionType(t)) {
     const out: string[] = [];
-    for (const m of t.types) {
-      if (!m.isStringLiteral()) return null;
+    for (const m of t.getTypes()) {
+      if (!isStringLiteralType(m)) return null;
       out.push(m.value);
     }
     return out;
@@ -110,38 +193,92 @@ function stringLiterals(checker: ts.TypeChecker, expr: ts.Expression): string[] 
   return null;
 }
 
-function typeText(checker: ts.TypeChecker, t: ts.Type): string {
-  if (t.isUnion()) {
-    const parts = t.types.map((m) => typeText(checker, m));
-    return [...new Set(parts)].join(" | ");
-  }
-  if (t.isStringLiteral()) return JSON.stringify(t.value);
-  if (t.isNumberLiteral()) return String(t.value);
-  if (t.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(t);
-  return checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation);
+/**
+ * A type the compiler printed, with the members of every union in it sorted: in an array, a tuple, a type
+ * argument, a property of an object type, at any depth. The text is parsed as a type, and each union in the tree
+ * is written again from its members.
+ */
+export function withSortedUnions(printed: string): string {
+  if (!printed.includes("|")) return printed;
+  const text = `type Printed = ${printed};`;
+  const [alias, ...rest] = parseProgram("printed-type.ts", text).body;
+  if (alias?.type !== "TSTypeAliasDeclaration" || rest.length > 0) throw new ParseError(`not one type: ${printed}`);
+  const sorted = (node: Node): string => {
+    if (node.type === "TSUnionType") {
+      // The members are all of the union's text but the bars: a parenthesized member is a node with its parentheses.
+      const between = node.types.slice(1).map((member, i) => text.slice(node.types[i]!.end, member.start));
+      if (node.types[0]!.start !== node.start || node.types.at(-1)!.end !== node.end || !between.every((bar) => bar.trim() === "|")) {
+        throw new ParseError(`a union with text outside its members: ${text.slice(node.start, node.end)}`);
+      }
+      return [...new Set(node.types.map(sorted))].sort().join(" | ");
+    }
+    const children: Node[] = [];
+    forEachChild(node, (child) => {
+      // A shorthand property (`{ a }` in a destructured parameter) has its one name as key and as value.
+      if (node.type === "Property" && node.shorthand && child === node.key) return;
+      children.push(child);
+    });
+    let out = "";
+    let at = node.start;
+    for (const child of children.sort((a, b) => a.start - b.start)) {
+      if (child.start < at) throw new ParseError(`overlapping nodes in ${text.slice(node.start, node.end)}`);
+      out += text.slice(at, child.start) + sorted(child);
+      at = child.end;
+    }
+    return out + text.slice(at, node.end);
+  };
+  return sorted(alias.typeAnnotation);
 }
 
-function propsShape(checker: ts.TypeChecker, expr: ts.Node): Shape {
-  const t = checker.getWidenedType(checker.getTypeAtLocation(expr));
+/**
+ * A type as the catalog prints it. The members of every union are sorted, here for the type itself and in
+ * `withSortedUnions` for the unions inside what the compiler prints, so the catalog does not follow the order
+ * a compiler holds them in.
+ */
+function typeText(checker: Checker, t: Type, site: string): string {
+  if (isUnionType(t)) {
+    const parts = t.getTypes().map((m) => typeText(checker, m, site));
+    return [...new Set(parts)].sort().join(" | ");
+  }
+  if (isStringLiteralType(t)) return JSON.stringify(t.value);
+  if (isNumberLiteralType(t)) return String(t.value);
+  if (t.flags & TypeFlags.BooleanLiteral) return checker.typeToString(t);
+  const printed = checker.typeToString(t, undefined, NO_TRUNCATION);
+  try {
+    return withSortedUnions(printed);
+  } catch (error) {
+    if (!(error instanceof ParseError)) throw error;
+    throw new Error(`${site}: cannot sort the unions of a type as the compiler prints it (${error.message}): ${printed}`);
+  }
+}
+
+function propsShape(checker: Checker, expr: ts.Node, site: string): Shape {
+  const located = answered(checker.getTypeAtLocation(expr), "type for the event properties", site);
+  const t = answered(checker.getWidenedType(located), "widened type for the event properties", site);
   if (checker.getIndexInfosOfType(t).length > 0) return { loose: true, props: [] };
   const props: PropInfo[] = [];
   for (const p of checker.getPropertiesOfType(t)) {
-    const pt = checker.getWidenedType(checker.getTypeOfSymbolAtLocation(p, expr));
+    const pt = answered(
+      checker.getWidenedType(checker.getTypeOfSymbolAtLocation(p, expr)),
+      `widened type for the property ${p.name}`,
+      site,
+    );
     props.push({
-      name: p.getName(),
-      type: typeText(checker, pt),
-      optional: !!(p.flags & ts.SymbolFlags.Optional),
+      name: p.name,
+      type: typeText(checker, pt, site),
+      optional: !!(p.flags & SymbolFlags.Optional),
     });
   }
   return { loose: false, props };
 }
 
-function harvest(program: ts.Program): HarvestResult {
-  const checker = program.getTypeChecker();
+export function harvest({ checker, sources }: CheckedSources, at: Layout): HarvestResult {
   const events = new Map<string, EventEntry>();
   const dynamic: DynamicEntry[] = [];
+  const track = sources.find((sf) => sf.fileName === at.trackFile);
+  if (!track) throw new Error(`${at.trackFile} is not in the program`);
 
-  const record = (names: string[], shape: Shape | null | undefined, site: string): void => {
+  const record = (names: string[], shape: Shape | undefined, site: string): void => {
     for (const name of names) {
       let entry = events.get(name);
       if (!entry) {
@@ -164,35 +301,34 @@ function harvest(program: ts.Program): HarvestResult {
     }
   };
 
-  for (const sf of program.getSourceFiles()) {
+  for (const sf of sources) {
     const file = sf.fileName;
-    if (!file.startsWith(APP + path.sep)) continue;
     if (/\.test\.tsx?$/.test(file)) continue;
-    if (file.startsWith(EVENTS_DIR + path.sep) || file === EVENTS_ENTRY) continue;
-    const rel = path.relative(SITES, file);
+    if (file.startsWith(at.eventsDir + path.sep) || file === at.eventsEntry) continue;
+    const rel = path.relative(at.root, file);
 
     const visit = (node: ts.Node): void => {
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
       if (!ts.isCallExpression(node)) return;
       const name = calleeName(node);
       if (!name) return;
-      const sigType = checker.getTypeAtLocation(node.expression);
-      const sigs = sigType.getCallSignatures();
-      if (sigs.length !== 1) return;
-      const sig = sigs[0]!;
       const { line } = sf.getLineAndCharacterOfPosition(node.getStart());
       const site = `${rel}:${line + 1}`;
+      const sigType = answered(checker.getTypeAtLocation(node.expression), "type for the callee", site);
+      const sigs = checker.getSignaturesOfType(sigType, SignatureKind.Call);
+      if (sigs.length !== 1) return;
+      const sig = sigs[0]!;
 
-      if (sig.parameters.length < 3 || !isTrackContextParam(checker, sig, 2)) return;
+      if (sig.parameters.length < 3 || !isTrackContextParam(checker, sig, 2, site)) return;
       // A Segment page name or an identified user id is not an event of the contract.
-      if (isPageOrIdentify(sig)) return;
+      if (isPageOrIdentify(sig, track)) return;
       if (isForwardedParam(checker, node.arguments[0]!)) return;
       const names =
         node.arguments[0] &&
         !isCastExpr(node.arguments[0]) &&
-        stringLiterals(checker, node.arguments[0]);
+        stringLiterals(checker, node.arguments[0], site);
       if (names && name === "trackCreatorFunnel") {
-        const shape = node.arguments[1] && propsShape(checker, node.arguments[1]);
+        const shape = node.arguments[1] && propsShape(checker, node.arguments[1], site);
         if (shape && !shape.loose) {
           shape.props.push({ name: "funnel_step", type: "number", optional: false });
         }
@@ -200,13 +336,12 @@ function harvest(program: ts.Program): HarvestResult {
         return;
       }
       if (!names) {
-        const t = node.arguments[0]
-          ? checker.typeToString(checker.getTypeAtLocation(node.arguments[0]))
-          : "?";
+        const first = node.arguments[0];
+        const t = first ? checker.typeToString(answered(checker.getTypeAtLocation(first), "type for the event name", site)) : "?";
         dynamic.push({ site, callee: name, argType: t });
         return;
       }
-      const shape = node.arguments[1] && propsShape(checker, node.arguments[1]);
+      const shape = node.arguments[1] && propsShape(checker, node.arguments[1], site);
       record(names, shape, site);
     };
     visit(sf);
@@ -297,20 +432,20 @@ function eventEntryLines(name: string, entry: EventEntry, indent: string): strin
   return lines;
 }
 
-function write({ events }: HarvestResult): void {
+function write({ events }: HarvestResult, at: Layout): void {
   const grouped = new Map<string, string[]>(SURFACES.map(([slug]) => [slug, []]));
   for (const name of [...events.keys()].sort()) {
     const found = SURFACES.find(([, , re]) => re.test(name))!;
     grouped.get(found[0])!.push(name);
   }
-  fs.mkdirSync(EVENTS_DIR, { recursive: true });
+  fs.mkdirSync(at.eventsDir, { recursive: true });
   for (const [slug, typeName] of SURFACES) {
     const lines = [`export type ${typeName} = {`];
     for (const name of grouped.get(slug)!) {
       lines.push(...eventEntryLines(name, events.get(name)!, "  "));
     }
     lines.push("};");
-    fs.writeFileSync(path.join(EVENTS_DIR, `${slug}.ts`), lines.join("\n") + "\n");
+    fs.writeFileSync(path.join(at.eventsDir, `${slug}.ts`), lines.join("\n") + "\n");
     console.log(`wrote events/${slug}.ts (${grouped.get(slug)!.length} events)`);
   }
   const entry: string[] = [];
@@ -323,22 +458,22 @@ function write({ events }: HarvestResult): void {
   );
   entry.push("");
   entry.push("export type TelemetryEventName = keyof TelemetryEvents;");
-  fs.writeFileSync(EVENTS_ENTRY, entry.join("\n") + "\n");
+  fs.writeFileSync(at.eventsEntry, entry.join("\n") + "\n");
   console.log(`wrote events.ts (${events.size} events)`);
 }
 
-function catalogKeys(program: ts.Program): Set<string> {
+export function catalogKeys({ sources }: CheckedSources, at: Layout): Set<string> {
   const keys = new Set<string>();
-  for (const sf of program.getSourceFiles()) {
+  for (const sf of sources) {
     const file = sf.fileName;
-    if (file !== EVENTS_ENTRY && !file.startsWith(EVENTS_DIR + path.sep)) continue;
+    if (file !== at.eventsEntry && !file.startsWith(at.eventsDir + path.sep)) continue;
     const visit = (node: ts.Node): void => {
-      ts.forEachChild(node, visit);
+      node.forEachChild(visit);
       if (!ts.isTypeAliasDeclaration(node) || !/Events$/.test(node.name.text)) return;
       const collect = (typeNode: ts.TypeNode): void => {
         if (ts.isTypeLiteralNode(typeNode)) {
           for (const m of typeNode.members) {
-            if (!ts.isPropertySignature(m) || !m.name) continue;
+            if (!ts.isPropertySignatureDeclaration(m) || !m.name) continue;
             if (ts.isStringLiteral(m.name) || ts.isIdentifier(m.name)) {
               keys.add(m.name.text);
             }
@@ -354,8 +489,7 @@ function catalogKeys(program: ts.Program): Set<string> {
   return keys;
 }
 
-function check(program: ts.Program, { events, dynamic }: HarvestResult): number {
-  const cataloged = catalogKeys(program);
+function check(cataloged: Set<string>, { events, dynamic }: HarvestResult): number {
   const used = new Set(events.keys());
   const missing = [...used].filter((k) => !cataloged.has(k)).sort();
   const stale = [...cataloged].filter((k) => !used.has(k)).sort();
@@ -457,16 +591,16 @@ function contractJson(data: HarvestResult): string {
   return JSON.stringify(buildContract(data), null, 2) + "\n";
 }
 
-function contractWrite(data: HarvestResult): void {
-  fs.writeFileSync(CONTRACT_PATH, contractJson(data));
+function contractWrite(data: HarvestResult, at: Layout): void {
+  fs.writeFileSync(at.contractPath, contractJson(data));
   console.log(
-    `wrote ${path.relative(SITES, CONTRACT_PATH)} (${data.events.size} events)`,
+    `wrote ${path.relative(at.root, at.contractPath)} (${data.events.size} events)`,
   );
 }
 
-function contractCheck(data: HarvestResult): number {
+function contractCheck(data: HarvestResult, at: Layout): number {
   const want = contractJson(data);
-  const have = fs.existsSync(CONTRACT_PATH) ? fs.readFileSync(CONTRACT_PATH, "utf8") : "";
+  const have = fs.existsSync(at.contractPath) ? fs.readFileSync(at.contractPath, "utf8") : "";
   if (want === have) {
     console.log(`telemetry contract in sync: ${data.events.size} events`);
     return 0;
@@ -477,16 +611,53 @@ function contractCheck(data: HarvestResult): number {
   return 1;
 }
 
-const program = loadProgram();
-const data = harvest(program);
-if (mode === "report") report(data);
-else if (mode === "draft") draft(data);
-else if (mode === "write") {
-  write(data);
-  contractWrite(data);
-} else if (mode === "contract") contractWrite(data);
-else {
-  const nameStatus = check(program, data);
-  const contractStatus = contractCheck(data);
-  process.exit(nameStatus || contractStatus);
+/**
+ * Runs `read` with a compiler process for the project in `root`, and closes the API once `read` has returned.
+ * An error of `read` leaves as it is, with the API open: `close` sends requests to the process first, and when
+ * the process has died those fail and would be thrown in place of the first error. The package stops a process
+ * left open: it does not keep the event loop alive, and it is killed when this process exits.
+ */
+export function withCompiler<T>(root: string, read: (api: API, padded: Map<string, string>) => T): T {
+  const padded = new Map<string, string>();
+  // The compiler asks `readFile` for the text of each file; `undefined` makes it read the file from the disk.
+  const api = new API({ cwd: root, fs: { readFile: (file) => padded.get(file) } });
+  const result = read(api, padded);
+  api.close();
+  return result;
 }
+
+/** The track calls of an app and the events its catalog lists. */
+export function readApp(at: Layout): { data: HarvestResult; cataloged: Set<string> } {
+  return withCompiler(at.root, (api, padded) => {
+    const program = loadProgram(api, padded, at);
+    return { data: harvest(program, at), cataloged: catalogKeys(program, at) };
+  });
+}
+
+function main(): void {
+  const mode = process.argv.includes("--check")
+    ? "check"
+    : process.argv.includes("--draft")
+      ? "draft"
+      : process.argv.includes("--write")
+        ? "write"
+        : process.argv.includes("--contract")
+          ? "contract"
+          : "report";
+  const at = layoutOf(SITES);
+  const { data, cataloged } = readApp(at);
+  if (mode === "report") report(data);
+  else if (mode === "draft") draft(data);
+  else if (mode === "write") {
+    write(data, at);
+    contractWrite(data, at);
+  } else if (mode === "contract") contractWrite(data, at);
+  else {
+    const nameStatus = check(cataloged, data);
+    const contractStatus = contractCheck(data, at);
+    process.exit(nameStatus || contractStatus);
+  }
+}
+
+// A test imports the functions without reading the app.
+if (runAsCommand(import.meta.url)) main();

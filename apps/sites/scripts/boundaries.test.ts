@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript6";
 import { describe, expect, it } from "vitest";
+import type { Node } from "oxc-parser";
+import { codeWithoutComments, forEachChild, parseSource, stringValue } from "./syntax-tree.mts";
 
 const SITES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(SITES, "src");
@@ -92,6 +93,63 @@ function importViolations(): { key: string; message: string }[] {
   return out;
 }
 
+// A layer's directory as code names it: path segments side by side (`"src", "data"`) or one slashed path.
+const roots = layers.map((l) => {
+  const segs = path.relative(SITES, l.absRoot).split(path.sep);
+  return {
+    layer: l,
+    segs,
+    slash: new RegExp(`(?:^|[^A-Za-z0-9_./-])${segs.join("/")}(?:/|["'\`\\s)]|$)`),
+  };
+});
+
+/**
+ * The items a node lists side by side, where path segments are written: the arguments of a call or a `new`, the
+ * elements of an array, a sequence, and their two forms in types, the elements of a tuple type and type arguments.
+ *
+ * Left out on purpose:
+ * - a pair written inside the text of a string or a template (`'join("src", "data")'`): that text is another
+ *   program's source, and a path this file reads from there is found by its slashed form;
+ * - items that are not side by side as values: the members of a union, named tuple members, the values of an
+ *   object or an enum, and a segment in parentheses or under a cast.
+ */
+function listedItems(node: Node): readonly (Node | null)[] {
+  if (node.type === "CallExpression" || node.type === "NewExpression") return node.arguments;
+  if (node.type === "ArrayExpression") return node.elements;
+  if (node.type === "SequenceExpression") return node.expressions;
+  if (node.type === "TSTupleType") return node.elementTypes;
+  if (node.type === "TSTypeParameterInstantiation") return node.params;
+  return [];
+}
+
+/** The string an item stands for: a string literal, a template with no substitution, or the type of one. */
+function segmentValue(item: Node | null): string | null {
+  if (!item) return null;
+  return stringValue(item.type === "TSLiteralType" ? item.literal : item);
+}
+
+/**
+ * The layers whose directory a file's code names. Segments are compared by value, so the quotes do not matter
+ * and a template with no substitution counts as a string. Comments are not code: source attribution comments
+ * can mention paths from other repositories.
+ */
+function namedLayerRoots(file: string, src: string): string[] {
+  const { program, comments } = parseSource(file, src);
+  const code = codeWithoutComments(src, comments);
+  const runs = new Set<string>();
+  const visit = (node: Node): void => {
+    const values = listedItems(node).map(segmentValue);
+    for (const r of roots) {
+      for (let i = 0; i + r.segs.length <= values.length; i++) {
+        if (r.segs.every((seg, k) => values[i + k] === seg)) runs.add(r.layer.name);
+      }
+    }
+    forEachChild(node, visit);
+  };
+  visit(program);
+  return roots.filter((r) => runs.has(r.layer.name) || r.slash.test(code)).map((r) => r.layer.name);
+}
+
 describe("layer boundaries", () => {
   it("every layer directory exists and the rules form the intended layering", () => {
     expect(rules).toEqual({
@@ -139,35 +197,51 @@ describe("layer boundaries", () => {
     expect(violations).toEqual([]);
   });
 
-  // Parses and prints every source file; on CI runners this passes the 5 s default.
+  // Parses every source file; on CI runners this passes the 5 s default.
   it("cross-layer filesystem coupling stays within the pinned inventory", () => {
-    const roots = layers.map((l) => {
-      const segs = path.relative(SITES, l.absRoot).split(path.sep);
-      return {
-        layer: l,
-        joined: segs.map((s) => JSON.stringify(s)).join(","),
-        slash: new RegExp(`(?:^|[^A-Za-z0-9_./-])${segs.join("/")}(?:/|["'\`\\s)]|$)`),
-      };
-    });
     const found: string[] = [];
     for (const l of layers) {
       const allowed = new Set(l.mayImport);
       for (const file of walk(l.absRoot)) {
-        const src = fs.readFileSync(file, "utf8");
-        // Source attribution comments can mention paths from other repositories.
-        const syntax = ts.createSourceFile(file, src, ts.ScriptTarget.Latest);
-        const code = ts.createPrinter({ removeComments: true }).printFile(syntax);
-        const dense = code.replace(/\s+/g, "");
-        for (const r of roots) {
-          if (r.layer.name === l.name || allowed.has(r.layer.name)) continue;
-          if (dense.includes(r.joined) || r.slash.test(code)) {
-            found.push(`${rel(file)} -> ${r.layer.name}`);
-          }
+        for (const name of namedLayerRoots(file, fs.readFileSync(file, "utf8"))) {
+          if (name === l.name || allowed.has(name)) continue;
+          found.push(`${rel(file)} -> ${name}`);
         }
       }
     }
     expect(found.sort()).toEqual([]);
   }, 30_000);
+
+  it("finds a layer directory named in code, however the segments are quoted", () => {
+    const named = (code: string) => namedLayerRoots("fixture.ts", code);
+    expect(named(`path.join(root, "src", "data");`)).toEqual(["data"]);
+    expect(named(`path.join(root, 'src', 'data');`)).toEqual(["data"]);
+    expect(named("path.join(root, `src`, `data`);")).toEqual(["data"]);
+    expect(named(`const parts = [ 'src' , "features", name ];`)).toEqual(["features"]);
+    expect(named(`new URL("src/pages/index.tsx", base); read('src/routes');`)).toEqual(["pages", "routes"]);
+  });
+
+  it("finds a layer directory named by a tuple type or by type arguments", () => {
+    const named = (code: string) => namedLayerRoots("fixture.ts", code);
+    expect(named(`type Root = [string, "src", 'data'];`)).toEqual(["data"]);
+    expect(named("const parts: readonly [`src`, `features`] = pair;")).toEqual(["features"]);
+    expect(named(`type Root = Join<"src", "pages">;`)).toEqual(["pages"]);
+    expect(named(`const root = join<'src', 'routes'>(); new Root<"src", "core">();`)).toEqual(["core", "routes"]);
+  });
+
+  it("does not take a union, named tuple members, an object type or the text of a string for a layer directory", () => {
+    const named = (code: string) => namedLayerRoots("fixture.ts", code);
+    expect(named(`type A = "src" | "data"; type B = [a: "src", b: "data"]; type C = { a: "src", b: "data" };`)).toEqual([]);
+    expect(named(`type D = [("src"), "data"]; type E = Join<"src", string, "data">;`)).toEqual([]);
+    expect(named(`const text = 'join("src", "data")'; const more = \`[\${a}, "src", "data"]\`;`)).toEqual([]);
+  });
+
+  it("does not take a comment, a split pair or a substituted template for a layer directory", () => {
+    const named = (code: string) => namedLayerRoots("fixture.ts", code);
+    expect(named(`// path.join(root, "src", "data")\n/* 'src/core/x' */ export {};`)).toEqual([]);
+    expect(named(`path.join("src", name, "data"); f("src"); g("data");`)).toEqual([]);
+    expect(named("path.join(`src`, `${layer}data`); const text = 'a // b'; read('my-src/data');")).toEqual([]);
+  });
 
   it("only the routes layer holds SSR entry points and route modules", () => {
     const routes = byName.get("routes")!;

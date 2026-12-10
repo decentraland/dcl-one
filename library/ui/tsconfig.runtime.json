@@ -1,6 +1,6 @@
 {
-  // The browser surface consumers compile from source. Also checked with the apps' TypeScript
-  // version (typecheck:apps-ts), since consumers build it with their own compiler.
+  // The browser surface consumers compile from source, checked on its own (typecheck:runtime): without the Node
+  // types of the tooling, and with the aliases its consumers resolve.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "types": [],

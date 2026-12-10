@@ -14,7 +14,10 @@ const size = instance.getEnum('size', {
   md: '',
   sm: ' size="sm"'
 })
-const selected = instance.getEnum('selected', { false: '{false}', true: '{true}' })
+const selected = instance.getEnum('selected', {
+  false: ' selected={false}',
+  true: ' selected={true}'
+})
 const viewport = instance.getEnum('viewport', { desktop: '', mobile: ' viewport="mobile"' })
 const label = instance.getString('label#17586:0')
 const state = instance.getEnum('state', {
@@ -25,7 +28,7 @@ const state = instance.getEnum('state', {
 })
 
 export default {
-  example: figma.tsx`<ToggleIconTextButton label="${label}" icon={icon} selected=${selected}${product}${size}${viewport}${state} onClick={onToggle} />`,
+  example: figma.tsx`<ToggleIconTextButton label="${label}" icon={icon}${selected}${product}${size}${viewport}${state} onClick={onToggle} />`,
   imports: ["import { ToggleIconTextButton } from '@dcl/one-ui'"],
   id: 'toggle-icon-text-button',
   metadata: { nestable: true }

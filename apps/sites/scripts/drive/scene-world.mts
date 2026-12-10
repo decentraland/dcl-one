@@ -22,6 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
+import { runAsCommand } from "../run-as-command.mts";
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../../..");
 const STATE = path.join(ROOT, ".cache/dev");
@@ -387,7 +389,7 @@ async function main(): Promise<number> {
   return opts.drive ? await drive(play, o, published) : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (runAsCommand(import.meta.url)) {
   main().then(
     (code) => process.exit(code),
     (error) => {

@@ -8,12 +8,15 @@
 // The two labels are the caller's `options`.
 import figma from 'figma'
 const instance = figma.selectedInstance
-const value = instance.getEnum('selected', { first: '{options[0].value}', second: '{options[1].value}' })
+const value = instance.getEnum('selected', {
+  first: ' value={options[0].value}',
+  second: ' value={options[1].value}'
+})
 const size = instance.getEnum('size', { lg: 'lg', md: 'md', sm: 'sm', xs: 'xs', xxs: 'xxs' })
 const device = instance.getEnum('viewport', { desktop: 'desktop', mobile: 'mobile' })
 
 export default {
-  example: figma.tsx`<SegmentedSwitchText aria-label={label} options={options} value=${value} onChange={onChange} size="${size}" device="${device}" />`,
+  example: figma.tsx`<SegmentedSwitchText aria-label={label} options={options}${value} onChange={onChange} size="${size}" device="${device}" />`,
   imports: ["import { SegmentedSwitchText } from '@dcl/one-ui'"],
   id: 'segmented-switch-text',
   metadata: { nestable: true }

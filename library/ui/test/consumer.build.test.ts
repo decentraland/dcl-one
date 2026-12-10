@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { build } from 'vite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import * as publicUi from '../index'
+import { runBin } from './bin.helpers'
 
 describe('when a consumer bundles public foundations and shared components', () => {
   let root: string
@@ -24,16 +25,8 @@ describe('when a consumer bundles public foundations and shared components', () 
   })
   it('should compile the public props contract and reject malformed props and deep imports', () => {
     expect(
-      execFileSync(
-        process.execPath,
-        [
-          path.join(root, 'node_modules/typescript/bin/tsc'),
-          '-p',
-          path.join(root, 'test/consumer/tsconfig.json')
-        ],
-        { encoding: 'utf8' }
-      )
-    ).toBe('')
+      runBin('typescript', 'tsc', ['-p', path.join(root, 'test/consumer/tsconfig.json')])
+    ).toMatchObject({ status: 0, stdout: '' })
   }, 60_000)
   it('should bundle the public component with its composed foundation CSS', async () => {
     const modules: string[] = []
