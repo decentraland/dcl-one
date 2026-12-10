@@ -6,9 +6,9 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::scene_state::crdt::{CrdtEngine, decode_batch};
+use crate::scene_state::crdt::{CrdtEngine, decode_batch, entity_number};
 use crate::scene_state::runtime::{
-    Authority, AuthorityGuard, ClientSlots, InboundBudget, RENDERER_LOCAL_ENTITIES, RuntimeLimits,
+    AuthorityGuard, ClientSlots, InboundBudget, RENDERER_LOCAL_ENTITIES, RuntimeLimits,
     ServerTransportConfig,
 };
 
@@ -254,16 +254,15 @@ pub fn spawn(
     if !static_crdt.is_empty() {
         let decoded = decode_batch(&static_crdt);
         let total = decoded.len();
-        let guard = AuthorityGuard {
-            authority: Authority::Server,
-            floor: RENDERER_LOCAL_ENTITIES,
-            foreign_ranges: &[],
-            client_band_start: None,
-        };
-        let msgs = guard.filter(decoded);
+        let guard = AuthorityGuard::server(RENDERER_LOCAL_ENTITIES);
+        // ROOT keeps the composite's scene-wide components (Scene, Skybox...).
+        let msgs: Vec<_> = decoded
+            .into_iter()
+            .filter(|m| entity_number(m.entity()) == 0 || guard.admits(m))
+            .collect();
         let dropped = total - msgs.len();
         if dropped > 0 {
-            tracing::debug!(
+            tracing::warn!(
                 scene = %scene_hash,
                 dropped,
                 floor = RENDERER_LOCAL_ENTITIES,
@@ -1966,7 +1965,7 @@ mod tests {
     }
 
     #[test]
-    fn static_main_crdt_cannot_author_renderer_local_entities() {
+    fn static_main_crdt_seeds_root_but_no_other_renderer_local_entity() {
         let static_crdt = encode_batch(&[
             CrdtMessage::Put {
                 entity: 0,
@@ -2014,7 +2013,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(!entities.contains(&0));
+        assert!(entities.contains(&0));
         assert!(!entities.contains(&1));
         assert!(!entities.contains(&405));
         assert!(entities.contains(&406));

@@ -63,7 +63,7 @@ impl Default for ServerTransportConfig {
 
 impl ServerTransportConfig {
     /// First entity number a client range can start at.
-    pub fn client_base(&self) -> u32 {
+    pub(crate) fn client_base(&self) -> u32 {
         let base =
             u64::from(self.reserved_local_entities) + u64::from(self.server_network_entities_limit);
         u32::try_from(base).unwrap_or(u32::MAX)
@@ -195,14 +195,40 @@ pub struct AuthorityGuard<'a> {
     /// Ranges assigned to *other* live clients. Used for the scene-graph check;
     /// empty for [`Authority::Server`], which is allowed to relay.
     pub foreign_ranges: &'a [(u32, u32)],
-    /// Start of the client entity band (`ServerTransportConfig::client_base`).
-    /// When set on [`Authority::Client`], transform parents in `[base, ..)` outside
-    /// the client's own range are rejected even if no other client occupies that
-    /// slot yet (preventing pre-grafting onto future or reconnecting clients).
+    /// Start of the client entity band. When set on [`Authority::Client`],
+    /// transform parents in `[start, ..)` outside the client's own range are
+    /// rejected even if no client holds that slot yet.
     pub client_band_start: Option<u32>,
 }
 
-impl AuthorityGuard<'_> {
+impl<'a> AuthorityGuard<'a> {
+    /// The scene's own writes and static state: anything at or above `floor`.
+    pub fn server(floor: u32) -> Self {
+        Self {
+            authority: Authority::Server,
+            floor,
+            foreign_ranges: &[],
+            client_band_start: None,
+        }
+    }
+
+    /// A client holding `[start, start + size)`; `foreign_ranges` are the
+    /// ranges of the other live clients.
+    pub fn client(
+        config: &ServerTransportConfig,
+        (start, size): (u32, u32),
+        foreign_ranges: &'a [(u32, u32)],
+    ) -> Self {
+        let floor = config.network_floor();
+        Self {
+            authority: Authority::Client { start, size },
+            floor,
+            foreign_ranges,
+            // Below the floor is renderer-local, never a client slot.
+            client_band_start: Some(config.client_base().max(floor)),
+        }
+    }
+
     fn in_foreign_range(&self, entity_number: u32) -> bool {
         if self.foreign_ranges.iter().any(|(start, size)| {
             let end = start.saturating_add(*size);
@@ -334,6 +360,12 @@ pub struct RuntimeLimits {
     pub fetch_max_body_bytes: usize,
     pub fetch_max_in_flight: usize,
     pub fetch_timeout_ms: u64,
+    /// Commands the scene thread takes from its queue per tick, and the time
+    /// it spends on them.
+    pub js_commands_per_tick: usize,
+    pub js_command_drain_ms: u64,
+    /// `getHeaders` calls signed per tick; later ones resolve with no headers.
+    pub get_headers_per_tick: usize,
 }
 
 impl Default for RuntimeLimits {
@@ -356,6 +388,9 @@ impl Default for RuntimeLimits {
             fetch_max_body_bytes: 1024 * 1024,
             fetch_max_in_flight: 8,
             fetch_timeout_ms: 10_000,
+            js_commands_per_tick: 256,
+            js_command_drain_ms: 10,
+            get_headers_per_tick: 32,
         }
     }
 }
@@ -678,12 +713,7 @@ impl SceneRuntime for RelayRuntime {
             return Ok(vec![]);
         };
         let foreign = self.foreign_ranges(client_index);
-        let guard = AuthorityGuard {
-            authority: Authority::Client { start, size },
-            floor: self.config.network_floor(),
-            foreign_ranges: &foreign,
-            client_band_start: Some(self.config.client_base()),
-        };
+        let guard = AuthorityGuard::client(&self.config, (start, size), &foreign);
         let msgs = guard.filter(crate::scene_state::crdt::decode_client_batch(
             body, start, size,
         ));
@@ -1219,7 +1249,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_cannot_brick_a_slot_with_max_or_leaping_generation() {
+    fn max_and_leaping_generations_are_dropped_and_the_slot_stays_usable() {
         let rt = RelayRuntime::new("localScene", ServerTransportConfig::default());
         let a = open(&rt);
         let brick = encode_batch(&[
@@ -1265,7 +1295,14 @@ mod tests {
                 data: vec![9],
             },
         ]);
-        assert_eq!(rt.on_client_crdt(b, &ok).unwrap().len(), 1);
+        let accepted: Vec<u32> = rt
+            .on_client_crdt(b, &ok)
+            .unwrap()
+            .iter()
+            .flat_map(|frame| crate::scene_state::crdt::decode_batch(frame))
+            .map(|m| m.entity())
+            .collect();
+        assert_eq!(accepted, vec![1024, 1025, 1026]);
     }
 
     #[test]
@@ -1297,6 +1334,31 @@ mod tests {
             }]);
             assert_eq!(rt.on_client_crdt(a, &ok).unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn the_client_band_never_starts_below_the_renderer_local_floor() {
+        // client_base 50 is below the floor (406); slot 4 is [450, 550).
+        let cfg = ServerTransportConfig {
+            reserved_local_entities: 0,
+            server_network_entities_limit: 50,
+            client_network_entities_limit: 100,
+        };
+        let own = cfg.range_for_client(4);
+        let guard = AuthorityGuard::client(&cfg, own, &[]);
+        let parented = |parent: u32| {
+            let mut data = vec![0u8; TRANSFORM_PAYLOAD_LEN];
+            data[TRANSFORM_PARENT_OFFSET..TRANSFORM_PARENT_OFFSET + 4]
+                .copy_from_slice(&parent.to_le_bytes());
+            CrdtMessage::Put {
+                entity: own.0,
+                component_id: TRANSFORM_COMPONENT_ID,
+                timestamp: 1,
+                data,
+            }
+        };
+        assert!(guard.admits(&parented(300)), "renderer-local parent");
+        assert!(!guard.admits(&parented(600)), "unoccupied slot 5");
     }
 
     /// The other direction of the same convention bug: the renderer-local floor
