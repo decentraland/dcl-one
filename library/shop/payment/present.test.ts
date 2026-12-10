@@ -27,8 +27,8 @@ import {
   web3,
   wearableResale,
 } from "./fixtures";
-import { presentPayment, setSplitPaymentForTests, type Inconsistency } from "./present";
-import { present, restrictions } from "./rule";
+import { presentPayment, setSplitPaymentForTests, shownRule, type Inconsistency } from "./present";
+import { manaChainOf, present, restrictions } from "./rule";
 
 function quiet() {
   const issues: Inconsistency[] = [];
@@ -52,6 +52,16 @@ beforeEach(() => {
 });
 afterEach(() => undoSplit());
 
+/** Who may pay a credits-eligible line in MANA settling on `chainId`, written out rather than read from `paysManaOn`: a
+ *  web3 wallet anywhere, a web2 account only on Polygon (its in-app signer holds no gas), signed out nowhere. */
+function paysManaExpected(session: Session, chainId: number): boolean {
+  if (session.kind === "web3") return true;
+  if (session.kind === "signedOut") return false;
+  if (chainId === CHAIN.POLYGON) return true;
+  if (chainId === CHAIN.ETHEREUM) return false;
+  throw new Error(`no expectation for chain ${chainId}`);
+}
+
 describe("the rule mirror (src/shop/policy.rs tests)", () => {
   it("the_rule_table_is_exhaustive: every AssetKind x SaleKind x session, Polygon and Ethereum, single and bundled", () => {
     for (const kind of ASSET_KINDS) {
@@ -68,7 +78,11 @@ describe("the rule mirror (src/shop/policy.rs tests)", () => {
               if (eligible) {
                 expect(got.default, kase).toBe("credits");
                 expect(got.guidance, kase).toBeNull();
-                expect(got.allowed, kase).toEqual(hasWallet(session) ? ["credits", "mana"] : ["credits"]);
+                // MANA second where the session can pay it: a web3 wallet, or a web2 account on a gasless (Polygon) settlement.
+                expect(got.allowed, kase).toEqual(paysManaExpected(session, chainId) ? ["credits", "mana"] : ["credits"]);
+                expect(got.reasons, kase).toEqual(
+                  paysManaExpected(session, chainId) ? ["creditsFirst", "manaSecond"] : session.kind === "signedOut" ? ["creditsFirst", "signInForCredits"] : ["creditsFirst"],
+                );
               } else {
                 expect(got.allowed, kase).toEqual(["mana"]);
                 expect(got.default, kase).toBe("mana");
@@ -114,9 +128,19 @@ describe("presentPayment renders the server's answer (tests/shop/policy.rs)", ()
             ((kind === "wearable" || kind === "emote") && sale === "primaryMint") ||
             (kind === "name" && sale === "primaryNameRegistration");
           if (eligible) {
-            expect(view.options.map((o) => o.method), kase).toEqual(hasWallet(session) ? ["credits", "mana"] : ["credits"]);
+            // Every method the rule offers, as the check of a chosen method sees them (`everyMethod`).
+            const pays = paysManaExpected(session, manaChainOf(offer));
+            expect(show(offer, session, { everyMethod: true }).view.options.map((o) => o.method), kase).toEqual(pays ? ["credits", "mana"] : ["credits"]);
+            // No balance passed: a web2 account is shown Credits only, as before.
+            expect(view.options.map((o) => o.method), kase).toEqual(session.kind === "web3" ? ["credits", "mana"] : ["credits"]);
             expect(view.primary, kase).toBe("credits");
             expect(view.guidance, kase).toBeNull();
+            // What a buyer is shown: a web2 account sees MANA only while it holds some.
+            const shown = (manaBalance: bigint | null) => show(offer, session, { manaBalance: manaBalance as never }).view.options.map((o) => o.method);
+            const web2Holds = session.kind === "web3" || (session.kind === "web2" && pays);
+            expect(shown(null), `${kase}: balance unknown`).toEqual(session.kind === "web3" ? ["credits", "mana"] : ["credits"]);
+            expect(shown(0n), `${kase}: no MANA`).toEqual(session.kind === "web3" ? ["credits", "mana"] : ["credits"]);
+            expect(shown(manaFromWhole(5)), `${kase}: holds MANA`).toEqual(web2Holds ? ["credits", "mana"] : ["credits"]);
           } else {
             expect(view.options.map((o) => o.method), kase).toEqual(["mana"]);
             expect(view.primary, kase).toBe("mana");
@@ -208,8 +232,13 @@ describe("inconsistent server answers are rendered safely and reported", () => {
       expect(view.primary).toBe("credits");
       expect(view.options[0]).toMatchObject({ method: "credits", quote: null, state: { kind: "unavailable", withheld: true } });
       expect(optionStateText("credits", view.options[0]!.state)).toBe("Paying with Credits is unavailable right now. Try again in a moment.");
+      // A web2 account without MANA (none passed) is never moved to it: the withheld Credits stay its only option.
       expect(view.options.slice(1).map((o) => [o.method, o.state.kind])).toEqual(session.kind === "web3" ? [["mana", "ready"]] : []);
       expect(issues.map((i) => i.code)).toContain("serverNarrower");
+      // Holding MANA, it stays second for a web2 account too, on this Polygon mint.
+      if (session.kind === "web2") {
+        expect(show(narrowed, session, { manaBalance: manaFromWhole(50) }).view.options.slice(1).map((o) => [o.method, o.state.kind])).toEqual([["mana", "ready"]]);
+      }
     }
   });
 
@@ -229,11 +258,47 @@ describe("inconsistent server answers are rendered safely and reported", () => {
     expect(issues.map((i) => i.code)).toEqual(["defaultMismatch"]);
   });
 
-  it("MANA offered to a web2 buyer on an eligible line is not shown", () => {
-    const honest = storeMint(web3());
-    const { view, issues } = show(honest, web2());
-    expect(view.options.map((o) => o.method)).toEqual(["credits"]);
-    expect(issues.map((i) => i.code)).toContain("manaWithoutWallet");
+  it("MANA on an eligible line is shown to a web2 buyer only while it holds some, and never on a line that needs gas", () => {
+    const honest = storeMint(web2());
+    const shown = (manaBalance: bigint | null) => show(honest, web2(), { manaBalance: manaBalance as never });
+    expect(shown(null).view.options.map((o) => o.method)).toEqual(["credits"]);
+    expect(shown(0n).view.options.map((o) => o.method)).toEqual(["credits"]);
+    expect(shown(null).view.reasons).toEqual(["creditsFirst"]);
+    const holds = shown(manaFromWhole(50));
+    expect(holds.view.options.map((o) => [o.method, o.state.kind])).toEqual([
+      ["credits", "ready"],
+      ["mana", "ready"],
+    ]);
+    expect(holds.view.reasons).toEqual(["creditsFirst", "manaSecond"]);
+    expect(holds.issues).toEqual([]);
+    // Too little MANA is still MANA shown, short of the price.
+    expect(shown(1n).view.options.map((o) => [o.method, o.state.kind])).toEqual([
+      ["credits", "ready"],
+      ["mana", "insufficientMana"],
+    ]);
+    // A web2 account holding MANA never sees the credits+MANA option: that stays a web3 wallet's.
+    expect(holds.view.options[1]!.mixed).toBeNull();
+    // Offered to a session that can't pay it (signed out), MANA is reported and not shown.
+    const out = show(storeMint(web3()), SIGNED_OUT, { manaBalance: manaFromWhole(50) as never });
+    expect(out.view.options.map((o) => o.method)).toEqual(["credits"]);
+    expect(out.issues.map((i) => i.code)).toContain("manaWithoutWallet");
+  });
+
+  it("a chosen method is checked against every method the rule offers, none hidden for a balance (everyMethod)", () => {
+    const offer = storeMint(web2());
+    expect(show(offer, web2(), { everyMethod: true }).view.options.map((o) => o.method)).toEqual(["credits", "mana"]);
+    expect(show(offer, web2(), { everyMethod: true, manaBalance: 0n as never }).view.options.map((o) => o.method)).toEqual(["credits", "mana"]);
+    expect(show(offer, web2()).view.options.map((o) => o.method)).toEqual(["credits"]);
+  });
+
+  it("an unpriced line shows a web2 buyer MANA only while it holds some (shownRule)", () => {
+    const rule = present([], web2(), CHAIN.POLYGON);
+    expect(shownRule(rule, web2(), null).allowed).toEqual(["credits"]);
+    expect(shownRule(rule, web2(), null).reasons).toEqual(["creditsFirst"]);
+    expect(shownRule(rule, web2(), manaFromWhole(1)).allowed).toEqual(["credits", "mana"]);
+    expect(shownRule(present([], web3(), CHAIN.POLYGON), web3(), null).allowed).toEqual(["credits", "mana"]);
+    // A MANA-only line keeps MANA whoever the buyer is.
+    expect(shownRule(present(["secondarySale"], web2(), CHAIN.POLYGON), web2(), null).allowed).toEqual(["mana"]);
   });
 
   it("the default reporter is used when none is passed", async () => {
@@ -248,8 +313,8 @@ describe("inconsistent server answers are rendered safely and reported", () => {
 });
 
 describe("balances decide an option's state, never its method", () => {
-  it("insufficient credits is an explicit top-up; the main action stays credits and web2 sees no MANA", () => {
-    const { view } = show(storeMint(web2()), web2(), { creditsBalance: usdCents(100) });
+  it("insufficient credits is an explicit top-up; the main action stays credits and web2 without MANA sees none", () => {
+    const { view } = show(storeMint(web2()), web2(), { creditsBalance: usdCents(100), manaBalance: 0n as never });
     expect(view.primary).toBe("credits");
     expect(view.options).toHaveLength(1);
     expect(view.options[0]!.charge).toBe(120);
@@ -352,15 +417,22 @@ describe("outages keep the correct choices with an explanation", () => {
     );
   });
 
-  it("web2: the credits option stays, unavailable, and MANA is not offered in its place", () => {
-    const { view } = show(outage(storeMint(web2())), web2());
+  it("web2: the credits option stays, unavailable, and MANA is not offered in its place without MANA held", () => {
+    const { view } = show(outage(storeMint(web2())), web2(), { manaBalance: null });
     expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["credits", "unavailable"]]);
     expect(view.guidance).toBeNull();
+    // Holding MANA, it stays second, as for a web3 wallet.
+    const holds = show(outage(storeMint(web2())), web2(), { manaBalance: manaFromWhole(50) });
+    expect(holds.view.primary).toBe("credits");
+    expect(holds.view.options.map((o) => [o.method, o.state.kind])).toEqual([
+      ["credits", "unavailable"],
+      ["mana", "ready"],
+    ]);
   });
 
   it("a missing quote with no stated outage is still unavailable, and reported", () => {
     const offer = storeMint(web2());
-    const { view, issues } = show({ ...offer, quotes: [] }, web2());
+    const { view, issues } = show({ ...offer, quotes: [] }, web2(), { manaBalance: null });
     expect(view.options[0]!.state).toEqual({ kind: "unavailable", missing: null });
     expect(issues.map((i) => i.code)).toEqual(["missingQuote"]);
   });
