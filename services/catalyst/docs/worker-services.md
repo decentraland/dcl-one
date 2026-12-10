@@ -29,9 +29,9 @@ the diff (its paths and its text):
 - section 13, when what ships changes: the image, the schema, settings or endpoints;
 - rule 14.1, when the diff adds or changes a sentence that states behaviour;
 - rule 14.2, at the first review and after a base merge;
-- for a diff of documentation only (module docs in `.rs` files included), instead of the first four
-  bullets: the rules whose **Pass** cites the text it changes (for example the workload section, the
-  decision record, the module docs or the deployment docs).
+- for a diff of documentation only (module docs in `.rs` files included), instead of the bullets for
+  sections 1 to 13 and rule 12.3: the rules whose **Pass** cites the text it changes (for example the
+  workload section, the decision record, the module docs or the deployment docs).
 
 Nothing else is walked, and rules outside the walk are not listed. For each rule walked, read first the
 evidence the pull request states for it (the implementer gives it per rule), and open code
@@ -45,8 +45,8 @@ the mechanism, a concrete fix and the rule number, and each unverified rule with
 then one line of the rule numbers that pass and one of those not applicable. Keep exploitable
 findings in the private review workspace, never in tracked files
 ([catalyst rules](../AGENTS.md#rules)).
-The review passes when no rule is a gap and every unverified rule is reported to the user. A gap goes
-to the user, who decides; an unresolved gap is open, not accepted.
+The review passes when every gap is fixed or decided by the user and every unverified rule is
+reported to the user. A gap goes to the user, who decides; an unresolved gap is open, not accepted.
 
 ## 1. Feed and job table
 
@@ -113,10 +113,11 @@ to the user, who decides; an unresolved gap is open, not accepted.
   outage fails no job, and a job that can never pass still ends. **Pass:** the table is in the module
   doc with a row for each ending named here, one test per row at the production attempt limit.
 - **3.2 Fail one job, not its batch.** Each claimed job ends closed, failed or returned by its own
-  statement. Retry each entry of a failed shared run alone, uncounted, and count failures only on a job
-  run alone, so a bad input blames no neighbour and one that keeps crashing still ends `failed`.
-  **Pass:** a test with one bad entry in a batch; a job whose run panics every time ends `failed`,
-  the panic leaving its claim counted and clearing only the worker's own note of what it holds.
+  statement. Retry each entry of a failed shared run alone, uncounted, and count failures only on a
+  job run alone (a panic of the worker's own run excepted, 3.1), so a bad input blames no neighbour
+  and one that keeps crashing still ends `failed`. **Pass:** a test with one bad entry in a batch; a
+  job whose run panics every time ends `failed`, the panic leaving its claim counted and clearing
+  only the worker's own note of what it holds.
 - **3.3 Bound every counter.** Cap every backoff exponent and interval (an uncapped one overflows and
   fails the failure write), reset failure counters on success and clamp attempts on reopen.
   **Pass:** tests of the cap at the largest count, of the reset and of a reopen after failure.

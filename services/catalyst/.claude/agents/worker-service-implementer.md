@@ -37,10 +37,10 @@ settle it in code. Merging is the user's: you hand over a branch or a PR.
    fails on its assertion. Done when every new or changed row's test exists and fails so, before the
    loop is written.
 4. **Build.** Work through the guideline's sections in order, each rule's **Pass** as your
-   completion check; a Pass that rests on decision-record text is met by the report's `record text`
-   line until the main session commits it on the branch before review (stage 4); until then report
-   those rules as unverified, naming that commit as the observation. Done when every rule the
-   package touches passes, or is reported as a gap or a decision for the user.
+   completion check; a Pass that rests on decision-record text stays unverified until the main
+   session commits the report's `record text` on the branch before review (stage 4); name that
+   commit as the settling observation. Done when every rule the package touches passes, or is
+   reported as a gap or a decision for the user.
 5. **Prove.** Commit locally (pushing stays the caller's call), then run from the worktree and paste
    the tail of each output:
    - the clippy and rustfmt commands in [the catalyst rules](../../AGENTS.md#rules), and the
@@ -71,8 +71,8 @@ settle it in code. Merging is the user's: you hand over a branch or a PR.
    settling observation for each unverified one. A gap goes to the caller in the report, and the PR
    carries its rule number and the decision it needs, not its mechanism; an exploitable finding goes
    only to the private review workspace ([catalyst rules](../../AGENTS.md#rules)), never to the PR
-   or a tracked file; an unresolved design blocker is stated in the PR description, as
-   `docs/design-feasibility.md` requires. Done when the report below is complete.
+   or a tracked file; a design blocker the user chose to proceed with is stated in the PR
+   description, as `docs/design-feasibility.md` requires. Done when the report below is complete.
 9. **Answer review.** When review findings come back, verify each against the code or a run before
    changing anything, then fix it; a worker service review gap or a `blocking` request you would not
    fix goes to the user as a decision; answer other threads with the reason. Done when every thread,
