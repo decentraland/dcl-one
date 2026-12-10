@@ -21,6 +21,7 @@ static EPOCH: OnceLock<Instant> = OnceLock::new();
 static RECORDS: Mutex<Records> = Mutex::new(Records {
     trace: Vec::new(),
     dropped: 0,
+    web_epoch: [0.0, 0.0],
 });
 
 #[derive(Serialize)]
@@ -38,13 +39,16 @@ struct Marker {
 struct Records {
     trace: Vec<Marker>,
     dropped: usize,
+    #[serde(skip)]
+    web_epoch: [f64; 2],
 }
 
-pub fn start() {
+pub fn start(web_epoch: [f64; 2]) {
     EPOCH.get_or_init(Instant::now);
     *RECORDS.lock().unwrap() = Records {
         trace: Vec::with_capacity(LIMIT),
         dropped: 0,
+        web_epoch,
     };
     ENABLED.store(true, Ordering::Release);
 }
@@ -92,11 +96,7 @@ fn insert_mark(
     }
     let stamp_ms = stamp();
     let mut records = RECORDS.lock().unwrap();
-    if records.trace.len() == LIMIT {
-        records.dropped += 1;
-        return;
-    }
-    records.trace.push(Marker {
+    records.push(Marker {
         stamp_ms,
         stage,
         frame,
@@ -104,6 +104,51 @@ fn insert_mark(
         point,
         detail,
     });
+}
+
+/// Relay A has no wasm-bindgen browser glue. The sandbox passes only numbers from
+/// its captured Web clock. The page measures the epoch against the trace clock.
+pub fn mark_relay_publish(
+    web_started: f64,
+    web_ended: f64,
+    root: u64,
+    runtime: f64,
+    timestamp: u32,
+    point: [f32; 3],
+    credits_after: u32,
+) {
+    if !is_enabled() || !web_started.is_finite() || web_ended < web_started {
+        return;
+    }
+    let mut records = RECORDS.lock().unwrap();
+    if !is_enabled() {
+        return;
+    }
+    let [epoch_lo, epoch_hi] = records.web_epoch;
+    let lower_ms = web_started - epoch_hi;
+    let upper_ms = web_ended - epoch_lo;
+    records.push(Marker {
+        stamp_ms: upper_ms,
+        stage: "ReadyStopPublish",
+        frame: 0,
+        tick: 0,
+        point,
+        detail: Some(serde_json::json!({
+            "root": root.to_string(), "runtime": runtime, "timestamp": timestamp,
+            "lower_ms": lower_ms, "upper_ms": upper_ms, "credits_after": credits_after,
+            "clock_bridge_width_ms": epoch_hi - epoch_lo,
+        })),
+    });
+}
+
+impl Records {
+    fn push(&mut self, marker: Marker) {
+        if self.trace.len() == LIMIT {
+            self.dropped += 1;
+            return;
+        }
+        self.trace.push(marker);
+    }
 }
 
 pub fn stop() -> String {

@@ -57,8 +57,8 @@ pub fn engine_set_viewport_active(active: bool) {
 }
 
 #[wasm_bindgen]
-pub fn engine_latency_probe_start() {
-    common::latency_probe::start();
+pub fn engine_latency_probe_start(web_epoch_lo: f64, web_epoch_hi: f64) {
+    common::latency_probe::start([web_epoch_lo, web_epoch_hi]);
 }
 
 #[wasm_bindgen]

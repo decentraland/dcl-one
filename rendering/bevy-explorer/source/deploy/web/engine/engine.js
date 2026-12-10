@@ -6,7 +6,19 @@ import { engine_latency_probe_start, engine_latency_probe_stamp, engine_latency_
 if (typeof window === "object" && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
   let readyStopMode = "fix";
   window.__locomotionLatency = {
-    start: engine_latency_probe_start,
+    start() {
+      let bridge;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const lo = engine_latency_probe_stamp();
+        const absolute = performance.timeOrigin + performance.now();
+        const hi = engine_latency_probe_stamp();
+        if (!bridge || hi - lo < bridge.width) {
+          bridge = { lo: absolute - hi, hi: absolute - lo, width: hi - lo };
+        }
+      }
+      if (bridge.width > 0.25) throw new Error("Could not align the relay probe clocks");
+      engine_latency_probe_start(bridge.lo, bridge.hi);
+    },
     stamp: engine_latency_probe_stamp,
     stop: engine_latency_probe_stop,
     configureReadyStop(mode) {
