@@ -1,11 +1,21 @@
-//! Pulse-owned legacy statistics; never a source of admission or native membership.
+//! Pulse-owned legacy statistics, and the native member table beside them. The legacy
+//! heartbeat peers are never a source of admission or native membership; the member table
+//! comes only from Pulse's own sessions (see `Statistics::members`).
 use crate::protocol::bus::statistics::{
-    Change, Event, Observation, Peer, ProducerGrant, ProducerReply, ProducerRequest, Snapshot,
-    Update,
+    Change, Event, Member, Observation, Peer, ProducerGrant, ProducerReply, ProducerRequest,
+    Snapshot, Update,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const MAX_RETAINED_CONNECTOR_GENERATIONS: usize = 4096;
+
+/// What a wallet's last published `Members` record said: the two fields whose change is
+/// worth a change record. `seen` is the pass that last listed the wallet.
+struct Published {
+    realm: Option<String>,
+    parcel: Option<(i32, i32)>,
+    seen: u64,
+}
 
 /// Exact-case wallet membership with Map insertion order and no expiry. Producer
 /// cursors suppress duplicate/out-of-order observations, not disconnected sessions:
@@ -28,6 +38,11 @@ pub struct Statistics {
     checkpoint: Option<Update>,
     pending_bytes: usize,
     recovery: bool,
+    /// Every current member with its current position, as of the last member pass.
+    members: Vec<Member>,
+    members_taken_at_ms: i64,
+    published: HashMap<String, Published>,
+    member_pass: u64,
 }
 impl Statistics {
     pub fn with_incarnation(incarnation: uuid::Uuid) -> Self {
@@ -185,6 +200,9 @@ impl Statistics {
         if self.changes.len() >= 4096 || self.pending_bytes.saturating_add(bytes) > 8 * 1024 * 1024
         {
             self.require_recovery();
+            crate::pulse::metrics::statistics_forced_recovery(
+                crate::pulse::metrics::RECOVERY_BACKLOG,
+            );
             tracing::warn!("statistics change backlog exceeded; complete recovery required");
             return;
         }
@@ -235,8 +253,72 @@ impl Statistics {
             peers: self.peers.values().cloned().collect(),
             islands: self.islands.clone(),
             discovery: self.discovery.clone(),
-            ..Snapshot::default()
+            members: self.members.clone(),
+            taken_at_ms: self.members_taken_at_ms,
         }
+    }
+    /// One member pass: `current` is every native member now, one record per wallet, each with
+    /// its current position and `taken_at_ms` as `updated_ms`.
+    ///
+    /// Records at most one `Change::Members`. A wallet is an upsert when it is new or its realm
+    /// or parcel differs from its last published record, and a remove when it was published and
+    /// is no longer listed. Movement inside a parcel changes nothing here; the next snapshot
+    /// carries the position. A pass with nothing to report records nothing, so a steady crowd
+    /// never fills the change backlog.
+    pub fn members(&mut self, taken_at_ms: i64, mut current: Vec<Member>) {
+        // Sorted by wallet, one record each: what `Update::valid` requires of a snapshot.
+        current.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
+        current.dedup_by(|a, b| a.wallet == b.wallet);
+        self.member_pass = self.member_pass.wrapping_add(1);
+        let pass = self.member_pass;
+        let mut upserts = Vec::new();
+        for member in &current {
+            let changed = match self.published.get_mut(&member.wallet) {
+                Some(last) => {
+                    last.seen = pass;
+                    let changed = last.realm != member.realm || last.parcel != member.parcel;
+                    if changed {
+                        last.realm.clone_from(&member.realm);
+                        last.parcel = member.parcel;
+                    }
+                    changed
+                }
+                None => {
+                    self.published.insert(
+                        member.wallet.clone(),
+                        Published {
+                            realm: member.realm.clone(),
+                            parcel: member.parcel,
+                            seen: pass,
+                        },
+                    );
+                    true
+                }
+            };
+            if changed {
+                upserts.push(member.clone());
+            }
+        }
+        let mut removes = Vec::new();
+        self.published.retain(|wallet, last| {
+            let kept = last.seen == pass;
+            if !kept {
+                removes.push(wallet.clone());
+            }
+            kept
+        });
+        removes.sort_unstable();
+        crate::pulse::metrics::statistics_members(current.len());
+        self.members = current;
+        self.members_taken_at_ms = taken_at_ms;
+        if upserts.is_empty() && removes.is_empty() {
+            return;
+        }
+        self.changed(Change::Members {
+            taken_at_ms,
+            upserts,
+            removes,
+        });
     }
     pub fn topology(&mut self, bytes: Vec<u8>) {
         if self.islands != bytes {
@@ -427,7 +509,10 @@ mod tests {
         });
         let lines = rendered
             .lines()
-            .filter(|line| line.starts_with("pulse_statistics_"))
+            .filter(|line| {
+                line.starts_with("pulse_statistics_retained")
+                    || line.starts_with("pulse_statistics_registration")
+            })
             .collect::<Vec<_>>();
         assert!(lines.contains(&"pulse_statistics_retained_connector_generations 4096"));
         assert!(lines.contains(&"pulse_statistics_registration_capacity_refused_total 3"));
@@ -878,5 +963,240 @@ mod tests {
         assert_eq!(view.peers.len(), 30_000);
         assert_eq!(view.peers.first().unwrap().address, "Peer1");
         assert_eq!(view.peers.last().unwrap().address, "Peer30000");
+    }
+
+    fn wallet(number: usize) -> String {
+        format!("0x{number:040x}")
+    }
+    fn member(
+        number: usize,
+        realm: Option<&str>,
+        parcel: Option<(i32, i32)>,
+        x: f64,
+        updated_ms: i64,
+    ) -> Member {
+        Member {
+            wallet: wallet(number),
+            realm: realm.map(str::to_owned),
+            position: [x, 0.0, 0.0],
+            parcel,
+            updated_ms,
+        }
+    }
+    /// The one `Members` change the next update carries, as (upserted, removed) wallets.
+    fn members_change(stats: &mut Statistics) -> Option<(Vec<String>, Vec<String>)> {
+        match stats.next_update(false)? {
+            Update::Change {
+                change: Change::Members {
+                    upserts, removes, ..
+                },
+                ..
+            } => Some((upserts.into_iter().map(|m| m.wallet).collect(), removes)),
+            other => panic!("expected a members change: {other:?}"),
+        }
+    }
+    #[test]
+    fn a_walk_inside_one_parcel_makes_no_change_and_a_crossing_makes_one_upsert() {
+        let mut stats = Statistics::default();
+        stats.members(1_000, vec![member(1, Some("r"), Some((0, 0)), 1.0, 1_000)]);
+        assert_eq!(
+            members_change(&mut stats),
+            Some((vec![wallet(1)], vec![])),
+            "a join is an upsert"
+        );
+        let revision = stats.revision;
+        for step in 2..40_i32 {
+            let at = f64::from(step) * 0.25;
+            let now = i64::from(step) * 1_000;
+            stats.members(now, vec![member(1, Some("r"), Some((0, 0)), at, now)]);
+        }
+        assert_eq!(
+            stats.revision, revision,
+            "walking inside a parcel records nothing"
+        );
+        assert!(stats.next_update(false).is_none());
+        let walked = stats.snapshot();
+        assert_eq!(walked.members[0].position, [9.75, 0.0, 0.0]);
+        assert_eq!(walked.taken_at_ms, 39_000);
+        stats.members(
+            40_000,
+            vec![member(1, Some("r"), Some((1, 0)), 16.5, 40_000)],
+        );
+        assert_eq!(members_change(&mut stats), Some((vec![wallet(1)], vec![])));
+        assert!(stats.next_update(false).is_none(), "one change, not two");
+        assert_eq!(stats.revision, revision + 1);
+    }
+    #[test]
+    fn a_realm_change_and_a_leave_each_make_one_change() {
+        let mut stats = Statistics::default();
+        stats.members(
+            1,
+            vec![
+                member(1, Some("a"), Some((0, 0)), 1.0, 1),
+                member(2, Some("a"), Some((0, 0)), 1.0, 1),
+            ],
+        );
+        assert_eq!(
+            members_change(&mut stats),
+            Some((vec![wallet(1), wallet(2)], vec![]))
+        );
+        stats.members(
+            2,
+            vec![
+                member(1, Some("b"), Some((0, 0)), 1.0, 2),
+                member(2, Some("a"), Some((0, 0)), 1.0, 2),
+            ],
+        );
+        assert_eq!(
+            members_change(&mut stats),
+            Some((vec![wallet(1)], vec![])),
+            "only the wallet that changed realm"
+        );
+        stats.members(3, vec![member(1, Some("b"), Some((0, 0)), 1.0, 3)]);
+        assert_eq!(
+            members_change(&mut stats),
+            Some((vec![], vec![wallet(2)])),
+            "a leave is one remove"
+        );
+        assert!(stats.next_update(false).is_none());
+        assert_eq!(stats.snapshot().members.len(), 1);
+        stats.members(4, vec![]);
+        assert_eq!(members_change(&mut stats), Some((vec![], vec![wallet(1)])));
+        stats.members(5, vec![]);
+        assert!(
+            stats.next_update(false).is_none(),
+            "an empty pass after an empty pass records nothing"
+        );
+    }
+    #[test]
+    fn a_wallet_listed_twice_is_one_member() {
+        let mut stats = Statistics::default();
+        stats.members(
+            1,
+            vec![
+                member(1, Some("r"), Some((0, 0)), 1.0, 1),
+                member(1, Some("r"), Some((0, 0)), 2.0, 1),
+            ],
+        );
+        assert_eq!(members_change(&mut stats), Some((vec![wallet(1)], vec![])));
+        assert_eq!(stats.snapshot().members.len(), 1);
+    }
+    #[test]
+    fn a_session_without_a_realm_is_present_with_none_and_the_snapshot_is_valid() {
+        let mut stats = Statistics::default();
+        stats.members(7, vec![member(3, None, None, 0.0, 7)]);
+        let snapshot = stats.snapshot();
+        assert_eq!(snapshot.members.len(), 1);
+        assert_eq!(snapshot.members[0].realm, None);
+        assert_eq!(snapshot.members[0].parcel, None);
+        assert_eq!(snapshot.taken_at_ms, 7);
+        let frames = crate::protocol::bus::statistics::frames(
+            &snapshot,
+            uuid::Uuid::nil(),
+            1,
+            crate::protocol::bus::statistics::MAX_FRAME_BYTES,
+        )
+        .unwrap();
+        let mut assembler = crate::protocol::bus::statistics::Assembler::default();
+        let received = frames
+            .iter()
+            .find_map(|frame| assembler.receive(frame))
+            .expect("a snapshot with members passes the reader's validation");
+        assert_eq!(received, snapshot);
+    }
+    #[test]
+    fn four_thousand_passes_of_steady_movement_never_force_a_recovery() {
+        let mut stats = Statistics::default();
+        for pass in 0..4_200_i32 {
+            let members = (0..50)
+                .map(|number| {
+                    member(
+                        number,
+                        Some("r"),
+                        Some((i32::try_from(number).unwrap(), 0)),
+                        // Always inside the same parcel: 0..16 m, moving every pass.
+                        f64::from(pass % 16),
+                        i64::from(pass),
+                    )
+                })
+                .collect();
+            stats.members(i64::from(pass), members);
+            if pass == 0 {
+                assert_eq!(members_change(&mut stats).unwrap().0.len(), 50);
+            }
+        }
+        assert!(!stats.recovery);
+        assert!(stats.changes.is_empty());
+        assert_eq!(stats.pending_bytes, 0);
+        assert_eq!(stats.revision, 1, "one change, for the joins");
+        assert_eq!(stats.snapshot().members.len(), 50);
+    }
+    #[test]
+    fn members_changes_count_in_the_backlog_and_a_parcel_flip_every_pass_forces_recovery() {
+        let mut stats = Statistics::default();
+        stats.members(0, vec![member(1, Some("r"), Some((0, 0)), 1.0, 0)]);
+        let one = stats.pending_bytes;
+        assert!(
+            one > 0,
+            "a members change is accounted in the backlog bytes"
+        );
+        for pass in 1..4_096_i32 {
+            stats.members(
+                i64::from(pass),
+                vec![member(
+                    1,
+                    Some("r"),
+                    Some((pass % 2, 0)),
+                    1.0,
+                    i64::from(pass),
+                )],
+            );
+        }
+        assert!(!stats.recovery);
+        assert_eq!(stats.changes.len(), 4_096);
+        stats.members(4_096, vec![member(1, Some("r"), Some((0, 0)), 1.0, 4_096)]);
+        assert!(stats.recovery, "the 4097th queued change forces a recovery");
+        assert!(stats.changes.is_empty());
+        let Some(Update::Snapshot { state, .. }) = stats.next_update(false) else {
+            panic!("recovery is a complete snapshot");
+        };
+        assert_eq!(
+            state.members.len(),
+            1,
+            "the snapshot still carries the members"
+        );
+    }
+    #[test]
+    fn members_metrics_report_the_count_and_the_forced_recovery() {
+        let rendered = crate::pulse::metrics::render_recorded(|| {
+            let mut stats = Statistics::with_incarnation(uuid::Uuid::nil());
+            stats.members(
+                0,
+                vec![
+                    member(1, Some("r"), Some((0, 0)), 0.0, 0),
+                    member(2, None, None, 0.0, 0),
+                ],
+            );
+            for pass in 1..=4_097_i32 {
+                stats.members(
+                    i64::from(pass),
+                    vec![member(
+                        1,
+                        Some("r"),
+                        Some((pass % 2, 0)),
+                        0.0,
+                        i64::from(pass),
+                    )],
+                );
+            }
+        });
+        assert!(
+            rendered.contains("pulse_statistics_members 1"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("pulse_statistics_forced_recoveries_total{reason=\"backlog\"} 1"),
+            "{rendered}"
+        );
     }
 }

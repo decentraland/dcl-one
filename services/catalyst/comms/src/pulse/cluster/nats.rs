@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 
 use crate::protocol::bus::REQUEST_DEADLINE;
 use crate::protocol::bus::cluster::{ClusterLookup, MAX_REPLY_BYTES, SelectionRetirementLookup};
+use crate::protocol::bus::statistics::Member;
 use crate::protocol::bus::topology::{DISCOVERY_SUBJECT, encode_discovery};
 use crate::pulse::cluster::control::{
     ControlPositions, ControlSnapshot, DEFAULT_CONTROL_POSITION_CAPACITY,
@@ -60,6 +61,10 @@ pub struct NatsFeedOptions {
     pub commit_hash: String,
     pub discovery_interval_ms: u64,
     pub capacity: usize,
+    /// Serve only the statistics stream: no assignments, lookups, completions, control
+    /// positions, topology or discovery. For a Pulse that runs no clustering but has a broker,
+    /// so its native members still reach every `serve`.
+    pub statistics_only: bool,
 }
 
 impl Default for NatsFeedOptions {
@@ -70,6 +75,7 @@ impl Default for NatsFeedOptions {
             commit_hash: DEFAULT_COMMIT_HASH.to_string(),
             discovery_interval_ms: DEFAULT_DISCOVERY_INTERVAL_MS,
             capacity: DEFAULT_CHANNEL_CAPACITY,
+            statistics_only: false,
         }
     }
 }
@@ -264,6 +270,11 @@ impl ClusterFeedPublisher for NatsClusterFeed {
         record(self.shared.outbox.lock().queue_topology(payload));
         self.shared.pending.notify_one();
     }
+
+    fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
+        self.shared.statistics.lock().members(taken_at_ms, members);
+        self.shared.statistics_pending.notify_one();
+    }
 }
 
 /// What a client connection event means for `pulse_nats_connected` and
@@ -371,12 +382,16 @@ async fn supervise(shared: Arc<Shared>, options: NatsFeedOptions) {
                 shared.pending.notify_one();
                 tracing::info!("cluster feed connected");
                 let connected = Instant::now();
-                tokio::select! {
-                    _ = drain(&shared, &options, &client) => {}
-                    _ = serve_lookups(&shared, &client) => {}
-                    _ = serve_completions(&shared, &client) => {}
-                    _ = serve_control_positions(&shared, &client) => {}
-                    _ = serve_statistics(&shared, &client) => {}
+                if options.statistics_only {
+                    serve_statistics(&shared, &client).await;
+                } else {
+                    tokio::select! {
+                        _ = drain(&shared, &options, &client) => {}
+                        _ = serve_lookups(&shared, &client) => {}
+                        _ = serve_completions(&shared, &client) => {}
+                        _ = serve_control_positions(&shared, &client) => {}
+                        _ = serve_statistics(&shared, &client) => {}
+                    }
                 }
                 // A socket the server accepts and drops at once is a failure
                 // for the backoff: the delay resets after a link that held.
@@ -489,10 +504,12 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
     ready: impl Fn() -> Option<usize>,
     mut send: impl FnMut(crate::protocol::bus::statistics::Frames) -> F,
 ) {
-    use crate::protocol::bus::statistics::{Frames, TRANSFER_TIMEOUT};
+    use crate::protocol::bus::statistics::{Change, Frames, TRANSFER_TIMEOUT, Update};
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut recovery = true;
+    // The first snapshot of a producer is the cold start, not a forced recovery.
+    let mut started = false;
     let mut pending = false;
     loop {
         let full = tokio::select! {
@@ -510,12 +527,26 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
             let mut statistics = shared.statistics.lock();
             if recovery {
                 statistics.require_recovery();
+                if started {
+                    crate::pulse::metrics::statistics_forced_recovery(
+                        crate::pulse::metrics::RECOVERY_TRANSFER,
+                    );
+                }
             }
             statistics.next_update(full)
         };
         pending = update.is_some();
         let Some(update) = update else {
             continue;
+        };
+        started = true;
+        let measured: Option<fn(usize)> = match &update {
+            Update::Snapshot { .. } => Some(crate::pulse::metrics::statistics_checkpoint_bytes),
+            Update::Change {
+                change: Change::Members { .. },
+                ..
+            } => Some(crate::pulse::metrics::statistics_members_change_bytes),
+            Update::Change { .. } => None,
         };
         let Ok(previous) =
             shared
@@ -536,6 +567,9 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
             tracing::warn!("statistics transfer exceeds supported capacity or frame budget");
             continue;
         };
+        if let Some(record) = measured {
+            record(parts.payload_len());
+        }
         recovery = !matches!(
             tokio::time::timeout(TRANSFER_TIMEOUT, send(parts)).await,
             Ok(true)

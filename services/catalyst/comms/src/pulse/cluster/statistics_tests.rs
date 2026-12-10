@@ -510,3 +510,107 @@ async fn statistics_topology_is_retained_even_above_the_old_single_frame_cap() {
         "native topology never adds statistical membership"
     );
 }
+
+fn member(number: usize, realm: Option<&str>) -> crate::protocol::bus::statistics::Member {
+    crate::protocol::bus::statistics::Member {
+        wallet: format!("0x{number:040x}"),
+        realm: realm.map(str::to_owned),
+        position: [1.0, 0.0, 2.0],
+        parcel: Some((0, 0)),
+        updated_ms: 7,
+    }
+}
+
+/// A feed whose broker is never reachable: it holds the statistics state a publisher reads.
+fn unreachable_feed(statistics_only: bool) -> NatsClusterFeed {
+    NatsClusterFeed::spawn(NatsFeedOptions {
+        url: "nats://127.0.0.1:1".into(),
+        statistics_only,
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn a_statistics_only_feed_carries_the_members_and_each_start_is_a_new_producer() {
+    let first = unreachable_feed(true);
+    first.publish_members(5, vec![member(2, None), member(1, Some("realm"))]);
+    let view = first.shared.statistics.lock().snapshot();
+    assert_eq!(view.taken_at_ms, 5);
+    assert_eq!(
+        view.members
+            .iter()
+            .map(|m| (m.wallet.as_str(), m.realm.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("0x0000000000000000000000000000000000000001", Some("realm")),
+            ("0x0000000000000000000000000000000000000002", None),
+        ]
+    );
+    assert!(
+        view.islands.is_empty() && view.discovery.is_empty() && view.peers.is_empty(),
+        "clustering off: no topology, discovery or heartbeat peers in the stream"
+    );
+    // A Pulse restart is a new feed: a new producer, so a reader replaces its view.
+    let restarted = unreachable_feed(true);
+    assert_ne!(
+        first.shared.statistics_epoch,
+        restarted.shared.statistics_epoch
+    );
+    assert!(
+        restarted
+            .shared
+            .statistics
+            .lock()
+            .snapshot()
+            .members
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn members_reach_a_reader_through_the_publisher_without_clustering() {
+    use crate::gatekeeper::bus::InProcessBus;
+    use crate::stats::Reader;
+    let feed = unreachable_feed(true);
+    let shared = feed.shared.clone();
+    let bus = InProcessBus::new();
+    let reader = Arc::new(Reader::default());
+    let _subscription = reader.subscribe(&bus);
+    feed.publish_members(1, vec![member(1, Some("a")), member(2, Some("a"))]);
+    let publish = publish_statistics_with(
+        &shared,
+        || Some(65_536),
+        |parts| {
+            for part in parts {
+                bus.inject(SNAPSHOTS_SUBJECT, &part);
+            }
+            std::future::ready(true)
+        },
+    );
+    let observed = async {
+        wait_members(&reader, 2).await;
+        // A leave and a realm change travel as one change.
+        feed.publish_members(2, vec![member(1, Some("b"))]);
+        wait_members(&reader, 1).await;
+        let view = reader.snapshot();
+        assert_eq!(view.members[0].realm.as_deref(), Some("b"));
+        assert_eq!(view.taken_at_ms, 2);
+    };
+    tokio::select! {
+        _ = publish => panic!("the publisher stopped"),
+        _ = observed => {}
+    }
+}
+
+async fn wait_members(reader: &crate::stats::Reader, count: usize) {
+    for _ in 0..500 {
+        if reader.snapshot().members.len() == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "the reader never saw {count} members: {:?}",
+        reader.snapshot().members
+    );
+}

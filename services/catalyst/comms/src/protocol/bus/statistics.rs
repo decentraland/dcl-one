@@ -298,6 +298,10 @@ impl Frames {
             index: 0,
         })
     }
+    /// Encoded size of the whole update, before framing.
+    pub fn payload_len(&self) -> usize {
+        self.payload.len()
+    }
 }
 impl Iterator for Frames {
     type Item = Vec<u8>;
