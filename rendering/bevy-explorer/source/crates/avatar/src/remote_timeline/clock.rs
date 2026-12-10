@@ -82,7 +82,7 @@ mod tests {
     use rand::{rngs::StdRng, Rng, SeedableRng};
 
     use super::*;
-    use crate::remote_timeline::SampleKind;
+    use crate::remote_timeline::{Pose, SampleKind};
 
     /// Local time minus server time.
     const THETA: f64 = 7.0;
@@ -98,6 +98,7 @@ mod tests {
             r,
             kind,
             clock_epoch,
+            pose: Pose::default(),
         }
     }
 

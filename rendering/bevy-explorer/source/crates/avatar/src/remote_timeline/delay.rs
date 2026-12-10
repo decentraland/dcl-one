@@ -90,7 +90,7 @@ pub(crate) enum Tier {
 impl Tier {
     /// Longest server-time gap between two deltas that is still the regular stream. A longer
     /// pair is a pause or a loss, not a measure of the network.
-    fn interval_cap(self) -> f64 {
+    pub(crate) fn interval_cap(self) -> f64 {
         match self {
             Tier::Near | Tier::Mid => 0.25,
             Tier::Far => 0.45,
@@ -320,7 +320,7 @@ mod tests {
     use rand::{rngs::StdRng, Rng, SeedableRng};
 
     use super::*;
-    use crate::remote_timeline::SampleKind;
+    use crate::remote_timeline::{Pose, SampleKind};
 
     /// The session's clock floor, held fixed: these tests are about the delay alone.
     const THETA: f64 = 7.0;
@@ -332,6 +332,7 @@ mod tests {
             r,
             kind: SampleKind::Delta,
             clock_epoch: 0,
+            pose: Pose::default(),
         }
     }
 
@@ -566,6 +567,7 @@ mod tests {
                         r: sample.r + 0.6,
                         kind,
                         clock_epoch: 0,
+                        pose: Pose::default(),
                     };
                     mixed.observe(&other, THETA);
                 }

@@ -1,0 +1,930 @@
+use bevy::math::{DVec3, Vec3};
+
+use super::{
+    buffer::{Point, SampleBuffer},
+    delay::PlayheadStep,
+    wrap_angle,
+};
+
+/// A velocity change on one axis larger than this between two samples is an edge (a take-off,
+/// a landing, a jump impulse) rather than acceleration the cubic can follow, m/s. Gravity changes
+/// the vertical velocity by 2 m/s over a 100 ms pair.
+const EDGE_SPEED_CHANGE: f32 = 3.0;
+/// [`EdgeMode::Linear`] treats a sample slower than this as idle, (m/s)².
+const IDLE_SPEED_SQ: f32 = 1e-4;
+/// Past the newest sample the avatar keeps its velocity this long, then slows to a halt over
+/// the same time constant: it never goes further than `v·(LINEAR + FADE)`, 200 ms of travel.
+const EXTRAPOLATE_LINEAR_SECS: f64 = 0.1;
+const EXTRAPOLATE_FADE_SECS: f64 = 0.1;
+/// Time constants of the correction offset's decay: slower for small offsets, which are common
+/// and should not be seen to move, faster for large ones.
+const OFFSET_SLOW_TAU_SECS: f64 = 0.1;
+const OFFSET_FAST_TAU_SECS: f64 = 0.06;
+const OFFSET_FAST_ABOVE: f64 = 0.5;
+/// A correction larger than this is not smoothed: the avatar snaps.
+const OFFSET_SNAP: f64 = 4.0;
+/// An offset below this is dropped, m.
+const OFFSET_NEGLIGIBLE: f64 = 1e-6;
+/// Fritsch–Carlson: a cubic segment is monotone when its end slopes, as multiples of the
+/// chord's, lie within this radius.
+const MONOTONE_RADIUS_SQ: f64 = 9.0;
+/// A chord shorter than this is flat for the monotone clamp, m or radians.
+const FLAT_CHORD: f64 = 1e-6;
+
+/// How a segment that crosses an edge is drawn. An edge is a take-off or a landing (the grounded
+/// state changes), a jump impulse (the jump count changes), or, per axis, a velocity change
+/// larger than [`EDGE_SPEED_CHANGE`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EdgeMode {
+    /// The sender's velocity changed at the segment's end, in the frame of the edge, so on an
+    /// edge axis the end slope is the one just before the edge under constant acceleration,
+    /// `2·Δp/Δs − v_start`. A take-off does not dip under the ground and a jump arc keeps its
+    /// apex. Where the grounded state changes, the axis is also clamped monotone
+    /// (Fritsch–Carlson), so a landing does not sink under the ground either.
+    #[default]
+    OneSidedHermite,
+    /// A straight line across every edge segment, and across a segment with an idle end. No
+    /// cubic can dip on such a segment, but it cuts any apex inside it short.
+    Linear,
+}
+
+/// How the heading moves between samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum YawMode {
+    /// A Catmull-Rom curve through the samples' headings, clamped monotone, so a turn arriving in
+    /// coarse steps neither stairs nor overshoots.
+    #[default]
+    Smooth,
+    /// Each sample's heading from the moment the playhead reaches it until the next one: turns
+    /// lag by up to a segment and step once per sample.
+    Stepped,
+}
+
+/// The pose of a path at one server time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CurvePose {
+    pub(crate) position: Vec3,
+    /// The path's own derivative, m/s: the speed the body is seen to move at.
+    pub(crate) velocity: Vec3,
+    /// Radians, in `[−π, π)`.
+    pub(crate) yaw: f32,
+    /// Past the newest point.
+    pub(crate) extrapolating: bool,
+}
+
+/// The pose of the path through `points` at server time `t`: before the first point, the first
+/// point; between two points, their segment; past the last, a bounded extrapolation.
+pub(crate) fn evaluate(
+    points: &[Point],
+    t: f64,
+    edge: EdgeMode,
+    yaw: YawMode,
+) -> Option<CurvePose> {
+    let first = points.first()?;
+    if t <= first.s {
+        return Some(hold(first));
+    }
+    let i = points.partition_point(|p| p.s <= t) - 1;
+    if i + 1 == points.len() {
+        return Some(extrapolate(points, t));
+    }
+    let (a, b) = (&points[i], &points[i + 1]);
+    if b.snap {
+        return Some(hold(a));
+    }
+    let span = b.s - a.s;
+    let u = (t - a.s) / span;
+    let (position, velocity) = segment_position(points, i, u, edge);
+    let yaw = match yaw {
+        YawMode::Stepped => a.yaw,
+        YawMode::Smooth => {
+            let chord = f64::from(b.yaw - a.yaw);
+            let mut m0 = catmull_rom(points, i, i, |p| f64::from(p.yaw));
+            let mut m1 = catmull_rom(points, i + 1, i, |p| f64::from(p.yaw));
+            monotone(&mut m0, &mut m1, chord);
+            (f64::from(a.yaw) + hermite(chord, m0, m1, u).0) as f32
+        }
+    };
+    Some(CurvePose {
+        position,
+        velocity: velocity / span as f32,
+        yaw: wrap_angle(yaw),
+        extrapolating: false,
+    })
+}
+
+fn hold(point: &Point) -> CurvePose {
+    CurvePose {
+        position: point.position,
+        velocity: Vec3::ZERO,
+        yaw: wrap_angle(point.yaw),
+        extrapolating: false,
+    }
+}
+
+/// Position on segment `i` at `u ∈ [0, 1)` and its derivative in `u`.
+fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3, Vec3) {
+    let (a, b) = (&points[i], &points[i + 1]);
+    let span = b.s - a.s;
+    let chord = (b.position - a.position).to_array().map(f64::from);
+    let mut m0 = [0.0; 3];
+    let mut m1 = [0.0; 3];
+    for axis in 0..3 {
+        m0[axis] = tangent(points, i, i, span, axis);
+        m1[axis] = tangent(points, i + 1, i, span, axis);
+    }
+    let contact = a.grounded != b.grounded;
+    let edge_pair = contact || a.jump_count != b.jump_count;
+    match edge {
+        EdgeMode::Linear => {
+            let idle = |p: &Point| {
+                p.velocity
+                    .is_some_and(|v| v.length_squared() < IDLE_SPEED_SQ)
+            };
+            if edge_pair || idle(a) || idle(b) {
+                m0 = chord;
+                m1 = chord;
+            }
+        }
+        EdgeMode::OneSidedHermite => {
+            for axis in 0..3 {
+                let speed_edge = match (a.velocity, b.velocity) {
+                    (Some(va), Some(vb)) => (vb[axis] - va[axis]).abs() > EDGE_SPEED_CHANGE,
+                    _ => false,
+                };
+                if !(edge_pair || speed_edge) {
+                    continue;
+                }
+                m1[axis] = 2.0 * chord[axis] - m0[axis];
+                if contact {
+                    monotone(&mut m0[axis], &mut m1[axis], chord[axis]);
+                }
+            }
+        }
+    }
+    let mut offset = [0.0f32; 3];
+    let mut slope = [0.0f32; 3];
+    for axis in 0..3 {
+        let (value, derivative) = hermite(chord[axis], m0[axis], m1[axis], u);
+        offset[axis] = value as f32;
+        slope[axis] = derivative as f32;
+    }
+    (a.position + Vec3::from(offset), Vec3::from(slope))
+}
+
+/// Slope at point `k` of segment `i`, per unit of the segment's parameter, on one axis of the
+/// position: the sent velocity, or without one a Catmull-Rom slope.
+fn tangent(points: &[Point], k: usize, i: usize, span: f64, axis: usize) -> f64 {
+    match points[k].velocity {
+        Some(velocity) => f64::from(velocity[axis]) * span,
+        None => catmull_rom(points, k, i, |p| f64::from(p.position[axis])),
+    }
+}
+
+/// Slope at point `k` of segment `i` from its neighbours, `Δs·(x_{k+1} − x_{k−1})/(s_{k+1} −
+/// s_{k−1})`, which handles uneven spacing. At the buffer's ends or next to a snap there is no
+/// neighbour to look past, and the slope is the segment's chord.
+fn catmull_rom(points: &[Point], k: usize, i: usize, value: impl Fn(&Point) -> f64) -> f64 {
+    let span = points[i + 1].s - points[i].s;
+    let before = k > 0 && !points[k].snap;
+    let after = k + 1 < points.len() && !points[k + 1].snap;
+    if before && after {
+        let (p, n) = (&points[k - 1], &points[k + 1]);
+        span * (value(n) - value(p)) / (n.s - p.s)
+    } else {
+        value(&points[i + 1]) - value(&points[i])
+    }
+}
+
+/// Fritsch–Carlson: clamps the end slopes of a segment so the cubic stays between its ends.
+fn monotone(m0: &mut f64, m1: &mut f64, chord: f64) {
+    if chord.abs() < FLAT_CHORD {
+        *m0 = 0.0;
+        *m1 = 0.0;
+        return;
+    }
+    let alpha = (*m0 / chord).max(0.0);
+    let beta = (*m1 / chord).max(0.0);
+    let radius_sq = alpha * alpha + beta * beta;
+    let scale = if radius_sq > MONOTONE_RADIUS_SQ {
+        (MONOTONE_RADIUS_SQ / radius_sq).sqrt()
+    } else {
+        1.0
+    };
+    *m0 = alpha * scale * chord;
+    *m1 = beta * scale * chord;
+}
+
+/// The cubic Hermite segment from 0 to `chord` with end slopes `m0`, `m1`, at `u`: its value and
+/// its derivative in `u`.
+fn hermite(chord: f64, m0: f64, m1: f64, u: f64) -> (f64, f64) {
+    let u2 = u * u;
+    let u3 = u2 * u;
+    let value = (u3 - 2.0 * u2 + u) * m0 + (3.0 * u2 - 2.0 * u3) * chord + (u3 - u2) * m1;
+    let derivative =
+        (3.0 * u2 - 4.0 * u + 1.0) * m0 + (6.0 * u - 6.0 * u2) * chord + (3.0 * u2 - 2.0 * u) * m1;
+    (value, derivative)
+}
+
+/// Past the newest point: its velocity for [`EXTRAPOLATE_LINEAR_SECS`], then slowing to a halt,
+/// so the offset never exceeds `v·0.2 s`. Without a velocity, the chord of a regular last pair;
+/// a grounded avatar does not extrapolate vertically.
+fn extrapolate(points: &[Point], t: f64) -> CurvePose {
+    let n = points.len() - 1;
+    let last = &points[n];
+    let mut velocity = match last.velocity {
+        Some(velocity) => velocity,
+        None if n > 0 && last.continuous && !last.snap => {
+            let previous = &points[n - 1];
+            (last.position - previous.position) / (last.s - previous.s) as f32
+        }
+        None => Vec3::ZERO,
+    };
+    if last.grounded {
+        velocity.y = 0.0;
+    }
+    let ahead = t - last.s;
+    let fading = (ahead - EXTRAPOLATE_LINEAR_SECS).max(0.0);
+    let decay = (-fading / EXTRAPOLATE_FADE_SECS).exp();
+    let travel = ahead.min(EXTRAPOLATE_LINEAR_SECS) + EXTRAPOLATE_FADE_SECS * (1.0 - decay);
+    CurvePose {
+        position: last.position + velocity * travel as f32,
+        velocity: velocity * decay as f32,
+        yaw: wrap_angle(last.yaw),
+        extrapolating: true,
+    }
+}
+
+/// What one remote avatar shows this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RenderedPose {
+    /// The path's position plus the correction offset.
+    pub(crate) position: Vec3,
+    /// The path's own velocity, without the offset's motion: the gait does not react to a
+    /// correction.
+    pub(crate) velocity: Vec3,
+    pub(crate) yaw: f32,
+    pub(crate) offset: Vec3,
+    pub(crate) extrapolating: bool,
+}
+
+/// Reads one avatar's path at its playhead, frame by frame, and hides the path's corrections.
+///
+/// A path changes under the drawn avatar when a sample arrives for a segment already being shown
+/// (the end of an extrapolation, a late sample) or when the playhead jumps (a hard reset). The
+/// sampler then takes the offset `o` between where the old path and playhead would have drawn
+/// the avatar now and where the new ones do, and draws `new + o` while `o` decays: with time
+/// constant 0.1 s up to 0.5 m and 0.06 s beyond. A correction over 4 m, and passing a snap
+/// point of the path, snap instead. The decay is solved in closed form over each frame, so the
+/// avatar moves the same at any frame rate.
+pub(crate) struct PoseSampler {
+    edge: EdgeMode,
+    yaw: YawMode,
+    offset: DVec3,
+    /// Playhead and buffer revision of the last frame drawn.
+    last: Option<(f64, u64)>,
+    /// The points the last frame was drawn from.
+    path: Vec<Point>,
+}
+
+impl PoseSampler {
+    pub(crate) fn new(edge: EdgeMode, yaw: YawMode) -> Self {
+        Self {
+            edge,
+            yaw,
+            offset: DVec3::ZERO,
+            last: None,
+            path: Vec::new(),
+        }
+    }
+
+    /// The pose to draw for a frame of `dt_real` real seconds that moved the playhead by `step`;
+    /// `None` while the buffer is empty.
+    pub(crate) fn sample(
+        &mut self,
+        buffer: &SampleBuffer,
+        step: &PlayheadStep,
+        dt_real: f64,
+    ) -> Option<RenderedPose> {
+        let points = buffer.points();
+        let now = evaluate(points, step.t_play, self.edge, self.yaw)?;
+        let revision = buffer.revision();
+        match self.last {
+            None => self.offset = DVec3::ZERO,
+            Some((t_last, seen)) => {
+                self.offset = decay_offset(self.offset, dt_real);
+                if seen != revision || step.hard_reset {
+                    // Where the old path would have been drawn this frame.
+                    let t_old = if step.hard_reset {
+                        t_last + dt_real
+                    } else {
+                        step.t_play
+                    };
+                    if let Some(old) = evaluate(&self.path, t_old, self.edge, self.yaw) {
+                        self.offset += (old.position - now.position).as_dvec3();
+                    }
+                }
+                if self.offset.length() > OFFSET_SNAP || crosses_snap(points, t_last, step.t_play) {
+                    self.offset = DVec3::ZERO;
+                }
+            }
+        }
+        if self.last.map(|(_, seen)| seen) != Some(revision) {
+            self.path.clear();
+            self.path.extend_from_slice(points);
+        }
+        self.last = Some((step.t_play, revision));
+        let offset = self.offset.as_vec3();
+        Some(RenderedPose {
+            position: now.position + offset,
+            velocity: now.velocity,
+            yaw: now.yaw,
+            offset,
+            extrapolating: now.extrapolating,
+        })
+    }
+}
+
+/// Whether the playhead passed a snap point moving from `from` to `to`, in either direction.
+fn crosses_snap(points: &[Point], from: f64, to: f64) -> bool {
+    let (low, high) = if from <= to { (from, to) } else { (to, from) };
+    points.iter().any(|p| p.snap && p.s > low && p.s <= high)
+}
+
+/// `offset` decayed over `dt` seconds: exponentially with [`OFFSET_FAST_TAU_SECS`] while longer
+/// than [`OFFSET_FAST_ABOVE`], then with [`OFFSET_SLOW_TAU_SECS`]. Solved in closed form, so a
+/// frame of `a + b` seconds decays exactly as a frame of `a` and one of `b`.
+fn decay_offset(offset: DVec3, dt: f64) -> DVec3 {
+    let length = offset.length();
+    if length < OFFSET_NEGLIGIBLE {
+        return DVec3::ZERO;
+    }
+    let mut remaining = dt.max(0.0);
+    let mut scale = 1.0;
+    if length > OFFSET_FAST_ABOVE {
+        let fast = OFFSET_FAST_TAU_SECS * (length / OFFSET_FAST_ABOVE).ln();
+        if remaining <= fast {
+            return offset * (-remaining / OFFSET_FAST_TAU_SECS).exp();
+        }
+        remaining -= fast;
+        scale = OFFSET_FAST_ABOVE / length;
+    }
+    offset * scale * (-remaining / OFFSET_SLOW_TAU_SECS).exp()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
+    use super::*;
+    use crate::remote_timeline::{
+        buffer::tests::{moving, quantize, sample, HALF_STEP},
+        delay::Tier,
+        Pose, SampleKind,
+    };
+
+    const GRAVITY: f32 = -20.0;
+    const JUMP_SPEED: f32 = 8.9;
+    const MODES: [EdgeMode; 2] = [EdgeMode::OneSidedHermite, EdgeMode::Linear];
+
+    /// Position and velocity `t` seconds into a free flight from `p0` at `v0`.
+    fn ballistic(t: f64, p0: Vec3, v0: Vec3) -> (Vec3, Vec3) {
+        let t = t as f32;
+        let gravity = Vec3::new(0.0, GRAVITY, 0.0);
+        (p0 + v0 * t + 0.5 * gravity * t * t, v0 + gravity * t)
+    }
+
+    fn airborne(position: Vec3, velocity: Vec3, jump_count: u32) -> Pose {
+        Pose {
+            jump_count,
+            ..moving(position, velocity, false)
+        }
+    }
+
+    fn buffer_of(samples: impl IntoIterator<Item = (f64, Pose)>) -> SampleBuffer {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for (s, pose) in samples {
+            buffer.insert(sample(s, SampleKind::Delta, pose));
+        }
+        buffer
+    }
+
+    fn pose_at(buffer: &SampleBuffer, t: f64, edge: EdgeMode) -> CurvePose {
+        evaluate(buffer.points(), t, edge, YawMode::Smooth).unwrap()
+    }
+
+    /// Times from `from` to `to` in 1 ms steps.
+    fn millis(from: f64, to: f64) -> impl Iterator<Item = f64> {
+        let steps = ((to - from) * 1000.0).round() as usize;
+        (0..=steps).map(move |k| from + k as f64 * 0.001)
+    }
+
+    #[test]
+    fn a_jump_arc_between_airborne_samples_is_exact() {
+        let launch = Vec3::new(3.0, JUMP_SPEED, -1.0);
+        for edge in MODES {
+            for quantized in [false, true] {
+                let mut buffer = SampleBuffer::new(Tier::Near);
+                for k in 1..=8 {
+                    let s = 0.1 * k as f64;
+                    let (position, velocity) = ballistic(s, Vec3::ZERO, launch);
+                    let (kind, pose) = if quantized && k > 1 {
+                        let pose = Pose {
+                            half_step: HALF_STEP,
+                            ..airborne(quantize(position), velocity, 1)
+                        };
+                        (SampleKind::Delta, pose)
+                    } else {
+                        (SampleKind::Full, airborne(position, velocity, 1))
+                    };
+                    buffer.insert(sample(s, kind, pose));
+                }
+                let worst = millis(0.1, 0.8)
+                    .map(|t| {
+                        let truth = ballistic(t, Vec3::ZERO, launch).0;
+                        (pose_at(&buffer, t, edge).position - truth).length()
+                    })
+                    .fold(0.0f32, f32::max);
+                assert!(worst <= 1e-3, "{edge:?} quantized {quantized}: {worst} m");
+            }
+        }
+    }
+
+    #[test]
+    fn a_take_off_does_not_dip_under_the_ground() {
+        let run = Vec3::new(4.0, 0.0, 0.0);
+        // The take-off sample sent in the frame of the jump, and one frame after it.
+        for late in [0.0, 1.0 / 60.0] {
+            for edge in MODES {
+                let take_off = Vec3::new(0.4 - 4.0 * late as f32, 0.0, 0.0);
+                let launch = run + Vec3::Y * JUMP_SPEED;
+                let mut samples = vec![(0.0, moving(Vec3::ZERO, run, true))];
+                for k in 1..=3 {
+                    let s = 0.1 * k as f64;
+                    let (position, velocity) = ballistic(s - 0.1 + late, take_off, launch);
+                    samples.push((s, airborne(position, velocity, 1)));
+                }
+                let buffer = buffer_of(samples);
+                let lowest = millis(0.0, 0.3)
+                    .map(|t| pose_at(&buffer, t, edge).position.y)
+                    .fold(f32::MAX, f32::min);
+                assert!(lowest >= -1e-3, "{edge:?} late {late}: {lowest} m");
+            }
+        }
+        // The plain cubic through the same take-off, `m1 = 8.9 m/s · 0.1 s`, goes 13 cm under.
+        let plain = millis(0.0, 1.0)
+            .map(|u| hermite(0.0, 0.0, f64::from(JUMP_SPEED) * 0.1, u).0)
+            .fold(f64::MAX, f64::min);
+        assert!(plain < -0.12, "{plain}");
+    }
+
+    #[test]
+    fn a_landing_does_not_sink_under_the_ground() {
+        // Five centimetres up, falling at 9 m/s: it lands early in the pair.
+        let fall = Vec3::new(4.0, -9.0, 0.0);
+        let samples = [
+            (0.0, airborne(Vec3::new(0.0, 0.05, 0.0), fall, 1)),
+            (0.1, moving(Vec3::new(0.4, 0.0, 0.0), Vec3::X * 4.0, true)),
+            (0.2, moving(Vec3::new(0.8, 0.0, 0.0), Vec3::X * 4.0, true)),
+        ];
+        let buffer = buffer_of(samples);
+        for edge in MODES {
+            let lowest = millis(0.0, 0.2)
+                .map(|t| pose_at(&buffer, t, edge).position.y)
+                .fold(f32::MAX, f32::min);
+            assert!(lowest >= -1e-3, "{edge:?}: {lowest} m");
+        }
+        // Without the monotone clamp the one-sided slope bends it 19 cm under.
+        let unclamped = millis(0.0, 1.0)
+            .map(|u| 0.05 + hermite(-0.05, -0.9, 2.0 * -0.05 + 0.9, u).0)
+            .fold(f64::MAX, f64::min);
+        assert!(unclamped < -0.15, "{unclamped}");
+    }
+
+    /// A double jump just past the apex of the first: the apex lies inside the edge segment.
+    fn double_jump() -> (SampleBuffer, f32) {
+        let launch = Vec3::new(2.0, JUMP_SPEED, 0.0);
+        let second_at = 0.48;
+        let (second, _) = ballistic(second_at, Vec3::ZERO, launch);
+        let mut samples = Vec::new();
+        for s in [0.3, 0.4] {
+            let (position, velocity) = ballistic(s, Vec3::ZERO, launch);
+            samples.push((s, airborne(position, velocity, 1)));
+        }
+        samples.push((second_at, airborne(second, launch, 2)));
+        let (position, velocity) = ballistic(0.1, second, launch);
+        samples.push((second_at + 0.1, airborne(position, velocity, 2)));
+        let apex = JUMP_SPEED * JUMP_SPEED / (2.0 * -GRAVITY);
+        (buffer_of(samples), apex)
+    }
+
+    #[test]
+    fn linear_edges_cut_the_apex_that_one_sided_hermite_keeps() {
+        let (buffer, apex) = double_jump();
+        let peak = |edge| {
+            millis(0.4, 0.48)
+                .map(|t| pose_at(&buffer, t, edge).position.y)
+                .fold(f32::MIN, f32::max)
+        };
+        let one_sided = peak(EdgeMode::OneSidedHermite);
+        let linear = peak(EdgeMode::Linear);
+        assert!((one_sided - apex).abs() <= 1e-3, "{one_sided} vs {apex}");
+        assert!(
+            apex - linear >= 0.01,
+            "linear peaks at {linear}, apex {apex}"
+        );
+    }
+
+    #[test]
+    fn extrapolation_stops_after_200_ms_of_travel() {
+        let velocity = Vec3::new(4.0, 1.0, 3.0);
+        let samples = (0..3).map(|k| {
+            (
+                0.1 * k as f64,
+                airborne(velocity * 0.1 * k as f32, velocity, 1),
+            )
+        });
+        let buffer = buffer_of(samples);
+        let last = buffer.points().last().unwrap().position;
+        let limit = velocity.length() * 0.2;
+        for t in millis(0.2, 3.0) {
+            let pose = pose_at(&buffer, t, EdgeMode::default());
+            assert!(pose.extrapolating);
+            assert!((pose.position - last).length() <= limit + 1e-4, "t {t}");
+        }
+        let settled = pose_at(&buffer, 1.2, EdgeMode::default());
+        assert!((settled.position - last).length() >= 0.99 * limit);
+        assert!(settled.velocity.length() < 0.01 * velocity.length());
+
+        // A grounded avatar does not extrapolate off its floor.
+        let walking = Vec3::new(2.0, 0.5, 0.0);
+        let buffer = buffer_of([(0.0, moving(Vec3::ZERO, walking, true))]);
+        assert_eq!(pose_at(&buffer, 0.5, EdgeMode::default()).position.y, 0.0);
+    }
+
+    #[test]
+    fn a_start_after_rest_does_not_crawl() {
+        let speed = 3.0;
+        // The first moving sample 50 ms after the sender started.
+        let first = Vec3::new(speed * 0.05, 0.0, 0.0);
+        let mut samples = vec![(0.0, moving(Vec3::ZERO, Vec3::ZERO, true))];
+        for k in 0..6 {
+            let position = first + Vec3::X * speed * 0.1 * k as f32;
+            samples.push((
+                5.0 + 0.1 * k as f64,
+                moving(position, Vec3::X * speed, true),
+            ));
+        }
+        let buffer = buffer_of(samples);
+        for edge in MODES {
+            let at = |t| pose_at(&buffer, t, edge).position.x;
+            assert_eq!(at(4.8), 0.0, "{edge:?} stands until the start");
+            let start = millis(0.0, 5.0).find(|&t| at(t) > 0.01).unwrap();
+            assert!(start > 4.85, "{edge:?} left at {start}");
+            let mean = (at(start + 0.3) - at(start)) / 0.3;
+            assert!((mean - speed).abs() <= 0.2 * speed, "{edge:?} {mean} m/s");
+        }
+    }
+
+    #[test]
+    fn stepped_yaw_lags_and_jumps_where_smooth_yaw_follows() {
+        // A steady turn at 90°/s, sampled at 10 Hz.
+        let rate = FRAC_PI_2;
+        let samples = (0..=10).map(|k| {
+            let s = 0.1 * k as f64;
+            let pose = Pose {
+                yaw: rate * s as f32,
+                ..moving(Vec3::X * s as f32, Vec3::X, true)
+            };
+            (s, pose)
+        });
+        let buffer = buffer_of(samples);
+        let yaw = |t: f64, mode| {
+            evaluate(buffer.points(), t, EdgeMode::default(), mode)
+                .unwrap()
+                .yaw
+        };
+        let worst_error = |mode| {
+            millis(0.0, 1.0)
+                .map(|t| (yaw(t, mode) - rate * t as f32).abs())
+                .fold(0.0f32, f32::max)
+                .to_degrees()
+        };
+        let worst_jump = |mode| {
+            (1..10)
+                .map(|k| {
+                    let s = 0.1 * k as f64;
+                    (yaw(s + 1e-4, mode) - yaw(s - 1e-4, mode)).abs()
+                })
+                .fold(0.0f32, f32::max)
+                .to_degrees()
+        };
+        assert!(worst_error(YawMode::Smooth) < 0.1);
+        assert!(worst_jump(YawMode::Smooth) < 0.1);
+        assert!(worst_error(YawMode::Stepped) > 8.0);
+        assert!(worst_jump(YawMode::Stepped) > 8.0);
+    }
+
+    #[test]
+    fn smooth_yaw_does_not_overshoot_a_stepped_turn() {
+        let step = 2.83f32.to_radians();
+        let yaws = [0.0, step, 2.0 * step, 2.0 * step, 2.0 * step];
+        let samples = yaws.iter().enumerate().map(|(k, &yaw)| {
+            let pose = Pose {
+                yaw,
+                ..moving(Vec3::ZERO, Vec3::ZERO, true)
+            };
+            (0.1 * k as f64, pose)
+        });
+        let buffer = buffer_of(samples);
+        for t in millis(0.0, 0.4) {
+            let yaw = pose_at(&buffer, t, EdgeMode::default()).yaw;
+            let k = ((t / 0.1) as usize).min(3);
+            let (low, high) = (yaws[k].min(yaws[k + 1]), yaws[k].max(yaws[k + 1]));
+            assert!(yaw >= low - 1e-6 && yaw <= high + 1e-6, "t {t}: {yaw}");
+        }
+    }
+
+    #[test]
+    fn smooth_yaw_turns_the_short_way_across_the_back() {
+        let samples = [170.0f32, -170.0]
+            .into_iter()
+            .enumerate()
+            .map(|(k, degrees)| {
+                let pose = Pose {
+                    yaw: degrees.to_radians(),
+                    ..moving(Vec3::ZERO, Vec3::ZERO, true)
+                };
+                (0.1 * k as f64, pose)
+            });
+        let buffer = buffer_of(samples);
+        let midway = pose_at(&buffer, 0.05, EdgeMode::default()).yaw;
+        assert!(
+            midway.abs() > 179f32.to_radians(),
+            "{}",
+            midway.to_degrees()
+        );
+    }
+
+    #[test]
+    fn without_velocities_the_path_runs_through_the_samples() {
+        let velocity = Vec3::new(2.0, 0.0, 1.0);
+        let samples = (0..5).map(|k| {
+            let pose = Pose {
+                position: velocity * 0.2 * k as f32,
+                ..Pose::default()
+            };
+            (0.2 * k as f64, pose)
+        });
+        let mut buffer = SampleBuffer::new(Tier::Far);
+        for (s, pose) in samples {
+            buffer.insert(sample(s, SampleKind::Delta, pose));
+        }
+        for t in millis(0.0, 0.8) {
+            let pose = pose_at(&buffer, t, EdgeMode::default());
+            assert!(
+                (pose.position - velocity * t as f32).length() < 1e-4,
+                "t {t}"
+            );
+        }
+        // Past the end it goes on at the last chord.
+        let ahead = pose_at(&buffer, 0.85, EdgeMode::default());
+        assert!((ahead.velocity - velocity).length() < 1e-4);
+    }
+
+    #[test]
+    fn a_discontinuity_holds_and_then_snaps() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let here = Vec3::new(1.0, 0.0, 1.0);
+        let there = Vec3::new(41.0, 0.0, 1.0);
+        let nearby = Vec3::new(43.0, 0.0, 1.0);
+        buffer.insert(sample(
+            0.0,
+            SampleKind::Delta,
+            moving(here, Vec3::ZERO, true),
+        ));
+        buffer.insert(sample(
+            0.1,
+            SampleKind::Delta,
+            moving(there, Vec3::ZERO, true),
+        ));
+        buffer.insert(sample(
+            0.2,
+            SampleKind::Teleport,
+            moving(nearby, Vec3::ZERO, true),
+        ));
+        let at = |t| pose_at(&buffer, t, EdgeMode::default()).position;
+        assert_eq!(at(0.099), here);
+        assert_eq!(at(0.1), there);
+        assert_eq!(at(0.199), there);
+        assert_eq!(at(0.2), nearby);
+    }
+
+    // The visual offset.
+
+    struct Arrival {
+        r: f64,
+        sample: crate::remote_timeline::Sample,
+    }
+
+    /// A walker on a curve, `x = 4·s`, `z = sin(2·s)`, sent at 10 Hz and received 20 ms later,
+    /// except that the samples of `[1.0, 1.6]` are held up and all arrive at `5/3` s.
+    fn walker() -> Vec<Arrival> {
+        (0..=35)
+            .map(|k| {
+                let s = 0.1 * k as f64;
+                let position = Vec3::new(4.0 * s as f32, 0.0, (2.0 * s).sin() as f32);
+                let velocity = Vec3::new(4.0, 0.0, 2.0 * (2.0 * s).cos() as f32);
+                let held = (1.0 - 1e-9..=1.6 + 1e-9).contains(&s);
+                let r = if held { 10.0 / 6.0 } else { s + 0.02 };
+                Arrival {
+                    r,
+                    sample: sample(s, SampleKind::Delta, moving(position, velocity, true)),
+                }
+            })
+            .collect()
+    }
+
+    /// Plays `arrivals` at `fps` with a fixed delay of 150 ms that becomes 350 ms at `2.5` s (a
+    /// hard reset), returning the frame times and poses.
+    fn play(fps: u32, arrivals: &[Arrival], until: f64) -> Vec<(f64, RenderedPose)> {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut pending = arrivals.iter().peekable();
+        let dt = 1.0 / f64::from(fps);
+        let mut delay = 0.15;
+        let mut frames = Vec::new();
+        for k in 0..=(until * f64::from(fps)).round() as u32 {
+            let now = f64::from(k) / f64::from(fps);
+            while let Some(arrival) = pending.next_if(|a| a.r <= now + 1e-9) {
+                buffer.insert(arrival.sample);
+            }
+            let reset = now >= 2.5 - 1e-9 && delay < 0.3;
+            if reset {
+                delay = 0.35;
+            }
+            let step = PlayheadStep {
+                t_play: now - delay,
+                rate: 1.0,
+                hard_reset: reset,
+            };
+            if let Some(pose) = sampler.sample(&buffer, &step, dt) {
+                frames.push((now, pose));
+            }
+        }
+        frames
+    }
+
+    #[test]
+    fn the_offset_moves_the_same_at_30_60_and_144_fps() {
+        let arrivals = walker();
+        let runs: Vec<_> = [30, 60, 144]
+            .into_iter()
+            .map(|fps| (fps, play(fps, &arrivals, 3.5)))
+            .collect();
+        let largest = runs[1]
+            .1
+            .iter()
+            .map(|(_, pose)| pose.offset.length())
+            .fold(0.0f32, f32::max);
+        assert!(
+            largest > 0.5,
+            "the stall and the reset move the path: {largest} m"
+        );
+        // Times every run draws a frame at.
+        let common = |frames: &[(f64, RenderedPose)]| -> Vec<(f64, Vec3)> {
+            frames
+                .iter()
+                .filter(|(now, _)| ((now * 6.0).round() - now * 6.0).abs() < 1e-9)
+                .map(|&(now, pose)| (now, pose.position))
+                .collect()
+        };
+        let reference = common(runs[0].1.as_slice());
+        assert!(reference.len() > 15);
+        for (fps, frames) in &runs[1..] {
+            let other = common(frames.as_slice());
+            assert_eq!(other.len(), reference.len());
+            for ((now, a), (_, b)) in reference.iter().zip(&other) {
+                assert!((*a - *b).length() < 1e-5, "{fps} fps at {now}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn leaving_an_extrapolation_does_not_jump_and_converges() {
+        let arrivals = walker();
+        let frames = play(60, &arrivals, 2.49);
+        let burst = frames
+            .iter()
+            .position(|(now, _)| *now >= 10.0 / 6.0 - 1e-9)
+            .unwrap();
+        let (before, after) = (frames[burst - 1].1, frames[burst].1);
+        assert!(before.extrapolating && !after.extrapolating);
+        let walk = 4.5 / 60.0;
+        assert!(
+            (after.position - before.position).length() <= walk + 1e-3,
+            "jumped {} m",
+            (after.position - before.position).length()
+        );
+        assert!(after.offset.length() > 0.5);
+        // The gait follows the path, not the correction.
+        let truth = Vec3::new(4.0, 0.0, 2.0 * (2.0 * (10.0 / 6.0 - 0.15f64)).cos() as f32);
+        assert!(
+            (after.velocity - truth).length() < 0.05,
+            "{}",
+            after.velocity
+        );
+        assert!(after.yaw.is_finite());
+        let settled = frames
+            .iter()
+            .find(|(now, _)| *now >= 10.0 / 6.0 + 0.8)
+            .unwrap()
+            .1;
+        assert!(settled.offset.length() < 1e-3, "{}", settled.offset);
+    }
+
+    #[test]
+    fn the_decay_constants_and_their_split_invariance() {
+        let small = DVec3::new(0.3, 0.0, 0.0);
+        let decayed = decay_offset(small, 0.1);
+        assert!((decayed.x - 0.3 / std::f64::consts::E).abs() < 1e-12);
+        let large = DVec3::new(0.0, 0.0, 2.0);
+        let to_knee = 0.06 * 4.0f64.ln();
+        assert!((decay_offset(large, to_knee).z - 0.5).abs() < 1e-12);
+        for offset in [small, large, DVec3::new(1.0, 2.0, -0.5)] {
+            for split in [0.001, 0.01, 0.05, 0.083, 0.2] {
+                let whole = decay_offset(offset, 0.3);
+                let parts = decay_offset(decay_offset(offset, split), 0.3 - split);
+                assert!((whole - parts).length() < 1e-12, "{offset} split {split}");
+            }
+        }
+    }
+
+    /// A buffer of a straight run at `speed` along x for a second, sampled at 10 Hz.
+    fn run_at(speed: f32) -> SampleBuffer {
+        buffer_of((0..=10).map(|k| {
+            let s = 0.1 * k as f64;
+            (s, moving(Vec3::X * speed * s as f32, Vec3::X * speed, true))
+        }))
+    }
+
+    fn step(t_play: f64, hard_reset: bool) -> PlayheadStep {
+        PlayheadStep {
+            t_play,
+            rate: 1.0,
+            hard_reset,
+        }
+    }
+
+    #[test]
+    fn a_hard_reset_is_smoothed_unless_it_is_large() {
+        for (speed, smoothed) in [(1.5, true), (30.0, false)] {
+            let buffer = run_at(speed);
+            let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+            let dt = 1.0 / 60.0;
+            sampler.sample(&buffer, &step(0.5, true), dt);
+            // The playhead jumps 200 ms back: 0.3 m at a walk, 6 m at 30 m/s.
+            let pose = sampler
+                .sample(&buffer, &step(0.5 + dt - 0.2, true), dt)
+                .unwrap();
+            let path = speed * (0.5 + dt - 0.2) as f32;
+            if smoothed {
+                assert!((pose.position.x - (0.5 + dt) as f32 * speed).abs() < 1e-4);
+                assert!((pose.offset.x - 0.2 * speed).abs() < 1e-4);
+            } else {
+                assert_eq!(pose.offset, Vec3::ZERO);
+                assert!((pose.position.x - path).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn passing_a_teleport_clears_the_offset() {
+        let speed = 4.0;
+        let mut buffer = run_at(speed);
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 60.0;
+        // Extrapolating past the run's end at 1.0 s.
+        let mut t = 1.0;
+        while t < 1.1 {
+            sampler.sample(&buffer, &step(t, false), dt);
+            t += dt;
+        }
+        let target = Vec3::new(10.0, 0.0, 2.0);
+        buffer.insert(sample(
+            1.2,
+            SampleKind::Teleport,
+            moving(target, Vec3::ZERO, true),
+        ));
+        let pose = sampler.sample(&buffer, &step(t, false), dt).unwrap();
+        assert!(pose.offset.length() > 0.1, "{}", pose.offset);
+        while t < 1.2 {
+            t += dt;
+            let pose = sampler.sample(&buffer, &step(t, false), dt).unwrap();
+            if t >= 1.2 {
+                assert_eq!(pose.offset, Vec3::ZERO);
+                assert_eq!(pose.position, target);
+            }
+        }
+    }
+}

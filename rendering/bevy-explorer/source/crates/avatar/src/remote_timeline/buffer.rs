@@ -1,0 +1,509 @@
+use bevy::math::Vec3;
+
+use super::{delay::Tier, wrap_angle, Sample, SampleKind};
+
+/// Samples kept: three seconds at 10 Hz, enough for the far tier through a stall.
+pub(crate) const CAPACITY: usize = 32;
+/// Two samples closer than this in server time are the same state sent twice (an emote's full
+/// state carries the server time of the delta before it); the later replaces the earlier.
+const DUPLICATE_SECS: f64 = 0.0005;
+/// Below this speed a sample is at rest, m/s.
+const REST_SPEED: f32 = 0.05;
+/// Without a velocity, a sample that moved less than this from the previous one is at rest, m.
+const REST_MOVE: f32 = 0.001;
+/// Bounds of the acceleration a start from rest is given, seconds.
+const START_MIN_SECS: f64 = 1.0 / 60.0;
+const START_MAX_SECS: f64 = 0.1;
+/// A pair further apart than this is a discontinuity: it is not interpolated, the pose snaps at
+/// its end. Above any locomotion between two deltas.
+pub(crate) const SNAP_DISTANCE: f32 = 30.0;
+/// A pair faster than this is a discontinuity, m/s: above any locomotion, and above the 50 m/s
+/// speed limit Pulse enforces.
+pub(crate) const SNAP_SPEED: f32 = 60.0;
+/// Samples kept before the newest one the playhead has passed: the start of the segment it
+/// plays has a neighbour behind it for its tangent, and that neighbour another for its rest test.
+const KEPT_BEHIND: usize = 2;
+
+/// A point of an avatar's path: a received sample with its position resolved, or a start from
+/// rest the buffer synthesized.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Point {
+    /// Server time, seconds.
+    pub(crate) s: f64,
+    /// The sample's position, resolved against its quantization box.
+    pub(crate) position: Vec3,
+    pub(crate) velocity: Option<Vec3>,
+    /// Heading, radians, unwrapped along the buffer: consecutive points differ by at most π.
+    pub(crate) yaw: f32,
+    pub(crate) grounded: bool,
+    pub(crate) jump_count: u32,
+    /// The pair ending here is a discontinuity (a teleport, or too far or too fast to be
+    /// locomotion): the pose holds the previous point and snaps here.
+    pub(crate) snap: bool,
+    /// The pair ending here belongs to the regular stream, so its chord is a velocity.
+    pub(crate) continuous: bool,
+    /// Synthesized by the buffer: the moment an avatar at rest starts moving.
+    pub(crate) synthetic: bool,
+}
+
+/// What [`SampleBuffer::insert`] did with a sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inserted {
+    /// Newer than every kept sample.
+    Newest,
+    /// Older than the newest kept sample: it arrived out of order.
+    Reordered,
+    /// It replaced a kept sample of the same server time.
+    Duplicate,
+    /// Older than what the buffer still keeps, or than all of a full buffer: dropped.
+    Stale,
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    sample: Sample,
+    /// The position after the quantization box.
+    resolved: Vec3,
+}
+
+/// One remote avatar's received samples, ordered by server time, and the path points they
+/// resolve into.
+///
+/// At insertion a quantized position is resolved against its box, `±half_step` around it: the
+/// previous resolved position carried forward by the trapezoid of the two velocities, clamped
+/// into the box. While the avatar moves as its velocities say, the path rides that prediction
+/// instead of the grid, so quantization adds no jitter; a real drift reaches a face of the box
+/// and is followed within half a step. The trapezoid is exact for constant acceleration, so a
+/// jump arc resolves to its true positions.
+///
+/// A standing avatar sends nothing (the server drops repeated states), so its first sample after
+/// a rest is far from the last one in server time. Interpolating across that silence would crawl
+/// for seconds; the buffer adds a point at rest shortly before the first moving sample, so the
+/// avatar stands still and then starts at the speed it was sent.
+pub(crate) struct SampleBuffer {
+    tier: Tier,
+    entries: Vec<Entry>,
+    points: Vec<Point>,
+    /// Server time of the newest sample dropped from the front; nothing at or before it is
+    /// taken in again.
+    horizon: f64,
+    revision: u64,
+}
+
+impl SampleBuffer {
+    pub(crate) fn new(tier: Tier) -> Self {
+        Self {
+            tier,
+            entries: Vec::with_capacity(CAPACITY + 1),
+            points: Vec::with_capacity(2 * CAPACITY),
+            horizon: f64::NEG_INFINITY,
+            revision: 0,
+        }
+    }
+
+    /// The tier sets which pairs are the regular stream and which a pause.
+    pub(crate) fn set_tier(&mut self, tier: Tier) {
+        if self.tier != tier {
+            self.tier = tier;
+            self.rebuild();
+        }
+    }
+
+    /// The path, ordered by server time.
+    pub(crate) fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    /// Changes whenever the points do.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Takes in one of this avatar's samples. A sample of another clock epoch than the kept ones
+    /// starts the buffer over: their server times are not comparable.
+    pub(crate) fn insert(&mut self, sample: Sample) -> Inserted {
+        if self
+            .entries
+            .first()
+            .is_some_and(|e| e.sample.clock_epoch != sample.clock_epoch)
+        {
+            self.entries.clear();
+            self.horizon = f64::NEG_INFINITY;
+        }
+        if sample.s <= self.horizon {
+            return Inserted::Stale;
+        }
+        let entry = Entry {
+            sample,
+            resolved: sample.pose.position,
+        };
+        let index = self
+            .entries
+            .partition_point(|e| e.sample.s <= sample.s - DUPLICATE_SECS);
+        let outcome = if self
+            .entries
+            .get(index)
+            .is_some_and(|e| e.sample.s < sample.s + DUPLICATE_SECS)
+        {
+            self.entries[index] = entry;
+            Inserted::Duplicate
+        } else if index == 0 && self.entries.len() >= CAPACITY {
+            return Inserted::Stale;
+        } else {
+            self.entries.insert(index, entry);
+            if index + 1 == self.entries.len() {
+                Inserted::Newest
+            } else {
+                Inserted::Reordered
+            }
+        };
+        for k in index..self.entries.len() {
+            self.entries[k].resolved = self.resolve(k);
+        }
+        if self.entries.len() > CAPACITY {
+            let dropped = self.entries.remove(0);
+            self.horizon = dropped.sample.s;
+        }
+        self.rebuild();
+        outcome
+    }
+
+    /// Drops the samples the playhead at `t_play` no longer needs: all but the newest one at or
+    /// before it and [`KEPT_BEHIND`] more. The path from that sample on does not change.
+    pub(crate) fn prune(&mut self, t_play: f64) {
+        let passed = self.entries.partition_point(|e| e.sample.s <= t_play);
+        let drop = passed.saturating_sub(1 + KEPT_BEHIND);
+        if drop == 0 {
+            return;
+        }
+        self.horizon = self.entries[drop - 1].sample.s;
+        self.entries.drain(..drop);
+        self.rebuild();
+    }
+
+    /// The position of entry `k` after its quantization box.
+    fn resolve(&self, k: usize) -> Vec3 {
+        let Entry { sample, .. } = self.entries[k];
+        let observed = sample.pose.position;
+        if k == 0 || sample.kind.exact_position() || sample.pose.half_step == Vec3::ZERO {
+            return observed;
+        }
+        let previous = self.entries[k - 1];
+        let (Some(v0), Some(v1)) = (previous.sample.pose.velocity, sample.pose.velocity) else {
+            return observed;
+        };
+        let gap = sample.s - previous.sample.s;
+        let both_at_rest = v0.length() < REST_SPEED && v1.length() < REST_SPEED;
+        // Across a pause or a loss the velocities say nothing about the path between.
+        if gap > self.tier.interval_cap() && !both_at_rest {
+            return observed;
+        }
+        let predicted = previous.resolved + (v0 + v1) * (0.5 * gap as f32);
+        let half_step = sample.pose.half_step;
+        predicted.clamp(observed - half_step, observed + half_step)
+    }
+
+    fn at_rest(&self, k: usize) -> bool {
+        let entry = &self.entries[k];
+        match entry.sample.pose.velocity {
+            Some(velocity) => velocity.length() < REST_SPEED,
+            None => k > 0 && (entry.resolved - self.entries[k - 1].resolved).length() < REST_MOVE,
+        }
+    }
+
+    fn rebuild(&mut self) {
+        self.points.clear();
+        let interval_cap = self.tier.interval_cap();
+        for k in 0..self.entries.len() {
+            let Entry { sample, resolved } = self.entries[k];
+            let mut point = Point {
+                s: sample.s,
+                position: resolved,
+                velocity: sample.pose.velocity,
+                yaw: sample.pose.yaw,
+                grounded: sample.pose.grounded,
+                jump_count: sample.pose.jump_count,
+                snap: false,
+                continuous: false,
+                synthetic: false,
+            };
+            if let Some(&previous) = self.points.last() {
+                let gap = sample.s - previous.s;
+                let jump = resolved - previous.position;
+                point.yaw = previous.yaw + wrap_angle(sample.pose.yaw - previous.yaw);
+                point.snap = sample.kind == SampleKind::Teleport
+                    || jump.length() > SNAP_DISTANCE
+                    || jump.length() > SNAP_SPEED * gap as f32;
+                point.continuous = gap <= interval_cap;
+                if !point.snap && !point.continuous && self.at_rest(k - 1) {
+                    self.points.push(Point {
+                        s: sample.s - start_secs(jump, sample.pose.velocity),
+                        velocity: Some(Vec3::ZERO),
+                        snap: false,
+                        continuous: false,
+                        synthetic: true,
+                        ..previous
+                    });
+                    point.continuous = true;
+                }
+            }
+            self.points.push(point);
+        }
+        self.revision += 1;
+    }
+}
+
+/// How long before the first moving sample after a rest the avatar starts: the time to cover
+/// `jump` from standing to `velocity` at constant acceleration, `2·|Δp|/|v|`, within a frame and
+/// 100 ms; 100 ms without a velocity.
+fn start_secs(jump: Vec3, velocity: Option<Vec3>) -> f64 {
+    let speed = velocity.map_or(0.0, Vec3::length);
+    if speed < REST_SPEED {
+        return START_MAX_SECS;
+    }
+    (2.0 * f64::from(jump.length()) / f64::from(speed)).clamp(START_MIN_SECS, START_MAX_SECS)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::remote_timeline::Pose;
+
+    /// Half steps of the Pulse position grid at the near tier, m.
+    pub(crate) const HALF_STEP: Vec3 = Vec3::new(0.031, 0.012, 0.031);
+
+    pub(crate) fn sample(s: f64, kind: SampleKind, pose: Pose) -> Sample {
+        Sample {
+            s,
+            r: s,
+            kind,
+            clock_epoch: 0,
+            pose,
+        }
+    }
+
+    pub(crate) fn moving(position: Vec3, velocity: Vec3, grounded: bool) -> Pose {
+        Pose {
+            position,
+            velocity: Some(velocity),
+            grounded,
+            ..Pose::default()
+        }
+    }
+
+    /// `position` on the grid of `HALF_STEP`.
+    pub(crate) fn quantize(position: Vec3) -> Vec3 {
+        (position / (2.0 * HALF_STEP)).round() * (2.0 * HALF_STEP)
+    }
+
+    fn times(buffer: &SampleBuffer) -> Vec<f64> {
+        buffer.points().iter().map(|p| p.s).collect()
+    }
+
+    fn at(s: f64) -> Sample {
+        sample(
+            s,
+            SampleKind::Delta,
+            moving(Vec3::new(s as f32, 0.0, 0.0), Vec3::X, true),
+        )
+    }
+
+    #[test]
+    fn keeps_server_time_order_and_replaces_duplicates() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        assert_eq!(buffer.insert(at(0.1)), Inserted::Newest);
+        assert_eq!(buffer.insert(at(0.3)), Inserted::Newest);
+        assert_eq!(buffer.insert(at(0.2)), Inserted::Reordered);
+        assert_eq!(times(&buffer), [0.1, 0.2, 0.3]);
+
+        let mut emote = at(0.2002);
+        emote.kind = SampleKind::Full;
+        emote.pose.yaw = 1.0;
+        assert_eq!(buffer.insert(emote), Inserted::Duplicate);
+        assert_eq!(times(&buffer), [0.1, 0.2002, 0.3]);
+        assert!((buffer.points()[1].yaw - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn drops_the_oldest_past_capacity_and_refuses_what_it_dropped() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for k in 0..CAPACITY + 3 {
+            buffer.insert(at(0.1 * k as f64));
+        }
+        assert_eq!(buffer.points().len(), CAPACITY);
+        assert!((buffer.points()[0].s - 0.3).abs() < 1e-9);
+        assert_eq!(buffer.insert(at(0.2)), Inserted::Stale);
+        // Older than every kept sample of a full buffer.
+        assert_eq!(buffer.insert(at(0.25)), Inserted::Stale);
+        assert_eq!(buffer.points().len(), CAPACITY);
+    }
+
+    #[test]
+    fn a_new_clock_epoch_starts_over() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for k in 0..5 {
+            buffer.insert(at(10.0 + 0.1 * k as f64));
+        }
+        buffer.prune(10.35);
+        let mut reconnected = at(0.5);
+        reconnected.clock_epoch = 1;
+        assert_eq!(buffer.insert(reconnected), Inserted::Newest);
+        assert_eq!(times(&buffer), [0.5]);
+    }
+
+    #[test]
+    fn pruning_keeps_the_played_segment_and_its_neighbours() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for k in 0..10 {
+            buffer.insert(at(0.1 * k as f64));
+        }
+        buffer.prune(0.55);
+        // 0.5 is the start of the segment played; 0.4 and 0.3 stay behind it.
+        assert!((buffer.points()[0].s - 0.3).abs() < 1e-9);
+        assert_eq!(buffer.points().len(), 7);
+        assert_eq!(buffer.insert(at(0.2)), Inserted::Stale);
+    }
+
+    #[test]
+    fn the_box_rides_the_velocities_instead_of_the_grid() {
+        let velocity = Vec3::new(1.37, 0.0, -0.83);
+        let truth = |s: f64| Vec3::new(0.4, 0.0, 2.0) + velocity * s as f32;
+        let mut boxed = SampleBuffer::new(Tier::Near);
+        let mut worst_boxed = 0.0f32;
+        let mut worst_grid = 0.0f32;
+        for k in 0..30 {
+            let s = 0.1 * k as f64;
+            let (kind, position) = if k == 0 {
+                (SampleKind::Full, truth(s))
+            } else {
+                (SampleKind::Delta, quantize(truth(s)))
+            };
+            let pose = Pose {
+                half_step: HALF_STEP,
+                ..moving(position, velocity, true)
+            };
+            boxed.insert(sample(s, kind, pose));
+            worst_boxed = worst_boxed.max((boxed.points()[k].position - truth(s)).length());
+            worst_grid = worst_grid.max((position - truth(s)).length());
+        }
+        assert!(worst_boxed < 1e-4, "boxed {worst_boxed}");
+        assert!(worst_grid > 0.02, "the grid alone is off by {worst_grid}");
+    }
+
+    #[test]
+    fn the_box_holds_a_standing_avatar_still_and_trusts_exact_states() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let standing = |position: Vec3| Pose {
+            half_step: HALF_STEP,
+            ..moving(position, Vec3::ZERO, true)
+        };
+        let origin = Vec3::new(5.0, 0.0, 5.0);
+        buffer.insert(sample(0.0, SampleKind::Full, standing(origin)));
+        // Seconds apart and a grid step off: still the same spot.
+        buffer.insert(sample(
+            3.0,
+            SampleKind::Delta,
+            standing(origin + 0.02 * Vec3::X),
+        ));
+        buffer.insert(sample(
+            6.0,
+            SampleKind::Delta,
+            standing(origin - 0.03 * Vec3::Z),
+        ));
+        assert!(buffer.points().iter().all(|p| p.position == origin));
+
+        // An exact position is taken as sent, wherever the prediction is.
+        let moved = origin + 0.02 * Vec3::X;
+        buffer.insert(sample(6.1, SampleKind::Full, standing(moved)));
+        assert_eq!(buffer.points().last().unwrap().position, moved);
+    }
+
+    #[test]
+    fn a_start_after_rest_gets_a_rest_point_just_before_it() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let origin = Vec3::ZERO;
+        buffer.insert(sample(
+            0.0,
+            SampleKind::Delta,
+            moving(origin, Vec3::ZERO, true),
+        ));
+        let step = Vec3::new(0.1, 0.0, 0.0);
+        buffer.insert(sample(
+            5.0,
+            SampleKind::Delta,
+            moving(step, Vec3::new(4.0, 0.0, 0.0), true),
+        ));
+        let points = buffer.points();
+        assert_eq!(points.len(), 3);
+        let rest = points[1];
+        assert!(rest.synthetic);
+        assert_eq!(rest.position, origin);
+        assert_eq!(rest.velocity, Some(Vec3::ZERO));
+        // 2·0.1 m / 4 m/s.
+        assert!((5.0 - rest.s - 0.05).abs() < 1e-6, "{}", rest.s);
+        assert!(points[2].continuous);
+
+        // Without a velocity: 100 ms.
+        let mut far = SampleBuffer::new(Tier::Far);
+        far.insert(sample(0.0, SampleKind::Delta, Pose::default()));
+        far.insert(sample(0.2, SampleKind::Delta, Pose::default()));
+        far.insert(sample(
+            5.0,
+            SampleKind::Delta,
+            Pose {
+                position: step,
+                ..Pose::default()
+            },
+        ));
+        let rest = far.points()[2];
+        assert!(rest.synthetic);
+        assert!((5.0 - rest.s - START_MAX_SECS).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_tier_sets_what_is_the_regular_stream() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        buffer.insert(at(0.0));
+        buffer.insert(at(0.3));
+        assert!(!buffer.points()[1].continuous);
+        let revision = buffer.revision();
+        buffer.set_tier(Tier::Far);
+        assert!(buffer.points()[1].continuous);
+        assert_ne!(buffer.revision(), revision);
+    }
+
+    #[test]
+    fn flags_teleports_and_discontinuities() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let at_x = |x: f32| moving(Vec3::new(x, 0.0, 0.0), Vec3::X, true);
+        buffer.insert(sample(0.0, SampleKind::Delta, at_x(0.0)));
+        // 29 m in a second: far, but not a snap.
+        buffer.insert(sample(1.0, SampleKind::Delta, at_x(29.0)));
+        // 31 m.
+        buffer.insert(sample(3.0, SampleKind::Delta, at_x(60.0)));
+        // 7 m in 100 ms: 70 m/s.
+        buffer.insert(sample(3.1, SampleKind::Delta, at_x(67.0)));
+        // A teleport of a metre.
+        buffer.insert(sample(3.2, SampleKind::Teleport, at_x(68.0)));
+        let snaps: Vec<bool> = buffer.points().iter().map(|p| p.snap).collect();
+        assert_eq!(snaps, [false, false, true, true, true]);
+    }
+
+    #[test]
+    fn yaw_is_unwrapped_along_the_buffer() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for (k, degrees) in [170.0f32, -170.0, -150.0, 170.0].into_iter().enumerate() {
+            let pose = Pose {
+                yaw: degrees.to_radians(),
+                ..moving(Vec3::ZERO, Vec3::X, true)
+            };
+            buffer.insert(sample(0.1 * k as f64, SampleKind::Delta, pose));
+        }
+        let yaws: Vec<f32> = buffer
+            .points()
+            .iter()
+            .map(|p| p.yaw.to_degrees().round())
+            .collect();
+        assert_eq!(yaws, [170.0, 190.0, 210.0, 170.0]);
+    }
+}

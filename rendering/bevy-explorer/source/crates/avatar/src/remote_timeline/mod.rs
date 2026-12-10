@@ -6,8 +6,13 @@
 //! - [`DelayController`](delay::DelayController) (one per avatar) measures how long each segment
 //!   between two deltas takes to arrive in full, keeps the target delay at a quantile of that,
 //!   and moves the avatar's playhead toward `now − offset − delay` by time dilation.
+//! - [`SampleBuffer`](buffer::SampleBuffer) (one per avatar) keeps its received states in
+//!   server-time order and resolves them into the points of its path.
+//! - [`PoseSampler`](curve::PoseSampler) (one per avatar) reads that path at the playhead and
+//!   hides corrections of the path under an offset that decays.
 //!
-//! Plain arithmetic on seconds, no ECS: the receiver systems own the samples and call in.
+//! Plain arithmetic on seconds and vectors, no ECS: the receiver systems own the samples and
+//! call in.
 
 #![cfg_attr(
     not(test),
@@ -17,7 +22,11 @@
     )
 )]
 
+use bevy::math::Vec3;
+
+pub(crate) mod buffer;
 pub(crate) mod clock;
+pub(crate) mod curve;
 pub(crate) mod delay;
 
 /// Why a sample was sent. Only a regular delta is stamped close to its send time; every other
@@ -37,6 +46,33 @@ pub(crate) enum SampleKind {
     Replay,
 }
 
+impl SampleKind {
+    /// Whether the position is exact rather than quantized: a full state, a teleport and a join
+    /// carry the position itself, not a delta on a grid.
+    fn exact_position(self) -> bool {
+        matches!(
+            self,
+            SampleKind::Full | SampleKind::Teleport | SampleKind::Join
+        )
+    }
+}
+
+/// The body pose of one received avatar state.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Pose {
+    pub(crate) position: Vec3,
+    /// The sender's velocity, m/s. `None` where the server sends none (the far tier) or the one
+    /// it holds is stale.
+    pub(crate) velocity: Option<Vec3>,
+    /// Heading about +Y, radians.
+    pub(crate) yaw: f32,
+    pub(crate) grounded: bool,
+    pub(crate) jump_count: u32,
+    /// Half the quantization step of the position on each axis: the true position lies within
+    /// `position ± half_step`. Zero for an exact position.
+    pub(crate) half_step: Vec3,
+}
+
 /// The timing of one received avatar state.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sample {
@@ -49,6 +85,7 @@ pub(crate) struct Sample {
     /// Bumped on every Pulse reconnect or server change: server times of different epochs are
     /// not comparable.
     pub(crate) clock_epoch: u32,
+    pub(crate) pose: Pose,
 }
 
 impl Sample {
@@ -56,4 +93,9 @@ impl Sample {
     fn feeds_statistics(&self) -> bool {
         self.kind == SampleKind::Delta
     }
+}
+
+/// `angle` brought into `[−π, π)`, radians.
+fn wrap_angle(angle: f32) -> f32 {
+    (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
