@@ -251,11 +251,13 @@ export function createReviewJob(components: ReviewJobComponents) {
   /**
    * Renders and reviews one item. A model check left unanswered is asked again, reusing the views already drawn, so
    * one failed call does not leave the item without a verdict; a render that may pass on another run is drawn again.
+   * Rejects once `lost` aborts: nothing more is drawn or asked of the model for a claim the Builder no longer holds.
    */
-  async function renderAndReview(item: ReviewItem, input: Input): Promise<Result> {
+  async function renderAndReview(item: ReviewItem, input: Input, lost: AbortSignal): Promise<Result> {
+    lost.throwIfAborted();
     const drawer = await renderer.forItem(item.itemId);
     try {
-      let visual = await validate(input, { checks: MODEL_CHECKS, services: { renderer: drawer, reviewer } });
+      let visual = await validate(input, { checks: MODEL_CHECKS, services: { renderer: drawer, reviewer }, signal: lost });
       for (const delayMs of retryDelaysMs) {
         const checks = unanswered(visual);
         if (checks.length === 0) break;
@@ -265,9 +267,9 @@ export function createReviewJob(components: ReviewJobComponents) {
           break;
         }
         log.info("asking the model again", { item: item.itemId, checks: checks.join(","), afterMs: delayMs });
-        await sleep(delayMs, stopped.signal);
+        await sleep(delayMs, AbortSignal.any([stopped.signal, lost]));
         if (stopping) break;
-        visual = mergeVisual(visual, await validate(input, { checks, services: { renderer: drawer, reviewer }, captures: visual.captures }));
+        visual = mergeVisual(visual, await validate(input, { checks, services: { renderer: drawer, reviewer }, captures: visual.captures, signal: lost }));
       }
       const stillUnanswered = visual.checks.filter((row) => row.status === "errored").map((row) => `${row.check}${row.retryable ? "" : " (not retryable)"}`);
       if (stillUnanswered.length) log.warn("model checks still unanswered", { item: item.itemId, checks: stillUnanswered.join(",") });
@@ -309,7 +311,7 @@ export function createReviewJob(components: ReviewJobComponents) {
       const input: Input = { files, metadata: item.metadata, content: Object.entries(item.contents).map(([file, hash]) => ({ file, hash })) };
       const gate = await runCodeChecks(input, { signal: new AbortController().signal, onProgress: () => {}, timeoutMs: CODE_CHECKS_TIMEOUT_MS });
       // curators look at the views whatever the code checks said, as a standalone run on the site does
-      const visual = await renderAndReview(item, input);
+      const visual = await renderAndReview(item, input, lost.signal);
       const result = itemResult(item, gate, visual);
       const pictures = await storePictures(request, item, visual.captures, lost);
       log.info("item validated", { item: item.itemId, passed: String(result.passed), pictures: pictures.length, ms: Date.now() - started });

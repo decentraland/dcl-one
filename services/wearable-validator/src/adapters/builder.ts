@@ -11,9 +11,9 @@ import type { ReviewItem } from "../logic/review-request.js";
 
 const TIMEOUT_MS = 30_000;
 const CONCURRENCY = 6;
-// the same cap an upload to the run server has: one item's files together
+// one item's files together; MAX_UPLOAD_BYTES overrides it
 const DEFAULT_MAX_ITEM_BYTES = 32 * 1024 * 1024;
-// the callback's backoff
+// for a verdict or a picture the Builder did not take
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 export const SIGNATURE_HEADER = "x-wearable-validator-signature";
 export const TIMESTAMP_HEADER = "x-wearable-validator-timestamp";
@@ -23,7 +23,10 @@ export interface IBuilderComponent {
   claim(): Promise<unknown>;
   /** "lost" when the claim is no longer the request's current one (409); rejects on any other failure. */
   extend(validationId: string, claimId: string): Promise<"extended" | "lost">;
-  /** Stores a PNG of the claim's item: its hash, or "lost" when the claim is no longer current (409); rejects on any other answer. */
+  /**
+   * Stores a PNG of the claim's item: its hash, or "lost" when the claim is no longer current (409). A timeout, 408, 429
+   * or 5xx is retried as a verdict is; rejects on any other answer.
+   */
   uploadPicture(validationId: string, claimId: string, itemId: string, png: Uint8Array): Promise<string | "lost">;
   /** The item's files by path; rejects past the per-item cap or when storage does not answer. */
   fetchFiles(item: ReviewItem): Promise<Map<string, Uint8Array>>;
@@ -52,6 +55,9 @@ const reasonOf = (error: unknown): string => (error instanceof Error ? error.mes
 
 const retryable = (status: number): boolean => status >= 500 || status === 408 || status === 429;
 
+// an unread body holds its connection until it is collected
+const discard = (res: Response): Promise<void> => res.body?.cancel().catch(() => {}) ?? Promise.resolve();
+
 export async function createBuilderComponent(components: BuilderComponents): Promise<IBuilderComponent> {
   const { config, logs } = components;
   const fetchImpl = components.fetch ?? globalThis.fetch;
@@ -74,17 +80,42 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
     });
   }
 
+  /** A signed POST asked again after a timeout, 408, 429 or 5xx; resolves with the first other answer. */
+  async function postRetrying(url: string, body: unknown, what: string, named: Record<string, string>): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      let reason = "";
+      try {
+        const res = await signedPost(url, body);
+        if (!retryable(res.status)) return res;
+        reason = `HTTP ${res.status}`;
+        await discard(res);
+      } catch (error) {
+        reason = reasonOf(error);
+      }
+      if (attempt >= RETRY_DELAYS_MS.length) throw new Error(`The Builder did not take ${what}: ${reason}.`);
+      log.warn(`${what} not taken: retrying`, { ...named, attempt: attempt + 1, reason });
+      await sleep(RETRY_DELAYS_MS[attempt]);
+    }
+  }
+
   return {
     async claim() {
       const res = await signedPost(`${api}/v1/validator/claims`, {});
-      if (res.status === 204) return undefined;
-      if (!res.ok) throw new Error(`The Builder answered ${res.status} to a claim.`);
+      if (res.status === 204) {
+        await discard(res);
+        return undefined;
+      }
+      if (!res.ok) {
+        await discard(res);
+        throw new Error(`The Builder answered ${res.status} to a claim.`);
+      }
       const answer = (await res.json()) as { data?: unknown };
       return answer.data;
     },
 
     async extend(validationId, claimId) {
       const res = await signedPost(`${api}/v1/validator/claims/${encodeURIComponent(validationId)}/lease`, { claimId });
+      await discard(res);
       if (res.status === 409) return "lost";
       if (!res.ok) throw new Error(`The Builder answered ${res.status} to a lease extension.`);
       return "extended";
@@ -92,9 +123,13 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
 
     async uploadPicture(validationId, claimId, itemId, png) {
       const picture = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
-      const res = await signedPost(`${api}/v1/validator/claims/${encodeURIComponent(validationId)}/pictures`, { claimId, itemId, picture });
-      if (res.status === 409) return "lost";
-      if (!res.ok) throw new Error(`The Builder answered ${res.status} to a picture.`);
+      const url = `${api}/v1/validator/claims/${encodeURIComponent(validationId)}/pictures`;
+      const res = await postRetrying(url, { claimId, itemId, picture }, "a picture", { validation: validationId, item: itemId });
+      if (!res.ok) {
+        await discard(res);
+        if (res.status === 409) return "lost";
+        throw new Error(`The Builder answered ${res.status} to a picture.`);
+      }
       const answer = (await res.json()) as { data?: { hash?: unknown } };
       if (typeof answer.data?.hash !== "string") throw new Error("The Builder answered a picture with no hash.");
       return answer.data.hash;
@@ -106,42 +141,37 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
       const byHash = new Map<string, Uint8Array>();
       const queue = [...new Set(Object.values(item.contents))];
       let bytes = 0;
+      // the first failure ends the item: the other downloads in flight are cut, not read to the end
+      const failed = new AbortController();
       const worker = async (): Promise<void> => {
-        for (let hash = queue.shift(); hash; hash = queue.shift()) {
-          // the route redirects to the storage bucket; fetch follows it
-          const res = await fetchImpl(`${api}/v1/storage/contents/${hash}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-          if (!res.ok) throw new Error(`Builder storage answered ${res.status} for "${Object.keys(item.contents).find((file) => item.contents[file] === hash)}".`);
+        for (let hash = queue.shift(); hash && !failed.signal.aborted; hash = queue.shift()) {
+          const res = await fetchImpl(`${api}/v1/storage/contents/${hash}`, { signal: AbortSignal.any([failed.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
+          if (!res.ok) {
+            void discard(res);
+            throw new Error(`Builder storage answered ${res.status} for "${Object.keys(item.contents).find((file) => item.contents[file] === hash)}".`);
+          }
           const data = new Uint8Array(await res.arrayBuffer());
           bytes += data.byteLength;
           if (bytes > maxItemBytes) throw new Error(`The item's files exceed ${Math.round(maxItemBytes / 1048576)} MB.`);
           byHash.set(hash, data);
         }
       };
-      await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+      try {
+        await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+      } catch (error) {
+        failed.abort();
+        throw error;
+      }
       return new Map(Object.entries(item.contents).map(([file, hash]) => [file, byHash.get(hash)!]));
     },
 
     async postResult(collectionId, body) {
       const url = `${api}/v1/collections/${encodeURIComponent(collectionId)}/validation-result`;
-      for (let attempt = 0; ; attempt++) {
-        let res: Response | undefined;
-        let reason = "";
-        try {
-          res = await signedPost(url, body);
-        } catch (error) {
-          reason = reasonOf(error);
-        }
-        if (res?.ok) {
-          log.info("result posted", { collection: collectionId, attempts: attempt + 1 });
-          return;
-        }
-        // a refusal the Builder meant (another 4xx) is final
-        if (res && !retryable(res.status)) throw new Error(`The Builder answered ${res.status} to the verdict for collection ${collectionId}.`);
-        if (res) reason = `HTTP ${res.status}`;
-        if (attempt >= RETRY_DELAYS_MS.length) throw new Error(`The Builder did not take the verdict for collection ${collectionId}: ${reason}.`);
-        log.warn("verdict not taken: retrying", { collection: collectionId, attempt: attempt + 1, reason });
-        await sleep(RETRY_DELAYS_MS[attempt]);
-      }
+      const res = await postRetrying(url, body, `the verdict for collection ${collectionId}`, { collection: collectionId });
+      await discard(res);
+      // a refusal the Builder meant (another 4xx) is final
+      if (!res.ok) throw new Error(`The Builder answered ${res.status} to the verdict for collection ${collectionId}.`);
+      log.info("result posted", { collection: collectionId });
     }
   };
 }
