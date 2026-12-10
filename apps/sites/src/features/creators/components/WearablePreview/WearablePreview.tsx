@@ -31,7 +31,8 @@ function baseUrlFor(renderer: WearablePreviewProps['renderer']): string {
 function toUrl(baseUrl: string, options: Record<string, unknown>, renderer: WearablePreviewProps['renderer'], dev: boolean): string {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(options)) {
-    if (key === 'blob' || value === undefined || value === null || value === '') continue
+    // A blob and `blobs` hold files, which a URL cannot carry: they only travel by `update`.
+    if (key === 'blob' || key === 'blobs' || value === undefined || value === null || value === '') continue
     for (const item of Array.isArray(value) ? value : [value]) params.append(PARAM_NAMES[key] ?? key, String(item))
   }
   if (renderer === 'unity') params.set('unity', 'true')
@@ -85,8 +86,8 @@ export function WearablePreview({
   const allow = useMemo(frameAllow, [])
 
   const ready = useRef(false)
-  // What the iframe already has. The mount URL carries everything but a blob.
-  const delivered = useRef(options.blob ? null : serialized)
+  // What the iframe already has. The mount URL carries everything but a blob and `blobs`.
+  const delivered = useRef(options.blob || 'blobs' in options ? null : serialized)
   // Whether the renderer has come up (Bevy: `started` or its first `load`; Unity: its first `load` or `error`), and
   // whether its start was reported as failed. An `error` before that is a start failure; after, an error of this mount.
   const start = useRef({ answered: false, failed: false })

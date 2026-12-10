@@ -70,6 +70,14 @@ describe('ThumbnailModal', () => {
     isEnv.mockRestore()
   })
 
+  it("asks the preview for the production services outside development (no env parameter)", () => {
+    renderer = 'bevy'
+    const isEnv = vi.spyOn(config, 'is').mockImplementation(() => false)
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+    expect(previewProps?.dev).toBe(false)
+    isEnv.mockRestore()
+  })
+
   it('lets a picture be uploaded while the item files and preview are still loading', async () => {
     const { onSave } = renderModal()
     expect(screen.getByTestId('thumbnail-loading')).toBeInTheDocument()

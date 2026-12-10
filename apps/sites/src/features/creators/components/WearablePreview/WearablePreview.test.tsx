@@ -114,6 +114,21 @@ describe('WearablePreview', () => {
     expect(onUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps blobs out of the mount URL and sends them once the preview says it is ready', () => {
+    const blobs = [{ id: 'other-draft' } as WearableWithBlobs]
+    // no host passes `blobs` as a prop today (the editor sends them through the bridge); the frame must still never
+    // put them in its URL
+    render(<WearablePreview id="preview" renderer="bevy" skin="aabbcc" {...({ blobs } as object)} />)
+    const url = new URL(frame().src)
+    expect(url.searchParams.has('blobs')).toBe(false)
+    expect(url.searchParams.get('skin')).toBe('aabbcc')
+    const posted = watchFrame()
+
+    fromFrame(PreviewMessageType.READY)
+
+    expect(posted()).toEqual([{ type: PreviewMessageType.UPDATE, payload: { options: { skin: 'aabbcc', blobs } } }])
+  })
+
   it('does not repeat to a ready preview what its URL already said', () => {
     render(<WearablePreview id="preview" renderer="bevy" skin="aabbcc" />)
     const posted = watchFrame()
