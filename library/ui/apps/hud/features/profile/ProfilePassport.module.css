@@ -309,13 +309,13 @@
 .card {
   position: relative;
   flex: none;
-  background: var(--black-50);
+  background: var(--passport-card);
   border-radius: 20px;
   padding: 30px 40px;
 }
-/* The lighter card: the Overview's badges, and the one card of the Badges, Photos and Creations tabs. */
+/* Shared by the Overview's badges card and the one card of the Badges, Photos and Creations tabs. */
 .cardLight {
-  background: var(--black-40);
+  background: var(--passport-card-light);
 }
 /* An empty tab's card takes the whole section area. */
 .cardFill {
@@ -378,7 +378,7 @@
   padding: 0 14px;
   border: none;
   border-radius: 20px;
-  background: var(--white-3);
+  background: var(--passport-film);
   color: var(--text);
   font: inherit;
   font-size: var(--type-18);
@@ -386,7 +386,7 @@
   cursor: pointer;
 }
 .badgePill:hover {
-  background: var(--white-10);
+  background: var(--passport-film-hover);
 }
 .badgePill[aria-pressed='true'] {
   background: var(--accent);
@@ -397,7 +397,7 @@
 .badgeGroupTitle {
   margin: 0 0 16px;
   padding-bottom: 4px;
-  border-bottom: 1.5px solid var(--divider-strong);
+  border-bottom: 1.5px solid var(--passport-rule);
   font-size: var(--type-16);
   font-weight: var(--fw-semibold);
   line-height: 20px;
@@ -422,7 +422,7 @@
   align-items: center;
   padding: 21px 12px 0;
   min-width: 0;
-  background: var(--black-40);
+  background: var(--passport-card-light);
   border: none;
   border-radius: 12px;
   color: var(--text);
@@ -431,7 +431,7 @@
   cursor: pointer;
 }
 .badgeCard:hover {
-  background: var(--white-3);
+  background: var(--passport-film);
 }
 .badgeCard .badge {
   flex: none;
@@ -545,15 +545,15 @@
   height: 50px;
   padding: 0;
   border: none;
-  border-radius: 12px;
-  background: var(--black-40);
+  border-radius: var(--r-md);
+  background: var(--passport-card-light);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 .tierBtn:hover {
-  background: var(--white-3);
+  background: var(--passport-film);
 }
 /* The selected card or tier: an orange ring standing off the plate. */
 .badgeCard.picked {
@@ -648,8 +648,15 @@
 .aboutNone {
   color: var(--ink-7);
 }
-/* Four 240px columns, 5px apart: the label with its mark over the value. */
+/* The edit form's grid of inputs (ProfileEditForm composes this class). */
 .fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px 24px;
+  margin-top: 24px;
+}
+/* The read-only grid is its own class: its fixed columns would squeeze the edit form's inputs, which need flexible ones. */
+.infoGrid {
   display: grid;
   grid-template-columns: repeat(4, 240px);
   gap: 16px 5px;
@@ -673,8 +680,6 @@
 }
 .fieldLabel svg {
   flex: none;
-  width: 20px;
-  height: 20px;
 }
 .fieldValue {
   font-size: var(--type-16);
@@ -694,19 +699,17 @@
   height: 36px;
   padding: 0 10px 0 8px;
   border-radius: var(--r-md);
-  background: var(--shop-chip-bg);
+  background: var(--passport-link-bg);
   color: var(--white);
   font-size: var(--type-18);
   font-weight: var(--fw-semibold);
   text-decoration: none;
 }
 .link:hover {
-  background: var(--black-40);
+  background: var(--passport-link-hover);
 }
 .linkIcon {
   flex: none;
-  width: 22px;
-  height: 22px;
   color: var(--passport-link-icon);
 }
 

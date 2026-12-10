@@ -321,6 +321,13 @@ describe('profile passport', () => {
     expect(screen.queryByAltText('Badge 9')).not.toBeInTheDocument()
   })
 
+  it('the read-only field grid has its own class, apart from the edit form\'s grid', () => {
+    render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    const grid = screen.getByText('Gender').closest('div')!.parentElement!
+    expect(grid.className).toMatch(/infoGrid/)
+    expect(grid.className).not.toMatch(/_fields_/)
+  })
+
   it('an About Me field shows its mark, and a link its chip mark', () => {
     render(<ProfilePassport profile={{ ...profile, info: { country: 'Argentina' }, links: [{ title: 'Site', url: 'https://example.com' }] }} onClose={vi.fn()} />)
     expect(screen.getByText('Country').querySelector('svg')).not.toBeNull()
@@ -375,6 +382,24 @@ describe('profile passport', () => {
       expect(screen.getAllByText('5/50')).toHaveLength(1)
       expect(screen.getAllByRole('progressbar')).toHaveLength(2)
     })
+  })
+
+  it('a tiered badge with no step done shows its bar without NEXT TIER on the card', async () => {
+    const fresh = { ...profile.badges![1], progress: { done: 0, target: 50 } }
+    render(<ProfilePassport profile={{ ...profile, badges: [fresh] }} isSelf onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.getAllByRole('progressbar')).toHaveLength(2)
+    // The detail still names the next tier; the card's own "NEXT TIER" waits for the first step.
+    expect(screen.getAllByText(/NEXT TIER/)).toHaveLength(1)
+    expect(screen.getByText(/NEXT TIER/)).toHaveTextContent('NEXT TIER: Bronze')
+  })
+
+  it('a badge whose target is 0 draws no progress bar', async () => {
+    const none = { ...profile.badges![1], progress: { done: 0, target: 0 } }
+    render(<ProfilePassport profile={{ ...profile, badges: [none] }} isSelf onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+    expect(screen.queryByText('0/0')).not.toBeInTheDocument()
   })
 
   it('your own tiered badge with every tier reached says so on its card and beside its tiers', async () => {

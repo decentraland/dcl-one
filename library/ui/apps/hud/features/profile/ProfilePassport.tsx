@@ -31,7 +31,8 @@ import {
   ShopCardPrice,
   Spinner,
   Tooltip,
-  type FriendCTALabels
+  type FriendCTALabels,
+  type IconProps
 } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Avatar, BlockUserIcon, Check, ColorPicker, ContextMenu, ControlButton, Copy, Icon, Kebab, Message, Pencil, ReportFlag, Search, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
@@ -77,11 +78,11 @@ const NAME_COLOR_PRESETS = [
 ] as const
 
 const COPIED_MS = 1600
-/** The Overview's badge row is one line: nine 86px badges fill the card. The Badges tab lists them all. */
+/** Nine 86px badges are what one row of the card holds; the row never wraps, since the Badges tab lists them all. */
 const OVERVIEW_BADGES = 9
 
-// The mark before each About Me field's label.
-const FIELD_ICONS: Record<keyof ProfileInfo, typeof ProfileGender> = {
+// Keyed by every ProfileInfo field, so a field added later does not compile until it has a mark.
+const FIELD_ICONS: Record<keyof ProfileInfo, React.ComponentType<IconProps>> = {
   gender: ProfileGender,
   birthdate: ProfileBirthday,
   pronouns: ProfilePronouns,
@@ -162,7 +163,10 @@ function BadgeTile({ badge }: { badge: Badge }): React.JSX.Element {
 }
 
 // Steps toward the next tier or toward a multi-step badge: the card's bar alone, the detail's with its count.
-function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element {
+// A badge can come with a target of 0: there is nothing to count toward, so no bar is drawn (the shared bar
+// would read a max of 0 as its default 100).
+function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element | null {
+  if (target <= 0) return null
   return (
     <ProgressBar
       className={bare ? styles.badgeBarCard : styles.badgeBarDetail}
@@ -181,11 +185,12 @@ const topTierReached = (badge: Badge, isSelf: boolean): boolean => isSelf && bad
 // The Badges tab's grid card, after unity-explorer's: icon, name, then the unlock month — or,
 // on your own passport, how far you are from the next tier (or from a multi-step badge).
 function BadgeCard({ badge, isSelf, selected, onSelect }: { badge: Badge; isSelf: boolean; selected: boolean; onSelect: (id: string) => void }): React.JSX.Element {
+  const steps = isSelf && badge.progress != null && badge.progress.target > 0 ? badge.progress : null
   const foot =
-    isSelf && badge.progress != null ? (
+    steps != null ? (
       <>
-        {badge.tiers != null && badge.progress.done > 0 && <span className={styles.badgeNextTier}>NEXT TIER</span>}
-        <BadgeProgress {...badge.progress} bare />
+        {badge.tiers != null && steps.done > 0 && <span className={styles.badgeNextTier}>NEXT TIER</span>}
+        <BadgeProgress {...steps} bare />
       </>
     ) : badge.unlockedAt != null ? (
       <>
@@ -858,7 +863,7 @@ export function ProfilePassport({
                   </div>
                   <p className={profile.description ? styles.about : `${styles.about} ${styles.aboutNone}`}>{profile.description || (canEdit ? 'No intro.' : '')}</p>
                   {fields.length > 0 && (
-                    <div className={styles.fields}>
+                    <div className={styles.infoGrid}>
                       {fields.map(({ key, label }) => {
                         const FieldIcon = FIELD_ICONS[key]
                         return (

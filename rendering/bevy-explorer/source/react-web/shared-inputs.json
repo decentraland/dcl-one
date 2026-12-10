@@ -13255,11 +13255,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/host.ts",
-      "sha256": "6bff37401129bbfe8b1e5342ec1f42208454ae34f5889c0e32c50a4c5374db8d"
+      "sha256": "7480f7a7884dba6c32d3fc27517a12253b5ad3de65f2e68c8c11430cd2bd9b15"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/baseDomain.ts",
-      "sha256": "4e764e486b37bcaab10d7031aff3c68b6c64476e310f3317a02152b2e446ae00"
+      "sha256": "3c88870a9d33697b177f997ee43c8fd1023f6fcb5c78974c8a3333bf1601154e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/bootMode.ts",
@@ -14094,7 +14094,7 @@
     },
     {
       "path": "library/explorer-core/features/map/atlas.ts",
-      "sha256": "dd63664bd172ae1df7a6a5bd69e80785612aff6466e7ed7f9af7872b02d3953c"
+      "sha256": "c644ec79f65016b015b34aa14d5197894dea6206cc858a914552e0ce0a2330bb"
     },
     {
       "path": "library/explorer-core/features/map/cityParcels.ts",
@@ -14158,11 +14158,11 @@
     },
     {
       "path": "library/explorer-core/features/map/satellitePyramid.ts",
-      "sha256": "6366be587809aed96442070de2f2e729c52a9b72b210c31ad63b9c6aa7c2ea69"
+      "sha256": "49b56fd0f849113533a64e57887351087610f248ef0606a1db2d344066327bf7"
     },
     {
       "path": "library/explorer-core/features/map/satelliteTiles.ts",
-      "sha256": "b6f32d0ad5e5ad6b46d30298d7886b3a650c7b95dcd025d0668fd5dc1cf1d5ab"
+      "sha256": "b2f2e6a72cebbfee04e6e2d595dbe2b275295f6cd6c1048e2702a6574d878f0b"
     },
     {
       "path": "library/explorer-core/features/map/shareLinks.ts",
@@ -14234,7 +14234,7 @@
     },
     {
       "path": "library/explorer-core/hostContract.ts",
-      "sha256": "b6731c2e7484dd6748813498b20c21d16c7cac94e5b9e7df52a84caa800b2255"
+      "sha256": "3ce760512ee076dbeae84756fab5573045dc322db51de180ff36d85d6122d559"
     },
     {
       "path": "library/explorer-core/lib/analytics.ts",
@@ -14422,7 +14422,7 @@
     },
     {
       "path": "library/explorer-core/test/atlas.test.ts",
-      "sha256": "541ef257032b67271b854828675506116141086f96a89d4dd1cf99d2d20b6dfe"
+      "sha256": "33a27ab4f1584fcfa9db46c064639d9749e37fffb24a15522bff5c79885a3157"
     },
     {
       "path": "library/explorer-core/test/avatarEquip.test.ts",
@@ -14474,7 +14474,7 @@
     },
     {
       "path": "library/explorer-core/test/gateway.test.ts",
-      "sha256": "958f65d2eda9f18bdd258e1d2fe2a75ce67355529e5a4a66e34339b4ec039805"
+      "sha256": "cea1ac6099a7c2262ff36ec9220e83a2b3d2f8d113301a7afe84dd54fd20152a"
     },
     {
       "path": "library/explorer-core/test/giftItem.test.ts",
@@ -14578,7 +14578,7 @@
     },
     {
       "path": "library/explorer-core/test/satelliteTiles.test.ts",
-      "sha256": "0c7a40630a2a5d1ee23b57b25f8c1633384ad6290801a6e04ff8c96ae0f96e57"
+      "sha256": "a3d80ebc2e1a0dfcd055f488b65c503f0ecdcd6c3d1c9c576e562449a5ab3223"
     },
     {
       "path": "library/explorer-core/test/serverReadErrors.test.ts",
@@ -16430,11 +16430,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "8aa8131cc3339953c2d97103cbcd6d258d6f5d47149a7354839e6d963a8c940b"
+      "sha256": "8083305fb44a4279fcc336d3206de02a61b07f8f59594b88e236f56ecd700ae4"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "4600820499e9aa47ebb81208401d234bab8920ee232e4dd647cb6f6962de7908"
+      "sha256": "b7bc255e19bc96c2ba354f9380c86bb0549e6334f566b2371dd8d349d1ab15ba"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -17134,11 +17134,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.module.css",
-      "sha256": "7df8a5be8fe10492bfb5273951d22589fb3cd9fa2d9cd660d9650cc0d659903d"
+      "sha256": "f4032b889f50ddcc9922a3f57ca88a7e25d26417c23f2ea7382864f19a559c81"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.tsx",
-      "sha256": "dd37b2cddd742d5bcd278c4863769dff9ded8e19ccbb4ebd94cafd2f040bbbf9"
+      "sha256": "5ac304a7befdf48aacade2ababbc1375418c331dac4b3f967b930a245307f218"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/grid.ts",
@@ -17178,7 +17178,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapCanvas.tsx",
-      "sha256": "3c2726c9320b7b43248ab61cc43122c0174b0e1e613bdf0933cd8340f8b9e24b"
+      "sha256": "2506f15cee652c0f09513f753c3e3146ce8d87b074dcfd2ebc2e97c03e743c46"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapChrome.module.css",
@@ -17194,7 +17194,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapPage.tsx",
-      "sha256": "f07b2a71d63200d378571c9fefaa74c343f974c5129ed5040e908da638a6c57a"
+      "sha256": "6c4cee89f5d950ea4b2dac718059d0216a4fe24471ea6c477775a84910e7e937"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapToolbar.tsx",
@@ -17206,7 +17206,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/SatelliteDetailLayer.tsx",
-      "sha256": "e0804d7a36c29fae8054275c2295451fd9712e4c7697bd11559b19c26225f9a1"
+      "sha256": "57810eff43bbd6024914e2dc0b9a1eb4d34b07e152a307ac11330b8901e71400"
     },
     {
       "path": "library/ui/apps/hud/features/map/WorldWarning.tsx",
@@ -17298,7 +17298,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "a6ebdda6ed0c954d9529eefd5da089e02da02608fbc448edaab37327f9b1899e"
+      "sha256": "b9bbd004ffbbbf0d948db20d40fd40ac2a06aca7261af2873ada957690f3da1f"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -17310,7 +17310,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
-      "sha256": "fc273b5c84e5a0c40ef06362da8b7f7d48e74c4a9f19abaa512d085bea99564f"
+      "sha256": "44ac562086c2ff66df1fd8fccc2042d3d877fe56c1692e1cb0a8d74f18c1f4b4"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/SceneRestrictions.module.css",
@@ -17498,11 +17498,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "d97e1e4b8fac2ffc8bef7e31fe9aedf3e03f5adcd10bb13520e21996f579957c"
+      "sha256": "59f7495299d85307b1e3be6a041af213257d217ea4512f12cb1f080422e962cf"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "01d5592c9bdea91fee019903f81e0dedbd0ecacf08134ea5c04f9bad6491b776"
+      "sha256": "ac00476c46d88893bc160c7fe4d1d7efcf6c1ccad5a7f2f1375f9e9428b160f7"
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
@@ -17854,7 +17854,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "fb3ad8c18c1dc40fb882b1a9801598c9db6c1c95202969d6561abaf7021b9e50"
+      "sha256": "3b15236e9da4779770fc4329f7ef44644b087a3e1daeab0adbe9e00bc999a920"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18006,7 +18006,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/host.ts",
-      "sha256": "5c15d4da8134964883d6070012f2f53c48b5bae6d2706ef34bdc75f8a508a79e"
+      "sha256": "168cfab0af09e12d450dbd5d6ba57beefb52369c5b22577b32e1d6c8ad8d237c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/analytics.session.test.tsx",
@@ -18326,7 +18326,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
-      "sha256": "c052ec4bf528d779c0a4a241d7caa4ce098110c4f02ddf357949c4da30620059"
+      "sha256": "9347db7db45f289f19a3a6250ae9ca4ce0bb1741c07f604d4e03f2394395b9ab"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
@@ -18638,11 +18638,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.edit.test.tsx",
-      "sha256": "602d5e43dc1d761b682e67b4006a37ff18193748acad1585127fc88e7480ee33"
+      "sha256": "15582de67a0d42fe32f438523b0ee6ec283552505b11820b77b47bb70fa66c3f"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "0ee2f8f8a16345bc5064ec973b18ea6c899d9fe28206d09dfccb4a1fb7d7980b"
+      "sha256": "34d539eeb2c964b265977d7a7d82a15cce67d9558a2557ce00e4152de053d99d"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -25310,12 +25310,27 @@
     {
       "from": "library/explorer-core/test/satelliteTiles.test.ts",
       "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/explorer-core/test/satelliteTiles.test.ts",
       "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
       "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/satelliteTiles.test.ts",
+      "to": "library/explorer-core/features/map/satelliteTiles.ts",
+      "kind": "test:dynamic"
     },
     {
       "from": "library/explorer-core/test/satelliteTiles.test.ts",
@@ -41013,6 +41028,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/map/SatelliteDetailLayer.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/SatelliteDetailLayer.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/SatelliteDetailLayer.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/map/WorldWarning.tsx",
       "to": "library/ui/apps/hud/features/map/MapNotices.module.css",
       "kind": "native:runtime"
@@ -43429,21 +43459,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/minimap/Minimap.tsx",
       "to": "library/ui/apps/hud/lib/hudInset.ts",
       "kind": "native:runtime"
     },
@@ -43605,6 +43620,21 @@
     {
       "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
       "to": "library/ui/apps/hud/features/minimap/Minimap.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/minimap/MinimapTiles.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
       "kind": "test:runtime"
     },
     {
