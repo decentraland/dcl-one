@@ -68,8 +68,8 @@ pub struct Publish {
 }
 
 impl Publish {
-    /// The event that answers the command once the packet was handed to the data channel at
-    /// `wall_ms`: `published`, or an `error` when `sent` failed.
+    /// The event that answers the command once the send returned `sent` at `wall_ms`:
+    /// `published`, or an `error` when it failed.
     pub fn answer(&self, wall_ms: f64, sent: Result<(), impl Display>) -> Value {
         match sent {
             Ok(()) => json!({
@@ -150,7 +150,8 @@ pub fn parse_publish(
                 value
                     .as_f64()
                     .map(|number| number as f32)
-                    .ok_or_else(|| anyhow!("{key} is not a number"))
+                    .filter(|number| number.is_finite())
+                    .ok_or_else(|| anyhow!("{key} is not a finite f32 number"))
             })
             .transpose()
     };
@@ -409,10 +410,21 @@ mod tests {
             r#"{"sound_content_hashes":"bafysound"}"#,
             r#"{"sound_content_hashes":[1]}"#,
             r#"{"scene_hash":3}"#,
+            r#"{"tilt_roll":-1e39}"#,
         ] {
             assert!(parse_publish(bad, ME, &mut last).is_err(), "{bad}");
         }
         assert_eq!(last, 5);
+    }
+
+    #[test]
+    fn a_number_out_of_f32_range_is_refused() {
+        let mut last = 0;
+        let error = parse_publish(r#"{"speed":1e40}"#, ME, &mut last).unwrap_err();
+        assert_eq!(error.to_string(), "speed is not a finite f32 number");
+        assert_eq!(last, 0);
+        let largest = parse_publish(r#"{"speed":3.4e38}"#, ME, &mut last).unwrap();
+        assert_eq!(decoded(&largest).speed, Some(3.4e38));
     }
 
     #[test]

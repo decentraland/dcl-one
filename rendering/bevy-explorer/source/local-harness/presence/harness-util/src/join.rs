@@ -3,7 +3,8 @@
 //!
 //! Commands: `status` prints the room as seen now; `publish <JSON object>` sends a scene-driven
 //! animation packet as the explorer sends it (fields in [`crate::data::parse_publish`]) and
-//! prints `published`; `leave` leaves. Every data packet received is printed as a `data` event.
+//! prints `published` once the send returns; `leave` leaves. Every data packet received is
+//! printed as a `data` event.
 //!
 //! The token never appears on the command line (it is read from an environment variable) and is
 //! never printed.
@@ -19,6 +20,7 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::DisconnectReason;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::data::{self, Command};
 
@@ -143,21 +145,32 @@ async fn publish_silent_microphone(room: &Room) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Sends one `publish` command's packet to the whole room and returns the event that says so, or
-/// the error. A sequence is used up even when sending fails.
-async fn publish(room: &Room, arguments: &str, last_sequence: &mut u32) -> Value {
+/// Starts sending one `publish` command's packet to the whole room, off the event loop, as the
+/// explorer sends its data packets: a send waits while the room reconnects, and the loop keeps
+/// answering commands and reporting events meanwhile. Refused arguments are answered at once; the
+/// `published` event, stamped when the send returns, or the send's error comes back through
+/// `answers`. A sequence is used up even when sending fails.
+fn publish(
+    room: &Room,
+    arguments: &str,
+    last_sequence: &mut u32,
+    answers: &UnboundedSender<Value>,
+) {
     let local = room.local_participant();
     let publish = match data::parse_publish(arguments, local.identity().as_str(), last_sequence) {
         Ok(publish) => publish,
-        Err(error) => return data::refused(&error),
+        Err(error) => return emit(data::refused(&error)),
     };
-    let wall_ms = data::wall_ms();
-    let packet = DataPacket {
-        payload: publish.payload.clone(),
-        reliable: publish.reliable,
-        ..Default::default()
-    };
-    publish.answer(wall_ms, local.publish_data(packet).await)
+    let answers = answers.clone();
+    tokio::spawn(async move {
+        let packet = DataPacket {
+            payload: publish.payload.clone(),
+            reliable: publish.reliable,
+            ..Default::default()
+        };
+        let sent = local.publish_data(packet).await;
+        let _ = answers.send(publish.answer(data::wall_ms(), sent));
+    });
 }
 
 fn snapshot(room: &Room) -> Value {
@@ -233,6 +246,7 @@ pub async fn run(arguments: JoinArguments) -> i32 {
     }
 
     let mut last_sequence = 0u32;
+    let (answer_sender, mut answers) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let (line_sender, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
         let mut input = BufReader::new(tokio::io::stdin()).lines();
@@ -257,11 +271,12 @@ pub async fn run(arguments: JoinArguments) -> i32 {
                     }
                     Command::Blank => {}
                     Command::Publish(arguments) => {
-                        emit(publish(&room, arguments, &mut last_sequence).await);
+                        publish(&room, arguments, &mut last_sequence, &answer_sender);
                     }
                     Command::Unknown(other) => emit(json!({ "event": "error", "message": format!("unknown command {other}") })),
                 }
             }
+            Some(answer) = answers.recv() => emit(answer),
             event = events.recv() => {
                 let Some(event) = event else {
                     emit(json!({ "event": "error", "message": "the event stream ended" }));

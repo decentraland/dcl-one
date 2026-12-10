@@ -308,7 +308,7 @@ catalyst-comms-e2e` covers that parser.
 | `track_published`, `track_unpublished`, `track_subscribed` | `identity`, `sid`, `kind`, `source` |
 | `connection_state` | `state` |
 | `reconnecting`, `reconnected` | none |
-| `published` | `wall_ms` (when the packet was handed to the data channel), `message`, `sequence`, `kind` (`lossy`, `reliable`), `bytes` |
+| `published` | `wall_ms` (when the client's send returned, which waits while the room reconnects; the client keeps answering commands and printing events meanwhile, and answers a failed send with an `error` event instead), `message`, `sequence`, `kind` (`lossy`, `reliable`), `bytes` |
 | `data` | A data packet received: `wall_ms` (when the client handled it, below), `identity` (sender, or null), `topic`, `kind`, `bytes`, `message` (the rfc4 message it decodes to, such as `scene_driven_animation` or `position`; null when it is not an rfc4 packet) and, for a scene-driven animation, `scene_driven_animation` with the fields that are set. `LiveKitView.data` keeps only scene-driven animations |
 | `disconnected` | `reason` |
 | `error` | `message` |
@@ -318,7 +318,10 @@ one machine line up. The client stamps a `data` event when it handles the event,
 packet arrives, so the stamp can trail the arrival. A `join` under a Pulse bot's wallet can play that player's scene-driven
 animation with any offset from the bot's Pulse messages. The explorer takes the animation only
 when `origin_address` matches the sender and `sequence` is above the last one it took from that
-player.
+player. After `u32::MAX` the client's sequence wraps to 0, as the explorer's does, and receivers
+then drop later packets, because they accept only a strictly greater sequence. A packet whose
+`origin_address` is wrong still uses up its sequence on receivers, because the explorer records
+the sequence before it checks the origin.
 
 ## Writing a scenario
 
