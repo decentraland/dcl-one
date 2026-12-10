@@ -76,6 +76,8 @@ const NAME_COLOR_PRESETS = [
 ] as const
 
 const COPIED_MS = 1600
+/** The Overview's badge row is one line: nine 86px badges fill the card. The Badges tab lists them all. */
+const OVERVIEW_BADGES = 9
 
 // The mark before each About Me field's label.
 const FIELD_ICONS: Record<keyof ProfileInfo, typeof ProfileGender> = {
@@ -887,7 +889,7 @@ export function ProfilePassport({
                   <section className={`${styles.card} ${styles.cardBadges}`}>
                     <h2 className={styles.cardTitle}>Badges</h2>
                     <div className={styles.badgeRow}>
-                      {unlockedBadges.map((b) => <BadgeTile key={b.id} badge={b} />)}
+                      {unlockedBadges.slice(0, OVERVIEW_BADGES).map((b) => <BadgeTile key={b.id} badge={b} />)}
                     </div>
                   </section>
                 )}

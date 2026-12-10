@@ -314,6 +314,19 @@ describe('profile passport', () => {
     expect(screen.queryByAltText('Vertical Voyager')).not.toBeInTheDocument()
   })
 
+  it('the Overview row stops at nine badges', () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({ id: `b${i}`, name: `Badge ${i}`, description: '', image: `https://x/b${i}.png`, unlockedAt: 1 }))
+    render(<ProfilePassport profile={{ ...profile, badges: many }} onClose={vi.fn()} />)
+    expect(screen.getByAltText('Badge 8')).toBeInTheDocument()
+    expect(screen.queryByAltText('Badge 9')).not.toBeInTheDocument()
+  })
+
+  it('an About Me field shows its mark, and a link its chip mark', () => {
+    render(<ProfilePassport profile={{ ...profile, info: { country: 'Argentina' }, links: [{ title: 'Site', url: 'https://example.com' }] }} onClose={vi.fn()} />)
+    expect(screen.getByText('Country').querySelector('svg')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Site' }).querySelector('svg')).not.toBeNull()
+  })
+
   describe('Badges tab', () => {
     const open = async (isSelf = false) => {
       render(<ProfilePassport profile={profile} isSelf={isSelf} onClose={vi.fn()} />)
