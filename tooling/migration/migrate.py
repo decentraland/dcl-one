@@ -1746,12 +1746,11 @@ def hex_rows(out, width):
 
 
 def blob_store(source, args, blobs=None):
-    """The store a source's blobs go to: its tree of the volume, the content tree (`content_store`)
-    unless it names another."""
-    tree = BLOB_SETS.get(source, {}).get('tree', 'contents')
-    if tree == 'contents':
-        return content_store(args, blobs)
-    return (blobs or load_blobs_module()).Store(storage_root(args), tree=tree)
+    """The store a source's blobs go to: the item-files tree (`item_files_store`) for a set that
+    names it, else the content tree (`content_store`)."""
+    if BLOB_SETS.get(source, {}).get('tree') == 'item-files':
+        return item_files_store(args, blobs)
+    return content_store(args, blobs)
 
 
 def storage_root(args):
@@ -1785,6 +1784,42 @@ def content_store(args, blobs=None):
             raise MigrationError(f'{e} ({"--content-dir" if flag else "STORAGE_CONTENT_DIR"}); mount or create'
                                  ' it first: the importer never creates the content tree') from e
     return blobs.Store(storage_root(args))
+
+
+def item_files_store(args, blobs=None):
+    """The node's item-files tree, the one `blobs builder-server`, its `--verify` and `run`'s
+    builder check open. `--item-files-dir`, else `STORAGE_ITEM_FILES_DIR`, names the tree itself,
+    as the node reads it; it must be absolute and exist, and nothing falls back to the legacy
+    layout. Without either, the tree is `<root>/item-files` under `--to` (blobs) or
+    `--storage-root` (run), else `STORAGE_ROOT_FOLDER`. As in `content_store`, a root flag is
+    refused while the tree is named; a tree that is, holds or sits inside the content tree is
+    refused, as the node refuses it."""
+    blobs = blobs or load_blobs_module()
+    flag = getattr(args, 'item_files_dir', None)
+    root_flag = '--to' if getattr(args, 'to', None) else '--storage-root' if getattr(args, 'storage_root', None) else None
+    variable = os.environ.get('STORAGE_ITEM_FILES_DIR')
+    if flag and root_flag:
+        raise MigrationError(f'pass either --item-files-dir or {root_flag}, not both')
+    if root_flag and variable:
+        raise MigrationError(f'STORAGE_ITEM_FILES_DIR names the node\'s item-files tree, so {root_flag} would import'
+                             ' elsewhere; pass --item-files-dir, or unset STORAGE_ITEM_FILES_DIR to import under the root')
+    if flag or variable:
+        try:
+            store = blobs.Store(content_dir=flag or variable, tree='item-files')
+        except ValueError as e:
+            raise MigrationError(f'{e} ({"--item-files-dir" if flag else "STORAGE_ITEM_FILES_DIR"}); mount or'
+                                 ' create it first: the importer never creates the item-files tree') from e
+    else:
+        store = blobs.Store(storage_root(args), tree='item-files')
+    content = getattr(args, 'content_dir', None) or os.environ.get('STORAGE_CONTENT_DIR')
+    if not content and (root_flag or os.environ.get('STORAGE_ROOT_FOLDER')):
+        content = storage_root(args) / 'contents'
+    if content:
+        tree, content = store.contents.resolve(), Path(content).resolve()
+        if tree.is_relative_to(content) or content.is_relative_to(tree):
+            raise MigrationError(f'the item-files tree {tree} overlaps the node\'s content tree {content};'
+                                 ' the node keeps them apart')
+    return store
 
 
 def badge_art_apart(args):
@@ -2163,6 +2198,11 @@ def cmd_blobs(args, sources):
         raise MigrationError('--accept-corrupt applies only to a copy of `blobs builder-server`')
     if args.repair and (args.verify or args.source not in BLOB_SETS):
         raise MigrationError(f'--repair applies only to a copy of {", ".join(sorted(BLOB_SETS))}, not --verify')
+    item_files = BLOB_SETS.get(args.source, {}).get('tree') == 'item-files'
+    if getattr(args, 'item_files_dir', None) and not item_files:
+        raise MigrationError('--item-files-dir applies only to `blobs builder-server`')
+    if item_files and args.content_dir:
+        raise MigrationError(f'{args.source} blobs go to the item-files tree: pass --item-files-dir, not --content-dir')
     if getattr(args, 'object_metadata', None) and args.source != CAMERA:
         raise MigrationError('--object-metadata applies only to Camera snapshot objects')
     if args.source == 'shop-server':
@@ -2618,17 +2658,25 @@ def parser():
                      help='skip sources whose database variable is unset')
     run.add_argument('--storage-root',
                      help="the node's STORAGE_ROOT_FOLDER (default: that variable); runs of steps whose rows"
-                          ' name blobs end by checking the store holds them, in <root>/contents')
+                          ' name blobs end by checking the store holds them, in <root>/contents'
+                          ' (builder-server: <root>/item-files)')
     run.add_argument('--content-dir',
                      help="the node's STORAGE_CONTENT_DIR, an existing absolute directory (default: that variable);"
                           ' the content tree itself, in place of --storage-root')
+    run.add_argument('--item-files-dir',
+                     help="the node's STORAGE_ITEM_FILES_DIR, an existing absolute directory (default: that"
+                          ' variable); the item-files tree builder-server\'s check opens, in place of --storage-root')
     blobs = sub.add_parser('blobs', help="copy a source's blobs into the node's store, or --verify them")
     blobs.add_argument('source', help=f'one of: {", ".join(sorted([*BLOB_SETS, "badges", SOCIAL, EVENTS]))}')
     blobs.add_argument('--to', help='the node\'s STORAGE_ROOT_FOLDER (default: that variable), written below'
-                                    ' <root>/contents; for badges, its BADGES_ASSETS_DIR (default: that variable)')
+                                    ' <root>/contents (builder-server: <root>/item-files); for badges, its'
+                                    ' BADGES_ASSETS_DIR (default: that variable)')
     blobs.add_argument('--content-dir', help="the node's STORAGE_CONTENT_DIR, an existing absolute directory"
                                              ' (default: that variable); the content tree itself, in place of'
-                                             ' --to; not for badges')
+                                             ' --to; not for badges or builder-server')
+    blobs.add_argument('--item-files-dir', help="builder-server: the node's STORAGE_ITEM_FILES_DIR, an existing"
+                                                ' absolute directory (default: that variable); the item-files tree'
+                                                ' itself, in place of --to')
     blobs.add_argument('--object-metadata', type=Path, help='Camera: required JSONL with literal object_key and original content_type')
     blobs.add_argument('--from-dir', help='upstream storage folder (or a local sync of its bucket)')
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'

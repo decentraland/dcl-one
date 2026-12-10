@@ -1183,6 +1183,116 @@ class EventPosters(unittest.TestCase):
             self.assertEqual(self.copy(key).status, 'invalid', key)
 
 
+class ItemFilesTreeSelection(unittest.TestCase):
+    """The builder's copy, `--verify` and `run`'s check open the item-files tree the node does: the
+    `STORAGE_ITEM_FILES_DIR` directory itself when set, else `<STORAGE_ROOT_FOLDER>/item-files`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('STORAGE_CONTENT_DIR', 'STORAGE_ITEM_FILES_DIR', 'STORAGE_ROOT_FOLDER'):
+            os.environ.pop(name, None)
+        self.item_files = self.tmp / 'shared' / 'item-files'
+        self.item_files.mkdir(parents=True)
+
+    def args(self, **kw):
+        return migrate.argparse.Namespace(**kw)
+
+    def run_cli(self, *argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = migrate.main(list(argv))
+        return code, err.getvalue()
+
+    def test_when_storage_item_files_dir_is_set_it_should_win_over_the_storage_root_as_the_node_reads_them(self):
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'local' / 'storage')
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(self.item_files)
+        for args in (self.args(to=None), self.args(storage_root=None, item_files_dir=None)):
+            store = migrate.blob_store('builder-server', args)
+            self.assertEqual((store.contents, store.direct), (self.item_files, True))
+        self.assertFalse((self.tmp / 'local').exists())
+
+    def test_when_only_a_storage_root_is_named_it_should_keep_the_legacy_item_files_tree(self):
+        store = migrate.blob_store('builder-server', self.args(to=str(self.tmp / 'node')))
+        self.assertEqual((store.contents, store.direct), (self.tmp / 'node' / 'item-files', False))
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'root')
+        self.assertEqual(migrate.blob_store('builder-server', self.args(to=None)).contents,
+                         self.tmp / 'root' / 'item-files')
+
+    def test_when_the_item_files_dir_is_missing_or_relative_it_should_refuse_without_creating_it(self):
+        missing = self.tmp / 'unmounted' / 'item-files'
+        for args in (self.args(item_files_dir=str(missing)), self.args(item_files_dir='shared/item-files')):
+            with self.subTest(args=args), self.assertRaisesRegex(migrate.MigrationError, '--item-files-dir'):
+                migrate.item_files_store(args)
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(missing)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_ITEM_FILES_DIR'):
+            migrate.item_files_store(self.args(to=None))
+        self.assertFalse(missing.parent.exists())
+
+    def test_when_a_root_flag_meets_a_named_item_files_tree_it_should_refuse_both(self):
+        for args, flag in ((self.args(to=str(self.tmp), item_files_dir=str(self.item_files)), '--to'),
+                           (self.args(storage_root=str(self.tmp), item_files_dir=str(self.item_files)), '--storage-root')):
+            with self.subTest(flag=flag), self.assertRaisesRegex(migrate.MigrationError, f'--item-files-dir or {flag}'):
+                migrate.item_files_store(args)
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(self.item_files)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_ITEM_FILES_DIR names'):
+            migrate.item_files_store(self.args(to=str(self.tmp)))
+
+    def test_when_the_item_files_tree_overlaps_the_content_tree_it_should_refuse(self):
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.tmp / 'shared')
+        with self.assertRaisesRegex(migrate.MigrationError, 'overlaps the node\'s content tree'):
+            migrate.item_files_store(self.args(item_files_dir=str(self.item_files)))
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.item_files / 'contents')
+        with self.assertRaisesRegex(migrate.MigrationError, 'overlaps'):
+            migrate.item_files_store(self.args(item_files_dir=str(self.item_files)))
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.tmp / 'shared' / 'content')
+        self.assertEqual(migrate.item_files_store(self.args(item_files_dir=str(self.item_files))).contents,
+                         self.item_files)
+
+    def test_when_a_builder_blobs_command_names_the_wrong_tree_it_should_refuse_before_any_database(self):
+        missing = str(self.tmp / 'missing')
+        with unittest.mock.patch.object(migrate, 'psql', side_effect=AssertionError('no database access')):
+            for argv, message in (
+                    (('blobs', 'builder-server', '--content-dir', str(self.item_files)), 'not --content-dir'),
+                    (('blobs', 'builder-server', '--to', str(self.tmp), '--item-files-dir', str(self.item_files)),
+                     'pass either --item-files-dir or --to'),
+                    (('blobs', 'builder-server', '--item-files-dir', missing), 'does not exist'),
+                    (('blobs', 'builder-server', '--verify', '--item-files-dir', missing), 'does not exist'),
+                    (('blobs', 'worlds-content-server', '--item-files-dir', str(self.item_files)),
+                     'only to `blobs builder-server`')):
+                with self.subTest(argv=argv):
+                    code, err = self.run_cli(*argv)
+                    self.assertEqual((code, message in err), (1, True), err)
+        self.assertFalse(Path(missing).exists())
+
+    def test_when_a_run_checks_builder_and_worlds_blobs_it_should_open_each_tree_from_its_own_setting(self):
+        content = self.tmp / 'shared' / 'content'
+        content.mkdir()
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'local' / 'storage')
+        os.environ['STORAGE_CONTENT_DIR'] = str(content)
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(self.item_files)
+        args = self.args(storage_root=None, content_dir=None, item_files_dir=None)
+        self.assertEqual({source: migrate.blob_store(source, args).contents
+                          for source in ('builder-server', 'worlds-content-server')},
+                         {'builder-server': self.item_files, 'worlds-content-server': content})
+
+    def test_when_verifying_a_publication_in_the_legacy_item_files_tree_it_should_open_that_tree(self):
+        store = blobs.Store(self.tmp / 'node', tree='item-files')
+        self.assertEqual(store.verify_args(), [str((self.tmp / 'node').resolve()), '--tree', 'item-files'])
+        data = b'item file'
+        cid = blobs.hash_bytes_v1(data)
+        store.path(cid).parent.mkdir(parents=True)
+        store.path(cid).write_bytes(data)
+        inventory = self.tmp / 'inventory.csv'
+        inventory.write_text(f'{cid},{len(data)}\n')
+        done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication',
+                               str(inventory), *store.verify_args()], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{cid},{len(data)}'), done.stderr)
+
+
 class ContentTreeSelection(unittest.TestCase):
     """Every blob copy, check and publication verification opens the tree the node does: the
     `STORAGE_CONTENT_DIR` directory itself when set, else `<STORAGE_ROOT_FOLDER>/contents`."""

@@ -209,8 +209,9 @@ and video in its bucket under `contents/<hash>`. The copy reads each hash the so
 `items.contents` and `items.video` name from the bucket (`--from-s3 BUCKET`, keys under
 `contents/`) or from a local copy of that prefix (`--from-dir`, `aws s3 sync
 s3://<bucket>/contents DIR`), checks the bytes hash to the name, and stores them in the
-item-files tree, `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<hash>`, where the node keeps
-item files apart from the content tree. Every item's files are copied, published ones
+item-files tree, `<STORAGE_ITEM_FILES_DIR>/<shard>/<hash>` (`--item-files-dir`, else that
+variable; `<STORAGE_ROOT_FOLDER>/item-files/<shard>/<hash>` on a node that does not set it),
+where the node keeps item files apart from the content tree. Every item's files are copied, published ones
 too: the builder reads item files from that tree only, and a published item's
 deployment brings its own copy into the content tree. `blobs builder-server --verify` lists the imported items
 whose files the tree lacks or holds with bytes that don't hash to their name, hashing

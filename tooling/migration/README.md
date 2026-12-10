@@ -43,11 +43,13 @@ in-app purchases cannot be clawed back by a later Apple refund
   checking the store holds every blob its imported rows name, and fails when
   one is missing. `blobs worlds-content-server` also goes before `run places`
   (world images are rewritten to the copied thumbnails' CIDs).
-- **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET --to
-  "$STORAGE_ROOT_FOLDER"` copies the files and videos upstream items name from the
-  bucket's `contents/` into the node's item-files tree,
-  `<STORAGE_ROOT_FOLDER>/item-files`, the tree the node reads them from
-  (`sources/builder-server/MAPPING.md`, "Blobs").
+- **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET
+  --item-files-dir "$STORAGE_ITEM_FILES_DIR"` copies the files and videos upstream
+  items name from the bucket's `contents/` into the node's item-files tree, the
+  tree the node reads them from: `STORAGE_ITEM_FILES_DIR` when the node sets it,
+  else `<STORAGE_ROOT_FOLDER>/item-files` (`--to "$STORAGE_ROOT_FOLDER"`).
+  Run it, its `--verify` and `run builder-server` with the node's `STORAGE_*`
+  settings and mounts (`sources/builder-server/MAPPING.md`, "Blobs").
 - **Shop outfit pictures.** Before importing outfits, `migrate.py blobs shop-server
   --to "$STORAGE_ROOT_FOLDER"` copies `outfit_thumbnails.bytes` directly from
   `SHOP_SERVER_DATABASE_URL` into the store and records each picture's CID and size.
@@ -197,9 +199,9 @@ python3 tooling/migration/migrate.py run places --since 2026-10-01T00:00:00Z
 python3 tooling/migration/migrate.py run places --since last
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs builder-server --verify --to "$STORAGE_ROOT_FOLDER"
-python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --to "$STORAGE_ROOT_FOLDER" --repair
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR"
+python3 tooling/migration/migrate.py blobs builder-server --verify --item-files-dir "$STORAGE_ITEM_FILES_DIR"
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR" --repair
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --content-dir "$STORAGE_CONTENT_DIR"
@@ -305,6 +307,15 @@ sharing between replicas); verify the mount before copying into it. Badge art
 keeps its own directory (`--to` or `BADGES_ASSETS_DIR`): `blobs badges` refuses
 `--content-dir` and an art directory that overlaps the content tree.
 
+The builder's item-files tree is selected the same way by `blobs builder-server`,
+its `--verify` and `--repair`, and the check at the end of `run builder-server`:
+`--item-files-dir DIR`, else `STORAGE_ITEM_FILES_DIR`, names the tree itself, an
+existing absolute directory; without either it is `<root>/item-files` under `--to`
+or `--storage-root`, else `STORAGE_ROOT_FOLDER`. A root flag is refused alongside
+a named item-files tree, `blobs builder-server` refuses `--content-dir`, and a tree
+that is, holds or sits inside the content tree is refused, as the node refuses it.
+A `run` that checks both trees opens each from its own setting.
+
 Camera uses `blobs camera-reel-service --from-dir --object-metadata` against an
 offline source snapshot and original-object MIME JSONL inventory. It requires
 `CAMERA_REEL_IMPORT_API_URL` and the target's filename/MIME schema capabilities. It copies exact original/thumbnail bytes, refuses changed
@@ -332,6 +343,7 @@ Options of `run`:
 | `--skip-unconfigured` | Skips sources whose database variable is unset (with `all`). |
 | `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), whose `contents` tree runs of steps whose rows name blobs check. |
 | `--content-dir DIR` | The node's content tree itself (default `STORAGE_CONTENT_DIR`), in place of `--storage-root`; an existing absolute directory. |
+| `--item-files-dir DIR` | The node's item-files tree itself (default `STORAGE_ITEM_FILES_DIR`), which `run builder-server`'s check opens in place of `<root>/item-files`; an existing absolute directory. |
 
 A manifest that does not validate blocks only the runs that select it or run
 after it. `check` validates every manifest; with a source's variable set it compares

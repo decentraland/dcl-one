@@ -9,7 +9,8 @@ shard = the first four hex digits of sha1(cid), written through a `<name>.<pid>.
 file and a rename. The node's staging sweep does not remove such a file a crash leaves behind: it
 takes only staging files with an owner file (services/catalyst/docs/storage.md, "Collection and
 file use", says how an operator removes these). A source whose blobs live in another tree of
-the volume (the builder's `item-files`) is stored there instead. Every
+the volume (the builder's `item-files`) is stored there instead: `<STORAGE_ITEM_FILES_DIR>`, else
+`<STORAGE_ROOT_FOLDER>/item-files`. Every
 object's bytes are re-hashed before they are stored; the CID functions reproduce
 `library/dcl-auth/src/hash.rs`.
 """
@@ -349,22 +350,24 @@ class S3Source:
 # ── the node's store ────────────────────────────────────────────────────────
 
 class Store:
-    """The node's content tree (`<shard>/<cid>`). Given a storage root it is `<root>/contents`, the
-    legacy layout, created on the first write. Given `content_dir` (the node's
-    `STORAGE_CONTENT_DIR`) it is that directory itself, which must be absolute and already exist:
+    """A tree of the node's store (`<shard>/<cid>`), the content tree unless `tree` names another
+    (`item-files`). Given a storage root it is `<root>/<tree>`, the legacy layout, created on the
+    first write. Given `content_dir` (the node's `STORAGE_CONTENT_DIR`, or `STORAGE_ITEM_FILES_DIR`
+    for the item-files tree) it is that directory itself, which must be absolute and already exist:
     a write creates only shard directories inside it, so a missing mount fails the copy instead of
     leaving the blobs in a new local directory. Neither checks what backs the directory."""
 
     def __init__(self, storage_root=None, *, content_dir=None, tree='contents'):
         if (storage_root is None) == (content_dir is None):
             raise ValueError('pass exactly one of a storage root or a content directory')
-        self.direct = content_dir is not None
+        self.direct, self.tree = content_dir is not None, tree
+        label = 'content' if tree == 'contents' else tree
         if self.direct:
             contents = Path(content_dir)
             if not contents.is_absolute():
-                raise ValueError(f'the content directory {str(content_dir)!r} is not an absolute path')
+                raise ValueError(f'the {label} directory {str(content_dir)!r} is not an absolute path')
             if not contents.is_dir():
-                raise ValueError(f'the content directory {str(content_dir)!r} does not exist or is not a directory')
+                raise ValueError(f'the {label} directory {str(content_dir)!r} does not exist or is not a directory')
             self.contents = contents
         else:
             self.contents = Path(storage_root) / tree
@@ -373,7 +376,8 @@ class Store:
         """`blobs.py verify-publication`'s arguments that open this same tree."""
         if self.direct:
             return ['--content-dir', str(self.contents.resolve())]
-        return [str(self.contents.parent.resolve())]
+        root = [str(self.contents.parent.resolve())]
+        return root if self.tree == 'contents' else [*root, '--tree', self.tree]
 
     def path(self, cid):
         return self.contents / shard(cid) / cid
@@ -876,13 +880,13 @@ def copy_filename(source, store, key):
     return copy_one(source, store, key, filename=True)
 
 
-def verify_publication(inventory, storage_root=None, *, content_dir=None):
+def verify_publication(inventory, storage_root=None, *, content_dir=None, tree='contents'):
     """Client-side psql backslash-copy helper. The parent psql holds the GC shared lock.
 
     Fail before emitting any verification receipt if a staged CID vanished or
     changed. No source access, image transformation, SQL, or network I/O.
     """
-    store = Store(storage_root, content_dir=content_dir)
+    store = Store(storage_root, content_dir=content_dir, tree=tree)
     checked = []
     with open(inventory, newline='') as stream:
         for cid, size in csv.reader(stream):
@@ -893,10 +897,14 @@ def verify_publication(inventory, storage_root=None, *, content_dir=None):
 
 
 if __name__ == '__main__':
-    usage = 'usage: blobs.py verify-publication INVENTORY (STORAGE_ROOT | --content-dir CONTENT_DIR)'
-    if len(sys.argv) == 4 and sys.argv[1] == 'verify-publication' and not sys.argv[3].startswith('-'):
-        verify_publication(sys.argv[2], sys.argv[3])
-    elif len(sys.argv) == 5 and sys.argv[1] == 'verify-publication' and sys.argv[3] == '--content-dir':
-        verify_publication(sys.argv[2], content_dir=sys.argv[4])
+    usage = ('usage: blobs.py verify-publication INVENTORY'
+             ' (STORAGE_ROOT [--tree TREE] | --content-dir TREE_DIR)')
+    argv = sys.argv[1:]
+    if len(argv) == 3 and argv[0] == 'verify-publication' and not argv[2].startswith('-'):
+        verify_publication(argv[1], argv[2])
+    elif len(argv) == 5 and argv[0] == 'verify-publication' and not argv[2].startswith('-') and argv[3] == '--tree':
+        verify_publication(argv[1], argv[2], tree=argv[4])
+    elif len(argv) == 4 and argv[0] == 'verify-publication' and argv[2] == '--content-dir':
+        verify_publication(argv[1], content_dir=argv[3])
     else:
         raise SystemExit(usage)

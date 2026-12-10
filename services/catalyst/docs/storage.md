@@ -113,8 +113,9 @@ served at `/badges/assets`, must neither contain nor lie in a blob tree:
 
 The blob copy of `tooling/migration` writes into the directory
 `--content-dir` or `STORAGE_CONTENT_DIR` names, which must already exist, and
-otherwise below `<root>/contents` (`--to <root>` or `STORAGE_ROOT_FOLDER`). It
-reads no item-files or scratch override
+otherwise below `<root>/contents` (`--to <root>` or `STORAGE_ROOT_FOLDER`). The
+builder's item files go, the same way, to `--item-files-dir` or
+`STORAGE_ITEM_FILES_DIR`, else `<root>/item-files`. It reads no scratch override
 ([importer](../../../tooling/migration/README.md)).
 
 ## Operational requirements
