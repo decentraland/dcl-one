@@ -26,7 +26,11 @@ export type PreviewFrameOptions = {
   disableBackground?: boolean;
   disableDefaultEmotes?: boolean;
   disableFadeEffect?: boolean;
-  /** The camera's distance, as a percentage of the framed view (Babylon). */
+  /** The preview shows no loading spinner while it starts (mount URL only). */
+  disableLoader?: boolean;
+  /** The avatar stays facing the camera instead of turning slowly. */
+  disableAutoRotate?: boolean;
+  /** The camera's distance, as a percentage of the framed view (Bevy and Babylon). */
   zoom?: number;
   /** Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon). */
   disableAutoCenter?: boolean;
