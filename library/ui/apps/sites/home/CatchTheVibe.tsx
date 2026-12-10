@@ -201,6 +201,7 @@ function VibeCard({
           {/* Stopped, the play control is source's duration chip: play mark and the clip length. */}
           <Button
             className={styles.playChip}
+            data-carousel-swipe=""
             variant="dark"
             size="sm"
             aria-label={`${playing ? labels.pause : labels.play}: ${item.creator.name}`}
@@ -224,6 +225,7 @@ function VibeCard({
           {playing ? (
             <Button
               className={styles.muteChip}
+              data-carousel-swipe=""
               variant="dark"
               size="sm"
               aria-label={muted ? labels.unmute : labels.mute}

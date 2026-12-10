@@ -170,14 +170,18 @@ function Carousel<T>({
     setDragOffset(0)
   }
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const control =
+      event.target instanceof Element &&
+      event.target.closest(
+        'button, input, select, textarea, [role="button"], [contenteditable="true"]'
+      )
     if (
-      event.button !== 0 ||
-      (event.target instanceof Element &&
-        event.target.closest(
-          'button, input, select, textarea, [role="button"], [contenteditable="true"]'
-        ))
-    )
+      control &&
+      !(event.pointerType === 'touch' && control.hasAttribute('data-carousel-swipe'))
+    ) {
       return
+    }
     drag.current = { x: event.clientX, y: event.clientY }
     dragged.current = false
     if (animated) settle()

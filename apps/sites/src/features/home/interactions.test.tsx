@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Carousel, type CarouselLabels, CatchTheVibe, ComeHangOut } from "@dcl/one-ui";
@@ -283,6 +284,61 @@ describe("carousel pointer lifecycle", () => {
         clientY: 220,
       });
       expect(screen.getByRole("group", { name: "1 of 2" })).toBeTruthy();
+    });
+  });
+
+  describe("when a touch starts on the mobile clip controls", () => {
+    beforeEach(() => {
+      wide = false;
+      clips = ["A", "B", "C"].map((name) => ({
+        ...clips[0]!,
+        id: name,
+        creator: { name },
+      }));
+      renderVibe();
+    });
+
+    function slideControl(name: string) {
+      return within(screen.getByRole("group", { name: "1 of 3" })).getByRole(
+        "button",
+        { name },
+      );
+    }
+
+    function swipe(control: Element, dx: number, pointerType = "touch") {
+      const start = { pointerType, buttons: 1, clientX: 100, clientY: 100 };
+      const end = { ...start, clientX: start.clientX + dx };
+      fireEvent.pointerDown(control, start);
+      fireEvent.pointerMove(control, end);
+      fireEvent.pointerUp(control, { ...end, buttons: 0 });
+    }
+
+    it("should advance from the play overlay without playing the old clip", () => {
+      const control = slideControl("Play: A");
+      swipe(control, -90);
+      expect(fireEvent.click(control)).toBe(false);
+      expect(screen.getByRole("group", { name: "2 of 3" })).toBeTruthy();
+      expect(play).not.toHaveBeenCalled();
+    });
+
+    it.each(["Pause: A", "Mute"])(
+      "should go back from the playing clip's %s control",
+      (name) => {
+        fireEvent.click(slideControl("Play: A"));
+        swipe(slideControl(name), 90);
+        expect(screen.getByRole("group", { name: "3 of 3" })).toBeTruthy();
+        expect(play).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("should keep a mouse drag on the play button out of slide navigation", () => {
+      swipe(slideControl("Play: A"), -90, "mouse");
+      expect(screen.getByRole("group", { name: "1 of 3" })).toBeTruthy();
+    });
+
+    it("should keep a touch drag on a pagination button out of slide navigation", () => {
+      swipe(screen.getByRole("button", { name: "Slide 2" }), -90);
+      expect(screen.getByRole("group", { name: "1 of 3" })).toBeTruthy();
     });
   });
 
