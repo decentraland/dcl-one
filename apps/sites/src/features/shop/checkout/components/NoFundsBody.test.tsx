@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CardPurchases } from "@shop/credits/credits";
 import { reviewAttempt } from "@shop/model/review";
 import { createDemo, DemoShell } from "../demo";
-import { NoFundsBody } from "./CheckoutDialog";
+import { CARD_READ_BOUND_MS, NoFundsBody, useCardSwitch } from "./CheckoutDialog";
 
 afterEach(cleanup);
 
@@ -62,5 +63,65 @@ describe("the no-funds body while the card switch is still being read", () => {
     await waitFor(() => expect(screen.getByTestId("nofunds-topup")).toBeDisabled());
     await act(async () => land("open"));
     await waitFor(() => expect(screen.getByTestId("nofunds-topup")).toBeEnabled());
+  });
+
+  it("lets Buy through once a read that has not answered passes the bound, and takes it away if it answers paused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { land } = renderPending();
+      await waitFor(() => expect(screen.getByTestId("nofunds-topup")).toBeDisabled());
+      await act(() => vi.advanceTimersByTimeAsync(CARD_READ_BOUND_MS));
+      await waitFor(() => expect(screen.getByTestId("nofunds-topup")).toBeEnabled());
+      await act(async () => land("paused"));
+      await waitFor(() => expect(screen.queryByTestId("nofunds-topup")).toBeNull());
+      expect(screen.getByTestId("nofunds-card-closed")).toHaveAttribute("data-card", "paused");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the card switch Buy follows while its read is pending", () => {
+  const pending = (read: CardPurchases | undefined) =>
+    renderHook(({ read }) => useCardSwitch(read), { initialProps: { read } });
+
+  it("stays pending until the bound, then lets Buy through as open", () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = pending(undefined);
+      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS - 1));
+      expect(result.current).toBeUndefined();
+      act(() => vi.advanceTimersByTime(1));
+      expect(result.current).toBe("open");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("follows a paused answer that lands before the bound, and never reads open", () => {
+    vi.useFakeTimers();
+    try {
+      const { result, rerender } = pending(undefined);
+      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS - 1));
+      rerender({ read: "paused" });
+      expect(result.current).toBe("paused");
+      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS * 2));
+      expect(result.current).toBe("paused");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("turns paused when the answer lands after the bound", () => {
+    vi.useFakeTimers();
+    try {
+      const { result, rerender } = pending(undefined);
+      act(() => vi.advanceTimersByTime(CARD_READ_BOUND_MS));
+      expect(result.current).toBe("open");
+      rerender({ read: "paused" });
+      expect(result.current).toBe("paused");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

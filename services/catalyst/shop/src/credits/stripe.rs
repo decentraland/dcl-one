@@ -57,14 +57,21 @@ pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// Stripe's floor for a Checkout session's `expires_at`: 30 minutes after it creates the session.
 const STRIPE_MIN_SESSION_SECS: u64 = 30 * 60;
 
+/// The replaying handler's own work before the saved form reaches Stripe: its signature check, the
+/// profile read (3 s) and the reservation's writes. It is an allowance, not a deadline: a contract
+/// wallet's EIP-1654 check can wait longer on its RPC. Any excess is taken from
+/// [`CLOCK_SKEW_SECS`]; past both, Stripe refuses the expiry, and the attempt is retired like any
+/// provider refusal.
+const HANDLER_DELAY_SECS: u64 = 15;
+
 /// The longest a saved checkout form can wait before it reaches Stripe. The form, and so its
 /// `expires_at`, is saved with the purchase and sent again unchanged when the same signed request
 /// is replayed. A signature may be up to dcl-auth's `MAX_FUTURE_SKEW_SECS` ahead of the first
 /// arrival and is honoured up to its `SIGNED_FETCH_WINDOW_SECS` past its timestamp, so a replay can
-/// come that much later, plus one request.
+/// come that much later, plus the replaying handler's own work ([`HANDLER_DELAY_SECS`]).
 const REPLAY_DELAY_SECS: u64 = dcl_auth::signed_fetch::MAX_FUTURE_SKEW_SECS.unsigned_abs()
     + dcl_auth::signed_fetch::SIGNED_FETCH_WINDOW_SECS.unsigned_abs()
-    + REQUEST_TIMEOUT.as_secs();
+    + HANDLER_DELAY_SECS;
 
 /// How far this node's clock may be behind Stripe's.
 const CLOCK_SKEW_SECS: u64 = 60;
@@ -553,7 +560,7 @@ mod tests {
         // From the signature limits themselves: widening either one past the margin fails here.
         let replay = dcl_auth::signed_fetch::MAX_FUTURE_SKEW_SECS.unsigned_abs()
             + dcl_auth::signed_fetch::SIGNED_FETCH_WINDOW_SECS.unsigned_abs()
-            + REQUEST_TIMEOUT.as_secs();
+            + HANDLER_DELAY_SECS;
         let by_stripes_clock = CHECKOUT_SESSION_TTL_SECS - replay - 60;
         assert!(
             by_stripes_clock >= 30 * 60,
