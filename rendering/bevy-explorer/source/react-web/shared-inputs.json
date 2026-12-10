@@ -17413,7 +17413,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "a09225741e97c2fad9b38618a2fdf682ee47277a1644c1eb67316010be22ba25"
+      "sha256": "2941ca73ab162ca5444e5b09bd566187941cb3adce65479f4238a5e032253716"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18049,7 +18049,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.test.tsx",
-      "sha256": "9e08ea50b044a643c205a12a7f7bee5cf90e03333a82594feb0e946cabfa6e70"
+      "sha256": "b8ad19fffca205ca2ded9092936c44a3f4cd122b3ccb50ae5d55162fe229b8f5"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/donateSend.test.tsx",
