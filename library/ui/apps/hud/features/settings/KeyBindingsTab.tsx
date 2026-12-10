@@ -220,6 +220,9 @@ const isScrollAction = (a: ActionWire): boolean => 'System' in a && a.System.sta
 // pressed there, so that pair never both act and raises no warning. Only the default pairs are
 // let through, the line the engine draws when it gives a saved table the digits
 // (`AppConfig::migrate_inputs`): a quick emote on any other scene action's input is marked.
+// That is on purpose. The engine treats every such pair alike (Action 3 moved to Digit5 would
+// never act with Quick Emote 5 either), but a pair the player made is shown to them, as the
+// migration leaves a digit they gave away alone; only the pairs they did not choose are silent.
 const sharesByDefault = (emote: ActionWire, scene: ActionWire, input: InputIdentifierWire): boolean => {
   if (!('System' in emote) || !('Scene' in scene)) return false
   const slot = /^QuickEmote([1-4])$/.exec(emote.System)?.[1]

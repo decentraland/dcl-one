@@ -54,10 +54,7 @@
   left: 50%;
   top: 50%;
   z-index: 3;
-  /* 8px inside the cards' inner edge, which is RADIUS less half a card's height from the centre
-     (182 - 62 = 120px, EmotesWheel.tsx; 117.7px for a grown card): it changes with them. */
-  width: 224px;
-  height: 224px;
+  /* its width and height are CENTER_SIZE (EmotesWheel.tsx), from the ring's radius and the card */
   padding: 0;
   border: none;
   border-radius: 50%;

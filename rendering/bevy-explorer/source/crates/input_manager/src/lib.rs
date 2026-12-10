@@ -500,16 +500,16 @@ impl InputManager<'_, '_> {
     pub fn scene_edges(&self, presses: &mut ScenePresses) -> SceneEdges {
         let mut edges = SceneEdges::default();
 
+        // an input can stop being down with no release edge (a pad that disconnects, a button
+        // reset while the window is away): its press still gets its release
         presses.0.retain(|(action, input)| {
-            if self.input_just_up(input) {
-                if !edges.up.contains(action) {
-                    edges.up.push(*action);
-                }
-                false
-            } else {
-                // released in a frame this did not run: nothing is left to deliver
-                self.input_down(input)
+            if self.input_down(input) && !self.input_just_up(input) {
+                return true;
             }
+            if !edges.up.contains(action) {
+                edges.up.push(*action);
+            }
+            false
         });
 
         for (action, inputs) in self.map.inputs.iter() {
@@ -542,7 +542,9 @@ impl InputManager<'_, '_> {
 #[derive(Default)]
 pub struct ScenePresses(HashSet<(CommonInputAction, InputIdentifier)>);
 
-/// The scene actions pressed and released in a frame ([`InputManager::scene_edges`]).
+/// The scene actions pressed and released in a frame ([`InputManager::scene_edges`]). The two
+/// lists carry no order between them: scenes are sent `down` before `up`, also for an input
+/// released and pressed again within the frame.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct SceneEdges {
     pub down: Vec<CommonInputAction>,
@@ -1286,7 +1288,7 @@ mod tests {
 
     /// Both edges of a key can land in one frame: a tap (press, release) gives both, and a key
     /// held from before that comes up and goes down again is still held, so its last release is
-    /// delivered too.
+    /// delivered too. A press that ends with no release edge is released all the same.
     #[test]
     fn scene_edges_within_one_frame() {
         let (mut world, _receiver) = world();
@@ -1307,14 +1309,23 @@ mod tests {
         );
 
         scene_frame(&mut world, scene, |keys| keys.press(KeyCode::Digit3));
-        let again = scene_frame(&mut world, scene, |keys| {
+        scene_frame(&mut world, scene, |keys| {
             keys.release(KeyCode::Digit3);
             keys.press(KeyCode::Digit3);
         });
-        assert_eq!(again, both);
         assert_eq!(
             scene_frame(&mut world, scene, |keys| keys.release(KeyCode::Digit3)),
             released(CommonInputAction::IaAction5)
+        );
+
+        scene_frame(&mut world, scene, |keys| keys.press(KeyCode::Digit3));
+        assert_eq!(
+            scene_frame(&mut world, scene, |keys| keys.reset(KeyCode::Digit3)),
+            released(CommonInputAction::IaAction5)
+        );
+        assert_eq!(
+            scene_frame(&mut world, scene, |_| {}),
+            SceneEdges::default()
         );
     }
 

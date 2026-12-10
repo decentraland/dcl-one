@@ -7,16 +7,18 @@ import { useId, useState } from 'react'
 import { catalystThumbUrl } from '@explorer-core/lib/identity'
 import { isEditableTarget } from '../../lib/bindingLabels'
 import { useWindowKeyDown } from '../../lib/useWindowKeyDown'
-import { EmoteSlot } from './EmoteSlot'
+import { EmoteSlot, emoteSlotHeight } from './EmoteSlot'
 import type { EmotesState } from '../session/useEngineSession'
 import closeIcon from '../../assets/chat/close-thin.png'
 import styles from './EmotesWheel.module.css'
 import { MaskIcon } from '@dcl/one-ui'
 
 const CENTER = 257 // wheel viewport is 514×514 (then HUD-scaled)
-// The centre button's size (`.center` in the stylesheet) follows these two.
 const RADIUS = 182 // centre → slot centre
 const CARD_W = 134
+// The centre button fills the hole to 8px inside the cards' inner edge, on whole pixels: 224px
+// across, inside a grown card's edge too (117.7px from the centre).
+const CENTER_SIZE = 2 * Math.floor(RADIUS - emoteSlotHeight(CARD_W) / 2 - 8)
 
 export function EmotesWheel({
   emotes,
@@ -28,13 +30,17 @@ export function EmotesWheel({
 }): React.JSX.Element | null {
   const [hover, setHover] = useState<number | null>(null)
   const hintId = useId()
+  // The wheel closes under the pointer when a slot is clicked, with no mouseleave: the hover
+  // ends with the wheel, or the slot is still highlighted when it opens again.
+  if (!emotes.open && hover != null) setHover(null)
 
   // While the wheel is open, E (the on-screen "[E]" shortcut) opens the Backpack's Emotes tab. A
   // slot's number is not read here: it is the engine's quick emote, which arrives as QuickEmoteN
   // (useEngineSession) from the numpad or the top row, wherever the player bound it.
   useWindowKeyDown(
     (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return
+      // a repeat is E held since before the wheel opened, for a scene's action
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || isEditableTarget(e.target)) return
       if (e.key === 'e' || e.key === 'E') {
         e.preventDefault()
         onCustomise?.()
@@ -89,7 +95,15 @@ export function EmotesWheel({
         })}
 
         {/* the pointer crosses the centre on its way between slots: it presses, with no highlight sound */}
-        <button type="button" className={styles.center} aria-label="Customise [E]" aria-describedby={hintId} data-ui-sound="press" onClick={onCustomise}>
+        <button
+          type="button"
+          className={styles.center}
+          style={{ width: CENTER_SIZE, height: CENTER_SIZE }}
+          aria-label="Customise [E]"
+          aria-describedby={hintId}
+          data-ui-sound="press"
+          onClick={onCustomise}
+        >
           <span className={styles.centerText}>
             <span className={styles.hoverName}>{hovered?.name ?? ' '}</span>
             <span className={styles.title}>EMOTES</span>

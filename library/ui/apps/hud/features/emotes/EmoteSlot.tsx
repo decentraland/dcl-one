@@ -12,6 +12,9 @@ import styles from './EmoteSlot.module.css'
 
 const VB_W = 182
 const VB_H = 168
+
+/** A card's height at a given width. */
+export const emoteSlotHeight = (width: number): number => (width * VB_H) / VB_W
 // Silhouette box centre — counter-rotating the thumbnail around ITS OWN centre (not the
 // card centre) keeps it upright while letting it follow the card to the outer edge.
 const THUMB_CX = 92
@@ -104,7 +107,7 @@ export function EmoteSlot({
     transform: `translateX(-50%)${rotate ? ` rotate(${-rotate}deg)` : ''}`
   }
   return (
-    <div className={styles.slot} style={{ width, height: (width * VB_H) / VB_W, transform: rotate ? `rotate(${rotate}deg)` : undefined }}>
+    <div className={styles.slot} style={{ width, height: emoteSlotHeight(width), transform: rotate ? `rotate(${rotate}deg)` : undefined }}>
       <svg className={styles.bg} viewBox={`0 0 ${VB_W} ${VB_H}`} preserveAspectRatio="none">
         <defs>
           {spec.glows.map((g, i) => (

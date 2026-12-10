@@ -48,10 +48,10 @@ describe('emotes wheel slot play', () => {
 describe('emotes wheel keys', () => {
   const wheel = () => {
     const s = fakeSession()
-    s.emotes = { ...s.emotes, open: true, list: [{ slot: 3, urn: 'urn:three', name: 'Three' }], play: vi.fn() }
+    s.emotes = { ...s.emotes, open: true }
     const onCustomise = vi.fn()
     render(<EmotesWheel emotes={s.emotes} onCustomise={onCustomise} />)
-    return { play: vi.mocked(s.emotes.play), onCustomise }
+    return { onCustomise }
   }
 
   it('E in a chord, or typed into a text field, does not open the backpack', () => {
@@ -66,11 +66,12 @@ describe('emotes wheel keys', () => {
     expect(onCustomise).not.toHaveBeenCalled()
   })
 
-  it('reads no digit itself: a slot\'s number is the engine\'s quick emote', () => {
-    const { play } = wheel()
-    fireEvent.keyDown(window, { code: 'Digit3', key: '3' })
-    fireEvent.keyDown(window, { code: 'Numpad3', key: '3' })
-    expect(play).not.toHaveBeenCalled()
+  it('E held since before the wheel opened does not open the backpack on its repeats', () => {
+    const { onCustomise } = wheel()
+    fireEvent.keyDown(window, { key: 'e', repeat: true })
+    expect(onCustomise).not.toHaveBeenCalled()
+    fireEvent.keyDown(window, { key: 'e' })
+    expect(onCustomise).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -91,6 +92,19 @@ describe('emotes wheel slot hover', () => {
 
     fireEvent.mouseLeave(slot)
     expect(rim(slot)).toBe(resting)
+    expect(screen.getByRole('button', { name: 'Customise [E]' })).not.toHaveTextContent('Wave')
+  })
+
+  it('a slot clicked under the pointer is not highlighted when the wheel opens again', () => {
+    const s = fakeSession()
+    const open = { ...s.emotes, open: true, list: [{ slot: 1, urn: 'urn:wave', name: 'Wave' }], play: vi.fn() }
+    const { rerender } = render(<EmotesWheel emotes={open} />)
+    fireEvent.mouseEnter(screen.getByRole('button', { name: 'Emote slot 1: Wave' }))
+    // the click closes the wheel: the slot goes with it and no mouseleave follows
+    rerender(<EmotesWheel emotes={{ ...open, open: false }} />)
+    rerender(<EmotesWheel emotes={open} />)
+
+    expect(rim(screen.getByRole('button', { name: 'Emote slot 1: Wave' }))).not.toMatch(/^url\(/)
     expect(screen.getByRole('button', { name: 'Customise [E]' })).not.toHaveTextContent('Wave')
   })
 
