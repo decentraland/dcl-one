@@ -363,7 +363,15 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
             false,
         )),
         map: map::MapState::new(),
-        ab_cdn: ab_cdn::Cache::new(tmp.0.join("ab-cdn"), u64::MAX).unwrap(),
+        ab_cdn: std::sync::Arc::new(
+            ab_cdn::Cache::new(
+                tmp.0.join("ab-cdn"),
+                u64::MAX,
+                None,
+                crate::publication::MemoryLedger::shared(),
+            )
+            .unwrap(),
+        ),
         satellite: satellite::SatelliteState::new(1 << 20, 64),
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
@@ -795,6 +803,115 @@ fn sources_must_be_public_and_not_this_node() {
     );
 }
 
+/// A refused source is named by its variable, scheme and host: the userinfo,
+/// path and query of a hosted source may hold a token.
+#[test]
+fn a_startup_refusal_names_no_userinfo_path_or_query() {
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.allow_private_sources = false;
+    settings.public_url = "https://gateway.example.org".into();
+    let refused = |s: &Settings, variable: &str, shown: Option<&str>| {
+        let err = s.validate().unwrap_err();
+        for text in [format!("{err:#}"), format!("{err:?}")] {
+            assert!(text.contains(variable), "{text}");
+            if let Some(shown) = shown {
+                assert!(text.contains(shown), "{text}");
+            }
+            for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
+    };
+    let tail = "path-token/x?key=query-token";
+    // The SSRF guard, another scheme, this node's own host, no URL at all.
+    for (url, shown) in [
+        (
+            format!("https://user-example:pw-example@10.0.0.5/{tail}"),
+            Some("(https://10.0.0.5)"),
+        ),
+        (
+            format!("ftp://user-example:pw-example@cdn.example.com/{tail}"),
+            Some("(ftp://cdn.example.com)"),
+        ),
+        (
+            format!("https://user-example:pw-example@gateway.example.org/{tail}"),
+            Some("(https://gateway.example.org)"),
+        ),
+        (format!("user-example:pw-example@/{tail} x"), None),
+    ] {
+        let mut s = settings.clone();
+        s.sources.ab_cdn = url.clone();
+        refused(&s, "ABGEN_UPSTREAM_AB_CDN", shown);
+        let mut s = settings.clone();
+        s.ab_cdn_results = url;
+        refused(&s, "ABGEN_RESULT_CDN", shown);
+    }
+    // The Registry's own rule refuses credentials and a query.
+    let mut s = settings.clone();
+    s.sources.registry = format!("https://user-example:pw-example@registry.example.com/{tail}");
+    refused(
+        &s,
+        "EXPLORER_REGISTRY_SOURCE_URL",
+        Some("(https://registry.example.com)"),
+    );
+}
+
+/// A loopback `ABGEN_UPSTREAM_AB_CDN` with the loopback allowance asked for.
+fn loopback_asked() -> Settings {
+    let mut settings = Settings::for_tests(Sources {
+        ab_cdn: "http://127.0.0.1:5210".into(),
+        ..Sources::defaults()
+    });
+    settings.allow_private_sources = false;
+    settings.own_hosts = vec!["127.0.0.1".into()];
+    settings.loopback_upstreams = true;
+    settings
+}
+
+/// Without `test-support` (this crate's own tests) the allowance admits
+/// nothing: a loopback upstream is refused at startup and per request, and
+/// asking for it refuses startup.
+#[cfg(not(feature = "test-support"))]
+#[test]
+fn a_build_without_test_support_refuses_a_loopback_upstream() {
+    let settings = loopback_asked();
+    let err = settings.validate().unwrap_err().to_string();
+    assert!(err.contains("ABGEN_UPSTREAM_AB_CDN"), "{err}");
+    assert!(settings.guarded_url("http://127.0.0.1:5210/x").is_err());
+    let err = loopback_upstreams_from(Some("true".as_ref()))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no loopback allowance"), "{err}");
+    for off in [None, Some(""), Some("false")] {
+        assert!(!loopback_upstreams_from(off.map(AsRef::as_ref)).unwrap());
+    }
+}
+
+/// With `test-support` the allowance is off unless asked for; asked for, it
+/// admits loopback addresses alone (no name), on this node's own address too.
+#[cfg(feature = "test-support")]
+#[test]
+fn the_loopback_allowance_is_opt_in_and_literal_only() {
+    let mut settings = loopback_asked();
+    settings
+        .validate()
+        .expect("asked for, a loopback upstream validates");
+    assert!(settings.guarded_url("http://[::1]:9/x").is_ok());
+    // The URL parser writes `127.1` as `127.0.0.1`: still the loopback.
+    assert!(settings.guarded_url("http://127.1/x").is_ok());
+    for refused in [
+        "http://localhost:9/x",
+        "http://10.0.0.1/x",
+        "http://169.254.169.254/x",
+    ] {
+        assert!(settings.guarded_url(refused).is_err(), "{refused}");
+    }
+    settings.loopback_upstreams = false;
+    assert!(settings.validate().is_err(), "off by default");
+    assert!(!loopback_upstreams_from(None).unwrap());
+    assert!(loopback_upstreams_from(Some("yes".as_ref())).is_err());
+}
+
 #[test]
 fn sources_from_env_strip_trailing_slashes() {
     let d = Sources::defaults();
@@ -824,6 +941,7 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         String::from_utf8(body).unwrap(),
         "bundle:bafkreidnionrlsubg63yjdeadaeyk3m5p6gofewq6kfqsju42kfx5cniwu/scene.json"
     );
+    node.state.ab_cdn.landed().await;
     let (status, headers, body) = call(&app, "GET", path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["x-ab-cdn-source"], "store");
@@ -839,6 +957,8 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         node.state
             .ab_cdn
             .store
+            .as_ref()
+            .unwrap()
             .path("v49/bafkreidnionrlsubg63yjdeadaeyk3m5p6gofewq6kfqsju42kfx5cniwu/scene.json")
             .unwrap()
             .exists()
@@ -856,6 +976,7 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         1,
         "the assets/ segment is the CDN's layout and stays in the upstream path"
     );
+    node.state.ab_cdn.landed().await;
 
     let (status, _, _) = call(&app, "GET", "/ab-cdn/LOD/0/bafk_missing_mac", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -5068,6 +5189,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-map-grid-reload",
             "explorer-satellite-mirror",
             "explorer-satellite-reload",
+            "explorer-world-manifest",
             "explorer-world-manifest-mirror",
             "opensea-cache-expiry",
         ]

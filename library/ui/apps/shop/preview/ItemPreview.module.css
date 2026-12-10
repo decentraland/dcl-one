@@ -35,6 +35,42 @@
   top: 14%;
   left: 14%;
   z-index: 1;
+  /* a picture over the preview: the pointer reaches the preview under it (once shown) */
+  pointer-events: none;
+}
+/* While the 3D preview loads: the thumbnail a size smaller and raised, the spinner and its line under it. */
+.thumb[data-pending] {
+  top: 16%;
+  left: 25%;
+  width: 50%;
+  height: 50%;
+}
+.pending {
+  position: absolute;
+  top: 70%;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-8);
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.5;
+}
+/* The preview's own element, laid out as if it were the root's child. */
+.stage {
+  display: contents;
+}
+/* The preview stays hidden while it loads (the thumbnail stands in) and shows at once when drawn, as the thumbnail
+   goes: no fade (PreviewFrame's own included), which would leave the box empty between the two. PreviewSurface sets
+   data-hidden. */
+.root[data-overlay] :is(iframe, canvas) {
+  transition: none;
+}
+.root[data-hidden] :is(iframe, canvas) {
+  opacity: 0;
 }
 .loading,
 .note {

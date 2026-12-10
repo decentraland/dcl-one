@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import styles from './SearchBar.module.css'
 
 // When a pointer last pressed in each document, unless a key other than a modifier came after it. A HUD field that
@@ -37,6 +37,8 @@ export type SearchBarProps = {
   clearOnEscape?: boolean
   /** Class of the field itself; `className` styles the box around it. */
   inputClassName?: string
+  /** The field itself, for a host that moves the focus back to it, such as a combobox after its clear. */
+  inputRef?: Ref<HTMLInputElement>
   /** A visual before the field, such as a magnifier. The `hud` field sizes it: 15px, or 19 by 18px when light. */
   leading?: ReactNode
   /** What the clear button draws. Defaults to a multiplication sign, or Figma's clear disc on the semi-transparent field. */
@@ -100,6 +102,7 @@ export function SearchBar({
   clearOnEscape = false,
   className,
   inputClassName,
+  inputRef,
   leading,
   clearIcon,
   appearance = 'default',
@@ -140,7 +143,11 @@ export function SearchBar({
   )
   const control = (
     <input
-      ref={field}
+      ref={(node) => {
+        field.current = node
+        if (typeof inputRef === 'function') inputRef(node)
+        else if (inputRef) inputRef.current = node
+      }}
       autoComplete="off"
       {...input}
       type="text"

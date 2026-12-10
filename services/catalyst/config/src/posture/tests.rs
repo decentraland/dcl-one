@@ -35,6 +35,29 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
     Config::parse_env_with_flags_for_tests(all, flags).unwrap()
 }
 
+#[test]
+fn worlds_mirror_filters_are_opt_in() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let defaults = parsed(&[db, (ENV, "mirror")]).worlds_content;
+    assert!(defaults.worlds_content_mirror_scheduled_names.is_empty());
+    assert!(!defaults.worlds_content_mirror_public_only);
+    let configured = parsed(&[
+        db,
+        (ENV, "mirror"),
+        (
+            "WORLDS_CONTENT_MIRROR_SCHEDULED_NAMES",
+            "a.dcl.eth,b.dcl.eth",
+        ),
+        ("WORLDS_CONTENT_MIRROR_PUBLIC_ONLY", "true"),
+    ])
+    .worlds_content;
+    assert_eq!(
+        configured.worlds_content_mirror_scheduled_names,
+        "a.dcl.eth,b.dcl.eth"
+    );
+    assert!(configured.worlds_content_mirror_public_only);
+}
+
 /// The posture expands from the environment before the arguments are
 /// parsed. A command-line override that hands a network back to the mirror
 /// after the posture took it as owned (its mirror left off; on mainnet its
@@ -803,6 +826,43 @@ fn a_mirror_refuses_user_writes_without_a_score_api() {
     // check leaves the refusal to serve.
     let blank = [db, writes, mirror, ("SNAPSHOT_SCORE_URL", "")];
     check(&parsed(&blank), &lookup(&env(&blank))).unwrap();
+}
+
+/// A named world manifest copy with the explorer mirrors off leaves the
+/// route unavailable, so it is warned about at startup; a stock mirror, a
+/// node with no copy named and one that runs the mirrors are not.
+#[test]
+fn a_world_manifest_copy_without_the_explorer_mirrors_is_warned_about() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let url = (
+        "WORLD_MANIFEST_UPSTREAM_URL",
+        "https://manifest.example/WorldManifest.json",
+    );
+    let off = ("EXPLORER_MIRRORS_ENABLED", "false");
+    let on = ("EXPLORER_MIRRORS_ENABLED", "true");
+    let mirror = (ENV, "mirror");
+    let run = |pairs: &[(&str, &str)]| unmirrored_world_manifest(&parsed(pairs));
+
+    for pairs in [&[db, url][..], &[db, url, off][..], &[db, mirror, off][..]] {
+        let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
+        assert!(
+            warning.contains("EXPLORER_MIRRORS_ENABLED") && warning.contains("503"),
+            "{warning}"
+        );
+    }
+    for pairs in [
+        &[db][..],
+        &[db, mirror][..],
+        &[db, (ENV, "island")][..],
+        &[db, (ENV, "journey")][..],
+        &[db, url, on][..],
+        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " ")][..],
+        // The route reads a bare `/` as no copy and serves the computed manifest.
+        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", "/")][..],
+        &[db, mirror, off, ("WORLD_MANIFEST_UPSTREAM_URL", " / ")][..],
+    ] {
+        assert_eq!(run(pairs), None, "{pairs:?}");
+    }
 }
 
 /// LI-9: a mirror's third-party routes are public, so it may not fall back
