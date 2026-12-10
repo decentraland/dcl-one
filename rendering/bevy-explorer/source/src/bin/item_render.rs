@@ -56,8 +56,6 @@
 //! of their pictures. The lens, light and picture are `avatar_render`'s: orthographic, flat ambient
 //! light, rendered four times as large and shrunk in linear light.
 
-// shared with avatar_render, whose payload defaults this bin does not use
-#[allow(dead_code)]
 #[path = "avatar_render/picture.rs"]
 mod picture;
 
@@ -66,10 +64,10 @@ use std::{
     io::BufRead,
     path::{Path, PathBuf},
     sync::{
-        mpsc::{Receiver, RecvTimeoutError},
+        mpsc::{Receiver, TryRecvError},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use avatar::{
@@ -79,14 +77,13 @@ use avatar::{
     AvatarShape,
 };
 use bevy::{
-    app::HierarchyPropagatePlugin,
-    asset::RenderAssetUsages,
     diagnostic::FrameCount,
     ecs::system::SystemParam,
+    platform::time::Instant,
     prelude::*,
     render::{
-        camera::{RenderTarget, ScalingMode},
-        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+        camera::RenderTarget,
+        render_resource::Extent3d,
         view::{
             screenshot::{Screenshot, ScreenshotCaptured},
             RenderLayers,
@@ -103,8 +100,7 @@ use common::{
     profile::{AvatarWireFormat, SerializedProfile},
     runtime_analytics::RuntimeAnalytics,
     structs::{
-        AppConfig, EmoteCommand, EmoteMask, GraphicsSettings, PrimaryCamera,
-        SceneDrivenAnimationFeedback, SceneImposterBake,
+        AppConfig, EmoteCommand, EmoteMask, GraphicsSettings, PrimaryCamera, SceneImposterBake,
     },
     sync::MutexExt,
 };
@@ -124,7 +120,6 @@ const FRAME_SECONDS: f64 = 1.0 / 60.0;
 const CAMERA_DISTANCE: f32 = 10.0;
 /// A short depth range keeps the depth test able to order an avatar's centimetre-thin layers.
 const DEPTH_HALF_RANGE: f32 = 4.0;
-const AMBIENT_OVERRIDE: f32 = 5.0;
 /// The avatar view's square frame: an avatar with room above the head for a raised arm.
 const AVATAR_FRAME: f32 = 2.5;
 const AVATAR_CENTRE_Y: f32 = 0.9;
@@ -463,34 +458,6 @@ fn eye(centre: Vec3, yaw_degrees: f32) -> Transform {
     Transform::from_translation(eye).looking_at(centre, Vec3::Y)
 }
 
-fn ortho(frame: f32) -> Projection {
-    OrthographicProjection {
-        scaling_mode: ScalingMode::FixedVertical {
-            viewport_height: frame,
-        },
-        near: CAMERA_DISTANCE - DEPTH_HALF_RANGE,
-        far: CAMERA_DISTANCE + DEPTH_HALF_RANGE,
-        ..OrthographicProjection::default_3d()
-    }
-    .into()
-}
-
-fn target_image(images: &mut Assets<Image>, side: u32) -> Handle<Image> {
-    let mut image = Image::new_fill(
-        Extent3d {
-            width: side,
-            height: side,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        &[0, 0, 0, 0],
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::all(),
-    );
-    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
-    images.add(image)
-}
-
 fn print_result(value: &Value) {
     println!("{value}");
 }
@@ -723,25 +690,7 @@ fn main() -> AppExit {
         realm.clone(),
         comms::LocalSceneCommsPlugin,
     );
-    app.world_mut()
-        .resource_mut::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
-        .insert_asset(
-            PathBuf::from("src/bin/avatar_render/idle_standing.glb"),
-            Path::new(avatar::animate::STANDING_IDLE_ASSET),
-            include_bytes!("avatar_render/idle_standing.glb").as_slice(),
-        );
-    app.add_plugins((
-        bevy_kira_audio::AudioPlugin,
-        livestream_manager::plugin::LivestreamManagerPlugin,
-        media::plugin::MediaPlugin,
-    ));
-    app.add_plugins((
-        collectibles::CollectiblesPlugin,
-        av::plugin::AVPlayerPlugin,
-        avatar::AvatarPlugin,
-    ));
-    app.init_resource::<SceneDrivenAnimationFeedback>();
-    app.add_plugins(HierarchyPropagatePlugin::<RenderLayers>::default());
+    picture::add_avatar_plugins(&mut app);
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         FRAME_SECONDS,
     )));
@@ -786,14 +735,10 @@ fn take_job(
     if active.is_some() {
         return;
     }
-    let line = match inbox
-        .0
-        .lock_ignore_poison()
-        .recv_timeout(Duration::from_millis(20))
-    {
+    let line = match inbox.0.lock_ignore_poison().try_recv() {
         Ok(line) => line,
-        Err(RecvTimeoutError::Timeout) => return,
-        Err(RecvTimeoutError::Disconnected) => {
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => {
             exit.write(if !settings.one_shot || exit_with.0 == 0 {
                 AppExit::Success
             } else {
@@ -1138,7 +1083,7 @@ fn step(
                 if let Ok((_, mut transform, mut projection)) = stage3d.cameras.get_mut(shot.camera)
                 {
                     *transform = eye(centre, shot.yaw);
-                    *projection = ortho(frame_size);
+                    *projection = picture::ortho(frame_size, CAMERA_DISTANCE, DEPTH_HALF_RANGE);
                 }
             }
             unit.probed = true;
@@ -1263,7 +1208,7 @@ fn start_unit(
     }
 
     let ambient = texture_camera::layer_ambient_brightness(
-        Some(AMBIENT_OVERRIDE),
+        Some(picture::AMBIENT_OVERRIDE),
         1.0,
         stage3d.config.graphics.ambient_brightness,
     );
@@ -1279,7 +1224,7 @@ fn start_unit(
                         target: RenderTarget::Image(target.into()),
                         ..default()
                     },
-                    ortho(frame),
+                    picture::ortho(frame, CAMERA_DISTANCE, DEPTH_HALF_RANGE),
                     default_camera_components(),
                     AmbientLight {
                         color: Color::WHITE,
@@ -1296,7 +1241,11 @@ fn start_unit(
         .yaws
         .iter()
         .map(|&yaw| {
-            let target = target_image(&mut stage3d.booth.images, job.size * factor);
+            let target = picture::target_image(
+                &mut stage3d.booth.images,
+                job.size * factor,
+                job.size * factor,
+            );
             Shot {
                 yaw,
                 camera: camera(
@@ -1312,7 +1261,7 @@ fn start_unit(
     let probes = [0.0, 90.0]
         .into_iter()
         .map(|yaw| {
-            let target = target_image(&mut stage3d.booth.images, PROBE_SIDE);
+            let target = picture::target_image(&mut stage3d.booth.images, PROBE_SIDE, PROBE_SIDE);
             let transform = eye(Vec3::Y * PROBE_CENTRE_Y, yaw);
             (
                 camera(commands, target.clone(), transform, PROBE_FRAME),

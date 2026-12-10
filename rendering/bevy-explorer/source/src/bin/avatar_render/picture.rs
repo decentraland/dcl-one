@@ -1,5 +1,5 @@
-//! The pure parts of a profile picture: how large to render it, how to turn the render into the
-//! picture, and where the file goes.
+//! What avatar_render and item_render share: the app's avatar plugins, the lens, light and target
+//! of a shot, how large to render it, and how to turn the render into the picture.
 //!
 //! A shot renders to an `Rgba8UnormSrgb` target that starts transparent black, so the render holds
 //! premultiplied colour: where a surface covers part of a pixel (the MSAA resolve at a silhouette)
@@ -8,16 +8,24 @@
 
 use std::path::{Path, PathBuf};
 
-use bevy::color::Srgba;
+use bevy::{
+    app::HierarchyPropagatePlugin,
+    asset::RenderAssetUsages,
+    color::Srgba,
+    prelude::*,
+    render::{
+        camera::ScalingMode,
+        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+        view::RenderLayers,
+    },
+};
+use common::structs::SceneDrivenAnimationFeedback;
 use image::{imageops::FilterType, Rgba32FImage};
 
-/// The size of a body picture when the payload names none, as the Godot client's
-/// `--avatar-renderer`.
-pub const DEFAULT_BODY_SIZE: (u32, u32) = (2048, 2048);
-/// The size of a face picture when the payload names none.
-pub const DEFAULT_FACE_SIZE: (u32, u32) = (256, 256);
-/// The height in metres of the head frame when the payload names none.
-pub const DEFAULT_FACE_ZOOM: f32 = 0.55;
+/// The pictures' flat ambient light, as a camera layer's ambient brightness override. Turned
+/// into a brightness as `texture_camera` does for a scene's layer, it is far above one light
+/// unit, so the toon shader lights the avatar flat.
+pub const AMBIENT_OVERRIDE: f32 = 5.0;
 /// The largest side of a picture, and of a render. It bounds the memory of the conversion
 /// ([`picture_from_render`] holds about 49 bytes per pixel of the render beside the render
 /// itself: 0.8 GB for a render of 4096 x 4096) and the render target, and is within every
@@ -37,18 +45,63 @@ pub fn supersample_factor(width: u32, height: u32) -> u32 {
         .unwrap_or(1)
 }
 
-/// `path` with `.png` appended when it does not end in it, as the Godot client does.
-pub fn png_path(path: &Path) -> PathBuf {
-    let is_png = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
-    if is_png {
-        path.to_path_buf()
-    } else {
-        let mut name = path.as_os_str().to_owned();
-        name.push(".png");
-        PathBuf::from(name)
+/// The plugins and assets an avatar wearing items needs in an offline app: the standing idle of
+/// the frozen pose ships with these binaries, not with every build, and the booth's layer reaches
+/// every wearable mesh under the avatar.
+pub fn add_avatar_plugins(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
+        .insert_asset(
+            PathBuf::from("src/bin/avatar_render/idle_standing.glb"),
+            Path::new(avatar::animate::STANDING_IDLE_ASSET),
+            include_bytes!("idle_standing.glb").as_slice(),
+        );
+    app.add_plugins((
+        bevy_kira_audio::AudioPlugin,
+        livestream_manager::plugin::LivestreamManagerPlugin,
+        media::plugin::MediaPlugin,
+    ));
+    app.add_plugins((
+        collectibles::CollectiblesPlugin,
+        av::plugin::AVPlayerPlugin,
+        avatar::AvatarPlugin,
+    ));
+    app.init_resource::<SceneDrivenAnimationFeedback>();
+    app.add_plugins(HierarchyPropagatePlugin::<RenderLayers>::default());
+}
+
+/// An orthographic lens whose frame is `height` metres tall, at the target's aspect, for an eye
+/// `distance` metres from the subject's plane. The depth range is kept to `half_range` either side
+/// of it: with an orthographic lens's default 0 to 1000 m the depth test no longer orders the
+/// centimetres between an avatar's layers.
+pub fn ortho(height: f32, distance: f32, half_range: f32) -> Projection {
+    OrthographicProjection {
+        scaling_mode: ScalingMode::FixedVertical {
+            viewport_height: height,
+        },
+        near: distance - half_range,
+        far: distance + half_range,
+        ..OrthographicProjection::default_3d()
     }
+    .into()
+}
+
+/// A transparent render target of `width` x `height` that a camera draws to and a screenshot
+/// reads back.
+pub fn target_image(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
+    let mut image = Image::new_fill(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[0, 0, 0, 0],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::all(),
+    );
+    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
+    images.add(image)
 }
 
 fn srgb_to_linear(value: u8) -> f32 {
@@ -282,14 +335,6 @@ mod tests {
         assert!(!dir.join("c.png.part").exists());
 
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn png_is_appended_only_when_missing() {
-        assert_eq!(png_path(Path::new("a/b")), PathBuf::from("a/b.png"));
-        assert_eq!(png_path(Path::new("a/b.png")), PathBuf::from("a/b.png"));
-        assert_eq!(png_path(Path::new("a/b.PNG")), PathBuf::from("a/b.PNG"));
-        assert_eq!(png_path(Path::new("a/b.v2")), PathBuf::from("a/b.v2.png"));
     }
 
     #[test]

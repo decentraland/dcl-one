@@ -117,9 +117,17 @@ const EXIT_BAD_ARGUMENTS: u8 = 2;
 /// passed by then.
 const READBACK_FRAMES: u32 = 30;
 
+/// The size of a body picture when the payload names none, as the Godot client's
+/// `--avatar-renderer`.
+const DEFAULT_BODY_SIZE: (u32, u32) = (2048, 2048);
+/// The size of a face picture when the payload names none.
+const DEFAULT_FACE_SIZE: (u32, u32) = (256, 256);
+/// The height in metres of the head frame when the payload names none.
+const DEFAULT_FACE_ZOOM: f32 = 0.55;
+
 use common::sync::MutexExt;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -128,13 +136,11 @@ use avatar::{
     AvatarDefinition, AvatarFailedImages, AvatarLoadFailures, AvatarProcessed, AvatarShape,
 };
 use bevy::{
-    app::HierarchyPropagatePlugin,
-    asset::RenderAssetUsages,
     diagnostic::FrameCount,
     prelude::*,
     render::{
-        camera::{RenderTarget, ScalingMode},
-        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+        camera::RenderTarget,
+        render_resource::Extent3d,
         view::{
             screenshot::{Screenshot, ScreenshotCaptured},
             RenderLayers,
@@ -143,7 +149,7 @@ use bevy::{
 };
 use common::{
     profile::{AvatarWireFormat, SerializedProfile},
-    structs::{AppConfig, GraphicsSettings, SceneDrivenAnimationFeedback, SceneImposterBake},
+    structs::{AppConfig, GraphicsSettings, SceneImposterBake},
 };
 use comms::profile::UserProfile;
 use dcl_deno_ipc::init_runtime;
@@ -252,25 +258,6 @@ fn shape_of(entity: &str, avatar: &serde_json::Value) -> Result<AvatarShape, Str
 /// skin. 3 m either side spans the avatar with room to spare.
 const DEPTH_HALF_RANGE: f32 = 3.0;
 
-/// An orthographic lens whose frame is `height` metres tall, at the target's aspect, for an
-/// eye `distance` metres from the avatar's plane.
-fn ortho(height: f32, distance: f32) -> Projection {
-    OrthographicProjection {
-        scaling_mode: ScalingMode::FixedVertical {
-            viewport_height: height,
-        },
-        near: distance - DEPTH_HALF_RANGE,
-        far: distance + DEPTH_HALF_RANGE,
-        ..OrthographicProjection::default_3d()
-    }
-    .into()
-}
-
-/// The pictures' flat ambient light, as a camera layer's ambient brightness override. Turned
-/// into a brightness as `texture_camera` does for a scene's layer, it is far above one light
-/// unit, so the toon shader lights the avatar flat.
-const AMBIENT_OVERRIDE: f32 = 5.0;
-
 /// The size of a picture as the payload gives it, else `default`.
 fn picture_size(
     entity: &str,
@@ -301,28 +288,12 @@ fn shot(
 ) -> Shot {
     let factor = picture::supersample_factor(size.0, size.1);
     Shot {
-        path: picture::png_path(&path),
-        target: target_image(images, size.0 * factor, size.1 * factor),
+        path: png_path(&path),
+        target: picture::target_image(images, size.0 * factor, size.1 * factor),
         size,
         transform,
         projection,
     }
-}
-
-fn target_image(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
-    let mut image = Image::new_fill(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        &[0, 0, 0, 0],
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::all(),
-    );
-    image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
-    images.add(image)
 }
 
 /// The exit of a frame in which the avatars of `failed` failed, each given as whether one of its
@@ -339,6 +310,20 @@ fn failure_exit(failed: impl IntoIterator<Item = bool>) -> Option<u8> {
                 EXIT_DOWNLOAD_FAILED
             }
         })
+}
+
+/// `path` with `.png` appended when it does not end in it, as the Godot client does.
+fn png_path(path: &Path) -> PathBuf {
+    let is_png = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    if is_png {
+        path.to_path_buf()
+    } else {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".png");
+        PathBuf::from(name)
+    }
 }
 
 fn usage(message: &str) -> AppExit {
@@ -398,28 +383,7 @@ fn main() -> AppExit {
     };
 
     let mut app = offline_app(final_config, &realm, content_server.unwrap_or(root));
-    // the standing idle of the frozen pose ships with this binary, not with every build
-    app.world_mut()
-        .resource_mut::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
-        .insert_asset(
-            PathBuf::from("src/bin/avatar_render/idle_standing.glb"),
-            std::path::Path::new(avatar::animate::STANDING_IDLE_ASSET),
-            include_bytes!("avatar_render/idle_standing.glb").as_slice(),
-        );
-
-    app.add_plugins((
-        bevy_kira_audio::AudioPlugin,
-        livestream_manager::plugin::LivestreamManagerPlugin,
-        media::plugin::MediaPlugin,
-    ));
-    app.add_plugins((
-        collectibles::CollectiblesPlugin,
-        av::plugin::AVPlayerPlugin,
-        avatar::AvatarPlugin,
-    ));
-    app.init_resource::<SceneDrivenAnimationFeedback>();
-    // the booth's layer reaches every wearable mesh under the avatar
-    app.add_plugins(HierarchyPropagatePlugin::<RenderLayers>::default());
+    picture::add_avatar_plugins(&mut app);
 
     let mut jobs = Vec::new();
     for (ix, entry) in payload.payload.into_iter().enumerate() {
@@ -436,7 +400,7 @@ fn main() -> AppExit {
             "body",
             entry.width,
             entry.height,
-            picture::DEFAULT_BODY_SIZE,
+            DEFAULT_BODY_SIZE,
         ) {
             Ok(size) => size,
             Err(e) => return usage(&e),
@@ -452,12 +416,12 @@ fn main() -> AppExit {
                     "face",
                     entry.face_width,
                     entry.face_height,
-                    picture::DEFAULT_FACE_SIZE,
+                    DEFAULT_FACE_SIZE,
                 ) {
                     Ok(size) => size,
                     Err(e) => return usage(&e),
                 };
-                let zoom = entry.face_zoom.unwrap_or(picture::DEFAULT_FACE_ZOOM);
+                let zoom = entry.face_zoom.unwrap_or(DEFAULT_FACE_ZOOM);
                 if !(zoom.is_finite() && zoom > 0.0) {
                     return usage(&format!("{entity}: faceZoom must be above 0, not {zoom}"));
                 }
@@ -481,7 +445,7 @@ fn main() -> AppExit {
             // avatar's plane at y = 1.25 - 3.5 * tan 5 degrees
             Transform::from_xyz(0.0, 1.25, -3.5)
                 .looking_at(Vec3::Y * (1.25 - 3.5 * 5.0_f32.to_radians().tan()), Vec3::Y),
-            ortho(2.5, 3.5 / 5.0_f32.to_radians().cos()),
+            picture::ortho(2.5, 3.5 / 5.0_f32.to_radians().cos(), DEPTH_HALF_RANGE),
         )];
         if let Some((path, size, zoom)) = face {
             shots.push(shot(
@@ -489,7 +453,7 @@ fn main() -> AppExit {
                 path,
                 size,
                 Transform::from_xyz(0.0, 1.70, -1.25).looking_at(Vec3::Y * 1.70, Vec3::Y),
-                ortho(zoom, 1.25),
+                picture::ortho(zoom, 1.25, DEPTH_HALF_RANGE),
             ));
         }
         jobs.push(Job {
@@ -559,7 +523,7 @@ fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut com
                 AmbientLight {
                     color: Color::WHITE,
                     brightness: texture_camera::layer_ambient_brightness(
-                        Some(AMBIENT_OVERRIDE),
+                        Some(picture::AMBIENT_OVERRIDE),
                         1.0,
                         config.graphics.ambient_brightness,
                     ),
@@ -760,5 +724,13 @@ mod tests {
         assert_eq!(failure_exit([true]), Some(3));
         assert_eq!(failure_exit([false, true, false]), Some(3));
         assert_eq!(failure_exit([true, false]), Some(3));
+    }
+
+    #[test]
+    fn png_is_appended_only_when_missing() {
+        assert_eq!(png_path(Path::new("a/b")), PathBuf::from("a/b.png"));
+        assert_eq!(png_path(Path::new("a/b.png")), PathBuf::from("a/b.png"));
+        assert_eq!(png_path(Path::new("a/b.PNG")), PathBuf::from("a/b.PNG"));
+        assert_eq!(png_path(Path::new("a/b.v2")), PathBuf::from("a/b.v2.png"));
     }
 }
