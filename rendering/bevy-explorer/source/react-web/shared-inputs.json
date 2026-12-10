@@ -13162,7 +13162,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/package.json",
-      "sha256": "cbea6e9ebebd093af93aeea49d4d68cecf44c1e096a07fe6703206ab41147ad6"
+      "sha256": "f4873c45579fd4286efad86eefdeb02d99b10fdf78159af3cc9fb5782b817396"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/pnpm-lock.yaml",
@@ -13174,7 +13174,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/scripts/shared-inputs.mjs",
-      "sha256": "98b4d655034170d1d752102201efd0e02b8a6b20e91d164c0fec2428015bc9aa"
+      "sha256": "a0fb6d1f0f5a5cdc3b7fbca10bbc81e3caa0d90f62c2a0760ada4ef147907fdb"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/App.tsx",
