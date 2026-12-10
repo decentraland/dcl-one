@@ -510,7 +510,7 @@ const defaultBindings = (): BindingEntry[] => [
   [{ System: 'PointerDown' }, ['GamepadRight Down']],
   [{ System: 'PointerLeft' }, ['GamepadRight Left']],
   [{ System: 'PointerRight' }, ['GamepadRight Right']],
-  ...Array.from({ length: 10 }, (_, slot): BindingEntry => [{ System: `QuickEmote${slot}` }, [`Numpad${slot}`]]),
+  ...Array.from({ length: 10 }, (_, slot): BindingEntry => [{ System: `QuickEmote${slot}` }, [`Numpad${slot}`, `Digit${slot}`]]),
   [{ System: 'Places' }, ['KeyZ']],
   [{ System: 'Events' }, ['KeyX']],
   [{ System: 'Communities' }, ['KeyO']],
@@ -2049,7 +2049,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'galleryWearables', requestId: msg.requestId, ok: true, wearables }), o.latency)
       return
     }
-    if (msg.kind === 'quit') return
     if (msg.kind === 'deleteGalleryPhoto') {
       const i = mockGallery.findIndex((p) => p.id === msg.id)
       const refused = mockReelFlaky() && Number(/^g(\d+)$/.exec(msg.id)?.[1]) % 5 === 0

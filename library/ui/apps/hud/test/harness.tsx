@@ -196,6 +196,14 @@ export const fakeProfileState = (over: Partial<ProfileState> = {}): ProfileState
   ...over
 })
 
+/** The sounds `session` was asked to play since this was last asked. */
+export function soundsPlayed(session: Pick<EngineSession, 'playSound'>): string[] {
+  const play = vi.mocked(session.playSound)
+  const sounds = play.mock.calls.map((c) => c[0] as string)
+  play.mockClear()
+  return sounds
+}
+
 export function fakeSession(): EngineSession {
   return {
     phase: 'world',
