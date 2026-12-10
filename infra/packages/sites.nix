@@ -15,13 +15,17 @@ let
   uiGallery = import ./ui-gallery.nix { inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm-fleet pnpm_12 nodejs-slim_24; };
   sites = root + /apps/sites;
   version = (builtins.fromJSON (builtins.readFile (sites + /package.json))).version;
+  # The rule book is a directory dependency; installing it reads its manifest, not its source.
   depsSrc = lib.fileset.toSource {
-    root = sites;
-    fileset = lib.fileset.unions (map (p: sites + p) [ /package.json /pnpm-lock.yaml /pnpm-workspace.yaml ]);
+    inherit root;
+    fileset = lib.fileset.unions (map (p: sites + p) [ /package.json /pnpm-lock.yaml /pnpm-workspace.yaml ]
+      ++ [ (root + /library/wearable-validator/package.json) ]);
   };
+  depsSourceRoot = "${depsSrc.name}/apps/sites";
   pnpmDepsArgs = {
     pnpm = pnpm';
     src = depsSrc;
+    sourceRoot = depsSourceRoot;
     fetcherVersion = 4;
     hash = "sha256-cVwGt2CEGuwhJ0brhVoBR5BF2t9ypZxAdVq31Cx+3QI=";
   };
@@ -32,6 +36,7 @@ let
     pname = "foundation-sites-runtime-deps";
     inherit version pnpmDeps;
     src = depsSrc;
+    sourceRoot = depsSourceRoot;
     nativeBuildInputs = [ nodejs-slim_26 pnpmConfigHook pnpm' ];
     pnpmInstallFlags = [ "--prod" ];
     dontBuild = true;
@@ -62,6 +67,7 @@ let
       # The /play web host Sites compiles; its bare imports resolve to Sites' packages (../node_modules below).
       (root + /apps/bevy-explorer/src/play)
       (root + /library/catalyst-api) (root + /library/shop) (root + /library/hashing/src) (root + /library/web-core)
+      (root + /library/wearable-validator/package.json) (root + /library/wearable-validator/src)
       (root + /library/ui/index.ts)
       (root + /library/ui/css-modules.d.ts)
       (root + /library/ui/content.helpers.ts)

@@ -187,8 +187,8 @@ importers:
   .:
     dependencies:
       '@dcl-regenesislabs/wearable-validator':
-        specifier: 0.6.4
-        version: 0.6.4(supports-color@10.2.2)
+        specifier: file:../../library/wearable-validator
+        version: file:../../library/wearable-validator(supports-color@10.2.2)
       '@dcl/schemas':
         specifier: 26.5.0
         version: 26.5.0
@@ -497,8 +497,8 @@ packages:
       '@datadog/browser-rum':
         optional: true
 
-  '@dcl-regenesislabs/wearable-validator@0.6.4':
-    resolution: {integrity: sha512-FD1wsS1CUGRMXSsJP2EtS+WjZGkWU69Aec38antkEBBFJPs7m20XBHpDHp80vEBzMblxQqT38lpo2chE/cYcvg==}
+  '@dcl-regenesislabs/wearable-validator@file:../../library/wearable-validator':
+    resolution: {directory: ../../library/wearable-validator, type: directory}
     engines: {node: '>=22.19'}
     hasBin: true
     peerDependencies:
@@ -3100,7 +3100,7 @@ snapshots:
     dependencies:
       '@datadog/browser-core': 5.35.1
 
-  '@dcl-regenesislabs/wearable-validator@0.6.4(supports-color@10.2.2)':
+  '@dcl-regenesislabs/wearable-validator@file:../../library/wearable-validator(supports-color@10.2.2)':
     dependencies:
       '@dcl/schemas': 27.4.0
       '@gltf-transform/core': 4.5.1
