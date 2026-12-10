@@ -19,7 +19,7 @@ conformance capture corpus and internal docs stay in the private repository.
 | `rendering/bevy-explorer/` | Explorer source and Play pins |
 | `apps/bevy-explorer/` | Explorer builds and images |
 | `rendering/avatar-preview/` | Avatar preview renderer: the Explorer's avatar look as a standalone wasm module for the shop and the creator hub |
-| `library/` | Shared crates, API types, the protocol (`library/protocol`), the SDK (`library/js-sdk-toolchain`) |
+| `library/` | Shared crates, API types, the protocol (`library/protocol`), the SDK (`library/js-sdk-toolchain`), the wearable rule book (`library/wearable-validator`) |
 | `schemas/` | The PostgreSQL schema |
 | `infra/` | Nix packages, container images, the gateway |
 | `tooling/` | Build and publication tools used by the workflows, developer tools such as the Shop parity harness, and their tests |
