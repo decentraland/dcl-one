@@ -14,6 +14,8 @@ const LOCAL: Readonly<Record<string, string>> = {
   "itemDetail.favoriteRetry": "Try again",
   "itemDetail.buyResale": "Buy resale",
   "itemDetail.similarOnSale": "Similar products on sale",
+  "itemDetail.editPrice": "Edit price",
+  "itemDetail.resell": "Resell item",
   "savedBy.title": "Saved by",
   "savedBy.open": "See who saved {name}",
   "savedBy.loading": "Loading who saved it",

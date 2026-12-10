@@ -332,43 +332,21 @@
   border-top: 1px solid var(--dcl-transparencies-white-20);
 }
 
+/* Figma pdp-buy-section, types owner-sale and owner-remove: the price when listed, then the lg buttons across the column,
+   16px apart. */
 .shop-pdp .shop-detail__manage {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 20px;
+  gap: var(--dcl-space-16);
+  margin-top: 16px;
 }
 .shop-pdp .shop-detail__manage p {
   margin: 0;
   font-size: 13px;
   color: var(--pdp-gray4);
 }
-.shop-pdp .shop-detail__manage-links {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.shop-pdp .shop-detail__manage-links > a {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 48px;
-  border-radius: 16px;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  text-decoration: none;
-  color: var(--pdp-soft);
-}
-.shop-pdp .shop-detail__manage-links > a[data-variant="dark"] {
-  background: #161518;
-}
-.shop-pdp .shop-detail__manage-links > a[data-variant="scrim"] {
-  background: rgba(0, 0, 0, 0.4);
-}
-.shop-pdp .shop-detail__manage-links > a:hover {
-  filter: brightness(1.25);
+.shop-pdp .shop-detail__manage-action {
+  width: 100%;
 }
 .shop-pdp .shop-detail__manage-more {
   display: flex;

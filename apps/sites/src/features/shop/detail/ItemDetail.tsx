@@ -6,9 +6,9 @@
 // Licence of the Marketplace parts: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
 
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { Link, useHref, useLinkClickHandler, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, GeneralHideUi, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Button, EmptyState, GeneralEdit, GeneralHideUi, GeneralTransfer, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -40,6 +40,7 @@ import type { IconName } from "@shop/discovery/lib/iconName";
 import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
 import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
 import { listingKey } from "@shop/discovery/lib/listingKey";
+import { ManaAmount } from "../discovery/components/PriceTag";
 import { detailRouteFor } from "@shop/discovery/lib/routes";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { MAX_SUPPLY, rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
@@ -118,6 +119,21 @@ function genderLabel(gender: CatalogItem["gender"]): string | null {
 }
 
 const TAG_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
+
+/** A design-system Button that navigates through the router, as the owner's actions do. */
+function LinkButton({ to, variant, icon, testId, children }: { to: string; variant: "secondary" | "dark"; icon?: ReactNode; testId: string; children: string }) {
+  const href = useHref(to);
+  const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
+  return variant === "dark" ? (
+    <Button variant="dark" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
+      {children}
+    </Button>
+  ) : (
+    <Button variant="secondary" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
+      {children}
+    </Button>
+  );
+}
 
 /** The rarity the tags and thumbnails have colours for, or undefined for any other. */
 function knownRarity(rarity: string | null | undefined): RarityTagRarity | undefined {
@@ -729,6 +745,8 @@ export default function ItemDetail() {
       }
     : null;
   const owns = isTokenRoute && !!ownedQ.data;
+  // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
+  const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
   const utility = shownMeta?.utility ?? null;
@@ -951,23 +969,49 @@ export default function ItemDetail() {
               <hr className="shop-detail__divider" />
 
               {owns ? (
-                <div className="shop-detail__manage" data-testid="manage-actions">
-                  <p>{t("itemDetail.ownToken")}</p>
+                // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
+                // its price, edit it or take it off sale). Its bids and the token's own page stay as links under them.
+                <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
                   {marketplace ? (
-                    <div className="shop-detail__manage-links">
-                      {ownedQ.data?.isOnSale ? (
-                        <Link data-variant="scrim" to={shopPath("tokenCancel", params2)}>{t("itemDetail.manageCancel")}</Link>
-                      ) : (
-                        <Link data-variant="dark" to={shopPath("tokenSell", params2)}>{t("itemDetail.manageSell")}</Link>
-                      )}
-                      <Link data-variant="scrim" to={shopPath("tokenTransfer", params2)}>{t("itemDetail.manageTransfer")}</Link>
-                      <div className="shop-detail__manage-more">
-                        <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
-                        <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
-                      </div>
+                    ownedQ.data?.isOnSale ? (
+                      <>
+                        {ownListingMana ? (
+                          <div className="shop-pay__row">
+                            <div className="shop-pay__pricecol">
+                              <span className="shop-pay__caption">{t("itemDetail.price")}</span>
+                              <div className="shop-pay__price" data-testid="owner-price">
+                                <ManaAmount wei={ownListingMana} network={isPolygon(current.chainId) ? "polygon" : "ethereum"} size="lg" />
+                              </div>
+                            </div>
+                          </div>
+                        ) : null}
+                        <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
+                          {pdpText("itemDetail.editPrice")}
+                        </LinkButton>
+                        <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
+                          {t("itemDetail.manageCancel")}
+                        </LinkButton>
+                      </>
+                    ) : (
+                      <>
+                        <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
+                          {t("itemDetail.manageTransfer")}
+                        </LinkButton>
+                        <Link className="shop-pdp__resale" to={shopPath("tokenSell", params2)} data-testid="owner-resell">
+                          {pdpText("itemDetail.resell")}
+                        </Link>
+                      </>
+                    )
+                  ) : (
+                    <p>{t("itemDetail.ownToken")}</p>
+                  )}
+                  {marketplace ? (
+                    <div className="shop-detail__manage-more">
+                      <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
+                      <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
                     </div>
                   ) : null}
-                </div>
+                </section>
               ) : awaitingIdentity || (forSale && !outOfStock) ? (
                 purchase.kind === "conflict" ? (
                   <div className="shop-pay__block shop-pdp__nfs">

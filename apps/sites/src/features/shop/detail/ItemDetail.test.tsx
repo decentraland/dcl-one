@@ -63,7 +63,7 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
   );
 }
 
-function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown } = {}) {
+function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers } = {}) {
   return render(
     <ShopHarness
       path="/shop/token/:contractAddress/:tokenId"
@@ -72,6 +72,7 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
       offers={opts.offers ? fixtureOfferSource(opts.offers) : undefined}
       host={opts.host}
       client={opts.client}
+      overrides={opts.overrides}
     >
       <ItemDetailRoute />
     </ShopHarness>,
@@ -847,12 +848,30 @@ describe("the token route (one existing copy)", () => {
     expect(panel.textContent).not.toMatch(/Credit/);
   });
 
-  it("the owner gets the manage actions instead of a purchase", async () => {
+  it("the owner of a listed copy edits its price or takes it off sale (Figma owner-remove), instead of a purchase", async () => {
     tokenPage({ host: fixtureHost("web3", RESELLER) });
     const manage = await screen.findByTestId("manage-actions");
-    expect(within(manage).getByText("Remove from sale").getAttribute("href")).toBe(`/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
-    expect(within(manage).getByText("Transfer").getAttribute("href")).toBe(`/shop/token/${COLLECTION}/${TOKEN_ID}/transfer`);
+    expect(within(manage).getByTestId("owner-edit-price")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+    expect(within(manage).getByTestId("owner-edit-price").textContent).toBe("Edit price");
+    expect(within(manage).getByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+    expect(within(manage).getByTestId("owner-remove").textContent).toBe("Remove from sale");
+    expect(within(manage).queryByTestId("owner-transfer")).toBeNull();
     expect(screen.queryByTestId("payment-panel")).toBeNull();
+    expect(within(manage).getByTestId("owner-price").textContent).toMatch(/\d/);
+  });
+
+  it("the owner of a copy not on sale transfers it or resells it (Figma owner-sale)", async () => {
+    const answers = catalogFixtures.defaultAnswers();
+    const nfts = answers["/v1/nfts"]!;
+    tokenPage({
+      host: fixtureHost("web3", RESELLER),
+      overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [catalogFixtures.tokenNft(RESELLER, false)], total: 1 } : nfts(url)) },
+    });
+    const manage = await screen.findByTestId("manage-actions");
+    expect(within(manage).getByTestId("owner-transfer")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/transfer`);
+    expect(within(manage).getByTestId("owner-resell")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+    expect(within(manage).getByTestId("owner-resell").textContent).toBe("Resell item");
+    expect(within(manage).queryByTestId("owner-remove")).toBeNull();
   });
 });
 
