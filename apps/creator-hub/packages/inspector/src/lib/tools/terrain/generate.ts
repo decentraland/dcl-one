@@ -42,8 +42,20 @@ export type GreyImage = {
   text?: Record<string, string>;
 };
 
-/** New heights for every field vertex, and the paint layer of every cell if it sets one. */
-export type Generated = { heights: Float32Array; paint?: Uint8Array };
+/**
+ * New heights for every field vertex, the paint layer of every cell if it sets one, and
+ * the level of a sea around the ground if it makes one.
+ */
+export type Generated = { heights: Float32Array; paint?: Uint8Array; sea?: number };
+
+/**
+ * The island preset, in metres at full height: a sea bed raised off 0 m so the shore can
+ * drop under the sea, and a sea level between it and the island's top.
+ */
+export const ISLAND = { bed: 0.4, sea: 1.6, top: 5.5 } as const;
+
+/** How far above the sea the island's sandy shore reaches, metres. */
+const BEACH = 0.5;
 
 /** Layer numbers of the starter layers a preset paints with. */
 const GRASS = 0;
@@ -188,22 +200,38 @@ function preset(field: TerrainField, { preset: kind, seed }: PresetRecipe): Gene
           // Ground at 3 m that falls to a pond bed in the middle.
           h = 3 * scale + noise(col, row, 12) * 2 * scale - 2.6 * scale * (1 - smoothstep(d / 0.6));
           break;
-        case 'island':
-          h = Math.max(0, 4 * scale * (1 - smoothstep(d / 0.9)) + (noise(col, row, 8) - 0.5) * 1.5);
+        case 'island': {
+          // A sea bed off 0 m; a flat beach a little above the sea out to half way; a hill
+          // in the middle.
+          const beach = (ISLAND.sea + BEACH / 2) * scale;
+          const land = 1 - smoothstep((d - 0.5) / 0.25);
+          const hill = 1 - smoothstep(d / 0.5);
+          h =
+            ISLAND.bed * scale +
+            (beach - ISLAND.bed * scale) * land +
+            (ISLAND.top * scale - beach) * hill * hill +
+            (noise(col, row, 8) - 0.5) * 0.4 * scale;
           break;
+        }
       }
       heights[field.index(col, row)] = Math.max(0, h);
     }
   }
   if (kind === 'flat') return { heights };
-  return { heights, paint: paintBySlope(field, heights, kind) };
+  const sea = kind === 'island' ? ISLAND.sea * scale : undefined;
+  return { heights, paint: paintBySlope(field, heights, kind, sea), sea };
 }
 
 /**
- * Starter-layer paint for a preset's ground: rock on steep slopes, sand at the shore of an
- * island, dirt at the bottom of a valley, grass elsewhere.
+ * Starter-layer paint for a preset's ground: rock on steep slopes, sand under an island's
+ * sea and on its shore, dirt at the bottom of a valley, grass elsewhere.
  */
-function paintBySlope(field: TerrainField, heights: Float32Array, kind: Preset): Uint8Array {
+function paintBySlope(
+  field: TerrainField,
+  heights: Float32Array,
+  kind: Preset,
+  sea = 0,
+): Uint8Array {
   const paint = new Uint8Array(field.paint.length);
   const h = (col: number, row: number) => heights[field.index(col, row)];
   for (let row = 0; row < field.cellRows; row++) {
@@ -216,8 +244,8 @@ function paintBySlope(field: TerrainField, heights: Float32Array, kind: Preset):
           (corners[2] + corners[3] - corners[0] - corners[1]) / 2,
         ) / field.cellSize;
       let layer = GRASS;
-      if (slope > 0.8) layer = ROCK;
-      else if (kind === 'island' && mean < 0.6) layer = SAND;
+      if (kind === 'island' && mean < sea + BEACH) layer = SAND;
+      else if (slope > 0.8) layer = ROCK;
       else if (kind === 'valley' && mean < 1) layer = DIRT;
       paint[field.cellIndex(col, row)] = layer;
     }

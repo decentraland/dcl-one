@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { TbPlus } from 'react-icons/tb';
+import { TbPlus, TbX } from 'react-icons/tb';
 
 import { Button } from '../../Button';
 import { Accordion, CheckboxField, Dropdown, TextField } from '../../ui';
-import type { PaintMode } from '../../../lib/tools/terrain/session';
+import type { LayerTexture, PaintMode } from '../../../lib/tools/terrain/session';
 import { AUTO_LAYER } from '../../../lib/tools/terrain/session';
+import { BUILTIN_TEXTURES } from '../../../lib/tools/terrain/layers';
 import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
 import { LayerSettings, MasksBlock, TintField } from './advanced';
 import { BrushBlock, CommitRange, Segmented } from './controls';
@@ -210,71 +211,188 @@ const HolesMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
   </>
 );
 
-const TextureMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
-  <>
+/** Asks which texture a new layer starts with, then adds it as one undo step. */
+const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> = ({
+  state,
+  perform,
+  busy,
+  onDone,
+}) => {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const add = (texture: LayerTexture) => {
+    onDone();
+    void perform({ type: 'addLayer', texture });
+  };
+  const importFile = async (file: File | undefined) => {
+    if (!file) return;
+    add({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
+  };
+
+  return (
     <div
-      className={styles.layers}
-      role="radiogroup"
-      aria-label="Paint layer"
+      className={styles.layerEditor}
+      role="group"
+      aria-label="New layer"
     >
-      <button
-        type="button"
-        role="radio"
-        aria-checked={state.brush.layer === AUTO_LAYER}
-        title="Hand ground back to the layers' slope rules (0)"
-        className={styles.layer}
-        onClick={() => void perform({ type: 'setBrush', brush: { layer: AUTO_LAYER } })}
+      <span className={styles.label}>Texture for the new layer</span>
+      <div className={styles.layers}>
+        {BUILTIN_TEXTURES.map(texture => (
+          <button
+            key={texture.id}
+            type="button"
+            className={styles.layer}
+            disabled={busy}
+            title={`Add a ${texture.name.toLowerCase()} layer`}
+            onClick={() => add({ builtin: texture.id })}
+          >
+            <span
+              className={styles.swatch}
+              style={{ backgroundImage: `url("${texture.url}")` }}
+            />
+            <span className={styles.layerName}>{texture.name}</span>
+          </button>
+        ))}
+      </div>
+      <Dropdown
+        label="Texture from the scene"
+        placeholder={state.sceneImages.length ? 'Choose an image' : 'No images in the scene'}
+        searchable
+        disabled={busy || state.sceneImages.length === 0}
+        options={state.sceneImages.map(path => ({ value: path, label: path }))}
+        value=""
+        onChange={e => add({ path: String(e.target.value) })}
+      />
+      <div className={styles.buttons}>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => fileInput.current?.click()}
+        >
+          Your own image…
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onDone}
+        >
+          Cancel
+        </Button>
+      </div>
+      <input
+        ref={fileInput}
+        className={styles.fileInput}
+        type="file"
+        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+        aria-label="Import a texture for the new layer"
+        onChange={e => {
+          void importFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <p className={styles.hint}>PNG or JPEG, each side a power of two up to 1024 pixels.</p>
+    </div>
+  );
+};
+
+const TextureMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
+  const [adding, setAdding] = useState(false);
+  const canRemove = state.layers.length > 1;
+  return (
+    <>
+      <div
+        className={styles.layers}
+        role="radiogroup"
+        aria-label="Paint layer"
       >
-        <span className={`${styles.swatch} ${styles.addSwatch}`}>A</span>
-        <span className={styles.layerName}>Auto</span>
-      </button>
-      {state.layers.map((layer, index) => (
         <button
-          key={layer.id}
           type="button"
           role="radio"
-          aria-checked={state.brush.layer === index}
-          title={index < 9 ? `${layer.name} (${index + 1})` : layer.name}
+          aria-checked={state.brush.layer === AUTO_LAYER}
+          title="Hand ground back to the layers' slope rules (0)"
           className={styles.layer}
-          onClick={() => void perform({ type: 'setBrush', brush: { layer: index } })}
+          onClick={() => void perform({ type: 'setBrush', brush: { layer: AUTO_LAYER } })}
         >
-          <span
-            className={styles.swatch}
-            style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
-          />
-          <span className={styles.layerName}>{layer.name}</span>
+          <span className={`${styles.swatch} ${styles.addSwatch}`}>A</span>
+          <span className={styles.layerName}>Auto</span>
         </button>
-      ))}
-      {state.layers.length < state.maxLayers && (
-        <button
-          type="button"
-          className={styles.layer}
-          disabled={busy}
-          title="Add a layer"
-          aria-label="Add a layer"
-          onClick={() => void perform({ type: 'addLayer' })}
-        >
-          <span className={`${styles.swatch} ${styles.addSwatch}`}>
-            <TbPlus size={18} />
-          </span>
-          <span className={styles.layerName}>Add</span>
-        </button>
+        {state.layers.map((layer, index) => (
+          <div
+            key={layer.id}
+            className={styles.layerItem}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={state.brush.layer === index}
+              title={index < 9 ? `${layer.name} (${index + 1})` : layer.name}
+              className={styles.layer}
+              onClick={() => void perform({ type: 'setBrush', brush: { layer: index } })}
+            >
+              <span
+                className={styles.swatch}
+                style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
+              />
+              <span className={styles.layerName}>{layer.name}</span>
+            </button>
+            <button
+              type="button"
+              className={styles.layerRemove}
+              disabled={busy || !canRemove}
+              aria-label={`Remove layer ${layer.name}`}
+              title={
+                canRemove
+                  ? `Remove ${layer.name}: its ground shows the first layer`
+                  : 'The terrain keeps at least one layer'
+              }
+              onClick={() => void perform({ type: 'removeLayer', index })}
+            >
+              <TbX size={12} />
+            </button>
+          </div>
+        ))}
+        {state.layers.length < state.maxLayers && (
+          <button
+            type="button"
+            className={styles.layer}
+            disabled={busy}
+            title="Add a layer"
+            aria-label="Add a layer"
+            aria-expanded={adding}
+            onClick={() => setAdding(!adding)}
+          >
+            <span className={`${styles.swatch} ${styles.addSwatch}`}>
+              <TbPlus size={18} />
+            </span>
+            <span className={styles.layerName}>Add</span>
+          </button>
+        )}
+      </div>
+      {adding && state.layers.length < state.maxLayers && (
+        <NewLayer
+          state={state}
+          perform={perform}
+          busy={busy}
+          onDone={() => setAdding(false)}
+        />
       )}
-    </div>
-    <BrushBlock
-      state={state}
-      perform={perform}
-      strength={false}
-      falloff={false}
-    />
-    <p className={styles.hint}>Shift paints the first layer. Alt+click picks the layer under it.</p>
-    <LayerEditor
-      state={state}
-      perform={perform}
-      busy={busy}
-    />
-  </>
-);
+      <BrushBlock
+        state={state}
+        perform={perform}
+        strength={false}
+        falloff={false}
+      />
+      <p className={styles.hint}>
+        Shift paints the first layer. Alt+click picks the layer under it.
+      </p>
+      <LayerEditor
+        state={state}
+        perform={perform}
+        busy={busy}
+      />
+    </>
+  );
+};
 
 export const PaintTab: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
   <section className={styles.section}>

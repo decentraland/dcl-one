@@ -34,6 +34,20 @@ export function vertexAt(field: TerrainField, x: number, z: number): number {
   return field.index(col, row);
 }
 
+/** The scene point of the lowest vertex on the scene's own parcels, or null if it has none. */
+export function lowestPoint(field: TerrainField): { x: number; z: number } | null {
+  let best = -1;
+  for (let row = 0; row < field.rows; row++) {
+    for (let col = 0; col < field.columns; col++) {
+      const index = field.index(col, row);
+      if (best >= 0 && field.heights[index] >= field.heights[best]) continue;
+      if (field.ownsVertex(col, row)) best = index;
+    }
+  }
+  if (best < 0) return null;
+  return { x: field.xOf(best % field.columns), z: field.zOf(Math.floor(best / field.columns)) };
+}
+
 const onSceneEdge = (field: TerrainField, index: number) => {
   const col = index % field.columns;
   const row = Math.floor(index / field.columns);

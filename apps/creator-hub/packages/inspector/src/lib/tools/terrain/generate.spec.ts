@@ -153,6 +153,26 @@ describe('generate', () => {
   });
 });
 
+describe('the island preset', () => {
+  it('raises its sea bed off 0 m, stands above its sea and has sand at the shore', () => {
+    const f = field();
+    const { heights, paint, sea } = generate(f, { kind: 'preset', preset: 'island', seed: 7 });
+    expect(sea).toBeGreaterThan(0);
+    const corner = heights[f.index(0, 0)];
+    const middle = heights[f.index(f.columns >> 1, f.rows >> 1)];
+    expect(corner).toBeGreaterThan(0);
+    expect(corner).toBeLessThan(sea!);
+    expect(middle).toBeGreaterThan(sea! + 1);
+    // Every cell under the sea is sand.
+    for (let row = 0; row < f.cellRows; row++) {
+      for (let col = 0; col < f.cellColumns; col++) {
+        if (heights[f.index(col, row)] < sea! - 0.2) expect(paint![f.cellIndex(col, row)]).toBe(3);
+      }
+    }
+    expect(generate(f, { kind: 'preset', preset: 'valley', seed: 7 }).sea).toBeUndefined();
+  });
+});
+
 describe('heightmap', () => {
   it('reads an 8-bit grey PNG', async () => {
     const image = await decodePngGrey(png(3, 2, 0, 8, [0, 128, 255, 255, 64, 0]));

@@ -83,6 +83,7 @@ import {
   fitsWater,
   floodRegion,
   levelFromSpill,
+  lowestPoint,
   spillLevel,
   spillMap,
   vertexAt,
@@ -108,7 +109,7 @@ import {
   scatterDab,
   scatterTarget,
 } from './scatter';
-import { COVER_PRESETS, STARTER_LAYERS, starterTextureBytes } from './layers';
+import { BUILTIN_TEXTURES, COVER_PRESETS, STARTER_LAYERS, starterTextureBytes } from './layers';
 import { readImageInfo, textureProblem } from './image';
 import type { SpawnPointValue } from './spawn';
 import { liftBuriedSpawnPoints } from './spawn';
@@ -350,7 +351,7 @@ export type TerrainAction =
   | { type: 'setLayerEdge'; index: number; edge: number }
   | { type: 'setMeshDetail'; detail: MeshDetail }
   | { type: 'setCellSize'; cellSize: CellSize }
-  | { type: 'addLayer' }
+  | { type: 'addLayer'; texture?: LayerTexture }
   | { type: 'removeLayer'; index: number }
   | { type: 'previewGenerate'; recipe: GenerateRecipe }
   | { type: 'applyGenerate' }
@@ -413,6 +414,9 @@ type ScatterPatchKey =
 
 /** A new texture for a layer: one of the scene's images, or a file the creator picked. */
 export type LayerImage = { path: string } | { name: string; bytes: Uint8Array };
+
+/** What a new layer starts with: a texture the editor ships, or an image as for a layer. */
+export type LayerTexture = { builtin: string } | LayerImage;
 
 const IMAGE_FILE = /\.(png|jpe?g)$/i;
 const MODEL_FILE = /\.(glb|gltf)$/i;
@@ -914,8 +918,11 @@ export async function startTerrainSession(
   const waterViews = (): TerrainWaterView[] =>
     settings.water.map(body => ({ ...body, empty: !waterEntities.has(body.id) }));
 
-  /** The state the panel lists from the settings: scatter models, water and the totals. */
-  const showLists = () =>
+  /**
+   * The state the panel lists from the settings: scatter models, water and the totals. The
+   * brush's models start loading here too, so the first dab draws its copies.
+   */
+  const showLists = () => {
     setState({
       scatter: scatterViews(),
       water: waterViews(),
@@ -925,6 +932,8 @@ export async function startTerrainSession(
         model: Math.max(0, Math.min(state.brush.model, settings.scatter.length - 1)),
       },
     });
+    warmBrush();
+  };
 
   const totalGrassTriangles = () => {
     let triangles = 0;
@@ -1109,6 +1118,24 @@ export async function startTerrainSession(
   };
 
   /**
+   * Start loading the brush's models as soon as they are in it (added, ticked, or there when
+   * the tool opens): their source for the brush, and the model in the viewport, which keeps
+   * copies sent while it loads and draws them once it has. Models gone from the list let go.
+   */
+  const warmBrush = () => {
+    const kept = new Set(settings.scatter.map(m => m.id));
+    for (const id of [...warmModels.keys()]) {
+      if (kept.has(id)) continue;
+      warmModels.delete(id);
+      ctx.surface?.setInstances?.(`scatter-warm:${id}`, null);
+    }
+    if (root === null) return;
+    const indices = brushModels();
+    for (const index of indices) void scatterSource(settings.scatter[index]);
+    warmScatterModels(indices);
+  };
+
+  /**
    * Take the saved pairs' live copies away once the viewport shows their new baked model, and
    * show that model again: before then it would show the copies from before the stroke.
    */
@@ -1158,6 +1185,22 @@ export async function startTerrainSession(
     const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
     blobUrls.push(url);
     return url;
+  };
+
+  /**
+   * The texture path an image gives a layer, and the bytes to copy in when it is not
+   * already in the layer folder. Throws when the image can't be a texture.
+   */
+  const layerImage = async (layerId: string, image: LayerImage) => {
+    const name = 'path' in image ? image.path.split('/').pop()! : image.name;
+    const bytes = 'path' in image ? await ctx.files.read(image.path) : image.bytes;
+    if (!bytes) throw new Error(`${name} could not be read.`);
+    const problem = textureProblem(name, bytes);
+    if (problem) throw new Error(problem);
+    // A texture already in the layer folder is used as it is; any other image is copied in.
+    if ('path' in image && isLayerTexturePath(image.path))
+      return { name, texture: image.path, bytes: null };
+    return { name, texture: layerTexturePath(layerId, bytes, readImageInfo(bytes)!), bytes };
   };
 
   /** Where each layer's texture loads from, and the starter textures the scene folder lacks. */
@@ -2725,6 +2768,16 @@ export async function startTerrainSession(
             style: 'lake',
           });
         }
+        // The island's sea, flooding from the lowest ground around it.
+        const shore = made.sea !== undefined ? lowestPoint(field) : null;
+        if (made.sea !== undefined && shore) {
+          water.push({
+            id: 'sea',
+            ...shore,
+            level: Math.round(made.sea * 100) / 100,
+            style: 'tropical',
+          });
+        }
       }
       settings = { ...settings, water, scatter: settings.scatter };
       const ecs: EcsEdit[] = [];
@@ -2854,22 +2907,13 @@ export async function startTerrainSession(
     async setLayerTexture(index: number, image: LayerImage) {
       const layer = settings.layers[index];
       if (!field || !layer) return;
-      const name = 'path' in image ? image.path.split('/').pop()! : image.name;
-      const bytes = 'path' in image ? await ctx.files.read(image.path) : image.bytes;
-      if (!bytes) throw new Error(`${name} could not be read.`);
-      const problem = textureProblem(name, bytes);
-      if (problem) throw new Error(problem);
-      // A texture already in the layer folder is used as it is; any other image is copied in.
-      const inPlace = 'path' in image && isLayerTexturePath(image.path);
-      const texture = inPlace
-        ? image.path
-        : layerTexturePath(layer.id, bytes, readImageInfo(bytes)!);
+      const { texture, bytes } = await layerImage(layer.id, image);
       if (texture === layer.texture) return;
       settings = {
         ...settings,
         layers: settings.layers.map((l, i) => (i === index ? { ...l, texture } : l)),
       };
-      if (!inPlace) pendingTextures[texture] = bytes;
+      if (bytes) pendingTextures[texture] = bytes;
       await loadLayers();
       const saved = await saveParcels(parcelsUsingLayer(field, index));
       await commit({
@@ -2888,18 +2932,26 @@ export async function startTerrainSession(
       await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
       await loadLayers();
     },
-    async addLayer() {
+    async addLayer(choice?: LayerTexture) {
       if (!canAddLayer(settings.layers)) return;
-      // A starter texture no layer shows yet, for the creator to replace.
-      const starter =
-        STARTER_LAYERS.find(s => !settings.layers.some(l => l.texture === s.texture)) ??
-        STARTER_LAYERS[0];
-      const added: PaintLayer = {
-        id: newLayerId(settings.layers),
-        name: `Layer ${settings.layers.length + 1}`,
-        texture: starter.texture,
-        edge: DEFAULT_LAYER_EDGE,
-      };
+      const id = newLayerId(settings.layers);
+      let texture: string;
+      let name = `Layer ${settings.layers.length + 1}`;
+      if (choice && !('builtin' in choice)) {
+        const image = await layerImage(id, choice);
+        texture = image.texture;
+        if (image.bytes) pendingTextures[texture] = image.bytes;
+        name = cleanLayerName(image.name.replace(/\.[^.]+$/, '')) ?? name;
+      } else {
+        // The texture asked for, or a starter texture no layer shows yet.
+        const builtin = choice
+          ? BUILTIN_TEXTURES.find(b => b.id === choice.builtin)
+          : STARTER_LAYERS.find(s => !settings.layers.some(l => l.texture === s.texture));
+        const starter = builtin ?? STARTER_LAYERS[0];
+        texture = starter.texture;
+        if (choice) name = starter.name;
+      }
+      const added: PaintLayer = { id, name, texture, edge: DEFAULT_LAYER_EDGE };
       settings = { ...settings, layers: [...settings.layers, added] };
       await loadLayers();
       await commit({
@@ -3439,6 +3491,7 @@ export async function startTerrainSession(
             brush: { ...state.brush, ...action.brush },
             rampStart: action.brush.kind ? null : state.rampStart,
           });
+          if (action.brush.model !== undefined || action.brush.mix !== undefined) warmBrush();
           drawCursor();
           return;
         case 'create':
@@ -3499,7 +3552,7 @@ export async function startTerrainSession(
         case 'setMeshDetail':
           return enqueue(layerEdit(() => actions.setMeshDetail(action.detail)));
         case 'addLayer':
-          return enqueue(layerEdit(actions.addLayer));
+          return enqueue(layerEdit(() => actions.addLayer(action.texture)));
         case 'removeLayer':
           return enqueue(layerEdit(() => actions.removeLayer(action.index)));
         case 'setMask':

@@ -45,6 +45,11 @@ export const COVER_PRESETS: CoverPreset[] = [
   },
 ];
 
+/** Every texture the editor ships, once each, for a new layer to start from. */
+export const BUILTIN_TEXTURES: StarterLayer[] = [...STARTER_LAYERS, ...COVER_PRESETS].filter(
+  (layer, i, all) => all.findIndex(l => l.id === layer.id) === i,
+);
+
 /** Metres one texture repeat covers on the ground, the same for every layer. */
 export const TEXTURE_TILE_METRES = 4;
 

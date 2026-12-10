@@ -368,6 +368,24 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
+    it('should stand an island in a sea that reaches the scene edge, in one undo step', async () => {
+      const session = await start('island');
+      expect(dataLayer.importAsset).toHaveBeenCalledTimes(1);
+      expect(srcsMatching(/water-sea\.[0-9a-f]{8}\.glb$/)).toHaveLength(1);
+      const [sea] = session.getState().water;
+      expect(sea).toMatchObject({ id: 'sea', style: 'tropical' });
+      const field = new TerrainField(
+        { base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] },
+        decodeSettings(files.get(SETTINGS_PATH)!).edges,
+        decodeSettings(files.get(SETTINGS_PATH)!).cellSize,
+      );
+      decodeParcelInto(field, { x: 0, y: 0 }, files.get(sourcePath({ x: 0, y: 0 }))!);
+      // The corner is under the sea and the middle stands above it.
+      expect(field.sample(0.5, 0.5)).toBeLessThan(sea.level);
+      expect(field.sample(8, 8)).toBeGreaterThan(sea.level);
+      session.dispose();
+    });
+
     it('should preview without saving, then save once on Apply or nothing on Cancel', async () => {
       const session = await start();
       const commits = dataLayer.importAsset.mock.calls.length;
@@ -575,6 +593,30 @@ describe('the terrain session with model previews', () => {
       await until(() => calls().at(-1)![1] === null);
       expect(surface.setEntitiesHidden).toHaveBeenLastCalledWith([asked[0][0]], false);
       session.dispose();
+    });
+
+    it('should start loading a model as it joins the brush, before any stroke', async () => {
+      files.set('assets/models/bush.glb', bush());
+      files.set('assets/models/fern.glb', bush());
+      Object.assign(surface, { instancing: true, setInstances: vi.fn() });
+      const warmed = () =>
+        (surface.setInstances.mock.calls as Array<[string, any]>)
+          .filter(([id, set]) => id.startsWith('scatter-warm:') && set)
+          .map(([id, set]) => [id, set.src]);
+      const session = await start();
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/bush.glb' } });
+      expect(warmed()).toEqual([['scatter-warm:bush', 'assets/models/bush.glb']]);
+      await session.perform({ type: 'addScatterModel', source: { src: 'assets/models/fern.glb' } });
+      await session.perform({ type: 'setBrush', brush: { mix: [0, 1] } });
+      expect(warmed()).toContainEqual(['scatter-warm:fern', 'assets/models/fern.glb']);
+      session.dispose();
+
+      // The model in the brush loads when the tool opens.
+      surface.setInstances.mockClear();
+      const again = await reopen();
+      await until(() => warmed().length > 0);
+      expect(warmed()).toEqual([['scatter-warm:bush', 'assets/models/bush.glb']]);
+      again.dispose();
     });
 
     it('should remove copies that reach outside the scene when the tool opens, in one undo step', async () => {
@@ -816,6 +858,49 @@ describe('the terrain session with model previews', () => {
       expect(parcelsUsingLayer(field, 1)).toEqual([]);
       expect(field.paint.every(p => p === 0)).toBe(true);
       expect([...chunkSrcs()][0]).not.toBe(chunkBefore);
+      session.dispose();
+    });
+
+    it('should add a layer with the texture asked for, in one undo step', async () => {
+      const session = await start();
+      const commits = dataLayer.importAsset.mock.calls.length;
+      await session.perform({ type: 'addLayer', texture: { builtin: 'snow' } });
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      expect(settings().layers[4]).toMatchObject({
+        name: 'Snow',
+        texture: `${TEXTURE_DIR}/snow.jpg`,
+      });
+      expect(committed().at(-1)).toEqual(
+        expect.arrayContaining([`${TEXTURE_DIR}/snow.jpg`, SETTINGS_PATH]),
+      );
+      expect(session.getState().brush.layer).toBe(4);
+
+      await session.perform({
+        type: 'addLayer',
+        texture: { name: 'Wet mud.png', bytes: png(256, 256) },
+      });
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 2);
+      const own = settings().layers[5];
+      expect(own.name).toBe('Wet mud');
+      expect(own.texture).toMatch(new RegExp(`^${TEXTURE_DIR}/layer-6-[0-9a-f]{8}\\.png$`));
+      expect(files.get(own.texture)).toEqual(png(256, 256));
+
+      files.set('assets/images/stone.png', png(128, 128));
+      await session.perform({ type: 'addLayer', texture: { path: 'assets/images/stone.png' } });
+      expect(settings().layers[6].name).toBe('stone');
+      session.dispose();
+    });
+
+    it('should add no layer when its image is refused', async () => {
+      const session = await start();
+      const commits = dataLayer.importAsset.mock.calls.length;
+      await session.perform({
+        type: 'addLayer',
+        texture: { name: 'huge.png', bytes: png(2048, 2048) },
+      });
+      expect(session.getState().error).toMatch(/at most 1024 pixels/);
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
+      expect(settings().layers).toHaveLength(4);
       session.dispose();
     });
 

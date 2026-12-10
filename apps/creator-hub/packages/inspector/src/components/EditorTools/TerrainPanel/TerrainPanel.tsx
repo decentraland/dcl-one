@@ -29,7 +29,11 @@ const PRESETS: { preset: Preset; label: string; hint: string }[] = [
   { preset: 'flat', label: 'Flat', hint: 'Level ground at 0 m' },
   { preset: 'rolling', label: 'Rolling hills', hint: 'Gentle grassy hills' },
   { preset: 'valley', label: 'Valley with pond', hint: 'Hills around a pond' },
-  { preset: 'island', label: 'Island', hint: 'A sandy island rising from 0 m' },
+  {
+    preset: 'island',
+    label: 'Island',
+    hint: 'A hill with sandy shores, in a sea that fills the scene',
+  },
 ];
 
 const DETAILS: { value: MeshDetail; label: string; hint: string }[] = [
