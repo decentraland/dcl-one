@@ -1,6 +1,7 @@
 /**
- * The validation of one collection published in the Builder: each of its items is fetched, checked, rendered and
- * reviewed, and one result for the whole collection goes back to the Builder.
+ * The validation job: it claims the oldest open request of a collection published in the Builder, holds the claim's
+ * lease while it fetches, checks, renders and reviews each item, and posts one verdict for the collection under the
+ * claim. With nothing to claim it waits and asks again.
  */
 import { setTimeout as delay } from "node:timers/promises";
 import type { ILoggerComponent } from "@well-known-components/interfaces";
@@ -9,9 +10,19 @@ import type { IBuilderComponent } from "../adapters/builder.js";
 import type { IRendererComponent } from "../adapters/renderer.js";
 import type { ISlackComponent, ItemSize } from "../adapters/slack.js";
 import { runCodeChecks } from "./code-checks.js";
-import { InvalidReviewRequest, parseReviewRequest, summarizeRequest, type ReviewItem, type ValidationRequest } from "./review-request.js";
+import { InvalidReviewRequest, parseReviewRequest, summarizeRequest, type RequestSummary, type ReviewItem, type ValidationRequest } from "./review-request.js";
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 const CODE_CHECKS_TIMEOUT_MS = 120_000;
+// builder::validator::LEASE_LIMIT: past it the lease cannot be extended and the verdict settles nothing
+const LEASE_LIMIT_MS = 2 * 60 * 60_000;
+// what is kept of the lease limit for the verdict's own post
+const VERDICT_MARGIN_MS = 5 * 60_000;
+// a third of builder::validator::LEASE, so one failed extension still leaves the lease standing
+export const LEASE_EVERY_MS = 10 * 60_000;
+const MAX_CLAIM_BACKOFF_MS = 15 * 60_000;
+export const STOPPED_BEFORE_ITEM = "The job stopped before it reached this item.";
 // the checks that need the renderer or the model: run after the code checks, with both
 const MODEL_CHECKS = registry.filter((check) => check.group === "rendering" || check.group === "code").map((check) => check.name);
 // a model check the model did not answer — its row is errored and `retryable`: the call failed, timed out or was rate
@@ -55,6 +66,8 @@ export interface ItemResult {
 /** What the Builder receives: the collection's verdict and one result per item. */
 export interface CollectionResultBody {
   validationId: string;
+  /** The claim the verdict was reached under: only the request's current claim settles it. */
+  claimId: string;
   collectionId: string;
   /** passed: every item passed · rejected: every item decided, one or more failed · error: some item undecided. */
   verdict: "passed" | "rejected" | "error";
@@ -76,6 +89,15 @@ export interface ReviewJobComponents {
   visualRetryDelaysMs?: number[];
   /** Waits `ms`, or less once `signal` aborts (stop() was called). Tests pass one that returns at once. */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** How often the claim's lease is extended while its collection is in hand (default LEASE_EVERY_MS). */
+  leaseEveryMs?: number;
+  /** How long after its claim a collection may be worked on (default: the lease limit less a margin for the verdict). */
+  claimTimeMs?: number;
+}
+
+export interface RunOptions {
+  /** The wait after a claim that found nothing; failed claims back off from it. */
+  pollIntervalMs: number;
 }
 
 const numeric = (value: number | string | undefined): number | undefined => (typeof value === "number" ? value : undefined);
@@ -180,7 +202,7 @@ export function mergeVisual(first: Result, again: Result): Result {
 }
 
 export function collectionResult(request: ValidationRequest, items: ItemResult[]): CollectionResultBody {
-  const base = { validationId: request.validationId, collectionId: request.collectionId, rulesVersion: manifest.version, items };
+  const base = { validationId: request.validationId, claimId: request.claimId, collectionId: request.collectionId, rulesVersion: manifest.version, items };
   const undecided = items.filter((item) => item.passed === null);
   if (undecided.length === 0) return { ...base, verdict: items.some((item) => item.passed === false) ? "rejected" : "passed" };
   return undecided.every((item) => item.unsupported) ? { ...base, verdict: "error", reason: "unsupported", retryable: false } : { ...base, verdict: "error", retryable: true };
@@ -190,16 +212,21 @@ export function createReviewJob(components: ReviewJobComponents) {
   const { logs, builder, renderer, reviewer, slack } = components;
   const retryDelaysMs = components.visualRetryDelaysMs ?? VISUAL_RETRY_DELAYS_MS;
   const sleep = components.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).catch(() => {}));
+  const leaseEveryMs = components.leaseEveryMs ?? LEASE_EVERY_MS;
+  const claimTimeMs = components.claimTimeMs ?? LEASE_LIMIT_MS - VERDICT_MARGIN_MS;
   const log = logs.getLogger("review-job");
   let stopping = false;
   // stop() aborts it: a wait before a retry ends at once
   const stopped = new AbortController();
-  // process() sets it: a retry is started only if it fits in what is left of the runtime budget
+  // process() sets both: a retry is started only if it fits in what is left of the claim's time, and not once the
+  // claim is lost
   let deadline = Infinity;
+  let claim: AbortSignal | undefined;
 
   /** Why the checks are not asked again now, or undefined when they are. */
   function noRetry(checks: string[], delayMs: number): string | undefined {
     if (stopping) return "the job is stopping";
+    if (claim?.aborted) return "the claim was lost";
     // the checks run in series, and in a provider slowdown each call lasts the adapter's whole timeout: a retry is
     // started only if its wait plus that worst case ends before the runtime budget does
     if (Date.now() + delayMs + checks.length * manifest.ai.timeoutMs > deadline) return "the runtime budget left is too short";
@@ -259,12 +286,25 @@ export function createReviewJob(components: ReviewJobComponents) {
     }
   }
 
-  /** True once the Builder has the result, or when the request can never be acted on; false to try it again. */
-  async function process(value: unknown, until = Infinity): Promise<boolean> {
-    deadline = until;
+  /** A request it cannot act on settles as an error a curator takes, when it names enough to post one. */
+  async function refuse(summary: RequestSummary, reason: string): Promise<void> {
+    await slack.requestRefused(summary, reason);
+    const { validationId, claimId, collectionId } = summary;
+    if (!validationId || !claimId || !collectionId) return;
+    const body: CollectionResultBody = { validationId, claimId, collectionId, verdict: "error", retryable: false, rulesVersion: manifest.version, items: [] };
+    await builder.postResult(collectionId, body).catch((error: unknown) => log.warn("could not post the refusal", { validation: validationId, reason: reasonOf(error) }));
+  }
+
+  /**
+   * Validates one claimed request and posts its verdict. The lease is extended every `leaseEveryMs` until then; once
+   * the Builder says the claim is no longer current the work stops and nothing is posted. Once the job is stopping, or
+   * the claim's time is spent, the items not reached are undecided and the verdict asks to be sent again.
+   */
+  async function process(value: unknown): Promise<void> {
+    deadline = Date.now() + claimTimeMs;
     const summary = summarizeRequest(value);
-    const named = { collection: summary.collectionId ?? "unknown", validation: summary.validationId ?? "unknown", items: summary.items ?? 0 };
-    log.info("request received", named);
+    const named = { collection: summary.collectionId ?? "unknown", validation: summary.validationId ?? "unknown", claim: summary.claimId ?? "unknown", items: summary.items ?? 0 };
+    log.info("request claimed", named);
     let request: ValidationRequest;
     try {
       request = parseReviewRequest(value);
@@ -272,33 +312,83 @@ export function createReviewJob(components: ReviewJobComponents) {
       if (!(error instanceof InvalidReviewRequest)) throw error;
       // never dropped unseen: the curators are told this collection gets no automatic review, and why
       log.error("request refused: not validated", { ...named, reason: error.message });
-      await slack.requestRefused(summary, error.message);
-      return true;
+      await refuse(summary, error.message);
+      return;
     }
+    const lost = new AbortController();
+    claim = lost.signal;
+    const extend = async (): Promise<void> => {
+      try {
+        if ((await builder.extend(request.validationId, request.claimId)) === "lost" && !lost.signal.aborted) {
+          log.warn("claim lost: the work stops", { validation: request.validationId, claim: request.claimId });
+          lost.abort();
+        }
+      } catch (error) {
+        log.warn("could not extend the lease", { validation: request.validationId, reason: reasonOf(error) });
+      }
+    };
+    const lease = setInterval(() => void extend(), leaseEveryMs);
     try {
       const started = Date.now();
       // nothing is kept after the job exits: the channel is where a curator sees each item, as it is validated
       const run = await slack.collectionStarted(request);
       const items: ItemResult[] = [];
       for (const item of request.items) {
+        if (lost.signal.aborted) break;
+        if (stopping || Date.now() > deadline) {
+          items.push({ itemId: item.itemId, contentHash: item.contentHash, passed: null, findings: [], error: STOPPED_BEFORE_ITEM });
+          continue;
+        }
         const { result, thumbnail, captures, size } = await validateItem(item);
         items.push(result);
         if (run) await slack.itemValidated(run.thread, { item, result, thumbnail, captures, size });
       }
+      if (lost.signal.aborted) return;
       const body = collectionResult(request, items);
       if (run) await slack.collectionFinished(run.message, request, body, Date.now() - started);
       await builder.postResult(request.collectionId, body);
       log.info("collection validated", { validation: request.validationId, collection: request.collectionId, items: items.length, verdict: body.verdict, ms: Date.now() - started });
-      return true;
     } catch (error) {
-      log.warn("could not post the result", { validation: request.validationId, reason: error instanceof Error ? error.message : String(error) });
-      return false;
+      // the lease lapses and the Builder hands the request to a later claim
+      log.warn("could not post the verdict", { validation: request.validationId, reason: reasonOf(error) });
+    } finally {
+      clearInterval(lease);
+      claim = undefined;
     }
+  }
+
+  /** Claims and validates requests one at a time until stop() is called. */
+  async function run(options: RunOptions): Promise<void> {
+    let failures = 0;
+    while (!stopping) {
+      let claimed: unknown;
+      try {
+        claimed = await builder.claim();
+        failures = 0;
+      } catch (error) {
+        failures++;
+        const waitMs = Math.min(options.pollIntervalMs * 2 ** (failures - 1), MAX_CLAIM_BACKOFF_MS);
+        log.warn("could not claim", { failures, waitMs, reason: reasonOf(error) });
+        await sleep(waitMs, stopped.signal);
+        continue;
+      }
+      if (claimed === undefined) {
+        await sleep(options.pollIntervalMs, stopped.signal);
+        continue;
+      }
+      try {
+        await process(claimed);
+      } catch (error) {
+        log.error("the request failed", { reason: reasonOf(error) });
+      }
+    }
+    log.info("stopped");
   }
 
   return {
     process,
-    /** The collection in hand finishes, with no more waits or retries. */
+    run,
+    /** The item in hand finishes with no more waits or retries; the verdict is posted and no claim is made after it. */
     stop(): void {
       stopping = true;
       stopped.abort();

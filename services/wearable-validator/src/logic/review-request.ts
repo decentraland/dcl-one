@@ -24,8 +24,10 @@ export interface SlackThread {
 }
 
 export interface ValidationRequest {
-  /** New for every attempt: the result carries it back so the Builder matches it to the attempt it sent. */
+  /** The request's id: the verdict carries it back. */
   validationId: string;
+  /** New for every claim: only the request's current claim may extend its lease or settle it. */
+  claimId: string;
   collectionId: string;
   items: ReviewItem[];
   slack?: SlackThread;
@@ -35,6 +37,7 @@ export interface ValidationRequest {
 export interface RequestSummary {
   collectionId?: string;
   validationId?: string;
+  claimId?: string;
   items?: number;
   slack?: SlackThread;
 }
@@ -99,10 +102,12 @@ export function summarizeRequest(value: unknown): RequestSummary {
   const id = (value: unknown): string | undefined => (typeof value === "string" && UUID.test(value) ? value : undefined);
   const collectionId = id(request.collectionId);
   const validationId = id(request.validationId);
+  const claimId = id(request.claimId);
   const slack = slackThread(request.slack);
   return {
     ...(collectionId ? { collectionId } : {}),
     ...(validationId ? { validationId } : {}),
+    ...(claimId ? { claimId } : {}),
     ...(Array.isArray(request.items) ? { items: request.items.length } : {}),
     ...(slack ? { slack } : {})
   };
@@ -114,5 +119,5 @@ export function parseReviewRequest(request: unknown): ValidationRequest {
   if (!Array.isArray(items) || items.length === 0) throw new InvalidReviewRequest("The request has no items.");
   if (items.length > MAX_ITEMS) throw new InvalidReviewRequest(`The request has more than ${MAX_ITEMS} items.`);
   const slack = slackThread(request.slack);
-  return { validationId: field(request, "validationId", UUID), collectionId: field(request, "collectionId", UUID), items: items.map(parseItem), ...(slack ? { slack } : {}) };
+  return { validationId: field(request, "validationId", UUID), claimId: field(request, "claimId", UUID), collectionId: field(request, "collectionId", UUID), items: items.map(parseItem), ...(slack ? { slack } : {}) };
 }

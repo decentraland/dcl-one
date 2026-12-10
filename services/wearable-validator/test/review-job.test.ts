@@ -1,11 +1,12 @@
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createConfigComponent } from "@well-known-components/env-config-provider";
 import { manifest } from "@dcl-regenesislabs/wearable-validator";
 import { createBuilderComponent, SIGNATURE_HEADER, signature, TIMESTAMP_HEADER } from "../src/adapters/builder.js";
 import { asComment, createSlackComponent, itemMessage, sizeText } from "../src/adapters/slack.js";
 import { noModelReviewer } from "../src/adapters/reviewer.js";
-import { collectionResult, createReviewJob, mergeVisual, sizeOf, visualRetryDelays, type CollectionResultBody, type ItemResult } from "../src/logic/review-job.js";
+import { collectionResult, createReviewJob, mergeVisual, sizeOf, STOPPED_BEFORE_ITEM, visualRetryDelays, type CollectionResultBody, type ItemResult, type ReviewJobComponents } from "../src/logic/review-job.js";
 import { InvalidReviewRequest, parseReviewRequest, summarizeRequest, type ReviewItem, type ValidationRequest } from "../src/logic/review-request.js";
 import { fakeRenderer, fakeReviewer, flakyReviewer, silentLogs, type RenderCalls } from "./fakes.js";
 import type { CaptureRecord, CaptureRequest, Finding, Result, Reviewer } from "@dcl-regenesislabs/wearable-validator";
@@ -17,8 +18,9 @@ import { pngBytes, syntheticGlb, syntheticZip } from "../../../library/wearable-
 const FACIAL_TOO_BIG = manifest.textures.facialMaxSize + 1;
 
 const API = "https://builder.example";
-const SECRET = "shh";
+const SECRET = "example-validator-secret";
 const VALIDATION = "44444444-5555-4666-8777-888888888888";
+const CLAIM = "77777777-6666-4555-8444-333333333333";
 const COLLECTION = "99999999-8888-4777-8666-555555555555";
 const ITEMS = ["11111111-2222-4333-8444-555555555555", "22222222-3333-4444-8555-666666666666"];
 
@@ -29,7 +31,7 @@ const item = (entity: SyntheticEntity, itemId: string, overrides: Record<string,
   contents: Object.fromEntries(entity.content.map(({ file, hash }) => [file, hash])),
   ...overrides
 });
-const request = (items: unknown[], overrides: Record<string, unknown> = {}) => ({ validationId: VALIDATION, collectionId: COLLECTION, items, ...overrides });
+const request = (items: unknown[], overrides: Record<string, unknown> = {}) => ({ validationId: VALIDATION, claimId: CLAIM, collectionId: COLLECTION, leaseUntil: "2026-01-01T00:30:00.000Z", items, ...overrides });
 
 interface Call {
   url: string;
@@ -37,10 +39,15 @@ interface Call {
   body: string;
 }
 
-/** Builder storage by hash, and the callback, answering each post with the next of `statuses` (then 204). */
-function fakeBuilder(entities: SyntheticEntity[], statuses: number[] = []) {
+/**
+ * The Builder: storage by hash; the claims route answering each claim with the next of `claims` (a status, or a claimed
+ * request as data), then 204; the lease route with the next of `leases` (then 200); and the verdict route answering each
+ * post with the next of `statuses` (then 204). `posts` holds the verdicts, `signed` every signed call.
+ */
+function fakeBuilder(entities: SyntheticEntity[], statuses: number[] = [], claims: unknown[] = [], leases: number[] = []) {
   const byHash = new Map(entities.flatMap((entity) => entity.content.map(({ file, hash }) => [hash, entity.files.get(file)!] as const)));
   const posts: Call[] = [];
+  const signed: Call[] = [];
   const downloads: string[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = String(input);
@@ -50,21 +57,32 @@ function fakeBuilder(entities: SyntheticEntity[], statuses: number[] = []) {
       const bytes = byHash.get(stored[1]);
       return bytes ? new Response(bytes.slice().buffer as ArrayBuffer) : new Response("missing", { status: 404 });
     }
-    posts.push({ url, headers: (init?.headers ?? {}) as Record<string, string>, body: String(init?.body) });
+    const call = { url, headers: (init?.headers ?? {}) as Record<string, string>, body: String(init?.body) };
+    signed.push(call);
+    if (url === `${API}/v1/validator/claims`) {
+      const next = claims.shift();
+      if (next === undefined) return new Response(null, { status: 204 });
+      return typeof next === "number" ? new Response("refused", { status: next }) : Response.json({ ok: true, data: next });
+    }
+    if (url.endsWith("/lease")) {
+      const status = leases.shift() ?? 200;
+      return status === 200 ? Response.json({ ok: true, data: { leaseUntil: "2026-01-01T01:00:00.000Z" } }) : new Response("refused", { status });
+    }
+    posts.push(call);
     return new Response(null, { status: statuses.shift() ?? 204 });
   };
-  return { fetch, posts, downloads, body: (n = 0) => JSON.parse(posts[n].body) as CollectionResultBody };
+  return { fetch, posts, signed, downloads, body: (n = 0) => JSON.parse(posts[n].body) as CollectionResultBody };
 }
 
 /** The job wired to fakes; Slack stays off unless a fake Slack is given. Waits before a retry return at once, recorded in `sleeps`, after `onSleep`. */
-async function job(builder: ReturnType<typeof fakeBuilder>, slackFetch?: typeof globalThis.fetch, secret = SECRET, reviewer: Reviewer = fakeReviewer(), onSleep?: (ms: number, signal: AbortSignal) => void) {
+async function job(builder: ReturnType<typeof fakeBuilder>, slackFetch?: typeof globalThis.fetch, secret = SECRET, reviewer: Reviewer = fakeReviewer(), onSleep?: (ms: number, signal: AbortSignal) => void, extra: Partial<ReviewJobComponents> = {}) {
   const logs = silentLogs();
   const calls: RenderCalls = { started: 0 };
   const sleeps: number[] = [];
-  const config = createConfigComponent({ BUILDER_API_URL: `${API}/`, ...(secret ? { BUILDER_CALLBACK_SECRET: secret } : {}), ...(slackFetch ? { SLACK_BOT_TOKEN: "xoxb-test", SLACK_CHANNEL: "curation-notifications" } : {}) });
+  const config = createConfigComponent({ BUILDER_API_URL: `${API}/`, WEARABLE_VALIDATOR_CALLBACK_SECRET: secret, ...(slackFetch ? { SLACK_BOT_TOKEN: "xoxb-test", SLACK_CHANNEL: "curation-notifications" } : {}) });
   const slack = await createSlackComponent({ config, logs, fetch: slackFetch });
   const sleep = async (ms: number, signal: AbortSignal) => void (sleeps.push(ms), onSleep?.(ms, signal));
-  const reviewJob = createReviewJob({ logs, builder: await createBuilderComponent({ config, logs, fetch: builder.fetch, sleep: async () => {} }), renderer: fakeRenderer(calls), reviewer, slack, sleep });
+  const reviewJob = createReviewJob({ logs, builder: await createBuilderComponent({ config, logs, fetch: builder.fetch, sleep: async () => {} }), renderer: fakeRenderer(calls), reviewer, slack, sleep, ...extra });
   return { reviewJob, calls, sleeps };
 }
 
@@ -133,7 +151,7 @@ describe("parseReviewRequest", () => {
 });
 
 describe("collectionResult", () => {
-  const req = { validationId: VALIDATION, collectionId: COLLECTION, items: [] } as ValidationRequest;
+  const req = { validationId: VALIDATION, claimId: CLAIM, collectionId: COLLECTION, items: [] } as ValidationRequest;
   const result = (passed: boolean | null, unsupported = false) => ({ passed, ...(unsupported ? { unsupported } : {}) }) as ItemResult;
 
   it("passes when every item passed, rejects when every item is decided and one failed", () => {
@@ -204,13 +222,13 @@ describe("the review job", () => {
   it("validates every item and posts one signed result in the Builder's shape", async () => {
     const builder = fakeBuilder([clean, heavy]);
     const { reviewJob, calls } = await job(builder);
-    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])])), true);
+    await reviewJob.process(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])]));
     assert.equal(calls.started, 2, "one render per item, the item with code errors included");
     const [post] = builder.posts;
     assert.equal(post.url, `${API}/v1/collections/${COLLECTION}/validation-result`);
-    assert.equal(post.headers[SIGNATURE_HEADER], signature(SECRET, post.headers[TIMESTAMP_HEADER], post.body), "the Builder can check it came from us");
+    assert.equal(post.headers[SIGNATURE_HEADER], signature(SECRET, post.headers[TIMESTAMP_HEADER], "POST", `/v1/collections/${COLLECTION}/validation-result`, post.body), "the Builder can check it came from us");
     const body = builder.body();
-    assert.deepEqual([body.validationId, body.verdict, body.rulesVersion], [VALIDATION, "rejected", manifest.version]);
+    assert.deepEqual([body.validationId, body.claimId, body.verdict, body.rulesVersion], [VALIDATION, CLAIM, "rejected", manifest.version]);
     assert.deepEqual(body.items.map(({ itemId, contentHash, passed }) => [itemId, contentHash, passed]), [[ITEMS[0], "bafkrei11111111", true], [ITEMS[1], "bafkrei22222222", false]]);
     const triangles = body.items[1].findings.find((finding) => finding.check === "triangle-count")!;
     assert.deepEqual([triangles.rule, triangles.severity, typeof triangles.measured, typeof triangles.limit, typeof triangles.fix], ["M-01", "error", "number", "number", "string"]);
@@ -220,7 +238,7 @@ describe("the review job", () => {
     const nearLimit = await syntheticEntity(await syntheticZip({ glb: await syntheticGlb({ triangles: 1600 }) }), `urn:decentraland:amoy:collections-v2:0x${"ab".repeat(20)}:3`);
     const builder = fakeBuilder([nearLimit]);
     const { reviewJob } = await job(builder);
-    assert.equal(await reviewJob.process(request([item(nearLimit, ITEMS[0])])), true);
+    await reviewJob.process(request([item(nearLimit, ITEMS[0])]));
     const body = builder.body();
     assert.deepEqual([body.verdict, body.items[0].passed], ["passed", true], "the curators' margin: a warning, not a rejection");
     const triangles = body.items[0].findings.find((finding) => finding.check === "triangle-count")!;
@@ -301,7 +319,7 @@ describe("the review job", () => {
     const before = await job(fakeBuilder([clean]), undefined, SECRET, stoppedFirst);
     before.reviewJob.stop();
     await before.reviewJob.process(request([item(clean, ITEMS[0])]));
-    assert.deepEqual([stoppedFirst.calls["visual-quality"], before.sleeps], [1, []]);
+    assert.deepEqual([stoppedFirst.calls["visual-quality"], before.sleeps], [undefined, []], "no item is started once the job is stopping");
 
     const stoppedWaiting = flakyReviewer({ "visual-quality": 1 });
     let aborted: boolean | undefined;
@@ -314,12 +332,12 @@ describe("the review job", () => {
     assert.deepEqual([stoppedWaiting.calls["visual-quality"], during.sleeps], [1, [10_000]], "and nothing is asked after it");
   });
 
-  it("does not ask again when the wait and one model timeout per check would outlast the runtime budget", async () => {
+  it("does not ask again when the wait and one model timeout per check would outlast the claim's time", async () => {
     const builder = fakeBuilder([clean]);
     const reviewer = flakyReviewer({ "visual-quality": 1 });
-    const { reviewJob, sleeps } = await job(builder, undefined, SECRET, reviewer);
     // a minute left: less than 10 s plus the adapter's 300 s timeout
-    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0])]), Date.now() + 60_000), true);
+    const { reviewJob, sleeps } = await job(builder, undefined, SECRET, reviewer, undefined, { claimTimeMs: 60_000 });
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.deepEqual([reviewer.calls["visual-quality"], sleeps], [1, []]);
     assert.equal(builder.body().items[0].passed, null);
   });
@@ -374,21 +392,84 @@ describe("the review job", () => {
 
   it("retries the callback on 5xx, 408 and 429, stops at a 4xx it meant, and reports the result untaken after the last try", async () => {
     const flaky = fakeBuilder([clean], [503, 429, 408]);
-    assert.equal(await (await job(flaky)).reviewJob.process(request([item(clean, ITEMS[0])])), true);
+    await (await job(flaky)).reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.equal(flaky.posts.length, 4);
     const refused = fakeBuilder([clean], [400]);
-    assert.equal(await (await job(refused)).reviewJob.process(request([item(clean, ITEMS[0])])), false);
+    await (await job(refused)).reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.equal(refused.posts.length, 1, "a 400 is not retried");
     const down = fakeBuilder([clean], [500, 500, 500, 500, 500]);
-    assert.equal(await (await job(down)).reviewJob.process(request([item(clean, ITEMS[0])])), false);
+    await (await job(down)).reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.equal(down.posts.length, 5);
   });
 
-  it("without a callback secret validates without calling the Builder back", async () => {
-    const builder = fakeBuilder([clean], [500]);
-    const { reviewJob } = await job(builder, undefined, "");
-    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0])])), true);
+  it("stops the work and posts nothing once the Builder says the claim is no longer current", async () => {
+    const builder = fakeBuilder([clean], [], [], [409]);
+    const { reviewJob, calls } = await job(builder, undefined, SECRET, fakeReviewer(), undefined, { leaseEveryMs: 1 });
+    await reviewJob.process(request([item(clean, ITEMS[0]), item(clean, ITEMS[1])]));
+    const leases = builder.signed.filter((call) => call.url.endsWith("/lease"));
+    assert.equal(leases[0].url, `${API}/v1/validator/claims/${VALIDATION}/lease`);
+    assert.deepEqual(JSON.parse(leases[0].body), { claimId: CLAIM });
+    assert.ok(calls.started < 2, "the second item is not reviewed");
     assert.equal(builder.posts.length, 0);
+  });
+
+  it("keeps the claim through a failed extension", async () => {
+    const builder = fakeBuilder([clean], [], [], [503]);
+    const { reviewJob } = await job(builder, undefined, SECRET, fakeReviewer(), undefined, { leaseEveryMs: 1 });
+    await reviewJob.process(request([item(clean, ITEMS[0]), item(clean, ITEMS[1])]));
+    assert.deepEqual(builder.body().items.map((entry) => entry.passed), [true, true]);
+  });
+
+  it("on a stop finishes the item in hand and posts the rest undecided, so the Builder hands the request out again", async () => {
+    const builder = fakeBuilder([clean]);
+    const during: Awaited<ReturnType<typeof job>> = await job(builder, undefined, SECRET, flakyReviewer({ "visual-quality": 1 }), () => during.reviewJob.stop());
+    await during.reviewJob.process(request([item(clean, ITEMS[0]), item(clean, ITEMS[1])]));
+    const body = builder.body();
+    assert.deepEqual(body.items.map((entry) => entry.error ?? null), [null, STOPPED_BEFORE_ITEM]);
+    assert.deepEqual([body.verdict, body.retryable], ["error", true]);
+  });
+
+  it("settles a claimed request it cannot act on as an error a curator takes", async () => {
+    const builder = fakeBuilder([clean]);
+    const { reviewJob, calls } = await job(builder);
+    await reviewJob.process(request([item(clean, "not-a-uuid")]));
+    assert.equal(calls.started, 0);
+    const body = builder.body();
+    assert.deepEqual([body.validationId, body.claimId, body.verdict, body.retryable, body.items], [VALIDATION, CLAIM, "error", false, []]);
+    const nameless = fakeBuilder([clean]);
+    await (await job(nameless)).reviewJob.process({ items: [] });
+    assert.equal(nameless.posts.length, 0, "without its ids there is nothing to settle");
+  });
+
+  it("claims, waits a poll interval on 204, backs off on errors, and stops when asked", async () => {
+    const claimed = request([item(clean, ITEMS[0])]);
+    const builder = fakeBuilder([clean], [], [503, 401, claimed]);
+    let polls = 0;
+    const running: Awaited<ReturnType<typeof job>> = await job(builder, undefined, SECRET, fakeReviewer(), () => {
+      if (++polls === 4) running.reviewJob.stop();
+    });
+    await running.reviewJob.run({ pollIntervalMs: 60_000 });
+    assert.deepEqual(running.sleeps, [60_000, 120_000, 60_000, 60_000], "two failures back off, then a 204 after the claim waits one interval");
+    assert.deepEqual(builder.posts.map((post) => JSON.parse(post.body).validationId), [VALIDATION]);
+    const claims = builder.signed.filter((call) => call.url === `${API}/v1/validator/claims`);
+    assert.equal(claims.length, 5);
+    assert.ok(claims.every((call) => call.body === "{}" && call.headers[SIGNATURE_HEADER] === signature(SECRET, call.headers[TIMESTAMP_HEADER], "POST", "/v1/validator/claims", "{}")));
+  });
+
+  it("signs as the node verifies, by the vectors its own tests check", () => {
+    const fixture = JSON.parse(readFileSync(new URL("../../catalyst/tests/fixtures/validator-signature/vectors.json", import.meta.url), "utf8")) as { secret: string; vectors: { timestamp: string; method: string; path: string; body: string; signature: string }[] };
+    assert.ok(fixture.vectors.length > 0);
+    for (const vector of fixture.vectors) assert.equal(signature(fixture.secret, vector.timestamp, vector.method, vector.path, vector.body), vector.signature);
+  });
+
+  it("signs the path as requested, below the node's prefix", async () => {
+    const builder = fakeBuilder([clean]);
+    const fetch: typeof globalThis.fetch = (input, init) => builder.fetch(String(input).replace("/builder-api", ""), init);
+    const config = createConfigComponent({ BUILDER_API_URL: `${API}/builder-api`, WEARABLE_VALIDATOR_CALLBACK_SECRET: SECRET });
+    const client = await createBuilderComponent({ config, logs: silentLogs(), fetch });
+    assert.equal(await client.extend(VALIDATION, CLAIM), "extended");
+    const [call] = builder.signed;
+    assert.equal(call.headers[SIGNATURE_HEADER], signature(SECRET, call.headers[TIMESTAMP_HEADER], "POST", `/builder-api/v1/validator/claims/${VALIDATION}/lease`, call.body));
   });
 });
 
@@ -435,7 +516,7 @@ describe("Slack", () => {
     const slack = fakeSlack();
     const builder = fakeBuilder([clean, heavy]);
     const { reviewJob } = await job(builder, slack.fetch);
-    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])])), true);
+    await reviewJob.process(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])]));
     const chat = slack.calls.filter((call) => call.method.startsWith("chat.") || call.method === "files.completeUploadExternal" || call.method === "files.info");
     assert.deepEqual(chat.map((call) => call.method), ["chat.postMessage", "files.completeUploadExternal", "files.info", "files.completeUploadExternal", "files.info", "chat.update"], "each item's message lands before the next one starts");
     const [collection, firstItem, , secondItem] = chat;
@@ -471,7 +552,7 @@ describe("Slack", () => {
     const builder = fakeBuilder([clean]);
     const { reviewJob } = await job(builder, slack.fetch);
     const tooMany = Array.from({ length: 51 }, () => item(clean, ITEMS[0]));
-    assert.equal(await reviewJob.process(request(tooMany)), true);
+    await reviewJob.process(request(tooMany));
     assert.deepEqual(slack.calls.map((call) => call.method), ["chat.postMessage"]);
     const text = blocksText(slack.calls[0].body);
     assert.ok(text.includes(`Collection ${COLLECTION}`));
@@ -484,7 +565,7 @@ describe("Slack", () => {
     const smart = await smartWearable();
     const slack = fakeSlack();
     const { reviewJob } = await job(fakeBuilder([smart]), slack.fetch);
-    assert.equal(await reviewJob.process(request([item(smart, ITEMS[0])])), true);
+    await reviewJob.process(request([item(smart, ITEMS[0])]));
     const reply = slack.calls.find((call) => call.method === "files.completeUploadExternal")!;
     assert.match(String(reply.body.initial_comment), /\*What the code does\* Plays a beat when the wearer dances\./);
     assert.match(String(reply.body.initial_comment), /✅ Smart wearable code/);
@@ -494,7 +575,7 @@ describe("Slack", () => {
     const slack = fakeSlack(true);
     const builder = fakeBuilder([clean]);
     const { reviewJob } = await job(builder, slack.fetch);
-    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0])])), true);
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.equal(builder.posts.length, 1);
     assert.deepEqual(slack.calls.map((call) => call.method), ["chat.postMessage"], "no thread to reply in, so nothing more is tried");
   });
@@ -502,7 +583,7 @@ describe("Slack", () => {
   it("asks for the upload once more when Slack does not answer, and posts the item with its pictures", async () => {
     const slack = fakeSlack(false, 1);
     const { reviewJob } = await job(fakeBuilder([heavy]), slack.fetch);
-    assert.equal(await reviewJob.process(request([item(heavy, ITEMS[0])])), true);
+    await reviewJob.process(request([item(heavy, ITEMS[0])]));
     const shares = slack.calls.filter((call) => call.method === "files.completeUploadExternal");
     assert.equal(shares.length, 1);
     assert.match(String(shares[0].body.initial_comment), /Triangle count/);
@@ -511,7 +592,7 @@ describe("Slack", () => {
   it("still posts an item's findings in the thread when its pictures cannot be uploaded", async () => {
     const slack = fakeSlack(false, Infinity);
     const { reviewJob } = await job(fakeBuilder([heavy]), slack.fetch);
-    assert.equal(await reviewJob.process(request([item(heavy, ITEMS[0])])), true);
+    await reviewJob.process(request([item(heavy, ITEMS[0])]));
     const replies = slack.calls.filter((call) => call.method === "chat.postMessage" && call.body.thread_ts);
     assert.equal(replies.length, 1);
     assert.match(blocksText(replies[0].body), /Triangle count/);
@@ -530,7 +611,7 @@ describe("Slack", () => {
       const slack = fakeSlack();
       const builder = fakeBuilder([clean, heavy]);
       const { reviewJob } = await job(builder, slack.fetch);
-      assert.equal(await reviewJob.process(inThread()), true);
+      await reviewJob.process(inThread());
       const chat = posted(slack.calls);
       assert.deepEqual(chat.map((call) => call.method), ["chat.postMessage", "files.completeUploadExternal", "files.completeUploadExternal", "chat.update"]);
       const [run, firstItem, secondItem, update] = chat;
@@ -553,7 +634,7 @@ describe("Slack", () => {
     it("posts a message of its own when the thread is in another channel, removing the reply that went astray", async () => {
       const slack = fakeSlack();
       const { reviewJob } = await job(fakeBuilder([clean, heavy]), slack.fetch);
-      assert.equal(await reviewJob.process(inThread("C999999999")), true);
+      await reviewJob.process(inThread("C999999999"));
       const chat = posted(slack.calls);
       assert.deepEqual(chat.map((call) => [call.method, call.body.thread_ts ?? call.body.ts]), [
         ["chat.postMessage", ROOT],
@@ -570,7 +651,7 @@ describe("Slack", () => {
       const { reviewJob } = await job(fakeBuilder([clean, heavy]), slack.fetch);
       await reviewJob.process(request([item(clean, ITEMS[0])]));
       slack.calls.length = 0;
-      assert.equal(await reviewJob.process(inThread("C999999999")), true);
+      await reviewJob.process(inThread("C999999999"));
       const chat = posted(slack.calls);
       assert.deepEqual([chat[0].method, chat[0].body.thread_ts], ["chat.postMessage", undefined]);
       assert.ok(!chat.some((call) => call.method === "chat.delete"));
@@ -581,7 +662,7 @@ describe("Slack", () => {
         const slack = fakeSlack(false, 0, { ts: ROOT, error });
         const builder = fakeBuilder([clean, heavy]);
         const { reviewJob } = await job(builder, slack.fetch);
-        assert.equal(await reviewJob.process(inThread()), true);
+        await reviewJob.process(inThread());
         const chat = posted(slack.calls);
         assert.deepEqual(chat.slice(0, 2).map((call) => [call.method, call.body.thread_ts]), [
           ["chat.postMessage", ROOT],
@@ -602,7 +683,7 @@ describe("Slack", () => {
         const slack = fakeSlack(false, 0, { ts: ROOT, ...answer });
         const builder = fakeBuilder([clean, heavy]);
         const { reviewJob } = await job(builder, slack.fetch);
-        assert.equal(await reviewJob.process(inThread()), true);
+        await reviewJob.process(inThread());
         assert.deepEqual(posted(slack.calls).filter((call) => call.method === "chat.postMessage").map((call) => call.body.thread_ts), [ROOT]);
         assert.equal(builder.posts.length, 1, "Slack never decides the job");
       });
@@ -620,7 +701,7 @@ describe("Slack", () => {
     it("still posts a message of its own when the reply that went astray cannot be removed", async () => {
       const slack = fakeSlack(false, 0, undefined, true);
       const { reviewJob } = await job(fakeBuilder([clean, heavy]), slack.fetch);
-      assert.equal(await reviewJob.process(inThread("C999999999")), true);
+      await reviewJob.process(inThread("C999999999"));
       assert.deepEqual(posted(slack.calls).slice(0, 3).map((call) => [call.method, call.body.thread_ts ?? call.body.ts]), [
         ["chat.postMessage", ROOT],
         ["chat.delete", "1700000000.000001"],
@@ -632,7 +713,7 @@ describe("Slack", () => {
       const slack = fakeSlack(false, 0, { ts: ROOT, error: "thread_not_found" });
       const { reviewJob } = await job(fakeBuilder([clean]), slack.fetch);
       const tooMany = Array.from({ length: 51 }, () => item(clean, ITEMS[0]));
-      assert.equal(await reviewJob.process(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } })), true);
+      await reviewJob.process(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } }));
       assert.deepEqual(slack.calls.map((call) => [call.method, call.body.thread_ts]), [["chat.postMessage", ROOT], ["chat.postMessage", undefined]]);
     });
 
@@ -640,7 +721,7 @@ describe("Slack", () => {
       const slack = fakeSlack(false, 0, { ts: ROOT, error: "thread_not_found" });
       const builder = fakeBuilder([clean, heavy]);
       const { reviewJob } = await job(builder, slack.fetch);
-      assert.equal(await reviewJob.process(inThread()), true);
+      await reviewJob.process(inThread());
       const chat = posted(slack.calls);
       assert.deepEqual(chat.map((call) => [call.method, call.body.thread_ts ?? call.body.ts]), [
         ["chat.postMessage", ROOT],
@@ -656,7 +737,7 @@ describe("Slack", () => {
       const slack = fakeSlack();
       const { reviewJob } = await job(fakeBuilder([clean]), slack.fetch);
       const tooMany = Array.from({ length: 51 }, () => item(clean, ITEMS[0]));
-      assert.equal(await reviewJob.process(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } })), true);
+      await reviewJob.process(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } }));
       assert.deepEqual(slack.calls.map((call) => [call.method, call.body.thread_ts]), [["chat.postMessage", ROOT]]);
       assert.match(blocksText(slack.calls[0].body), /Not validated/);
     });
