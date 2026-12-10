@@ -11793,8 +11793,9 @@ builds it from its own indexes.
   lock lasts only as long as migrate does. The token fold writes both with
   each right, from the event at its position (0 when that event has no time
   yet: the row then reads the event, which the block-time repair sets later
-  without writing the right). The land-authz pass fills the rows whose
-  pair is not their position's (`indexer::fill_token_times`), after the
+  without writing the right, and a walk that reaches the row after that
+  fills it). The land-authz pass fills the rows whose pair is not their
+  position's or whose stored time is 0 (`indexer::fill_token_times`), after the
   publication and the block-time and transfer repairs, within their 30 s
   limit (`LEGACY_REPAIR_TIME_LIMIT`), so the fill never extends a pass
   past that limit and the scene rewards' freshness window covers it:
@@ -11805,11 +11806,16 @@ builds it from its own indexes.
     memory: a new process walks once more, and the rows already filled
     match nothing.
   - A batch fills the rows whose `updated_time_block` is not their
-    `updated_block` and whose event has a positive time. It is one
-    statement, not under the fold's lock: ROW EXCLUSIVE on the table and
-    row locks on at most 1,000 rows, which the readers do not wait for. A row
-    the fold moves while a batch runs is re-read and no longer joins the
-    event the batch read, so it keeps its pair and its readers take the log.
+    `updated_block`, or whose `updated_time` is 0 or less, and whose event
+    has a positive time. It is one statement in its own transaction, not
+    under the fold's lock, with a 1 s `lock_timeout`: ROW EXCLUSIVE on the
+    table and row locks on at most 1,000 rows, which the readers do not wait
+    for. A batch that waits longer for a lock (a row an overlapping fold
+    holds after a lost lease, or the table behind a schema change) commits
+    nothing: the walk stops for the pass with its position unchanged, and
+    the pass logs it as `deferred`. A row the fold moves while a batch runs
+    is re-read and no longer joins the event the batch read, so it keeps
+    its pair and its readers take the log.
   - Each row it writes runs `rank_right_for_name`, which returns at once
     for an unchanged owner and estate size, and the Account listing's
     capture, which captures nothing for an update that keeps the four
@@ -11868,7 +11874,9 @@ builds it from its own indexes.
   lease acquisition, and after an attempt is cut short, after that index's
   first Ethereum fold commits. It is one `UPDATE` joined to
   `shop.nft_event` by primary key, for the rows whose `updated_time_block`
-  is not their `updated_block` and whose log has a positive time. It takes
+  is not their `updated_block`, or whose `updated_time` is 0 or less, and
+  whose log has a positive time, so a row the fold stored while its log had
+  no time is filled by the first run after the log has one. It takes
   row locks only, so the map's reads do not wait for it, and no cursor lock,
   so the names authorization's publication hold does not wait either. With
   rows to fill it reads each one's log by primary key; with none it is one

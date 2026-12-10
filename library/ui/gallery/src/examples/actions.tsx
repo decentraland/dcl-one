@@ -1085,6 +1085,17 @@ export const actionEntries: GalleryEntry[] = [
             <FriendCTA status="sent" viewport="mobile" loading />
           </div>
         )
+      },
+      {
+        id: 'fixed-width',
+        title: 'Fixed width',
+        note: 'Stays 170px when hover or focus shows the longer text, so nothing beside it moves.',
+        render: () => (
+          <div className={layout.row}>
+            <FriendCTA status="sent" fixedWidth />
+            <FriendCTA status="friend" fixedWidth />
+          </div>
+        )
       }
     ]
   },

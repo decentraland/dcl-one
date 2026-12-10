@@ -13,6 +13,7 @@ import { createLedger } from '../shell/shop/ledger'
 import { sharedClaims } from './tabLocks'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
+import type { UsdBalance } from '@shop/credits/credits'
 import type { PurchaseOffer } from '@shop/model/purchase'
 import type { Session } from '@shop/model/settlement'
 import { BOOK, ITEM, serverOffer, storeMint, storePrice } from '@shop/payment/fixtures'
@@ -205,7 +206,7 @@ function page(
     trade?: () => ReturnType<typeof creatorTrade> | null
     storage?: Storage
     services?: Partial<ShellShopServices>
-    creditsBalance?: () => Promise<{ balanceCents: UsdCents; credits: number }>
+    creditsBalance?: () => Promise<UsdBalance>
     /** Another live tab holds every operation's lock. */
     foreign?: boolean
     /** The page's own flag reading (a host's `__SHOP_FLAGS__`, else the flags file), not a stub. */
@@ -237,7 +238,7 @@ function page(
       client: () => w.shop.client,
       fetchItem: async () => LISTING,
       offers: () => async (queries, session) => Object.fromEntries(queries.map((q) => [q.key, (opts.offer ?? storeMint)(session)])),
-      balance: opts.creditsBalance ?? (async () => ({ balanceCents: cents as UsdCents, credits: cents / 10 })),
+      balance: opts.creditsBalance ?? (async () => ({ balanceCents: cents as UsdCents, credits: cents / 10, cardPurchases: 'open' as const })),
       resolvers: () => ({ trade: async () => opts.trade?.() ?? null, store: async () => ({ priceWei: opts.priceWei?.() ?? PRICE, available: 10 }) }),
       reader: () => w.chain,
       primeFlags: async () => {},
@@ -387,7 +388,7 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it('reads the Credits once for a header refresh, and the MANA apart: neither waits on nor fails with the other', async () => {
-      const credits = vi.fn(async () => ({ balanceCents: 7000 as UsdCents, credits: 700 }))
+      const credits = vi.fn(async (): Promise<UsdBalance> => ({ balanceCents: 7000 as UsdCents, credits: 700, cardPurchases: 'open' }))
       const p = page(world(), { creditsBalance: credits })
       // The header asks for each on its own.
       expect(await p.shell.request('shop.balance', { mana: false })).toEqual({ v: 1, credits: 700 })
@@ -712,7 +713,7 @@ describe('the in-world purchase with MANA', () => {
       w.chain.allowances.set(`137:${BUYER}:${MANAGER}`, maxUint256)
       // The balance read for the terms holds 50 cents; by the authorization it holds 20, and every read after says so.
       let cents = 50
-      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10 }), services: managed })
+      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10, cardPurchases: 'open' }), services: managed })
       w.shop = createFakeShop({
         authorizeCreditBatch: () => {
           cents = 20
@@ -810,7 +811,7 @@ describe('the in-world purchase with MANA', () => {
       w.chain.allowances.set(`137:${BUYER}:${MANAGER}`, maxUint256)
       // The balance read for the terms holds 50 cents; by the authorization it holds none, and every read after says so.
       let cents = 50
-      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10 }), services: managed })
+      const p = page(w, { split: splitOn, creditsBalance: async () => ({ balanceCents: cents as UsdCents, credits: cents / 10, cardPurchases: 'open' }), services: managed })
       w.shop = createFakeShop({
         authorizeCreditBatch: () => {
           cents = 0
