@@ -343,6 +343,7 @@ function Carousel<T>({
                 current={current}
                 onSelect={go}
                 pageLabel={labels.goTo}
+                spacing="minimum-target"
               />
             ) : (
               <CarrouselControls

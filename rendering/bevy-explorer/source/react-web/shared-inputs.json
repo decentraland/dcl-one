@@ -20798,7 +20798,7 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "756648fb79b7f529f212f269feb147020cfbfc67bc99b6ef20fe3f468a0e29a8"
+      "sha256": "e9a5915e0599f9692971787064f3e4630da74d48171e3f6cb2a8cf6908ff59a0"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -21514,11 +21514,11 @@
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
-      "sha256": "1c64e1dbf23b2ad10b37fe00dc467bf9fef68c3bdf5f11f787426315c1f53d6b"
+      "sha256": "f50be6f5bb5a311e3726c359cc822e5ccbd5adcbbae284372e16914546e1e146"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "sha256": "9bd716ff129c0a0b15029a034f2aa9606e0a83952645e8e34d7a339d88c06241"
+      "sha256": "8482a4999cd5264cf8d9269103fb74dab25e6f345eb1dce0107918ddb8d385ae"
     },
     {
       "path": "library/ui/components/Panel/Panel.module.css",
