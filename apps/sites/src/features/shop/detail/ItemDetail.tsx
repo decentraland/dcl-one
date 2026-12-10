@@ -1089,7 +1089,8 @@ export default function ItemDetail() {
           title={rail.isCollectionOnly ? t("itemDetail.moreFromCollection") : t("itemDetail.youMightAlsoLike")}
           items={rail.items}
           source="related"
-          viewAllTo={rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : undefined}
+          // Figma shop-carousel's View all: the collection, or for related items the catalogue at the item's category.
+          viewAllTo={rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : (categoryHref(current) ?? undefined)}
           testId="detail-rail"
           variant="collection"
           className="shop-pdp__rail"
