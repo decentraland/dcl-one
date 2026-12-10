@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { DEFAULT_REALM } from '@hud-host'
 import { Minimap } from '../../features/minimap/Minimap'
-import { fakeSession, renderSettled } from '../harness'
+import { UiSoundRoot } from '../../features/sound/UiSoundRoot'
+import { fakeSession, renderSettled, soundsPlayed } from '../harness'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
 import { navigation } from '@explorer-core/features/map/navigation'
 import { mapPins } from '@explorer-core/features/map/mapPins'
@@ -89,6 +90,23 @@ describe('minimap header', () => {
   it('shows no restrictions icon where the scene turns nothing off', async () => {
     await renderMinimap('Genesis Plaza')
     expect(screen.queryByRole('img', { name: /Scene restrictions/ })).toBeNull()
+  })
+})
+
+describe('minimap sounds', () => {
+  it("its map highlights and clicks with the map's sounds", async () => {
+    const session = fakeSession()
+    await renderSettled(
+      <UiSoundRoot play={session.playSound}>
+        <Minimap minimap={session.minimap} map={session.map} sceneTitle="Genesis Plaza" setEngineViewport={vi.fn()} />
+      </UiSoundRoot>
+    )
+    const map = screen.getByRole('button', { name: 'Open map' })
+    soundsPlayed(session)
+    fireEvent.pointerOver(map)
+    expect(soundsPlayed(session)).toEqual(['mapHover'])
+    fireEvent.click(map)
+    expect(soundsPlayed(session)).toEqual(['mapClick'])
   })
 })
 

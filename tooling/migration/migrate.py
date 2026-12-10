@@ -11,6 +11,7 @@ import contextlib
 import csv
 import dataclasses
 import datetime
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import tomllib
 import urllib.parse
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -302,10 +304,19 @@ class Step:
     whole: bool = False
     allow_empty: bool = False
     requires: str | None = None
+    preserve_worlds: tuple[str, ...] = ()
+    community_ids: tuple[str, ...] = ()
 
     @property
     def cursor(self):
         return ([self.watermark] if self.watermark else []) + self.key
+
+    @property
+    def checkpoint_name(self):
+        if not self.preserve_worlds and not self.community_ids:
+            return self.name
+        scope = json.dumps([self.preserve_worlds, self.community_ids]).encode()
+        return f'{self.name}@{hashlib.sha256(scope).hexdigest()[:16]}'
 
 
 @dataclasses.dataclass
@@ -764,6 +775,22 @@ def without_missing_source(step, source_url):
     return step if present.strip() == 't' else dataclasses.replace(step, extract=None)
 
 
+PRESERVED_WORLD_COLUMNS = {
+    ('places', 'place'): 'world_name',
+    ('places', 'world_scene_place'): 'world_name',
+    ('worlds-content-server', 'world'): 'name',
+    ('worlds-content-server', 'world_scene'): 'world_name',
+    ('worlds-content-server', 'world_scene_place'): 'world_name',
+    ('worlds-content-server', 'world_permission'): 'world_name',
+}
+SCOPED_COMMUNITY_COLUMNS = {
+    'communities': 'id',
+    'community_bans': 'community_id',
+    'community_members': 'community_id',
+    'community_places': 'community_id',
+}
+
+
 def extract_sql(step, walk_since, cursor, flagged=True):
     """The walk's one COPY: every row from `cursor` on, in cursor order, in a single snapshot. Text
     format keeps one row per line (newlines in values are escaped), so batches split on lines.
@@ -775,6 +802,14 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     extract = extract_text(step)
     cols = ', '.join(f'e.{ident(c)}' for c, _ in step.columns)
     conditions = []
+    if step.preserve_worlds:
+        column = ident(PRESERVED_WORLD_COLUMNS[step.source, step.name])
+        names = ', '.join(literal(name) for name in step.preserve_worlds)
+        conditions.append(f'NOT coalesce(lower(btrim(e.{column})) IN ({names}), false)')
+    if step.community_ids:
+        column = ident(SCOPED_COMMUNITY_COLUMNS[step.name])
+        communities = ', '.join(literal(community) for community in step.community_ids)
+        conditions.append(f'e.{column} IN ({communities})')
     order = ', '.join(f'e.{ident(c)}' for c in step.cursor)
     key = f'ROW({order})' if len(step.cursor) > 1 else order
     at_cursor = 'false'
@@ -1103,6 +1138,12 @@ def step_vars(step, dry_run):
         variables.append(f'\\set camera_api_url {literal(camera_api_url())}')
     if step.source == 'builder-server' and step.name == 'collection':
         variables.append(f'\\set forum_url {literal(forum_url())}')
+    if (step.source, step.name) == ('worlds-content-server', 'world_permission'):
+        value = literal(json.dumps(step.preserve_worlds))
+        variables.append(f"SELECT set_config('dcl_migration.preserve_worlds', {value}, false) \\g /dev/null")
+    if (step.source, step.name) == ('social-service-ea', 'community_members'):
+        value = literal(json.dumps(step.community_ids) if step.community_ids else '')
+        variables.append(f"SELECT set_config('dcl_migration.community_ids', {value}, false) \\g /dev/null")
     return variables
 
 
@@ -1124,7 +1165,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
     defs = ', '.join(f'{ident(c)} {t}' for c, t in step.columns)
     col_list = ', '.join(ident(c) for c, _ in step.columns)
     last_cursor = ', '.join(f'{ident(c)}::text' for c in step.cursor)
-    src, name = literal(step.source), literal(step.name)
+    src, name = literal(step.source), literal(step.checkpoint_name)
     lines = ['\\set ON_ERROR_STOP 1', *step_vars(step, dry), "\\set batch_cursor ''", 'BEGIN;']
     if dry:
         lines.append(CHECKPOINT_DDL)
@@ -1136,7 +1177,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
                  f' AND cursor IS NOT DISTINCT FROM {cursor}'
                  f' AND walk_started_at = {literal(expected[1])}::timestamptz)')
     lines += [
-        f"SELECT pg_advisory_xact_lock(hashtextextended('dcl_migration:' || {src} || ':' || {name}, 0)) \\g /dev/null",
+        f"SELECT pg_advisory_xact_lock(hashtextextended('dcl_migration:' || {src} || ':' || {literal(step.name)}, 0)) \\g /dev/null",
         'DO $guard$ BEGIN\n'
         f'  IF NOT {found.format(src, name)} THEN\n'
         f"    RAISE EXCEPTION 'checkpoint of %/% changed under this run; is another run active?', {src}, {name};\n"
@@ -1166,7 +1207,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
 
 def checkpoint_upsert(step, walk, batch_size, first_batch):
     """Records the batch staged in `stage` (its last cursor is :'batch_cursor')."""
-    src, name = literal(step.source), literal(step.name)
+    src, name = literal(step.source), literal(step.checkpoint_name)
     since = f'{literal(walk.since)}::timestamptz' if walk.since else 'NULL'
     started = f'{literal(walk.started_at)}::timestamptz'
     prior = literal(json.dumps(walk.cursor)) + '::jsonb' if walk.cursor is not None else 'NULL'
@@ -1412,17 +1453,38 @@ def cmd_check(args, sources):
     return 1 if failures else 0
 
 
-def validate_worlds_blocked_names(path):
-    if path is None:
-        raise MigrationError('worlds-content-server requires --worlds-blocked-names: export BLOCKED_WORLD_NAMES as a JSON array (including [] when empty)')
+def read_world_name_export(path, option):
     try:
         names = json.loads(Path(path).read_text())
     except (OSError, ValueError) as error:
-        raise MigrationError(f'cannot read world blocked-name export: {error}') from error
-    if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
-        raise MigrationError('world blocked-name export must be a JSON array of strings')
-    if names:
-        raise MigrationError('nonempty BLOCKED_WORLD_NAMES cannot yet be migrated with exact-name semantics; resolve the target blocking policy before cutover')
+        raise MigrationError(f'cannot read {option} export: {error}') from error
+    if not isinstance(names, list) or any(not isinstance(name, str) or ',' in name for name in names):
+        raise MigrationError(f'{option} must be a JSON array with one world name per entry')
+    return {name.strip().lower() for name in names if name.strip()}
+
+
+def validate_worlds_blocked_names(source_path, target_path=None):
+    if source_path is None:
+        raise MigrationError('worlds-content-server requires --worlds-blocked-names: export BLOCKED_WORLD_NAMES as a JSON array (including [] when empty)')
+    source = read_world_name_export(source_path, '--worlds-blocked-names')
+    if target_path is None:
+        if source:
+            raise MigrationError('a nonempty source BLOCKED_WORLD_NAMES requires --target-worlds-blocked-names from the running target')
+        return
+    target = read_world_name_export(target_path, '--target-worlds-blocked-names')
+    missing = source - target
+    if missing:
+        raise MigrationError(f'target BLOCKED_WORLD_NAMES omits {len(missing)} source exact-name blocks; configure the target before importing')
+
+
+def read_community_ids(path):
+    try:
+        values = json.loads(path.read_text())
+        if not isinstance(values, list) or not values or any(not isinstance(value, str) for value in values):
+            raise ValueError('expected a nonempty JSON array of UUIDs')
+        return tuple(sorted({str(uuid.UUID(value)) for value in values}))
+    except (OSError, ValueError) as error:
+        raise MigrationError('--community-ids requires a nonempty JSON array of valid community UUIDs') from error
 
 
 def completed(source, checkpoints):
@@ -1453,7 +1515,17 @@ def cmd_run(args, sources):
               flush=True)
     if any(source.name == 'worlds-content-server' and os.environ.get(source.database_env)
            for source in selected):
-        validate_worlds_blocked_names(args.worlds_blocked_names)
+        validate_worlds_blocked_names(args.worlds_blocked_names, args.target_worlds_blocked_names)
+    preserve_worlds = ()
+    if args.worlds_preserve_target_names is not None:
+        preserve_worlds = tuple(sorted(read_world_name_export(args.worlds_preserve_target_names,
+                                                             '--worlds-preserve-target-names')))
+    community_ids = ()
+    if args.community_ids is not None:
+        social = next((src for src in selected if src.name == 'social-service-ea'), None)
+        if social is None or any(step.name not in SCOPED_COMMUNITY_COLUMNS for step in social.steps):
+            raise MigrationError('--community-ids requires explicit community steps from social-service-ea')
+        community_ids = read_community_ids(args.community_ids)
     timeouts = Timeouts(int(args.lock_timeout.total_seconds() * 1000),
                         int(args.statement_timeout.total_seconds() * 1000))
     for source in selected:
@@ -1470,6 +1542,14 @@ def cmd_run(args, sources):
     if not args.dry_run:
         ensure_checkpoint_table(target_url)
     checkpoints = read_checkpoints(target_url)
+    if args.worlds_preserve_target_names is None and any(
+        (source.name, step.name) in PRESERVED_WORLD_COLUMNS
+        for source in selected if os.environ.get(source.database_env) for step in source.steps
+    ) and any(
+        '@' in step and (source, step.split('@', 1)[0]) in PRESERVED_WORLD_COLUMNS
+        for source, step in checkpoints
+    ):
+        raise MigrationError('target has a scoped Places or Worlds checkpoint; pass --worlds-preserve-target-names')
     log = lambda line: print(line, flush=True)  # noqa: E731
     plans, running = [], set()
     for source in selected:
@@ -1483,7 +1563,11 @@ def cmd_run(args, sources):
         running.add(source.name)
         source_url = database_url(source.database_env)
         for step in source.steps:
-            walk = plan_walk(step, checkpoints.get((source.name, step.name)), since=since,
+            if preserve_worlds and (step.source, step.name) in PRESERVED_WORLD_COLUMNS:
+                step = dataclasses.replace(step, preserve_worlds=preserve_worlds)
+            if community_ids and source.name == 'social-service-ea':
+                step = dataclasses.replace(step, community_ids=community_ids)
+            walk = plan_walk(step, checkpoints.get((source.name, step.checkpoint_name)), since=since,
                              since_last=args.since == 'last', overlap=args.overlap, restart=args.restart)
             plans.append((step, source_url, walk))
     # Sources whose loaded rows name blobs end with the --verify check: a store GC'd or copied
@@ -1493,10 +1577,15 @@ def cmd_run(args, sources):
     store = None
     if verify and (not args.dry_run or any(step.source == CAMERA for step, _, _ in plans)):
         store = content_store(args)
+    if 'shop-server' in verify and not args.dry_run:
+        log('shop-server: checking pictures before any import step commits')
+        if verify_shop_pictures(store, target_url, log):
+            raise MigrationError('shop-server: missing or corrupt pictures; re-run `blobs shop-server` '
+                                 'before importing (no import steps were run)')
     if args.dry_run:
         for step, source_url, walk in plans:
             if step.source == CAMERA:
-                run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.name)),
+                run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.checkpoint_name)),
                          batch_size=args.batch_size, log=log, store=store, dry=True, work_dir=args.work_dir, timeouts=timeouts)
         other = [plan for plan in plans if plan[0].source != CAMERA]
         if other or not plans:
@@ -1510,7 +1599,7 @@ def cmd_run(args, sources):
                 log(f'{current}:')
             log(f'  {step.name}: {walk.reason}')
             rows, writes = run_step(step, source_url, target_url, walk,
-                                    checkpoints.get((step.source, step.name)), batch_size=args.batch_size, log=log,
+                                    checkpoints.get((step.source, step.checkpoint_name)), batch_size=args.batch_size, log=log,
                                     store=store, work_dir=args.work_dir, timeouts=timeouts)
             log(f'  {step.name}: done, {rows} rows in this walk; {writes}')
         for name in verify:
@@ -1518,8 +1607,11 @@ def cmd_run(args, sources):
                 continue  # Each bounded Camera batch was hash-verified before publication.
             log(f'{name}: checking that the store holds every imported blob')
             # Objects upstream itself lost are served as missing, as upstream did.
-            if verify_blobs(name, store, target_url, log, recorded_missing(name, target_url)):
-                raise MigrationError(f'{name}: imported rows name blobs missing from {store.contents};'
+            failed = (verify_shop_pictures(store, target_url, log) if name == 'shop-server' else
+                      verify_blobs(name, store, target_url, log, recorded_missing(name, target_url)))
+            if failed:
+                problem = 'missing or corrupt' if name == 'shop-server' else 'missing'
+                raise MigrationError(f'{name}: imported rows name blobs {problem} from {store.contents};'
                                      ' re-run `blobs` (and never run the storage GC between `blobs` and `run`)')
     return 0
 
@@ -1529,15 +1621,16 @@ def cmd_status(args, sources):
     checkpoints = read_checkpoints(target_url)
     for source in ordered(sources, args.sources or ['all']):
         for step in source.steps:
-            cp = checkpoints.get((source.name, step.name))
-            if cp is None:
+            matching = [(name, cp) for (src, name), cp in checkpoints.items()
+                        if src == source.name and (name == step.name or name.startswith(step.name + '@'))]
+            if not matching:
                 print(f'{source.name}/{step.name}: never run')
-                continue
-            state = f'complete at {cp.completed_at}' if cp.completed_at else 'interrupted'
-            since = f', since {cp.since}' if cp.since else ''
-            print(f'{source.name}/{step.name}: {state}; walk started {cp.walk_started_at}{since},'
-                  f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
-                  f' cursor {json.dumps(cp.cursor)}')
+            for name, cp in sorted(matching):
+                state = f'complete at {cp.completed_at}' if cp.completed_at else 'interrupted'
+                since = f', since {cp.since}' if cp.since else ''
+                print(f'{source.name}/{name}: {state}; walk started {cp.walk_started_at}{since},'
+                      f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
+                      f' cursor {json.dumps(cp.cursor)}')
     return 0
 
 
@@ -1563,6 +1656,12 @@ def load_blobs_module():
 # blobs (a `run` of one of them ends with the --verify check). Output is hex-encoded so a key
 # holding a line or field separator stays one value.
 BLOB_SETS = {
+    'shop-server': {
+        'target': "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), encode(convert_to(blob_cid, 'UTF8'), 'hex') "
+                  "FROM shop.outfit_thumbnails UNION SELECT encode(convert_to(object_key, 'UTF8'), 'hex'), "
+                  "encode(convert_to(hash, 'UTF8'), 'hex') FROM dcl_migration.blob_inventory WHERE source = 'shop-server'",
+        'steps': {'outfit_thumbnail', 'outfit'},
+    },
     CAMERA: {
         'target': "SELECT encode(convert_to(id::text, 'UTF8'), 'hex'), encode(convert_to(h, 'UTF8'), 'hex') "
                   "FROM camera_reel.images CROSS JOIN LATERAL (VALUES (image_hash), (thumbnail_hash)) b(h)",
@@ -1919,9 +2018,114 @@ def cmd_event_posters(args):
                or (counts['missing'] > 0 and not args.allow_missing))
 
 
+SHOP_PICTURE_BATCH_ROWS = 16  # At most 16 MiB of picture bytes before hex encoding.
+
+
+def verify_shop_pictures(store, target_url, log):
+    try:
+        return verify_blobs('shop-server', store, target_url, log)
+    except (OSError, ValueError) as e:
+        raise MigrationError(f'shop-server: cannot verify picture files: {e}') from e
+
+
+def cmd_shop_pictures(args, sources):
+    """Walk immutable thumbnail metadata; fetch only pictures not confirmed in the store."""
+    if (args.from_dir or args.from_s3 or args.from_url or args.allow_missing or args.retry_missing
+            or args.skip_probe or args.max_missing != 1.0 or args.max_missing_count != 10
+            or args.workers != 8 or args.s3_prefix):
+        raise MigrationError('Shop pictures accept only --to or --content-dir, --verify and --refresh; '
+                             'pictures are read from SHOP_SERVER_DATABASE_URL')
+    target_url = database_url(args.target_env)
+    blobs = load_blobs_module()
+    store = content_store(args, blobs)
+    if args.verify and args.refresh:
+        raise MigrationError('Shop pictures: --verify and --refresh cannot be combined')
+    log = lambda line: print(line, flush=True)  # noqa: E731
+    if args.verify:
+        return verify_shop_pictures(store, target_url, log)
+    ensure_checkpoint_table(target_url)
+    source_url = database_url(sources['shop-server'].database_env)
+    cursor = None
+    counts = {'copied': 0, 'present': 0}
+    while True:
+        stored = []
+        key = '<unreadable key>'
+        try:
+            predicate = '' if cursor is None else f'WHERE hash > {literal(cursor)}'
+            rows = psql(source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size "
+                        f'FROM outfit_thumbnails {predicate} ORDER BY hash LIMIT {SHOP_PICTURE_BATCH_ROWS};\n',
+                        read_only=True).splitlines()
+            if not rows:
+                break
+            metadata = [(bytes.fromhex(k).decode(), n) for k, n in (row.split('\t') for row in rows)]
+            keys = ', '.join(literal(k) for k, _ in metadata)
+            inventory = {k: (cid, n) for k, cid, n in hex_rows(psql(
+                target_url, "SELECT encode(convert_to(object_key, 'UTF8'), 'hex'), "
+                            "encode(convert_to(hash, 'UTF8'), 'hex'), encode(convert_to(size::text, 'UTF8'), 'hex') "
+                            f"FROM dcl_migration.blob_inventory WHERE source = 'shop-server' AND object_key IN ({keys});\n",
+                read_only=True), 3)}
+            held = {}
+            for key, size in metadata:
+                entry = inventory.get(key)
+                if (not args.refresh and re.fullmatch(r'[0-9a-f]{64}', key) and entry
+                        and entry[1] == size and size.isdecimal() and 1 <= int(size) <= 1048576
+                        and blobs.is_canonical_cid(entry[0]) and store.intact(entry[0]) == int(size)):
+                    held[key] = entry[0]
+            needed = [k for k, _ in metadata if k not in held]
+            payloads = {}
+            if needed:
+                wanted = ', '.join(literal(k) for k in needed)
+                # Oversized bytea values never cross the connection, even with false size metadata.
+                payloads = {k: (n, actual, data) for k, n, actual, data in (
+                    row.split('\t') for row in psql(
+                        source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size, octet_length(bytes), "
+                                    "CASE WHEN octet_length(bytes) BETWEEN 1 AND 1048576 THEN encode(bytes, 'hex') ELSE '' END "
+                                    f'FROM outfit_thumbnails WHERE hash IN ({wanted});\n', read_only=True).splitlines())}
+            for key, size in metadata:
+                if key in held:
+                    cid, status = held[key], 'present'
+                else:
+                    raw = payloads.get(key.encode().hex())
+                    if raw is None:
+                        raise MigrationError(f'shop-server: thumbnail {key[:80]!r}: source row disappeared; stop writers and retry')
+                    size, actual, data_hex = raw
+                    data = bytes.fromhex(data_hex)
+                    if (not re.fullmatch(r'[0-9a-f]{64}', key) or not data or not size.isdecimal()
+                            or len(data) != int(size) or hashlib.sha256(data).hexdigest() != key):
+                        label = repr(key[:80]) + ('...' if len(key) > 80 else '')
+                        raise MigrationError(f'shop-server: thumbnail {label}: declared size {size}, '
+                                             f'actual size {actual}; bytes do not match their SHA-256 or size '
+                                             '(or exceed 1 MiB); copy stopped')
+                    cid = blobs.hash_bytes_v1(data)
+                    status = blobs._store_bytes(store, cid, data)
+                if status == 'present':
+                    # Renew the GC orphan grace without rewriting already confirmed picture bytes.
+                    os.utime(store.path(cid), None, follow_symlinks=False)
+                stored.append((key, cid, int(size)))
+                counts[status] += 1
+                cursor = key
+        except (MigrationError, OSError, ValueError) as e:
+            # Preserve the original failure even when checkpointing the durable prefix also fails.
+            try:
+                record_blobs(target_url, 'shop-server', stored, [])
+            except (MigrationError, OSError) as inventory_error:
+                log(f'shop-server: could not record completed pictures: {inventory_error}')
+            if isinstance(e, MigrationError):
+                raise
+            raise MigrationError(f'shop-server: thumbnail {key[:80]!r}: copy failed: {e}') from e
+        try:
+            record_blobs(target_url, 'shop-server', stored, [])
+        except OSError as e:
+            raise MigrationError(f'shop-server: cannot record completed pictures: {e}') from e
+    log(f'shop-server: copied {counts["copied"]}, already there {counts["present"]}')
+    return verify_shop_pictures(store, target_url, log)
+
+
 def cmd_blobs(args, sources):
     if getattr(args, 'object_metadata', None) and args.source != CAMERA:
         raise MigrationError('--object-metadata applies only to Camera snapshot objects')
+    if args.source == 'shop-server':
+        return cmd_shop_pictures(args, sources)
     if args.source == CAMERA and not args.verify:
         return cmd_camera_blobs(args, sources)
     if args.source == 'badges':
@@ -2098,8 +2302,7 @@ def recorded_missing(source, target_url):
 
 
 def verify_blobs(source, store, target_url, log, skip=frozenset()):
-    """Lists every imported row whose blobs the store lacks, but for the keys in `skip`; existence
-    only, the copy hashed them."""
+    """Check imported blob references, excluding `skip`; Shop and Camera also rehash files."""
     if source == CAMERA:
         # Do not retain an unbounded target reference set in client memory.
         with tempfile.TemporaryDirectory(prefix='dcl-camera-verify-') as tmp:
@@ -2118,16 +2321,17 @@ def verify_blobs(source, store, target_url, log, skip=frozenset()):
             log(f'{source}: {checked} references checked, {missing} missing or corrupt')
             return int(missing > 0)
     lacking, checked = {}, {}
-    for owner, key in hex_rows(psql(target_url, BLOB_SETS[source]['target'] + ';\n'), 2):
+    for owner, key in hex_rows(psql(target_url, BLOB_SETS[source]['target'] + ';\n', read_only=True), 2):
         if key in skip:
             continue
         if key not in checked:
-            checked[key] = store.has(key)
+            checked[key] = store.intact(key) is not None if source == 'shop-server' else store.has(key)
         if not checked[key]:
             lacking.setdefault(owner, []).append(key)
+    problem = "missing or corrupt" if source == 'shop-server' else "missing"
     for owner, keys in lacking.items():
-        log(f'{owner}: {len(keys)} missing: {", ".join(keys[:5])}{" ..." if len(keys) > 5 else ""}')
-    log(f'{source}: {len(checked)} blobs checked in {store.contents}, {len(lacking)} rows with missing blobs')
+        log(f'{owner}: {len(keys)} {problem}: {", ".join(keys[:5])}{" ..." if len(keys) > 5 else ""}')
+    log(f'{source}: {len(checked)} blobs checked in {store.contents}, {len(lacking)} rows with {problem} blobs')
     return 1 if lacking else 0
 
 
@@ -2314,7 +2518,13 @@ def parser():
     status.add_argument('sources', nargs='*')
     run = sub.add_parser('run', help='migrate sources (`all` excludes credits, shop and marketplace)')
     run.add_argument('sources', nargs='+')
-    run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of source BLOCKED_WORLD_NAMES; currently only an empty list is supported')
+    run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of the source BLOCKED_WORLD_NAMES')
+    run.add_argument('--target-worlds-blocked-names', type=Path,
+                     help='JSON export of the effective target BLOCKED_WORLD_NAMES; required when the source list is nonempty')
+    run.add_argument('--worlds-preserve-target-names', type=Path,
+                     help='JSON array of Worlds whose target settings, scenes, permissions and Places rows should be kept')
+    run.add_argument('--community-ids', type=Path,
+                     help='JSON array of community UUIDs for selected communities, community_bans, community_members and community_places steps')
     run.add_argument('--dry-run', action='store_true', help='load every batch, then roll it back')
     run.add_argument('--step', action='append', help='only this step (repeatable)')
     run.add_argument('--since', help="ISO 8601 timestamp, or 'last'")
@@ -2351,7 +2561,7 @@ def parser():
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'
                                           ' (default: its production one)')
     blobs.add_argument('--refresh', action='store_true',
-                       help='badges: copy every texture again, also those already in the directory')
+                       help='badges: copy every texture again; shop-server: recheck every source picture, including confirmed ones')
     blobs.add_argument('--from-s3', metavar='BUCKET', help='upstream S3 bucket (needs boto3)')
     blobs.add_argument('--s3-prefix', default='', help=argparse.SUPPRESS)
     blobs.add_argument('--workers', type=int, default=8)

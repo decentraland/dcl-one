@@ -83,11 +83,11 @@ required-features = ["react-hud-cef"]
 [profile.release]
 codegen-units = 1
 
-# Test Suite builds: release settings (no debug assertions or overflow checks), workspace crates at opt-level 1.
+# Test Suite builds: release settings (no debug assertions or overflow checks), workspace crates unoptimized while dependencies keep opt-level 3.
 [profile.ci-test]
 inherits = "release"
 codegen-units = 16
-opt-level = 1
+opt-level = 0
 
 [profile.ci-test.package."*"]
 opt-level = 3
@@ -117,7 +117,10 @@ members = [
   "local-harness/benchmark",
   "local-harness/presence/harness-util",
 ]
-exclude = ["../../../library/vendor/rusty_enet", "vendor/basisu"]
+exclude = [
+  "../../../library/vendor/rusty_enet",
+  "../../../library/vendor/basisu",
+]
 
 [workspace.dependencies]
 analytics = { path = "crates/analytics" }
@@ -235,7 +238,9 @@ rusty_enet = { path = "../../../library/vendor/rusty_enet", version = "0.4.0" }
 # Basis Universal transcoder for KTX2 (KHR_texture_basisu) textures: pure Rust, so native and web
 # share it. Vendored with local patches that bound sizes read from untrusted files; provenance
 # and the patches live beside it.
-basisu = { path = "vendor/basisu", version = "=0.1.0" }
+basisu = { path = "../../../library/vendor/basisu", version = "=0.1.0" }
+# Satellite map tile paths and their KTX2 to JPEG conversion, shared with the catalyst node.
+dcl-satellite-tiles = { path = "../../../library/dcl-satellite-tiles" }
 # Zstandard decoding of KTX2 levels; the same version and features the vendored basisu uses.
 ruzstd = { version = "0.9.1", default-features = false }
 # enables naga_oil function overrides on non-`virtual` bevy_pbr functions (e.g.

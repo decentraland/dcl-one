@@ -32,20 +32,17 @@ export type FilterSectionProps = {
   summary?: string
   /** Ends the section with the filter-section's divider (Transparencies/White 20). */
   divider?: boolean
-  /**
-   * Starts the title, and the closed summary, at the content's edge instead of space/12 in, as Figma's filter-price
-   * sets its title over the price range's fields. The chevron keeps its space/12 from the right.
-   */
-  flush?: boolean
   /** The header button's test id. */
   testId?: string
   children: ReactNode
 }
 
 /**
- * Figma's `filter-section`: a body/sm-strong header button (space/8 by space/12 insets at radius/sm, bg/hover under
- * the pointer) with a 16px chevron, down while closed and up while open, and its content space/8 under it. The
- * header names the content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
+ * Figma's `filter-section`: a body/sm-strong header button (space/8 insets, radius/sm, bg/hover under the pointer)
+ * with a 16px chevron, down while closed and up while open, and its content space/8 under it. Every section starts its
+ * title, and its closed summary, at the content's edge, as Figma's filter-price does over the price range's fields and
+ * the Shop's filters do on decentraland.org; the chevron keeps its space/12 from the right. The header names the
+ * content it controls (`aria-expanded`, `aria-controls`); closed content is inert, so Tab skips it.
  */
 export function FilterSection({
   title,
@@ -53,14 +50,13 @@ export function FilterSection({
   onToggle,
   summary,
   divider = false,
-  flush = false,
   testId,
   children
 }: FilterSectionProps) {
   const id = useId()
   return (
     <>
-      <section className={styles.section} data-flush={flush || undefined}>
+      <section className={styles.section}>
         <button
           type="button"
           className={styles.head}
@@ -84,8 +80,10 @@ export function FilterSection({
 
 export type FilterSwitchRowProps = {
   icon?: ReactNode
-  /** The row's text and the switch's accessible name. */
+  /** The row's text, and the switch's accessible name unless `switchLabel` gives one. */
   label: string
+  /** The switch's accessible name when it says more than the row's text ("Only NAMEs on sale" on an On Sale row). */
+  switchLabel?: string
   /** Shows the label in capitals, as the design writes SMART; its accessible name keeps the label as given. */
   upper?: boolean
   checked: boolean
@@ -94,7 +92,7 @@ export type FilterSwitchRowProps = {
 }
 
 /** A bold/menu-item row with a trailing sm switch (28x18): an on/off filter such as On Sale or SMART. */
-export function FilterSwitchRow({ icon, label, upper = false, checked, onChange, testId }: FilterSwitchRowProps) {
+export function FilterSwitchRow({ icon, label, switchLabel, upper = false, checked, onChange, testId }: FilterSwitchRowProps) {
   return (
     <div className={styles.switchRow}>
       {icon}
@@ -104,7 +102,7 @@ export function FilterSwitchRow({ icon, label, upper = false, checked, onChange,
       <Switch
         appearance="hud"
         className={styles.switch}
-        label={label}
+        label={switchLabel ?? label}
         labelHidden
         checked={checked}
         onCheckedChange={onChange}
@@ -131,10 +129,11 @@ export type ShopFiltersSheetProps = Pick<ModalProps, 'open' | 'onClose' | 'close
  * radius/lg top corners, its title and close button) with one full-width action under them. The title and the
  * action stay in place while the filters between them scroll.
  */
-export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, children, ...modal }: ShopFiltersSheetProps) {
+export function ShopFiltersSheet({ title, actionLabel, onAction, onClose, children, className, ...modal }: ShopFiltersSheetProps) {
   return (
     <Modal
       {...modal}
+      className={[styles.sheet, className].filter(Boolean).join(' ')}
       layout="sheet"
       title={title}
       onClose={onClose}
