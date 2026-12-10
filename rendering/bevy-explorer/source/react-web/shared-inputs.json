@@ -13029,7 +13029,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/scripts/shared-inputs.mjs",
-      "sha256": "bfcbdae12a8da5d6632e351e77ea201bf61a2b86e143b2b3fcabd213fd6a3d96"
+      "sha256": "a0fb6d1f0f5a5cdc3b7fbca10bbc81e3caa0d90f62c2a0760ada4ef147907fdb"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/App.tsx",

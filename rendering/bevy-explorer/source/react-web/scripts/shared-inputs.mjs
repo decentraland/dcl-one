@@ -239,12 +239,14 @@ function indexLfsPointers(root, files) {
   let offset = 0
   for (let index = 0; index < oids.length; index++) {
     const nl = batchOut.indexOf(10, offset)
-    if (nl === -1) break
+    if (nl === -1) throw Error('Truncated git cat-file output for shared inputs')
     const header = batchOut.subarray(offset, nl).toString('utf8')
     const [oid, type, sizeStr] = header.split(' ')
     offset = nl + 1
-    if (type !== 'blob') continue
     const size = Number(sizeStr)
+    if (oid !== oids[index] || type !== 'blob' || !Number.isInteger(size) || size < 0 || offset + size > batchOut.length) {
+      throw Error('Unreadable index blob for shared input: ' + oids[index])
+    }
     if (size >= LFS_PREFIX.length && batchOut.subarray(offset, offset + LFS_PREFIX.length).equals(LFS_PREFIX)) {
       const content = batchOut.subarray(offset, offset + size).toString('utf8')
       for (const file of blobToFiles.get(oid) ?? []) pointers.set(file, content)

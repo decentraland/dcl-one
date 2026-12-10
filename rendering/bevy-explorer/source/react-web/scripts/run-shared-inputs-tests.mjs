@@ -31,8 +31,8 @@ if (extraArgs.length > 0) {
   // eslint-disable-next-line no-control-regex
   const stripAnsi = (text) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
   const countOf = (text, label) => {
-    const match = new RegExp(`^ℹ ${label} (\\d+)$`, 'm').exec(text)
-    return match ? Number(match[1]) : 0
+    const matches = [...text.matchAll(new RegExp(`^ℹ ${label} (\\d+)$`, 'gm'))]
+    return matches.length > 0 ? Number(matches[matches.length - 1][1]) : 0
   }
 
   const runShard = (part) =>
@@ -46,7 +46,7 @@ if (extraArgs.length > 0) {
         UV_THREADPOOL_SIZE: '2'
       }
       delete env.FORCE_COLOR
-      const child = spawn(process.execPath, ['--test', testFile], {
+      const child = spawn(process.execPath, ['--test', '--test-reporter=spec', testFile], {
         env,
         stdio: ['ignore', 'pipe', 'pipe']
       })
