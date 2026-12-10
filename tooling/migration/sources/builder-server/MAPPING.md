@@ -340,9 +340,14 @@ upstream whatever changed between rehearsals; start over earlier too
 whenever a run leaves rows out with no duplicate upstream. Start over only
 while creator writes have stayed closed since the first run, and don't run
 the node's storage GC until the run that follows has finished: the copied
-blobs are unreferenced in between. The run's final check lists any file a GC
-removed from the item-files tree; after a GC in that gap, delete the `builder-server`
-rows of `dcl_migration.blob_inventory` and copy the blobs again.
+blobs are unreferenced in between. Each `item_content` batch takes the GC's
+shared lock and stops on a file it would reference that is gone or of another
+size, and the run's final check lists any file a GC removed from the item-files
+tree; after a GC in that gap, delete the `builder-server` rows of
+`dcl_migration.blob_inventory` and copy the blobs again. A rerun of `blobs
+builder-server` restarts the age of the files it already holds, so the GC's
+one-hour grace counts from the last copy; it must run as the uid that owns the
+tree (on an S3 Files access point, any uid: the access point sets the owner).
 
 ```sh
 psql "$TARGET_DATABASE_URL" -X -f tooling/migration/sources/builder-server/start_over.sql
