@@ -76,7 +76,11 @@ export function CampaignBanner({
   className,
   testId = 'campaign-banner'
 }: CampaignBannerProps) {
-  const style = background && HEX.test(background) ? ({ '--campaign-bg': background } as CSSProperties) : undefined
+  const vars: Record<string, string> = {}
+  if (background && HEX.test(background)) vars['--campaign-bg'] = background
+  // The web hero's sides past the art's own width are a blurred copy of it (CampaignBanner.module.css).
+  if (variant === 'web') vars['--campaign-art'] = `url(${JSON.stringify(art.desktop)})`
+  const style = Object.keys(vars).length > 0 ? (vars as CSSProperties) : undefined
   return (
     <section
       className={[styles.banner, className].filter(Boolean).join(' ')}

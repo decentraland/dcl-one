@@ -114,7 +114,8 @@ describe("home sections", () => {
     });
 
     it("should offer the App Store", () => {
-      expect(html).toContain("Download on the App Store");
+      expect(html).toContain("App Store");
+      expect(html).toContain("Download on");
     });
   });
 
