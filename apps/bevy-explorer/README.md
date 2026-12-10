@@ -392,6 +392,24 @@ production's. Exit codes: 0 when everything was measured and no tolerance given 
 usage error, a failed fetch or render, or a picture that is missing, malformed or the wrong size.
 `--ignore p1/face` measures a picture without gating it. Its tests run with the rest of `tooling/tests`.
 
+## Wearable validator pictures
+
+`item_render`, a bin of the same feature as `avatar_render`, draws a wearable or an emote that exists only as
+local files: worn by a bare base avatar or on its own with the camera fitted to it, at several yaws, held in a
+pose or sampled along an emote, to transparent PNGs. The wearable validator runs it with `--serve --out <dir>`,
+one JSON job per stdin line and one JSON result per job on stdout; the job and result formats and the exit
+codes are in the bin's module documentation (`rendering/bevy-explorer/source/src/bin/item_render.rs`). It takes
+the base avatars from `--realm` or `DCL_PEER_BASE`, one of which is required, and reads the item's files from
+disk only. Every frame advances its clock by 1/60 s, so the same job draws the same pictures on any machine.
+
+```sh
+cd rendering/bevy-explorer/source
+cargo build --no-default-features --features=avatar_render --bin item_render
+target/debug/item_render --job job.json --out /tmp/item-render --realm <catalyst root>
+```
+
+Its image is `.#image-item-render` (`infra/containers/item-render.nix`), drawing under lavapipe.
+
 ## Headless scene metrics
 
 The native scene runtime samples counters and memory after completed updates, at
