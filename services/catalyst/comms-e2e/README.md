@@ -289,6 +289,37 @@ they use and the shape of each answer:
 A player in the headless explorer cannot play an emote from the console, so the emote limits are
 tested at the wire by `pulse-refusal-codes`, not through the explorer.
 
+### What the LiveKit client says
+
+`harness-util join` takes line commands on standard input and prints one JSON object per line,
+each with an `event`. `src/livekit.rs` folds them into `LiveKitView`; `cargo test -p
+catalyst-comms-e2e` covers that parser.
+
+| Command | What the client does |
+|---|---|
+| `status` | Prints a `status` event: `state` and `participants`, each with its `tracks` |
+| `publish <JSON object>` | Sends an rfc4 `Packet.scene_driven_animation` to the whole room, as the explorer sends a scene-driven animation: lossy unless `"reliable": true`. The object holds `SceneDrivenAnimation` fields under their protocol names (`scene_hash`, `content_hash`, `speed`, `playback_time`, `transition_seconds`, `loop`, `sound_content_hashes`, `origin_address`, `idle`, `tilt_pitch`, `tilt_roll`, `sequence`); unset fields stay off the wire. Without `sequence` the packet takes the one after the last sent; without `origin_address`, the client's identity (`null` leaves it out). An empty `scene_hash` clears the animation. The explorer plays an animation only from a packet that has `speed` and both hashes, or `speed` and no hashes while it holds a pair from that player's earlier packet; it treats any other packet as a clear. An unknown field or a wrong type is an `error` event and sends nothing. `LiveKitJoin::publish` writes it. |
+| `leave`, or the end of input | Leaves the room and exits with code 0 |
+
+| Event | Fields |
+|---|---|
+| `connected` | `room`, `identity`, `sid`, `room_sid` |
+| `participant_connected`, `participant_disconnected` | `identity`, `sid` |
+| `track_published`, `track_unpublished`, `track_subscribed` | `identity`, `sid`, `kind`, `source` |
+| `connection_state` | `state` |
+| `reconnecting`, `reconnected` | none |
+| `published` | `wall_ms` (when the packet was handed to the data channel), `message`, `sequence`, `kind` (`lossy`, `reliable`), `bytes` |
+| `data` | A data packet received: `wall_ms` (when the client handled it, below), `identity` (sender, or null), `topic`, `kind`, `bytes`, `message` (the rfc4 message it decodes to, such as `scene_driven_animation` or `position`; null when it is not an rfc4 packet) and, for a scene-driven animation, `scene_driven_animation` with the fields that are set. `LiveKitView.data` keeps only scene-driven animations |
+| `disconnected` | `reason` |
+| `error` | `message` |
+
+`wall_ms` is milliseconds since the Unix epoch, to the microsecond, so the times of processes on
+one machine line up. The client stamps a `data` event when it handles the event, not when the
+packet arrives, so the stamp can trail the arrival. A `join` under a Pulse bot's wallet can play that player's scene-driven
+animation with any offset from the bot's Pulse messages. The explorer takes the animation only
+when `origin_address` matches the sender and `sequence` is above the last one it took from that
+player.
+
 ## Writing a scenario
 
 A scenario is an async function and a `static Scenario` naming it, its tags, what it needs and

@@ -1,6 +1,10 @@
 //! `harness-util join`: connect to a room, stay, and print what happens as one JSON object per
 //! line on standard output. Standard input carries line commands; its end leaves the room.
 //!
+//! Commands: `status` prints the room as seen now; `publish <JSON object>` sends a scene-driven
+//! animation packet as the explorer sends it (fields in [`crate::data::parse_publish`]) and
+//! prints `published`; `leave` leaves. Every data packet received is printed as a `data` event.
+//!
 //! The token never appears on the command line (it is read from an environment variable) and is
 //! never printed.
 
@@ -15,6 +19,8 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::DisconnectReason;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
+
+use crate::data::{self, Command};
 
 const SAMPLE_RATE: u32 = 48_000;
 const SAMPLES_PER_FRAME: u32 = SAMPLE_RATE / 100;
@@ -137,6 +143,23 @@ async fn publish_silent_microphone(room: &Room) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Sends one `publish` command's packet to the whole room and returns the event that says so, or
+/// the error. A sequence is used up even when sending fails.
+async fn publish(room: &Room, arguments: &str, last_sequence: &mut u32) -> Value {
+    let local = room.local_participant();
+    let publish = match data::parse_publish(arguments, local.identity().as_str(), last_sequence) {
+        Ok(publish) => publish,
+        Err(error) => return data::refused(&error),
+    };
+    let wall_ms = data::wall_ms();
+    let packet = DataPacket {
+        payload: publish.payload.clone(),
+        reliable: publish.reliable,
+        ..Default::default()
+    };
+    publish.answer(wall_ms, local.publish_data(packet).await)
+}
+
 fn snapshot(room: &Room) -> Value {
     let participants: Vec<Value> = room
         .remote_participants()
@@ -209,6 +232,7 @@ pub async fn run(arguments: JoinArguments) -> i32 {
         }
     }
 
+    let mut last_sequence = 0u32;
     let (line_sender, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
         let mut input = BufReader::new(tokio::io::stdin()).lines();
@@ -224,15 +248,18 @@ pub async fn run(arguments: JoinArguments) -> i32 {
     loop {
         tokio::select! {
             line = lines.recv() => {
-                match line.as_deref().map(str::trim) {
-                    Some("status") => emit(snapshot(&room)),
-                    Some("leave") | None => {
+                match data::command(line.as_deref()) {
+                    Command::Status => emit(snapshot(&room)),
+                    Command::Leave => {
                         room.close().await.ok();
                         emit(json!({ "event": "disconnected", "reason": DisconnectReason::ClientInitiated.as_str_name() }));
                         return 0;
                     }
-                    Some("") => {}
-                    Some(other) => emit(json!({ "event": "error", "message": format!("unknown command {other}") })),
+                    Command::Blank => {}
+                    Command::Publish(arguments) => {
+                        emit(publish(&room, arguments, &mut last_sequence).await);
+                    }
+                    Command::Unknown(other) => emit(json!({ "event": "error", "message": format!("unknown command {other}") })),
                 }
             }
             event = events.recv() => {
@@ -262,6 +289,18 @@ pub async fn run(arguments: JoinArguments) -> i32 {
                     }
                     RoomEvent::ConnectionStateChanged(state) => {
                         emit(json!({ "event": "connection_state", "state": state_name(state) }));
+                    }
+                    RoomEvent::DataReceived { payload, topic, kind, participant, participant_identity } => {
+                        let wall_ms = data::wall_ms();
+                        let sender = participant.as_ref().map(|participant| participant.identity());
+                        emit(data::data_event(
+                            participant_identity.as_ref().map(|identity| identity.as_str()),
+                            sender.as_ref().map(|identity| identity.as_str()),
+                            topic.as_deref(),
+                            kind,
+                            &payload,
+                            wall_ms,
+                        ));
                     }
                     RoomEvent::Reconnecting => emit(json!({ "event": "reconnecting" })),
                     RoomEvent::Reconnected => emit(json!({ "event": "reconnected" })),
