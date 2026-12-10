@@ -887,6 +887,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own Lock/Unlock cursor actions. Here right-click toggles the lock as everywhere else, left-drag
   looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (K,
   as in Unity) closes photo mode and opens the gallery, where Unity's K only closes it.
+- **Photo mode's Shoot hint names the bound key, and Shoot refuses while busy.** unity-explorer
+  prints a fixed `[SPACE BAR]` under Shoot; here the hint follows the `TakePhoto` binding and
+  reads `SPACE BAR` only for the Space key, so a rebind shows the key that takes the photo.
+  Unity keeps a Shoot click made during the capture effect and takes the photo when the effect
+  ends; here the button keeps its look but ignores the click (`aria-disabled`), as the engine
+  refuses a photo while one is in flight.
 - **Left-drag camera: reticle at the centre, no per-frame cursor warp.** unity-explorer's
   left-button drag hides the cursor, shows its crosshair at the press point and warps the OS
   cursor back to the press point every frame. Here the drag holds the engine's `"camera"` cursor

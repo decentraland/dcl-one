@@ -56,9 +56,24 @@ describe('photo mode overlay', () => {
     ['a photo is encoding', { phase: 'encoding' }],
     ['a photo is uploading', { phase: 'uploading' }],
     ['the storage is not known yet', { storageLoaded: false }]
-  ] as [string, Partial<PhotoModeSnapshot>][])('Shoot is disabled while %s', (_what, over) => {
-    render(<PhotoModeOverlay photoMode={photoMode({ snapshot: snapshot(over) })} onOpenGallery={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Shoot' })).toBeDisabled()
+  ] as [string, Partial<PhotoModeSnapshot>][])('Shoot refuses while %s, without looking disabled', async (_what, over) => {
+    const mode = photoMode({ snapshot: snapshot(over) })
+    render(<PhotoModeOverlay photoMode={mode} onOpenGallery={vi.fn()} />)
+    const shoot = screen.getByRole('button', { name: 'Shoot' })
+    expect(shoot).toHaveAttribute('aria-disabled', 'true')
+    expect(shoot).not.toBeDisabled()
+    await userEvent.click(shoot)
+    expect(mode.take).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the default Space binding', [], '[Space bar]'],
+    ['Space bound', [[{ System: 'TakePhoto' }, ['Space']]], '[Space bar]'],
+    ['a rebind', [[{ System: 'TakePhoto' }, ['KeyP']]], '[P]']
+  ] as [string, Parameters<typeof setBindingsSnapshot>[0], string][])("Shoot's key hint follows %s", (_what, bindings, hint) => {
+    act(() => setBindingsSnapshot(bindings))
+    render(<PhotoModeOverlay photoMode={photoMode()} onOpenGallery={vi.fn()} />)
+    expect(within(screen.getByRole('button', { name: 'Shoot' })).getByText(hint)).toBeTruthy()
   })
 
   it('the camera controls follow the bindings, scene movement included', async () => {
@@ -90,7 +105,7 @@ describe('photo mode overlay', () => {
   it('a capture from before the overlay mounted is not replayed', () => {
     render(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 3, preview: 'AAAA' } })} onOpenGallery={vi.fn()} />)
     expect(screen.queryByTestId('photo-flash')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Shoot' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Shoot' })).not.toHaveAttribute('aria-disabled')
   })
 
   it('a capture plays the flash once per seq and blocks Shoot while it plays', () => {
@@ -100,11 +115,11 @@ describe('photo mode overlay', () => {
       expect(screen.queryByTestId('photo-flash')).toBeNull()
       rerender(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 1, preview: 'AAAA' } })} onOpenGallery={vi.fn()} />)
       expect(screen.getByTestId('photo-flash')).toBeTruthy()
-      expect(screen.getByRole('button', { name: 'Shoot' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Shoot' })).toHaveAttribute('aria-disabled', 'true')
       act(() => vi.advanceTimersByTime(1200))
       rerender(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 1, preview: 'AAAA' } })} onOpenGallery={vi.fn()} />)
       expect(screen.queryByTestId('photo-flash')).toBeNull()
-      expect(screen.getByRole('button', { name: 'Shoot' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Shoot' })).not.toHaveAttribute('aria-disabled')
       rerender(<PhotoModeOverlay photoMode={photoMode({ capture: { seq: 2, preview: 'BBBB' } })} onOpenGallery={vi.fn()} />)
       expect(screen.getByTestId('photo-flash')).toBeTruthy()
     } finally {
