@@ -84,6 +84,7 @@ import { landCategoryOf } from "@shop/land/contracts";
 import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { shopReads } from "@/data/lib/shop/reads";
+import { gaslessEnabled } from "@/data/lib/shop/checkout/chain/config";
 import LandTokenSkeleton from "./components/LandTokenSkeleton";
 import "./itemdetail.css";
 
@@ -480,8 +481,10 @@ export default function ItemDetail() {
   // The checkout's own read (one key, one cache): Buy now's dialog and the cart then show it without asking again.
   // A web2 account's too: one that holds MANA is offered it (offersMana).
   const manaQ = useManaBalance(session.kind !== "signedOut" ? account : null, manaChain);
-  // A web2 account pays MANA only through the relay: with it off, it is shown none (useCheckout's `shownMana`).
-  const manaBalance = manaQ.data != null && !(session.kind === "web2" && services.gasless === false) ? (manaQ.data as ManaWei) : null;
+  // A web2 account pays MANA only through the relay: with it off (the services' setting, else the deployment's), it is
+  // shown none (useCheckout's `shownMana`).
+  const relayed = (services.gasless ?? gaslessEnabled()) !== false;
+  const manaBalance = manaQ.data != null && !(session.kind === "web2" && !relayed) ? (manaQ.data as ManaWei) : null;
 
   const urnForTraits = shownMeta?.urn ?? current.urn ?? (isPolygon(current.chainId) ? itemUrn(current) : null);
   const vrmQ = useShopQuery(urnForTraits && current.category === "wearable" ? ["item-vrm", urnForTraits] : null, () => fetchVrmExportBlocked(urnForTraits!), { staleMs: 30 * 60_000 });

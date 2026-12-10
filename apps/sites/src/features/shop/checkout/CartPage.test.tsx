@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../test-setup";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { newCheckout } from "@shop/cart/machine";
 import { partitionCart } from "@shop/cart/partition";
@@ -677,10 +677,13 @@ describe("the cart page", () => {
   const signedOrSent = (d: ReturnType<typeof createDemo>) =>
     d.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
 
-  it("web2 holding MANA: the MANA rail pays a Polygon creator order through the relay, never from the wallet", async () => {
+  it("web2 holding MANA: the MANA rail buys a Polygon creator order through the relay, approval then sale, never from the wallet", async () => {
     const { demo } = renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, HELD);
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
-    await waitFor(() => expect(demo.relay.posts.length).toBeGreaterThan(0));
+    // The purchase completes: not the allowance alone, but the sale relayed to the Marketplace.
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    const targets = demo.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
+    expect(targets.at(-1)).toBe(BOOK.marketplace.contract.toLowerCase());
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
     expect(screen.queryByTestId("authorize-step-action")).toBeNull();
   });
@@ -704,6 +707,20 @@ describe("the cart page", () => {
     expect(signedOrSent(bundle.demo)).toBe(0);
     const mint = await checkoutOf({ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" });
     await waitFor(() => expect(mint.result.current.walletNeededKeys).toEqual([]));
+  });
+
+  it("web2 with the deployment's relay off (no services override) is shown no MANA, a saved MANA choice included, and Credits stay", async () => {
+    vi.stubEnv("VITE_SHOP_GASLESS", "false");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" }] }, (d) => {
+      HELD(d);
+      d.services.gasless = undefined;
+    });
+    const order = screen.getByRole("article", { name: "Order" });
+    await waitFor(() => expect(within(order).getByRole("radio", { name: /Credits/ })).toBeTruthy());
+    expect(within(order).queryByRole("radio", { name: /MANA/ })).toBeNull();
+    expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+    expect(screen.queryByTestId("pay-with-mana-disabled")).toBeNull();
   });
 
   it("web2 with the relay off is shown no MANA, whatever it holds, and Credits still pay", async () => {

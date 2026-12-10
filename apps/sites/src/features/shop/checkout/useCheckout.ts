@@ -20,7 +20,7 @@ import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/walle
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
 import { useBalance, useManaBalance } from "../credits/hooks";
 import { bindTopUpReturn, stashTopUpReturn } from "../credits/returns";
-import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import { gaslessEnabled, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
@@ -235,8 +235,10 @@ export function useCheckout(
   const balance = balanceQuery.data;
   const manaBalance = manaQuery.data ?? null;
   // What decides whether MANA is shown: a web2 account pays it only through the relay (its signer holds no gas), so with
-  // the relay off it is shown none, a saved MANA choice included (the line then asks how to pay; Credits stay).
-  const shownMana = (session.kind === "web2" && services.gasless === false ? null : manaBalance) as ManaWei | null;
+  // the relay off (the services' setting, else the deployment's, as the MANA rail reads it) it is shown none, a saved MANA
+  // choice included (the line then asks how to pay; Credits stay).
+  const relayed = (services.gasless ?? gaslessEnabled()) !== false;
+  const shownMana = (session.kind === "web2" && !relayed ? null : manaBalance) as ManaWei | null;
 
   const source = useOfferSource();
   const fetchOffers = useMemo(() => services.fetchOffers === undefined ? cartOfferFetcher(source, session) : services.fetchOffers, [services.fetchOffers, source, session]);
