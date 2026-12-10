@@ -1665,7 +1665,10 @@ mod routing_tests {
             .insert_resource(mic_state(true, true))
             .init_resource::<CallMic>()
             .insert_resource(ClientWindowFocus::Focused)
-            .init_resource::<AudioSettings>()
+            .insert_resource(AudioSettings {
+                mute_mic_in_background: true,
+                ..Default::default()
+            })
             .add_systems(Startup, add_ping_systems)
             .add_systems(Update, transmission_state);
         let room = app.world_mut().spawn_empty().id();

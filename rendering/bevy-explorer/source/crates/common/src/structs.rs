@@ -1967,7 +1967,7 @@ impl Default for AudioSettings {
             streaming: 100,
             system: 100,
             avatar: 100,
-            mute_mic_in_background: true,
+            mute_mic_in_background: false,
             hear_nearby_voice: true,
             microphone: None,
         }
@@ -3867,7 +3867,7 @@ mod tests {
                 streaming: 100,
                 system: 20,
                 avatar: 10,
-                mute_mic_in_background: true,
+                mute_mic_in_background: false,
                 hear_nearby_voice: true,
                 microphone: None,
             }
@@ -3875,16 +3875,48 @@ mod tests {
     }
 
     #[test]
+    fn the_mic_stays_live_in_the_background_by_default() {
+        for audio in [
+            AudioSettings::default(),
+            AppConfig::from_json(br#"{}"#).audio,
+            AppConfig::from_json(br#"{"audio":{}}"#).audio,
+        ] {
+            assert!(!audio.mute_mic_in_background);
+            assert_eq!(
+                audio.microphone_focus(ClientWindowFocus::NoFocus),
+                ClientWindowFocus::Focused
+            );
+        }
+    }
+
+    #[test]
+    fn saved_background_mic_choices_are_preserved() {
+        for mute in [false, true] {
+            let json = format!(r#"{{"audio":{{"mute_mic_in_background":{mute}}}}}"#);
+            let config = AppConfig::from_json(json.as_bytes());
+            assert_eq!(config.audio.mute_mic_in_background, mute);
+            assert_eq!(
+                config.audio.microphone_focus(ClientWindowFocus::NoFocus),
+                if mute {
+                    ClientWindowFocus::NoFocus
+                } else {
+                    ClientWindowFocus::Focused
+                }
+            );
+        }
+    }
+
+    #[test]
     fn the_mic_follows_the_window_focus_only_while_it_mutes_in_the_background() {
         let mut audio = AudioSettings::default();
         assert_eq!(
             audio.microphone_focus(ClientWindowFocus::NoFocus),
-            ClientWindowFocus::NoFocus
+            ClientWindowFocus::Focused
         );
-        audio.mute_mic_in_background = false;
+        audio.mute_mic_in_background = true;
         assert_eq!(
             audio.microphone_focus(ClientWindowFocus::NoFocus),
-            ClientWindowFocus::Focused
+            ClientWindowFocus::NoFocus
         );
     }
 
