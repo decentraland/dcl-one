@@ -7,11 +7,12 @@ use bevy::{
 
 use avatar::animate::{is_emoting, ActiveEmote, MaskedEmote};
 use common::{
-    inputs::{Action, SystemAction, CAMERA_SET, CAMERA_ZOOM, POINTER_SET},
+    inputs::{Action, CommonInputAction, SystemAction, CAMERA_SET, CAMERA_ZOOM, POINTER_SET},
+    movement_clip::ClipMotion,
     structs::{
         AppConfig, AvatarDynamicState, CameraMove, CameraOverride, CameraShoulder, CameraView,
         CameraZoomLevel, ClientWindowFocus, CursorLocks, HeadSync, MoveKind, PhotoMode,
-        PrimaryCamera, PrimaryUser, RequestClientWindowFocus, CAMERA_CURSOR_LOCK,
+        PrimaryCamera, PrimaryUser, RequestClientWindowFocus, SceneDrivenAnim, CAMERA_CURSOR_LOCK,
         PLAYER_CAMERA_FOV,
     },
     util::ModifyComponentExt,
@@ -28,6 +29,7 @@ use crate::{
     camera_collision::{
         self, CameraCollision, CameraCollisionState, CameraObstacles, CAMERA_RADIUS,
     },
+    camera_look::{LookAxes, LookInput},
     camera_zoom::{pitch_limit, step_level, CameraZoom, ZoomDirection, FOCUS_HEIGHT},
     TRANSITION_TIME,
 };
@@ -104,7 +106,7 @@ pub fn update_camera(
     mut cinematic_data: Local<Option<CinematicInitialData>>,
     input_manager: InputManager,
     config: Res<AppConfig>,
-    mut smoothed_delta: Local<Vec2>,
+    mut look_axes: Local<LookAxes>,
 ) {
     let dt = time.delta_secs();
 
@@ -149,13 +151,24 @@ pub fn update_camera(
             (initial.base_yaw, initial.base_pitch, initial.base_roll);
     }
 
-    let mut mouse_delta = input_manager.get_analog(CAMERA_SET, InputPriority::Scene) * 10.0;
-    if locks.0.contains(CAMERA_CURSOR_LOCK) {
-        mouse_delta += input_manager.get_analog(POINTER_SET, InputPriority::Scroll);
+    let mut look = LookInput::default();
+    if allow_cam_move {
+        look.other = input_manager.get_analog(CAMERA_SET, InputPriority::Scene) * 10.0;
+        if locks.0.contains(CAMERA_CURSOR_LOCK) {
+            // the mouse turns by the level's gain, the stick bound to the pointer as the keys do
+            look.pointer = input_manager.mouse_motion();
+            look.other +=
+                input_manager.get_analog(POINTER_SET, InputPriority::Scroll) - look.pointer;
+        }
     }
-    let mouse_delta = config
-        .camera_smoothing
-        .smooth(mouse_delta, &mut smoothed_delta, dt);
+    let turn = look_axes.turn(
+        options.level_in_effect(),
+        look,
+        options.pitch,
+        options.sensitivity,
+        config.camera_smoothing,
+        dt,
+    );
 
     if allow_cam_move {
         if input_manager.is_down(Action::System(SystemAction::RollLeft), InputPriority::None) {
@@ -173,8 +186,8 @@ pub fn update_camera(
             }
         }
 
-        options.pitch -= mouse_delta.y * options.sensitivity / 1000.0;
-        options.yaw -= mouse_delta.x * options.sensitivity / 1000.0;
+        options.yaw += turn.x;
+        options.pitch += turn.y;
     }
 
     if options.scene_override.is_none() {
@@ -239,6 +252,7 @@ pub(crate) fn update_camera_position(
             Has<OutOfWorld>,
             &mut HeadSync,
             Option<(&ActiveEmote, &MaskedEmote)>,
+            Option<&SceneDrivenAnim>,
         ),
         (With<PrimaryUser>, Without<PrimaryCamera>),
     >,
@@ -251,9 +265,10 @@ pub(crate) fn update_camera_position(
     mut scene_colliders: Query<&mut SceneColliderData, Without<GlobalGroundCollider>>,
     mut ground_colliders: Query<&mut SceneColliderData, With<GlobalGroundCollider>>,
     collision: Res<CameraCollision>,
+    input_manager: InputManager,
 ) {
     let (
-        Ok((player_transform, dynamic_state, is_oow, mut head_sync, emotes)),
+        Ok((player_transform, dynamic_state, is_oow, mut head_sync, emotes, scene_anim)),
         Ok((
             camera_ent,
             camera_transform,
@@ -282,6 +297,15 @@ pub(crate) fn update_camera_position(
     let first_person = options.view() == CameraView::FirstPerson;
     head_sync.yaw_enabled = head_active && !first_person;
     head_sync.pitch_enabled = head_active;
+
+    // the view widens while the run key is held, except under the glider
+    let running = input_manager.is_down(CommonInputAction::IaModifier, InputPriority::Scene)
+        && !ClipMotion::of_player(scene_anim, dynamic_state.move_kind).glider_out();
+    zoom.update_run_fov(
+        time.delta_secs(),
+        running,
+        dynamic_state.velocity.xz().length(),
+    );
 
     let mut target_transform = *camera_transform;
     let mut target_fov = PLAYER_CAMERA_FOV;
@@ -326,12 +350,11 @@ pub(crate) fn update_camera_position(
             rotation * Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll)
         };
         target_fov = cine.fov;
-        if let Some(transition) = cine
-            .transition
-            .as_ref()
-            .and_then(|ct| ct.transition_mode.as_ref())
-        {
-            target_transition = transition.clone();
+        if let Some(transition) = cine.transition.as_ref() {
+            target_transition = transition
+                .transition_mode
+                .clone()
+                .unwrap_or(TransitionMode::Time(0.0));
         }
     } else {
         zoom.tick(

@@ -387,6 +387,17 @@ impl InputManager<'_, '_> {
         })
     }
 
+    /// The mouse's part of `get_analog(POINTER_SET, ..)`: this frame's mouse motion after the
+    /// pointer sensitivity, without the stick or keys bound to the pointer.
+    pub fn mouse_motion(&self) -> Vec2 {
+        self.axis_data.raw_mouse
+            * self
+                .map
+                .sensitivities
+                .get(&POINTER_SET.label)
+                .unwrap_or(&1.0)
+    }
+
     pub fn get_analog(&self, set: InputDirectionalSet, priority: InputPriority) -> Vec2 {
         let mut amts = set.actions.iter().map(|a| {
             let Some(a) = a else {

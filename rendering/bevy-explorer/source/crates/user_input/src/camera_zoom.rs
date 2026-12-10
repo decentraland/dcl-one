@@ -19,6 +19,13 @@ const BLEND_SECS: f32 = 0.5;
 const SHOULDER_CHANGE_SPEED: f32 = 4.0;
 /// Degrees the first-person camera may pitch.
 const FIRST_PERSON_PITCH_LIMIT: f32 = 89.0;
+/// Degrees the first- and third-person views widen by at full running speed.
+const RUN_FOV_DEGREES: f32 = 15.0;
+/// Metres per second at which running widens the view fully.
+const RUN_FOV_FULL_SPEED: f32 = 10.0;
+/// Degrees per second the view widens at, and narrows at once the player stops running.
+const RUN_FOV_WIDEN_SPEED: f32 = 15.0;
+const RUN_FOV_NARROW_SPEED: f32 = 20.0;
 const EPSILON: f32 = 0.0001;
 
 /// Height above the focus and radius around it, in metres.
@@ -92,11 +99,39 @@ fn orbit(level: CameraZoomLevel) -> Option<&'static Orbit> {
     }
 }
 
+/// Vertical, in degrees, with `run_fov` degrees of widening from running; the drone does not widen.
+fn level_fov_degrees(level: CameraZoomLevel, run_fov: f32) -> f32 {
+    match orbit(level) {
+        None => FIRST_PERSON_FOV_DEGREES + run_fov,
+        Some(orbit) if level == CameraZoomLevel::ThirdPerson => orbit.fov_degrees + run_fov,
+        Some(orbit) => orbit.fov_degrees,
+    }
+}
+
 /// Vertical, in radians.
+#[cfg(test)]
 fn level_fov(level: CameraZoomLevel) -> f32 {
-    orbit(level)
-        .map_or(FIRST_PERSON_FOV_DEGREES, |orbit| orbit.fov_degrees)
-        .to_radians()
+    level_fov_degrees(level, 0.0).to_radians()
+}
+
+/// The widening, in degrees, `dt` seconds on from `current`. While the player runs it moves
+/// towards a share of the full widening as large as the share of full running speed they move
+/// at; otherwise back to none.
+fn run_fov_step(current: f32, running: bool, speed: f32, dt: f32) -> f32 {
+    let (target, rate) = if running {
+        (
+            RUN_FOV_DEGREES * (speed / RUN_FOV_FULL_SPEED).clamp(0.0, 1.0),
+            RUN_FOV_WIDEN_SPEED,
+        )
+    } else {
+        (0.0, RUN_FOV_NARROW_SPEED)
+    };
+    let max_delta = rate * dt;
+    if (target - current).abs() <= max_delta {
+        target
+    } else {
+        current + max_delta.copysign(target - current)
+    }
 }
 
 /// Radians a level's camera may pitch either side of level.
@@ -266,8 +301,15 @@ fn screen_tilt(screen_y: f32, fov_degrees: f32) -> f32 {
     ((2.0 * screen_y - 1.0) * (fov_degrees.to_radians() / 2.0).tan()).atan()
 }
 
-/// The yaw and pitch the camera continues from when the level changes from `from` to `to`.
-fn carry_view(from: CameraZoomLevel, to: CameraZoomLevel, yaw: f32, pitch: f32) -> (f32, f32) {
+/// The yaw and pitch the camera continues from when the level changes from `from` to `to`, with
+/// `run_fov` degrees of widening from running.
+fn carry_view(
+    from: CameraZoomLevel,
+    to: CameraZoomLevel,
+    yaw: f32,
+    pitch: f32,
+    run_fov: f32,
+) -> (f32, f32) {
     let pitch = match (orbit(from), orbit(to)) {
         (Some(from), Some(to)) => pitch_of_orbit_value(closest_orbit_value(
             to,
@@ -277,10 +319,8 @@ fn carry_view(from: CameraZoomLevel, to: CameraZoomLevel, yaw: f32, pitch: f32) 
         (Some(third), None) if from == CameraZoomLevel::ThirdPerson => {
             let value = orbit_value(pitch);
             let point = orbit_point(third, value);
-            let tilt = across_rings(
-                third.screen_y.map(|y| screen_tilt(y, third.fov_degrees)),
-                value,
-            );
+            let fov_degrees = level_fov_degrees(from, run_fov);
+            let tilt = across_rings(third.screen_y.map(|y| screen_tilt(y, fov_degrees)), value);
             tilt - point.y.atan2(point.x)
         }
         _ => pitch,
@@ -320,13 +360,15 @@ fn level_pose(
     pitch: f32,
     roll: f32,
     shoulder_offset: Vec2,
+    run_fov: f32,
 ) -> CameraPose {
+    let fov_degrees = level_fov_degrees(level, run_fov);
     let Some(orbit) = orbit(level) else {
         let limit = pitch_limit(level);
         return CameraPose {
             position: focus,
             rotation: Quat::from_euler(EulerRot::YXZ, yaw, pitch.clamp(-limit, limit), roll),
-            fov: level_fov(level),
+            fov: fov_degrees.to_radians(),
             look_at: None,
             spherical: false,
         };
@@ -336,17 +378,15 @@ fn level_pose(
     let point = orbit_point(orbit, value);
     let heading = Quat::from_rotation_y(yaw);
     let position = focus + heading * Vec3::new(0.0, point.y, point.x);
-    let tilt = across_rings(
-        orbit.screen_y.map(|y| screen_tilt(y, orbit.fov_degrees)),
-        value,
-    );
+    // the focus holds its place on screen as the view widens
+    let tilt = across_rings(orbit.screen_y.map(|y| screen_tilt(y, fov_degrees)), value);
     let aim = heading * Quat::from_rotation_x(-point.y.atan2(point.x));
     let rotation = aim * Quat::from_rotation_x(tilt) * Quat::from_rotation_z(roll);
     let shift = aim * Quat::from_rotation_x(tilt) * shoulder_offset.extend(0.0);
     CameraPose {
         position: position + shift,
         rotation,
-        fov: level_fov(level),
+        fov: fov_degrees.to_radians(),
         look_at: Some(focus + shift),
         spherical: true,
     }
@@ -576,6 +616,10 @@ pub struct CameraZoom {
     shoulder_offsets: [Vec2; 2],
     /// The way the switch key steps next.
     pub switch_direction: Option<ZoomDirection>,
+    /// The aim each level was last left with.
+    left_aims: LevelAims,
+    /// Degrees the first- and third-person views are widened by while the player runs.
+    run_fov: f32,
 }
 
 fn shoulder_slot(level: CameraZoomLevel) -> Option<usize> {
@@ -599,8 +643,24 @@ impl CameraZoom {
         shoulder_slot(level).map_or(Vec2::ZERO, |slot| self.shoulder_offsets[slot])
     }
 
+    /// Degrees the first- and third-person views are widened by while the player runs.
+    pub fn run_fov(&self) -> f32 {
+        self.run_fov
+    }
+
+    /// Moves the running widening on by `dt` seconds: `running` is whether the player holds the
+    /// run key with the glider closed, `speed` their speed across the ground in metres per second.
+    pub fn update_run_fov(&mut self, dt: f32, running: bool, speed: f32) {
+        self.run_fov = run_fov_step(self.run_fov, running, speed, dt);
+    }
+
     /// Follows the level in effect. A change between two levels starts a blend and returns the
     /// aim the camera continues from; `yaw` and `pitch` are the aim it had.
+    ///
+    /// The camera carries its view over between first person and the third-person camera, and
+    /// between the third-person and the drone camera. Between first person and the drone, which
+    /// only a scene's camera mode makes, each level comes back with the aim it was last left
+    /// with.
     pub fn set_level(
         &mut self,
         level: Option<CameraZoomLevel>,
@@ -617,6 +677,7 @@ impl CameraZoom {
             return None;
         };
         self.level = level;
+        self.left_aims[from as usize] = Some((yaw, pitch));
 
         let mut seconds = BLEND_SECS;
         let mut start = 0.0;
@@ -640,6 +701,7 @@ impl CameraZoom {
                     pitch,
                     0.0,
                     self.shoulder_offset(from),
+                    self.run_fov,
                 );
                 let pose = blend_poses(
                     &self.source_pose(&running.from, Vec3::ZERO),
@@ -667,7 +729,15 @@ impl CameraZoom {
                 start,
             });
         }
-        Some(kept_aim.unwrap_or_else(|| carry_view(from, to, yaw, pitch)))
+        let third_person = CameraZoomLevel::ThirdPerson;
+        let remembered = (from != third_person && to != third_person)
+            .then(|| self.left_aims[to as usize])
+            .flatten();
+        Some(
+            kept_aim
+                .or(remembered)
+                .unwrap_or_else(|| carry_view(from, to, yaw, pitch, self.run_fov)),
+        )
     }
 
     /// Advances the blend and moves the shown level's shoulder offset. `locked` is whether the
@@ -704,6 +774,7 @@ impl CameraZoom {
                 *pitch,
                 0.0,
                 self.shoulder_offset(*level),
+                self.run_fov,
             ),
             BlendSource::Held { pose, .. } => CameraPose {
                 position: pose.position + focus,
@@ -716,7 +787,15 @@ impl CameraZoom {
     /// None while a scene's cinematic camera has the view.
     pub fn pose(&self, focus: Vec3, yaw: f32, pitch: f32, roll: f32) -> Option<CameraPose> {
         let level = self.level?;
-        let target = level_pose(level, focus, yaw, pitch, roll, self.shoulder_offset(level));
+        let target = level_pose(
+            level,
+            focus,
+            yaw,
+            pitch,
+            roll,
+            self.shoulder_offset(level),
+            self.run_fov,
+        );
         Some(match &self.blend {
             Some(blend) => blend_poses(
                 &self.source_pose(&blend.from, focus),

@@ -25,7 +25,7 @@ pub struct PhotoCameraSettings {
     pub fov_damping: f32,
     pub min_fov: f32,
     pub max_fov: f32,
-    /// The player camera's turn per pointer delta, scaled by this.
+    /// Scales the turn per pointer unit, `sensitivity / 1000` radians.
     pub look_scale: f32,
     /// Degrees a frame may turn the camera.
     pub max_rotation_per_frame: f32,
@@ -124,7 +124,7 @@ pub struct PhotoCameraInput {
     pub cursor_locked: bool,
 }
 
-/// How the player camera turns, which the photo camera follows.
+/// The player camera's look settings, which the photo camera turns by.
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     /// The player camera's sensitivity setting.
@@ -177,7 +177,7 @@ pub struct PhotoCamera {
     pub roll: f32,
     pub fov: Damped,
     pub tilt: Damped,
-    /// The smoothed pointer delta, the player camera's filter state.
+    /// The smoothed pointer delta, the smoothing setting's filter state.
     look_smoothed: Vec2,
     cursor_was_locked: bool,
     /// False until the opening transition lands and the follow target takes over.
@@ -617,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pointer_delta_turns_as_the_player_camera_would_times_the_look_scale() {
+    fn a_pointer_delta_turns_by_the_sensitivity_times_the_look_scale() {
         let settings = PhotoCameraSettings::default();
         let mut cam = camera();
         let raw = Look {
@@ -630,7 +630,7 @@ mod tests {
             ..Default::default()
         };
         cam.steer(&input, &settings, &raw, DT);
-        // the player camera turns raw * sensitivity / 1000 radians
+        // a pointer unit turns sensitivity / 1000 radians before the look scale
         let player_turn = (100.0f32 * 5.0 / 1000.0).to_degrees();
         assert!(
             (-cam.yaw - player_turn * settings.look_scale).abs() < 1e-4,

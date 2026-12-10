@@ -122,11 +122,7 @@ fn broadcast_position(
     // the jump count updates every frame, before the send pacing, so that a jump clip shorter than
     // the broadcast interval still counts
     let grounded = landed(dynamics.ground_height);
-    let motion = match scene_anim.and_then(|s| s.active.as_ref()) {
-        Some(anim) if anim.movement_scene => ClipMotion::of_clip(&anim.src),
-        Some(anim) => ClipMotion::of_other_scene_clip(&anim.src),
-        None => ClipMotion::of_move_kind(dynamics.move_kind),
-    };
+    let motion = ClipMotion::of_player(scene_anim, dynamics.move_kind);
     let jump_count = last_anim
         .jump_count
         .update(grounded, motion, dynamics.jump_time > 0.0);

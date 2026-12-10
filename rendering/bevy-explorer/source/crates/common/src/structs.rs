@@ -590,6 +590,8 @@ pub struct CinematicSettings {
     pub pitch_range: Option<f32>,
     pub roll_range: Option<f32>,
     pub look_at_entity: Option<Entity>,
+    /// How the camera moves to this view: none is the player camera's own move, and a
+    /// transition with no mode is a cut.
     pub transition: Option<CameraTransition>,
     /// vertical fov, in radians
     pub fov: f32,

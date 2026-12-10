@@ -864,20 +864,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   better than a late answer. A share of the target frame, not a fixed time, keeps the cap the same
   part of the main thread at any frame rate. See [Interaction](interaction.md#scene-raycasts).
 
-- **The player camera's look speed is the engine's own.** The three zoom levels, their orbit
-  rings, fields of view, shoulder offsets and the 0.5 s blend between them are unity-explorer's.
-  The pointer still turns the camera through this engine's sensitivity and smoothing settings, so
-  the vertical travel across an orbit and the easing of a turn differ from unity-explorer's, which
-  runs each level's axes with their own gain, acceleration and deceleration.
-- **The camera's field of view does not widen while running.** unity-explorer adds up to 15
-  degrees in first and third person while the avatar runs.
+- **Only the mouse turns the player camera at unity-explorer's gains.** Each zoom level turns its
+  yaw and pitch as unity-explorer's axes do: the gain per pointer unit, the acceleration and
+  deceleration times, and the slowdown over the last tenth of the pitch range are its own. The
+  speed is kept per second, so a long frame turns by the motion it carried; that is
+  unity-explorer's turn at a steady frame rate. The gamepad stick and the camera keys keep this
+  engine's speed, `sensitivity / 1000` radians per input unit, through the same easing:
+  unity-explorer's stick turns a tenth of a degree a frame at full tilt, and it has no camera
+  keys. One Pointer sensitivity setting scales both axes, where unity-explorer has a horizontal
+  and a vertical slider. The Camera smoothing setting stays: Smoothed is unity-explorer's easing,
+  Raw turns at once and Drunk keeps its heavy filter.
 - **The zoom levels have no gamepad D-pad or stick binding.** unity-explorer steps the level with
   D-pad up and down and cycles it with the right stick pressed down. Here the D-pad is the scene's
   actions 1 and 3 and the right stick turns the camera, so the bumpers step the level, as they
   zoomed before, and the cycle is the V key only.
-- **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
-  first-person camera then comes back with the aim it had when the player last left first person.
-  Here the camera has one aim, so first person looks along the heading and pitch the drone had.
 - **A scene camera transition takes at most 60 s.** A virtual camera's `defaultTransition` time,
   or the time its speed gives over the distance, is capped at 60 s; a time or speed of 0, a
   negative or a value that is not a finite number is instant. Unity applies neither. Without the
@@ -992,10 +992,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **No camera-to-player dither in photo mode.** unity-explorer keeps fading what stands between the
   camera and the avatar; here the fade showed in the photos, so the dither depth is zero while the
   mode is on and the player camera's depth comes back when it closes.
-- **The photo camera looks through the player camera's input path.** unity-explorer turns it by a
+- **The photo camera looks through the player camera's settings.** unity-explorer turns it by a
   rotation speed times the frame time, which depends on the frame rate and ignores the sensitivity
   setting; here the pointer delta goes through the player camera's sensitivity and smoothing
-  settings, scaled by 0.17, which matches the Unity feel at 60 fps.
+  settings, `sensitivity / 1000` radians per pointer unit scaled by 0.17, which matches the Unity
+  feel at 60 fps. Smoothed is the light filter here, not the player camera's axis easing.
 - **The photo camera's wheel zoom is per line, and a held zoom button zooms per second.**
   unity-explorer scales the scroll delta by 50 everywhere but macOS, per frame; here a wheel line
   (16 pixels of a trackpad's scroll, on every platform including web) zooms as Unity's 60 fps frame

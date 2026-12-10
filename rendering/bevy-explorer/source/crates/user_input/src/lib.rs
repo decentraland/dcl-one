@@ -3,6 +3,7 @@
 pub mod avatar_movement;
 mod camera;
 mod camera_collision;
+mod camera_look;
 mod camera_zoom;
 mod debug_panel;
 pub mod point_at;
