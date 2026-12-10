@@ -42,7 +42,8 @@ export function present(restricted: Reason[], session: Session, manaChain: Chain
     ? null
     : {
         chainId: manaChain,
-        nativeGasRequired: nativeGasRequired(manaChain),
+        // the buyer's own transaction (a route that isn't relayed) needs gas wherever it settles
+        nativeGasRequired: nativeGasRequired(manaChain) || !relayed,
         account: session.kind === "web2" ? session.account : null,
       };
   return { allowed: ["mana"], default: "mana", reasons: [...restricted], guidance };

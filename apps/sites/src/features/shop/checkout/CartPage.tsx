@@ -244,6 +244,9 @@ function CartScreen() {
   // A balance that could not be read prices no credits rail; the fallback would only guess, so it waits.
   const balanceUnknown = !signedOut && co.balanceError;
   const shownBlockers = co.blockers.filter((b) => b !== CREDITS_SHORT);
+  // What holds every rail: a short Credits balance doesn't (its button opens the top-up), nor MANA a web2 account can't
+  // pay now (the Credits rail moves its lines to Credits; the MANA rail can't confirm until the MANA is covered).
+  const railBlockers = co.blocks.filter((b) => b.kind !== "creditsShort" && b.kind !== "manaHeld");
 
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (its approval draws
   // its own step), the failure once it stops, the packs when the Credits fall short.
@@ -392,7 +395,7 @@ function CartScreen() {
                   manaShortfall={signedOut ? null : summaryRails.manaShortfall}
                   // dcl-one keeps its guards: a price change to accept, an outage, a gone line or a wallet on
                   // another account holds every rail. A short balance does not: its button opens the top-up.
-                  busy={working || allUnavailable || (!signedOut && shownBlockers.length > 0)}
+                  busy={working || allUnavailable || (!signedOut && railBlockers.length > 0)}
                   working={working}
                   onPay={rails.pay}
                 />

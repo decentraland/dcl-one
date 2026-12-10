@@ -726,6 +726,75 @@ describe("the cart page", () => {
     }, /couldn't be read/);
   });
 
+  it("web2: the MANA groups together must fit the balance; one balance covering each alone doesn't do", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    // a 2 MANA bundle and a 2.3 MANA store mint: two groups, 4.3 MANA together
+    const lines: DemoLine[] = [
+      { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" },
+      { offer: (s) => storeMint(s), name: "Hat", method: "mana" },
+    ];
+    const withMana = async (wei: bigint, autoConfirm: boolean) => {
+      const demo = createDemo({ session: "web2", lines, resolvers: { trade: async () => whole } });
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
+      const { result } = renderHook(() => useCheckout({ autoConfirm }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await waitFor(() => expect(result.current.manaBalance).toBe(wei));
+      await waitFor(() => expect(result.current.partition?.groups.filter((g) => g.key.method === "mana")).toHaveLength(2));
+      return { demo, result };
+    };
+    // 3 MANA covers each group alone but not both: both wait, and nothing is approved
+    const short = await withMana(3n * 10n ** 18n, true);
+    await waitFor(() => expect(short.result.current.blockers.some((b) => /doesn't cover the items paid in MANA/.test(b))).toBe(true));
+    expect(short.result.current.canConfirm).toBe(false);
+    expect(short.result.current.canResume).toBe(false);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    expect(short.demo.relay.posts).toHaveLength(0);
+    // 5 MANA covers both (no automatic run here, so the confirmation stays open to read)
+    const enough = await withMana(5n * 10n ** 18n, false);
+    await waitFor(() => expect(enough.result.current.canConfirm).toBe(true));
+    expect(enough.result.current.blockers).toEqual([]);
+  });
+
+  it("web2: MANA it can't cover leaves the Credits rail free, which buys the line in Credits with no MANA approval", async () => {
+    const { demo } = renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Hat", method: "mana" }] }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
+    });
+    // the reason shows, and the Credits rail stays pressable
+    await screen.findByText(/doesn't cover the items paid in MANA/);
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+    // the line moves to Credits and the cart re-prices: the new total is confirmed with a second press
+    await screen.findByTestId("cart-repriced", undefined, { timeout: 5000 });
+    expect(screen.queryByText(/doesn't cover the items paid in MANA/)).toBeNull();
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-credits"));
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(true);
+    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
+    expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
+  });
+
+  it("web2 with a line whose default is MANA waits for its MANA read instead of calling it failed", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    // no saved method: a bundle's only way to pay, and so its default, is MANA
+    const demo = createDemo({ session: "web2", lines: [{ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle" }], resolvers: { trade: async () => whole } });
+    HELD(demo);
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => (release = resolve));
+    const call = demo.chain.call.bind(demo.chain);
+    demo.chain.call = async (chainId, to, data) => {
+      if (data.startsWith("0x70a08231")) await pending;
+      return call(chainId, to, data);
+    };
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(Object.keys(result.current.views ?? {})).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(result.current.review.kind).toBe("checking");
+    expect(result.current.blockers.some((b) => /couldn't be read/.test(b))).toBe(false);
+    release();
+    await waitFor(() => expect(result.current.canConfirm).toBe(true));
+  });
+
   it("web2 holding MANA: a Polygon bundle's MANA group can be confirmed, as an eligible mint's can", async () => {
     const own = creatorTrade().sent[0]!;
     const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });

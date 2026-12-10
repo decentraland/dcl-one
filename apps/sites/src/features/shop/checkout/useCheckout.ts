@@ -240,7 +240,8 @@ export function useCheckout(
   const shownMana = shownManaBalance(session, manaBalance, relayed);
   // A web2 account's saved MANA choice waits for its MANA read (until then MANA isn't offered to it): the cart is still
   // checking rather than refusing the line. A read that fails leaves MANA out, and the line asks how to pay.
-  const manaReading = session.kind === "web2" && relayed && manaQuery.isLoading && allLines.some((l) => l.method === "mana");
+  const manaReading =
+    session.kind === "web2" && relayed && manaQuery.isLoading && allLines.some((l) => (l.method ?? lineRule(l, session).default) === "mana");
 
   const source = useOfferSource();
   const fetchOffers = useMemo(() => services.fetchOffers === undefined ? cartOfferFetcher(source, session) : services.fetchOffers, [services.fetchOffers, source, session]);
@@ -362,16 +363,15 @@ export function useCheckout(
   // A MANA group a web2 account may pay but not now: its in-app signer pays MANA only through the relay, from a balance
   // read that covers the group. Until then the group waits with the reason, and neither a confirmation nor a resume opens
   // its approval (a web3 wallet's own balance and send are its wallet's to judge).
-  const manaHeldKeys = useMemo(
-    () =>
-      session.kind === "web3"
-        ? []
-        : (partition?.groups ?? [])
-            .filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId))
-            .filter((g) => !relayed || shownMana === null || g.total.method !== "mana" || shownMana < g.total.amount)
-            .map((g) => g.keyId),
-    [partition, session.kind, walletNeededKeys, relayed, shownMana],
-  );
+  // The balance covers the MANA groups together, since one sale spends what the next would count on: a web2 account pays
+  // MANA on the one chain the relay serves, so its groups' totals add up against that one balance.
+  const manaHeldKeys = useMemo(() => {
+    if (session.kind === "web3") return [];
+    const groups = (partition?.groups ?? []).filter((g) => g.key.method === "mana" && !walletNeededKeys.includes(g.keyId));
+    const total = groups.reduce((sum, g) => sum + (g.total.method === "mana" ? g.total.amount : 0n), 0n);
+    const covered = relayed && shownMana !== null && groups.every((g) => g.total.method === "mana") && shownMana >= total;
+    return covered ? [] : groups.map((g) => g.keyId);
+  }, [partition, session.kind, walletNeededKeys, relayed, shownMana]);
 
   const blocks = useMemo(() => {
     const out: Blocker[] = [];

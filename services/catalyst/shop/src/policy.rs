@@ -547,9 +547,10 @@ fn present(
         Session::Web2 { account } => Some(account),
         Session::Web3 { .. } | Session::SignedOut => None,
     };
+    // the buyer's own transaction (a route that isn't relayed) needs gas wherever it settles
     let guidance = (!pays).then(|| WalletGuidance {
         chain_id: mana_chain,
-        native_gas_required: mana_chain.native_gas_required(),
+        native_gas_required: mana_chain.native_gas_required() || !relayed,
         account,
     });
     Eligibility {
@@ -1585,7 +1586,8 @@ mod tests {
             (got.allowed, got.guidance),
             (vec![PaymentMethod::Mana], None)
         );
-        // a Polygon legacy order or rental is the buyer's own wallet's transaction: a wallet is asked for
+        // a Polygon legacy order or rental is the buyer's own wallet's transaction: a wallet is asked
+        // for, which pays the gas itself
         let got = present(
             vec![Reason::SecondarySale],
             Session::Web2 { account: account() },
@@ -1596,7 +1598,7 @@ mod tests {
             got.guidance,
             Some(WalletGuidance {
                 chain_id: ChainId::POLYGON,
-                native_gas_required: false,
+                native_gas_required: true,
                 account: Some(account())
             })
         );

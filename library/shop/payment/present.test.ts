@@ -196,7 +196,10 @@ describe("presentPayment renders the server's answer (tests/shop/policy.rs)", ()
     const legacy = legacyOrder(web2());
     const { view: legacyView } = show(legacy, web2(), { manaBalance: manaFromWhole(1000) as never });
     expect(legacyView.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "walletRequired"]]);
-    expect(legacyView.guidance).toMatchObject({ chainId: CHAIN.POLYGON, nativeGasRequired: false });
+    // the wallet sends its executeOrder itself, so it pays the gas, on Polygon too
+    expect(legacyView.guidance).toMatchObject({ chainId: CHAIN.POLYGON, nativeGasRequired: true });
+    // a relayed trade on the same chain keeps the fee-free path (no guidance at all for a web2 account)
+    expect(show(wearableResale(web2()), web2(), { manaBalance: manaFromWhole(1000) as never }).view.guidance).toBeNull();
     expect(show(legacyOrder(web3()), web3()).view.options.map((o) => o.state.kind)).toEqual(["ready"]);
     // a NAME resale and LAND settle on Ethereum, which needs gas: a wallet is asked for, with its guidance
     for (const offer of [nameResale(web2()), parcelResale(web2())]) {
