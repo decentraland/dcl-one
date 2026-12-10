@@ -260,7 +260,7 @@ pub(crate) fn dynamic_nametag_position(
 #[cfg(test)]
 mod tests {
     use common::inputs::{Action, InputIdentifier, InputMap};
-    use input_manager::{CumulativeAxisData, InputPriorities, InputType};
+    use input_manager::{CumulativeAxisData, InputPriorities, InputType, WalkToggle};
 
     use super::*;
 
@@ -272,6 +272,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<CumulativeAxisData>()
             .init_resource::<InputPriorities>()
+            .init_resource::<WalkToggle>()
             .insert_resource(NametagsVisible(true))
             .add_systems(Update, toggle_nametags_on_key);
         app
