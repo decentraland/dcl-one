@@ -958,6 +958,17 @@ describe("the cart page", () => {
     await waitFor(() => expect(confirmButton()).toBeEnabled());
   });
 
+  it("web2: a mixed cart already on its defaults with MANA held leaves no Checkout fallback that would do nothing", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    // a Credits-eligible mint and a MANA-only bundle, both on their defaults; 1 MANA, Credits enough for the mint
+    renderCart({ session: "web2", lines: [{ offer: (s) => storeMint(s), name: "Hat" }, { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle" }], resolvers: { trade: async () => whole } }, (d) => {
+      d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 18n);
+    });
+    await screen.findByText(/doesn't cover the items paid in MANA/);
+    await waitFor(() => expect(confirmButton()).toBeDisabled());
+  });
+
   it("web2 with the relay off: no MANA button and no Checkout fallback for a line only MANA pays", async () => {
     const own = creatorTrade().sent[0]!;
     const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });

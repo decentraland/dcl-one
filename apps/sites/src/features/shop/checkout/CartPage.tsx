@@ -247,9 +247,13 @@ function CartScreen() {
   // What holds every rail: a short Credits balance doesn't (its button opens the top-up), nor MANA a web2 account can't
   // pay now (the Credits rail moves its lines to Credits; the MANA rail can't confirm until the MANA is covered).
   const railBlockers = co.blocks.filter((b) => b.kind !== "creditsShort" && b.kind !== "manaHeld");
-  // MANA held where every line's default way to pay is MANA too (a bundle, a resale): the generic Checkout would only put
-  // the lines back on MANA, so it waits. A line whose default is Credits keeps it, for the Credits or their top-up.
-  const manaOnlyHeld = co.blocks.some((b) => b.kind === "manaHeld") && co.lines.every((l) => (co.views[l.id]?.primary ?? "mana") === "mana");
+  // MANA held where the generic Checkout can change nothing: it puts each line back on its default way to pay, so it
+  // waits when every default is MANA (a bundle, a resale), or when every line is already on its default and no Credits
+  // shortfall would open their top-up. A line saved off its Credits default keeps it, for the Credits or their top-up.
+  const onDefaults = co.lines.every((l) => l.method == null || l.method === co.views[l.id]?.primary);
+  const manaOnlyHeld =
+    co.blocks.some((b) => b.kind === "manaHeld") &&
+    (co.lines.every((l) => (co.views[l.id]?.primary ?? "mana") === "mana") || (onDefaults && !co.blocks.some((b) => b.kind === "creditsShort")));
 
   // The cart's checkout dialog (upstream's CartCheckoutModal): the progress while the purchase runs (its approval draws
   // its own step), the failure once it stops, the packs when the Credits fall short.
