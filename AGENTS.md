@@ -69,7 +69,8 @@ Code that serves none of these deliverables is removed, not kept for reference:
   V8/Deno build, packaging or CI inputs, apply the
   [scene sandbox review checks](rendering/bevy-explorer/docs/guidelines/security.md#reviewing-the-scene-sandbox).
 - For a change to a worker service (a `catalyst` subcommand outside `serve` fed by a PostgreSQL job
-  table: its claims, retries, external process, image or workflows), except a tree-wide mechanical edit, apply the
+  table: its claims, retries, external process, image or workflows), except a tree-wide mechanical
+  edit, apply the
   [worker service review](services/catalyst/docs/worker-services.md#worker-service-review); build one
   as [worker-service-implementer](services/catalyst/.claude/agents/worker-service-implementer.md).
 - Never reset an existing database to fit a changed schema.

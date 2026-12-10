@@ -25,14 +25,14 @@ hand over a branch or a PR.
    on BLOCKED, stop and report each blocker as a decision.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
    external process, its exit contract (6.1) in the module docs, each row with a test. Done when every
-   row's test exists and fails, before the loop is written.
+   new or changed row's test exists and fails, before the loop is written.
 4. **Build.** Work through the guideline's sections in order, each rule's **Pass** as your completion
    check. Done when every rule the package touches passes, or is reported as a gap or a decision for
    the user.
 5. **Prove.** Commit locally (pushing stays the caller's call), then run from the worktree and paste
    the tail of each output:
    - the clippy and rustfmt commands in [the catalyst rules](../../AGENTS.md#rules), and the
-     commands at the top of `deny.toml` when the diff adds or changes a dependency;
+     commands at the top of `services/catalyst/deny.toml` when the diff adds or changes a dependency;
    - `cargo test` for each changed crate with `CATALYST_TEST_DATABASE_URL` set, the output showing the
      database tests ran;
    - `python3 tooling/ci-local.py run` and `python3 tooling/table-edge-check.py` (rule 12.3);

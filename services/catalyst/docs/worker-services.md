@@ -10,8 +10,9 @@ pod, or when its capacity scales apart from the API's. The first is `catalyst pr
 A builder reads every rule; a reviewer reads the review section and the sections its walk selects,
 with the headings as the index. Each rule carries its reason, so it holds for a worker that does other
 work. **Pass** is what a reviewer checks; *Example* cites existing code or a section that shows the
-rule, in the first worker where it can. The **host class** is the kind of machine the pods run on: processor architecture, cores,
-and whether it has a GPU. Settle 7.1, 9.2 and the placement half of 9.3 through the
+rule, in the first worker where it can. The **host class** is the kind of machine the pods run on:
+processor architecture, cores, and whether it has a GPU. Settle 7.1, 9.2 and the placement half of
+9.3 through the
 [design feasibility gate](../../../docs/design-feasibility.md) before building.
 
 ## Worker service review
@@ -31,11 +32,13 @@ the diff's file list:
 
 Nothing else is walked, and rules outside the walk are not listed. For each rule walked, read first the
 evidence the pull request states for it (the implementer gives it per rule), and open code
-only where a rule has none or the evidence does not show its Pass. Each rule gets **pass**, **gap**,
+only where a rule has none or the evidence does not show its Pass. Where a Pass names a test, open
+the test's body and confirm it asserts the claim (11.1). Each rule gets **pass**, **gap**,
 **unverified** (with the smallest observation that would settle it) or **not applicable**. Report each
 gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
 rule with its observation; then one line of the rule numbers that pass and one of those not
-applicable. Exploitable findings follow the private reporting rule in `services/catalyst/AGENTS.md`.
+applicable. Keep exploitable findings in the private review workspace, never in tracked files
+([catalyst rules](../AGENTS.md#rules)).
 The review passes when no rule is a gap and every unverified rule is reported to the user. A gap goes
 to the user, who decides; an unresolved gap is not approval.
 
@@ -54,7 +57,7 @@ to the user, who decides; an unresolved gap is not approval.
   time-bounded backfill command. **Pass:** tests: a sync into a database with no recent presence
   queues nothing, and a first sync with a worker present queues only work this node owns; under the
   mirror posture, the decision record gives the measured share of work syncing queues and what is
-  processed. *Example:* the presence gate, `jobs::worker_seen`.
+  processed. *Example (the presence gate only):* the trigger function `social.profile_deployed`.
 - **1.3 Register the structure in the same change.** Register and measure a trigger into another
   area's function as `DATABASE.md` *Triggers across areas* says, on the heaviest real writer too (a
   sync flush). Classify each new text, JSON or array column in `services/catalyst/storage/src/gc.rs`.
@@ -79,7 +82,8 @@ to the user, who decides; an unresolved gap is not approval.
 - **2.4 Index each claim.** Each kind of claim gets its own statement with literal predicates that
   match a partial index, and every lookup over past jobs an index on its filter and sort: under a
   generic plan a bound flag reads the whole backlog. **Pass:** `EXPLAIN (ANALYZE, BUFFERS)` on a
-  production-size backlog, in the workload section. *Example:* `DATABASE.md` *Profile image jobs workload*.
+  production-size backlog, in the workload section. *Example (the statements and partial indexes):*
+  `DATABASE.md` *Profile image jobs workload*.
 - **2.5 Make effects outside the database safe to repeat.** A token fences rows, not an email sent or
   a call made, and a claim can be taken again while the first still works. State whether the work is
   at-least-once; give each external effect an idempotency key, or read the claim again just before it;
@@ -149,7 +153,7 @@ to the user, who decides; an unresolved gap is not approval.
   code; a code outside the contract with nothing produced is a crash. Write it on both sides, decide
   in one function with a table test, test how per-item results combine, and merge a contract change
   in the process before the worker that relies on it. **Pass:** both sides' tests pin
-  the numbers. *Example:* `fault_of` in `render.rs`.
+  the numbers. *Example (the deciding function and its table test):* `fault_of` in `render.rs`.
 - **6.2 Retry blips inside the process,** from an explicit list (for HTTP, for example: 5xx except 501,
   408, 425, 429, connection and body errors); a failure that recurs identically on every run is
   permanent. Log external failures with their full cause chain. **Pass:** against a stand-in that fails
