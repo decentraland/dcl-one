@@ -739,27 +739,6 @@ mod tests {
         pool.close().await;
     }
 
-    /// What a test's thread logs, as text.
-    #[derive(Clone, Default)]
-    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Captured {
-        fn text(&self) -> String {
-            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-        }
-    }
-
     #[tokio::test]
     async fn the_standings_build_warns_at_the_cap_before_dropping_missing_creators() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -772,24 +751,17 @@ mod tests {
         add_item(&pool, net, &first.contract, "1", SELLER).await;
         insert(&pool, &first).await;
         insert(&pool, &sale(net, 2, 1, now - 1, "store", "1")).await;
-        let logs = Captured::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let _capture = tracing::subscriber::set_default(subscriber);
+        let logs = crate::market::tests::support::Logs::capture();
         let mut c = pool.acquire().await.unwrap();
         super::super::creator_rail::build_parts(&mut c, net, 100, from, 3, None)
             .await
             .unwrap();
-        assert!(!logs.text().contains("safety cap"), "one below the cap");
+        assert!(!logs.take().contains("safety cap"), "one below the cap");
         insert(&pool, &sale(net, 3, 1, now - 2, "store", "999")).await;
         super::super::creator_rail::build_parts(&mut c, net, 100, from, 3, None)
             .await
             .unwrap();
-        let text = logs.text();
+        let text = logs.take();
         let warnings: Vec<_> = text.lines().filter(|l| l.contains("safety cap")).collect();
         assert_eq!(warnings.len(), 1, "{text}");
         assert!(
@@ -844,14 +816,7 @@ mod tests {
         for net in ChainNet::ALL {
             publish(&pool, net, 100).await;
         }
-        let logs = Captured::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .finish();
-        let _logging = tracing::subscriber::set_default(subscriber);
+        let logs = crate::market::tests::support::Logs::capture();
         let state = state(&pool, true);
         let mut c = pool.acquire().await.unwrap();
         let published = published(&state, &mut c).await.unwrap();
@@ -859,7 +824,7 @@ mod tests {
         let got = published.sales_capped(&mut c, from, 3).await.unwrap();
         let items: Vec<&str> = got.iter().map(|s| s.item_id.as_str()).collect();
         assert_eq!(items, ["101", "100", "4", "3", "2"]);
-        let text = logs.text();
+        let text = logs.take();
         let warnings: Vec<&str> = text.lines().filter(|l| l.contains("safety cap")).collect();
         assert_eq!(warnings.len(), 1, "{text}");
         assert!(

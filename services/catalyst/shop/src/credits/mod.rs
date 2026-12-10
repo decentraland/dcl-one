@@ -30,7 +30,8 @@
 //!   (`pricing::LocalMarket`; a source that is unset or not ready answers 503,
 //!   a quote miss prices to `null`);
 //! - the packs, intents, orders and the Stripe webhook: local
-//!   (`credits.packs`, `purchases`, `payment_reversals`, `stripe_events`,
+//!   (`credits.packs`, `purchases`, `payment_reversals`,
+//!   `dispute_revocations`, `dispute_wins`, `stripe_events`,
 //!   `purchase_receipts`) plus Stripe's API;
 //! - the MANA top-up: the economy module (`mana_payments::EconomyPayments`,
 //!   the old HTTP hop to `/v1/payments/verify` as a handler call with the
@@ -84,6 +85,7 @@ pub mod alerts;
 pub mod authorize;
 pub mod batch;
 pub mod captcha;
+pub mod card_admission;
 pub mod charge;
 pub mod daily_summary;
 pub mod digest;
@@ -124,6 +126,8 @@ pub mod writes;
 mod alerts_tests;
 #[cfg(test)]
 mod daily_summary_tests;
+#[cfg(test)]
+mod dispute_restoration_tests;
 #[cfg(test)]
 mod metrics_tests;
 #[cfg(test)]
@@ -202,6 +206,9 @@ pub struct RawSettings {
     pub stripe_api_base: String,
     /// `CREDITS_CURRENCY` (usd).
     pub credits_currency: String,
+    pub new_account_card_age_days: u32,
+    pub new_account_card_daily_limit_usd_cents: u32,
+    pub new_account_card_weekly_limit_usd_cents: u32,
     /// `MARKETPLACE_MARKUP_BPS` (2500).
     pub marketplace_markup_bps: i64,
     /// `MANA_PRICE_MAX_STALENESS_SECS` (300).
@@ -309,6 +316,9 @@ impl Default for RawSettings {
             stripe_webhook_secret: None,
             stripe_api_base: stripe::DEFAULT_STRIPE_API_BASE.to_string(),
             credits_currency: DEFAULT_CREDITS_CURRENCY.to_string(),
+            new_account_card_age_days: 7,
+            new_account_card_daily_limit_usd_cents: 3000,
+            new_account_card_weekly_limit_usd_cents: 10000,
             marketplace_markup_bps: DEFAULT_MARKETPLACE_MARKUP_BPS,
             mana_price_max_staleness_secs: DEFAULT_MANA_PRICE_MAX_STALENESS_SECS,
             credits_usd_pegged_feed_max_age_secs: 3_600,
@@ -376,6 +386,9 @@ pub struct Settings {
     pub stripe_webhook_secret: Option<String>,
     pub stripe_api_base: String,
     pub credits_currency: String,
+    pub new_account_card_age_days: u32,
+    pub new_account_card_daily_limit_usd_cents: u32,
+    pub new_account_card_weekly_limit_usd_cents: u32,
     pub marketplace_markup_bps: i64,
     pub mana_price_max_staleness_secs: i64,
     pub credits_usd_pegged_feed_max_age_secs: u64,
@@ -696,6 +709,9 @@ impl Settings {
             } else {
                 raw.credits_currency.trim().to_string()
             },
+            new_account_card_age_days: raw.new_account_card_age_days,
+            new_account_card_daily_limit_usd_cents: raw.new_account_card_daily_limit_usd_cents,
+            new_account_card_weekly_limit_usd_cents: raw.new_account_card_weekly_limit_usd_cents,
             marketplace_markup_bps: raw.marketplace_markup_bps,
             mana_price_max_staleness_secs: raw.mana_price_max_staleness_secs,
             credits_usd_pegged_feed_max_age_secs: raw.credits_usd_pegged_feed_max_age_secs,
@@ -820,6 +836,7 @@ pub struct State {
     pub mana_payments: Arc<dyn mana_payments::ManaPayments>,
     pub stripe: Option<stripe::StripeClient>,
     pub captcha: Option<captcha::CaptchaProvider>,
+    pub card_profiles: Arc<dyn card_admission::ProfileHistory>,
     pub quote_cache: handlers::prices::QuoteCache,
     pub eip1654: Option<Arc<dyn Eip1654Validator>>,
     /// The CreditUsed index: the authorize lane's readiness and the fold.
@@ -969,6 +986,7 @@ impl State {
                 settings.mana_price_max_staleness_secs,
             ),
         };
+        let card_profiles = Arc::new(card_admission::CanonicalProfiles(http.clone()));
         let goal_flags = goals::flags::Flags::new(settings.goal_flags_source.clone(), http);
         Self {
             goal_flags,
@@ -982,6 +1000,7 @@ impl State {
             mana_payments,
             stripe,
             captcha,
+            card_profiles,
             quote_cache: handlers::prices::QuoteCache::default(),
             eip1654,
             settings,
@@ -1577,6 +1596,8 @@ mod schema_tests {
             "stripe_events",
             "purchases",
             "payment_reversals",
+            "dispute_revocations",
+            "dispute_wins",
             "authorizations",
             "authorization_lines",
             "usage_settlements",

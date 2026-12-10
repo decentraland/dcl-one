@@ -82,7 +82,7 @@ pub(crate) const BLOCK_FETCH_RETRIES: CounterFamily<1> = counter(
 );
 pub(crate) const DEPLOYED_ENTITY_CHECKS: CounterFamily<1> = counter(
     "dcl_deployed_entities_bloom_filter_checks_total",
-    "Total number of deployments existence checks to the deployment list filter",
+    "Already-deployed probes of synced entities against the deployments table (the name is upstream's, from a filter of deployed ids no longer used)",
     &["hit"],
 );
 pub(crate) const GC_RUNS: CounterFamily<1> = counter(
