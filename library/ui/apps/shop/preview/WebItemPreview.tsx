@@ -32,8 +32,9 @@ type WebItemPreviewProps = {
 // can wear the item, otherwise a default one of a shape the item fits; the item alone in the item view; an emote on the
 // avatar. The Bevy avatar preview where the `shop-bevy-avatar-preview` flag and this device allow it, then the Unity
 // renderer where the `unity-wearable-preview` flag does, Babylon otherwise; one that fails to load gives way to the next.
-// The page draws Figma's view toggle over every renderer: a wearable mounts Unity and Bevy with `hideControls`, so their
-// own view switcher stays hidden. An emote keeps their controls, its playback among them; the page's playbar is Babylon's.
+// Figma's view toggle: Bevy draws it itself (rendering/avatar-preview), so a wearable keeps Bevy's controls; the page
+// draws it over Unity and Babylon, and mounts Unity with `hideControls` so its own switcher stays hidden. An emote keeps
+// Unity's and Bevy's controls, its playback among them; the page's playbar is Babylon's.
 export function WebItemPreview({
   item,
   urn,
@@ -109,10 +110,10 @@ export function WebItemPreview({
     setDrawn(null)
   }, [mounted, frame])
 
-  // Unity and Bevy draw the item view themselves from `type`, with the avatar's body shape and skin (as their own view
-  // switchers do), so their item view only turns `type` to the item and keeps the avatar's options. Unity could not
-  // unset them anyway: it applies an update key by key (PreviewFrame mounts it again for an unset one). Babylon draws the
-  // item alone from options without the avatar.
+  // The page's item view (its toggle, over Unity and Babylon; Bevy picks its own, and each item opens on the avatar). Unity
+  // draws it itself from `type`, with the avatar's body shape and skin, so its item view only turns `type` to the item and
+  // keeps the avatar's options: it could not unset them anyway, as it applies an update key by key (PreviewFrame mounts it
+  // again for an unset one). Babylon draws the item alone from options without the avatar.
   const avatarless = itemAlone && drawWith === 'babylon'
   const options: PreviewFrameOptions = {
     urns: urn ? [urn] : [],
@@ -125,7 +126,7 @@ export function WebItemPreview({
     // page frames the view itself, and the page's playbar is Babylon's only.
     wheelZoom: isEmote && drawWith !== 'bevy' ? 1.5 : undefined,
     wheelStart: isEmote && drawWith !== 'bevy' ? 100 : undefined,
-    hideControls: !isEmote && drawWith !== 'babylon' ? true : undefined,
+    hideControls: !isEmote && drawWith === 'unity' ? true : undefined,
     ...rendererOptions(drawWith ?? 'babylon', 'marketplace')
   }
   const ready = status === 'ready'
@@ -138,7 +139,7 @@ export function WebItemPreview({
       overlay={mounted}
       loading={mounted && status === 'loading' && !item.thumbnail}
       unavailable={show3d && failed}
-      view={ready && !isEmote ? { current: view, select: setView } : undefined}
+      view={ready && !isEmote && drawnBy !== 'bevy' ? { current: view, select: setView } : undefined}
       emote={ready && drawnBy === 'babylon' && isEmote ? { replay, play: () => setReplay((n) => n + 1) } : undefined}
       show={!show3d && canPreview && fullDevice !== null ? onShow : undefined}
       shapeNote={mismatch && !itemAlone ? body : undefined}

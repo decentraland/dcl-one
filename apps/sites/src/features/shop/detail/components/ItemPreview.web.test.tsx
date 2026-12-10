@@ -614,33 +614,18 @@ describe("the Bevy avatar preview", () => {
   const bevy = (unity: boolean) => primeRemoteFlags({ "dapps-unity-wearable-preview": unity, "dapps-shop-bevy-avatar-preview": true });
   const fromBevy = (data: unknown) => fromPreview(data, frame()!.contentWindow, window.location.origin);
 
-  test("with its flag on, the item page draws with Bevy in marketplace mode, its own controls hidden under the page's toggle", () => {
+  test("with its flag on, the item page draws with Bevy in marketplace mode, which draws Figma's view toggle itself: its controls stay and the page draws none over them", () => {
     bevy(true);
     render(<ItemPreview item={item()} renderer="full" />);
     expect(frame()!.src.startsWith(`${window.location.origin}/avatar-preview/?`)).toBe(true);
     expect(params().get("mode")).toBe("marketplace");
     expect(params().get("profile")).toBe("default");
+    expect(params().get("type")).toBe("avatar");
     expect(params().has("unity")).toBe(false);
-    expect(params().get("hideControls")).toBe("true");
+    expect(params().has("hideControls")).toBe(false);
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     expect(thumb()).toBeNull();
-    expect(screen.getByRole("radio", { name: "On avatar" }).getAttribute("aria-checked")).toBe("true");
-  });
-
-  test("the page's toggle over Bevy asks for its item view by `type`, keeping the avatar it draws the item for, in the same frame", () => {
-    bevy(true);
-    render(<ItemPreview item={item()} renderer="full" />);
-    const first = frame();
-    const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
-    fromBevy({ type: "ready" });
-    fromBevy({ type: "load", payload: { renderer: "bevy" } });
-    fireEvent.click(screen.getByRole("radio", { name: "Item" }));
-    const updates = posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update");
-    // Bevy's own switcher keeps the profile and body shape for the item view: it draws the item in that shape and skin.
-    expect(updates.at(-1)![0]).toMatchObject({ type: "update", payload: { options: { type: "wearable", profile: "default", bodyShape: params().get("bodyShape") } } });
-    fromBevy({ type: "load", payload: { renderer: "bevy" } });
-    expect(frame()).toBe(first);
-    expect(screen.getByRole("radio", { name: "Item" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByTestId("preview-toggle")).toBeNull();
   });
 
   test("an emote leaves Bevy its own controls, its playback among them: no framing that hides them, and no second playbar", () => {
