@@ -226,7 +226,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.categoryWearable": "Wearable",
   "itemDetail.moreFromCollection": "More from this collection",
   "itemDetail.youMightAlsoLike": "You might also like",
-  "itemDetail.notForSale": "Not for sale",
+  "itemDetail.notForSale": "Not for Sale",
   "itemDetail.notForSaleHint": "This item isn't listed for sale right now. Get notified when it becomes available.",
   "itemDetail.notAvailableTitle": "This item isn't available",
   "itemDetail.notAvailableBody": "It may have been delisted or moved. Browse Collectibles for something else.",

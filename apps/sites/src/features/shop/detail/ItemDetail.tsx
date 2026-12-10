@@ -8,7 +8,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { Button, EmptyState, GeneralHideUi, RarityTag, ShopBadgeSkeleton, Tag, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
+import { Button, EmptyState, GeneralHideUi, ItemThumb, RarityTag, ShopBadgeSkeleton, ShopSale, Tag, TextArrow, Tooltip, ShopIndexNotice as IndexNotice, useShopQuery, ShopGlyph as Icon, type RarityTagRarity } from "@dcl/one-ui";
 import { useCart, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { cartLineId } from "@shop/cart/store";
 import { sameAsset, type AssetId } from "@shop/model/asset";
@@ -39,6 +39,8 @@ import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import type { IconName } from "@shop/discovery/lib/iconName";
 import { categoryHref, genderHref, rarityHref, smartHref } from "@shop/discovery/lib/chip-links";
 import { genderIcon, slotIcon } from "../discovery/lib/itemIcons";
+import { listingKey } from "@shop/discovery/lib/listingKey";
+import { detailRouteFor } from "@shop/discovery/lib/routes";
 import { isListingForSale } from "@shop/discovery/lib/pricing";
 import { MAX_SUPPLY, rarityDescription, rarityLabel } from "@shop/discovery/lib/rarity";
 import { recordViewed } from "../discovery/lib/recently-viewed";
@@ -553,6 +555,20 @@ export default function ItemDetail() {
     [collectionItemsQ.data, creatorItemsQ.data, relatedQ.data, railAnchor],
   );
 
+  // Figma pdp-buy-section, type=not-on-sale: three of the related items that are on sale, and the rail's View all.
+  const similar = useMemo(
+    () =>
+      rail.items
+        .filter((item) => item.priceCredits > 0 && item.available !== 0)
+        .flatMap((item) => {
+          const to = detailRouteFor(item);
+          return to ? [{ item, to }] : [];
+        })
+        .slice(0, 3),
+    [rail.items],
+  );
+  const similarAllTo = rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : (categoryHref(current) ?? undefined);
+
   const personalExclude = useMemo(() => (pageItemId ? [`${contractAddress}-${pageItemId}`] : undefined), [contractAddress, pageItemId]);
   const cardInput = cartInputFor(current, "item_detail");
   const nextContract = cardInput?.asset.contract;
@@ -994,52 +1010,72 @@ export default function ItemDetail() {
                 />
                 )
               ) : (
-                <>
-                  <div className="shop-pay__block shop-pdp__nfs">
-                    <div className="shop-pay__row">
-                      <div className="shop-pay__pricecol">
-                        <div className="shop-pay__price" data-variant="none" data-testid="item-price">
-                          <span>{outOfStock ? t("itemDetail.soldOut") : t("itemDetail.notForSale")}</span>
-                          <Tooltip anchor={availabilityAnchor} label={NOT_FOR_SALE_HINT} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
-                            <span ref={setAvailabilityAnchor} className="shop-pay__info" tabIndex={0} role="img" aria-label="Availability information" aria-description={NOT_FOR_SALE_HINT}>
-                              <Icon name="info" size={14} />
-                            </span>
-                          </Tooltip>
-                        </div>
-                      </div>
-                      {stock ? (
-                        <div className="shop-pay__stockcol" data-testid="detail-stock">
-                          <span className="shop-pay__caption">{t("itemDetail.stock")}</span>{" "}
-                          <span className="shop-pay__stock">
-                            {stock.supply.toLocaleString("en-US")}/{stock.max.toLocaleString("en-US")}
-                          </span>
-                          {outOfStock ? (
-                            <span className="shop-pay__stock" data-out data-testid="out-of-stock">
-                              {t("itemDetail.outOfStock")}
-                            </span>
-                          ) : null}
-                        </div>
-                      ) : null}
+                // Figma pdp-buy-section, type=not-on-sale: "Not for Sale" and why, the stock (or that it is out), then notify me
+                // and the resale, then a few similar items on sale.
+                <section className="shop-pdp__nfs" data-testid="detail-not-for-sale" aria-label={t("itemDetail.notForSale")}>
+                  <div className="shop-pdp__status">
+                    <div className="shop-pay__price" data-variant="none" data-testid="item-price">
+                      <span>{t("itemDetail.notForSale")}</span>
+                      <Tooltip anchor={availabilityAnchor} label={NOT_FOR_SALE_HINT} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
+                        <span ref={setAvailabilityAnchor} className="shop-pay__info" tabIndex={0} role="img" aria-label="Availability information" aria-description={NOT_FOR_SALE_HINT}>
+                          <Icon name="info" size={16} />
+                        </span>
+                      </Tooltip>
                     </div>
-                  </div>
-                  <div className="shop-pdp__ctas">
-                    {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
-                    {canBuyResale ? (
-                      <button
-                        type="button"
-                        className="shop-pdp__textlink"
-                        data-testid="buy-resale"
-                        aria-controls="shop-resales"
-                        onClick={() => {
-                          setResaleListOpen(true);
-                          requestAnimationFrame(() => document.getElementById("shop-resales")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-                        }}
-                      >
-                        {pdpText("itemDetail.buyResale")}
-                      </button>
+                    {outOfStock ? (
+                      <span className="shop-pdp__out" data-testid="out-of-stock">
+                        {t("itemDetail.outOfStock")}
+                      </span>
+                    ) : stock ? (
+                      <div className="shop-pay__stockcol" data-testid="detail-stock">
+                        <span className="shop-pay__caption">{t("itemDetail.stock")}</span>{" "}
+                        <span className="shop-pay__stock">
+                          {stock.supply.toLocaleString("en-US")}/{stock.max.toLocaleString("en-US")}
+                        </span>
+                      </div>
                     ) : null}
                   </div>
-                </>
+                  {pageItemId || canBuyResale ? (
+                    <div className="shop-pdp__ctas">
+                      {pageItemId ? <NotifyMe contractAddress={contractAddress} itemId={pageItemId} chainId={current.chainId} /> : null}
+                      {canBuyResale ? (
+                        <button
+                          type="button"
+                          className="shop-pdp__resale"
+                          data-testid="buy-resale"
+                          aria-controls="shop-resales"
+                          onClick={() => {
+                            setResaleListOpen(true);
+                            requestAnimationFrame(() => document.getElementById("shop-resales")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+                          }}
+                        >
+                          <ShopSale size={20} aria-hidden="true" />
+                          {pdpText("itemDetail.buyResale")}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {similar.length > 0 ? (
+                    <div className="shop-pdp__similar" data-testid="detail-similar">
+                      <div className="shop-pdp__similar-head">
+                        <h2 className="shop-pdp__similar-title">{pdpText("itemDetail.similarOnSale")}</h2>
+                        {similarAllTo ? <TextArrow as={Link} to={similarAllTo} label={t("overview.viewAll")} size="sm" /> : null}
+                      </div>
+                      <ul className="shop-pdp__similar-cards">
+                        {similar.map(({ item, to }) => {
+                          const glyph = slotIcon(item);
+                          return (
+                            <li key={listingKey(item)}>
+                              <Link to={to} state={{ item }} aria-label={item.name}>
+                                <ItemThumb image={item.thumbnail} rarity={knownRarity(item.rarity)} categoryIcon={glyph ? <Icon name={glyph} size={16} /> : undefined} className="shop-pdp__similar-thumb" />
+                              </Link>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ) : null}
+                </section>
               )}
 
               {!owns && isLand && marketplace ? (
@@ -1090,7 +1126,7 @@ export default function ItemDetail() {
           items={rail.items}
           source="related"
           // Figma shop-carousel's View all: the collection, or for related items the catalogue at the item's category.
-          viewAllTo={rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : (categoryHref(current) ?? undefined)}
+          viewAllTo={similarAllTo}
           testId="detail-rail"
           variant="collection"
           className="shop-pdp__rail"

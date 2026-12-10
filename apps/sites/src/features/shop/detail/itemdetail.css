@@ -387,6 +387,34 @@
   text-transform: uppercase;
   text-decoration: underline;
 }
+/* Figma's action: a 48px row across the column, shop/sale (20px) and button/md in text/primary. */
+.shop-pdp__resale {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--dcl-space-8);
+  width: 100%;
+  height: 48px;
+  padding: 0 var(--dcl-space-16);
+  border: 0;
+  border-radius: var(--dcl-radius-md);
+  background: none;
+  color: var(--dcl-text-primary);
+  font: inherit;
+  font-size: var(--dcl-font-size-button-md, 14px);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.shop-pdp__resale:hover {
+  background: var(--dcl-transparencies-white-10);
+}
+.shop-pdp__resale:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
 
 button.shop-pdp__textlink {
   border: 0;
@@ -404,11 +432,86 @@ button.shop-pdp__textlink {
   text-align: center;
 }
 
+/* Notify me and the resale, 8px apart, 8px under the status row (Figma's "Notify and resale"). */
 .shop-pdp__ctas {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 20px;
+  gap: var(--dcl-space-8);
+  padding-top: var(--dcl-space-8);
+}
+/* Figma pdp-buy-section, type=not-on-sale: the status row, notify and resale, then the similar items, 16px apart. */
+.shop-pdp .shop-pdp__nfs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+}
+.shop-pdp__status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-16);
+}
+.shop-pdp__status .shop-pay__price[data-variant="none"] {
+  gap: var(--dcl-space-4);
+  font-size: var(--dcl-font-size-body-md);
+  font-weight: 600;
+  line-height: 1.5;
+}
+/* label/xs-caps in text/secondary */
+.shop-pdp__out {
+  font-size: var(--dcl-font-size-label-xs-caps, 12px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--dcl-text-secondary);
+}
+/* "Similar products on sale" (heading/4) and View all, 8px under the resale; three item-cards 140px high, 12px apart. */
+.shop-pdp__similar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dcl-space-16);
+  padding-top: var(--dcl-space-8);
+}
+.shop-pdp__similar-head {
+  display: flex;
+  align-items: center;
+  gap: var(--dcl-space-16);
+}
+.shop-pdp__similar-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--dcl-font-size-heading-4, 20px);
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shop-pdp__similar-cards {
+  display: flex;
+  gap: var(--dcl-space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.shop-pdp__similar-cards > li {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.shop-pdp__similar-cards a {
+  display: block;
+  border-radius: var(--dcl-radius-lg);
+}
+.shop-pdp__similar-cards a:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+.shop-pdp .shop-pdp__similar-thumb {
+  --item-thumb-size: 140px;
+  inline-size: 100%;
+  border-radius: var(--dcl-radius-lg);
 }
 .shop-pdp .shop-detail__offer,
 .shop-pdp .shop-detail__own {
@@ -424,56 +527,46 @@ button.shop-pdp__textlink {
   color: var(--pdp-soft);
   font-weight: 600;
 }
+/* Figma pdp-buy-section, type=not-on-sale: "Notify me when available" (body/sm, text/secondary) over the field row: the
+   semi-transparent 48px input and the primary lg button, 8px apart. Signed out, the button to sign in fills the row. */
 .shop-notify {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--dcl-space-8);
 }
-.shop-notify__field input {
-  width: 100%;
-  height: 44px;
-  padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, 0.4);
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.2);
-  color: #fff;
-  font: inherit;
+.shop-notify__lead {
+  margin: 0;
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 20px;
+  color: var(--dcl-text-secondary);
 }
-.shop-notify__btn {
-  width: 100%;
-  height: 40px;
-  border: 0;
-  border-radius: 12px;
-  background: #fcfcfc;
-  color: #161518;
-  font: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-.shop-notify__btn:hover:not(:disabled) {
-  background: #fff;
-}
-.shop-notify__btn:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-.shop-notify__done {
+.shop-notify__row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 14px;
+  gap: var(--dcl-space-8);
 }
-.shop-notify__check {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #34ce77;
+.shop-notify__field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.shop-notify__field input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 48px;
+  padding: 0 var(--dcl-space-16);
+  border: 1px solid var(--dcl-transparencies-white-40);
+  border-radius: var(--dcl-radius-md);
+  background: var(--dcl-transparencies-white-5, rgb(255 255 255 / 0.05));
+  color: var(--dcl-text-primary);
+  font: inherit;
+  font-size: var(--dcl-font-size-body-md);
+  line-height: 1.5;
+}
+.shop-notify__field input::placeholder {
+  color: var(--dcl-text-secondary);
+}
+.shop-notify__signin {
+  width: 100%;
 }
 .shop-notify__error {
   margin: 0;
