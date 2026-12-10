@@ -4,7 +4,7 @@ set -euo pipefail
 repo=${GITHUB_WORKSPACE:?}
 scene="$repo/rendering/bevy-explorer/source/movement-scene"
 winit='rendering/bevy-explorer/forks/winit'
-bevy='rendering/bevy-explorer/forks/bevy'
+bevy='rendering/bevy-explorer/bevy'
 patches="$repo/rendering/bevy-explorer/patches"
 
 [[ ${CONTROLLER_TIMESTAMP:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]
