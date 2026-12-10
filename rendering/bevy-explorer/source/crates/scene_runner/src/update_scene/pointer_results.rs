@@ -1979,14 +1979,21 @@ fn send_action_events(
     };
     let containing_scenes = containing_scenes.get_area(player, PARCEL_SIZE);
     let accepted_key = key.as_deref().filter(|key| key.frame == frame.0)
-        .and_then(|key| key.edge.as_ref().map(|edge| (key.step_secs, edge)))
-        .filter(|_| events_and_consumers.iter().filter(|(_, button, _)| *button == InputAction::IaForward).count() == 1);
+        .filter(|key| key.edge.is_some())
+        .filter(|key| {
+            let forward_count = events_and_consumers
+                .iter()
+                .filter(|(_, button, _)| *button == InputAction::IaForward)
+                .count();
+            forward_count == 1 + usize::from(key.pulse_start.is_some())
+        });
 
     for (entity, mut context, _) in scenes
         .iter_mut()
         .filter(|(scene, ..)| containing_scenes.contains(scene))
     {
         let tick_number = context.tick_number;
+        let mut pulse_start = None;
 
         for &(pet, button, maybe_consumer) in &events_and_consumers {
             if maybe_consumer == Some(entity) {
@@ -2008,15 +2015,41 @@ fn send_action_events(
                 },
             );
             if button == InputAction::IaForward && crate::same_frame_probe::matches_portable(&context.hash, context.is_portable) {
-                if let Some((probe, (step, key))) = phase_probe.as_deref_mut().zip(accepted_key) {
-                    if key.held_after == (pet == PointerEventType::PetDown)
-                        && (!key.held_after || input_mgr.check_priority(
-                            &common::inputs::InputIdentifier::Key(bevy::input::keyboard::KeyCode::KeyW), InputPriority::Scene)) {
-                        probe.route(crate::same_frame_probe::RoutedEdge {
-                            root: entity, frame: frame.0, edge: key.source_seq, action_timestamp, step,
-                            down: key.held_after, offset_lo: key.offset_lo_secs, offset_hi: key.offset_hi_secs,
-                        });
-                    }
+                let Some((probe, keys)) = phase_probe.as_deref_mut().zip(accepted_key) else {
+                    continue;
+                };
+                let Some(last) = keys.edge else { continue };
+                let down = pet == PointerEventType::PetDown;
+                if keys.pulse_start.is_some() && maybe_consumer.is_some() {
+                    continue;
+                }
+                if down && !input_mgr.check_priority(
+                    &common::inputs::InputIdentifier::Key(bevy::input::keyboard::KeyCode::KeyW),
+                    InputPriority::Scene,
+                ) {
+                    continue;
+                }
+                if let (true, Some(first)) = (down, keys.pulse_start) {
+                    pulse_start = Some(crate::same_frame_probe::RoutedPulseStart {
+                        edge: first.source_seq,
+                        action_timestamp,
+                        offset_lo: first.offset_lo_secs,
+                        offset_hi: first.offset_hi_secs,
+                    });
+                    continue;
+                }
+                if last.held_after == down && pulse_start.is_some() == keys.pulse_start.is_some() {
+                    probe.route(crate::same_frame_probe::RoutedEdge {
+                        root: entity,
+                        frame: frame.0,
+                        edge: last.source_seq,
+                        action_timestamp,
+                        step: keys.step_secs,
+                        down,
+                        offset_lo: last.offset_lo_secs,
+                        offset_hi: last.offset_hi_secs,
+                        pulse_start,
+                    });
                 }
             }
         }

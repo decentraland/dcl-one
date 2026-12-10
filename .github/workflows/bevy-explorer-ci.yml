@@ -206,7 +206,8 @@ jobs:
           EXPERIMENT_REF: ${{ github.ref_name }}
         run: |
           if [[ '${{ inputs.same-frame-proof }}' == 'true' ]]; then
-            if [[ "$EXPERIMENT_REF" != 'codex/locomotion-same-frame-proof-ci' || -n "$PUBLISH_TAG" ]]; then
+            if [[ -n "$PUBLISH_TAG" || ( "$EXPERIMENT_REF" != 'codex/locomotion-same-frame-proof-ci' &&
+                "$EXPERIMENT_REF" != 'codex/locomotion-timed-w-pulse' ) ]]; then
               echo 'This diagnostic build needs the experiment branch and an empty publish tag.' >&2
               exit 1
             fi
@@ -1189,7 +1190,7 @@ jobs:
       # A same-repo PR publishes under the pr-<n> dist-tag as a preview, which the CI status
       # comment links; no PR job reads the publication. Fork PRs have no secrets. oddish tags a
       # main/master branch next whatever custom-tag says, so a PR from one never publishes.
-      BEVY_WEB_PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish-tag != '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'main' && github.head_ref != 'master' && github.head_ref != 'codex/locomotion-same-frame-proof-ci') }}
+      BEVY_WEB_PUBLISH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish-tag != '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'main' && github.head_ref != 'master' && github.head_ref != 'codex/locomotion-same-frame-proof-ci' && github.head_ref != 'codex/locomotion-timed-w-pulse') }}
     outputs:
       publish: ${{ env.BEVY_WEB_PUBLISH }}
     permissions:

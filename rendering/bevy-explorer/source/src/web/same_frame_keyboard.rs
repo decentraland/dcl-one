@@ -7,7 +7,9 @@ use bevy::{
     winit::{RawWinitWindowEvent, WinitWindows},
 };
 use common::{
-    inputs::{Action, AxisIdentifier, CommonInputAction, InputDirection, InputIdentifier, InputMap},
+    inputs::{
+        Action, AxisIdentifier, CommonInputAction, InputDirection, InputIdentifier, InputMap,
+    },
     latency_probe,
     same_frame_key::{WebKeyEdge, WebKeyFrame},
     sets::SceneSets,
@@ -22,7 +24,9 @@ use winit::{
 pub(super) fn install(app: &mut App) {
     app.init_resource::<WebKeyFrame>().add_systems(
         Update,
-        sample_keyboard.after(SceneSets::PostInit).before(SceneSets::Input),
+        sample_keyboard
+            .after(SceneSets::PostInit)
+            .before(SceneSets::Input),
     );
 }
 
@@ -51,28 +55,45 @@ fn sample_keyboard(
         frame: frame.0,
         step_secs: step,
         edge: None,
+        pulse_start: None,
         reason: "no-edge",
     };
 
     let window = primary.single().ok();
     let raw_id = window.and_then(|entity| Some(winit_windows.get_window(entity)?.id()));
-    // Both queues are fed by the same bevy_winit window_event callback. For a single
-    // direct W, its Raw event is the clone saved before convert_keyboard_input. If
-    // another producer put a W in the Bevy queue, the cardinality gate fails.
+    // Both queues are fed by the same bevy_winit callback, in order. Match every W
+    // in the proof window before accepting either a transition or one closed pulse.
+    let mut focus_lost = false;
     let mut raw_keys = raw.read().filter_map(|row| match &row.event {
-        WindowEvent::KeyboardInput { event, is_synthetic, .. }
-            if Some(row.window_id) == raw_id && event.physical_key == PhysicalKey::Code(NativeKey::KeyW) =>
+        WindowEvent::Focused(false) if Some(row.window_id) == raw_id => {
+            focus_lost = true;
+            None
+        }
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } if Some(row.window_id) == raw_id
+            && event.physical_key == PhysicalKey::Code(NativeKey::KeyW) =>
         {
             Some((event, *is_synthetic))
         }
         _ => None,
     });
     let first_raw = raw_keys.next();
+    let second_raw = raw_keys.next();
     let extra_raw = raw_keys.count() != 0;
-    let mut converted_keys = converted
-        .read()
-        .filter(|event| Some(event.window) == window && event.key_code == KeyCode::KeyW);
+    let mut other_keyboard = false;
+    let mut converted_keys = converted.read().filter(|event| {
+        if Some(event.window) != window {
+            return false;
+        }
+        let is_w = event.key_code == KeyCode::KeyW;
+        other_keyboard |= !is_w;
+        is_w
+    });
     let first_converted = converted_keys.next();
+    let second_converted = converted_keys.next();
     let extra_converted = converted_keys.count() != 0;
     if first_raw.is_none() && first_converted.is_none() {
         return;
@@ -86,6 +107,14 @@ fn sample_keyboard(
     else {
         reject(&mut witness, "WebWPairMissingOrAmbiguous", 0);
         return;
+    };
+    let pulse_end = match (second_raw, second_converted) {
+        (None, None) => None,
+        (Some((raw, false)), Some(converted)) => Some((raw, converted)),
+        _ => {
+            reject(&mut witness, "WebWPairMissingOrAmbiguous", 0);
+            return;
+        }
     };
     let Some((source_seq, lower, upper)) = raw.diagnostic_web_key_timing() else {
         reject(&mut witness, "WebWUntrustedOrUncalibrated", 0);
@@ -112,17 +141,65 @@ fn sample_keyboard(
         reject(&mut witness, "WebWOtherForwardBinding", source_seq);
         return;
     }
-    if converted.repeat
-        || raw.repeat
-        || converted.state.is_pressed() != down
-        || converted.text != raw.text
-        || held != down
-        || prior == held
-        || keys.just_pressed(KeyCode::KeyW) != down
-        || keys.just_released(KeyCode::KeyW) == down
-    {
+    let matches = |raw: &winit::event::KeyEvent, converted: &KeyboardInput| {
+        !converted.repeat
+            && !raw.repeat
+            && converted.state.is_pressed() == (raw.state == ElementState::Pressed)
+            && converted.text == raw.text
+    };
+    let expected_transitions = if let Some((up, up_converted)) = pulse_end {
+        down && up.state == ElementState::Released
+            && matches(up, up_converted)
+            && !prior
+            && !held
+            && !focus_lost
+            && !other_keyboard
+            && keys.just_pressed(KeyCode::KeyW)
+            && keys.just_released(KeyCode::KeyW)
+    } else {
+        held == down
+            && prior != held
+            && keys.just_pressed(KeyCode::KeyW) == down
+            && keys.just_released(KeyCode::KeyW) != down
+    };
+    if !matches(raw, converted) || !expected_transitions {
         reject(&mut witness, "WebWNotConsumed", source_seq);
         return;
+    }
+    let pulse_end = if let Some((up, _)) = pulse_end {
+        let Some(timing) = up.diagnostic_web_key_timing() else {
+            reject(&mut witness, "WebWUntrustedOrUncalibrated", 0);
+            return;
+        };
+        Some(timing)
+    } else {
+        None
+    };
+    let start = real
+        .last_update()
+        .and_then(|end| end.checked_sub(real.delta()));
+    if let Some((up_seq, up_lo, up_hi)) = pulse_end {
+        let signed_offset = |at: web_time::Instant| {
+            start.map(|start| {
+                at.checked_duration_since(start).map_or_else(
+                    || -start.duration_since(at).as_secs_f64(),
+                    |duration| duration.as_secs_f64(),
+                )
+            })
+        };
+        latency_probe::mark_detail(
+            "WebWPulseWindow",
+            frame.0,
+            up_seq,
+            [step as f32, 0.0, 0.0],
+            serde_json::json!({
+                "startEdge": source_seq,
+                "downOffsets": [signed_offset(lower), signed_offset(upper)],
+                "upOffsets": [signed_offset(up_lo), signed_offset(up_hi)],
+                "realStep": real.delta_secs_f64(),
+                "virtualStep": virtual_time.delta_secs_f64(),
+            }),
+        );
     }
     if !matches!(*strategy, TimeUpdateStrategy::Automatic)
         || virtual_time.effective_speed_f64() != 1.0
@@ -134,27 +211,54 @@ fn sample_keyboard(
         reject(&mut witness, "WebWIncompatibleClock", source_seq);
         return;
     }
-    let offsets = real.last_update().and_then(|end| {
-        let start = end.checked_sub(real.delta())?;
-        let lo = lower.checked_duration_since(start)?.as_secs_f64();
-        let hi = upper.checked_duration_since(start)?.as_secs_f64();
-        (lo <= hi && hi <= step && hi - lo <= 0.002).then_some((lo, hi))
-    });
-    let Some((offset_lo_secs, offset_hi_secs)) = offsets else {
+    let offsets = |source_seq, held_after, lower: web_time::Instant, upper: web_time::Instant| {
+        let start = start?;
+        let offset_lo_secs = lower.checked_duration_since(start)?.as_secs_f64();
+        let offset_hi_secs = upper.checked_duration_since(start)?.as_secs_f64();
+        (offset_lo_secs <= offset_hi_secs
+            && offset_hi_secs <= step
+            && offset_hi_secs - offset_lo_secs <= 0.002)
+            .then_some(WebKeyEdge {
+                source_seq,
+                held_after,
+                offset_lo_secs,
+                offset_hi_secs,
+            })
+    };
+    let Some(first) = offsets(source_seq, down, lower, upper) else {
         reject(&mut witness, "WebWOutsideAppliedInterval", source_seq);
         return;
     };
-    witness.edge = Some(WebKeyEdge {
-        source_seq,
-        held_after: held,
-        offset_lo_secs,
-        offset_hi_secs,
-    });
-    witness.reason = "paired-keyboard";
-    latency_probe::mark(
-        if down { "WebWKeyboardDown" } else { "WebWKeyboardUp" },
-        frame.0,
-        source_seq,
-        [step as f32, offset_lo_secs as f32, offset_hi_secs as f32],
-    );
+    if let Some((up_seq, lower, upper)) = pulse_end {
+        let Some(last) = offsets(up_seq, false, lower, upper) else {
+            reject(&mut witness, "WebWOutsideAppliedInterval", up_seq);
+            return;
+        };
+        if first.source_seq >= last.source_seq || first.offset_hi_secs >= last.offset_lo_secs {
+            reject(&mut witness, "WebWPulseOverlappingOrReversed", up_seq);
+            return;
+        }
+        witness.pulse_start = Some(first);
+        witness.edge = Some(last);
+        witness.reason = "paired-keyboard-pulse";
+    } else {
+        witness.edge = Some(first);
+        witness.reason = "paired-keyboard";
+    }
+    for edge in witness.pulse_start.iter().chain(witness.edge.iter()) {
+        latency_probe::mark(
+            if edge.held_after {
+                "WebWKeyboardDown"
+            } else {
+                "WebWKeyboardUp"
+            },
+            frame.0,
+            edge.source_seq,
+            [
+                step as f32,
+                edge.offset_lo_secs as f32,
+                edge.offset_hi_secs as f32,
+            ],
+        );
+    }
 }

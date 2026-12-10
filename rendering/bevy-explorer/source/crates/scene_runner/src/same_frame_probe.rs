@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::renderer_context::RendererSceneContext;
 
 // SDK custom-component number for the two named diagnostic schemas. No public component changes.
-const TICK: SceneComponentId = SceneComponentId(2723420689);
-pub(crate) const CANDIDATE: SceneComponentId = SceneComponentId(3344680846);
+const TICK: SceneComponentId = SceneComponentId(236634495);
+pub(crate) const CANDIDATE: SceneComponentId = SceneComponentId(1797198102);
 const EXACT_CONTROLLER: Option<&str> = option_env!("DCL_PRIVATE_SAME_FRAME_CONTROLLER");
 const MAX_INTERVAL: f64 = 0.25;
 const MAX_UNCERTAINTY: f64 = 0.002;
@@ -31,6 +31,17 @@ pub fn flat_track(cid: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub(crate) struct RoutedPulseStart {
+    pub edge: u32,
+    #[serde(rename = "actionTimestamp")]
+    pub action_timestamp: u32,
+    #[serde(rename = "offsetLo")]
+    pub offset_lo: f64,
+    #[serde(rename = "offsetHi")]
+    pub offset_hi: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RoutedEdge {
     pub root: Entity,
@@ -41,6 +52,7 @@ pub(crate) struct RoutedEdge {
     pub step: f64,
     pub offset_lo: f64,
     pub offset_hi: f64,
+    pub pulse_start: Option<RoutedPulseStart>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,11 +83,13 @@ struct Candidate {
     action_timestamp: u32,
     mean_z: f64,
     stock_z: f64,
+    pulse_start_edge: u32,
+    pulse_start_action_timestamp: u32,
 }
 
 impl Candidate {
     fn decode(raw: &[u8]) -> Option<Self> {
-        if raw.len() != 36 {
+        if raw.len() != 44 {
             return None;
         }
         let u32_at = |offset| {
@@ -96,6 +110,8 @@ impl Candidate {
             action_timestamp: u32_at(16)?,
             mean_z: f64_at(20)?,
             stock_z: f64_at(28)?,
+            pulse_start_edge: u32_at(36)?,
+            pulse_start_action_timestamp: u32_at(40)?,
         })
     }
 }
@@ -205,6 +221,18 @@ impl PhaseProbe {
                 && edge.offset_lo <= edge.offset_hi
                 && edge.offset_hi <= step
                 && edge.offset_hi - edge.offset_lo <= MAX_UNCERTAINTY
+                && edge.pulse_start.is_none_or(|start| {
+                    !edge.down
+                        && start.edge > 0
+                        && start.edge < edge.edge
+                        && start.action_timestamp < edge.action_timestamp
+                        && start.offset_lo.is_finite()
+                        && start.offset_hi.is_finite()
+                        && start.offset_lo >= 0.0
+                        && start.offset_lo <= start.offset_hi
+                        && start.offset_hi < edge.offset_lo
+                        && start.offset_hi - start.offset_lo <= MAX_UNCERTAINTY
+                })
         });
         let sent = Sent {
             root,
@@ -214,7 +242,7 @@ impl PhaseProbe {
             initiated_at,
             edge,
         };
-        let mut bytes = Vec::with_capacity(72);
+        let mut bytes = Vec::with_capacity(96);
         for value in [
             sent.generation,
             frame,
@@ -241,6 +269,15 @@ impl PhaseProbe {
             bytes.extend(value.to_le_bytes());
         }
         bytes.extend(f64::from(self.ack.requested_z).to_le_bytes());
+        let pulse = edge.and_then(|edge| edge.pulse_start);
+        bytes.extend(pulse.map_or(0, |start| start.edge).to_le_bytes());
+        bytes.extend(
+            pulse
+                .map_or(0, |start| start.action_timestamp)
+                .to_le_bytes(),
+        );
+        bytes.extend(pulse.map_or(0.0, |start| start.offset_lo).to_le_bytes());
+        bytes.extend(pulse.map_or(0.0, |start| start.offset_hi).to_le_bytes());
         context.crdt_store.force_update(
             TICK,
             CrdtType::LWW_ROOT,
@@ -262,7 +299,7 @@ impl PhaseProbe {
                 json!({
                     "edge": edge.edge, "actionTimestamp": edge.action_timestamp, "down": edge.down,
                     "generation": sent.generation, "offsetSeconds": [edge.offset_lo, edge.offset_hi],
-                    "stepSeconds": edge.step, "mode": self.mode(),
+                    "stepSeconds": edge.step, "mode": self.mode(), "pulseStart": edge.pulse_start,
                 }),
             );
         }
@@ -323,6 +360,9 @@ impl PhaseProbe {
             || candidate.job != sent.job
             || candidate.edge != edge.edge
             || candidate.action_timestamp != edge.action_timestamp
+            || candidate.pulse_start_edge != edge.pulse_start.map_or(0, |start| start.edge)
+            || candidate.pulse_start_action_timestamp
+                != edge.pulse_start.map_or(0, |start| start.action_timestamp)
             || !candidate.mean_z.is_finite()
             || !(0.0..=SPEED_LIMIT).contains(&candidate.mean_z)
         {
@@ -478,13 +518,18 @@ fn phase_ack_payload(message: &str) -> Option<serde_json::Value> {
     let message = message.strip_prefix("LOG ").unwrap_or(message);
     // The QuickJS console quotes a string argument. The browser sandbox leaves it bare.
     let decoded;
-    let message = if message.strip_prefix('"').is_some_and(|body| body.starts_with(PREFIX)) {
+    let message = if message
+        .strip_prefix('"')
+        .is_some_and(|body| body.starts_with(PREFIX))
+    {
         decoded = serde_json::from_str::<String>(message).ok()?;
         decoded.as_str()
     } else {
         message
     };
-    let body = message.strip_prefix(PREFIX).filter(|body| body.len() <= 512)?;
+    let body = message
+        .strip_prefix(PREFIX)
+        .filter(|body| body.len() <= 512)?;
     serde_json::from_str(body).ok()
 }
 
@@ -501,7 +546,10 @@ mod tests {
         });
         let quick_js = format!("LOG {}", serde_json::to_string(bare).unwrap());
         assert_eq!(phase_ack_payload(&quick_js), Some(expected.clone()));
-        assert_eq!(phase_ack_payload(&format!("LOG {bare}")), Some(expected.clone()));
+        assert_eq!(
+            phase_ack_payload(&format!("LOG {bare}")),
+            Some(expected.clone())
+        );
         assert_eq!(phase_ack_payload(bare), Some(expected));
         assert!(phase_ack_payload(&format!("WARN {bare}")).is_none());
     }

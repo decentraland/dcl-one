@@ -15,7 +15,7 @@ import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndT
 import { NO_SLOPE, Slope, slope } from './slope';
 import { getWalkAxis } from './walk';
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
-import { acceptedPhaseAck, admissiblePhaseEdge, currentPhaseTick, publishPhaseCandidate, type CandidateIdentity } from './same-frame-live';
+import { acceptedPhaseAck, admissiblePhaseInput, currentPhaseTick, publishPhaseCandidate, type CandidateIdentity } from './same-frame-live';
 import { settings } from './settings';
 import { turnToward } from './turn';
 
@@ -231,6 +231,19 @@ function advance(s: State, c: StepInput, time: number) {
   for (let k = 0; k < n; k++) step(s, c, time / n);
 }
 
+// A closed W pulse can span a long frame. Sample the same motion law inside each phase to integrate distance.
+function integratePulseSegment(s: State, c: StepInput, duration: number): number {
+  if (duration === 0) return 0;
+  const count = Math.ceil(duration * 240);
+  const substep = duration / count;
+  let distance = 0;
+  for (let i = 0; i < count; i++) {
+    step(s, c, substep);
+    distance += s.vz * substep;
+  }
+  return distance;
+}
+
 // Stock state always advances. The optional split state is committed only on an apply ack.
 let phaseCandidate: { id: CandidateIdentity; state: State; meanZ: number } | undefined;
 
@@ -276,15 +289,26 @@ export function updateHorizontalVelocity() {
     Math.abs(state.vx) <= 1e-5 && Math.abs(fwd.x) <= 1e-5 && fwd.z >= 1 - 1e-6 &&
     prevInput.x === 0 && input.x === 0 && (prevInput.z === 0 || prevInput.z === 1) &&
     (input.z === 0 || input.z === 1) && input.limit === jogSpeed && prevInput.limit === jogSpeed
-    ? admissiblePhaseEdge(prevInput.z === 1, input.z === 1, frameTime, tickAdvance) : null;
+    ? admissiblePhaseInput(prevInput.z === 1, input.z === 1, frameTime, tickAdvance) : null;
   if (phase) {
     const split = { ...state };
-    const offset = phase.offsetHi;
-    const tail = frameTime - offset;
-    advance(split, prevInput, offset);
-    const before = split.vz;
-    advance(split, input, tail);
-    const mean = (before * offset + split.vz * tail) / frameTime;
+    let distance: number;
+    if (phase.pulseStartEdge !== 0) {
+      // Use the latest possible Down and earliest possible Up. The interval between is certainly held.
+      const down = phase.pulseStartOffsetHi;
+      const up = phase.offsetLo;
+      distance = integratePulseSegment(split, prevInput, down)
+        + integratePulseSegment(split, { ...input, z: 1 }, up - down)
+        + integratePulseSegment(split, input, frameTime - up);
+    } else {
+      const offset = phase.offsetHi;
+      const tail = frameTime - offset;
+      advance(split, prevInput, offset);
+      distance = split.vz * offset;
+      advance(split, input, tail);
+      distance += split.vz * tail;
+    }
+    const mean = distance / frameTime;
     phaseCandidate = { id: phase, state: split, meanZ: Math.abs(mean) < 0.01 ? 0 : mean };
   }
   advance(state, prevInput, tickAdvance);
