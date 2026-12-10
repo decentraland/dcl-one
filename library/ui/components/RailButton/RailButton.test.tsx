@@ -1,4 +1,6 @@
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -137,5 +139,19 @@ describe('RailButton', () => {
     expect(voice.className).not.toBe(plain)
     expect(voice.className).not.toBe(selected)
     expect(voiceActive.className).toBe(voice.className)
+  })
+
+  it('should draw the count, the dot and the corner picture over both rings', () => {
+    // Vitest runs from library/ui (its config's root), where jsdom gives no file URL for this module.
+    const css = readFileSync(join(process.cwd(), 'components/RailButton/RailButton.module.css'), 'utf8')
+    const layer = (selector: string): number => {
+      const rule = css.slice(css.indexOf(`${selector} {`))
+      return Number(/z-index: (\d+);/.exec(rule.slice(0, rule.indexOf('}')))?.[1])
+    }
+    const marks = layer('.badge,\n.indicator,\n.cornerArt')
+    expect(marks).toBeGreaterThan(layer('.active::after'))
+    expect(marks).toBeGreaterThan(layer('.voice::after'))
+    // No mark sets a layer of its own under the shared one.
+    expect(css.match(/z-index/g)).toHaveLength(4)
   })
 })
