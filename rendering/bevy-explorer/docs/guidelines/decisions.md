@@ -22,9 +22,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat, and so are
   the pictures `avatar_render` takes: a booth has no light of its own, and the cameras that
   render it carry the flat ambient.
+- **The HUD's avatar cut-outs are drawn with no post-processing, and the system scene asks for
+  it.** The cameras of the lobby's avatar, the Backpack's, a passport's and an outfit's thumbnail
+  carry `PostProcessing` with `TONEMAP_NONE`, which on a texture camera means no curve, none of
+  the engine's grading and no bloom, as unity-explorer's avatar preview camera renders with
+  post-processing off: a white wearable comes out white, and a bright one does not glow over the
+  page. The engine has no rule of its own for these cameras. The minimap sets no `PostProcessing`
+  and keeps the engine's processing, and so do the pictures `avatar_render` takes. Such a camera
+  draws to a 16-bit float texture, which `/texture_camera_screenshot` reads as sRGB
+  (`common::frame`).
+- **The Backpack, the outfit thumbnails and the passport ask for a flat ambient of 2.2 light
+  units at the default ambient setting**, which scales it as it scales any scene's override. The
+  toon avatar is fully lit from a quarter of a unit. An emote's prop is a PBR mesh, which the flat
+  ambient lights at 0.45 of its base colour for each unit, so 2.2 units draw it in its own
+  colours, lifted by the ambient's reflection term (0.03 to 0.08 in linear light, by roughness),
+  which shows on dark colours.
 - **Face features are lit by the ambient alone.** As Unity's facial shader: no sun and no bands,
   so they are brighter than the body at noon and darker at night. A view without the sky envmap
-  takes the noon horizon colour, since its flat ambient would light them twentyfold. They keep
+  takes the noon horizon colour, since its flat ambient would light them several times over. They keep
   the body's outline, which Unity's face shader does not draw.
 - **The toon outline is a screen-space line, not an inverted hull.** It keeps Unity's colour,
   width falloff and 8 m cutoff. Kept differences: the cutoff is per mesh, not per avatar; an
@@ -58,14 +73,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. `~system/Runtime.getWorldTime` tells every scene, next to the
-  time, whether a scene holds it, the clock's speed and whether the clock sets the sky, so
-  that the minimap and a scene that shows the time of day read one source. Two exceptions.
-  `/time --force` beats a
-  scene's time whatever the setting, until the next `/time` that sets a time or a speed: the
-  scene editor lights a stopped scene with it. A portable's time comes after the scene's, wins
-  only over a running clock and never locks the menu: a portable follows the player
-  everywhere, so the player's own stopped time beats it.
+  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
+  set elsewhere: turning Auto on (`/time --day-cycle`) skips the sky to the time the cycle has
+  reached, so Auto always means the same sky and never carries on from the hour picked.
+  `/time --resume` only runs the clock again, from the time it was left at: the scene editor's
+  Play carries on from the sky its Pause held. `~system/Runtime.getWorldTime` tells every
+  scene, next to the time, whether a scene holds it, the clock's speed and whether the clock
+  sets the sky, so that the minimap and a scene that shows the time of day read one source. Two
+  exceptions. `/time --force` beats a scene's time whatever the setting, until the next `/time`
+  that sets a time or a speed: the scene editor lights a stopped scene with it. A portable's
+  time comes after the scene's, wins only over a running clock and never locks the menu: a
+  portable follows the player everywhere, so the player's own stopped time beats it.
   `transitionMode` in scene.json is ignored. HUD and `/time` skips take the nearest
   direction; SDK `SkyboxTime` keeps its own mode. `/time` reports the effective time.
 - **Scene environment components.** Skybox cloud speed accepts finite negative values for
@@ -872,6 +890,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own Lock/Unlock cursor actions. Here right-click toggles the lock as everywhere else, left-drag
   looks while the cursor is free (Unity's drag), and Escape closes photo mode. The gallery key (K,
   as in Unity) closes photo mode and opens the gallery, where Unity's K only closes it.
+- **Photo mode's Shoot hint names the bound key, and Shoot refuses while busy.** unity-explorer
+  prints a fixed `[SPACE BAR]` under Shoot; here the hint follows the `TakePhoto` binding and
+  reads `SPACE BAR` only for the Space key, so a rebind shows the key that takes the photo.
+  Unity keeps a Shoot click made during the capture effect and takes the photo when the effect
+  ends; here the button keeps its look but ignores the click (`aria-disabled`), as the engine
+  refuses a photo while one is in flight.
 - **Left-drag camera: reticle at the centre, no per-frame cursor warp.** unity-explorer's
   left-button drag hides the cursor, shows its crosshair at the press point and warps the OS
   cursor back to the press point every frame. Here the drag holds the engine's `"camera"` cursor
@@ -1113,6 +1137,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     within 100 ms of each other sound once.
   - Not ported: the backpack's own highlight and press clips for its items and slots (they
     sound as buttons), and its outfit save and delete clips.
+- **The emotes wheel opens as B is pressed, and its digits are the quick emotes' bindings.**
+  unity-explorer toggles the wheel as B is released, and B held with a digit plays that slot
+  without showing it. Here B held with a digit opens the wheel and the digit plays from it, so
+  the wheel shows for that moment. A slot's number is the engine's quick emote, bound by default
+  to the numpad key and the top-row digit and rebindable like any action, where unity-explorer
+  fixes the digits. The digits 1 to 4 are also scene actions 3 to 6: a quick emote plays only
+  while the wheel is open, and a scene gets neither the press nor the release of a key pressed
+  on the open wheel, so Settings shows no conflict for those four default pairs. A quick emote
+  on any other scene action's input is marked as a conflict, and a saved table whose digit the
+  player gave to another action keeps it. The engine learns that the wheel is open from the HUD,
+  about a frame after the wheel shows: one of the digits 1 to 4 pressed in that gap plays its
+  emote and also reaches the scene as its action, press and release. The wheel's centre button
+  covers the whole hole and lightens under the pointer, with no highlight sound, where
+  unity-explorer's is smaller and shows nothing, and a slot that holds no emote neither
+  highlights nor sounds, where unity-explorer's does.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows
   the marketplace index's item category (wearable or emote), not the item's own.
 - **The Credits balance shows on `/play` only, and not for a guest.** The lobby's top bar and the
@@ -1625,6 +1664,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
     (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
     past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
+- **Only the movement animation turning non-idle takes an emote out over 0.25 s.** For 0.25 s
+  after the movement scene's animation turns non-idle under a playing emote (input, the air, a
+  `movePlayerTo`), each looping clip the scene starts gets a transition that ends at that mark,
+  or its own when that is longer (`movement-scene/src/emote-stop.ts`); a one-shot such as a
+  jump's take-off keeps its own and takes the emote out over it. Unity gives every emote stop
+  that 0.25 s exit. Here an emote ended another way (a scene's `stopEmote`, a dropped scene
+  emote request) fades out over the blend of the clip that replaces it, and so does one the
+  scene cannot see play. The scene reads that from the engine's report of its clip, whose
+  playback time stays frozen under an emote; a one-shot clip that has run out and a clip with
+  speed 0 report a frozen time too, so an emote over either goes unseen. A triggered emote that
+  follows the engine's own velocity choice (the scene publishes no animation, or its clip fails
+  to resolve) gets no report at all and goes unseen too. The report also stays frozen with no
+  emote on screen: while a triggered emote's clip still loads (the idle keeps playing), while a
+  stand-in plays for a scene clip that is still loading, and while the prop of the
+  scene's clip still loads. When that lasts past two ticks, the next turn to non-idle takes the
+  0.25 s too, so idle blends into a walk over 0.25 s instead of the walk's 0.1 s. Remote avatars
+  get this exit only when the animation reaches them before the emote's stop. The sender ends a
+  looping emote with an explicit stop over Pulse within a frame or two, which the receiver
+  applies at once, while the receiver holds a scene animation about one packet interval so it
+  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
+  the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

@@ -36,6 +36,15 @@ const TX_LINK = "View transaction (opens in a new tab)";
 const RELAYED_TX = `0x${"ee".repeat(32)}`;
 // `balanceOf(address)`'s selector.
 const BALANCE_OF = "0x70a08231";
+/** The node's answer to a Credits balance read: `cents` in USD, 10 cents a Credit. */
+const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
+/** An SVG of the test's own that takes focus (its own tabindex), added at the end of `parent`. */
+const focusableSvg = (parent: Element) => {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("tabindex", "0");
+  parent.appendChild(svg);
+  return svg;
+};
 const timing = { wait: { pollMs: 0, timeoutMs: 50 }, acrossPoll: { intervalMs: 0, maxAttempts: 1, fetchImpl: async () => new Response(JSON.stringify({ status: "filled", actionsSucceeded: true, fillTx: "0xfill" })) } };
 
 type Setup = {
@@ -95,15 +104,20 @@ function setup(o: Setup) {
     ...o.extra,
   }, o.sign ? { sign: o.sign } : {});
   const offerSource = interimNameOffer({ client, reader: reader(1), chainId: 1 });
-  const view = render(
-    <ShopHarness session={o.session} account={BUYER} provider={o.session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
+  // Stable across a re-render (the session ending), as the page's own props are.
+  const loadBanned = async () => ["banned"];
+  const tree = (session: Setup["session"]) => (
+    <ShopHarness session={session} account={BUYER} provider={session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
       <>
-        <NamesHub client={client} offerSource={offerSource} loadBanned={async () => ["banned"]} debounceMs={0} modal={{ readerFor: dialogReader, timing: o.timing ?? timing, ...(o.relayed ? { submitUseCredits: async () => RELAYED_TX } : {}) }} />
+        <NamesHub client={client} offerSource={offerSource} loadBanned={loadBanned} debounceMs={0} modal={{ readerFor: dialogReader, timing: o.timing ?? timing, ...(o.relayed ? { submitUseCredits: async () => RELAYED_TX } : {}) }} />
         <Where />
       </>
-    </ShopHarness>,
+    </ShopHarness>
   );
-  return { wallet, client, view };
+  const view = render(tree(o.session));
+  /** The session ends while the page stays open. */
+  const signOut = () => view.rerender(tree("signedOut"));
+  return { wallet, client, view, signOut };
 }
 
 const type = (value: string) => fireEvent.change(screen.getByRole("textbox", { name: "Search for a NAME" }), { target: { value } });
@@ -388,7 +402,6 @@ describe("the NAME buy dialog", () => {
       const promise = new Promise<void>((r) => (resolve = r));
       return { promise, resolve };
     };
-    const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
     /** The Credits balance answers `cents` when `answer` is called, after Ethereum MANA's. */
     const creditsLate = (chainId: number, cents: number) => {
       const held = deferred();
@@ -475,6 +488,58 @@ describe("the NAME buy dialog", () => {
       await waitFor(() => expect(credits).toBeDisabled());
       expect(mana).toBeChecked();
       expect(field(dialog)).toHaveFocus();
+    });
+
+    it("a row answering short while the focus is on an SVG in the dialog leaves it there: only the page counts as dropped focus", async () => {
+      const { answer } = creditsLate(1, 1_000);
+      const dialog = await open();
+      const [credits, mana] = await rows(dialog);
+      // An SVG that takes focus with its own tabindex: not an HTML element, and not the page.
+      const mark = focusableSvg(dialog);
+      mark.focus();
+      expect(mark).toHaveFocus();
+      answer();
+      await waitFor(() => expect(credits).toBeDisabled());
+      expect(mana).toBeChecked();
+      expect(mark).toHaveFocus();
+    });
+
+    it("both balances answering short after a pick: the rows give way to Not enough funds and the focus goes to BUY CREDITS", async () => {
+      const user = userEvent.setup();
+      const creditsHeld = deferred();
+      const manaHeld = deferred();
+      const { extra } = creditRoute();
+      const credits = async () => {
+        await creditsHeld.promise;
+        return balance(1_000);
+      };
+      setup({ session: "web3", chainId: 1, ethMana: 1n * MANA, ethManaGate: manaHeld.promise, extra: { ...extra, "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": credits } });
+      const dialog = await open();
+      const [creditsRow, mana] = await rows(dialog);
+      creditsRow!.focus();
+      await user.keyboard("{ArrowDown}{ArrowUp}");
+      expect(creditsRow).toHaveFocus();
+      creditsHeld.resolve();
+      await waitFor(() => expect(creditsRow).toBeDisabled());
+      expect(mana).toHaveFocus();
+      manaHeld.resolve();
+      const buyCredits = await within(dialog).findByRole("button", { name: "Buy Credits" });
+      expect(within(dialog).queryByRole("radio")).toBeNull();
+      expect(buyCredits).toHaveFocus();
+    });
+
+    it("the last row able to pay answering short, with the Credits price unavailable: the focus goes to the title", async () => {
+      const held = deferred();
+      setup({ session: "web3", chainId: 1, creditsQuote: null, ethMana: 1n * MANA, ethManaGate: held.promise });
+      const dialog = await open();
+      const [creditsRow, mana] = await rows(dialog);
+      expect(creditsRow).toBeDisabled();
+      expect(mana).toBeChecked();
+      mana!.focus();
+      held.resolve();
+      await waitFor(() => expect(mana).toBeDisabled());
+      expect(within(dialog).getAllByRole("radio")).toHaveLength(2);
+      expect(within(dialog).getByText("Buy NAME", { selector: "[tabindex='-1']" })).toHaveFocus();
     });
 
     it("Ethereum MANA answering in full with Credits checked: Credits stays checked and BUY pays with Credits", async () => {
@@ -805,7 +870,6 @@ describe("the NAME buy dialog", () => {
     // The balance answers 1,000 Credits until the purchase is authorized, then 100: below the 500-Credit price, while
     // Ethereum MANA still covers the NAME, so the rows would now pick MANA.
     let purchased = false;
-    const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
     const { extra } = creditRoute();
     const authorize = extra["POST /shop-api/v1/credit-authorizations"];
     const crossing = { ...timing, acrossPoll: { ...timing.acrossPoll, fetchImpl: async () => new Response(JSON.stringify({ status: "pending" })) } };
@@ -835,7 +899,6 @@ describe("the NAME buy dialog", () => {
 
   it("after a Credits purchase the header never shows the balance from before it, not even for a frame", async () => {
     let purchased = false;
-    const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
     const { extra } = creditRoute();
     const authorize = extra["POST /shop-api/v1/credit-authorizations"];
     setup({
@@ -866,6 +929,205 @@ describe("the NAME buy dialog", () => {
     await waitFor(() => expect(line()).toMatch(/^My Credits Balance:\s*100100 Credits$/));
     expect(painted.length).toBeGreaterThan(0);
     expect(painted.filter((text) => text?.includes("1,000"))).toEqual([]);
+  });
+
+  describe("when the server finds the Credits short (402): the balance shown was stale", () => {
+    // The balance reads 1,000 Credits until the authorization answers 402; from then on it reads 0. `reread` holds the
+    // read after the 402 (it answers when the promise does) or fails it; `first` fails the reads before it ("fails") or
+    // holds them until it answers. `asked` is called when a read after the 402 reaches the node.
+    const stale = (reread?: Promise<void> | "fails", first?: "fails" | Promise<void>, asked?: () => void) => {
+      let spent = false;
+      const { extra } = creditRoute();
+      return {
+        ...extra,
+        "GET /shop-api/v1/users/0x0000000000000000000000000000000000000b0b/credits": async () => {
+          if (!spent) {
+            if (first === "fails") return { status: 503, body: { error: "unavailable" } };
+            if (first) await first;
+            return balance(10_000);
+          }
+          asked?.();
+          if (reread === "fails") return { status: 503, body: { error: "unavailable" } };
+          await reread;
+          return balance(0);
+        },
+        "POST /shop-api/v1/credit-authorizations": async () => {
+          spent = true;
+          return { status: 402, body: { error: "Insufficient credits" } };
+        },
+      } satisfies Record<string, Answer>;
+    };
+    const shortAlert = async (dialog: HTMLElement) => {
+      reenter(dialog, "Nacho");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Your Credits balance does not cover this NAME. Top up to continue.");
+      return within(dialog).getByRole("button", { name: "Try again" });
+    };
+    // TRY AGAIN waits in the Button's loading state: busy, unavailable, and a press does nothing.
+    const busy = (button: HTMLElement) => button.getAttribute("aria-busy") === "true" && button.getAttribute("aria-disabled") === "true";
+    const failOnce = async (dialog: HTMLElement) => {
+      const tryAgain = await shortAlert(dialog);
+      await waitFor(() => expect(busy(tryAgain)).toBe(false));
+      fireEvent.click(tryAgain);
+    };
+
+    it("TRY AGAIN offers MANA: the balance is read again and the Credits row turns short", async () => {
+      setup({ session: "web3", chainId: 137, extra: stale() });
+      const dialog = await open();
+      const [credits] = await rows(dialog);
+      await waitFor(() => expect(credits).toBeChecked());
+      await failOnce(dialog);
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeDisabled());
+      const [creditsAfter, mana] = await rows(dialog);
+      expect(creditsAfter).not.toBeChecked();
+      expect(mana).toBeChecked();
+      // MANA pays on Ethereum and this wallet is on Polygon: BUY waits for the switch the status line offers.
+      expect(within(dialog).getByRole("button", { name: "Buy" })).toBeDisabled();
+      expect(within(dialog).getByRole("button", { name: "Switch to Ethereum" })).toBeEnabled();
+    });
+
+    it("TRY AGAIN waits for the balance read again: until it answers, it can't bring back the same Credits BUY", async () => {
+      let answer!: () => void;
+      let rereads = 0;
+      setup({ session: "web3", chainId: 137, extra: stale(new Promise<void>((resolve) => (answer = resolve)), undefined, () => rereads++) });
+      const dialog = await open();
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeChecked());
+      const tryAgain = await shortAlert(dialog);
+      expect(busy(tryAgain)).toBe(true);
+      // The balance is being read again and hasn't answered: a press now must not bring Confirm back. The press runs in
+      // `act`, so the dialog would already show Confirm if it did.
+      await waitFor(() => expect(rereads).toBe(1));
+      fireEvent.click(tryAgain);
+      expect(within(dialog).getByRole("alert")).toBeInTheDocument();
+      expect(busy(tryAgain)).toBe(true);
+      answer();
+      await waitFor(() => expect(busy(tryAgain)).toBe(false));
+      fireEvent.click(tryAgain);
+      const [credits, mana] = await rows(dialog);
+      expect(credits).toBeDisabled();
+      expect(mana).toBeChecked();
+    });
+
+    it("a balance read from before the 402 that answers late can't stop TRY AGAIN waiting", async () => {
+      let first!: () => void;
+      let answer!: () => void;
+      let rereads = 0;
+      const held = new Promise<void>((resolve) => (first = resolve));
+      setup({ session: "web3", chainId: 137, extra: stale(new Promise<void>((resolve) => (answer = resolve)), held, () => rereads++) });
+      const dialog = await open();
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeChecked());
+      // The first read is still loading when the 402 answers. It answers with the old figure in the frame that shows TRY
+      // AGAIN: after the 402 asked for the balance again, before the reload's effect aborts it (a MutationObserver runs
+      // before that effect can).
+      const seen: boolean[] = [];
+      const observer = new MutationObserver(() => {
+        const button = within(dialog).queryByRole("button", { name: "Try again" });
+        if (!button) return;
+        first();
+        seen.push(busy(button));
+      });
+      observer.observe(dialog, { subtree: true, childList: true, attributes: true });
+      const tryAgain = await shortAlert(dialog);
+      // The read after the 402 starts in the reload's effect, after the old read has answered: every frame up to it.
+      await waitFor(() => expect(rereads).toBe(1));
+      observer.disconnect();
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every(Boolean)).toBe(true);
+      expect(busy(tryAgain)).toBe(true);
+      answer();
+      await waitFor(() => expect(busy(tryAgain)).toBe(false));
+      fireEvent.click(tryAgain);
+      const [credits, mana] = await rows(dialog);
+      expect(credits).toBeDisabled();
+      expect(mana).toBeChecked();
+    });
+
+    it("the balance failing to be read again: TRY AGAIN comes back, Credits isn't offered on the stale figure, and MANA pays", async () => {
+      setup({ session: "web3", chainId: 1, extra: stale("fails") });
+      const dialog = await open();
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeChecked());
+      const tryAgain = await shortAlert(dialog);
+      await waitFor(() => expect(busy(tryAgain)).toBe(false));
+      fireEvent.click(tryAgain);
+      const [credits, mana] = await rows(dialog);
+      expect(credits).toBeDisabled();
+      expect(credits).not.toBeChecked();
+      expect(credits).toHaveAccessibleDescription(/Balance couldn't be checked/);
+      expect(mana).toBeChecked();
+      expect(within(dialog).getByText(/Your Credits balance couldn't be checked\. Close this window and open it again to retry\./)).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Buy" })).toBeEnabled();
+      expect(within(dialog).queryByText(/My Credits Balance/)).toBeNull();
+    });
+
+    it("the balance failing to be read again with nothing else to pay: no BUY on the stale Credits figure", async () => {
+      setup({ session: "web2", relayed: true, extra: stale("fails") });
+      const dialog = await open();
+      const tryAgain = await shortAlert(dialog);
+      await waitFor(() => expect(busy(tryAgain)).toBe(false));
+      fireEvent.click(tryAgain);
+      expect(await within(dialog).findByText("Your Credits balance couldn't be checked. Close this window and open it again to retry.")).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Buy" })).toBeDisabled();
+    });
+
+    it("TRY AGAIN waits from its first frame even when the first balance read had failed", async () => {
+      let answer!: () => void;
+      let rereads = 0;
+      setup({ session: "web3", chainId: 137, extra: stale(new Promise<void>((resolve) => (answer = resolve)), "fails", () => rereads++) });
+      const dialog = await open();
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeChecked());
+      // Every state TRY AGAIN shows before the balance answers, its first frame included (a MutationObserver runs before
+      // the reload's effect can).
+      const seen: boolean[] = [];
+      const observer = new MutationObserver(() => {
+        const button = within(dialog).queryByRole("button", { name: "Try again" });
+        if (button) seen.push(busy(button));
+      });
+      observer.observe(dialog, { subtree: true, childList: true, attributes: true });
+      const tryAgain = await shortAlert(dialog);
+      // Every frame until the read after the 402 has started, which the reload's effect does.
+      await waitFor(() => expect(rereads).toBe(1));
+      observer.disconnect();
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every(Boolean)).toBe(true);
+      answer();
+      await waitFor(() => expect(busy(tryAgain)).toBe(false));
+    });
+
+    it("ending the session while TRY AGAIN waits closes the dialog: it is never left waiting for a balance nobody can read", async () => {
+      const { signOut } = setup({ session: "web3", chainId: 137, extra: stale(new Promise<void>(() => {})) });
+      const dialog = await open();
+      await waitFor(async () => expect((await rows(dialog))[0]).toBeChecked());
+      const tryAgain = await shortAlert(dialog);
+      expect(busy(tryAgain)).toBe(true);
+      signOut();
+      await waitFor(() => expect(dialog.isConnected).toBe(false));
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("TRY AGAIN offers BUY CREDITS when nothing else can pay", async () => {
+      setup({ session: "web2", relayed: true, extra: stale() });
+      const dialog = await open();
+      await failOnce(dialog);
+      expect(await within(dialog).findByRole("button", { name: "Buy Credits" })).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Buy" })).toBeNull();
+    });
+  });
+
+  it("can't be closed while Completing: Escape and a press on the backdrop leave it open, and it shows no close button", async () => {
+    // The authorization never answers, so the purchase stays on Completing.
+    setup({ session: "web3", chainId: 137, extra: { ...creditRoute().extra, "POST /shop-api/v1/credit-authorizations": "pending" } });
+    const dialog = await open();
+    reenter(dialog, "Nacho");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+    expect(await within(dialog).findByRole("progressbar", { name: "Purchase progress" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog.isConnected).toBe(true);
+    const outside = { clientX: -10, clientY: -10 };
+    fireEvent.pointerDown(dialog, outside);
+    fireEvent.click(dialog, outside);
+    expect(dialog.isConnected).toBe(true);
+    expect(within(dialog).getByRole("progressbar", { name: "Purchase progress" })).toBeInTheDocument();
   });
 
   it("shows NAME credits being closed with the reason, and offers a web3 buyer MANA", async () => {
@@ -935,6 +1197,25 @@ describe("the NAME buy dialog", () => {
       await screen.findByRole("dialog", { name: "Purchase complete!" });
       expect(title(dialog)).toHaveFocus();
       expect(document.activeElement).not.toBe(document.body);
+    });
+
+    it("a focused SVG in the step keeps its focus when the phase changes, as a focused control there does", async () => {
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      const { route, extra } = creditRoute(async () => {
+        await held;
+        return route;
+      });
+      setup({ session: "web3", chainId: 137, extra });
+      const dialog = await open();
+      reenter(dialog, "Nacho");
+      const mark = focusableSvg(dialog.querySelector("[data-step]")!);
+      mark.focus();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      expect(await within(dialog).findByText("Completing transaction...")).not.toHaveFocus();
+      expect(mark).toHaveFocus();
+      release();
+      await screen.findByRole("dialog", { name: "Purchase complete!" });
     });
 
     it("an error: the title; TRY AGAIN: the re-entry field", async () => {

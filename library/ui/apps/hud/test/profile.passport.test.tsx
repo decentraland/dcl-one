@@ -63,10 +63,13 @@ describe('profile passport', () => {
     expect(screen.getByText('0xkur...6b635')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Copy name' }))
     expect(writeText).toHaveBeenLastCalledWith('kurd')
-    expect((await screen.findByText('Name copied!')).parentElement).toContainElement(screen.getByRole('button', { name: 'Copy name' }))
+    // the notice beside the button, and the same words for assistive technology
+    const copyName = screen.getByRole('button', { name: 'Copy name' })
+    expect(await within(copyName.parentElement as HTMLElement).findAllByText('Name copied!')).toHaveLength(2)
+    expect(within(copyName.parentElement as HTMLElement).getByRole('status')).toHaveTextContent('Name copied!')
     fireEvent.click(screen.getByRole('button', { name: 'Copy address' }))
     expect(writeText).toHaveBeenLastCalledWith(profile.address)
-    expect(await screen.findByText('User ID copied!')).toBeInTheDocument()
+    expect(await screen.findAllByText('User ID copied!')).toHaveLength(2)
     vi.unstubAllGlobals()
   })
 
@@ -95,7 +98,7 @@ describe('profile passport', () => {
     render(<ProfilePassport profile={profile} relationship="friend" onMessage={vi.fn()} onCall={vi.fn()} onJump={vi.fn()} onReport={vi.fn()} onClose={vi.fn()} />)
     const actions = screen.getByRole('button', { name: 'Close' }).parentElement as HTMLElement
     expect(within(actions).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
-      'FRIENDREMOVE FRIEND',
+      'FRIEND REMOVE FRIEND',
       'Chat',
       'Call',
       'Jump to Location',
@@ -309,6 +312,26 @@ describe('profile passport', () => {
     render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
     expect(screen.getByAltText('Festive Trail')).toBeInTheDocument()
     expect(screen.queryByAltText('Vertical Voyager')).not.toBeInTheDocument()
+  })
+
+  it('the Overview row stops at nine badges', () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({ id: `b${i}`, name: `Badge ${i}`, description: '', image: `https://x/b${i}.png`, unlockedAt: 1 }))
+    render(<ProfilePassport profile={{ ...profile, badges: many }} onClose={vi.fn()} />)
+    expect(screen.getByAltText('Badge 8')).toBeInTheDocument()
+    expect(screen.queryByAltText('Badge 9')).not.toBeInTheDocument()
+  })
+
+  it('the read-only field grid has its own class, apart from the edit form\'s grid', () => {
+    render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
+    const grid = screen.getByText('Gender').closest('div')!.parentElement!
+    expect(grid.className).toMatch(/infoGrid/)
+    expect(grid.className).not.toMatch(/_fields_/)
+  })
+
+  it('an About Me field shows its mark, and a link its chip mark', () => {
+    render(<ProfilePassport profile={{ ...profile, info: { country: 'Argentina' }, links: [{ title: 'Site', url: 'https://example.com' }] }} onClose={vi.fn()} />)
+    expect(screen.getByText('Country').querySelector('svg')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Site' }).querySelector('svg')).not.toBeNull()
   })
 
   describe('Badges tab', () => {

@@ -34,7 +34,8 @@ import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, 
 import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
-import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
+import { toastFriendOnline } from '../friends/FriendOnlineToasts'
+import { toastFriendResult } from '../friends/friendToasts'
 import { clearNotificationToasts, queueNotificationToasts } from '../notifications/NotificationToast'
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
 import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
@@ -202,10 +203,9 @@ function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfi
   return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName }))
 }
 
-// The engine's clock starts at 10:00 and runs at 12× (crates/visuals/src/day_night.rs start_clock).
-// Fallbacks only: the engine reports the time of day while the menu is open.
+// The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
+// A fallback only: the engine reports the time of day while the menu is open.
 const SKYBOX_START_HOURS = 10
-const SKYBOX_DAY_SPEED = 12
 
 const NEARBY_VOICE_RESTRICTION = 'Nearby voice disabled'
 
@@ -281,8 +281,8 @@ export interface BackpackState {
   emote: (urn: string | null) => void
   /** Turn the preview avatar by `degrees` about its vertical axis (a drag over it). */
   rotate: (degrees: number) => void
-  /** Zoom the preview avatar's camera: `zoom` × the framing in use, 1 to PREVIEW_MAX_ZOOM, keeping the height
-   *  `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it). */
+  /** Zoom the preview avatar's camera: `zoom` × the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the
+   *  height `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it); zoomed out, about the feet. */
   zoom: (zoom: number, anchor: number) => void
   /** The wheel over the Backpack's preview avatar (previewScroll). */
   scroll: (delta: number) => void
@@ -617,7 +617,8 @@ export interface ShopState {
   openItem?: (urn: string) => void
 }
 
-// Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> <speed>`.
+// Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> 0` and
+// `/time --day-cycle`.
 /** The minimap's Night/Day footer: the time of day, and the Auto switch and slider it opens. */
 export interface SkyboxState {
   /** The footer's switch and slider are shown. */
@@ -628,7 +629,8 @@ export interface SkyboxState {
   watch: () => () => void
   /** Hour of day shown on the slider, 0–24. */
   hours: number
-  /** The sky follows the engine's day cycle; the slider is locked while on. */
+  /** The sky follows the engine's day cycle; the slider is locked while on. Turning it on puts the
+   *  sky back at the time the cycle has reached, not at the hour the slider was left on. */
   progressing: boolean
   /** The scene the player stands in holds the time of day: the menu shows it and changes nothing. */
   sceneLocked: boolean
@@ -1697,6 +1699,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const chatCoveredRef = useRef(false)
   // Brings back the UI the HideUi key hid (assigned below, once setUiHidden exists).
   const showUiRef = useRef<() => void>(() => {})
+  const focusChatInput = useCallback(() => {
+    // Release the browser pointer lock so the mouse stops driving the camera and you can type. On web
+    // camera-look IS the pointer lock; exiting it here (the always-firing focus path) reliably releases
+    // it, and the engine self-heals — update_pointer_lock drops camera-look on
+    // `!document.pointerLockElement`. No-op on native (no DOM pointer lock; the engine frees its own OS
+    // cursor grab from the Chat action).
+    document.exitPointerLock?.()
+    // the chat is part of the HUD: focusing it brings back a UI the HideUi key hid
+    showUiRef.current()
+    setChatFocusTick((t) => t + 1)
+  }, [])
   // Open + (re)focus chat — the engine's "Chat" system action (Enter, relayed by the bridge as
   // focusChat) funnels here, wherever keyboard focus sat when it fired.
   const requestFocusChat = useCallback(() => {
@@ -1705,21 +1718,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // hasOpenPopup() is read here, not during render: the popup stack is a module store that changes
     // without re-rendering this hook.
     if (chatCoveredRef.current || hasOpenPopup()) return
-    // Release the browser pointer lock so the mouse stops driving the camera and you can type. On web
-    // camera-look IS the pointer lock; exiting it here (the always-firing focus path) reliably releases
-    // it, and the engine self-heals — update_pointer_lock drops camera-look on
-    // `!document.pointerLockElement`. No-op on native (no DOM pointer lock; the engine frees its own OS
-    // cursor grab from the Chat action).
-    document.exitPointerLock?.()
-    // the chat is part of the HUD: Enter brings back a UI the HideUi key hid
-    showUiRef.current()
     // Friends is the only panel Enter closes: it shares the chat's bottom-left dock, so Chat renders
     // null behind it (App's `hidden`) and focusing without closing it would do nothing on screen.
     // The rest (profile, notifications, emotes) sit clear of the chat, so leave them open.
     setFriendsOpen(false)
     setChatOpen(true)
-    setChatFocusTick((t) => t + 1)
-  }, [])
+    focusChatInput()
+  }, [focusChatInput])
   const [pendingMention, setPendingMention] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   // The HideUi cycle: everything shown → Explorer HUD hidden → scene UI hidden too → shown.
@@ -1969,8 +1974,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return id
   }
   const chatAccountRef = useRef<string | null>(null)
-  // The speed to restore when Time progression is turned back on (the last running speed seen).
-  const skyboxDaySpeed = useRef(SKYBOX_DAY_SPEED)
   // The player dragged the slider of a stopped clock: the menu keeps that hour over the reports.
   const skyboxDragged = useRef(false)
   // When this menu last sent a `/time`.
@@ -2484,7 +2487,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           const { hours, locked, speed, followsClock } = msg.state
           setSkyboxSceneLocked(locked)
           setSkyboxProgressingState(speed !== 0)
-          if (speed !== 0) skyboxDaySpeed.current = speed
           // The footer shows the time the sky shows, except an hour the player dragged a stopped
           // clock to: the sky is still on its way there.
           const playersClock = followsClock && speed === 0 && !locked
@@ -2824,6 +2826,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'realmInfo':
           setSatelliteView(msg.satelliteView)
           setRealmName(msg.realm)
+          // from the report the minimap reads Genesis City from, so the two cannot disagree
+          setLinkRealm(msg.preview === true ? null : isGenesisSatelliteView(msg.satelliteView) ? DEFAULT_REALM : worldOfRealm(msg.realm))
           setArrivedRealm(null)
           break
         case 'homeScene':
@@ -2974,8 +2978,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setSceneTitle(msg.title)
           setScenePlace(msg.parcel == null ? null : { parcel: `${msg.parcel.x},${msg.parcel.y}`, realm: msg.realm ?? '' })
           {
-            const here = donatePlaceOf(msg)
-            setLinkRealm(here == null ? null : 'world' in here ? here.world : DEFAULT_REALM)
             // Donate's place changes with the scene, not with each parcel crossed inside it (the bridge reports
             // every parcel), so the host is asked once per scene; a parcel with no scene names none.
             const sceneKey = donateSceneKey(msg)
@@ -3597,6 +3599,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     panelSetters.forEach((set) => set(false))
     setChatOpen(true)
     selectChannel(key, wasOpen)
+    focusChatInput()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setCommunityClosed, selectChannel])
   const closeCommunity = useCallback((id: string) => {
@@ -3629,6 +3632,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const wasOpen = openTabsRef.current.has(key)
     ensureConversation(key)
     selectChannel(key, wasOpen)
+    focusChatInput()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const closeConversation = useCallback((address: string) => {
@@ -3837,10 +3841,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const runDebugCommand = useCallback((line: string) =>
     driverRef.current?.command?.(line) ?? Promise.reject(new Error('Engine console unavailable')), [])
 
-  const setClock = useCallback((hours: number, speed: number) => {
+  // Stop the clock at an hour, or with none hand the sky back to the day cycle, which ran on meanwhile.
+  const setClock = useCallback((stopAt: number | null) => {
     skyboxSentAt.current = Date.now()
     driverRef.current
-      ?.command?.(`/time ${hours.toFixed(2)} ${speed}`)
+      ?.command?.(stopAt == null ? '/time --day-cycle' : `/time ${stopAt.toFixed(2)} 0`)
       .catch((e: unknown) => console.warn('[hud] /time failed:', e))
   }, [])
   const toggleSkybox = useCallback(() => setSkyboxOpen((o) => !o), [])
@@ -3856,7 +3861,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setSkyboxHoursState(hours)
       if (skyboxProgressing) return
       skyboxDragged.current = true
-      setClock(hours, 0)
+      setClock(hours)
     },
     [skyboxProgressing, setClock]
   )
@@ -3864,7 +3869,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     (on: boolean) => {
       setSkyboxProgressingState(on)
       // Off freezes the clock at the hour shown, which follows the engine while the footer shows it.
-      setClock(skyboxHours, on ? skyboxDaySpeed.current : 0)
+      // On drops that hour: the engine skips the sky to the day cycle's time, and its reports move
+      // the footer there.
+      if (on) skyboxDragged.current = false
+      setClock(on ? null : skyboxHours)
     },
     [skyboxHours, setClock]
   )
@@ -5741,11 +5749,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         (/(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth)
       )
     }
+    // A control that lies over a scrollable element without being inside it (the chat rail's
+    // scroll arrows) names that element's id in `data-scrolls`, and stands for it.
+    const scrolledBy = (el: Element): Element | null => {
+      const id = el.getAttribute('data-scrolls')
+      const named = id == null ? null : document.getElementById(id)
+      return named != null && scrollable(named) ? named : null
+    }
     // from the composed path: inside a shadow root (the scene editor's UI) e.target is its host
     const findScrollable = (t: EventTarget | undefined): Element | null => {
       let el = t instanceof Element ? t : null
       while (el != null && el !== document.body) {
         if (scrollable(el)) return el
+        const named = scrolledBy(el)
+        if (named != null) return named
         const root = el.parentElement == null ? el.getRootNode() : null
         el = root instanceof ShadowRoot ? root.host : el.parentElement
       }

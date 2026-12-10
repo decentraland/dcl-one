@@ -232,7 +232,7 @@ pub fn assemble(
         .insert_resource(comms::DisableRealmComms(server_mode));
 
     app.configure_sets(Startup, SetupSets::Init.before(SetupSets::Main));
-    app.add_systems(Startup, setup.in_set(SetupSets::Init));
+    app.add_systems(Startup, setup_runtime_entities.in_set(SetupSets::Init));
     app.add_systems(Update, drain_permissions);
 }
 
@@ -316,7 +316,7 @@ fn register_gltf_scene_types(app: &mut App) {
         .register_type::<bevy::gltf::GltfSceneExtras>();
 }
 
-fn setup(
+pub fn setup_runtime_entities(
     mut commands: Commands,
     mut player_resource: ResMut<PrimaryPlayerRes>,
     mut cam_resource: ResMut<PrimaryCameraRes>,
