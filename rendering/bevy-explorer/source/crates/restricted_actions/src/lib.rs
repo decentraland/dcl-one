@@ -350,12 +350,27 @@ pub fn handle_player_move_requests(
 
         match pending.scene() {
             None => {
-                // Console-sourced: target is already in world space, bypass all checks.
+                // Console-sourced: target is already in world space, bypass all checks but a
+                // run's bounds (`--bounds`), which hold the player whoever moves it
                 let raw_target = match &pending {
                     PendingPlayerMove::Move { target, .. }
                     | PendingPlayerMove::Walk { target, .. } => *target,
                 };
                 let world_target = raw_target.with_y(raw_target.y.max(0.0));
+                if let Some(bounds) = bounds.as_deref() {
+                    let from = player
+                        .get(player_entity)
+                        .map(|(_, transform, _, _)| transform.translation)
+                        .unwrap_or(world_target);
+                    if !bounds_allow(bounds, &pending, from, world_target) {
+                        warn!(
+                            "player move request from the engine: {}",
+                            PlayerBounds::HELD
+                        );
+                        pending.send_fail();
+                        continue;
+                    }
+                }
                 apply_player_move(
                     &mut commands,
                     player_entity,
@@ -683,11 +698,21 @@ pub fn update_player_move(
             let t = (active.elapsed / duration).min(1.0);
             match bounds.as_deref() {
                 None => transform.translation = from.lerp(active.target, t),
-                Some(bounds) => {
-                    if let Some(at) = bounded_step(bounds, *from, active.target, t) {
-                        transform.translation = at;
+                Some(bounds) => match bounded_step(bounds, *from, active.target, t) {
+                    Some(at) => transform.translation = at,
+                    // the target itself can't be written: the move fails where the player
+                    // stands, rather than report an arrival it never made
+                    None if t >= 1.0 => {
+                        active.response.send(false);
+                        release_timed_move(&mut dynamics, &mut movement_control);
+                        commands
+                            .entity(entity)
+                            .try_insert(PlacedByScene)
+                            .remove::<ActivePlayerMove>();
+                        return;
                     }
-                }
+                    None => {}
+                },
             }
 
             if t >= 1.0 {
@@ -4092,6 +4117,76 @@ mod player_move_tests {
         // a position off the set is not written: the player waits on the last held one
         let off = Vec3::new(40.0, 0.0, -8.0);
         assert_eq!(bounded_step(&bounds, from, off, 1.0), None);
+    }
+
+    /// An engine-origin (console) timed move of one second to `to` in world space, run to its answer.
+    fn engine_timed_move(app: &mut App, to: Vec3) -> Option<bool> {
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Engine,
+            call: RpcCall::MovePlayer {
+                to,
+                looking_at: None,
+                camera_rotation: None,
+                duration: Some(1.0),
+                response: Some(response),
+            },
+        });
+        for _ in 0..(2.0 / FRAME) as usize {
+            app.update();
+            if let Some(result) = answer.poll_once().unwrap() {
+                return Some(result);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_bounded_engine_timed_move_answers_as_the_player_ends() {
+        // only 0,0 held: a console move off it is refused before it starts, the player unmoved
+        let (mut app, player, _scene) = held_scene(&[IVec2::ZERO]);
+        let position = |app: &App| app.world().get::<Transform>(player).unwrap().translation;
+        assert_eq!(
+            engine_timed_move(&mut app, Vec3::new(24.0, 0.0, -8.0)),
+            Some(false)
+        );
+        assert_eq!(position(&app), Vec3::new(8.0, 0.0, -8.0));
+        // one to its west edge arrives, and says so
+        let edge = Vec3::new(0.0, 0.0, -8.0);
+        assert_eq!(engine_timed_move(&mut app, edge), Some(true));
+        assert_eq!(position(&app), edge);
+    }
+
+    #[test]
+    fn a_bounded_timed_move_whose_target_cant_be_written_fails_where_the_player_stands() {
+        // a move already under way toward a target off the set (as one started before the bounds
+        // could judge it): it stops on the last held position and answers false
+        let (mut app, player, _scene) = held_scene(&[IVec2::ZERO]);
+        let (response, mut answer) = RpcResultSender::<bool>::channel();
+        let from = Vec3::new(8.0, 0.0, -8.0);
+        app.world_mut().entity_mut(player).insert(ActivePlayerMove {
+            target: Vec3::new(24.0, 0.0, -8.0),
+            elapsed: 0.0,
+            response,
+            kind: PlayerMoveKind::Interpolate {
+                from,
+                duration: 1.0,
+                velocity: Vec3::new(16.0, 0.0, 0.0),
+                arrival_rotation: None,
+            },
+        });
+        let mut result = None;
+        for _ in 0..(2.0 / FRAME) as usize {
+            app.update();
+            if let Some(r) = answer.poll_once().unwrap() {
+                result = Some(r);
+                break;
+            }
+        }
+        assert_eq!(result, Some(false));
+        let at = app.world().get::<Transform>(player).unwrap().translation;
+        assert!(PlayerBounds::new(vec![IVec2::ZERO]).holds_point(at), "{at}");
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
     }
 
     #[test]
