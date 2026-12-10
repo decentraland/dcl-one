@@ -38,6 +38,13 @@ const RELAYED_TX = `0x${"ee".repeat(32)}`;
 const BALANCE_OF = "0x70a08231";
 /** The node's answer to a Credits balance read: `cents` in USD, 10 cents a Credit. */
 const balance = (cents: number) => ({ body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: cents, credits: cents / 10 } } });
+/** An SVG of the test's own that takes focus (its own tabindex), added at the end of `parent`. */
+const focusableSvg = (parent: Element) => {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("tabindex", "0");
+  parent.appendChild(svg);
+  return svg;
+};
 const timing = { wait: { pollMs: 0, timeoutMs: 50 }, acrossPoll: { intervalMs: 0, maxAttempts: 1, fetchImpl: async () => new Response(JSON.stringify({ status: "filled", actionsSucceeded: true, fillTx: "0xfill" })) } };
 
 type Setup = {
@@ -488,8 +495,7 @@ describe("the NAME buy dialog", () => {
       const dialog = await open();
       const [credits, mana] = await rows(dialog);
       // An SVG that takes focus with its own tabindex: not an HTML element, and not the page.
-      const mark = dialog.querySelector("svg")!;
-      mark.setAttribute("tabindex", "0");
+      const mark = focusableSvg(dialog);
       mark.focus();
       expect(mark).toHaveFocus();
       answer();
@@ -1191,6 +1197,25 @@ describe("the NAME buy dialog", () => {
       await screen.findByRole("dialog", { name: "Purchase complete!" });
       expect(title(dialog)).toHaveFocus();
       expect(document.activeElement).not.toBe(document.body);
+    });
+
+    it("a focused SVG in the step keeps its focus when the phase changes, as a focused control there does", async () => {
+      let release = () => {};
+      const held = new Promise<void>((r) => (release = r));
+      const { route, extra } = creditRoute(async () => {
+        await held;
+        return route;
+      });
+      setup({ session: "web3", chainId: 137, extra });
+      const dialog = await open();
+      reenter(dialog, "Nacho");
+      const mark = focusableSvg(dialog.querySelector("[data-step]")!);
+      mark.focus();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Buy" }));
+      expect(await within(dialog).findByText("Completing transaction...")).not.toHaveFocus();
+      expect(mark).toHaveFocus();
+      release();
+      await screen.findByRole("dialog", { name: "Purchase complete!" });
     });
 
     it("an error: the title; TRY AGAIN: the re-entry field", async () => {

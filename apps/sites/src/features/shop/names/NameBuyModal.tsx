@@ -230,7 +230,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     lastPhase.current = phase;
     if (from === phase) return;
     const focused = document.activeElement;
-    if (focused instanceof HTMLElement && focused !== document.body && stepsRef.current?.contains(focused)) return;
+    if (focused && stepsRef.current?.contains(focused)) return;
     const target =
       phase === "confirm"
         ? from === "topUp"
