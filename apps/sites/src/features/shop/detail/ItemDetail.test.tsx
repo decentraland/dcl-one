@@ -109,6 +109,28 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(screen.queryByTestId("buy-modal")).toBeNull();
   });
 
+  it("draws the collection line with the page item's own picture on its rarity's glow", async () => {
+    // Cards load https pictures only, so the item's rows carry one here in place of the fixture's inline SVG.
+    const picture = "https://peer.example/item-7.png";
+    const withPicture = (answer: unknown) => {
+      const page = answer as { data: { itemId?: string; thumbnail?: string }[] };
+      return { ...page, data: page.data.map((row) => ({ ...row, thumbnail: picture })) };
+    };
+    const answers = defaultAnswers();
+    itemPage({
+      offers: { kind: "storeMint" },
+      overrides: {
+        "/v3/catalog/unified": (url: URL) => withPicture(answers["/v3/catalog/unified"]!(url)),
+        "/v1/items": (url: URL) => withPicture(answers["/v1/items"]!(url)),
+      },
+    });
+    const line = await screen.findByRole("link", { name: "Collection Nacho Collection" });
+    expect(line.getAttribute("href")).toBe(`/shop/collection/${COLLECTION}`);
+    const thumb = line.querySelector("[data-rarity]");
+    expect(thumb?.getAttribute("data-rarity")).toBe("epic");
+    await waitFor(() => expect(thumb?.querySelector("img")?.getAttribute("src")).toBe(picture));
+  });
+
   it("opens the rarity hint on hover and dismisses it with Escape", async () => {
     itemPage({ offers: { kind: "storeMint" } });
     const link = await screen.findByRole("link", { name: /^epic$/i });
