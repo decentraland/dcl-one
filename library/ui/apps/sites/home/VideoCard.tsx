@@ -1,0 +1,280 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
+import { Button } from '../../../components/Button/Button'
+import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
+import { Spinner } from '../../../components/Spinner/Spinner'
+import {
+  EditorPause,
+  EditorPlay,
+  GeneralAudioOff,
+  GeneralAudioOn
+} from '../../../foundations/icons'
+import avatarFace from '../assets/avatar_face.webp'
+import styles from './VideoCard.module.css'
+
+export type VibeItem = {
+  id: string
+  image: string
+  video: string
+  creator: { name: string; href?: string; avatarUrl?: string }
+}
+
+export type VibeLabels = {
+  play: string
+  pause: string
+  mute: string
+  unmute: string
+  seek?: string
+  loading?: string
+}
+type Playback = 'default' | 'loading' | 'playing' | 'paused'
+
+function timeLabel(seconds: number) {
+  const whole = Math.floor(seconds)
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+}
+
+export function VideoCard({
+  item,
+  labels,
+  as: Root = 'li',
+  enabled = true
+}: {
+  item: VibeItem
+  labels: VibeLabels
+  as?: 'li' | 'div'
+  enabled?: boolean
+}) {
+  const video = useRef<HTMLVideoElement>(null)
+  const playRequest = useRef(0)
+  const wanted = useRef(false)
+  const hasPlayed = useRef(false)
+  const [state, setState] = useState<Playback>('default')
+  const [muted, setMuted] = useState(true)
+  const [duration, setDuration] = useState(0)
+  const [position, setPosition] = useState(0)
+  const active = state === 'playing' || state === 'loading'
+
+  const stop = useCallback(() => {
+    ++playRequest.current
+    wanted.current = false
+    hasPlayed.current = false
+    const media = video.current
+    if (media) {
+      media.pause()
+      media.currentTime = 0
+      media.muted = true
+    }
+    setMuted(true)
+    setState('default')
+    setPosition(0)
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) stop()
+  }, [enabled, stop])
+
+  useEffect(() => {
+    const media = video.current
+    if (!media) return
+    const metadata = () =>
+      setDuration(Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0)
+    metadata()
+    media.addEventListener('durationchange', metadata)
+    media.addEventListener('loadedmetadata', metadata)
+    const observer =
+      typeof IntersectionObserver === 'undefined'
+        ? undefined
+        : new IntersectionObserver(
+            ([entry]) => {
+              if (entry && !entry.isIntersecting && wanted.current) stop()
+            },
+            { threshold: 0.3 }
+          )
+    observer?.observe(media)
+    return () => {
+      observer?.disconnect()
+      media.removeEventListener('durationchange', metadata)
+      media.removeEventListener('loadedmetadata', metadata)
+      ++playRequest.current
+      wanted.current = false
+      media.pause()
+    }
+  }, [stop])
+
+  const toggle = async () => {
+    const media = video.current
+    if (!media || !enabled) return
+    const intent = ++playRequest.current
+    if (wanted.current) {
+      wanted.current = false
+      media.pause()
+      setState(hasPlayed.current ? 'paused' : 'default')
+      return
+    }
+    wanted.current = true
+    // An explicit resume keeps the volume the viewer chose.
+    media.muted = state === 'paused' && muted
+    setMuted(media.muted)
+    setState('loading')
+    try {
+      try {
+        await media.play()
+      } catch (error) {
+        if (intent !== playRequest.current) return
+        if (
+          media.muted ||
+          typeof error !== 'object' ||
+          error === null ||
+          !('name' in error) ||
+          error.name !== 'NotAllowedError'
+        )
+          throw error
+        media.muted = true
+        setMuted(true)
+        await media.play()
+      }
+      if (intent === playRequest.current) {
+        hasPlayed.current = true
+        setState('playing')
+      }
+    } catch {
+      if (intent === playRequest.current) stop()
+    }
+  }
+
+  const toggleMute = () => {
+    const media = video.current
+    if (!media) return
+    media.muted = !media.muted
+    setMuted(media.muted)
+  }
+
+  const seek = (time: number) => {
+    const media = video.current
+    if (!media || !duration || !Number.isFinite(time)) return
+    media.currentTime = time
+    setPosition(time)
+  }
+
+  const controls = state === 'playing' || state === 'paused'
+  const played = duration > 0 ? Math.min(position / duration, 1) * 100 : 0
+  const clock = `${timeLabel(position)} / ${timeLabel(duration)}`
+  const AudioIcon = muted ? GeneralAudioOff : GeneralAudioOn
+  return (
+    <Root className={styles.card} data-state={state} data-playing={active}>
+      <div className={styles.media}>
+        <img
+          className={`catch-vibe-image ${styles.poster}`}
+          src={item.image}
+          alt={item.creator.name}
+          loading="lazy"
+          width={680}
+          height={383}
+        />
+        <video
+          ref={video}
+          className={styles.video}
+          src={enabled ? item.video : undefined}
+          muted
+          playsInline
+          loop
+          preload={enabled ? 'metadata' : 'none'}
+          aria-hidden="true"
+          onWaiting={() => {
+            if (wanted.current) setState('loading')
+          }}
+          onPlaying={() => {
+            if (wanted.current) {
+              hasPlayed.current = true
+              setState('playing')
+            }
+          }}
+          onTimeUpdate={(event) => {
+            const time = event.currentTarget.currentTime
+            if (Number.isFinite(time)) setPosition(time)
+          }}
+          onError={() => {
+            if (enabled && state !== 'default') stop()
+          }}
+        />
+        <button
+          type="button"
+          className={styles.surface}
+          data-carousel-swipe=""
+          aria-pressed={active}
+          aria-busy={state === 'loading' || undefined}
+          aria-label={`${active ? labels.pause : labels.play}: ${item.creator.name}`}
+          onClick={() => void toggle()}
+        >
+          {state === 'loading' ? (
+            <Spinner className={styles.spinner} variant="dark" label={labels.loading} />
+          ) : (
+            <span className={styles.centerIcon} aria-hidden="true">
+              {active ? <EditorPause /> : <EditorPlay />}
+            </span>
+          )}
+        </button>
+        {state === 'default' && (
+          <span className={styles.duration} aria-hidden="true">
+            <EditorPlay size={16} />
+            {timeLabel(duration)}
+          </span>
+        )}
+        {controls && (
+          <div className={styles.controls}>
+            {/* The exposed media button also receives clicks on the play/pause mark below. */}
+            <span aria-hidden="true">
+              {state === 'playing' ? <EditorPause size={24} /> : <EditorPlay size={24} />}
+            </span>
+            <input
+              className={styles.seek}
+              type="range"
+              min={0}
+              max={duration}
+              step="any"
+              disabled={!duration}
+              aria-label={labels.seek ?? 'Seek'}
+              aria-valuetext={clock}
+              value={Math.min(position, duration)}
+              style={{ '--played': `${played}%` } as CSSProperties}
+              onChange={(event) => seek(event.currentTarget.valueAsNumber)}
+              onKeyDown={(event) => {
+                // A range uses these arrows to seek, even inside the mobile carousel.
+                if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') event.stopPropagation()
+              }}
+            />
+            <span className={styles.time}>{clock}</span>
+            <Button
+              data-carousel-swipe=""
+              variant="text"
+              iconOnly
+              round={24}
+              iconSize={24}
+              aria-label={muted ? labels.unmute : labels.mute}
+              onClick={toggleMute}
+            >
+              <AudioIcon size={24} color="var(--dcl-neutrals-snow)" aria-hidden="true" />
+            </Button>
+          </div>
+        )}
+      </div>
+      <div className={styles.footer}>
+        <ProfilePic
+          name={item.creator.name}
+          src={item.creator.avatarUrl || avatarFace}
+          alt=""
+          size={32}
+          loading="lazy"
+        />
+        {item.creator.href ? (
+          <a className={styles.creator} href={item.creator.href}>
+            {item.creator.name}
+          </a>
+        ) : (
+          <span className={styles.creator}>{item.creator.name}</span>
+        )}
+      </div>
+    </Root>
+  )
+}
