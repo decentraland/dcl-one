@@ -3881,6 +3881,90 @@ mod prop_tests {
         assert_eq!(app.world().get::<Highlight>(lit), None);
     }
 
+    /// The player's own avatar playing the prop emote from `source`, on the upper body when
+    /// `upper_body`, in first person: its layers propagated as `TextureCameraPlugin` does, and set
+    /// as `manage_player_visibility` sets them to hide the body, off the primary camera's layer
+    /// and on the light-only one. Returns the app once the prop is set up, and the avatar.
+    fn first_person_prop_app(upper_body: bool, source: ActiveEmoteSource) -> (App, Entity) {
+        use bevy::{
+            app::{HierarchyPropagatePlugin, Propagate},
+            render::view::RenderLayers,
+        };
+        use common::structs::PRIMARY_AVATAR_LIGHT_LAYER_INDEX;
+
+        let (mut app, _) = prop_app_with(SceneBounds::unbounded(), true, upper_body, |app| {
+            app.add_plugins(HierarchyPropagatePlugin::<RenderLayers>::default());
+        });
+        let world = app.world_mut();
+        let avatar = world
+            .query_filtered::<Entity, With<AvatarAnimPlayer>>()
+            .single(world)
+            .expect("the fixture has one avatar");
+        world.entity_mut(avatar).insert((
+            PrimaryUser::default(),
+            Propagate(RenderLayers::layer(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)),
+        ));
+        if let Some(mut active) = world.get_mut::<ActiveEmote>(avatar) {
+            active.source = source;
+        }
+        app.update();
+        app.update();
+        app.update();
+        (app, avatar)
+    }
+
+    /// the render layers of the prop's two meshes
+    fn prop_layers(app: &mut App) -> Vec<Option<bevy::render::view::RenderLayers>> {
+        ["Glider", "Trim"]
+            .into_iter()
+            .map(|name| {
+                let mesh = named(app, name);
+                app.world()
+                    .get::<bevy::render::view::RenderLayers>(mesh)
+                    .cloned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_movement_prop_stays_in_view_in_first_person() {
+        use bevy::{app::Propagate, render::view::RenderLayers};
+
+        // the glider: a prop the movement scene's glide clip carries
+        let (mut app, avatar) =
+            first_person_prop_app(false, ActiveEmoteSource::SceneMovementAnim);
+        assert_eq!(
+            prop_layers(&mut app),
+            vec![Some(RenderLayers::layer(0)); 2],
+            "on the primary camera's layer while the body is hidden"
+        );
+
+        // out of first person, with a scene's texture camera showing avatars: the prop takes the
+        // player's layers
+        let third_person = RenderLayers::layer(0).with(9);
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(Propagate(third_person.clone()));
+        app.update();
+        assert_eq!(prop_layers(&mut app), vec![Some(third_person); 2]);
+    }
+
+    #[test]
+    fn an_emotes_prop_hides_with_the_body_in_first_person() {
+        use bevy::render::view::RenderLayers;
+        use common::structs::PRIMARY_AVATAR_LIGHT_LAYER_INDEX;
+
+        // an emote's prop would float before the camera with no arms to hold it
+        for upper_body in [false, true] {
+            let (mut app, _) = first_person_prop_app(upper_body, ActiveEmoteSource::TriggeredEmote);
+            assert_eq!(
+                prop_layers(&mut app),
+                vec![Some(RenderLayers::layer(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)); 2],
+                "upper body: {upper_body}"
+            );
+        }
+    }
+
     #[test]
     fn a_scene_placed_avatars_emote_prop_is_clipped_by_its_scene() {
         use scene_material::{BoundRegion, SceneBoundData, SCENE_BOUNDED, SCENE_DITHER_CAPSULE};
