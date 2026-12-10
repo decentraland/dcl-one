@@ -70,7 +70,7 @@ describe("skinning", () => {
   });
 
   it("the rig is in the order the client indexes the avatar's bones", () => {
-    // unity-explorer AvatarBase.prefab: hips, legs, spine, left arm and hand, right arm and hand, neck, head
+    // hips, legs, spine, left arm and hand, right arm and hand, neck, head
     assert.deepEqual(rig.slice(0, 5).map((bone) => bone.name), ["Avatar_Hips", "Avatar_LeftUpLeg", "Avatar_LeftLeg", "Avatar_LeftFoot", "Avatar_LeftToeBase"]);
     assert.deepEqual(rig.slice(9, 13).map((bone) => bone.name), ["Avatar_Spine", "Avatar_Spine1", "Avatar_Spine2", "Avatar_LeftShoulder"]);
     assert.deepEqual(rig.slice(16, 18).map((bone) => bone.name), ["Avatar_LeftHandThumb1", "Avatar_LeftHandThumb2"]);

@@ -17,7 +17,7 @@ export function listsOf(item: NormalizedItem, mainFile?: string): { hides: strin
 
 /**
  * Whether the engine hides the base hands by default: under an upper body, or an item that hides the upper body,
- * unless removesDefaultHiding lists hands (unity-explorer Wearable.GetHidingList).
+ * unless removesDefaultHiding lists hands.
  */
 export function hidesHandsByDefault(item: NormalizedItem, hidden: string[]): boolean {
   const upperBody = item.category === "upper_body" || hidden.includes("upper_body");

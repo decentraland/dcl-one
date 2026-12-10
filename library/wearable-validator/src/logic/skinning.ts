@@ -1,5 +1,5 @@
 /**
- * Linear blend skinning the way the avatar does it (unity-explorer, ComputeShaderSkinning.compute): the avatar's own
+ * Linear blend skinning the way the avatar does it: the avatar's own
  * bones drive the mesh, and the file supplies weights, joint indices and inverse bind matrices. Bones are matched by
  * their position in the joint list, never by name. Shared by skin-deformation; the rig and the poses come from the manifest.
  */

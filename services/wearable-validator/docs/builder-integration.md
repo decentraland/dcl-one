@@ -1,117 +1,112 @@
 # Builder integration
 
-When a creator publishes a collection, the Builder asks for a validation; the validator checks, renders and reviews
-every item and posts one result for the collection back. Nothing waits on it.
+The builder records a validation request when a standard collection is published or a creator submits changes to
+one; the job pulls it ([decision](../../../docs/adr/2026-11-21-builder-validator-pulls-reviews.md)). The node owns the
+request table, the leases, the retries and the expiry (`services/catalyst/docs/builder.md`); the job owns nothing but
+the claim in hand. Every call goes to the job's configured `BUILDER_API_URL`, never to an address a request names.
 
 ```
-builder-server ──request──▶ topic ──▶ queue ──▶ validation job ──▶ POST …/validation-result ──▶ builder-server
-                                                     │
-                                                     └── GET …/v1/storage/contents/:hash   (each item's files)
+job ── POST /v1/validator/claims ──────────────────────────▶ 204, or a claimed request
+    ── GET  /v1/storage/contents/<hash> ───────────────────▶ each item's files
+    ── POST /v1/validator/claims/<validationId>/lease ─────▶ every 10 minutes while it works
+    ── POST /v1/validator/claims/<validationId>/pictures ──▶ each item's views, answered by hash
+    ── POST /v1/collections/<collectionId>/validation-result ▶ one verdict, which settles the request
 ```
 
-The callback is optional: without `BUILDER_CALLBACK_SECRET` the job posts nothing back and deletes each message once
-it is validated, so the Builder only publishes the request and forgets it; the Slack channel is the result.
+The validator routes refuse unless the node has `WEARABLE_VALIDATOR_CALLBACK_SECRET` and the `builder` flags document
+(with the node's overrides) turns `builder-auto-curation` on; with `CREATE_WRITES_ENABLED` off they answer 503.
 
-The job sleeps between collections: the queue wakes it, it drains the queue and exits. A message is deleted only once
-the callback answers 2xx; if the callback cannot be reached the whole collection is retried by the queue (three tries,
-then a dead-letter queue).
+## Signing
 
-## 1. The request
+Every call but the file reads carries:
 
-Published on the events topic, one per collection and attempt:
+- `x-wearable-validator-timestamp`: milliseconds since the epoch, within 5 minutes of the node's clock;
+- `x-wearable-validator-signature`: `sha256=` and the hex HMAC-SHA256, keyed with the shared secret, of
+  `<timestamp>.<METHOD>.<path>.<raw body>`, where the path is the one requested, without its query.
+
+The node refuses a signature it has seen, so each call is signed anew. A bad signature, the feature off and a replay
+all answer the same 401. `services/catalyst/tests/fixtures/validator-signature/vectors.json` holds vectors both sides test.
+
+## The claim
+
+`POST /v1/validator/claims` with `{}` answers 204 when no request is open, or the oldest one, newly claimed:
 
 ```json
 {
-  "type": "builder",
-  "subType": "collection-validation-requested",
-  "key": "<collection id>",
-  "timestamp": 1790000000000,
-  "metadata": {
-    "validationId": "<uuid, new for every attempt>",
-    "collectionId": "<collection uuid>",
+  "ok": true,
+  "data": {
+    "validationId": "<uuid>",
+    "claimId": "<uuid, new for every claim>",
+    "collectionId": "<uuid>",
     "items": [
       {
-        "itemId": "<item uuid>",
-        "contentHash": "<the item's content hash>",
-        "metadata": { "…": "the entity metadata the Builder would deploy (@dcl/schemas shape)" },
-        "contents": { "male/shirt.glb": "<hash>", "thumbnail.png": "<hash>", "image.png": "<hash>" }
+        "itemId": "<uuid>",
+        "contentHash": "<the item's content hash at the claim>",
+        "metadata": { "…": "the entity metadata the builder would deploy (@dcl/schemas shape)" },
+        "contents": { "male/shirt.glb": "<hash>", "thumbnail.png": "<hash>" }
       }
-    ],
-    "slack": { "channel": "<channel id, C…>", "threadTs": "<ts of the review thread's root>" }
+    ]
   }
 }
 ```
 
-- Publish it with the SNS message attributes `type` = `builder` and `subType` = `collection-validation-requested`, as the
-  other events on the topic carry theirs: the queue's subscription filters on them.
-- 1 to 50 items; each lists 1 to 256 files as `path → hash` (the rule book's `fileSize.maxEntries`). Paths are relative and stay inside the item.
-- An emote is told by `metadata.emoteDataADR74`; anything else is a wearable.
-- Each file is downloaded from `<builder api>/v1/storage/contents/<hash>`, at most 32 MB per item. The Builder's address is the
-  job's own configuration, never taken from the request.
-- `slack` is optional: the collection's review thread in the curators' channel. With it, the run's message, every item
-  reply and a "not validated" message go into that thread instead of a thread of their own. It is used only when
-  `channel` is the job's own `SLACK_CHANNEL`; another channel, a malformed value, or a thread Slack no longer finds gets
-  a message of its own, as without it. It never makes a request invalid.
-- A request that does not match this shape is not retried: it is logged, and the curators' channel gets a "not validated" message naming the collection (when the request names one) and the reason.
+- 1 to 50 items, each with 1 to 256 files (`path → hash`); paths are relative and stay inside the item. An emote is
+  told by `metadata.emoteDataADR74`.
+- The claim lasts 30 minutes. `POST …/claims/<validationId>/lease` with `{"claimId"}` extends it 30 minutes from now,
+  up to two hours after the claim, and answers `{"leaseUntil"}`; 409 means the claim is no longer the request's
+  current one, and the job stops without posting.
+- A lease that lapses frees the request for another claim, after a backoff. A request is claimed at most three times;
+  one not settled in seven days expires with a notice to the curators.
+- A claim the job cannot act on (it does not match this shape) is answered with an `error` verdict, `retryable: false`,
+  when it names its ids, and is logged.
 
-## 2. The callback
+## Files
 
-`POST <builder api>/v1/collections/:collectionId/validation-result`:
+`GET /v1/storage/contents/<hash>` for each file, unsigned: a request is made only for a published collection, whose
+files are public. The job caps an item's files at `MAX_UPLOAD_BYTES` (32 MB).
+
+## Pictures
+
+`POST …/claims/<validationId>/pictures` with `{"claimId", "itemId", "picture": "<base64 PNG>"}` answers
+`{"hash"}`, or 409 when the claim is no longer current. The node keeps them only for the claim's current items, as PNG,
+within its bounds (2 MiB and 2,048 px a picture, 8 an item, 400 and 128 MiB a claim), readable by the collection's
+creator and the committee. A picture refused for another reason is left out of the verdict; the item is still judged.
+
+## The verdict
+
+`POST /v1/collections/<collectionId>/validation-result`:
 
 ```json
 {
-  "validationId": "<as received>",
-  "collectionId": "<as received>",
+  "validationId": "<as claimed>",
+  "claimId": "<as claimed>",
+  "collectionId": "<as claimed>",
   "verdict": "rejected",
-  "rulesVersion": "0.4.0",
+  "rulesVersion": "0.8.9",
   "items": [
     {
-      "itemId": "<item uuid>",
-      "contentHash": "<as received>",
+      "itemId": "<uuid>",
+      "contentHash": "<as claimed>",
       "passed": false,
       "findings": [
-        { "rule": "S-05", "check": "file-size", "severity": "error", "message": "The item totals 4.03 MB; the limit for an emote is 3 MB …", "measured": 4228654, "limit": 3145728, "fix": "…", "docs": "https://…" }
+        { "rule": "S-05", "check": "file-size", "severity": "error", "message": "…", "bodyShape": "male", "measured": 4228654, "limit": 3145728, "fix": "…", "docs": "https://…" }
       ],
-      "visualSummary": "thumbnail-honesty: Compared the thumbnail with 20 rendered views. …"
+      "visualSummary": "thumbnail-honesty: Compared the thumbnail with 12 rendered views. …",
+      "pictures": [{ "hash": "<hash>", "view": "worn-male" }]
     }
   ]
 }
 ```
 
-- `verdict`: `passed` when every item passed; `rejected` when every item is decided and one or more failed; `error` when
-  an item is undecided (`passed: null`).
+- `verdict`: `passed` when every item passed; `rejected` when every item is decided and one or more failed; `error`
+  when an item is undecided (`passed: null`).
 - With `error`: `reason: "unsupported"` and `retryable: false` when every undecided item is one the validator cannot
-  judge — send it to a person. Otherwise `retryable: true`: send the collection again with a new `validationId`.
-- An item that could not be validated carries `error` with why; the others are still reported.
-- Findings carry `bodyShape` (`male` / `female`) when they point at one body shape's file, and `measured` / `limit`
-  only when they are numbers.
-- `measured > limit` does not mean the item fails: read `severity`. A `warning` can exceed its `limit`; for example
-  a triangle count up to 10% over its budget (`triangles.warningMarginRatio` in the rules) is a warning and the
-  item passes. Show it as something to look at, not as a violation.
-- Retries: on a network error, a 5xx, a 408 or a 429 the job tries again with backoff; any other answer is final.
-  Answer 204, also for a result you already have.
-
-### Authenticating the callback
-
-Every call carries two headers, computed with a secret both sides share:
-
-- `x-wearable-validator-timestamp`: milliseconds since the epoch
-- `x-wearable-validator-signature`: `sha256=` + hex HMAC-SHA256 of `<timestamp>.<raw body>`
-
-```ts
-import { createHmac, timingSafeEqual } from "node:crypto";
-
-function isFromValidator(rawBody: string, timestamp: string, header: string, secret: string): boolean {
-  if (Math.abs(Date.now() - Number(timestamp)) > 5 * 60_000) return false; // refuse replays
-  const expected = `sha256=${createHmac("sha256", secret).update(`${timestamp}.${rawBody}`).digest("hex")}`;
-  return expected.length === header.length && timingSafeEqual(Buffer.from(expected), Buffer.from(header));
-}
-```
-
-Compute it over the raw body, before JSON parsing.
-
-## Trying it locally
-
-`npm run poc -- [collection contract address] [items]` runs the whole path on a laptop (needs Docker): a real SQS queue
-(ElasticMQ), a stand-in Builder that serves the items' files and checks the signature, and the job rendering on the
-native render server. The collection is a published one from decentraland.zone, standing in for a Builder collection.
+  judge, so a curator decides; otherwise `retryable: true`, and the node frees the request for another claim after its
+  backoff.
+- An item that could not be validated carries `error` with the reason; the others are still reported.
+- `measured` and `limit` are present only as numbers, and `measured > limit` is not a failure on its own: read
+  `severity`. A `warning` may exceed its limit (a triangle count within its warning margin, for one).
+- Only the request's current claim settles it. The node judges staleness by the hashes its claim recorded, never by
+  the ones the verdict reports.
+- On a network error, a 5xx, a 408 or a 429 the job tries again after 1, 2, 4 and 8 seconds; any other answer is
+  final.

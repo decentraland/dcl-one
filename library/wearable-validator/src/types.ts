@@ -201,7 +201,7 @@ export function finding(meta: CheckMeta, severity: Severity, message: string, ex
   return { check: meta.name, group: meta.group, rule: meta.rule, docs: meta.docs, severity, message, ...extra };
 }
 
-// Visual validation — see docs/visual-validation.md. Types only; adapters live in /rendering and /ai.
+// Visual validation. Types only; the adapters are /native and /ai.
 
 export interface CaptureRequest {
   /** Human id, doubles as the PNG file stem and the "Image ID" the model is told: BaseMale-avatar-090. */

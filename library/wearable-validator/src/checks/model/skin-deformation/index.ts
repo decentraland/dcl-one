@@ -3,7 +3,7 @@
  * with weights lost on one side, or with a part following the wrong bone collapses, stretches or spikes once the avatar
  * moves. Curators send these back; a still render hides them.
  *
- * It skins the mesh as the client does (unity-explorer, ComputeShaderSkinning.compute):
+ * It skins the mesh as the client does:
  * vertex = Σ weight × avatar bone[i] × the file's inverse bind matrix[i] × stored position, where i is the joint's
  * position in the file's joint list. Names play no part there, so a file that lists its joints in another order looks
  * right in Blender and in the Builder (both match by name) and breaks in-world.

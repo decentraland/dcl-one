@@ -169,7 +169,9 @@ the curation queue from that copy and the collections index's curations.
 - The `builder` flags document, which Explore's flags mirror stores, turns
   the automated review on (`builder-auto-curation`) and the review flow
   (`builder-auto-curation-review-flow`); both also need
-  `WEARABLE_VALIDATOR_CALLBACK_SECRET`.
+  `WEARABLE_VALIDATOR_CALLBACK_SECRET`. The job that claims the requests is
+  `services/wearable-validator`, which holds the same secret
+  ([deployment](../../wearable-validator/docs/deployment.md)).
 
 ## Uploads, drafts and request budgets
 

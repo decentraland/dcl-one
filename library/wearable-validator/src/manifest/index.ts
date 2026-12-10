@@ -98,10 +98,9 @@ export interface Manifest {
   hides: {
     /**
      * The slots a skin must hide: the ones the engine leaves visible on top of a skin. It hides head, hands, hands_wear,
-     * hair, facial_hair, eyes, eyebrows, mouth, upper_body, lower_body and feet under every skin by itself
-     * (unity-explorer WearableCategories.SKIN_IMPLICIT_CATEGORIES), so those are not required. A warning, not an error:
-     * of the 400 most recent approved skins 337 miss at least one, and so do 7 of the 22 approved since curators
-     * started asking for it (23 Oct 2026).
+     * hair, facial_hair, eyes, eyebrows, mouth, upper_body, lower_body and feet under every skin by itself, so those are
+     * not required. A warning, not an error: of the 400 most recent approved skins 337 miss at least one, and so do 7 of
+     * the 22 approved since curators started asking for it (23 Oct 2026).
      */
     skinMustHide: string[];
     /**
@@ -188,9 +187,8 @@ export interface Manifest {
    */
   skinDeformation: {
     /**
-     * The avatar's skeleton in its bind pose (a T-pose), in the order the client indexes its bones (unity-explorer,
-     * AvatarBase.prefab, the SkinnedMeshRenderer's bones). The client moves joint i of a file with bone i of this
-     * list, whatever the joint is called, through the file's own inverse bind matrix. 670 of 678 skins in the
+     * The avatar's skeleton in its bind pose (a T-pose), in the order the client indexes its bones. The client moves
+     * joint i of a file with bone i of this list, whatever the joint is called, through the file's own inverse bind matrix. 670 of 678 skins in the
      * calibration set list their first 62 joints in exactly this order, and every approved model is bound to these
      * matrices to four decimals. Reordering this list changes the rule.
      */
