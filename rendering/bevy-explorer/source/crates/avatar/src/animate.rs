@@ -280,10 +280,10 @@ impl Plugin for AvatarAnimationPlugin {
             (
                 // `file_emote_downloads` sits between choosing this frame's emotes and starting
                 // their loads, so an emote's hash has its owner when its first request is queued
-                // after the cap, so a prop follows its avatar's hiding the frame it happens
                 (animate, file_emote_downloads, play_systems())
                     .chain()
                     .after(process_avatar)
+                    // after the cap, so a prop follows its avatar's hiding the frame it happens
                     .after(set_avatar_visibility),
                 play_scene_driven_sounds.after(process_avatar),
                 // after the filing, so a preloaded emote's first request has the player as owner
