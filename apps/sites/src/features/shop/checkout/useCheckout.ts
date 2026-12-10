@@ -283,7 +283,13 @@ export function useCheckout(
     );
   }, [lines, offers, session, balance?.balanceCents, shownMana]);
 
-  const refusedByLine = useMemo(() => Object.fromEntries((partition?.refused ?? []).map((r) => [r.lineId, r])), [partition]);
+  // While a web2 account's MANA read is pending, a line saved as MANA is refused only because MANA isn't offered yet: the
+  // refusal waits for the read (the cart is checking meanwhile), and every other refusal shows.
+  const refusals = useMemo(
+    () => (partition?.refused ?? []).filter((r) => !(manaReading && r.code === "methodNotAllowed" && r.method === "mana")),
+    [partition, manaReading],
+  );
+  const refusedByLine = useMemo(() => Object.fromEntries(refusals.map((r) => [r.lineId, r])), [refusals]);
 
   const review: ReviewState = useMemo(() => {
     if (allLines.length === 0) return { kind: "empty" };
@@ -364,7 +370,7 @@ export function useCheckout(
     if (reviewChanges.some((c) => c.kind === "priceChanged")) add("priceChanged", "Prices changed since you added these items. Accept the new prices to continue.");
     if (reviewChanges.some((c) => c.kind !== "priceChanged")) add("itemsChanged", "Some items changed since you added them. See the note on each item.");
     for (const method of quoteOutage) add("quoteOutage", outageText(method, null));
-    const refused = partition?.refused.filter((r) => r.code !== "quoteUnavailable" && r.code !== "offerUnavailable") ?? [];
+    const refused = refusals.filter((r) => r.code !== "quoteUnavailable" && r.code !== "offerUnavailable");
     if (refused.some((r) => r.code === "methodNotAllowed" && r.allowed.length > 0)) add("methodNotAllowed", "Some items can't be paid the way they're set. Choose how to pay for them.");
     if (refused.some((r) => r.code !== "methodNotAllowed" || r.allowed.length === 0)) add("refused", "Some items can't be bought as they are. See the note on each item.");
     if (partition?.creditsShort) add("creditsShort", CREDITS_SHORT);
@@ -376,7 +382,7 @@ export function useCheckout(
     }
     if (running) add("running", RUNNING);
     return out;
-  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, partition, provider, checkout, running]);
+  }, [allLines.length, offMarket.length, heldBack.length, session.kind, wallet.accountMismatch, review.kind, reviewChanges, quoteOutage, refusals, partition, provider, checkout, running]);
   const blockers = useMemo(() => blocks.map((b) => b.text), [blocks]);
 
   const payableGroups = useMemo(() => (partition?.groups ?? []).filter((g) => !walletNeededKeys.includes(g.keyId)), [partition, walletNeededKeys]);

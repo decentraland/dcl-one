@@ -674,6 +674,7 @@ describe("the cart page", () => {
   // A web2 (managed) account holding MANA pays it on a credits-eligible Polygon line, relayed (its in-app signer signs
   // EIP-712 data and holds no gas). A MANA-only line still asks for a web3 wallet whatever it holds.
   const HELD = (d: ReturnType<typeof createDemo>) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+  const METHOD_NOT_ALLOWED = "Some items can't be paid the way they're set. Choose how to pay for them.";
   const signedOrSent = (d: ReturnType<typeof createDemo>) =>
     d.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
 
@@ -729,10 +730,33 @@ describe("the cart page", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(result.current.manaBalance).toBeNull();
     expect(result.current.review.kind).toBe("checking");
+    // neither the line nor the summary asks to pay another way meanwhile, and nothing can be confirmed
+    expect(result.current.refusedByLine).toEqual({});
+    expect(result.current.blockers).not.toContain(METHOD_NOT_ALLOWED);
+    expect(result.current.canConfirm).toBe(false);
     release();
     await waitFor(() => expect(result.current.manaBalance).toBe(10n ** 21n));
     await waitFor(() => expect(result.current.review.kind).toBe("current"));
     expect(result.current.partition!.refused).toEqual([]);
+  });
+
+  it("web2 with a saved MANA choice that holds none, or whose read fails, is asked to pay another way", async () => {
+    const order: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" };
+    const asked = async (demo: ReturnType<typeof createDemo>) => {
+      const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await waitFor(() => expect(result.current.blockers).toContain(METHOD_NOT_ALLOWED));
+      expect(Object.values(result.current.refusedByLine).map((r) => r.code)).toEqual(["methodNotAllowed"]);
+    };
+    // a zero balance (none set)
+    await asked(createDemo({ session: "web2", lines: [order] }));
+    // a read that fails
+    const failing = createDemo({ session: "web2", lines: [order] });
+    const call = failing.chain.call.bind(failing.chain);
+    failing.chain.call = async (chainId, to, data) => {
+      if (data.startsWith("0x70a08231")) throw new Error("rpc down");
+      return call(chainId, to, data);
+    };
+    await asked(failing);
   });
 
   it("web2 with the deployment's relay off (no services override) is shown no MANA, a saved MANA choice included, and Credits stay", async () => {
