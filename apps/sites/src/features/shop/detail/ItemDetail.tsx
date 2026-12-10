@@ -745,7 +745,6 @@ export default function ItemDetail() {
   const collectionPending = validContract && !collectionQ.data?.name && collectionQ.isLoading;
   const showCreator = !!current.creator && network !== "ethereum" && (!isTokenRoute || isLand);
   const showOwner = isTokenRoute && isLand && !!current.seller;
-  const collectionThumbs = siblings.map((s) => s.thumbnail).filter(Boolean).slice(0, 4);
 
   return (
     <div className="shop-page shop-detail shop-pdp" data-route={isTokenRoute ? "token" : "item"}>
@@ -890,7 +889,7 @@ export default function ItemDetail() {
                   <div className="shop-detail__meta" data-testid="detail-meta">
                     {showCreator ? <DetailCreator address={current.creator} /> : null}
                     {collectionQ.data?.name ? (
-                      <DetailCollection contractAddress={contractAddress} name={collectionQ.data.name} thumbnails={collectionThumbs} label={(name) => <>{t("itemDetail.collection")} {name}</>} />
+                      <DetailCollection contractAddress={contractAddress} name={collectionQ.data.name} image={current.thumbnail} rarity={tagRarity(rarity)} label={(name) => <>{t("itemDetail.collection")} {name}</>} />
                     ) : collectionPending ? (
                       <ShopBadgeSkeleton testId="collection-loading" />
                     ) : null}

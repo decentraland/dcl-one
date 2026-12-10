@@ -259,6 +259,8 @@ export type {
 
 export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export { ItemThumb } from './components/ItemThumb/ItemThumb'
+export type { ItemThumbProps } from './components/ItemThumb/ItemThumb'
 export { ResultsAssetEntry } from './components/ResultsAssetEntry/ResultsAssetEntry'
 export type { ResultsAssetEntryProps } from './components/ResultsAssetEntry/ResultsAssetEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
