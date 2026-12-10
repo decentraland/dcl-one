@@ -52,6 +52,7 @@ rand.workspace = true
 alloy-signer.workspace = true
 alloy-signer-local.workspace = true
 zip.workspace = true
+dcl-satellite-tiles.workspace = true
 ts-rs = { workspace = true, optional = true }
 
 [features]
