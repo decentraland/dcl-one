@@ -189,6 +189,7 @@ export function registerWorld(ctx: Ctx): void {
   // style and drops its Genesis City markers. Poll ~2s, push on change.
   let realmAcc = 2
   let lastRealm = ''
+  let realmPrefix = ''
   // A page that reloads or starts late missed the last push, and the realm won't change to resend it.
   ctx.on('hello', () => {
     lastRealm = ''
@@ -213,6 +214,7 @@ export function registerWorld(ctx: Ctx): void {
         ctx.send({ kind: 'realmInfo', realm: realmName || baseUrl, satelliteView, preview })
         // after the send, so a failed one is made again on the next poll
         lastRealm = key
+        realmPrefix = `${baseUrl}|${realmName}`
         // Only on change, so this is a handful of lines per session. Worth it: when the
         // minimap misreads a World the symptom (Genesis City markers on a world map) gives no
         // hint what the realm advertised.
@@ -248,10 +250,8 @@ export function registerWorld(ctx: Ctx): void {
         if (pos == null) return
         const px = Math.floor(pos.x / 16)
         const py = Math.floor(pos.z / 16)
-        // The realm is in the key, so a realm change asks again on the parcel the player was already on.
-        const here = (await getRealm({}).catch(() => null))?.realmInfo
-        if (here == null) return
-        const key = `${here.baseUrl}|${here.realmName}|${px},${py}`
+        // Keyed by the realm last sent too: an answer in flight across a realm change is asked again.
+        const key = `${realmPrefix}|${px},${py}`
         if (!sceneLookup.poll(key)) return
         // read with the scene, so a visit is never paired with the realm the player just left
         const read = await Promise.all([BevyApi.liveSceneInfo(), getRealm({}), BevyApi.getSatelliteView()]).catch(() => null)
