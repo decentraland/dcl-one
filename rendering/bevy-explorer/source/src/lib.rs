@@ -8,6 +8,8 @@ mod debug_panel;
 mod deep_link;
 mod gpu_memory;
 mod memory;
+#[cfg(target_os = "windows")]
+mod native_w_probe;
 #[cfg(test)]
 mod memory_tests;
 pub mod perf;
@@ -417,6 +419,8 @@ impl DecentralandApp {
         // DefaultPlugins
         #[cfg(not(target_arch = "wasm32"))]
         app.add_plugins(desktop_default_plugins(&decentraland_app_config));
+        #[cfg(target_os = "windows")]
+        native_w_probe::install(&mut app);
         #[cfg(target_arch = "wasm32")]
         app.add_plugins(wasm_default_plugins(&decentraland_app_config));
 
