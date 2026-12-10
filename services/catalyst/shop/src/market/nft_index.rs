@@ -24,9 +24,12 @@
 //! on the window's time from an exact anchor, `chain_walk::time_at_most`);
 //! one the mirror reports only after the walk passed its creation gets a
 //! backfill lane (`nft_contract.backfill_from_block`), walked before the
-//! main range and refolded whole when it completes. A network publishes only
-//! with no backfill owed, and a fold that still owes one clears the publish
-//! marker in the transaction that commits its rows.
+//! main range and refolded whole when it completes. While a backfill is
+//! owed the walk holds its fold (`ChainIndex::holds_fold`), so the standing
+//! publication, which never held that collection, keeps serving. A lane
+//! window that writes rows clears the publish marker in its transaction, as
+//! does a fold that still owes a backfill: a network publishes only with no
+//! backfill owed.
 
 pub(crate) mod deployments;
 
@@ -1058,6 +1061,16 @@ impl ChainIndex for NftIndex {
         .await?)
     }
 
+    /// A walk that owes a backfill leaves its fold to the pass whose lanes
+    /// complete it.
+    async fn holds_fold(&self, pool: &PgPool) -> anyhow::Result<bool> {
+        let owed: i64 = sqlx::query_scalar(backfills_owed_sql())
+            .bind(self.net.db_name())
+            .fetch_one(pool)
+            .await?;
+        Ok(owed > 0)
+    }
+
     fn net(&self) -> ChainNet {
         self.net
     }
@@ -1437,7 +1450,14 @@ impl ChainIndex for NftIndex {
                         .await?;
                 }
                 owner.check(&mut tx).await?;
-                insert_events(&mut tx, self.net, &rows).await?;
+                // Rows below the published block are not served before their fold.
+                if insert_events(&mut tx, self.net, &rows).await? > 0 {
+                    sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL WHERE indexer = $1 AND network = $2")
+                        .bind(INDEXER_NFT)
+                        .bind(self.net.db_name())
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 sqlx::query(
                     "UPDATE shop.nft_contract SET backfilled_to_block = $3, refold_owed = ($3 >= walked_from_block - 1) \
                      WHERE network = $1 AND contract_address = $2",

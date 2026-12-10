@@ -1544,6 +1544,12 @@ pub trait ChainIndex: Send + Sync {
     async fn walks_alone(&self, _pool: &PgPool) -> anyhow::Result<bool> {
         Ok(false)
     }
+    /// Whether the close leaves the fold to a later pass (the nft walk owing
+    /// a backfill): nothing is folded, recorded or withdrawn, so the standing
+    /// publication serves and the next fold's `since` covers this pass too.
+    async fn holds_fold(&self, _pool: &PgPool) -> anyhow::Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Whether the pass may walk the cursor, after [`bind`].
@@ -2720,7 +2726,8 @@ pub struct Close {
 /// that read and the pass's own safe head ([`Close::safe_head`]). Every
 /// withdrawal is logged with its reason. A publish the index holds back
 /// ([`ChainIndex::publish`]) withdraws nothing: the standing publication
-/// serves until a later pass publishes.
+/// serves until a later pass publishes. Neither does a fold the index holds
+/// ([`ChainIndex::holds_fold`]), which the close leaves undone.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -2731,6 +2738,19 @@ pub(crate) async fn close(
     out: &mut PassOutcome,
 ) -> anyhow::Result<()> {
     let net = ix.net();
+    if ix
+        .holds_fold(pool)
+        .await
+        .context("whether the fold is held")?
+    {
+        tracing::info!(
+            indexer = ix.indexer(),
+            network = net.db_name(),
+            block = out.indexed_to,
+            "marketplace index: the fold is held for owed work; the standing publication stays"
+        );
+        return Ok(());
+    }
     let stop = settings.stop_block(net);
     let may_publish = ix
         .fold(pool, close.fold_since, out.indexed_to, owner)

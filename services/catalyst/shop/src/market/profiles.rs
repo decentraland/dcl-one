@@ -11,10 +11,13 @@
 //! testnet) serves the items as deployed. One that walks it reads the
 //! networks the items name once their index is complete
 //! (`owned_items::Rule::Complete`: an index published once since its last
-//! rewind, however long ago); before that the request fails closed (503)
-//! rather than serving cosmetics nobody proved or stripping items their
-//! owners hold. The one exception is a linked third-party item whose chain
-//! read failed: only that profile's linked items are left out.
+//! rewind, however long ago); before that the ownership read fails rather
+//! than serving cosmetics nobody proved or stripping items their owners
+//! hold: `POST /lambdas/profiles` answers `[]`, `GET /lambdas/profiles/:id`
+//! 404 and `GET /lambdas/profile/:id` an empty profile, each failure counted
+//! in `profiles_lookup_failures_total`. The one exception is a linked
+//! third-party item whose chain read failed: only that profile's linked
+//! items are left out.
 //!
 //! `POST /lambdas/profiles/metadata` serves the compact projection of the same
 //! processed profiles, as asset-bundle-registry's `/profiles/metadata`.

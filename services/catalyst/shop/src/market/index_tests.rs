@@ -5372,9 +5372,9 @@ const PINNED_OUTCOMES: &[&str] = &[
     "requests 9 logs 0 rows 0 to +19999 paused true published false rewound None",
     "requests 12 logs 1 rows 1 to +29936 paused false published true rewound None",
     "requests 5 logs 0 rows 0 to +29936 paused false published true rewound None",
-    "requests 11 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
-    "requests 8 logs 0 rows 0 to +30036 paused false published false rewound None",
+    "requests 7 logs 0 rows 0 to +30036 paused false published false rewound None",
+    "requests 6 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published true rewound None",
     "requests 4 logs 0 rows 0 to +30036 paused false published false rewound Some(19999)",
     "requests 10 logs 1 rows 1 to +29999 paused true published false rewound None",
@@ -5428,8 +5428,6 @@ const PINNED_CALLS: &[&str] = &[
     "logs s+29937..s+30036 x2",
     "header s+29936",
     "header s+30036",
-    "head",
-    "finalized",
     "header s+30036",
     "head",
     "finalized",
@@ -5437,16 +5435,12 @@ const PINNED_CALLS: &[&str] = &[
     "logs s+0..s+9999 x1",
     "batch [header s+1500]",
     "header s+30036",
-    "head",
-    "finalized",
     "header s+30036",
     "head",
     "finalized",
     "header s+30036",
     "logs s+10000..s+19999 x1",
     "header s+30036",
-    "head",
-    "finalized",
     "header s+30036",
     "head",
     "finalized",
@@ -5575,20 +5569,244 @@ async fn a_rewind_fails_profile_ownership_until_the_refill_publishes() {
     db.drop().await;
 }
 
-/// A pass that takes in a late collection folds while that collection's
-/// backfill is still owed. When the head read after that fold fails, the
-/// pass ends before its own marker update: the fold's transaction has
-/// already cleared the marker, so profile ownership fails instead of
-/// answering the collection's tokens transferred since the walk took it in
-/// without its earlier ones. The next passes backfill and publish.
+/// A published matic index with collection c1 (t1 minted to Alice) and a
+/// chain holding a late collection's tokens `early` (below the published
+/// block) and `recent` (past it); then the mirror learns that collection
+/// after the walk passed its creation, and the head moves on.
+struct LateAdmission {
+    db: ScratchDb,
+    st: SharedState,
+    url: String,
+    ix: NftIndex,
+    late: &'static str,
+    t1: U256,
+    early: U256,
+    recent: U256,
+    published: chain_walk::Cursor,
+}
+
+impl LateAdmission {
+    const C1: &'static str = "0x00000000000000000000000000000000000000c1";
+
+    async fn set_up() -> Option<Self> {
+        let db = ScratchDb::create().await?;
+        let s = Deployments::mainnet(ChainNet::Matic).start;
+        let late = "0x00000000000000000000000000000000000000c3";
+        seed_collection(
+            &db.pool,
+            "matic",
+            Self::C1,
+            s + 10,
+            "urn:decentraland:matic:collections-v2:0xc1",
+            "Pirates",
+        )
+        .await;
+        let (t1, early, recent) = (v2_token(0, 1), v2_token(0, 7), v2_token(0, 8));
+        let head = s + 2_000;
+        let chain = FakeChain::new(
+            head,
+            vec![
+                transfer(Self::C1, ZERO, ALICE, t1, s + 100, 0),
+                transfer(late, ZERO, ALICE, early, s + 500, 0),
+                transfer(late, ZERO, ALICE, recent, head + 10, 0),
+            ],
+            1_000_000,
+            100,
+        );
+        let url = serve(chain.clone()).await;
+        let st = state_over(db.pool.clone(), &url, index_settings(64, 1_000), false);
+        let ix = NftIndex::new(ChainNet::Matic);
+        assert!(publish_nft(&st, &url, &ix).await.published);
+        let published = chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(published.folded_block.is_some(), "{published:?}");
+        seed_collection(
+            &db.pool,
+            "matic",
+            late,
+            s + 400,
+            "urn:decentraland:matic:collections-v2:0xc3",
+            "Late",
+        )
+        .await;
+        *chain.head.lock() = head + 100;
+        Some(Self {
+            db,
+            st,
+            url,
+            ix,
+            late,
+            t1,
+            early,
+            recent,
+            published,
+        })
+    }
+
+    async fn cursor(&self) -> chain_walk::Cursor {
+        chain_walk::cursor(&self.db.pool, INDEXER_NFT, ChainNet::Matic)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn urns(&self) -> (String, String) {
+        (
+            format!("urn:decentraland:matic:collections-v2:{}:0", Self::C1),
+            format!("urn:decentraland:matic:collections-v2:{}:0", self.late),
+        )
+    }
+
+    async fn read(
+        &self,
+        rule: super::owned_items::Rule,
+    ) -> Result<super::owned_items::OwnedTokens, super::owned_items::ReadError> {
+        let (c1_urn, late_urn) = self.urns();
+        let requested: std::collections::HashSet<(String, String)> =
+            [(ALICE.to_string(), c1_urn), (ALICE.to_string(), late_urn)]
+                .into_iter()
+                .collect();
+        super::owned_items::owned_tokens(&self.db.pool, &requested, rule).await
+    }
+
+    async fn owed(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM shop.nft_contract WHERE contract_address = $1 AND backfill_from_block IS NOT NULL AND backfilled_to_block IS NULL",
+        )
+        .bind(self.late)
+        .fetch_one(&self.db.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// The pass that takes in a late collection holds its fold: the standing
+/// publication, which never held that collection, keeps serving, and the
+/// next pass backfills, folds both passes and publishes.
 #[tokio::test]
-async fn a_fold_that_owes_a_backfill_clears_the_marker_when_the_pass_fails_after_it() {
+async fn a_pass_that_admits_a_late_collection_holds_its_fold_and_the_next_publishes_it() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    let (c1_urn, late_urn) = t.urns();
+    let held = pass(&t.st, &t.url, &t.ix).await;
+    assert!(!held.folded && !held.published, "{held:?}");
+    let c = t.cursor().await;
+    assert!(
+        c.last_block > t.published.last_block,
+        "the pass walked: {c:?}"
+    );
+    assert_eq!(
+        (c.folded_block, c.folded_at, c.fold_through),
+        (
+            t.published.folded_block,
+            t.published.folded_at,
+            t.published.fold_through
+        ),
+        "the publication and the fold's `since` stay"
+    );
+    assert_eq!(t.owed().await, 1, "the backfill is owed");
+    let mut conn = t.db.pool.acquire().await.unwrap();
+    assert!(
+        chain_walk::rows_published_on(
+            &mut conn,
+            INDEXER_NFT,
+            ChainNet::Matic,
+            &["nft", "nft_order", "legacy_order"],
+            None
+        )
+        .await
+        .unwrap(),
+        "the book reads still take the published rows"
+    );
+    drop(conn);
+    for rule in [
+        super::owned_items::Rule::Complete,
+        super::owned_items::Rule::Fresh,
+    ] {
+        let owned = t.read(rule).await.unwrap();
+        assert_eq!(owned[ALICE][&c1_urn], vec![t.t1.to_string()], "{rule:?}");
+        assert!(
+            owned[ALICE].get(&late_urn).is_none_or(Vec::is_empty),
+            "{rule:?}"
+        );
+    }
+
+    let next = pass(&t.st, &t.url, &t.ix).await;
+    assert!(next.folded && next.published, "{next:?}");
+    assert_eq!(t.owed().await, 0);
+    let owned = t.read(super::owned_items::Rule::Complete).await.unwrap();
+    assert_eq!(owned[ALICE][&c1_urn], vec![t.t1.to_string()]);
+    assert_eq!(
+        owned[ALICE][&late_urn],
+        vec![t.recent.to_string(), t.early.to_string()]
+    );
+    t.db.drop().await;
+}
+
+/// A fold that runs while a backfill is owed clears the publish marker in the
+/// transaction that commits its rows, so profile ownership fails instead of
+/// answering the late collection's recent tokens without its earlier ones.
+/// The next pass backfills and publishes.
+#[tokio::test]
+async fn a_fold_that_owes_a_backfill_clears_the_marker_in_its_transaction() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    let (c1_urn, late_urn) = t.urns();
+    assert!(!pass(&t.st, &t.url, &t.ix).await.folded);
+    let c = t.cursor().await;
+    let owner = chain_walk::test_owner(&t.db.pool, &t.ix, &t.st.settings.market.indexes).await;
+    let counts = nft_index::fold(&t.db.pool, ChainNet::Matic, c.fold_through, &owner)
+        .await
+        .unwrap();
+    assert_eq!(counts.backfills_owed, 1);
+    let c = t.cursor().await;
+    assert_eq!(
+        (c.folded_block, c.folded_at),
+        (None, None),
+        "the fold cleared the marker: {c:?}"
+    );
+    assert_eq!(
+        owner_of(&t.db.pool, "matic", t.late, t.recent).await,
+        Some(Some(ALICE.to_string())),
+        "the fold committed the late collection's recent token"
+    );
+    assert_eq!(owner_of(&t.db.pool, "matic", t.late, t.early).await, None);
+    assert!(
+        matches!(
+            t.read(super::owned_items::Rule::Complete).await,
+            Err(super::owned_items::ReadError::NotReady(..))
+        ),
+        "a profile read fails under a fold that owes a backfill"
+    );
+
+    assert!(publish_nft(&t.st, &t.url, &t.ix).await.published);
+    let owned = t.read(super::owned_items::Rule::Complete).await.unwrap();
+    assert_eq!(owned[ALICE][&c1_urn], vec![t.t1.to_string()]);
+    assert_eq!(
+        owned[ALICE][&late_urn],
+        vec![t.recent.to_string(), t.early.to_string()]
+    );
+    t.db.drop().await;
+}
+
+/// A backfill lane window that writes rows below the published block
+/// withdraws the publication in its transaction; one that finds nothing
+/// leaves it.
+#[tokio::test]
+async fn a_backfill_lane_that_writes_rows_withdraws_the_publication() {
     let Some(db) = ScratchDb::create().await else {
         return;
     };
     let s = Deployments::mainnet(ChainNet::Matic).start;
-    let c1 = "0x00000000000000000000000000000000000000c1";
-    let late = "0x00000000000000000000000000000000000000c3";
+    let (c1, empty, filled) = (
+        "0x00000000000000000000000000000000000000c1",
+        "0x00000000000000000000000000000000000000c4",
+        "0x00000000000000000000000000000000000000c5",
+    );
     seed_collection(
         &db.pool,
         "matic",
@@ -5598,109 +5816,64 @@ async fn a_fold_that_owes_a_backfill_clears_the_marker_when_the_pass_fails_after
         "Pirates",
     )
     .await;
-    let (t1, early, recent) = (v2_token(0, 1), v2_token(0, 7), v2_token(0, 8));
-    let head = s + 2_000;
     let chain = FakeChain::new(
-        head,
+        s + 2_000,
         vec![
-            transfer(c1, ZERO, ALICE, t1, s + 100, 0),
-            transfer(late, ZERO, ALICE, early, s + 500, 0),
-            transfer(late, ZERO, ALICE, recent, head + 10, 0),
+            transfer(c1, ZERO, ALICE, v2_token(0, 1), s + 100, 0),
+            transfer(filled, ZERO, ALICE, v2_token(0, 2), s + 300, 0),
         ],
         1_000_000,
         100,
     );
-    let url = serve(chain.clone()).await;
+    let url = serve(chain).await;
     let st = state_over(db.pool.clone(), &url, index_settings(64, 1_000), false);
     let ix = NftIndex::new(ChainNet::Matic);
     assert!(publish_nft(&st, &url, &ix).await.published);
-    let c1_urn = format!("urn:decentraland:matic:collections-v2:{c1}:0");
-    let late_urn = format!("urn:decentraland:matic:collections-v2:{late}:0");
-    let requested: std::collections::HashSet<(String, String)> = [
-        (ALICE.to_string(), c1_urn.clone()),
-        (ALICE.to_string(), late_urn.clone()),
-    ]
-    .into_iter()
-    .collect();
-    let read = || {
-        super::owned_items::owned_tokens(&db.pool, &requested, super::owned_items::Rule::Complete)
-    };
-    assert_eq!(read().await.unwrap()[ALICE][&c1_urn], vec![t1.to_string()]);
-    let cursor = || async {
-        chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
+    let marker = || async {
+        let c = chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
             .await
             .unwrap()
-            .unwrap()
+            .unwrap();
+        (c.folded_block, c.folded_at)
     };
-    let published = cursor().await;
-    assert!(published.folded_block.is_some(), "{published:?}");
-
-    // The mirror learns the late collection after the walk passed its
-    // creation; the pass reads the head once, then the endpoint fails.
-    seed_collection(
-        &db.pool,
-        "matic",
-        late,
-        s + 400,
-        "urn:decentraland:matic:collections-v2:0xc3",
-        "Late",
-    )
-    .await;
-    *chain.head.lock() = head + 100;
-    chain.head_reads_left.store(1, Ordering::SeqCst);
+    let published = marker().await;
+    assert!(published.0.is_some());
     let source = chain_walk::RpcSource::new(Rpc::at(&st.http, &url));
     let owner = chain_walk::test_owner(&db.pool, &ix, &st.settings.market.indexes).await;
-    let failed = chain_walk::run_pass(
-        &db.pool,
-        &source,
-        &ix,
-        &st.settings.market.indexes,
-        &owner,
-        None,
-        &|_| {},
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        format!("{failed:#}").contains("eth_blockNumber after the fold"),
-        "{failed:#}"
-    );
-    chain.head_reads_left.store(i64::MAX, Ordering::SeqCst);
-    let c = cursor().await;
-    assert!(
-        c.last_block > published.last_block && c.fold_through == Some(c.last_block),
-        "the pass walked and folded before it failed: {c:?}"
-    );
+    let lanes = |contract: &'static str| {
+        let (source, owner, ix, pool) = (&source, &owner, &ix, &db.pool);
+        async move {
+            sqlx::query(
+                "INSERT INTO shop.nft_contract (network, contract_address, walked_from_block, backfill_from_block) \
+                 VALUES ('matic', $1, $2, $3)",
+            )
+            .bind(contract)
+            .bind((s + 1_000) as i64)
+            .bind((s + 10) as i64)
+            .execute(pool)
+            .await
+            .unwrap();
+            ix.lanes(pool, source, (0, 0), 100, &mut 1, owner, None)
+                .await
+                .unwrap();
+            let done: Option<i64> = sqlx::query_scalar(
+                "SELECT backfilled_to_block FROM shop.nft_contract WHERE contract_address = $1",
+            )
+            .bind(contract)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(done, Some((s + 999) as i64), "{contract}");
+        }
+    };
+    lanes(empty).await;
     assert_eq!(
-        owner_of(&db.pool, "matic", late, recent).await,
-        Some(Some(ALICE.to_string())),
-        "the fold committed the late collection's recent token"
+        marker().await,
+        published,
+        "an empty window leaves the marker"
     );
-    assert_eq!(owner_of(&db.pool, "matic", late, early).await, None);
-    let owed: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM shop.nft_contract WHERE contract_address = $1 AND backfill_from_block IS NOT NULL AND backfilled_to_block IS NULL",
-    )
-    .bind(late)
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
-    assert_eq!(owed, 1, "the backfill is still owed");
-    assert_eq!(c.folded_block, None, "the fold cleared the marker: {c:?}");
-    assert!(
-        matches!(
-            read().await,
-            Err(super::owned_items::ReadError::NotReady(..))
-        ),
-        "a profile read fails under a fold that owes a backfill"
-    );
-
-    assert!(publish_nft(&st, &url, &ix).await.published);
-    let owned = read().await.unwrap();
-    assert_eq!(owned[ALICE][&c1_urn], vec![t1.to_string()]);
-    assert_eq!(
-        owned[ALICE][&late_urn],
-        vec![recent.to_string(), early.to_string()]
-    );
+    lanes(filled).await;
+    assert_eq!(marker().await, (None, None), "a window with rows clears it");
     db.drop().await;
 }
 
@@ -10400,6 +10573,9 @@ mod supervisor {
                 return Ok(true);
             }
             self.inner().walks_alone(pool).await
+        }
+        async fn holds_fold(&self, pool: &PgPool) -> anyhow::Result<bool> {
+            self.inner().holds_fold(pool).await
         }
         async fn window_committed(&self) {
             if let Some(gate) = &self.committed_gate
