@@ -13253,7 +13253,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
-      "sha256": "a86326519be929b074735edd70760a1bc1dd92ba03bc6b7cc9ba637a78064813"
+      "sha256": "4a67716799c9e61e35e971f0f7122b9afceb69d30135e0fe92d1f19166b7fcc2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/loopbackHost.ts",
@@ -13541,7 +13541,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/launchGateRealm.test.ts",
-      "sha256": "1022eb167511878d9167c768a44e267cad70cf5b919fab834ae4feee73be55ba"
+      "sha256": "8af278c219be94fac4b7dd7ede6c5546a747a56d87f1c0b1839ec07f8fd73149"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/lobbySession.test.tsx",
@@ -14208,7 +14208,7 @@
     },
     {
       "path": "library/explorer-core/hostContract.ts",
-      "sha256": "13298e4bab02c8e8f604078bda73e8fcd1463eeedad316753bcb3862ce4bbfce"
+      "sha256": "d13c8f2f5f11b4f0b21ee6394d6b97bb0d5f78aec07349612e1f9f79d762cd94"
     },
     {
       "path": "library/explorer-core/lib/analytics.ts",
@@ -14292,7 +14292,7 @@
     },
     {
       "path": "library/explorer-core/lib/launchAllowed.ts",
-      "sha256": "8dc5f45f2b186ec5b1e883c2ce86fb804377671d228cd4704ae359c6e8e4871e"
+      "sha256": "a5461ee67453c261aa62da67857e58acbe248935f96da04ac439f955a07a9f16"
     },
     {
       "path": "library/explorer-core/lib/launchCount.ts",
@@ -14500,7 +14500,7 @@
     },
     {
       "path": "library/explorer-core/test/launchAllowed.test.ts",
-      "sha256": "a5cc01a06f12f10541d849aacc71c0f4c6e845ac3e22bd44f78fa4e76fb8b3ed"
+      "sha256": "ad609b97e22221365b85570fb0b701e6fc2db8b82e2aafdc2d47ac86eed4258c"
     },
     {
       "path": "library/explorer-core/test/lobbyEvents.test.ts",
@@ -17000,11 +17000,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.module.css",
-      "sha256": "c5db3beb0b392f19308ca4812186e7e465e569613a077c1ff5cbe54c248659b1"
+      "sha256": "141f2488b978ed43f17c5c04010d57ad5ed231b4455263f84a84d9b68981ecac"
     },
     {
       "path": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
-      "sha256": "a54cc21a5c439aca340eb1f8c412b651974911b5c479201485254ac9967ac077"
+      "sha256": "7ab9cdb5cc5961c87ee877a5bd2112b6efb23706b7f0d8a2faccb1000d6ee29d"
     },
     {
       "path": "library/ui/apps/hud/features/gate/exitApplication.ts",
@@ -18736,7 +18736,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
-      "sha256": "ce7027622118d5f4642b6c512bd1c667383a3cfbaad5a8bddaae92e1326b509f"
+      "sha256": "4e2665ea8132cd54a8736ee30fbd80627aa098453d765deb52e352a1b1153a9f"
     },
     {
       "path": "library/ui/apps/hud/test/wearableCard.test.tsx",
@@ -23753,6 +23753,21 @@
     {
       "from": "library/explorer-core/lib/integratedGpu.test.ts",
       "to": "library/explorer-core/lib/integratedGpu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/loopback.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/loopback.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/loopback.ts",
       "kind": "test:runtime"
     },
     {

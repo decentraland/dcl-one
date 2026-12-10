@@ -6,6 +6,7 @@
 // The stored values are read once the HUD is about to render, so nothing here runs at module load.
 
 import type { UntrustedParam } from '../hostContract'
+import { isLoopback } from './loopback'
 import { PREF, getPref, setPref } from './prefs'
 
 /** One remembered launch value: the param's name and the exact value the gate showed. */
@@ -21,15 +22,20 @@ const listeners = new Set<() => void>()
 const isPair = (entry: unknown): entry is AllowedLaunchValue =>
   Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && typeof entry[1] === 'string'
 
-/** What is stored, read on first use. Anything that is not the list reads as no list. */
-function load(): readonly AllowedLaunchValue[] {
-  if (pairs != null) return pairs
+/** What is stored now. Anything that is not the list reads as no list. */
+function read(): readonly AllowedLaunchValue[] {
   try {
     const stored: unknown = JSON.parse(getPref(PREF.launchAllowed) ?? '[]')
-    pairs = Array.isArray(stored) ? stored.filter(isPair).slice(-MAX_PAIRS) : NONE
+    const list = Array.isArray(stored) ? stored.filter(isPair).slice(-MAX_PAIRS) : NONE
+    return list.length > 0 ? list : NONE
   } catch {
-    pairs = NONE
+    return NONE
   }
+}
+
+/** What is stored, read on first use. */
+function load(): readonly AllowedLaunchValue[] {
+  pairs ??= read()
   return pairs
 }
 
@@ -52,25 +58,49 @@ export function subscribeAllowedLaunchValues(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+/**
+ * Whether the gate may remember this row: the host allows it (`canRemember`) and its value is not
+ * a cleartext address off this machine. Over `http:` or `ws:` whoever sits on the network at a
+ * later launch answers as that host, so the exact value would name no one in particular. An
+ * `https:` or `wss:` address, a loopback one and a value that is no such address (a bare
+ * authority, a domain, a certificate hash) may be remembered.
+ */
+export function canRememberLaunchValue(param: UntrustedParam): boolean {
+  if (param.canRemember !== true) return false
+  let url: URL
+  try {
+    url = new URL(param.value)
+  } catch {
+    return true
+  }
+  return (url.protocol !== 'http:' && url.protocol !== 'ws:') || isLoopback(url.hostname)
+}
+
 /** Whether the player said not to ask about this exact value of this param. A row the gate may
  *  not remember is asked about whatever is stored. */
 export function isLaunchValueAllowed(param: UntrustedParam): boolean {
-  return param.canRemember === true && load().some((pair) => same(pair, param.name, param.value))
+  return canRememberLaunchValue(param) && load().some((pair) => same(pair, param.name, param.value))
 }
 
-/** Remember each of these rows the gate may remember (`canRemember`), as the exact value shown. */
+/** Remember each of these rows the gate may remember, as the exact value shown. */
 export function allowLaunchValues(params: readonly UntrustedParam[]): void {
-  let next = load()
+  // read again: another tab may have changed the list since this page first read it
+  const stored = read()
+  let next = stored
   for (const param of params) {
-    if (param.canRemember !== true) continue
+    if (!canRememberLaunchValue(param)) continue
     next = [...next.filter((pair) => !same(pair, param.name, param.value)), [param.name, param.value]]
   }
-  if (next !== load()) store(next.slice(-MAX_PAIRS))
+  if (next !== stored) store(next.slice(-MAX_PAIRS))
 }
 
-/** Forget every remembered pair: each asks again at its next launch. */
+/** Forget every remembered pair: each asks again at its next launch. Always written, since the
+ *  list this page read may be older than what another tab stored. */
 export function forgetLaunchValues(): void {
-  if (load().length > 0) store(NONE)
+  const told = load().length > 0
+  pairs = NONE
+  setPref(PREF.launchAllowed, '[]')
+  if (told) listeners.forEach((listener) => listener())
 }
 
 /** Drop what was read from the store: for tests. */

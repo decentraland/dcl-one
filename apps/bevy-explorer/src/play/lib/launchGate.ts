@@ -19,7 +19,8 @@ interface Gate {
   read: (native: boolean) => string | null
   isTrusted: (value: string) => boolean
   /** Whether the gate may not offer to stop asking about `value` (lib/launchAllowed.ts): the row
-   *  has no value of its own, or the Explorer ignores the one it has. Absent: it may. */
+   *  has no value of its own, the Explorer ignores the one it has, or it takes over the session.
+   *  Absent: it may. */
   askEveryTime?: (value: string) => boolean
 }
 
@@ -30,7 +31,10 @@ const GATES: Record<string, Gate> = {
     warning:
       "Replaces the Explorer's interface with a scene loaded from this address. It can move your avatar, change your profile, and answer permission prompts on your behalf.",
     read: () => bootMode().systemScene,
-    isTrusted: isTrustedSystemScene
+    isTrusted: isTrustedSystemScene,
+    // it replaces the super-user scene: whoever serves this address at a later launch would take
+    // the session over unasked, so an answer covers this launch only
+    askEveryTime: () => true
   },
   // The HUD consumes this one itself (its own backend urls), so the value is the resolved
   // BASE_DOMAIN — normalised by the engine's rule, or derived from the origin when the param is

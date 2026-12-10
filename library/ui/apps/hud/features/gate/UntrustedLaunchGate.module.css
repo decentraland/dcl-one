@@ -69,21 +69,13 @@
   font-size: var(--fs-md);
   color: var(--ink-7);
 }
-/* The option to stop asking: the box, then its label with what it means underneath. */
+/* The option to stop asking: the shared checkbox with its label, and what it means underneath. */
 .remember {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: var(--fs-md);
-  color: var(--ink-95);
   text-align: left;
-}
-.remember label {
-  cursor: pointer;
-  overflow-wrap: anywhere;
 }
 .rememberNote {
   margin: 4px 0 0;
+  font-size: var(--fs-md);
   color: var(--ink-7);
 }
 

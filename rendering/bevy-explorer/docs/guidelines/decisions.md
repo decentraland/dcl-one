@@ -2002,7 +2002,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   is asked about, so no server a link chose is contacted before the player answers. The gate can
   also stop asking: behind Advanced the player may have it remember the exact values shown, on that
   device, and take that back in Settings, where unity-explorer asks at every start. A remembered
-  value is one exact `name=value` pair, never a parameter as a whole.
+  value is one exact `name=value` pair, never a parameter as a whole, and never a `systemScene` or
+  a cleartext address off the machine: whoever answers there at a later launch is not who the
+  player allowed.
 - **`/open_deep_link` refuses a realm the launch would ask about.** unity-explorer opens its
   ChangeRealm prompt for a deep link that reaches a running client. No link reaches a running
   client here yet, and the permission prompt belongs to a scene, so the command that stands in

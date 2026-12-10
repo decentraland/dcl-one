@@ -21,9 +21,9 @@ import { useId, useState } from 'react'
 import { ModalShell } from '../../design'
 import styles from './UntrustedLaunchGate.module.css'
 import type { UntrustedParam } from '@explorer-core/hostContract'
-import { allowLaunchValues } from '@explorer-core/lib/launchAllowed'
+import { allowLaunchValues, canRememberLaunchValue } from '@explorer-core/lib/launchAllowed'
 import { exitApplication } from './exitApplication'
-import { Button, Checkbox, DclLogo } from '@dcl/one-ui'
+import { Button, CheckboxLabel, DclLogo } from '@dcl/one-ui'
 
 const TITLE = 'This Launch Link Is Not Trusted'
 
@@ -41,8 +41,9 @@ export function UntrustedLaunchGate({
 }): React.JSX.Element {
   const [advanced, setAdvanced] = useState(false)
   const [remember, setRemember] = useState(false)
-  const rememberId = useId()
-  const rememberable = params.filter((p) => p.canRemember === true)
+  const noteId = useId()
+  const rememberable = params.filter(canRememberLaunchValue)
+  const these = rememberable.length > 1 ? 'these values' : 'this value'
   const proceed = (): void => {
     if (remember) allowLaunchValues(rememberable)
     onProceed()
@@ -71,26 +72,24 @@ export function UntrustedLaunchGate({
             {advanced ? (
               <div className={styles.advanced}>
                 <p className={styles.advancedNote}>
-                  Continuing hands this address full control of your session for as long as this tab is
-                  open. Only do this if you recognise it as your own.
+                  {remember
+                    ? `Continuing hands this address full control of your session, now and each time a later link carries exactly ${these}.`
+                    : 'Continuing hands this address full control of your session for as long as this tab is open.'}{' '}
+                  Only do this if you recognise it as your own.
                 </p>
                 {rememberable.length > 0 && (
                   <div className={styles.remember}>
-                    <Checkbox
+                    <CheckboxLabel
                       appearance="hud"
+                      label={rememberLabel(rememberable.map((p) => p.name))}
                       checked={remember}
                       onCheckedChange={setRemember}
-                      id={rememberId}
-                      aria-label={rememberLabel(rememberable.map((p) => p.name))}
-                      aria-describedby={`${rememberId}-note`}
+                      aria-describedby={noteId}
                     />
-                    <div>
-                      <label htmlFor={rememberId}>{rememberLabel(rememberable.map((p) => p.name))}</label>
-                      <p id={`${rememberId}-note`} className={styles.rememberNote}>
-                        The next link with exactly {rememberable.length > 1 ? 'these values' : 'this value'} will not stop
-                        here. Any other value still will. Settings can forget it.
-                      </p>
-                    </div>
+                    <p id={noteId} className={styles.rememberNote}>
+                      The next link with exactly {these} will not stop here. Any other value still will. Settings can
+                      forget it.
+                    </p>
                   </div>
                 )}
                 <Button appearance="hud" variant="ghost" className={styles.proceed} onClick={proceed}>

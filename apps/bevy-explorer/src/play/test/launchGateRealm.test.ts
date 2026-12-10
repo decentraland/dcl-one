@@ -80,6 +80,8 @@ describe("the launch gate's start-up realm", () => {
     expect(await rows('/?gateway=nonsense')).toEqual({ gateway: false })
     // no value of its own: remembering it would cover the whole param
     expect(await rows('/?sceneJs')).toEqual({ sceneJs: false })
+    // the interface scene takes the session over, so it is asked about at every launch
+    expect(await rows(`/?systemScene=${encodeURIComponent('https://ui.example.test/scene')}`)).toEqual({ systemScene: false })
   })
 
   it('gates the realm when the server list cannot be read', async () => {

@@ -2,7 +2,15 @@
 // only for rows the gate may remember, and forgotten on request.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UntrustedParam } from '../hostContract'
-import { allowLaunchValues, allowedLaunchValues, forgetLaunchValues, isLaunchValueAllowed, resetLaunchAllowed, subscribeAllowedLaunchValues } from '../lib/launchAllowed'
+import {
+  allowLaunchValues,
+  allowedLaunchValues,
+  canRememberLaunchValue,
+  forgetLaunchValues,
+  isLaunchValueAllowed,
+  resetLaunchAllowed,
+  subscribeAllowedLaunchValues
+} from '../lib/launchAllowed'
 import { PREF, getPref, setPref } from '../lib/prefs'
 
 const row = (name: string, value: string, canRemember = true): UntrustedParam => ({ name, value, warning: 'w', canRemember })
@@ -55,6 +63,37 @@ describe('the launch values the player always allows', () => {
     expect(isLaunchValueAllowed(sceneJs)).toBe(false)
   })
 
+  it('never remembers a cleartext address off this machine, and never passes one', () => {
+    const cleartext = [
+      row('realm', 'http://192.168.1.20:8000'),
+      row('contentServer', 'http://dev.example.test/content'),
+      row('catalyst', 'HTTP://peer.example.test'),
+      row('socialRpc', 'ws://social.example.test')
+    ]
+    for (const param of cleartext) expect(canRememberLaunchValue(param), param.value).toBe(false)
+    allowLaunchValues(cleartext)
+    expect(allowedLaunchValues()).toEqual([])
+    // even with the pair in the store, by whatever hand
+    setPref(PREF.launchAllowed, JSON.stringify(cleartext.map((param) => [param.name, param.value])))
+    resetLaunchAllowed()
+    for (const param of cleartext) expect(isLaunchValueAllowed(param), param.value).toBe(false)
+    // an encrypted address, this machine, and a value that is no address
+    for (const param of [
+      row('realm', 'https://realm.example.test'),
+      row('socialRpc', 'wss://social.example.test'),
+      row('realm', 'http://localhost:8000'),
+      row('realm', 'http://127.0.0.1:8000'),
+      row('realm', 'http://[::1]:8000'),
+      row('pulseServer', 'pulse.example.test:4433'),
+      row('baseDomain', 'example.test'),
+      row('pulseCertificateHash', 'abc')
+    ]) {
+      expect(canRememberLaunchValue(param), param.value).toBe(true)
+    }
+    // the host's own refusal still stands
+    expect(canRememberLaunchValue(row('systemScene', 'https://ui.example.test', false))).toBe(false)
+  })
+
   it('reads anything that is not the list as no list', () => {
     for (const stored of ['', 'nonsense', '{}', '"realm"', 'null', '[["realm"]]', '[["realm", 7]]', '[{"name":"realm","value":"https://realm.example.test"}]']) {
       setPref(PREF.launchAllowed, stored)
@@ -90,5 +129,29 @@ describe('the launch values the player always allows', () => {
     forgetLaunchValues()
     expect(changed).toHaveBeenCalledTimes(2)
     stop()
+  })
+
+  it('forgets what another tab stored after this page read the list', () => {
+    expect(allowedLaunchValues()).toEqual([])
+    // another tab of the same browser remembers a pair
+    setPref(PREF.launchAllowed, JSON.stringify([['realm', 'https://realm.example.test']]))
+    forgetLaunchValues()
+    expect(getPref(PREF.launchAllowed)).toBe('[]')
+    resetLaunchAllowed()
+    expect(isLaunchValueAllowed(REALM)).toBe(false)
+  })
+
+  it('adds to what is stored now, not to the list this page first read', () => {
+    const catalyst = row('catalyst', 'https://peer.example.test')
+    allowLaunchValues([REALM])
+    // another tab forgets everything, then remembers a pair of its own
+    setPref(PREF.launchAllowed, JSON.stringify([['catalyst', 'https://peer.example.test']]))
+    allowLaunchValues([row('realm', 'https://other.example.test')])
+    expect(allowedLaunchValues()).toEqual([
+      ['catalyst', 'https://peer.example.test'],
+      ['realm', 'https://other.example.test']
+    ])
+    expect(isLaunchValueAllowed(REALM)).toBe(false)
+    expect(isLaunchValueAllowed(catalyst)).toBe(true)
   })
 })

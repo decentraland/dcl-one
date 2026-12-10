@@ -10,6 +10,7 @@ import { UntrustedLaunchGate } from '../features/gate/UntrustedLaunchGate'
 const REALM: UntrustedParam = { name: 'realm', value: 'https://realm.example.test', warning: 'Starts you in a realm on this server.', canRemember: true }
 const CATALYST: UntrustedParam = { name: 'catalyst', value: 'https://peer.example.test', warning: 'Points the catalyst at this server.', canRemember: true }
 const SCENE_JS: UntrustedParam = { name: 'sceneJs', value: 'on', warning: 'Runs scenes in the browser.', canRemember: false }
+const LAN_REALM: UntrustedParam = { name: 'realm', value: 'http://192.168.1.20:8000', warning: 'Starts you in a realm on this server.', canRemember: true }
 
 beforeEach(() => {
   localStorage.clear()
@@ -22,6 +23,24 @@ describe("the launch gate's always-allow option", () => {
     expect(screen.queryByRole('checkbox')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: /advanced/i }))
     expect(screen.getByRole('checkbox', { name: 'Always allow this exact realm on this device' })).not.toBeChecked()
+  })
+
+  it('is the label it shows, described by what it means, and toggles from its text', async () => {
+    render(<UntrustedLaunchGate params={[REALM]} onProceed={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /advanced/i }))
+    const box = screen.getByRole('checkbox', { name: 'Always allow this exact realm on this device' })
+    expect(box).toHaveAccessibleDescription(/The next link with exactly this value will not stop here\./)
+    await userEvent.click(screen.getByText('Always allow this exact realm on this device'))
+    expect(box).toBeChecked()
+  })
+
+  it('says how long the control lasts: this tab, or every later link once it is ticked', async () => {
+    render(<UntrustedLaunchGate params={[REALM]} onProceed={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /advanced/i }))
+    expect(screen.getByText(/full control of your session for as long as this tab is open\./)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('checkbox'))
+    expect(screen.queryByText(/for as long as this tab is open/)).toBeNull()
+    expect(screen.getByText(/full control of your session, now and each time a later link carries exactly this value\./)).toBeInTheDocument()
   })
 
   it('remembers nothing when the player continues without it', async () => {
@@ -61,6 +80,12 @@ describe("the launch gate's always-allow option", () => {
     await userEvent.click(screen.getByRole('checkbox', { name: 'Always allow this exact realm on this device' }))
     await userEvent.click(screen.getByRole('button', { name: /continue anyway/i }))
     expect(allowedLaunchValues()).toEqual([['realm', 'https://realm.example.test']])
+  })
+
+  it('is not offered for a cleartext address off this machine', async () => {
+    render(<UntrustedLaunchGate params={[LAN_REALM]} onProceed={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /advanced/i }))
+    expect(screen.queryByRole('checkbox')).toBeNull()
   })
 
   it('is not offered when no row can be remembered', async () => {
