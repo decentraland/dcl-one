@@ -35,7 +35,7 @@ describe('fillColumn', () => {
 })
 
 describe('the grid beside the item panel', () => {
-  // The observer of the scroller now observed, which reports its content box (its width less 25px of padding).
+  // The observer of the sizer now observed, which reports its width (data-width).
   let report: (() => void) | undefined
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -47,7 +47,7 @@ describe('the grid beside the item panel', () => {
       class {
         constructor(private readonly callback: (entries: { contentRect: { width: number } }[]) => void) {}
         observe(el: HTMLElement) {
-          report = () => this.callback([{ contentRect: { width: Number(el.dataset.width ?? 0) - 25 } }])
+          report = () => this.callback([{ contentRect: { width: Number(el.dataset.width ?? 0) } }])
           // an observer reports the size once on observing
           report()
         }
@@ -58,15 +58,21 @@ describe('the grid beside the item panel', () => {
       }
     )
 
-  /** A scroller of `width` holding a grid of the catalogue's columns (or `columns`). */
-  function Section({ width, panelOpen, columns = CARDS }: { width: number; panelOpen: boolean; columns?: CardColumns | null }): React.JSX.Element {
-    const scroller = useRef<HTMLDivElement>(null)
-    const closed = useClosedWidth(scroller, panelOpen)
+  /**
+   * A section as InWorldShop draws it: the sizer (the scroller's width with no panel open, `closed`), and the scroller,
+   * narrower while the panel is open, holding a grid of the catalogue's columns (or `columns`).
+   */
+  function Section({ closed, panelOpen, columns = CARDS }: { closed: number; panelOpen: boolean; columns?: CardColumns | null }): React.JSX.Element {
+    const sizer = useRef<HTMLDivElement>(null)
+    const width = useClosedWidth(sizer)
     return (
-      <div ref={scroller} data-testid="scroller" data-width={width}>
-        <ClosedWidth.Provider value={closed}>
-          <Grid columns={columns} />
-        </ClosedWidth.Provider>
+      <div>
+        <div ref={sizer} data-width={closed} />
+        <div data-testid="scroller" data-width={panelOpen ? closed - 402 : closed}>
+          <ClosedWidth.Provider value={width}>
+            <Grid columns={columns} />
+          </ClosedWidth.Provider>
+        </div>
       </div>
     )
   }
@@ -74,44 +80,60 @@ describe('the grid beside the item panel', () => {
     return <div data-testid="grid" style={useCardColumns(columns)} />
   }
 
-  it('keeps the gap at every width, and the columns it had with the panel closed while the panel is open', () => {
+  it('keeps the gap at every width, and the same columns with the panel open or closed', () => {
     stubObserver()
-    const view = render(<Section width={1343} panelOpen={false} />)
+    const view = render(<Section closed={1318} panelOpen={false} />)
     const grid = view.getByTestId('grid')
-    // a 1318px content box: six 193px columns, 32px apart
+    // a 1318px row: six 193px columns, 32px apart
     expect(grid.style.gridTemplateColumns).toBe('repeat(auto-fill, 193px)')
     expect(grid.style.columnGap).toBe('32px')
 
     // the panel opens and the scroller narrows: the columns and the gap stay, so fewer fit where they were
-    view.rerender(<Section width={950} panelOpen />)
+    view.rerender(<Section closed={1318} panelOpen />)
     act(() => report?.())
     expect(grid.style.gridTemplateColumns).toBe('repeat(auto-fill, 193px)')
     expect(grid.style.columnGap).toBe('32px')
 
-    // closed again on a narrower screen: five wider columns, the same gap
-    view.rerender(<Section width={1300} panelOpen={false} />)
+    // a narrower screen: five wider columns, the same gap
+    view.rerender(<Section closed={1275} panelOpen={false} />)
+    act(() => report?.())
     expect(grid.style.gridTemplateColumns).toBe('repeat(auto-fill, 229.4px)')
     expect(grid.style.columnGap).toBe('32px')
   })
 
+  it('gives a grid first shown beside an open panel the columns it keeps when the panel closes and opens again', () => {
+    // search results opened while an item panel is open: the section mounts with the panel already open
+    stubObserver()
+    const view = render(<Section closed={1318} panelOpen />)
+    const grid = view.getByTestId('grid')
+    const open = grid.style.gridTemplateColumns
+    expect(open).toBe('repeat(auto-fill, 193px)')
+    view.rerender(<Section closed={1318} panelOpen={false} />)
+    act(() => report?.())
+    expect(grid.style.gridTemplateColumns).toBe(open)
+    view.rerender(<Section closed={1318} panelOpen />)
+    act(() => report?.())
+    expect(grid.style.gridTemplateColumns).toBe(open)
+  })
+
   it('sizes a fractional row by its fractional width, so every column it counts still fits', () => {
     stubObserver()
-    // a 1100.625px content box, which a scaled HUD gives: five columns 32px apart, each 194.52px; one rounded up to
+    // a 1100.625px row, which a scaled HUD gives: five columns 32px apart, each 194.52px; one rounded up to
     // 1101px would make them 194.6px, too wide by 0.375px, leaving four
-    const view = render(<Section width={1125.625} panelOpen={false} />)
+    const view = render(<Section closed={1100.625} panelOpen={false} />)
     const column = parseFloat(view.getByTestId('grid').style.gridTemplateColumns.replace('repeat(auto-fill, ', ''))
     expect(column).toBe(194.52)
     expect(5 * column + 4 * 32).toBeLessThanOrEqual(1100.625)
   })
 
-  it("leaves the CSS's columns alone until the scroller has a width, without an observer, or for a grid with none", () => {
+  it("leaves the CSS's columns alone until the sizer has a width, without an observer, or for a grid with none", () => {
     stubObserver()
-    const view = render(<Section width={0} panelOpen={false} />)
+    const view = render(<Section closed={0} panelOpen={false} />)
     expect(view.getByTestId('grid').style.gridTemplateColumns).toBe('')
-    const lands = render(<Section width={1343} panelOpen={false} columns={null} />)
+    const lands = render(<Section closed={1318} panelOpen={false} columns={null} />)
     expect(lands.getAllByTestId('grid')[1]!.style.gridTemplateColumns).toBe('')
     vi.stubGlobal('ResizeObserver', undefined)
-    const bare = render(<Section width={1343} panelOpen={false} />)
+    const bare = render(<Section closed={1318} panelOpen={false} />)
     expect(bare.getAllByTestId('grid')[2]!.style.gridTemplateColumns).toBe('')
   })
 })

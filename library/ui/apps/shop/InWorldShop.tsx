@@ -1663,10 +1663,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
  * state or its grid and pager, and the item panel at its right while one is open.
  */
 function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<HTMLDivElement | null>; panel?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
-  // The grids size their columns by the width with no panel open, and keep them while one is (cardColumns.ts).
-  const closedWidth = useClosedWidth(scroller, panel != null)
+  // The grids size their columns by the scroller's width with no panel open, which the sizer keeps whether one is open
+  // or not (cardColumns.ts).
+  const sizer = useRef<HTMLDivElement>(null)
+  const closedWidth = useClosedWidth(sizer)
   return (
     <div className={`${styles.body} ${panel != null ? styles.withPanel : ''}`.trim()}>
+      <div ref={sizer} className={styles.closedWidth} aria-hidden />
       <div className={styles.scrollWrap}>
         <div ref={scroller} className={styles.scroller}>
           <ClosedWidth.Provider value={closedWidth}>{children}</ClosedWidth.Provider>

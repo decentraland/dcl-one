@@ -281,10 +281,24 @@
   color: var(--silver);
 }
 .body {
+  /* The scroller's gutter for the thumb, past the columns (below), which the closed width leaves out too. */
+  --scroller-end: 13px;
+  position: relative;
   display: flex;
   flex: 1;
   gap: 20px;
   min-height: 0;
+}
+/* The width the scroller's columns have with no item panel open, whether one is open or not: the body's width less the
+   thumb's gutter (the scroller bleeds 12px left and takes it back in padding). The grids size their columns by it
+   (cardColumns.ts), so a grid first shown beside an open panel has the columns it keeps once the panel closes. */
+.closedWidth {
+  position: absolute;
+  left: 0;
+  right: var(--scroller-end);
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .scrollWrap {
   position: relative;
@@ -309,7 +323,7 @@
      taken back in padding so the grid starts where the design's does. */
   margin: -8px 0 0 -12px;
   /* The columns and their gaps fill what is left beside the thumb's gutter. */
-  padding: 12px 13px 20px 12px;
+  padding: 12px var(--scroller-end) 20px 12px;
   /* A home rail's arrows sit over its cards' edges: the scroller clips what stands past them, and the thumb is there. */
   --paged-rail-arrow-outset: 0px;
 }
