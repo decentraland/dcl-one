@@ -604,7 +604,9 @@ export default function ItemDetail() {
       // Land the list under the Shop's pinned bars (the site's nav and the Shop's tools row) and the holiday band that hangs
       // from them, not behind them as a plain scrollIntoView would.
       const pinned = document.querySelector(".cs__tools")?.getBoundingClientRect().bottom ?? 0;
-      window.scrollTo({ top: list.getBoundingClientRect().top + window.scrollY - pinned - RESALES_SCROLL_GAP, behavior: "smooth" });
+      // A visitor who asks for reduced motion lands on it at once.
+      const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: list.getBoundingClientRect().top + window.scrollY - pinned - RESALES_SCROLL_GAP, behavior: reduced ? "auto" : "smooth" });
     });
   };
   const resaleOffer = !isTokenRoute && isResale(current) ? { soldOut: shownMeta?.available === 0, onViewAll: openResales } : null;

@@ -218,6 +218,15 @@ describe("the item route (a collection item, sold by its creator)", () => {
     fireEvent.click(screen.getByTestId("view-resellers"));
     expect(await screen.findByTestId("resale-offers")).toBeTruthy();
     await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })));
+    // A visitor who asks for reduced motion lands on the list at once.
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", media: query, addEventListener: () => undefined, removeEventListener: () => undefined }),
+    });
+    onTestFinished(() => void Reflect.deleteProperty(window, "matchMedia"));
+    scrollTo.mockClear();
+    fireEvent.click(screen.getByTestId("view-resellers"));
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" })));
   });
 
   it("a web3 visitor keeps the creator's price on screen while the rollout answers and the wider read lands", async () => {
