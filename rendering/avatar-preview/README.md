@@ -63,7 +63,9 @@ Open `http://localhost:5300/`, or embed it in an iframe as a host embeds `wearab
 page loads the WebGPU module where the browser offers a WebGPU adapter and the WebGL2 module
 otherwise; `?backend=webgpu` or `?backend=webgl2` forces one. The WebGL2 module leaves out what
 WebGL2 cannot do: the depth and normal prepasses (so the avatar has no outline), MSAA (FXAA
-smooths the edges instead) and the scene-bounds cell table, which a preview never reads.
+smooths the edges instead) and the scene-bounds cell table, which a preview never reads. It
+filters shadows with hardware 2x2 sampling instead of the Gaussian 13-tap filter, whose shader
+code Chrome on Windows (Direct3D's HLSL compiler) is slow to compile on a cold start.
 
 `?flags=` takes camera pipeline switches for diagnosis: `nobloom`, `nomsaa`, `sdr` (no HDR),
 `clearsurface` (an explicit transparent surface clear).

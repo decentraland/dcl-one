@@ -731,8 +731,6 @@ def runtime_env(config, refuse_exposed_relayer=True):
             'PRICE_FALLBACK_SOURCES': 'coinbase=https://api.coinbase.com,binance=https://api.binance.com,'
                                       'kraken=https://api.kraken.com',
             'RPC_ENDPOINT_POLYGON': 'https://rpc.decentraland.org/polygon?project=dcl-one-dev',
-            # The builder's rarities, deployment checks and publication receipts; unset, they answer 503.
-            'BUILDER_POLYGON_RPC_URL': 'https://rpc.decentraland.org/polygon?project=dcl-one-dev',
         })
     if config['profile'] == 'testnet':
         env.update(testnet_env(config, refuse_exposed_relayer))
@@ -759,7 +757,6 @@ def testnet_env(config, refuse_exposed_relayer=True):
         'MARKETPLACE_SUBGRAPH_URL': 'https://subgraph.decentraland.org/marketplace-sepolia',
         'ETH_RPC_URL': 'https://rpc.decentraland.org/sepolia',
         'RPC_ENDPOINT_POLYGON': 'https://rpc.decentraland.org/amoy',
-        'BUILDER_POLYGON_RPC_URL': 'https://rpc.decentraland.org/amoy',
         'TRADE_RPC_URLS': '80002=https://rpc.decentraland.org/amoy,11155111=https://rpc.decentraland.org/sepolia',
         # Gasless approvals, cancels and Credits purchases: the local relay admits Amoy's Decentraland contracts
         # (the contract-addresses list under `amoy`) and pays testnet gas through the .zone transactions API, or

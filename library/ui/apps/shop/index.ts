@@ -20,6 +20,12 @@ export {
   type ShopBuyManaOutcome,
   type ShopBuyManaStep
 } from './ShopBuyManaDialog'
+export {
+  SHOP_MANA_ON_ITS_WAY,
+  ShopManaNotice,
+  shopManaNoticeActionClass,
+  type ShopManaNoticeProps
+} from './ShopManaNotice'
 export { ShopCatalogueFilters, type ShopCatalogueFiltersProps } from './ShopCatalogueFilters'
 export {
   ShopLandFilters,
@@ -68,6 +74,7 @@ export {
 export { ShopFittingRoom } from './ShopFittingRoom'
 
 export { ShopLandCard } from './ShopPropertyCards'
+export type { ShopLandAerialShot } from './ShopLandAerial'
 export { ShopNameCard } from './ui/ShopNameCard'
 export { ShopNamesTabs, type ShopNamesSection, type ShopNamesTabsProps } from './names/ShopNamesTabs'
 export {

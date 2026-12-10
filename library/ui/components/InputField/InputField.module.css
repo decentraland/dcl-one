@@ -51,6 +51,16 @@
     background: transparent;
     color: inherit;
   }
+  /* `steppers={false}`: a number field without the browser's increment and decrement arrows. */
+  .input[data-steppers='hidden'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  .input[data-steppers='hidden']::-webkit-outer-spin-button,
+  .input[data-steppers='hidden']::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
   .input::placeholder {
     color: var(--dcl-neutrals-silver);
   }
