@@ -36,7 +36,7 @@ flowchart LR
 
 `PreUpdate`, `RunFixedMainLoop`, `Update`, `SpawnScene` and `Last` run their systems one
 after another on the thread that runs the schedule (the engine worker on the web), in an order
-that still honours every `before`, `after` and set chain (`run_small_schedules_in_order`,
+that still honours every `before`, `after` and set chain (`run_schedules_in_order`,
 `src/lib.rs`). Most of their systems take microseconds, and handing one to a compute thread and
 waiting for it costs more than running it. `PostUpdate` keeps the multi-threaded executor: its
 systems (transform propagation, visibility) are large enough to gain from the compute threads.
@@ -52,7 +52,7 @@ must be ordered.
 | `PostInit` | Adding data to scenes that just appeared | scene collider data, gltf readiness, scene UI root, avatar colliders |
 | `Input` | Systems that produce this frame's engine-to-scene messages | pointer results, raycasts, trigger areas, pointer lock, camera mode, time and FOV into the CRDT |
 | `RunLoop` | The scene loop (below), the partitions it ranks by, and the download priorities published from them | `update_scene_partitions`, `publish_download_priorities`, `update_scene_priority`, `run_scene_loop` |
-| `PostLoop` | Reacting to scene state the loop wrote: by far the largest set. The mesh renderer and materials charge an entity's first mesh and first material to the frame's instantiation slice (`InstantiationBudget`), and leave what does not fit marked for the next frame | materials, mesh renderer, gltf container, lights, animation, fonts, scene UI, tween, audio, NFT, texture camera, avatar attach and animate, world UI |
+| `PostLoop` | Reacting to scene state the loop wrote: by far the largest set. The mesh renderer and materials charge an entity's first mesh and first material to the frame's instantiation slice (`InstantiationBudget`), and leave what does not fit marked for the next frame | materials, mesh renderer, gltf container, lights, animation, fonts, scene UI, tween, audio, NFT, texture camera, avatar attach and animate |
 | `RestrictedActions` | Anything that may move the player, change realm, or alter engine-level state on a scene's behalf | teleport and move player, settings, profile updates, emote reports, imposter render |
 
 `run_raycasts` runs each request in three phases. Prepare is serial: it sets `last_run`, resolves
@@ -256,6 +256,12 @@ The headless server uses the same `ScenePlugin`, so the `SceneSets` chain and th
 are identical. There is no render app and no window, so the frame budget comes from the fps
 target, and the plugin set is narrower: see the security guide on what must not be scheduled
 there.
+
+In server mode the headless binary also runs every main schedule, `First` and `PostUpdate`
+included, and the schedules Bevy runs inside them on the single-threaded executor
+(`run_schedules_in_order`, `src/lib.rs`). The task pools keep Bevy's sizes, which follow the cores
+the process may use and so a container's CPU limit: with a limit of one CPU, one thread each.
+`--compute-threads <n>`, the launch option the clients take too, sets the compute pool's size.
 
 ## Content request scheduling
 

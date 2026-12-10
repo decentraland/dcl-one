@@ -551,6 +551,12 @@ crate::shared::send_sync_once! {
         /// The dapps flags document whose `platform_user_moderators` variant
         /// lists the moderator wallets; `serve` attaches it once.
         platform_moderator_flags: std::sync::OnceLock<Arc<crate::shared::feature_flags::Snapshot>>,
+        /// The listed rooms the destinations feed's live rosters read (`live_participants`);
+        /// `None` keeps a failed listing.
+        listed_rooms:
+            crate::shared::cache::TtlMap<(), Option<Arc<std::collections::HashSet<String>>>>,
+        /// The last listing failed: the next failure is not warned again.
+        listing_failing: std::sync::atomic::AtomicBool,
     }
 }
 
@@ -606,6 +612,11 @@ impl CommsState {
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
+            listed_rooms: crate::shared::cache::TtlMap::bounded(
+                admission::handlers::LISTED_ROOMS_TTL,
+                1,
+            ),
+            listing_failing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -932,6 +943,79 @@ impl CommsState {
             ));
         }
         Ok(())
+    }
+
+    /// Moves rooms LiveKit lists but no node answers for onto a live node. A LiveKit node killed
+    /// before its rooms close leaves them in the shared store, and only a join or `CreateRoom`
+    /// re-homes one; a join never comes while admission waits on the room's roster. A name-only
+    /// `CreateRoom` keeps a live room's SID, metadata and timeouts. Rooms still unsettled after
+    /// `limit` count as failed.
+    pub(crate) async fn rehome_rooms(&self, rooms: Vec<livekit::OccupancyRoom>, limit: Duration) {
+        let total = rooms.len();
+        let settled = std::sync::atomic::AtomicUsize::new(0);
+        let count_many = |result: &'static str, rooms: usize| {
+            settled.fetch_add(rooms, std::sync::atomic::Ordering::Relaxed);
+            crate::metrics::declarations::PRESENCE_REHOMED_ROOMS
+                .handle([result])
+                .increment(rooms as u64);
+        };
+        if tokio::time::timeout(limit, self.rehome_listed(rooms, &count_many))
+            .await
+            .is_err()
+        {
+            let rooms = total - settled.load(std::sync::atomic::Ordering::Relaxed);
+            tracing::warn!(rooms, "re-homing LiveKit rooms ran out of time");
+            count_many("failed", rooms);
+        }
+    }
+
+    async fn rehome_listed(
+        &self,
+        rooms: Vec<livekit::OccupancyRoom>,
+        count_many: &impl Fn(&'static str, usize),
+    ) {
+        use futures::StreamExt;
+        let count = |result| count_many(result, 1);
+        if rooms.is_empty() {
+            return;
+        }
+        let service = self.room_service();
+        // A room that closed after it was listed answers the same 503; re-creating it would
+        // bring back a room LiveKit or a cleanup just ended.
+        let listed = match service.occupancy_rooms().await {
+            Ok(listed) => listed,
+            Err(error) => {
+                tracing::warn!(%error, "listing LiveKit rooms before re-homing them");
+                count_many("failed", rooms.len());
+                return;
+            }
+        };
+        let (rooms, gone): (Vec<_>, Vec<_>) =
+            rooms.into_iter().partition(|room| listed.contains(room));
+        count_many("not_listed", gone.len());
+        futures::stream::iter(rooms)
+            .for_each_concurrent(3, |room| {
+                let service = &service;
+                async move {
+                    let name = room.name.as_str();
+                    match service.create_or_get_room_info(name).await {
+                        Ok(info) if info["sid"].as_str() == Some(room.sid.as_str()) => {
+                            count("ok");
+                            tracing::info!(room = name, "re-homed a LiveKit room no node answered for");
+                        }
+                        // The room closed after the second listing and LiveKit made a new one.
+                        Ok(info) => {
+                            count("sid_changed");
+                            tracing::warn!(room = name, old = room.sid, new = info["sid"].as_str(), "re-homing created a new LiveKit room");
+                        }
+                        Err(error) => {
+                            count("failed");
+                            tracing::warn!(room = name, %error, "re-homing a LiveKit room no node answered for");
+                        }
+                    }
+                }
+            })
+            .await;
     }
 
     /// RoomService uses the shared unguarded client for the operator's LiveKit API host.

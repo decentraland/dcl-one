@@ -324,7 +324,6 @@ export type PageToScene =
   | EngineViewportRequest
   | InteractableAreaMessage
   | GetGalleryRequest
-  | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
   | GetFeatureFlagsRequest
@@ -1079,6 +1078,8 @@ export interface RealmInfoMessage {
   kind: 'realmInfo'
   realm: string
   satelliteView: SatelliteView | null
+  /** A scene preview's realm, which has no place to link to. */
+  preview?: boolean
 }
 
 /** Title of the scene the player is standing in, for the minimap header. Resolved by parcel
@@ -2041,14 +2042,20 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, and a gift's "sent" popup, its toast as it arrives and its
- *  "received" popup showing (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
+ *  taken or the emoji panel opening, and a gift's "sent" and "received" popups showing
+ *  (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
  *  `buttonClose` for one that closes or dismisses), the pointer coming onto one (`buttonHover`),
  *  a tab or page selected (`tabSelect`), a switch or checkbox turned on or off (`toggleOn`,
  *  `toggleOff`), a slider moved (`sliderStep`) and a menu opened from its button
  *  (`contextMenuOpen`). The HUD's surfaces as they open and close: the full-screen pages
  *  (`menuOpen`, `menuClose`), the emotes wheel (`emoteWheelOpen`, `emoteWheelClose`) and the
- *  friends panel (`friendsOpen`, `friendsClose`). */
+ *  friends panel (`friendsOpen`, `friendsClose`). A search field's text changing (`searchInput`).
+ *  The backpack: an item, an emote or an outfit going on (`backpackEquip`) and one coming off
+ *  (`backpackUnequip`). The map: the pointer coming onto a marker (`mapHover`), a click on a
+ *  marker or a parcel (`mapClick`) and a zoom step (`mapZoomIn`, `mapZoomOut`). A toast as it
+ *  shows: a friend request (`toastFriendRequest`), a request accepted (`toastFriendAccepted`),
+ *  a badge or a completed Credits goal (`toastReward`), a gift (`toastGift`) and a friend
+ *  coming online (`toastFriendOnline`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2071,6 +2078,18 @@ export type UiSound =
   | 'friendsOpen'
   | 'friendsClose'
   | 'giftPopup'
+  | 'searchInput'
+  | 'backpackEquip'
+  | 'backpackUnequip'
+  | 'mapHover'
+  | 'mapClick'
+  | 'mapZoomIn'
+  | 'mapZoomOut'
+  | 'toastFriendRequest'
+  | 'toastFriendAccepted'
+  | 'toastReward'
+  | 'toastGift'
+  | 'toastFriendOnline'
 export interface PlayUiSoundRequest {
   kind: 'playUiSound'
   sound: UiSound
@@ -2174,11 +2193,6 @@ export interface FeatureFlagsMessage {
   kind: 'featureFlags'
   requestId: number
   flags: FeatureFlag[] | null
-}
-
-/** Native only: the web page has nothing to close. */
-export interface QuitRequest {
-  kind: 'quit'
 }
 
 /** One page of the local player's camera reel (signed, so private photos are included), newest
@@ -2507,9 +2521,10 @@ export interface PreviewRotateRequest {
   stage?: 'lobby'
 }
 
-/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, up to
- *  PREVIEW_MAX_ZOOM), keeping what is at `anchor` where it is: a height in the camera's view, 0 its top and 1
- *  its bottom (the pointer's, as the page's wheel over the avatar asks). The view stays inside the framing. */
+/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, PREVIEW_MIN_ZOOM to
+ *  PREVIEW_MAX_ZOOM). Zoomed in, what is at `anchor` stays where it is: a height in the camera's view, 0 its top and
+ *  1 its bottom (the pointer's, as the page's wheel over the avatar asks), and the view stays inside the framing.
+ *  Zoomed out, the view widens about the avatar's feet, which stay on the stage's floor where the framing puts them. */
 export interface PreviewZoomRequest {
   kind: 'previewZoom'
   zoom: number
@@ -2586,6 +2601,9 @@ export interface PassportPreviewStateMessage {
 
 /** The furthest the preview avatar's camera zooms in: the head framing is 2.5× the whole body. */
 export const PREVIEW_MAX_ZOOM = 2.5
+
+/** The furthest it zooms out: a view 2.5× the whole body's, for an emote whose props reach well past the avatar. */
+export const PREVIEW_MIN_ZOOM = 0.4
 
 /** What one notch of the wheel counts for in previewScroll's `delta`. */
 export const PREVIEW_SCROLL_PER_NOTCH = 6

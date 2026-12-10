@@ -2702,6 +2702,19 @@ Both indexes cover `updated_block` and `updated_log`, which a fold write changes
 
 A pass that continues the last one's inputs (`read_land_since`, `land_market_since`) reads only what changed. On the dev deployment (PostgreSQL 18.6, 2026-12-05) the whole LAND read took 375,937 buffers and 2.5 s, and the whole estate read 21,833. For the continued read, the touched-token range of `authz_event` read 3 buffers when empty, 4 for an hour's 6 events and 9 for a day's 15. The estate documents in that range took 6. Reading again the 10 LAND tokens of that day took 124 buffers, and 5 estates took 55. On the dev deployment (2026-12-06), the orders past a position, as an open range, took the primary key and 813 buffers whatever they returned (0, 1 or 6 orders): `updated_block`'s statistics include Polygon's higher block numbers, so the range past an Ethereum block was estimated as most of the table. Closed at the newest order's block, the same read is one range of `nft_order_position_idx` per registry and took 6 buffers when empty, 10 for a month (4) and 21 for a year (15) as custom plans, and 7 for a day back (1 order) as a custom or a generic plan. The names, closed the same way, took 21 buffers for a day's 3 and 2,165 for a year's 507, mostly the log probe per name. Trades and rentals are read whole; on the dev deployment the trades read took 74,508 buffers for 141 trades, read live as the digest is.
 
+### The rights' time (step 0132)
+
+A process's first map pass reads every LAND right with its time. On the dev deployment (PostgreSQL 18.6, 2026-12-08) `LANDS_SQL` took 375,937 buffers: 370,392 of them were 92,598 primary-key probes of `land_authz.authz_event`, about 4 per LAND, for one `block_time` each. The plan puts a Memoize under the nested loop and gets no hit. It took 546 ms warm and 7.1 s at a deploy. Without the probes the same read took 5,530 buffers and 108 ms. The event join over all 99,133 rights, read alone, took 401,410 buffers and 5.0 s cold, 14,788 of them disk reads; warm, 507 ms.
+
+Step 0132 stores each right's time with its position. The land-authz pass fills the rows written before it in batches. A PostgreSQL 17.6 copy shaped like the dev deployment's `token_right` (99,133 rows on 4,861 pages, 2,218 of them empty) measured the following, with the Account listing's capture on and shared buffers emptied first:
+
+| Walk | Statements | Per batch | All |
+| --- | ---: | --- | --- |
+| every row to fill | 100: 99 of 1,000 keys, one of 133 | 87 ms p50, 136 ms p95, 161 ms max | 9.1 s of statements; Ethereum stayed clean |
+| nothing to fill | 100 | 2.8 ms p50, 11 ms max | 0.34 s |
+
+The capture then captured every update, one `token` key a row, so each batch's 1,000 stayed under the 4,096 bound. With the listing's value guard, a row whose read columns are unchanged captures nothing. After the fill the heap was 4,830 pages. On the dev deployment each batch also reads its events cold, up to 1,000 random reads, so the fill takes a few passes of 10 s at the 120 s interval.
+
 ### The names' time (step 0135)
 
 A process's first map pass reads every name with its time. On the dev deployment (PostgreSQL 18.6, 2026-12-08) that read took 58,306 buffers: 49,869 of them were the 12,467 primary-key probes of `shop.nft_event`, about 4 per name, for one `block_time` each. It took 1,014 ms with 7,825 disk reads, and 2.86 s at a deploy. Step 0131 stores each name's time with its position, and the read takes the log only for a row whose stored time is not its position's.
@@ -3342,3 +3355,42 @@ Now a pass that saw windows writes `snapshot_pass_completed_at` (DATABASE.md), a
 - Read `snapshot_pass_completed_at` before and after a deploy: the deploy does not change it, unless the interval ran out in between.
 - The first tick logs "Snapshot pass deferred" with the seconds left. The job's progress line reads `pass N ok in X ms` at every tick, and carries a pass's detail (`W windows: R reused, G generated, P pruned`) only when a pass runs, at the interval.
 - Leg-1 calls in `pg_stat_statements`: none from the deploy, then at most one per saved window and pass (19 windows when this was written, 20 on 2026-12-08), four passes a day at the default 6 h interval.
+
+## Creator directory off the request path (2026-12-10)
+
+The creator directory (`search::CREATOR_DIRECTORY_SQL`) feeds creator search and suggest. It is memoized for 15 minutes.
+
+**Before.** The first search after each expiry, per catalogue source, waited for the whole statement. The database slow log of the development deployment (statements over 1 s) caught it 6 times between 2026-12-09 11:12 and 2026-12-10 09:34 UTC, at 2,155–2,509 ms.
+
+**The statement today, on the development deployment.** PostgreSQL 18.6, read-only, `EXPLAIN (ANALYZE, BUFFERS)`, 1,612 creators.
+
+| Statement | Buffers | Execution |
+| --- | ---: | ---: |
+| each use parses the metadata (before) | 29,430 | 282–284 ms |
+| the first avatar parsed once (now) | 25,208 | 199–201 ms |
+
+- **Where the time goes.** The NAME probes are cheap. `claimed` is one hashed pass over `nft_named_owner_idx` (44,822 entries, about 10–13 ms), and `names` is 1,612 index-only probes at about 12 µs each. The creators aggregate takes about 46 ms, and the pointer and deployment joins about 10 ms.
+- **The rest is the profile metadata.** `content.deployments.entity_metadata` is `json`: 5.4 KB of text on average over these 789 profiles, 430 KB at most. Each `->` on it parses the document again, and the statement read it three times per row. The statement now takes the first avatar once, in a lateral subquery fenced with `OFFSET 0`.
+- **Same rows.** Both statements, in one snapshot, gave the same 1,612 rows. Over the rows' text in address order, `md5` gives `b09767f224127b52ccbb493b07ea6771` for both.
+- **The 2.2–2.5 s runs are not explained.** They are 7–9 times today's timing. One hypothesis is the profiles' metadata pages read cold from disk once the 15 minutes have passed. The duration series below will tell.
+
+**Now.** A request answers from the kept directory (up to an hour old) once the memo expires, and starts one background refresh per key. Only a directory kept for an hour or none is read inline.
+
+**Series.**
+- `catalyst_shop_creator_directory_total{answer}` counts one answer per creator search or suggest that reached the directory. `answer` is one of:
+  - `fresh`: the memo answered;
+  - `kept`: the kept directory answered, and a refresh was started or already running;
+  - `computed`: the request read it itself, or waited on the request that did.
+- `catalyst_shop_creator_directory_refresh_seconds{outcome}` is the duration of each background refresh, from its start to its end; its `_count` counts the refreshes. `outcome` is one of:
+  - `filled`: it filled its key;
+  - `elsewhere`: its read had other catalogue sources, and it filed the directory under theirs;
+  - `refused`: the catalogue gate refused a source of its read;
+  - `failed`: its read could not be opened (a pool acquire, `BEGIN`, a failed or cut gate statement), or the statement failed;
+  - `aborted`: it panicked or was cancelled.
+
+  Every outcome but `filled` holds the key off for 60 s before another refresh starts.
+- `dcl_read_requests_total{route="creator-directory refresh"}` counts the refreshes, and `dcl_read_statements_cancelled_total{route="creator-directory refresh",statement="search.creator_directory"}` the ones the 10 s statement bound cut. The refresh's scope has no deadline: each statement gets the whole 10 s, however long the pool or the gate took before it.
+
+**What to read after the deploy.**
+- Compare `computed` with `kept`. A healthy node shows `computed` once per key and process start, and again only after an hour with no search.
+- Read `filled` durations against today's 200 ms. A slow tail there is the cost the users no longer wait for, and it tests the cold-pages hypothesis.
