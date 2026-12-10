@@ -231,7 +231,7 @@ fn run(args: Args) -> Result<AppExit> {
     prepare_output(&args.output)?;
     let last_progress = Instant::now();
     if !job.scenes.is_empty() {
-        dcl_deno_ipc::init_runtime_with_interpreter(true)?;
+        dcl_deno_ipc::init_capture_runtime()?;
     }
 
     // Both headless primaries start at this same unoccupied pose for every batch.

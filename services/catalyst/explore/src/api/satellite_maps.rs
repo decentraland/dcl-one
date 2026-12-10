@@ -9,8 +9,8 @@
 //! bundles.
 //!
 //! - **Versions.** A tile is read upstream only at the version the upstream manifest names for its section. The
-//!   manifest is re-read every five minutes, and at most every 30 seconds when a request names a version it lacks. So a
-//!   new capture is served within half a minute, and made-up versions never reach the upstream. `manifest.json` answers
+//!   manifest is re-read every five minutes, and at most every 30 seconds when a request names a version it lacks. So
+//!   tile requests can discover a new capture before the five-minute refresh. `manifest.json` answers
 //!   the versions this node serves.
 //! - **Caching.** A tile's path carries its capture version, so a tile never changes: it is served with a year-long
 //!   immutable cache policy. An upstream 404 or 403 is remembered for a minute and answers 404. An upstream failure, a
@@ -22,7 +22,6 @@
 //! the asset-bundle CDN is off (`AB_CDN_ENABLED`), only locally published sections are available.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,7 +33,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use dcl_satellite_tiles::{SECTIONS, Tile};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::time::Instant;
 
 use super::Shared;
@@ -64,12 +63,12 @@ const MANIFEST_TTL: Duration = Duration::from_secs(300);
 /// The soonest the manifest is read again after a read, failed or not, for a version it lacks.
 const MANIFEST_RECHECK: Duration = Duration::from_secs(30);
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
-/// A 404 for a tile: an upstream miss is remembered for a minute, and a new capture is served within half a minute.
+/// An upstream miss is remembered for a minute.
 const NOT_FOUND_CACHE: &str = "public, max-age=60";
 const MANIFEST_CACHE: &str = "public, max-age=60";
 const NO_STORE: &str = "no-store";
 
-/// A miss that found no upstream or conversion slot within [`SLOT_WAIT`].
+/// The tile queue is full or a miss waited too long for a slot.
 #[derive(Debug)]
 struct Busy;
 
@@ -96,9 +95,14 @@ impl std::error::Error for NotCurrent {}
 /// A KTX2 tile's JPEG, or why it has none.
 type Transcoder = fn(&[u8]) -> Result<Vec<u8>, &'static str>;
 
+/// Bound detached work across distinct keys as well as clients waiting on a hot tile.
+const MAX_TILE_READS: usize = 128;
+const MAX_TILE_CLIENTS: usize = 256;
+type TileResult = Arc<anyhow::Result<Served>>;
+
 pub struct Tiles {
-    pub store: Arc<FileCache>,
-    supply: Supply<String>,
+    reads: parking_lot::Mutex<HashMap<String, broadcast::Sender<TileResult>>>,
+    pub(super) supply: Supply<String>,
     versions: Versions,
     upstream_reads: Arc<Semaphore>,
     transcodes: Arc<Semaphore>,
@@ -106,14 +110,36 @@ pub struct Tiles {
 }
 
 impl Tiles {
-    /// Over a file cache of their own in `dir`, with its own budget.
-    pub fn new(dir: PathBuf, max_bytes: u64) -> anyhow::Result<Self> {
-        let store = Arc::new(FileCache::new(dir.clone(), max_bytes));
-        store
-            .init()
-            .with_context(|| format!("satellite map tile cache {}", dir.display()))?;
+    pub(super) fn new(settings: &super::Settings) -> anyhow::Result<Self> {
+        let supply = if !settings.ab_cdn_enabled || settings.sources.satellite_maps.is_empty() {
+            Supply::memory(MEM_CACHE_BYTES)
+        } else {
+            let dir = settings.ab_cdn_cache_dir.join("satellite-maps");
+            if let Some(root) = &settings.ab_cdn_publication_dir {
+                anyhow::ensure!(
+                    !crate::publication::overlapping(root, &dir),
+                    "satellite map cache and ASSET_BUNDLES_DIR must not overlap"
+                );
+            }
+            let store = Arc::new(FileCache::new(
+                dir.clone(),
+                settings.satellite_maps_cache_max_bytes,
+            ));
+            match store.init() {
+                Ok(()) => Supply::new(store, MEM_CACHE_BYTES),
+                // A node using shared publications may have no writable local cache.
+                Err(error) if settings.ab_cdn_publication_dir.is_some() => {
+                    tracing::warn!(%error, "keeping satellite map tiles in memory only");
+                    Supply::memory(MEM_CACHE_BYTES)
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("satellite map tile cache {}", dir.display()));
+                }
+            }
+        };
         Ok(Self::with(
-            store,
+            supply,
             UPSTREAM_IN_FLIGHT,
             TRANSCODES_IN_FLIGHT,
             dcl_satellite_tiles::tile_jpeg,
@@ -121,14 +147,14 @@ impl Tiles {
     }
 
     fn with(
-        store: Arc<FileCache>,
+        supply: Supply<String>,
         reads: usize,
         transcodes: usize,
         transcoder: Transcoder,
     ) -> Self {
         Self {
-            supply: Supply::new(store.clone(), MEM_CACHE_BYTES),
-            store,
+            reads: Default::default(),
+            supply,
             versions: Versions::default(),
             upstream_reads: Arc::new(Semaphore::new(reads)),
             transcodes: Arc::new(Semaphore::new(transcodes)),
@@ -225,8 +251,11 @@ impl Versions {
         if recent {
             return held.context("the satellite map manifest is unavailable");
         }
-        *self.tried_at.lock() = Some(Instant::now());
-        match read().await {
+        // A cancelled read leaves the next caller free to try immediately.
+        let started = Instant::now();
+        let result = read().await;
+        *self.tried_at.lock() = Some(started);
+        match result {
             Ok(sections) => {
                 let manifest = Arc::new(Manifest {
                     sections,
@@ -467,33 +496,79 @@ async fn tile(State(state): State<Shared>, Path(path): Path<String>) -> Response
         );
     }
     let key = cache_key(&tile);
-    // a task of its own: a miss's read, conversion and landing finish when the client goes away
-    let served = tokio::spawn({
-        let (state, key) = (state.clone(), key.clone());
-        async move {
-            state
+    let Ok(mut result) = TileRead::subscribe(&state, &key, tile) else {
+        return super::map::busy("satellite map tiles busy");
+    };
+    match result.recv().await {
+        Ok(served) => answer(&served, &key),
+        Err(error) => answer(&Err(error.into()), &key),
+    }
+}
+
+/// Only the producer outlives its client. Concurrent requests share its result,
+/// including failures, until the read ends. Dropping a waiter drops its receiver.
+struct TileRead {
+    state: Shared,
+    key: String,
+}
+
+impl Drop for TileRead {
+    fn drop(&mut self) {
+        // Release the key even if the producer panics.
+        self.state.satellite_maps.reads.lock().remove(&self.key);
+    }
+}
+
+impl TileRead {
+    fn subscribe(
+        state: &Shared,
+        key: &str,
+        tile: Tile,
+    ) -> Result<broadcast::Receiver<TileResult>, Busy> {
+        let mut reads = state.satellite_maps.reads.lock();
+        if let Some(sender) = reads.get(key) {
+            if sender.receiver_count() >= MAX_TILE_CLIENTS {
+                return Err(Busy);
+            }
+            return Ok(sender.subscribe());
+        }
+        if reads.len() >= MAX_TILE_READS {
+            return Err(Busy);
+        }
+        let (sender, receiver) = broadcast::channel(1);
+        reads.insert(key.to_owned(), sender.clone());
+        drop(reads);
+        let read = Self {
+            state: state.clone(),
+            key: key.to_owned(),
+        };
+        tokio::spawn(async move {
+            let result = read
+                .state
                 .satellite_maps
                 .supply
                 .get(
-                    &key,
-                    &key,
-                    || fetch_and_transcode(&state, &tile),
+                    &read.key,
+                    &read.key,
+                    || fetch_and_transcode(&read.state, &tile),
                     |_| Ok(()),
                 )
-                .await
-        }
-    })
-    .await
-    .unwrap_or_else(|e| Err(anyhow::Error::new(e).context("the satellite map tile task failed")));
-    answer(served, &key)
+                .await;
+            // A request arriving after this response may retry a transient error.
+            drop(read);
+            let _ = sender.send(Arc::new(result));
+        });
+        Ok(receiver)
+    }
 }
 
 /// The response to a tile request, from what the cache served.
-fn answer(served: anyhow::Result<Served>, key: &str) -> Response {
+fn answer(served: &anyhow::Result<Served>, key: &str) -> Response {
     match served {
         Ok(Served::Hit(bytes, source)) => {
             let source = match source {
                 Source::Store => "store",
+                Source::Published => "published",
                 Source::Upstream => "upstream",
             };
             (
@@ -505,7 +580,7 @@ fn answer(served: anyhow::Result<Served>, key: &str) -> Response {
                         HeaderValue::from_static(source),
                     ),
                 ],
-                bytes,
+                bytes.clone(),
             )
                 .into_response()
         }
@@ -631,6 +706,19 @@ mod tests {
         Tile::parse(&format!("sections/3%2C3/{version}/5/12%2C12.jpg"), "jpg").unwrap()
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_cold_manifest_read_allows_an_immediate_retry() {
+        let versions = Versions::default();
+        let mut read = Box::pin(versions.current(None, std::future::pending));
+        assert!(futures::poll!(&mut read).is_pending());
+        drop(read);
+        let retry = versions
+            .current(None, || async { Ok(sections("a")) })
+            .await
+            .unwrap();
+        assert!(retry.names(&tile_at("a")));
+    }
+
     /// The manifest is read once and trusted for five minutes; a version it lacks re-reads it at most every 30 seconds;
     /// a failed read keeps the last one, and with none held it fails the request.
     #[tokio::test(start_paused = true)]
@@ -711,7 +799,7 @@ mod tests {
     #[test]
     fn each_outcome_answers_its_status_and_cache_policy() {
         let hit = answer(
-            Ok(Served::Hit(
+            &Ok(Served::Hit(
                 bytes::Bytes::from_static(&[0xFF, 0xD8]),
                 Source::Upstream,
             )),
@@ -723,21 +811,21 @@ mod tests {
         assert_eq!(header(&hit, "x-satellite-source"), Some("upstream"));
 
         for not_found in [
-            answer(Ok(Served::Miss), "k"),
-            answer(Err(NotCurrent.into()), "k"),
+            answer(&Ok(Served::Miss), "k"),
+            answer(&Err(NotCurrent.into()), "k"),
         ] {
             assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
             assert_eq!(header(&not_found, "cache-control"), Some(NOT_FOUND_CACHE));
         }
 
         // a busy node says when to come back and is never cached, even under context
-        let busy = answer(Err(anyhow::Error::new(Busy).context("abgen-cdn/x")), "k");
+        let busy = answer(&Err(anyhow::Error::new(Busy).context("abgen-cdn/x")), "k");
         assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(header(&busy, "retry-after"), Some("5"));
         assert_eq!(header(&busy, "cache-control"), Some(NO_STORE));
 
         let failed = answer(
-            Err(anyhow::anyhow!("not a single-level Basis KTX2 tile")),
+            &Err(anyhow::anyhow!("not a single-level Basis KTX2 tile")),
             "k",
         );
         assert_eq!(failed.status(), StatusCode::BAD_GATEWAY);
@@ -797,7 +885,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("satellite-maps-slots-{}", std::process::id()));
         let store = Arc::new(crate::filecache::FileCache::new(dir.clone(), u64::MAX));
         store.init().unwrap();
-        let tiles = Arc::new(Tiles::with(store, 2, 1, gate::held));
+        let tiles = Arc::new(Tiles::with(
+            Supply::new(store, MEM_CACHE_BYTES),
+            2,
+            1,
+            gate::held,
+        ));
         let body = || async { Ok(Some(vec![1u8, 2, 3])) };
 
         // A takes the one transcode slot; its request is then cancelled

@@ -29,8 +29,16 @@ export type ModalProps = Omit<
    * `scene` keep the title out of view, so the content draws its own visible heading. `list` is
    * a start-aligned card on the Sites gradient that fills the screen on a phone. Its column
    * lets an overflowing child list shrink and scroll while the heading and other controls stay in view.
+   * `titled` is Figma's `web-modal` with its title bar (`web-modal/parts/title-bar`): the title start-aligned in a
+   * 64px bar with the close button at its end and a line under it, on Brand/Purple Dark under the Modal Glow; the
+   * children follow 48px below, 24px from the sides and the bottom, start-aligned.
+   * `purchase` is Figma's `shop-purchase-modal` with its `shop-modal-header`: the same surface with a line along its top
+   * edge, 12px of padding on top and 16px at the sides; the header holds the start-aligned title, the close button at
+   * its end and the subtitle under them, over a line. The children and the actions follow 32px apart, the actions 16px
+   * from the bottom (the children 32px from it when there are no actions), start-aligned.
    */
-  layout?: 'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list'
+  layout?:
+    'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'titled' | 'purchase'
   /**
    * `scene` only: the dialog is the page's main content, such as a place's own page. It is
    * server-rendered shown, so it paints before the page hydrates, its title is the page's `h1`, and
@@ -43,6 +51,17 @@ export type ModalProps = Omit<
   titleHidden?: boolean
   /** The body text. It is the dialog's description. */
   description?: ReactNode
+  /**
+   * `titled` and `purchase` only: a second line under the title, inside the title bar, in the secondary text on the
+   * brand surface, 4px under it (the title bar's balance line, such as "My Credits Balance:" and its price): body/md in
+   * `titled`, body/sm-strong in `purchase`. Ignored by the other layouts.
+   */
+  subtitle?: ReactNode
+  /**
+   * `purchase` only: a 32px icon before the title, such as the check of a completed purchase (`shop-modal-header`
+   * icon=success). It is decorative: the title says what happened.
+   */
+  titleIcon?: ReactNode
   children?: ReactNode
   /**
    * A picture or illustration above the title. A decorative one has an empty `alt`. In `detail`
@@ -123,6 +142,8 @@ export function Modal({
   pageContent = false,
   titleHidden = false,
   description,
+  subtitle,
+  titleIcon,
   children,
   image,
   checkbox,
@@ -174,6 +195,16 @@ export function Modal({
 
   const inPage = pageContent && layout === 'scene'
   const detailed = layout === 'detail' || layout === 'scene'
+  const titled = layout === 'titled'
+  const purchase = layout === 'purchase'
+  // The titled layout keeps its actions in the content column, 32px under the rest, as its design does.
+  const actionRow =
+    actions != null ? (
+      <div className={styles.actions}>
+        {divider ? <hr className={styles.divider} /> : null}
+        <div className={styles.buttons}>{actions}</div>
+      </div>
+    ) : null
   // A page's own card names the page too, so its title is the page's main heading.
   const Heading = inPage ? 'h1' : 'h2'
   const heading = (
@@ -251,6 +282,9 @@ export function Modal({
     .filter(Boolean)
     .join(' ')
 
+  // A subtitle React would render as nothing (a boolean from `cond && …`, or an empty string) leaves the bar as it is
+  // without one; 0 is a real line (a zero balance).
+  const hasSubtitle = subtitle != null && typeof subtitle !== 'boolean' && subtitle !== ''
   return (
     <dialog
       {...rest}
@@ -258,6 +292,8 @@ export function Modal({
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-layout={layout === 'message' ? undefined : layout}
       data-page={inPage || undefined}
+      // The purchase card ends 16px under its actions and 32px under its children without them.
+      data-actions={(purchase && actions != null) || undefined}
       // A page dialog is server-rendered shown; the effect then decides between the page and the top layer.
       open={(open && inPage) || undefined}
       aria-labelledby={titleId}
@@ -327,7 +363,46 @@ export function Modal({
       }}
     >
       <ModalPortalContext.Provider value={modal}>
-        {closeButton ? (
+        {titled ? (
+          <div className={styles.titleBar}>
+            {hasSubtitle ? (
+              <div className={styles.titleGroup}>
+                {heading}
+                <div className={styles.subtitle}>{subtitle}</div>
+              </div>
+            ) : (
+              heading
+            )}
+            {closeButton ? (
+              <CloseButton
+                variant="thick"
+                aria-label={closeLabel}
+                onClick={dismiss}
+                disabled={!dismissible}
+              />
+            ) : null}
+          </div>
+        ) : purchase ? (
+          <div className={styles.purchaseHeader}>
+            <div className={styles.titleRow}>
+              {titleIcon != null ? (
+                <span className={styles.titleIcon} aria-hidden="true">
+                  {titleIcon}
+                </span>
+              ) : null}
+              {heading}
+              {closeButton ? (
+                <CloseButton
+                  variant="thick"
+                  aria-label={closeLabel}
+                  onClick={dismiss}
+                  disabled={!dismissible}
+                />
+              ) : null}
+            </div>
+            {hasSubtitle ? <div className={styles.subtitle}>{subtitle}</div> : null}
+          </div>
+        ) : closeButton ? (
           <CloseButton
             variant={detailed ? 'filled' : 'plain'}
             className={styles.close}
@@ -340,9 +415,9 @@ export function Modal({
         {detailed ? heading : null}
         {image != null ? <div className={styles.image}>{image}</div> : null}
         <div className={styles.body}>
-          {detailed && description == null ? null : (
+          {(detailed || titled || purchase) && description == null ? null : (
             <div className={styles.text}>
-              {detailed ? null : heading}
+              {detailed || titled || purchase ? null : heading}
               {description != null ? (
                 <div id={descriptionId} className={styles.description}>
                   {description}
@@ -356,13 +431,9 @@ export function Modal({
               <CheckboxLabel {...checkbox} />
             </div>
           ) : null}
+          {titled ? actionRow : null}
         </div>
-        {actions != null ? (
-          <div className={styles.actions}>
-            {divider ? <hr className={styles.divider} /> : null}
-            <div className={styles.buttons}>{actions}</div>
-          </div>
-        ) : null}
+        {titled ? null : actionRow}
       </ModalPortalContext.Provider>
     </dialog>
   )

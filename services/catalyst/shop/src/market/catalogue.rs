@@ -721,6 +721,7 @@ async fn open(
     access: Access,
 ) -> Result<CatalogueRead, Refusal> {
     let failed = |e: sqlx::Error| {
+        crate::db::read_scope::observe(&e);
         tracing::error!(error = %e, "catalogue snapshot read failed");
         Refusal {
             refused: None,
@@ -735,7 +736,9 @@ async fn open(
     .execute(&mut *tx)
     .await
     .map_err(failed)?;
-    let states = read_states(&mut tx).await.map_err(failed)?;
+    let states = crate::db::read_scope::named("catalogue.gate", read_states(&mut tx))
+        .await
+        .map_err(failed)?;
     let now = Utc::now();
     let copies = admit(state, purpose, needs, scope, &states, now)?;
     Ok(CatalogueRead { tx, now, copies })

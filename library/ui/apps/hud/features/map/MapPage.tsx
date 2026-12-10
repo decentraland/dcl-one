@@ -23,6 +23,7 @@ import { usePhotoViewer } from '../gallery/usePhotoViewer'
 import { travelToPhoto } from '../gallery/reelActions'
 import { openPassport } from '../profile/Passport'
 import { MainMenuShell } from '../menu/MainMenuShell'
+import { useOptionalSession } from '../session/SessionContext'
 import type { GalleryState, MapState, MinimapState, ProfileState, TravelOutcome } from '../session/useEngineSession'
 import { CategoryStrip } from './CategoryStrip'
 import { DestinationBanner } from './DestinationBanner'
@@ -64,7 +65,9 @@ export function MapPage({
   onNavigate: (page: string) => void
 }): React.JSX.Element | null {
   const open = map.open || compact != null
-  const camera = useMapCamera()
+  const session = useOptionalSession()
+  const playSound = session?.playSound
+  const camera = useMapCamera((zoomIn) => playSound?.(zoomIn ? 'mapZoomIn' : 'mapZoomOut'))
   const layers = useSyncExternalStore(mapLayers.subscribe, mapLayers.getSnapshot)
   const nav = useMemo(() => new Navmap(), [])
   const snap = useSyncExternalStore(nav.subscribe, nav.getSnapshot)

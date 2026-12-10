@@ -264,8 +264,12 @@ impl MarketplaceState {
         let url = format!("{}/{APP}.json", source.url.trim_end_matches('/'));
         // The Shop's outbound guard (as its Stripe, captcha and RPC URLs): no private, internal or single-label host.
         if !crate::http::is_safe_http_url(&url) {
+            let host = reqwest::Url::parse(&url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
             anyhow::bail!(
-                "{url}: refused by the SSRF guard (private, internal or single-label host)"
+                "SHOP_FEATURE_FLAGS_URL host {host}: refused by the SSRF guard (private, internal or single-label host)"
             );
         }
         let target = reqwest::Url::parse(&url).context("SHOP_FEATURE_FLAGS_URL is not a URL")?;
@@ -411,6 +415,31 @@ mod tests {
             state.dapps_flags.snapshot.enabled(APP, OUTFIT_CREATORS),
             "the overrides last read still apply"
         );
+    }
+
+    /// A refused source is named by its host: the rest of its URL may hold a token.
+    #[tokio::test]
+    async fn a_refused_flags_source_names_only_its_host() {
+        let unreachable = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://postgres@127.0.0.1:1/postgres")
+            .unwrap();
+        let state = MarketplaceState::new(
+            unreachable,
+            crate::http::Outbound::for_tests(),
+            super::super::Settings::for_tests(),
+        )
+        .with_feature_flags(Source {
+            url: "http://user-example:pw-example@10.0.0.5/path-token?key=query-token".into(),
+            ..Source::default()
+        });
+        let err = state.fetch_feature_flags().await.unwrap_err();
+        for text in [format!("{err:#}"), format!("{err:?}")] {
+            assert!(text.contains("host 10.0.0.5"), "{text}");
+            for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
     }
 
     /// Before the overrides have been read once, a held answer does not apply: a local `false` could be missing.

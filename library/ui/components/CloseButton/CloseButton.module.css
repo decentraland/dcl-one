@@ -42,6 +42,15 @@
     background: transparent;
   }
 
+  /* The web modal's title bar `button-icon` (design system 3714:72098): 32px, radius 8px, no background, the 20px
+   * general/close-thick in the default icon colour. Its hover is not drawn; it takes plain's. */
+  .root[data-variant='thick'] {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--dcl-radius-sm);
+    background: transparent;
+  }
+
   .icon {
     flex: none;
   }
@@ -55,7 +64,8 @@
       background: var(--dcl-transparencies-black-20);
     }
 
-    .root[data-variant='plain']:hover:not(:disabled) {
+    .root[data-variant='plain']:hover:not(:disabled),
+    .root[data-variant='thick']:hover:not(:disabled) {
       background: var(--dcl-transparencies-white-20);
     }
   }
@@ -74,7 +84,8 @@
   /* A finger gets a 44px target around the smaller looks; the look keeps its size. */
   @media (pointer: coarse) {
     .root[data-variant='filled']::after,
-    .root[data-variant='plain']::after {
+    .root[data-variant='plain']::after,
+    .root[data-variant='thick']::after {
       position: absolute;
       inset: 50% auto auto 50%;
       width: 44px;

@@ -1014,7 +1014,45 @@ pub async fn collection_items(
         Ok(id) => registry_for(state, Since::read(), &[id], &[]).await?,
         Err(_) => None,
     };
-    let (mut conn, view) = decision(state).await?;
+    let invalid_status = || {
+        status
+            .filter(|s| !CURATION_STATUSES.contains(s))
+            .map(|status| {
+                ApiError::bad_request("Invalid Status provided")
+                    .with_data(json!({ "id": raw, "status": status }))
+            })
+    };
+    let chain = state.items.network.chain_id;
+    let mut conn = state.items.pool().acquire().await?;
+    let view = match chain_state::for_decision(&mut conn, &state.items.clock, chain).await {
+        Ok(view) => view,
+        // The owner lists its own draft's items from a stale copy, as it reads the draft itself.
+        Err(stale) => {
+            let Ok(id) = Uuid::parse_str(raw) else {
+                return Err(stale);
+            };
+            return match own_draft_while_stale(
+                &mut conn,
+                &state.items.clock,
+                chain,
+                signer,
+                id,
+                providers(&registry),
+            )
+            .await?
+            {
+                Some(programmatic) => invalid_status().map_or(
+                    Ok(CollectionRead {
+                        id,
+                        full: true,
+                        programmatic,
+                    }),
+                    Err,
+                ),
+                None => Err(stale),
+            };
+        }
+    };
     let id = match Uuid::parse_str(raw) {
         Ok(id) => id,
         Err(_) if dcl_auth::is_eth_address(raw) => {
@@ -1041,9 +1079,8 @@ pub async fn collection_items(
         .await?
         .ok_or_else(|| not_found(id, COLLECTIONS))?;
     drop(conn);
-    if let Some(status) = status.filter(|s| !CURATION_STATUSES.contains(s)) {
-        return Err(ApiError::bad_request("Invalid Status provided")
-            .with_data(json!({ "id": raw, "status": status })));
+    if let Some(invalid) = invalid_status() {
+        return Err(invalid);
     }
     let s = signer.as_str();
     collection_read(state, &c, id, s)

@@ -1,3 +1,4 @@
+import { cardLimitMessage, newAccountCardLimit, type NewAccountCardLimit } from "@shop/model/card-limits"
 // Client of the node's credits (shop credits, USD-denominated: 1 credit = 10 US cents), which answers
 // the paths credits-server served under `/credits`. Requests are ADR-44 signed through the lib/auth chokepoint.
 import { catalystUrl } from '../catalyst/bases'
@@ -29,17 +30,19 @@ export type PublicationAuthorization = {
   externalCallSignature: string
 }
 
-export type CreditsServerErrorCode = 'insufficient_credits' | 'generic'
+export type CreditsServerErrorCode = 'insufficient_credits' | 'NEW_ACCOUNT_CARD_LIMIT' | 'generic'
 
 export class CreditsServerError extends Error {
   status: number
   code: CreditsServerErrorCode
+  limits: NewAccountCardLimit | null
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, limits: NewAccountCardLimit | null = null) {
     super(message)
     this.name = 'CreditsServerError'
     this.status = status
-    this.code = status === 402 ? 'insufficient_credits' : 'generic'
+    this.limits = limits
+    this.code = limits ? 'NEW_ACCOUNT_CARD_LIMIT' : status === 402 ? 'insufficient_credits' : 'generic'
   }
 }
 
@@ -58,7 +61,8 @@ const baseUrl = creditsUrl
 
 async function parseError(response: Response, fallback: string): Promise<CreditsServerError> {
   const body = (await response.json().catch(() => null)) as { error?: string } | null
-  return new CreditsServerError(body?.error ?? `${fallback} (${response.status})`, response.status)
+  const limits = newAccountCardLimit(body)
+  return new CreditsServerError(limits ? cardLimitMessage(limits) : body?.error ?? `${fallback} (${response.status})`, response.status, limits)
 }
 
 /** The creator's shop-credit balance: GET /users/{address}/credits (the `usd` block). */

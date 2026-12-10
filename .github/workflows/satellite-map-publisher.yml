@@ -13,6 +13,9 @@ on:
       - rendering/bevy-explorer/source/Cargo.toml
       - rendering/bevy-explorer/source/Cargo.lock
       - rendering/bevy-explorer/source/src/bin/satellite_capture.rs
+      - rendering/bevy-explorer/source/crates/dcl_deno_ipc/**
+      - rendering/bevy-explorer/source/crates/dcl_wasmtime/**
+      - rendering/bevy-explorer/source/crates/scene_host_sandbox/**
       - rendering/bevy-explorer/source/local-harness/satellite-capture/**
       - tooling/satellite-map-publisher.py
       - tooling/tests/test_satellite_map_publisher.py
@@ -30,6 +33,9 @@ on:
       - rendering/bevy-explorer/source/Cargo.toml
       - rendering/bevy-explorer/source/Cargo.lock
       - rendering/bevy-explorer/source/src/bin/satellite_capture.rs
+      - rendering/bevy-explorer/source/crates/dcl_deno_ipc/**
+      - rendering/bevy-explorer/source/crates/dcl_wasmtime/**
+      - rendering/bevy-explorer/source/crates/scene_host_sandbox/**
       - rendering/bevy-explorer/source/local-harness/satellite-capture/**
       - tooling/satellite-map-publisher.py
       - tooling/tests/test_satellite_map_publisher.py
