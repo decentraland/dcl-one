@@ -1,18 +1,24 @@
-/* The tip renders in a portal on the body: it gets the tokens of the shared tooltip here. */
+/* The tip renders in a portal on the body: it gets the regular tooltip's tokens here (Onix
+   fill, regular body/sm text). */
 .InfoTooltip {
-  --panel: var(--gray-0);
-  --text: var(--title);
-  --shadow-panel: var(--shadow-tooltip);
+  --tooltip-bg: var(--palette-neutral-onyx);
+  --tooltip-text: var(--palette-neutral-softWhite);
+  --tooltip-weight: 400;
+  --tooltip-size: 14px;
+  --tooltip-line-height: 20px;
+  --tooltip-pad: 10px var(--s-4);
+  --tooltip-radius: var(--shape-borderRadiusMedium);
+  --tooltip-shadow: var(--shadow-tooltip);
 }
 
 .InfoTooltip a {
-  color: var(--base-01);
+  color: var(--palette-neutral-softWhite);
   text-decoration: underline;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .InfoTooltip a:hover {
-  color: var(--base-01);
+  color: var(--palette-neutral-softWhite);
   text-decoration: none;
 }
 
@@ -22,9 +28,9 @@
 }
 
 .InfoTooltipTrigger > svg {
-  color: var(--base-09);
+  color: var(--palette-whiteTransparent-backdrop);
 }
 
 .InfoTooltipTrigger.hovered > svg {
-  color: var(--base-01);
+  color: var(--palette-neutral-softWhite);
 }

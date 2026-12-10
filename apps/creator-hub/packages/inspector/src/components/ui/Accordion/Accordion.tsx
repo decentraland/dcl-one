@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
-import { IoIosArrowDown, IoIosArrowUp } from 'react-icons/io';
 import { cx } from '../../../lib/utils/cx';
 import { CheckboxField } from '../CheckboxField';
+import { ArrowDownIcon } from '../Dropdown/ArrowDownIcon';
 
 import './Accordion.css';
 
@@ -38,7 +38,7 @@ export const Accordion: React.FC<AccordionProps> = ({
     [onToggleEnabled],
   );
 
-  const Icon = isOpen ? <IoIosArrowUp className="icon" /> : <IoIosArrowDown className="icon" />;
+  const Icon = <ArrowDownIcon className={cx('icon', { collapsed: !isOpen })} />;
 
   return (
     <div className={cx('Accordion', className, { open: isOpen, disabled: !isEnabled })}>
@@ -47,6 +47,7 @@ export const Accordion: React.FC<AccordionProps> = ({
         onClick={() => setIsOpen(!isOpen)}
       >
         <div className="left-content">
+          {Icon}
           {enabled !== undefined && (
             <CheckboxField
               checked={isEnabled}
@@ -56,10 +57,7 @@ export const Accordion: React.FC<AccordionProps> = ({
           )}
           <span className="label">{label}</span>
         </div>
-        <div className="right-content">
-          {rightContent}
-          {Icon}
-        </div>
+        <div className="right-content">{rightContent}</div>
       </div>
       {isOpen && (enabled === undefined || isEnabled) && <div className="content">{children}</div>}
     </div>

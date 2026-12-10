@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { IoIosImage } from 'react-icons/io';
+import { NavbarPhotos } from '@dcl/one-ui';
 import { cx } from '../../../../lib/utils/cx';
 
 import { useAssetUrl } from '../../../../hooks/useAssetUrl';
@@ -69,7 +69,11 @@ const ThumbnailPreviewComponent: React.FC<Props> = ({ path }) => {
             onError={handleError}
           />
         ) : (
-          <IoIosImage />
+          <NavbarPhotos
+            className="ThumbnailPreviewPlaceholder"
+            size={56}
+            aria-hidden
+          />
         )}
         {showCrop ? (
           <>

@@ -1,10 +1,9 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { IoIosArrowDown, IoIosArrowForward } from 'react-icons/io';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
-import { VscTrash as RemoveIcon } from 'react-icons/vsc';
-import { GeneralCopy, GeneralPaste, GeneralReset } from '@dcl/one-ui';
+import { GeneralCopy, GeneralDelete, GeneralPaste, GeneralReset } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
 import { Button } from '../Button';
+import { ArrowDownIcon } from '../ui/Dropdown/ArrowDownIcon';
 import { InfoTooltip } from '../ui/InfoTooltip';
 import MoreOptionsMenu from '../EntityInspector/MoreOptionsMenu';
 import { useComponentClipboard } from '../../hooks/sdk/useComponentClipboard';
@@ -27,7 +26,7 @@ import './Container.css';
 
 const Container: React.FC<React.PropsWithChildren<Props>> = props => {
   const [open, setOpen] = useState<boolean>(props.initialOpen ?? true);
-  const Icon = open ? <IoIosArrowDown className="icon" /> : <IoIosArrowForward className="icon" />;
+  const Icon = <ArrowDownIcon className={cx('icon', { collapsed: !open })} />;
 
   const { children, rightContentFromChildren } = useMemo(() => {
     const childrenArray = React.Children.toArray(props.children);
@@ -111,7 +110,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Copy values
+                Copy Values
               </Button>
             ) : null}
             {clipboardEnabled ? (
@@ -124,7 +123,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Paste values
+                Paste Values
               </Button>
             ) : null}
             {canReset ? (
@@ -137,7 +136,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                   size="1em"
                   aria-hidden
                 />{' '}
-                Reset values
+                Reset Values
               </Button>
             ) : null}
             {props.onRemoveContainer ? (
@@ -147,7 +146,11 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                 className="RemoveButton"
                 onClick={props.onRemoveContainer}
               >
-                <RemoveIcon /> Delete Component
+                <GeneralDelete
+                  size="1em"
+                  aria-hidden
+                />{' '}
+                Delete Component
               </Button>
             ) : null}
           </MoreOptionsMenu>

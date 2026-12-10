@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { EditorDetails, GeneralLayout, GeneralSecondaryBarSettingsOutline } from '@dcl/one-ui';
 
 import { useComponentInput } from '../../../hooks/sdk/useComponentInput';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
@@ -222,8 +223,15 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             active={selectedSceneInspectorTab === SceneInspectorTab.DETAILS}
             onClick={() => handleSelectTab(SceneInspectorTab.DETAILS)}
           >
-            <i className="TabIcon details-icon" />
-            &nbsp;Details
+            {/* The library glyph sits small in its 24px box; crop to the lines so
+                it reads at the size of the other tab icons. */}
+            <EditorDetails
+              className="TabIcon"
+              size={14}
+              viewBox="6.5 6.5 11 11"
+              aria-hidden
+            />
+            Details
           </Tab>
         )}
         {hiddenSceneInspectorTabs[SceneInspectorTab.LAYOUT] ? null : (
@@ -231,8 +239,12 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             active={selectedSceneInspectorTab === SceneInspectorTab.LAYOUT}
             onClick={() => handleSelectTab(SceneInspectorTab.LAYOUT)}
           >
-            <i className="TabIcon layout-icon" />
-            &nbsp;Layout
+            <GeneralLayout
+              className="TabIcon"
+              size={14}
+              aria-hidden
+            />
+            Layout
           </Tab>
         )}
         {hiddenSceneInspectorTabs[SceneInspectorTab.SETTINGS] ? null : (
@@ -240,8 +252,12 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             active={selectedSceneInspectorTab === SceneInspectorTab.SETTINGS}
             onClick={() => handleSelectTab(SceneInspectorTab.SETTINGS)}
           >
-            <i className="TabIcon cog-icon" />
-            &nbsp;Settings
+            <GeneralSecondaryBarSettingsOutline
+              className="TabIcon"
+              size={14}
+              aria-hidden
+            />
+            Settings
           </Tab>
         )}
       </Tabs>

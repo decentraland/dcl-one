@@ -9,9 +9,10 @@
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  border-radius: 4px;
-  border: 1px solid var(--gray-0);
-  background-color: var(--gray-0);
+  box-sizing: border-box;
+  border-radius: var(--shape-borderRadiusLarge);
+  border: 2px solid var(--white-10);
+  background-color: var(--palette-neutral-onyx);
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -26,10 +27,11 @@
   object-fit: fill;
 }
 
-.ThumbnailPreview .ThumbnailPreviewFrame svg {
-  color: white;
-  width: 32px;
-  height: 32px;
+/* The empty state's picture glyph: Silver at half strength. */
+.ThumbnailPreview .ThumbnailPreviewFrame .ThumbnailPreviewPlaceholder {
+  flex: 0 0 auto;
+  color: var(--palette-neutral-gray3);
+  opacity: 0.5;
 }
 
 .ThumbnailPreview .ThumbnailCrop {

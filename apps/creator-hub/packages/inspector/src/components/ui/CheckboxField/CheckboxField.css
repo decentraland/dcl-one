@@ -9,18 +9,19 @@
 .Checkbox.Field .InputContainer {
   display: flex;
   align-items: center;
-  min-height: 24px;
+  min-height: 18px;
 }
 
 .Checkbox.Field .InputContainer input[type="checkbox"] {
   -webkit-appearance: none;
   appearance: none;
   outline: none;
-  width: 20px;
-  height: 20px;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
   flex-shrink: 0;
-  border-radius: 5px;
-  margin-right: 8px;
+  border-radius: 4px;
+  margin: 0 6px 0 0;
   border: 1px solid var(--palette-whiteTransparent-blurry);
   background-color: var(--transparent);
   cursor: pointer;
@@ -36,21 +37,21 @@
 .Checkbox.Field .InputContainer input[type="checkbox"]:checked::before {
   content: "";
   position: absolute;
-  left: 3px;
-  top: 4px;
-  width: 12px;
-  height: 10px;
+  left: 1.8px;
+  top: 2.5px;
+  width: 8.4px;
+  height: 7px;
   background-color: var(--base-20);
   mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 10"><path d="M0.9 5.2 4.4 9.1 10.9 0.9" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>')
-    center / 12px 10px no-repeat;
+    center / 8.4px 7px no-repeat;
 }
 
 .Checkbox.Field .InputContainer input[type="checkbox"]:indeterminate::before {
   content: "";
   position: absolute;
-  left: 4px;
-  top: 8px;
-  width: 10px;
+  left: 2px;
+  top: 5px;
+  width: 8px;
   height: 2px;
   background-color: var(--base-20);
 }
@@ -61,12 +62,12 @@
 }
 
 :where(.Checkbox.Field .InputContainer:not(.error):not(.disabled)) input[type="checkbox"]:hover {
-  box-shadow: 0 0 0 6px var(--palette-whiteTransparent-subtle);
+  box-shadow: 0 0 0 4px var(--palette-whiteTransparent-subtle);
 }
 
 :where(.Checkbox.Field .InputContainer:not(.error):not(.disabled))
   input[type="checkbox"]:is(:checked, :indeterminate):hover {
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--primary-main) 20%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary-main) 20%, transparent);
 }
 
 .Checkbox.Field .InputContainer.disabled input[type="checkbox"] {
@@ -104,7 +105,7 @@
 
 :where(.Checkbox.Field.tertiary .InputContainer:not(.error):not(.disabled))
   input[type="checkbox"]:is(:checked, :indeterminate):hover {
-  box-shadow: 0 0 0 6px var(--palette-whiteTransparent-subtle);
+  box-shadow: 0 0 0 4px var(--palette-whiteTransparent-subtle);
 }
 
 .Checkbox.Field:is(.secondary, .tertiary)
@@ -134,5 +135,5 @@
 }
 
 .Checkbox.Field .InputContainer.disabled .Label {
-  color: var(--base-09);
+  color: var(--palette-whiteTransparent-soft);
 }

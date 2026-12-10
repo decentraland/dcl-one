@@ -101,7 +101,7 @@ interface CallbackMenuProps {
   onDismiss: () => void;
 }
 
-const MENU_WIDTH = 200;
+const MENU_WIDTH = 240;
 
 const CallbackMenu: React.FC<CallbackMenuProps> = ({
   field,

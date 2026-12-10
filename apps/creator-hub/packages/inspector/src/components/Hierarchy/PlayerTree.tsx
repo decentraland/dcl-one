@@ -42,7 +42,6 @@ type PlayerTreeProps = {
   onSelect: (entity: Entity, multiple?: boolean) => void;
 };
 
-const DISCLOSURE_SPACER_STYLE = { marginLeft: '12px' } as const;
 const getLevelStyles = (level: number) => ({ paddingLeft: `${level * 10}px` });
 
 const PlayerTree: React.FC<WithSdkProps & PlayerTreeProps> = ({ sdk, onSelect }) => {
@@ -317,7 +316,7 @@ const PlayerTree: React.FC<WithSdkProps & PlayerTreeProps> = ({ sdk, onSelect })
                   })}
                 >
                   <div className="item-area">
-                    <span style={DISCLOSURE_SPACER_STYLE} />
+                    <span className="Tree-disclosure-spacer" />
                     <div
                       onClick={() => handleCameraTargetClick(index)}
                       className="selectable-area"
@@ -447,10 +446,15 @@ interface DisclosureWidgetProps {
 
 function DisclosureWidget({ enabled, isOpen, onOpen }: DisclosureWidgetProps) {
   if (!enabled) {
-    return <span style={DISCLOSURE_SPACER_STYLE} />;
+    return <span className="Tree-disclosure-spacer" />;
   }
   const Arrow = isOpen ? IoIosArrowDown : IoIosArrowForward;
-  return <Arrow onClick={onOpen} />;
+  return (
+    <Arrow
+      className="Tree-disclosure"
+      onClick={onOpen}
+    />
+  );
 }
 
 export default React.memo(withSdk(PlayerTree));

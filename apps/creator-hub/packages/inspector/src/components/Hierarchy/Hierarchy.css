@@ -31,9 +31,9 @@
 }
 
 .Hierarchy .tree-icon {
+  flex: 0 0 auto;
   width: 16px;
-  height: 14px;
-  margin-right: 4px;
+  height: 16px;
   background-size: 16px 16px;
   background-position: center;
   background-repeat: no-repeat;
