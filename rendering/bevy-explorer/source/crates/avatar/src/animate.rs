@@ -2604,7 +2604,7 @@ fn emote_console_command(
 // loads it again. A clip whose load fails does not play then: the audio backend keeps
 // retrying its emitter, which holds the clip and plays it late if a later load of the
 // clip succeeds.
-fn play_scene_driven_sounds(
+pub fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
     ipfas: IpfsAssetServer,

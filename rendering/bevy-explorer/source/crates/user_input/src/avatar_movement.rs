@@ -94,7 +94,8 @@ impl Plugin for AvatarMovementPlugin {
                     .after(
                         ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                     )
-                    .before(avatar::animate::animate),
+                    .before(avatar::animate::animate)
+                    .before(avatar::animate::play_scene_driven_sounds),
                 start_movement_periods,
             )
                 .in_set(SceneSets::PostLoop),
