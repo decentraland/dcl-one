@@ -8,6 +8,7 @@ import {
   ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
+  ShopDiscountBadge,
   type ShopCardLinkProps
 } from './ShopCard'
 
@@ -124,6 +125,18 @@ describe('ShopCard', () => {
       expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
     })
 
+  })
+
+  describe('when the price is set at the start of its row', () => {
+    it('should mark the row so the price leads it, as the NAMEs card draws it', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" />, priceAlign: 'start' })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toHaveAttribute('data-price-align', 'start')
+    })
+
+    it('should leave the row unmarked by default', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" /> })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toBeNull()
+    })
   })
 
   describe('when the rarity is missing', () => {
@@ -420,6 +433,19 @@ describe('ShopCard', () => {
       })
     })
 
+    describe('and picking it does something of its own', () => {
+      beforeEach(() => {
+        setup({ onSelect, selectLabel: 'Play Golden Armor' })
+      })
+
+      it('should name its control by that, without a pressed state, and report a press', () => {
+        const control = screen.getByRole('button', { name: 'Play Golden Armor' })
+        expect(control).not.toHaveAttribute('aria-pressed')
+        fireEvent.click(control)
+        expect(onSelect).toHaveBeenCalledOnce()
+      })
+    })
+
     describe('and it also has an href', () => {
       beforeEach(() => {
         setup({ href: '/shop/item/0xabc/1', onSelect, selected: true })
@@ -689,5 +715,36 @@ describe('ShopCardFavorite', () => {
     expect(within(favorite).getByText('1,234')).toBeVisible()
     fireEvent.click(favorite)
     expect(onClick).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('ShopDiscountBadge', () => {
+  describe('when rendered at its large size in a place of its own', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-25%" size="lg" className="beside-rarity" />)
+    })
+
+    it('should show the flame and the cut, the flame out of the accessible text', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveTextContent('🔥-25%')
+      expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('should take the size and the caller\'s class', () => {
+      const badge = screen.getByText('-25%').parentElement
+      expect(badge).toHaveAttribute('data-size', 'lg')
+      expect(badge).toHaveClass('beside-rarity')
+    })
+  })
+
+  describe('when given a test id', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-10%" testId="sale" />)
+    })
+
+    it('should put it on the badge, which defaults to the small size', () => {
+      expect(screen.getByTestId('sale')).toHaveTextContent('🔥-10%')
+      expect(screen.getByTestId('sale')).toHaveAttribute('data-size', 'sm')
+    })
   })
 })

@@ -1,5 +1,5 @@
 import { expectConsoleOutput } from '@explorer-core/test/console'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 
@@ -216,5 +216,45 @@ describe('waitMs', () => {
     for (const s of systems) s(1)
     await done
     expect(other).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('feature flags', () => {
+  const asked = { kind: 'getFeatureFlags' as const, requestId: 7, names: ['alfa-a', 'alfa-b'] }
+  let BevyApi: Record<string, unknown>
+  beforeEach(async () => {
+    ;({ BevyApi } = (await import('../../bridge-scene/src/bevy-api')) as unknown as { BevyApi: Record<string, unknown> })
+  })
+  afterEach(() => {
+    delete BevyApi.getFeatureFlags
+  })
+
+  async function answer(): Promise<SceneToPage[]> {
+    const { ctx, sent, req } = fakeCtx()
+    registerSession(ctx)
+    await req(asked)
+    return sent
+  }
+
+  it('answers the engine read under the request id', async () => {
+    const flags = [
+      { name: 'alfa-a', on: true, variant: { name: 'tips', enabled: true, payload: { type: 'json', value: '{}' } } },
+      { name: 'alfa-b', on: false, variant: null }
+    ]
+    const read = vi.fn(async () => flags)
+    BevyApi.getFeatureFlags = read
+    expect(await answer()).toContainEqual({ kind: 'featureFlags', requestId: 7, flags })
+    expect(read).toHaveBeenCalledWith(['alfa-a', 'alfa-b'])
+  })
+
+  it('answers null from an older engine without the call', async () => {
+    expect(await answer()).toContainEqual({ kind: 'featureFlags', requestId: 7, flags: null })
+  })
+
+  it('answers null when the call throws', async () => {
+    const gone = new Error('engine gone')
+    BevyApi.getFeatureFlags = vi.fn(async () => { throw gone })
+    expectConsoleOutput('error', [['[session] feature flags read failed', gone]])
+    expect(await answer()).toContainEqual({ kind: 'featureFlags', requestId: 7, flags: null })
   })
 })

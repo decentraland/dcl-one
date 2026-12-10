@@ -1,3 +1,5 @@
+import { Font } from '@dcl/ecs';
+
 // Color options
 import { COLORS } from '../../../ui/ColorField/utils';
 
@@ -55,6 +57,17 @@ export const DATA_SOURCES = {
   INPUT_ACTIONS,
   POINTER_EVENTS_TYPES,
 } as const;
+
+// The value a component falls back to while the field is unset, for data sources whose dropdown
+// would otherwise show nothing selected.
+export function getDataSourceDefault(kind?: string): string | number | undefined {
+  switch (kind) {
+    case 'fonts':
+      return Font.F_SANS_SERIF;
+    default:
+      return undefined;
+  }
+}
 
 // Helper function to get options by data source kind
 export function getDataSourceOptions(kind?: string): Array<{ value: any; label: string }> {
