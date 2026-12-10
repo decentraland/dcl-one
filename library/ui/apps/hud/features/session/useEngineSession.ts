@@ -1699,6 +1699,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const chatCoveredRef = useRef(false)
   // Brings back the UI the HideUi key hid (assigned below, once setUiHidden exists).
   const showUiRef = useRef<() => void>(() => {})
+  const focusChatInput = useCallback(() => {
+    // Release the browser pointer lock so the mouse stops driving the camera and you can type. On web
+    // camera-look IS the pointer lock; exiting it here (the always-firing focus path) reliably releases
+    // it, and the engine self-heals — update_pointer_lock drops camera-look on
+    // `!document.pointerLockElement`. No-op on native (no DOM pointer lock; the engine frees its own OS
+    // cursor grab from the Chat action).
+    document.exitPointerLock?.()
+    // the chat is part of the HUD: focusing it brings back a UI the HideUi key hid
+    showUiRef.current()
+    setChatFocusTick((t) => t + 1)
+  }, [])
   // Open + (re)focus chat — the engine's "Chat" system action (Enter, relayed by the bridge as
   // focusChat) funnels here, wherever keyboard focus sat when it fired.
   const requestFocusChat = useCallback(() => {
@@ -1707,21 +1718,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // hasOpenPopup() is read here, not during render: the popup stack is a module store that changes
     // without re-rendering this hook.
     if (chatCoveredRef.current || hasOpenPopup()) return
-    // Release the browser pointer lock so the mouse stops driving the camera and you can type. On web
-    // camera-look IS the pointer lock; exiting it here (the always-firing focus path) reliably releases
-    // it, and the engine self-heals — update_pointer_lock drops camera-look on
-    // `!document.pointerLockElement`. No-op on native (no DOM pointer lock; the engine frees its own OS
-    // cursor grab from the Chat action).
-    document.exitPointerLock?.()
-    // the chat is part of the HUD: Enter brings back a UI the HideUi key hid
-    showUiRef.current()
     // Friends is the only panel Enter closes: it shares the chat's bottom-left dock, so Chat renders
     // null behind it (App's `hidden`) and focusing without closing it would do nothing on screen.
     // The rest (profile, notifications, emotes) sit clear of the chat, so leave them open.
     setFriendsOpen(false)
     setChatOpen(true)
-    setChatFocusTick((t) => t + 1)
-  }, [])
+    focusChatInput()
+  }, [focusChatInput])
   const [pendingMention, setPendingMention] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   // The HideUi cycle: everything shown → Explorer HUD hidden → scene UI hidden too → shown.
@@ -3596,6 +3599,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     panelSetters.forEach((set) => set(false))
     setChatOpen(true)
     selectChannel(key, wasOpen)
+    focusChatInput()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setCommunityClosed, selectChannel])
   const closeCommunity = useCallback((id: string) => {
@@ -3628,6 +3632,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const wasOpen = openTabsRef.current.has(key)
     ensureConversation(key)
     selectChannel(key, wasOpen)
+    focusChatInput()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const closeConversation = useCallback((address: string) => {
