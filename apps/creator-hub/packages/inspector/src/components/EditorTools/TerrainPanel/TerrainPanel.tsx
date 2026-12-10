@@ -30,7 +30,8 @@ const MODES: { mode: TerrainMode; label: string; icon: React.ReactNode }[] = [
   { mode: 'generate', label: 'Generate', icon: <TbWand /> },
 ];
 
-// Pictures of each preset as the tool makes it on one parcel, taken in the Bevy viewport.
+// Pictures of each preset as the tool makes it on a 2×2 scene, taken in the Bevy viewport
+// in a low morning sun so the slopes shade.
 const PRESETS: { preset: Preset; label: string; hint: string; art: string }[] = [
   { preset: 'flat', label: 'Flat', hint: 'Level ground at 0 m', art: flatArt },
   { preset: 'rolling', label: 'Rolling hills', hint: 'Gentle grassy hills', art: rollingArt },
