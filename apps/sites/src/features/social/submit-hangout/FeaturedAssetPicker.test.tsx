@@ -8,8 +8,6 @@ import FeaturedAssetPicker from "./FeaturedAssetPicker";
 vi.hoisted(() => { Object.assign(window, { __vite_plugin_react_preamble_installed__: true, $RefreshSig$: () => (type: unknown) => type }); });
 vi.mock("@/data/lib/catalyst/landings/hangout-options", () => ({ searchFeaturedAssets: vi.fn() }));
 
-// The form passes variant="tertiary"; Button draws it with its outline look and reports data-variant="outline".
-
 describe("when searching featured assets", () => {
   let user: ReturnType<typeof userEvent.setup>;
   let view: ReturnType<typeof render>;
@@ -30,6 +28,23 @@ describe("when searching featured assets", () => {
     await user.click(await screen.findByRole("button", { name: "Music wearable" }));
     expect(searchFeaturedAssets).toHaveBeenCalledWith("music", expect.any(AbortSignal));
     expect(onChange).toHaveBeenCalledWith(asset.urn);
+  });
+
+  describe("and a selected result has a catalogue thumbnail", () => {
+    beforeEach(async () => {
+      asset = { ...asset, thumbnail: "/assets/featured-wearable.png", rarity: "mythic" };
+      vi.mocked(searchFeaturedAssets).mockResolvedValueOnce([asset]);
+      await user.type(screen.getByRole("textbox", { name: "Search featured items or collections" }), "music");
+      await user.click(await screen.findByRole("button", { name: asset.name }));
+      view.rerender(<FeaturedAssetPicker value={asset.urn} onChange={onChange} />);
+    });
+
+    it("should retain the item card's thumbnail and rarity after the result list clears", () => {
+      const card = screen.getByRole("article", { name: asset.name });
+      expect(card.querySelector("img")?.getAttribute("src")).toBe(asset.thumbnail);
+      expect(card.dataset.rarity).toBe("mythic");
+      expect(screen.queryByRole("group", { name: "Featured asset results" })).toBeNull();
+    });
   });
 
   describe("and both an item and a collection match", () => {
@@ -106,15 +121,35 @@ describe("when a featured asset is already selected", () => {
   });
   afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
-  it("should draw Remove featured asset as an outlined button", () => {
-    expect(screen.getByRole("button", { name: "Remove featured asset" }).dataset).toMatchObject({ variant: "outline", size: "md" });
+  it("should keep a preselected URN readable and provide a named remove action", () => {
+    expect(screen.getByRole("article", { name: urn })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove featured asset" })).toBeTruthy();
   });
 
-  it("should clear the selection and the search when Remove featured asset is pressed", async () => {
+  describe("and the catalogue resolves the saved asset", () => {
+    let saved: FeaturedAsset;
+    beforeEach(() => {
+      saved = { urn, name: "Saved wearable", thumbnail: "/assets/saved.png", kind: "item" };
+      vi.mocked(searchFeaturedAssets).mockResolvedValueOnce([saved]);
+    });
+
+    it("should keep the saved thumbnail while searching for a replacement", async () => {
+      await screen.findByRole("article", { name: saved.name });
+      const search = screen.getByRole("textbox", { name: "Search featured items or collections" });
+      await user.clear(search);
+      await user.type(search, "unrelated");
+      await screen.findByText("No matching assets.");
+      expect(screen.getByRole("article", { name: saved.name }).querySelector("img")?.getAttribute("src")).toBe(saved.thumbnail);
+    });
+  });
+
+  it("should clear the selection and return focus to the cleared search on removal", async () => {
     const search = screen.getByRole<HTMLInputElement>("textbox", { name: "Search featured items or collections" });
     expect(search.value).toBe(urn);
-    await user.click(screen.getByRole("button", { name: "Remove featured asset" }));
+    screen.getByRole("button", { name: "Remove featured asset" }).focus();
+    await user.keyboard("{Enter}");
     expect(onChange).toHaveBeenCalledWith("");
     expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
   });
 });

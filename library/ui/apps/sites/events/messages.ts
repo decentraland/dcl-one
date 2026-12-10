@@ -686,12 +686,12 @@ const messages = {
     '추천 웨어러블, 이모트 또는 컬렉션',
     '注目のウェアラブル、エモート、コレクション'
   ],
-  'Selected: {asset}': [
-    'Seleccionado: {asset}',
-    'Sélection : {asset}',
-    '已选择：{asset}',
-    '선택됨: {asset}',
-    '選択済み：{asset}'
+  'Selected asset': [
+    'Elemento seleccionado',
+    'Élément sélectionné',
+    '已选道具',
+    '선택한 아이템',
+    '選択済みのアイテム'
   ],
   'Remove featured asset': [
     'Quitar elemento destacado',

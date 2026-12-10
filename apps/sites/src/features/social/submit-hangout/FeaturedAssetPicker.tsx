@@ -1,14 +1,17 @@
 import {
   Button,
+  CloseButton,
+  GeneralImage,
   InputWebCreatorTools,
   Notice,
   ResultsAssetEntry,
+  ShopCard,
   textClasses,
   useEventsCopy,
 } from "@dcl/one-ui";
 import { highlightMatches } from "@shop/discovery/lib/highlight";
 import { shortAddress } from "@shop/model/address";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   searchFeaturedAssets,
   type FeaturedAsset,
@@ -26,8 +29,9 @@ export default function FeaturedAssetPicker({
   onChange: (urn: string) => void;
 }) {
   const { text, errorText } = useEventsCopy();
+  const searchField = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(value);
-  const [label, setLabel] = useState<string | null>(null);
+  const [pickedAsset, setPickedAsset] = useState<FeaturedAsset | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<{
     query: string;
@@ -41,7 +45,10 @@ export default function FeaturedAssetPicker({
     const timer = setTimeout(() => {
       searchFeaturedAssets(search, controller.signal).then(
         (assets) => {
-          if (!controller.signal.aborted) setRead({ query: search, assets });
+          if (controller.signal.aborted) return;
+          setRead({ query: search, assets });
+          const savedAsset = assets.find((asset) => asset.urn === value);
+          if (savedAsset) setPickedAsset(savedAsset);
         },
         (error: unknown) => {
           if (!controller.signal.aborted)
@@ -59,32 +66,46 @@ export default function FeaturedAssetPicker({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [search, attempt]);
+  }, [search, attempt, value]);
   const current = read?.query === search ? read : null;
   const results = current?.assets ?? [];
-  const selected = results.find((asset) => asset.urn === value);
+  const selected =
+    pickedAsset?.urn === value
+      ? pickedAsset
+      : results.find((asset) => asset.urn === value);
+  const selectedName = selected?.name ?? value;
+  const selectedRarity = selected?.rarity;
   return (
     <fieldset className={`${styles.root} ${form.picker}`}>
       <legend>{text("Featured wearable, emote or collection")}</legend>
       {value && (
-        <p className={`submit-hangout__hint ${styles.selected}`}>
-          {text("Selected: {asset}", {
-            asset: label ?? selected?.name ?? value,
-          })}{" "}
-          <Button
-            variant="tertiary"
-            size="md"
-            onClick={() => {
-              onChange("");
-              setQuery("");
-              setLabel(null);
-            }}
-          >
-            {text("Remove featured asset")}
-          </Button>
-        </p>
+        <div className={styles.selected}>
+          <div className={styles.selectionHeader}>
+            <p className={textClasses.bodySm}>{text("Selected asset")}</p>
+            <CloseButton
+              variant="plain"
+              aria-label={text("Remove featured asset")}
+              title={text("Remove featured asset")}
+              onClick={() => {
+                onChange("");
+                setQuery("");
+                setPickedAsset(null);
+                searchField.current?.focus();
+              }}
+            />
+          </div>
+          <ShopCard
+            variant="catalogue"
+            name={selectedName}
+            image={selected?.thumbnail ?? undefined}
+            placeholder={<GeneralImage size={48} />}
+            rarity={isRarity(selectedRarity) ? selectedRarity : undefined}
+            aria-label={selectedName}
+          />
+        </div>
       )}
       <InputWebCreatorTools
+        ref={searchField}
         label={text("Search featured items or collections")}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
@@ -139,7 +160,7 @@ export default function FeaturedAssetPicker({
                         className={styles.asset}
                         onClick={() => {
                           onChange(asset.urn);
-                          setLabel(asset.name);
+                          setPickedAsset(asset);
                           setQuery("");
                         }}
                       >

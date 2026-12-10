@@ -2,9 +2,24 @@
   min-width: 0;
 }
 
-/* A saved asset can be shown by its URN before the catalogue read returns. */
 .selected {
-  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dcl-space-8);
+  max-inline-size: 220px;
+  margin-block-end: var(--dcl-space-16);
+}
+
+.selectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dcl-space-8);
+  color: var(--dcl-text-secondary);
+}
+
+.selectionHeader p {
+  margin: 0;
 }
 
 .results {
