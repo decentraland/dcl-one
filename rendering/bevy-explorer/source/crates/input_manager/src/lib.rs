@@ -1440,6 +1440,63 @@ mod tests {
     }
 
     #[test]
+    fn forward_tracks_all_keyboard_bindings_in_either_release_order() {
+        use ButtonState::{Pressed, Released};
+
+        for (first, last) in [
+            (KeyCode::KeyW, KeyCode::KeyG),
+            (KeyCode::KeyG, KeyCode::KeyW),
+        ] {
+            let (mut world, _) = world();
+            let scene = world.register_system(scene_edges_system);
+            let action = CommonInputAction::IaForward;
+            world.resource_mut::<InputMap>().inputs.insert(
+                Action::Scene(action),
+                vec![InputIdentifier::Key(first), InputIdentifier::Key(last)],
+            );
+            assert_eq!(
+                scene_frame(&mut world, scene, &[(first, Pressed, false)]),
+                pressed(action)
+            );
+            assert!(scene_frame(&mut world, scene, &[(last, Pressed, false)]).is_empty());
+            assert!(scene_frame(&mut world, scene, &[(first, Released, false)]).is_empty());
+            assert!(scene_frame(&mut world, scene, &[(last, Pressed, true)]).is_empty());
+            assert_eq!(
+                scene_frame(&mut world, scene, &[(last, Released, false)]),
+                released(action)
+            );
+        }
+
+        let (mut world, _) = world();
+        let scene = world.register_system(scene_edges_system);
+        let action = CommonInputAction::IaForward;
+        let (w, g) = (KeyCode::KeyW, KeyCode::KeyG);
+        world.resource_mut::<InputMap>().inputs.insert(
+            Action::Scene(action),
+            vec![InputIdentifier::Key(w), InputIdentifier::Key(g)],
+        );
+        scene_frame(&mut world, scene, &[(w, Pressed, false)]);
+        assert!(scene_frame(
+            &mut world,
+            scene,
+            &[(g, Pressed, false), (w, Released, false)]
+        )
+        .is_empty());
+        assert_eq!(
+            scene_frame(
+                &mut world,
+                scene,
+                &[(g, Released, false), (w, Pressed, false)]
+            ),
+            [(action, Released), (action, Pressed)]
+        );
+        assert_eq!(
+            scene_frame(&mut world, scene, &[(w, Released, false)]),
+            released(action)
+        );
+    }
+
+    #[test]
     fn forward_stays_pressed_until_the_last_binding_releases() {
         let (mut world, _) = world();
         let scene = world.register_system(scene_edges_system);
