@@ -5,10 +5,17 @@
 // this document (EngineHost "Approach A", no iframe), so the target is just `window`;
 // which window to point at is kept behind here so callers don't care.
 
+import type { SceneLoadingState } from './protocol'
+
 /** Options the host decides for one launch (delivery `host` in the web param table, never a link's). */
 export type LaunchHostOptions = { holdWorld?: boolean; sessionId?: string; campaignAnonUserId?: string }
 
 export type BootUpdate = { ready: boolean; progress: number; step: string | null }
+
+type TelemetrySink = {
+  onSceneLoading: (state: SceneLoadingState) => void
+  onPlayerReady: (ready: boolean) => void
+}
 
 type EngineWindow = Window & {
   engine_console_command?: (line: string) => Promise<string>
@@ -22,13 +29,128 @@ type EngineWindow = Window & {
   __bevyLoadStep?: string | null
   __bevyPanic?: { message: string }
   __rearmCrashWatchdog?: () => void
+  __bevySceneLoading?: SceneLoadingState | null
+  __bevyPlayerReady?: boolean | null
+  __bevyTelemetry?: TelemetrySink
+  __onSceneLoading?: (json: string | SceneLoadingState) => void
+  __onPlayerReady?: (ready: boolean) => void
+}
+
+function normalizeSceneLoading(raw: string | SceneLoadingState): SceneLoadingState | null {
+  try {
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (parsed == null || typeof parsed !== 'object') return null
+    const obj = parsed as Record<string, unknown>
+    return {
+      visible: Boolean(obj.visible),
+      realmConnected: Boolean(obj.realmConnected),
+      title: typeof obj.title === 'string' ? obj.title : '',
+      pendingAssets: typeof obj.pendingAssets === 'number' ? obj.pendingAssets : null
+    }
+  } catch {
+    return null
+  }
 }
 
 export class EngineRpc {
   private win: EngineWindow | null = null
+  private readonly sceneLoadingListeners = new Set<(state: SceneLoadingState) => void>()
+  private readonly playerReadyListeners = new Set<(ready: boolean) => void>()
+  private telemetrySink: TelemetrySink | null = null
+  private installedSceneLoading: ((json: string | SceneLoadingState) => void) | null = null
+  private installedPlayerReady: ((ready: boolean) => void) | null = null
 
   setWindow(win: Window | null): void {
+    const prev = this.win
+    if (prev != null) {
+      if (this.telemetrySink != null && prev.__bevyTelemetry === this.telemetrySink) {
+        delete prev.__bevyTelemetry
+      }
+      if (this.installedSceneLoading != null && prev.__onSceneLoading === this.installedSceneLoading) {
+        delete prev.__onSceneLoading
+      }
+      if (this.installedPlayerReady != null && prev.__onPlayerReady === this.installedPlayerReady) {
+        delete prev.__onPlayerReady
+      }
+    }
+    this.telemetrySink = null
+    this.installedSceneLoading = null
+    this.installedPlayerReady = null
+
     this.win = win as EngineWindow | null
+    if (this.win == null) return
+
+    const target = this.win
+    const sink: TelemetrySink = {
+      onSceneLoading: (state) => {
+        this.sceneLoadingListeners.forEach((fn) => fn(state))
+      },
+      onPlayerReady: (ready) => {
+        this.playerReadyListeners.forEach((fn) => fn(ready))
+      }
+    }
+    this.telemetrySink = sink
+    target.__bevyTelemetry = sink
+
+    // Install compatible window callbacks if boot.js hasn't loaded yet (or in tests without boot.js);
+    // boot.js forwards to the same window.__bevyTelemetry sink if it runs afterwards.
+    if (typeof target.__onSceneLoading !== 'function') {
+      const handler = (raw: string | SceneLoadingState): void => {
+        const state = normalizeSceneLoading(raw)
+        if (state == null) return
+        target.__bevySceneLoading = state
+        target.__bevyTelemetry?.onSceneLoading(state)
+      }
+      this.installedSceneLoading = handler
+      target.__onSceneLoading = handler
+    }
+    if (typeof target.__onPlayerReady !== 'function') {
+      const handler = (ready: boolean): void => {
+        const value = Boolean(ready)
+        target.__bevyPlayerReady = value
+        target.__bevyTelemetry?.onPlayerReady(value)
+      }
+      this.installedPlayerReady = handler
+      target.__onPlayerReady = handler
+    }
+
+    if (target.__bevySceneLoading != null) {
+      const stashed = target.__bevySceneLoading
+      this.sceneLoadingListeners.forEach((fn) => fn(stashed))
+    }
+    if (typeof target.__bevyPlayerReady === 'boolean') {
+      const stashed = target.__bevyPlayerReady
+      this.playerReadyListeners.forEach((fn) => fn(stashed))
+    }
+  }
+
+  /** Subscribe to direct engine→page SceneLoadingUi pushes (`window.__onSceneLoading`). */
+  onSceneLoading(fn: (state: SceneLoadingState) => void): () => void {
+    this.sceneLoadingListeners.add(fn)
+    if (this.win?.__bevySceneLoading != null) {
+      fn(this.win.__bevySceneLoading)
+    }
+    return () => {
+      this.sceneLoadingListeners.delete(fn)
+    }
+  }
+
+  /** Subscribe to direct engine→page player-ready pushes (`window.__onPlayerReady`). */
+  onPlayerReady(fn: (ready: boolean) => void): () => void {
+    this.playerReadyListeners.add(fn)
+    if (typeof this.win?.__bevyPlayerReady === 'boolean') {
+      fn(this.win.__bevyPlayerReady)
+    }
+    return () => {
+      this.playerReadyListeners.delete(fn)
+    }
+  }
+
+  /** Clear cached direct telemetry on logout so a subsequent session never replays stale state. */
+  clearTelemetry(): void {
+    if (this.win == null) return
+    this.win.__bevySceneLoading = null
+    this.win.__bevyPlayerReady = null
   }
 
   /** True once the WASM is compiled + GPU cache warm (manualParams mode) — ready to be launched. */

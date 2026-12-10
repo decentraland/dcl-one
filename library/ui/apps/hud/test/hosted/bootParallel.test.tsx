@@ -79,7 +79,7 @@ describe('Tier 1 web boot parallelism in useEngineSession', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('1.6: surfaces RealmErrorModal when the hoisted checkRealm returns 404', async () => {
+  it('1.6: re-probes on sign-in and surfaces RealmErrorModal when checkRealm returns 404', async () => {
     history.replaceState(null, '', '/?realm=https://missing-world.test')
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
@@ -97,7 +97,30 @@ describe('Tier 1 web boot parallelism in useEngineSession', () => {
     await waitFor(() => expect(h.session().fatalError).toMatchObject({ source: 'realm' }))
     expect(h.session().fatalError?.message).toContain("doesn't exist")
     expect(driver.launched).toHaveLength(0)
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    // Non-ok prefetches are re-probed once at sign-in so transient mount-time failures are not fatal.
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('1.6: recovers when a hoisted mount-time checkRealm transiently fails and succeeds at sign-in', async () => {
+    history.replaceState(null, '', '/?realm=https://flaky-world.test')
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('transient timeout'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ healthy: true }), { status: 200 }))
+
+    const driver = new BootTestDriver()
+    const h = renderSession(undefined, driver)
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+
+    act(() => driver.pushBoot({ ready: true, progress: 100, step: null }))
+    await waitFor(() => expect(h.session().login.status).not.toBe('loading'))
+    act(() => h.session().login.exploreAsGuest())
+
+    await waitFor(() => expect(driver.launched).toHaveLength(1))
+    expect(driver.launched[0]?.realm).toBe('https://flaky-world.test')
+    expect(h.session().fatalError).toBeNull()
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
   })
 
   it('1.9: collapses initial arrival reveal hold while honoring renderBusy, and keeps debounce for mid-session crossings', async () => {

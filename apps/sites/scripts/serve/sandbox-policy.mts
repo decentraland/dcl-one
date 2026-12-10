@@ -9,7 +9,11 @@ export const SANDBOX_POLICY =
   "connect-src http: https: ws: wss: data: blob:";
 
 export function setSandboxPolicyHeader(res: ServerResponse, filePath: string): void {
-  if (path.basename(filePath) === "sandbox_worker.bundle.js") {
+  const base = path.basename(filePath);
+  if (base === "sandbox_worker.bundle.js") {
     res.setHeader("Content-Security-Policy", SANDBOX_POLICY);
+  } else if (base === "headless.html" && path.basename(path.dirname(filePath)) === "engine") {
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("Document-Isolation-Policy", "isolate-and-credentialless");
   }
 }

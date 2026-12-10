@@ -347,20 +347,18 @@ fn parse_auth_identity(payload: &str) -> Result<(Address, EphemeralKey, Vec<Chai
     Ok(parts)
 }
 
-/// Fetch the profile, retrying on failure. Ok(None) means the user has no profile (or
-/// `default_on_error` was set); a persistent failure must otherwise fail the login rather
-/// than fall back to a default profile, or we would deploy the default over the user's
-/// existing server-side profile. If the realm endpoints have not resolved yet at boot, we wait
-/// cleanly on `IpfsIo`'s realm-config watch channel (with a bounded timeout) instead of failing
-/// attempt 0 and sleeping a fixed 2 seconds. Errors carry the PROFILE_FETCH_FAILED prefix so UIs
-/// can offer retrying with `default_on_error`.
+/// Fetch the profile, retrying on failure. Ok(None) means the user has no profile; a persistent
+/// failure must fail the login rather than fall back to a default profile, or we would deploy the
+/// default over the user's existing server-side profile. If the realm endpoints have not resolved
+/// yet at boot, we wait cleanly on `IpfsIo`'s realm-config watch channel (with a bounded timeout)
+/// instead of failing attempt 0 and sleeping a fixed 2 seconds. Errors carry the
+/// PROFILE_FETCH_FAILED prefix so UIs can offer retrying with `default_on_error`.
 async fn get_profile_with_retry(
     address: Address,
     ipfs: std::sync::Arc<IpfsIo>,
 ) -> Result<Option<UserProfile>, String> {
     get_profile_with_retry_inner(
         &ipfs,
-        default_on_error,
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(2),
         || get_remote_profile(address, ipfs.clone()),
@@ -370,7 +368,6 @@ async fn get_profile_with_retry(
 
 async fn get_profile_with_retry_inner<F, Fut>(
     ipfs: &IpfsIo,
-    default_on_error: bool,
     realm_wait_timeout: std::time::Duration,
     retry_delay: std::time::Duration,
     mut fetch: F,
@@ -1273,7 +1270,6 @@ mod tests {
 
         let result = async_std::task::block_on(get_profile_with_retry_inner(
             &ipfs,
-            false,
             std::time::Duration::from_secs(2),
             std::time::Duration::from_secs(5),
             move || {
@@ -1323,7 +1319,6 @@ mod tests {
 
         let result = async_std::task::block_on(get_profile_with_retry_inner(
             &ipfs,
-            false,
             std::time::Duration::from_millis(30),
             std::time::Duration::from_secs(5),
             move || {

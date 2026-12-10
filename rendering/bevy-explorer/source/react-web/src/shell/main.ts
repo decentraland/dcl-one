@@ -177,12 +177,13 @@ addEventListener('message', async (e: MessageEvent) => {
 })
 
 // The service worker gives app.html its isolation header and strips the host's COEP from this
-// page (deploy/web/service_worker.js). When the server already delivered this page unisolated
-// (no COEP on the shell, Document-Isolation-Policy on app.html, and CSP on sandbox_worker.bundle.js),
-// mount app.html immediately and register the worker in the background without a cold reload.
-// When this page IS cross-origin isolated (a legacy host's COEP or an earlier version's worker),
-// reload ONCE when the current worker is active; the flag stops a broken worker from
-// reload-looping. Until then the app is not mounted.
+// page (deploy/web/service_worker.js). On warm visits (SW already controlling and shell not
+// isolated) mount app.html immediately. On cold visits without SW control, probe `HEAD app.html`
+// in parallel with SW registration: if the server itself sends `Document-Isolation-Policy:
+// isolate-and-credentialless` on app.html, mount immediately without a cold SW reload; on static
+// hosts that rely on the SW to inject DIP, do NOT mount app.html unisolated — wait for the SW to
+// activate and reload ONCE. When this page IS cross-origin isolated (legacy COEP host), also wait
+// for SW activation and reload ONCE; the flag stops a broken worker from reload-looping.
 const FLAG = 'coi_sw_reloaded'
 if (outOfScope) {
   // leaving for the in-scope url
@@ -192,15 +193,33 @@ if (outOfScope) {
 } else if (!('serviceWorker' in navigator)) {
   start()
 } else {
-  const ready = !crossOriginIsolated
-  if (ready) {
+  const swControls = navigator.serviceWorker.controller != null
+  const immediateReady = swControls && !crossOriginIsolated
+  if (immediateReady) {
     sessionStorage.removeItem(FLAG)
     mount()
   }
+  const serverIsolatesApp: Promise<boolean> =
+    !immediateReady && !crossOriginIsolated
+      ? fetch('app.html', { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(3000) })
+          .then((res) =>
+            (res.headers.get('document-isolation-policy') ?? '')
+              .toLowerCase()
+              .includes('isolate-and-credentialless')
+          )
+          .catch(() => false)
+      : Promise.resolve(false)
+  let mounted = immediateReady
+  void serverIsolatesApp.then((isolated) => {
+    if (!isolated || mounted) return
+    mounted = true
+    sessionStorage.removeItem(FLAG)
+    mount()
+  })
   navigator.serviceWorker
     .register('service_worker.js')
     .then(async (reg) => {
-      if (ready) return
+      if (mounted || (await serverIsolatesApp)) return
       // registering again doesn't check for a newer worker than an earlier version's
       await reg.update().catch(() => {})
       const reloadOnce = (): void => {

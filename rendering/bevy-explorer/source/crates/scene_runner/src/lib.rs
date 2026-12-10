@@ -905,12 +905,6 @@ impl ContainingScene<'_, '_> {
             .collect()
     }
 
-    pub(crate) fn is_super_user_portable(&self, hash: &str) -> bool {
-        self.portable_scenes
-            .get(hash)
-            .is_some_and(|source| source.super_user)
-    }
-
     // the parcel at the entity's position, plus any global scenes
     pub fn get(&self, ent: Entity) -> HashSet<Entity> {
         self.transforms

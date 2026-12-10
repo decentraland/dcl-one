@@ -98,6 +98,7 @@ impl Plugin for SceneLifecyclePlugin {
         app.add_event::<RuntimeAnalytics>();
         app.init_resource::<CurrentImposterScene>();
         app.init_resource::<CurrentSceneLoading>();
+        app.init_resource::<StartupScenesLoading>();
         app.init_resource::<LiveScenes>();
         app.init_resource::<RequiredScenes>();
         app.init_resource::<ScenePointers>();
@@ -2130,6 +2131,13 @@ pub struct CurrentImposterScene(pub Option<(PointerResult, bool)>);
 #[derive(Resource, Default)]
 pub struct CurrentSceneLoading(pub bool);
 
+/// Whether any required startup scene (`bridge-scene`, `movement-scene`) is still resolving or
+/// loading. `handle_out_of_world` waits for this to clear so fast/cached parcels never reveal the
+/// player before locomotion and HUD bridge scenes are ready, while `current_scene` still spawns
+/// and loads concurrently with startup scenes.
+#[derive(Resource, Default)]
+pub struct StartupScenesLoading(pub bool);
+
 /// How many scenes beyond the player's own, portables, system scenes and the imposter-bake scene
 /// may be loading at once.
 /// The next one spawns when one of them is ready, so the scenes in range come in waves, nearest
@@ -2171,7 +2179,10 @@ pub fn process_scene_lifecycle(
     pointers: Res<ScenePointers>,
     imposter_scene: Res<CurrentImposterScene>,
     preview_mode: Res<PreviewMode>,
-    mut current_scene_loading_res: ResMut<CurrentSceneLoading>,
+    (mut current_scene_loading_res, mut startup_scenes_loading_res): (
+        ResMut<CurrentSceneLoading>,
+        ResMut<StartupScenesLoading>,
+    ),
     (startup_scenes, world_hold): (Option<Res<StartupScenes>>, Option<Res<WorldHold>>),
     bans: SceneBanGate,
     time: Res<Time>,
@@ -2415,6 +2426,7 @@ pub fn process_scene_lifecycle(
     // publish for imposter loading: defer while the current scene is loading
     // (same condition the lifecycle uses above) or while the startup set is
     current_scene_loading_res.0 = defer_to_current_scene || startup_loading;
+    startup_scenes_loading_res.0 = startup_loading;
 
     if live_scenes.block_new_scenes {
         return;

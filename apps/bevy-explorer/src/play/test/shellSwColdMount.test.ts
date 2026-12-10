@@ -33,8 +33,12 @@ function stubServiceWorker(reg: Partial<ServiceWorkerRegistration>, controller: 
 }
 
 describe('shell service worker cold-visit mount (Sites /play)', () => {
-  it('mounts app.html immediately on cold visit when !crossOriginIsolated without reloading, and registers SW in background', async () => {
+  it('mounts app.html immediately on cold visit when HEAD app.html sends Document-Isolation-Policy, and registers SW in background', async () => {
     vi.stubGlobal('crossOriginIsolated', false)
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(null, { status: 200, headers: { 'Document-Isolation-Policy': 'isolate-and-credentialless' } })
+    )
+    vi.stubGlobal('fetch', fetchSpy)
     const pending = Object.assign(new EventTarget(), { state: 'installing' }) as unknown as ServiceWorker
     const register = stubServiceWorker({ installing: pending }, null)
 
@@ -42,8 +46,34 @@ describe('shell service worker cold-visit mount (Sites /play)', () => {
     mountPlayShell()
 
     await vi.waitFor(() => expect(document.querySelector('iframe')).not.toBeNull())
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.any(URL),
+      expect.objectContaining({ method: 'HEAD', cache: 'no-store', signal: expect.any(AbortSignal) })
+    )
     expect(register).toHaveBeenCalledTimes(1)
     expect(page.reload).not.toHaveBeenCalled()
+  })
+
+  it('waits for SW activation and reloads once on cold visit when server does not send Document-Isolation-Policy', async () => {
+    vi.stubGlobal('crossOriginIsolated', false)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 200 })))
+    const pending = Object.assign(new EventTarget(), { state: 'installing' }) as unknown as ServiceWorker
+    const addListener = vi.spyOn(pending, 'addEventListener')
+    stubServiceWorker({ installing: pending }, null)
+
+    const { mountPlayShell } = await import('../shell/mount')
+    mountPlayShell()
+
+    await vi.waitFor(() => expect(addListener).toHaveBeenCalledWith('statechange', expect.any(Function)))
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(page.reload).not.toHaveBeenCalled()
+
+    ;(pending as unknown as { state: string }).state = 'activated'
+    pending.dispatchEvent(new Event('statechange'))
+
+    await vi.waitFor(() => expect(page.reload).toHaveBeenCalledTimes(1))
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(sessionStorage.getItem('coi_sw_reloaded')).toBe('true')
   })
 
   it('waits for SW activation and reloads once when shell is crossOriginIsolated (legacy host)', async () => {

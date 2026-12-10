@@ -80,7 +80,7 @@ export function warmupSandboxRuntime({ sceneJs = false } = {}) {
  *           sceneJs?: boolean }} engine
  *   `sceneJs`: run javascript scenes in the worker's own engine, not the interpreter guest (the
  *   host page's `sceneJs` switch, which it puts to the user first)
- * @returns {{ spawn: () => Promise<void>, terminate: (sceneId: bigint) => void, warmup: () => void }}
+ * @returns {{ spawn: () => Promise<void>, terminate: (sceneId: bigint) => void }}
  */
 export function createSandboxHost({
   compiledModule, sharedMemory, bridgeSession, onWorkerCrash, onScenePolicyMissing, role, sceneJs,
@@ -168,10 +168,6 @@ export function createSandboxHost({
         forceTerminate(sceneId);
       }, KILL_GRACE_MS);
     }, KILL_GRACE_MS);
-  };
-
-  const warmup = () => {
-    warmupSandboxRuntime({ sceneJs });
   };
 
   // The worker runs its scene on the scene runtime, in that runtime's own memory, and relays it
@@ -318,5 +314,5 @@ export function createSandboxHost({
     });
   };
 
-  return { spawn: spawnAndInit, terminate, warmup };
+  return { spawn: spawnAndInit, terminate };
 }

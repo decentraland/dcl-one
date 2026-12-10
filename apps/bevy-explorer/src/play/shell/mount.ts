@@ -366,15 +366,34 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
   } else if (!('serviceWorker' in navigator)) {
     start()
   } else {
-    const ready = !crossOriginIsolated
-    if (ready) {
+    const swControls = navigator.serviceWorker.controller != null
+    const immediateReady = swControls && !crossOriginIsolated
+    if (immediateReady) {
       sessionStorage.removeItem(FLAG)
       mount()
     }
+    const appHtmlUrl = new URL('app.html', PAGE_DIR)
+    const serverIsolatesApp: Promise<boolean> =
+      !immediateReady && !crossOriginIsolated
+        ? fetch(appHtmlUrl, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(3000) })
+            .then((res) =>
+              (res.headers.get('document-isolation-policy') ?? '')
+                .toLowerCase()
+                .includes('isolate-and-credentialless')
+            )
+            .catch(() => false)
+        : Promise.resolve(false)
+    let mounted = immediateReady
+    void serverIsolatesApp.then((isolated) => {
+      if (!isolated || mounted) return
+      mounted = true
+      sessionStorage.removeItem(FLAG)
+      mount()
+    })
     navigator.serviceWorker
       .register(new URL('service_worker.js', PAGE_DIR))
       .then(async (reg) => {
-        if (ready) return
+        if (mounted || (await serverIsolatesApp)) return
         // registering again doesn't check for a newer worker than an earlier version's
         await reg.update().catch(() => {})
         const reloadOnce = (): void => {

@@ -218,6 +218,16 @@ extern "C" {
     /// page is not fullscreen or the HUD closes a surface the engine cannot see (the debug panel).
     #[wasm_bindgen(js_name = "__bevyExitFullscreen")]
     fn page_exit_fullscreen();
+
+    /// Direct engine→page `SceneLoadingUi` snapshot (JSON), bypassing `bridge-scene` so world
+    /// reveal never stalls behind bridge startup.
+    #[wasm_bindgen(js_name = "__onSceneLoading")]
+    fn on_scene_loading(json: &str);
+
+    /// Direct engine→page player-ready state (`wallet.address().is_some()` with a live
+    /// `PrimaryUser`), bypassing `bridge-scene` and matching its logout reset semantics.
+    #[wasm_bindgen(js_name = "__onPlayerReady")]
+    fn on_player_ready(ready: bool);
 }
 
 /// The page function [`perf_panic`] calls, looked up before calling it from a panic hook.
@@ -668,6 +678,12 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
         // apart from the frames and may close the debug panel before the next, and then its
         // Cancel would leave fullscreen too
         .add_systems(Update, exit_fullscreen.in_set(SceneSets::PostLoop))
+        .add_systems(
+            PostUpdate,
+            (push_scene_loading_to_page, push_player_ready_to_page)
+                .chain()
+                .after(common::sets::PostUpdateSets::LoadingUi),
+        )
         .add_systems(Last, engine_heartbeat_system);
     if perf_output::stream::started() {
         app.add_systems(Update, perf_stream_drain)
@@ -870,6 +886,61 @@ fn update_text_focus(priorities: Res<InputPriorities>, mut prev: Local<bool>, _j
     if focused != *prev {
         *prev = focused;
         set_engine_text_focus(focused);
+    }
+}
+
+/// Pushes `CurrentSceneLoadingUi` changes straight to the page (`window.__onSceneLoading`),
+/// bypassing `bridge-scene` so world reveal never stalls behind bridge startup.
+/// Resets its deduplication cache whenever `CurrentPlayerReady` changes (logout, re-login, or
+/// account switch) or `WorldHold` is released (leaving Lobby/Terms) so the page always receives a
+/// fresh snapshot after clearing client-side telemetry even if `CurrentSceneLoadingUi` is unchanged.
+/// `boot.js` defines `__onSceneLoading` before startup and `bevy::web_worker` installs its
+/// engine-worker relay unconditionally.
+fn push_scene_loading_to_page(
+    state: Res<system_ui::oow::CurrentSceneLoadingUi>,
+    ready: Res<system_ui::oow::CurrentPlayerReady>,
+    world_hold: Option<Res<common::structs::WorldHold>>,
+    mut was_held: Local<bool>,
+    mut last: Local<Option<system_bridge::SceneLoadingUi>>,
+    _js: JsThread,
+) {
+    let held = world_hold.is_some();
+    if ready.is_changed() || (*was_held && !held) {
+        *last = None;
+    }
+    *was_held = held;
+    let Some(current) = state.0.as_ref() else {
+        return;
+    };
+    if last.as_ref() == Some(current) {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(current) {
+        on_scene_loading(&json);
+        *last = Some(current.clone());
+    }
+}
+
+/// Pushes `CurrentPlayerReady` changes straight to the page (`window.__onPlayerReady`),
+/// matching `bridge-scene/src/domains/session.ts` semantics including logout reset and
+/// in-place account switches. `boot.js` defines `__onPlayerReady` before startup and
+/// `bevy::web_worker` installs its engine-worker relay unconditionally.
+fn push_player_ready_to_page(
+    ready: Res<system_ui::oow::CurrentPlayerReady>,
+    mut last: Local<Option<system_ui::oow::CurrentPlayerReady>>,
+    _js: JsThread,
+) {
+    if last.as_ref() == Some(&*ready) {
+        return;
+    }
+    let prev_ready = last.as_ref().is_some_and(|prev| prev.0.is_some());
+    let next_ready = ready.0.is_some();
+    *last = Some(ready.clone());
+    if prev_ready && next_ready {
+        on_player_ready(false);
+        on_player_ready(true);
+    } else {
+        on_player_ready(next_ready);
     }
 }
 

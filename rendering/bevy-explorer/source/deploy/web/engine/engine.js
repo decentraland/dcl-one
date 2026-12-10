@@ -16,7 +16,7 @@ let renderPreparePromise = null;
 export function prepareRender() {
   if (renderPreparePromise) return renderPreparePromise;
   window.setLoadingStepActive?.("gpu");
-  renderPreparePromise = new Promise((resolve, reject) => {
+  const promise = new Promise((resolve, reject) => {
     window.__gpuCacheReady = () => {
       window.setLoadingStepCompleted?.("gpu");
       resolve();
@@ -24,9 +24,12 @@ export function prepareRender() {
     try {
       engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl);
     } catch (e) {
-      renderPreparePromise = null;
       reject(e);
     }
+  });
+  renderPreparePromise = promise;
+  promise.catch(() => {
+    if (renderPreparePromise === promise) renderPreparePromise = null;
   });
   return renderPreparePromise;
 }
@@ -249,7 +252,7 @@ export async function initEngine() {
   // Start manifest.json in parallel with webgpu_build_bg.wasm so WASM download starts immediately
   // without stalling a full RTT behind manifest.json.
   const expectedWasmSizePromise = fetch(`${publicUrl}/pkg/manifest.json`)
-    .then((r) => (r.ok ? r.json() : null))
+    .then((r) => (r.ok ? r.json() : (r.body?.cancel().then(() => null, () => null) ?? null)))
     .then((manifest) => (typeof manifest?.wasmSize === "number" ? manifest.wasmSize : null))
     .catch((e) => {
       console.warn("Could not load manifest.json, progress may not be accurate", e);
@@ -318,7 +321,6 @@ export async function initEngine() {
       window.__onScenePolicyMissing?.(message);
     },
   });
-  sandboxes.warmup();
   window.terminate_sandbox = sandboxes.terminate;
   window.spawn_and_init_sandbox = sandboxes.spawn;
 
@@ -331,6 +333,8 @@ export async function initEngine() {
     );
     setLoadingStepCompleted('init');
   });
+  // Guard against unhandled rejection if a synchronous worker spawn below throws before Promise.all.
+  initTask.catch(() => {});
 
   setLoadingStepActive('workers');
   setLoadingStepProgress('workers', 0);

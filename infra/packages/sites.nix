@@ -125,9 +125,9 @@ let
       mkdir -p "$out/src/data"
       cp -r build "$out/build"
       cp package.json "$out/package.json"
-      # The server entry (scripts/serve/main.mts) and the one module it imports.
+      # The server entry (scripts/serve/main.mts) and the modules it imports.
       mkdir -p "$out/scripts/serve"
-      cp scripts/serve/main.mts scripts/serve/content-etag.mts "$out/scripts/serve/"
+      cp scripts/serve/main.mts scripts/serve/content-etag.mts scripts/serve/sandbox-policy.mts "$out/scripts/serve/"
       ln -s ${runtimeDeps}/node_modules "$out/node_modules"
       cp -r src/data/fixtures "$out/src/data/fixtures"
       test -s "$out/build/server/index.js"
@@ -206,6 +206,7 @@ in runCommand "foundation-sites${settlementSuffix}-${version}" {
     --chdir "$out"
   test -s "$out/build/server/index.js"
   test -s "$out/scripts/serve/main.mts"
+  test -s "$out/scripts/serve/sandbox-policy.mts"
   test -s "$out/build/client/play/sites-play.json"
   test -s "$out/build/client/avatar-preview/index.html"
   test -s "$out/build/client/ui-gallery/index.html"

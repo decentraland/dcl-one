@@ -707,6 +707,7 @@ fn startup_scenes_rank_strictly_ahead_of_current_scene_neighbors_and_imposters()
     world.init_resource::<ScenePointers>();
     world.init_resource::<PortableScenes>();
     world.init_resource::<LiveScenes>();
+    world.insert_resource(StartupScenesLoading(true));
     world.insert_resource(StartupScenes {
         scenes: vec![
             StartupScene {
@@ -808,6 +809,39 @@ fn startup_scenes_rank_strictly_ahead_of_current_scene_neighbors_and_imposters()
     assert!(movement_prio < current_prio);
     assert!(current_prio < neighbor_prio);
     assert!(neighbor_prio < LoadPriority::OTHER);
+
+    // Once startup scenes settle (`StartupScenesLoading(false)`), startup scenes fall back to
+    // `TOP` equal to the player's own scene so they never outrank later mid-session teleports.
+    world.resource_mut::<StartupScenesLoading>().0 = false;
+    world.run_system_once(publish_download_priorities).unwrap();
+
+    let ipfs = world.resource::<IpfsResource>();
+    assert_eq!(ipfs.scene_priority("bridge-hash"), Some(LoadPriority::TOP));
+    assert_eq!(
+        ipfs.scene_priority("movement-hash"),
+        Some(LoadPriority::TOP)
+    );
+    assert_eq!(ipfs.scene_priority("flagged-hash"), Some(LoadPriority::TOP));
+    assert_eq!(ipfs.scene_priority("current-hash"), Some(LoadPriority::TOP));
+    assert!(LoadPriority::TOP < ipfs.scene_priority("neighbor-hash").unwrap());
+
+    // Spawning a new super-user portable after startup settles registers at `SCENE_PENDING`, not `STARTUP`.
+    world.resource_mut::<PortableScenes>().insert(
+        "late-super-hash".to_owned(),
+        crate::initialize_scene::PortableSource::new(
+            "late-super-hash".to_owned(),
+            None,
+            None,
+            true,
+        ),
+    );
+    world.spawn(SceneHash("late-super-hash".to_owned()));
+    assert_eq!(
+        world
+            .resource::<IpfsResource>()
+            .scene_priority("late-super-hash"),
+        Some(LoadPriority::SCENE_PENDING)
+    );
 }
 
 /// The publisher's per-frame work at a busy plaza: 20 scenes in range, 50 avatars with 10

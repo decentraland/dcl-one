@@ -10,7 +10,7 @@ use common::{
 use ipfs::IpfsResource;
 
 use crate::{
-    initialize_scene::{PortableScenes, SceneHash, SuperUserScene},
+    initialize_scene::{PortableScenes, SceneHash, StartupScenesLoading, SuperUserScene},
     renderer_context::RendererSceneContext,
     scene_lod::SceneLod,
     ContainingScene,
@@ -19,16 +19,22 @@ use crate::{
 use ipfs::partition::{avatar_key, keyed};
 pub use ipfs::partition::{Partition, PartitionedDownloads, PartitionedEmoteDownloads};
 
-/// Whether a scene belongs to the startup set (super-user/system scenes or non-flagged startup
-/// portables such as the movement controller). Startup scenes outrank the player's target scene
-/// in `PriorityGate` (`LoadPriority::STARTUP` < `LoadPriority::TOP`) so their downloads win
-/// bandwidth contention while running concurrently with `current_scene`.
+/// Whether a scene should rank in `Tier::Startup` (`LoadPriority::STARTUP`): only while
+/// `StartupScenesLoading` is active, and only for super-user/system scenes or non-flagged
+/// startup portables (such as the movement controller). Startup scenes outrank the player's
+/// target scene in `PriorityGate` (`LoadPriority::STARTUP` < `LoadPriority::TOP`) so their
+/// downloads win bandwidth contention while running concurrently with `current_scene`; once
+/// `StartupScenesLoading` clears, they fall back to `Tier::Active` (`LoadPriority::TOP`).
 pub(crate) fn is_startup_scene(
     hash: &str,
     is_super: bool,
     is_super_portable: bool,
     startup_scenes: Option<&StartupScenes>,
+    startup_loading: Option<&StartupScenesLoading>,
 ) -> bool {
+    if !startup_loading.is_some_and(|loading| loading.0) {
+        return false;
+    }
     is_super
         || is_super_portable
         || startup_scenes.is_some_and(|startup| {
@@ -39,10 +45,10 @@ pub(crate) fn is_startup_scene(
         })
 }
 
-/// `SceneHash` hook: the scene root appeared, so its hash ranks at `STARTUP` for startup scenes,
-/// else at its partition, or at the bottom of the scene tier until it has one; the publisher
-/// raises the player's scene to the top on its first frame with a download waiting. Without the
-/// ipfs resource (tests) nothing is registered.
+/// `SceneHash` hook: the scene root appeared, so its hash ranks at `STARTUP` for startup scenes
+/// while `StartupScenesLoading` is active, else at its partition, or at the bottom of the scene
+/// tier until it has one; the publisher raises the player's scene to the top on its first frame
+/// with a download waiting. Without the ipfs resource (tests) nothing is registered.
 pub fn register_scene_hash(world: DeferredWorld, context: HookContext) {
     let (Some(ipfs), Some(hash)) = (
         world.get_resource::<IpfsResource>(),
@@ -50,12 +56,18 @@ pub fn register_scene_hash(world: DeferredWorld, context: HookContext) {
     ) else {
         return;
     };
-    let is_super = world.get::<SuperUserScene>(context.entity).is_some();
     let is_super_portable = world
         .get_resource::<PortableScenes>()
         .is_some_and(|portables| portables.get(&hash.0).is_some_and(|s| s.super_user));
     let startup_scenes = world.get_resource::<StartupScenes>();
-    let key = if is_startup_scene(&hash.0, is_super, is_super_portable, startup_scenes) {
+    let startup_loading = world.get_resource::<StartupScenesLoading>();
+    let key = if is_startup_scene(
+        &hash.0,
+        false,
+        is_super_portable,
+        startup_scenes,
+        startup_loading,
+    ) {
         LoadPriority::STARTUP
     } else {
         world
@@ -156,7 +168,9 @@ pub fn update_scene_partitions(
 }
 
 /// This frame's download priority of every registered hash, written into the ipfs request
-/// slots in place: the player's own body, wearables and emotes first; then the player's scenes,
+/// slots in place: the player's own body, wearables and emotes first; then startup scenes
+/// (system/super-user scenes and non-flagged startup portables) while `StartupScenesLoading`
+/// is active; then the player's scenes (including startup scenes once startup settles),
 /// even before they have a context and while the player is still out of world arriving in one;
 /// then the other avatars' bodies, wearables and emotes, nearest avatar first, a shared one at
 /// the best of its avatars (the player's own, when the player wears or plays it too); then the
@@ -179,6 +193,7 @@ pub fn publish_download_priorities(
     player: Query<Entity, With<PrimaryUser>>,
     containing_scene: ContainingScene,
     startup_scenes: Option<Res<StartupScenes>>,
+    startup_loading: Option<Res<StartupScenesLoading>>,
     ipfs: Res<IpfsResource>,
 ) {
     if !ipfs.reads_download_priorities() {
@@ -188,12 +203,19 @@ pub fn publish_download_priorities(
         .single()
         .map(|player| containing_scene.get_oow(player))
         .unwrap_or_default();
+    let super_portables = startup_loading
+        .as_deref()
+        .is_some_and(|loading| loading.0)
+        .then(|| containing_scene.get_portables(true));
     let scene_keys = scenes.iter().map(|(entity, hash, partition, is_super)| {
         let key = if is_startup_scene(
             &hash.0,
             is_super,
-            containing_scene.is_super_user_portable(&hash.0),
+            super_portables
+                .as_ref()
+                .is_some_and(|portables| portables.contains(&entity)),
             startup_scenes.as_deref(),
+            startup_loading.as_deref(),
         ) {
             LoadPriority::STARTUP
         } else if active.contains(&entity) {

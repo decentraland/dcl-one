@@ -67,7 +67,7 @@ test('spawn and warmup fetch runtime artifacts in parallel and honor sceneJs', {
   const prevFetch = globalThis.fetch
   const prevWorker = globalThis.Worker
   try {
-    // 1) sceneJs: true skips js_guest.wasm and pkg-rewrite/* in both warmup() and spawn()
+    // 1) sceneJs: true skips js_guest.wasm and pkg-rewrite/* in both warmupSandboxRuntime() and spawn()
     const sceneJsUrls = []
     globalThis.fetch = async (input) => {
       const url = String(input)
@@ -94,7 +94,7 @@ test('spawn and warmup fetch runtime artifacts in parallel and honor sceneJs', {
       sceneJs: true,
       onWorkerCrash: (error) => assert.fail(error),
     })
-    sceneJsHost.warmup()
+    modSceneJs.warmupSandboxRuntime({ sceneJs: true })
     await sceneJsHost.spawn()
     assert.ok(sceneJsUrls.some((u) => u.includes('dcl_scene_wasm_bg.wasm')), 'fetches scene runtime')
     assert.ok(!sceneJsUrls.some((u) => u.includes('js_guest.wasm')), 'skips js_guest.wasm when sceneJs=true')
@@ -117,7 +117,7 @@ test('spawn and warmup fetch runtime artifacts in parallel and honor sceneJs', {
       sceneJs: false,
       onWorkerCrash: (error) => assert.fail(error),
     })
-    parallelHost.warmup()
+    modParallel.warmupSandboxRuntime({ sceneJs: false })
     // Give microtasks a tick for Promise.all to kick off all fetches
     await Promise.resolve()
     assert.ok(startedUrls.some((u) => u.includes('dcl_scene_wasm_bg.wasm')), 'started scene wasm')
@@ -143,7 +143,7 @@ test('spawn and warmup fetch runtime artifacts in parallel and honor sceneJs', {
     await parallelHost.spawn()
     assert.equal(startedUrls.length, countBeforeSpawn, 'spawn reuses warmed runtime fetches')
 
-    // 3) Retry semantics: if warmup() fails on one artifact, its cache clears and spawn() retries cleanly
+    // 3) Retry semantics: if warmupSandboxRuntime() fails on one artifact, its cache clears and spawn() retries cleanly
     let interpreterAttempts = 0
     globalThis.fetch = async (input) => {
       const url = String(input)
@@ -165,7 +165,7 @@ test('spawn and warmup fetch runtime artifacts in parallel and honor sceneJs', {
       sceneJs: false,
       onWorkerCrash: (error) => assert.fail(error),
     })
-    retryHost.warmup()
+    modRetry.warmupSandboxRuntime({ sceneJs: false })
     // Let the failed warmup promise settle and clear the failed cache slot
     await new Promise((r) => setTimeout(r, 20))
     assert.equal(interpreterAttempts, 1, 'warmup attempted interpreter once')

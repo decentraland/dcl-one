@@ -33,6 +33,7 @@ fn setup_lifecycle(world: &mut World) {
     world.init_resource::<CurrentImposterScene>();
     world.init_resource::<PreviewMode>();
     world.init_resource::<CurrentSceneLoading>();
+    world.init_resource::<StartupScenesLoading>();
     world.init_resource::<CurrentRealm>();
     world.init_resource::<SceneList>();
     world.init_resource::<comms::SceneAdmission>();
@@ -1783,11 +1784,17 @@ fn load_scene_json_starts_sdk7_main_js_in_parallel_with_main_crdt() {
 
     let e_sdk7 = app
         .world_mut()
-        .spawn((SceneLoading::SceneEntity, SceneEntityDefinitionHandle(h_sdk7)))
+        .spawn((
+            SceneLoading::SceneEntity,
+            SceneEntityDefinitionHandle(h_sdk7),
+        ))
         .id();
     let e_sdk6 = app
         .world_mut()
-        .spawn((SceneLoading::SceneEntity, SceneEntityDefinitionHandle(h_sdk6)))
+        .spawn((
+            SceneLoading::SceneEntity,
+            SceneEntityDefinitionHandle(h_sdk6),
+        ))
         .id();
 
     // First update transfers `AssetServer::add` handles into `Assets<EntityDefinition>`.

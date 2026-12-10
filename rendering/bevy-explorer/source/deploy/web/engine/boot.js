@@ -106,7 +106,10 @@ window.setLoadingStepActive = (step) => {
   publish()
 }
 window.setLoadingStepProgress = (step, pct) => {
-  if (!completed.has(step)) activeProgress.set(step, pct)
+  if (!completed.has(step)) {
+    const prev = activeProgress.get(step) ?? 0
+    activeProgress.set(step, Math.max(prev, pct))
+  }
   publish()
 }
 window.setLoadingStepCompleted = (step) => {
@@ -366,6 +369,34 @@ window.__setEngineTextFocus = (focused) => {
 window.__setShaderCompiling = (on) => {
   const el = document.getElementById('shader-compiling')
   if (el) el.style.display = on ? 'flex' : 'none'
+}
+
+// ---- direct engine→page reveal telemetry (CALLED BY THE WASM — src/web.rs) -----------------------
+// Mirrors the engine's SceneLoadingUi state and player-ready state straight to the page so world
+// reveal never stalls behind bridge-scene startup. Latest values are stashed on window in case
+// EngineRpc attaches after the first push; EngineRpc installs window.__bevyTelemetry for live updates.
+window.__bevySceneLoading = window.__bevySceneLoading ?? null
+window.__bevyPlayerReady = window.__bevyPlayerReady ?? null
+window.__onSceneLoading = (json) => {
+  try {
+    const raw = typeof json === 'string' ? JSON.parse(json) : json
+    if (raw == null || typeof raw !== 'object') return
+    const state = {
+      visible: Boolean(raw.visible),
+      realmConnected: Boolean(raw.realmConnected),
+      title: typeof raw.title === 'string' ? raw.title : '',
+      pendingAssets: typeof raw.pendingAssets === 'number' ? raw.pendingAssets : null
+    }
+    window.__bevySceneLoading = state
+    window.__bevyTelemetry?.onSceneLoading?.(state)
+  } catch (e) {
+    console.warn('[boot] invalid sceneLoading json', e)
+  }
+}
+window.__onPlayerReady = (ready) => {
+  const value = Boolean(ready)
+  window.__bevyPlayerReady = value
+  window.__bevyTelemetry?.onPlayerReady?.(value)
 }
 
 // ---- keyboard forwarding to the engine -----------------------------------------------------------

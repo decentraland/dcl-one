@@ -49,10 +49,11 @@ pub enum Tier {
     /// player is waiting on, so ahead of the scenes they stand in
     OwnAvatar,
     /// startup scenes (system/super-user scenes and startup portables such as the movement
-    /// controller): ahead of the player's target scene so their animation preloads and UI bridge
-    /// assets win every bandwidth slot without serially blocking target scene spawn
+    /// controller) while startup scenes are still loading: ahead of the player's target scene so
+    /// their animation preloads and UI bridge assets win every bandwidth slot without serially
+    /// blocking target scene spawn; once startup settles they fall back to `Active`
     Startup,
-    /// the scenes the player stands in, and non-startup portables
+    /// the scenes the player stands in, portables, and settled startup scenes
     Active,
     /// the other avatars' bodies, wearables and emotes: all before any other scene, nearest
     /// avatar first

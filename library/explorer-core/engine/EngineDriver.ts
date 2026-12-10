@@ -13,23 +13,36 @@ import { inShell, shellRequest } from '../lib/shell'
 import { newAccountFlags, type LoginDriver, type NewAccountPick } from './driver'
 import type { EngineRpc, LaunchHostOptions } from './engineRpc'
 import { BridgeChannel } from './bridgeChannel'
-import { bridgeChannelName, type PageToScene, type SceneToPage } from './protocol'
+import { bridgeChannelName, type PageToScene, type SceneLoadingState, type SceneToPage } from './protocol'
 
 // Two thirdweb round-trips.
 const CREATE_GUEST_TIMEOUT_MS = 30_000
 
+function sceneLoadingKey(state: SceneLoadingState): string {
+  return `${state.visible ? 1 : 0}|${state.realmConnected ? 1 : 0}|${state.title}|${state.pendingAssets ?? ''}`
+}
+
 export class EngineDriver implements LoginDriver {
   private readonly ch: BridgeChannel
   private readonly listeners = new Set<(msg: SceneToPage) => void>()
+  private readonly offSceneLoading: () => void
+  private readonly offPlayerReady: () => void
+  private directSceneLoading = false
+  private latestDirectSceneLoading: SceneLoadingState | null = null
+  private lastSceneLoadingKey: string | null = null
+  private directPlayerReady = false
+  private playerReadyEmitted = false
 
   constructor(protected readonly rpc: EngineRpc) {
     this.ch = new BridgeChannel(
       bridgeChannelName(),
       (msg) => {
-        this.emit(msg)
+        this.handleBridgeMessage(msg)
       },
       () => this.emit({ kind: 'bridgeUnavailable' })
     )
+    this.offSceneLoading = rpc.onSceneLoading((state) => this.handleDirectSceneLoading(state))
+    this.offPlayerReady = rpc.onPlayerReady((ready) => this.handleDirectPlayerReady(ready))
   }
 
   async getPreviousLogin(): Promise<{ userId: string | null }> {
@@ -80,6 +93,10 @@ export class EngineDriver implements LoginDriver {
   }
 
   async logout(forget?: boolean): Promise<void> {
+    this.playerReadyEmitted = false
+    this.latestDirectSceneLoading = null
+    this.lastSceneLoadingKey = null
+    this.rpc.clearTelemetry()
     await this.rpc.command(forget === true ? '/logout --forget' : '/logout')
   }
 
@@ -106,6 +123,12 @@ export class EngineDriver implements LoginDriver {
   }
 
   send(msg: PageToScene): void {
+    // Leaving Lobby/Terms (`WorldHold`) or switching realms clears the HUD's `sceneLoading`
+    // snapshot, so reset direct dedup to guarantee the destination realm's next snapshot is
+    // forwarded even if it matches the previous `visible: false` state (e.g. empty parcel or retry).
+    if (msg.kind === 'changeRealm' || (msg.kind === 'teleport' && msg.realm != null)) {
+      this.lastSceneLoadingKey = null
+    }
     this.ch.send(msg)
   }
 
@@ -119,10 +142,18 @@ export class EngineDriver implements LoginDriver {
 
   on(fn: (msg: SceneToPage) => void): () => void {
     this.listeners.add(fn)
+    if (this.latestDirectSceneLoading != null) {
+      fn({ kind: 'sceneLoading', state: this.latestDirectSceneLoading })
+    }
+    if (this.directPlayerReady && this.playerReadyEmitted) {
+      fn({ kind: 'event', name: 'playerReady' })
+    }
     return () => this.listeners.delete(fn)
   }
 
   dispose(): void {
+    this.offSceneLoading()
+    this.offPlayerReady()
     this.ch.close()
     this.listeners.clear()
   }
@@ -178,6 +209,37 @@ export class EngineDriver implements LoginDriver {
 
   command(line: string): Promise<string> {
     return this.rpc.command(line)
+  }
+
+  private handleBridgeMessage(msg: SceneToPage): void {
+    // Once direct engine→page telemetry is active, it carries the exact same engine state without
+    // bridge-scene latency; ignore bridge-scene duplicates/stale replays.
+    if (msg.kind === 'sceneLoading' && this.directSceneLoading) return
+    if (msg.kind === 'event' && msg.name === 'playerReady') {
+      if (this.directPlayerReady || this.playerReadyEmitted) return
+      this.playerReadyEmitted = true
+    }
+    this.emit(msg)
+  }
+
+  private handleDirectSceneLoading(state: SceneLoadingState): void {
+    this.directSceneLoading = true
+    this.latestDirectSceneLoading = state
+    const key = sceneLoadingKey(state)
+    if (key === this.lastSceneLoadingKey) return
+    this.lastSceneLoadingKey = key
+    this.emit({ kind: 'sceneLoading', state })
+  }
+
+  private handleDirectPlayerReady(ready: boolean): void {
+    this.directPlayerReady = true
+    if (!ready) {
+      this.playerReadyEmitted = false
+      return
+    }
+    if (this.playerReadyEmitted) return
+    this.playerReadyEmitted = true
+    this.emit({ kind: 'event', name: 'playerReady' })
   }
 
   private emit(msg: SceneToPage): void {

@@ -3242,8 +3242,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // On world-entry, pull the profile (top-bar chip) and notifications (so the unread badge
   // shows immediately, not only after the panel is first opened). Marked fetched once.
+  // Gated on bridgeAnswered alongside playerReady: direct engine telemetry can deliver playerReady
+  // before bridge-scene finishes booting, so wait until the bridge is ready before issuing these
+  // bridge-backed requests (never drop them).
   useEffect(() => {
-    if (!playerReady) return
+    if (!playerReady || !bridgeAnswered) return
     if (!fetchedRef.current.has('getProfile')) {
       fetchedRef.current.add('getProfile')
       driverRef.current?.send({ kind: 'getProfile' })
@@ -3252,7 +3255,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       fetchedRef.current.add('getNotifications')
       driverRef.current?.send({ kind: 'getNotifications' })
     }
-  }, [playerReady])
+  }, [playerReady, bridgeAnswered])
 
   // The host can open commerce in the startup lobby before the usual world-entry profile read.
   // Use the accepted address when the login supplied it, with the engine's own profile as a fallback.
@@ -3274,12 +3277,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for once the account is known, so its closed chats are closed from the first list (the engine
   // never listens to them) and a close made before the profile is not lost.
   useEffect(() => {
-    if (!playerReady || chatAccount == null) return
+    if (!playerReady || !bridgeAnswered || chatAccount == null) return
     if (!fetchedRef.current.has('getCommunityChannels')) {
       fetchedRef.current.add('getCommunityChannels')
       driverRef.current?.send({ kind: 'getCommunityChannels' })
     }
-  }, [playerReady, chatAccount])
+  }, [playerReady, bridgeAnswered, chatAccount])
   const setCommunityClosed = useCallback((id: string, closed: boolean) => {
     setClosedCommunities((prev) => {
       if (prev.has(id) === closed) return prev
@@ -3293,9 +3296,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // What the engine listens to: the open community chats. Sent whenever that set changes.
   const openCommunityIds = useMemo(() => communityConvos.filter((c) => !closedCommunities.has(c.id)).map((c) => c.id).sort().join(','), [communityConvos, closedCommunities])
   useEffect(() => {
-    if (!playerReady) return
+    if (!playerReady || !bridgeAnswered) return
     driverRef.current?.send({ kind: 'setCommunityChannels', ids: openCommunityIds === '' ? [] : openCommunityIds.split(',') })
-  }, [openCommunityIds, playerReady])
+  }, [openCommunityIds, playerReady, bridgeAnswered])
   // The shown community tab follows community chat's state (the private chat room, the server's
   // message router in it), as a DM tab follows its partner's: one watch, while it is shown.
   useEffect(() => {
@@ -4377,6 +4380,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // names its realm (Skip goes home).
   const travelFromLobby = useCallback(
     (dest: Destination): void => {
+      // Clear any stale `visible: false` snapshot emitted while `WorldHold` was active so
+      // `travelResult { ok: true }` cannot prematurely flip `worldReady` before the newly
+      // spawned world scene reports its own loading state.
+      setSceneLoading(null)
       if (dest == null) {
         const home = homeScene()
         const [x, y] = (home?.parcel ?? '0,0').split(',').map(Number)
@@ -4556,7 +4563,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           ? prefetchedRealmCheck.current
           : null
       if (prefetched) prefetchedRealmCheck.current = null
-      ;(prefetched?.promise ?? checkRealm(dest.realm))
+      // Only reuse a prefetched `'ok'` result: a mount-time check competes with the WASM download
+      // and can transiently time out while the user is still on the sign-in screen, so re-probe
+      // freshly at sign-in if the prefetch did not confirm `'ok'`.
+      const resolvedCheck = prefetched
+        ? prefetched.promise.then((res) => (res === 'ok' ? res : checkRealm(dest.realm)))
+        : checkRealm(dest.realm)
+      resolvedCheck
         .then((result) => {
           // signed out meanwhile: the next sign-in checks the realm again
           if (signOuts.current !== signOut) return

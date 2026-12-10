@@ -25,6 +25,7 @@ beforeAll(async () => {
   mkdirSync(join(root, "play/engine"), { recursive: true });
   writeFileSync(join(root, "play/build.js"), GLUE);
   writeFileSync(join(root, "play/engine/sandbox_worker.bundle.js"), GLUE);
+  writeFileSync(join(root, "play/engine/headless.html"), "<!doctype html>");
   utimesSync(join(root, "play/build.js"), new Date(1000), new Date(1000));
   const app = express();
   mkdirSync(join(root, ".well-known"));
@@ -119,5 +120,10 @@ describe("the static handler behind contentEtag", () => {
 
     const other = await fetch(`${origin}/play/build.js`);
     expect(other.headers.get("content-security-policy")).toBeNull();
+
+    const headless = await fetch(`${origin}/play/engine/headless.html`);
+    expect(headless.status).toBe(200);
+    expect(headless.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+    expect(headless.headers.get("document-isolation-policy")).toBe("isolate-and-credentialless");
   });
 });
