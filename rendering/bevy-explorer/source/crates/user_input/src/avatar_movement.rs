@@ -153,20 +153,12 @@ fn update_priority_scene(
     player: Query<&ActivePlayerComponent<AvatarMovement>, With<PrimaryUser>>,
     mut updates: ResMut<SceneUpdates>,
 ) {
-    let scene = player
+    let selected = player
         .single()
         .ok()
-        .map(|active| active.scene())
-        .filter(|&e| e != Entity::PLACEHOLDER);
-
-    match scene {
-        Some(scene) => {
-            updates.priority_scenes.insert("movement_controller", scene);
-        }
-        None => {
-            updates.priority_scenes.remove("movement_controller");
-        }
-    }
+        .map(|active| (active.scene(), active.component.requested_velocity()))
+        .filter(|(scene, _)| *scene != Entity::PLACEHOLDER);
+    updates.set_movement_controller(selected);
 }
 
 // Resolves the active scene's `MovementAnimation.src` against the scene content map

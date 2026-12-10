@@ -5,17 +5,15 @@ use dcl_component::{
     proto_components::sdk::components::PbAvatarMovement, DclReader, FromDclReader,
     SceneComponentId, SceneCrdtTimestamp, SceneEntityId,
 };
-use dcl_types::{interface::CrdtStore, SceneId, SceneResponse, MAX_SCENE_DT};
+use dcl_types::{SceneId, SceneResponse, MAX_SCENE_DT};
 
 use crate::{
     initialize_scene::PortableScenes, renderer_context::SCENE_FIRST_DISPATCH_TICK,
     RendererSceneContext, SceneUpdates,
 };
 
-const MOVEMENT_OWNER: &str = "movement_controller";
-const MAX_STOP_WRITES: usize = 16;
+pub(crate) const MOVEMENT_OWNER: &str = "movement_controller";
 const MAX_STOP_BYTES: usize = 4096;
-const MAX_STOP_CENSUS: usize = 16;
 const MAX_STOP_LOG_MESSAGES: usize = 16;
 const MAX_STOP_LOG_MESSAGE_BYTES: usize = 1024;
 
@@ -95,35 +93,6 @@ pub(crate) fn normal_scene_pass(late: Option<Res<LateMovementStop>>) -> bool {
     late.and_then(|late| late.applying()).is_none()
 }
 
-fn is_small(crdt: &CrdtStore) -> bool {
-    // Bound the walk (including empty maps) as well as payload and ECS writes.
-    if crdt.lww.len() + crdt.go.len() > MAX_STOP_WRITES
-        || crdt
-            .go
-            .values()
-            .any(|state| state.0.len() > MAX_STOP_WRITES)
-    {
-        return false;
-    }
-    let lww = crdt
-        .lww
-        .values()
-        .flat_map(|state| state.last_write.values().map(|entry| entry.data.len()));
-    let go = crdt
-        .go
-        .values()
-        .flat_map(|state| state.0.values())
-        .flat_map(|queue| queue.iter().map(|entry| entry.data.len()));
-    let mut budget = MAX_STOP_BYTES;
-    for (count, bytes) in lww.chain(go).enumerate() {
-        if count == MAX_STOP_WRITES || bytes > budget {
-            return false;
-        }
-        budget -= bytes;
-    }
-    true
-}
-
 fn is_small_fresh_stop(
     response: &SceneResponse,
     previous: SceneCrdtTimestamp,
@@ -132,24 +101,29 @@ fn is_small_fresh_stop(
     let SceneResponse::Ok(census, crdt, runtime, logs, rpc) = response else {
         return false;
     };
-    if census.born.len() + census.died.len() > MAX_STOP_CENSUS
+    if !census.born.is_empty()
+        || !census.died.is_empty()
         || !rpc.is_empty()
+        || !crdt.go.is_empty()
+        || crdt.lww.len() != 1
         || runtime.0 != expected_runtime
         || logs.len() > MAX_STOP_LOG_MESSAGES
         || logs
             .iter()
             .any(|log| log.message.len() > MAX_STOP_LOG_MESSAGE_BYTES)
-        || !is_small(crdt)
     {
         return false;
     }
     let Some(component) = crdt.lww.get(&SceneComponentId::AVATAR_MOVEMENT) else {
         return false;
     };
+    if component.last_write.len() != 1 {
+        return false;
+    }
     let Some(entry) = component.last_write.get(&SceneEntityId::PLAYER) else {
         return false;
     };
-    if !entry.is_some || entry.timestamp <= previous {
+    if !entry.is_some || entry.timestamp <= previous || entry.data.len() > MAX_STOP_BYTES {
         return false;
     }
     PbAvatarMovement::from_reader(&mut DclReader::new(&entry.data)).is_ok_and(|movement| {
@@ -175,6 +149,9 @@ pub(crate) fn run(world: &mut World, schedule: &mut Schedule) {
     };
     let owner = request.scene.0;
     let updates = world.resource::<SceneUpdates>();
+    if updates.moving_controller != Some(owner) {
+        return;
+    }
     let Some(context) = world.get::<RendererSceneContext>(owner) else {
         return;
     };
@@ -255,11 +232,11 @@ mod tests {
     }
 
     #[test]
-    fn normal_ray_anchor_transform_is_allowed_but_unbounded_payload_is_not() {
+    fn a_stop_with_a_second_component_stays_on_the_ordinary_path() {
         use dcl_component::transform_and_parent::DclTransformAndParent;
         let mut reply = response(4.0, 9);
         let SceneResponse::Ok(_, crdt, ..) = &mut reply else {
-            panic!("expected scene tick")
+            panic!("expected scene tick");
         };
         let transform = DclTransformAndParent::from_bevy_transform_and_parent(
             &Transform::IDENTITY,
@@ -270,27 +247,20 @@ mod tests {
         assert!(crdt.try_update(
             SceneComponentId::TRANSFORM,
             CrdtType::LWW_ENT,
-            SceneEntityId {
-                id: 512,
-                generation: 0
-            },
+            SceneEntityId::new(512, 0),
             SceneCrdtTimestamp(1),
-            Some(&mut DclReader::new(&bytes))
+            Some(&mut DclReader::new(&bytes)),
         ));
-        assert!(is_small_fresh_stop(&reply, SceneCrdtTimestamp(8), 4.0));
-        let SceneResponse::Ok(_, crdt, ..) = &mut reply else {
-            panic!("expected scene tick")
+        assert!(!is_small_fresh_stop(&reply, SceneCrdtTimestamp(8), 4.0));
+    }
+
+    #[test]
+    fn a_stop_with_a_scene_birth_stays_on_the_ordinary_path() {
+        let mut reply = response(4.0, 9);
+        let SceneResponse::Ok(census, ..) = &mut reply else {
+            panic!("expected scene tick");
         };
-        assert!(crdt.try_update(
-            SceneComponentId::TRANSFORM,
-            CrdtType::LWW_ENT,
-            SceneEntityId {
-                id: 513,
-                generation: 0
-            },
-            SceneCrdtTimestamp(1),
-            Some(&mut DclReader::new(&vec![0; MAX_STOP_BYTES + 1]))
-        ));
+        census.born.insert(SceneEntityId::new(512, 0));
         assert!(!is_small_fresh_stop(&reply, SceneCrdtTimestamp(8), 4.0));
     }
 
