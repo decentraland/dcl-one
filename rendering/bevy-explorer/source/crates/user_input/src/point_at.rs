@@ -49,7 +49,9 @@ enum PointAtTarget {
     Rejected,
     /// The cursor ray hit something here.
     Hit(Vec3),
-    /// Nothing to point at: the ray hit nothing, or only the player's own avatar.
+    /// The cursor ray hit the player's own avatar, whose collider hides what is behind it.
+    OwnAvatar,
+    /// Nothing to point at: the ray hit nothing.
     Nothing,
 }
 
@@ -71,7 +73,7 @@ fn point_at_target(
         // If the cursor is over UI, the click belongs to that UI — don't hijack it for a
         // point-at gesture.
         PointerTargetType::Ui => PointAtTarget::Rejected,
-        PointerTargetType::Avatar if target.container == player => PointAtTarget::Nothing,
+        PointerTargetType::Avatar if target.container == player => PointAtTarget::OwnAvatar,
         // Pointing at a player avatar from up close looks bad — the arm has to bend around them.
         // Bail rather than produce that.
         PointerTargetType::Avatar
@@ -155,13 +157,8 @@ fn capture_point_at(
         ) {
             PointAtTarget::Rejected => return,
             PointAtTarget::Hit(at) => (Some(at), false),
-            PointAtTarget::Nothing => (
-                None,
-                world_target
-                    .0
-                    .as_ref()
-                    .is_some_and(|target| target.container == player_entity),
-            ),
+            PointAtTarget::OwnAvatar => (None, true),
+            PointAtTarget::Nothing => (None, false),
         };
 
         // Prefer a real hit (scene/avatar collider, or the terrain outside
@@ -175,10 +172,13 @@ fn capture_point_at(
             colliders
                 .iter_mut()
                 .filter_map(|(mut colliders, is_ground)| {
-                    let mask = if is_ground {
-                        ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK
+                    let (mask, skip_inside) = if is_ground {
+                        (
+                            ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK,
+                            false,
+                        )
                     } else if behind_own_avatar {
-                        ColliderLayer::ClPointer as u32 | ColliderLayer::ClPhysics as u32
+                        (ColliderLayer::ClPointer as u32, true)
                     } else {
                         return None;
                     };
@@ -187,7 +187,7 @@ fn capture_point_at(
                         *r.direction,
                         NO_HIT_DISTANCE,
                         mask,
-                        false,
+                        skip_inside,
                         false,
                         None,
                     )
@@ -313,9 +313,11 @@ mod tests {
     #[test]
     fn q_over_the_players_own_avatar_points() {
         let (mut app, player) = app();
-        aim_over_the_shoulder(&mut app);
-        // the pointer ray crosses the player's own capsule, 1 m in front of its feet
-        avatar_hit(&mut app, player, Vec3::new(0.0, 2.0, 1.0));
+        // a ray at chest height, so the hit lies within MIN_AVATAR_TARGET_DISTANCE of the feet
+        app.world_mut().resource_mut::<PointerRay>().0 =
+            Some(Ray3d::new(Vec3::new(0.0, 1.2, 4.0), Dir3::NEG_Z));
+        // the pointer ray meets the player's own capsule about 1.2 m from its feet
+        avatar_hit(&mut app, player, Vec3::new(0.0, 1.2, 0.3));
 
         let sync = press_q_and_update(&mut app);
 
