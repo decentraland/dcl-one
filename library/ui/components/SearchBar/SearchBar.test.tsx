@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { createRef, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { SearchBar } from './SearchBar'
 
@@ -383,5 +383,39 @@ describe('when a hud SearchBar with a value takes Escape', () => {
     await userEvent.keyboard('{Escape}')
     expect(field).toHaveValue('moj')
     expect(outer).toHaveBeenCalledWith('Escape')
+  })
+})
+
+describe('when a host passes an inputRef', () => {
+  it('should hand it the field, as an object ref or a callback', () => {
+    const object = createRef<HTMLInputElement>()
+    const callback = vi.fn()
+    const { rerender } = render(
+      <SearchBar appearance="semiTransparent" label="Search places" value="" onValueChange={() => {}} inputRef={object} />
+    )
+    expect(object.current).toBe(screen.getByRole('textbox', { name: 'Search places' }))
+    rerender(<SearchBar appearance="semiTransparent" label="Search places" value="" onValueChange={() => {}} inputRef={callback} />)
+    expect(callback).toHaveBeenLastCalledWith(screen.getByRole('textbox', { name: 'Search places' }))
+  })
+
+  it('should still move the caret back to the field after its clear', async () => {
+    const object = createRef<HTMLInputElement>()
+    function Host() {
+      const [value, setValue] = useState('plaza')
+      return (
+        <SearchBar
+          appearance="semiTransparent"
+          label="Search places"
+          value={value}
+          onValueChange={setValue}
+          onClear={() => setValue('')}
+          clearLabel="Clear search"
+          inputRef={object}
+        />
+      )
+    }
+    render(<Host />)
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    expect(object.current).toHaveFocus()
   })
 })

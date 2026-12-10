@@ -10009,6 +10009,10 @@
           "kind": "directory"
         },
         {
+          "name": "ResultsAssetEntry",
+          "kind": "directory"
+        },
+        {
           "name": "ScrollThumb",
           "kind": "directory"
         },
@@ -11860,6 +11864,27 @@
         },
         {
           "name": "RarityTag.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ResultsAssetEntry",
+      "entries": [
+        {
+          "name": "ResultsAssetEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ResultsAssetEntry.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ResultsAssetEntry.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ResultsAssetEntry.tsx",
           "kind": "regular"
         }
       ]
@@ -14463,7 +14488,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "5e6b4fccf938ffa4222fc9999c5de832e50842480366e7088f6dfd806758fa96"
+      "sha256": "69e85d8755956b70518d65d1bfed644cb132b4895bb9b833b93f2426d2c195f7"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -18875,11 +18900,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.module.css",
-      "sha256": "33d378fd988c41d72800902b55ff5f33b3416a4b6454628ff349d4b3afa87745"
+      "sha256": "e10a11fe175ffb9317e14320a08c419985f670ebd485263734a86ccfbd619539"
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.tsx",
-      "sha256": "adecdd1675c231e687d5ee70969c4c76a576f57a245440d59fcb49e5d89a143c"
+      "sha256": "ff4a77450fe9d390f1e6e0acae359774847e9ac8df7adfd597bc087cfa837be9"
     },
     {
       "path": "library/ui/apps/shop/ShopSellForm.module.css",
@@ -20887,7 +20912,7 @@
     },
     {
       "path": "library/ui/components/CardImage/CardImage.module.css",
-      "sha256": "e846c16a94538bd90c4d7e5aba46d33c2a02091e4d288340de9390579c7e49ec"
+      "sha256": "a6a9650562e99da54b2a94c6e32da534c8e9cd81727bf9e96027aad189603667"
     },
     {
       "path": "library/ui/components/CardImage/CardImage.module.css.d.ts",
@@ -20895,7 +20920,7 @@
     },
     {
       "path": "library/ui/components/CardImage/CardImage.tsx",
-      "sha256": "9551455d4c805966a94f83e4779566423704c33e17c6c3161db3946582274f18"
+      "sha256": "a23f66bd573e7ba3a4488b9524a33901f463bc36b0e3a0f7392cd98622e29ecf"
     },
     {
       "path": "library/ui/components/CartItem/CartItem.module.css",
@@ -21474,6 +21499,14 @@
       "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
     },
     {
+      "path": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
+      "sha256": "e2eb9fecbae13fcb6f0bb22ead51f25735f98e6048d4aaf69723c1da6c1c3d0b"
+    },
+    {
+      "path": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "sha256": "9b9f42c785a7438a6519932a9ecb9d5dccbcbf1358cf60339fd6d7a7a52c3d78"
+    },
+    {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "sha256": "2fc414a05d7006a5f09e46870ab4784496bd9ef21a5dc1b4ba69d4c8a43735b0"
     },
@@ -21487,7 +21520,7 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "a9b0f6084949d968cd2fc466f77d6028b3b55cd5f38f6d11f3404cc79fa98037"
+      "sha256": "0fee168d7dd68dad6369d0ed9e479fbd6a989ad80cf03adc54b4598dfde8c16e"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
@@ -21823,7 +21856,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "78f66c1ee36b4b5a926470c3354ca6346ee73b3dc45a601790ccc77dbd6e9a77"
+      "sha256": "d812d0b18c254c8f494693be75eedfacf461fb1a162294be82b59e9202f026d0"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -66028,6 +66061,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopSearch.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -66055,6 +66103,21 @@
     {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/ui/apps/shop/ShopSearch.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81133,6 +81196,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/text-styles.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "kind": "native:runtime"
@@ -83695,6 +83803,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "kind": "test:runtime"
     },
     {
@@ -90090,6 +90213,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RarityTag/RarityTag.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "kind": "type"
     },
     {

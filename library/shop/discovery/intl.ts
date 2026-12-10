@@ -193,7 +193,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "search.placeholder": "Search item, creator, collection, name...",
   "search.suggestions": "Search suggestions",
   "search.recent": "Recent searches",
-  "search.clearRecent": "Clear",
+  "search.clearRecent": "Clear all",
   "search.removeRecent": "Remove “{query}” from recent searches",
   "search.searching": "Searching…",
   "search.seeAll": "See all {count} results",
@@ -204,7 +204,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "search.byCreator": "By {name}",
   "search.popular": "Popular searches",
   "search.explore": "Explore",
-  "search.noEntities": "No items, collections or creators for “{query}”",
+  "search.noEntities": "No results found for “{query}”",
   "search.error": "We couldn't load suggestions.",
   "search.retry": "Try again",
 
