@@ -52,6 +52,21 @@ static VIEWPORT_ACTIVE: AtomicBool = AtomicBool::new(true);
 static PERF_STREAM: OnceCell<(String, bool)> = OnceCell::new();
 
 #[wasm_bindgen]
+pub fn engine_latency_probe_start() {
+    common::latency_probe::start();
+}
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_stamp() -> f64 {
+    common::latency_probe::stamp()
+}
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_stop() -> String {
+    common::latency_probe::stop()
+}
+
+#[wasm_bindgen]
 pub fn engine_set_viewport_active(active: bool) {
     VIEWPORT_ACTIVE.store(active, Ordering::Relaxed);
 }
