@@ -17,6 +17,10 @@ name: Profile images / Images
 # apis-sites-images.yml's entries for it and its dependencies and writes none of them. While `build`
 # compiles the renderer, the `catalyst` job compiles a `catalyst` that no APIs entry holds on a
 # runner of its own, and hands it over as an artifact of the run, named by the derivation.
+#
+# The same build makes the wearable validator's image (infra/containers/wearable-validator.nix), which carries the
+# job and `item_render` from the same renderer build: a change to the job or its rule book builds and smoke tests it,
+# and `publish-wearable-validator` publishes it to QUAY_WEARABLE_VALIDATOR_REPOSITORY.
 on:
   push:
     branches: [main]
@@ -48,7 +52,10 @@ on:
       - 'infra/packages/librusty-v8.nix'
       - 'infra/containers/layered.nix'
       - 'infra/containers/profile-images.nix'
-      - 'infra/containers/item-render.nix'
+      - 'infra/containers/wearable-validator.nix'
+      - 'infra/packages/wearable-validator.nix'
+      - 'services/wearable-validator/**'
+      - 'library/wearable-validator/**'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - 'tooling/image-cache.py'
@@ -74,7 +81,10 @@ on:
       - 'infra/packages/patched-source.nix'
       - 'infra/containers/layered.nix'
       - 'infra/containers/profile-images.nix'
-      - 'infra/containers/item-render.nix'
+      - 'infra/containers/wearable-validator.nix'
+      - 'infra/packages/wearable-validator.nix'
+      - 'services/wearable-validator/**'
+      - 'library/wearable-validator/**'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - 'tooling/image-cache.py'
@@ -398,46 +408,47 @@ jobs:
             echo "$IMAGE, $(docker image inspect "$IMAGE" --format '{{.Size}}' | numfmt --to=iec) unpacked;"
             echo "base avatar drawn in $(( $(date +%s) - start )) s (attempt $attempt) on 2 processors: body $(stat -c %s "$out/body.png") B, face $(stat -c %s "$out/face.png") B"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      # The wearable validator's renderer, from the same renderer build: a fixture hat drawn worn by a
-      # base avatar and on its own, as a validator pod runs it (read-only root, writable /tmp, two
-      # CPUs). The base avatar comes from the content server, so a failure the renderer calls
-      # retryable is drawn again, three attempts in all; a picture that is missing or empty fails.
-      - name: Draw a wearable in the item-render image
+      # The wearable validator's image, from the same renderer build, as a validator pod runs it: the job as root,
+      # starting item_render as the image's unprivileged account, a read-only root, a writable /tmp, two CPUs. Its
+      # self-test draws a fixture hat on its own for both body shapes and needs no secret: the claim and the model
+      # call are left out. The base avatar comes from the content server, so a failed draw runs again, three attempts
+      # in all; a picture that is missing or empty fails.
+      - name: Build the wearable validator image
         run: |
-          image=$(nix build .#image-item-render-stream --print-out-paths --no-link -L)
-          "$image" | docker load
-          out="$RUNNER_TEMP/smoke/item-render"
-          mkdir -p "$out" && chmod 777 "$out"
-          entity='{"data": {"category": "hat", "hides": [], "replaces": [], "representations": [{
-            "bodyShapes": ["urn:decentraland:off-chain:base-avatars:BaseMale"], "mainFile": "hat.glb",
-            "contents": [{"key": "hat.glb", "url": "file:///in/hat.glb"}], "overrideHides": [], "overrideReplaces": []}]}}'
-          jq -nc --argjson entity "$entity" \
-            '{id: "worn", entity: $entity, bodyShapes: ["male"], view: "avatar", yaws: [0], size: 256},
-             {id: "alone", entity: $entity, bodyShapes: ["male"], view: "wearable", yaws: [0], size: 256}' \
-            > "$out/jobs.jsonl"
+          mkdir -p .cache/wearable-validator-image
+          nix build .#image-wearable-validator --out-link .cache/wearable-validator-image/result -L
+          cp -L .cache/wearable-validator-image/result .cache/wearable-validator-image/image.tar.gz
+          docker load --input .cache/wearable-validator-image/image.tar.gz
+          image=foundation-wearable-validator:nix
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = arm64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$GITHUB_SHA"
+      - name: Draw a wearable in the wearable validator image
+        run: |
+          out="$RUNNER_TEMP/smoke/wearable-validator"
+          mkdir -p "$out/pictures" && chmod -R 777 "$out"
           for attempt in 1 2 3; do
             start=$(date +%s)
-            docker run --rm -i --cpus 2 -e LP_NUM_THREADS=2 --read-only --tmpfs /tmp:exec,size=2g \
-              -v "$PWD/tooling/creators-e2e/fixtures/files:/in:ro" -v "$out:/out" foundation-item-render:nix \
-              --serve --out /out --realm https://peer.decentraland.org \
-              < "$out/jobs.jsonl" > "$out/results-$attempt.jsonl" 2> "$out/render-$attempt.log" || true
-            cat "$out/results-$attempt.jsonl"
-            if [ "$(jq -s 'length == 2 and all(.ok)' "$out/results-$attempt.jsonl")" = true ]; then break; fi
-            tail -n 50 "$out/render-$attempt.log"
-            if [ "$attempt" = 3 ] || [ "$(jq -s 'any(.ok == false and .retryable == false)' "$out/results-$attempt.jsonl")" = true ]; then
-              exit 1
-            fi
-            echo "::warning::The item renderer did not draw both jobs; drawing again"
+            status=0
+            docker run --rm --cpus 2 -e LP_NUM_THREADS=2 -e DCL_PEER_BASE=https://peer.decentraland.org --read-only \
+              --tmpfs /tmp:exec,size=2g -v "$out/pictures:/out" foundation-wearable-validator:nix \
+              /bin/wearable-validator-self-test render --out /out \
+              > "$out/self-test-$attempt.out" 2> "$out/self-test-$attempt.log" || status=$?
+            grep '^{' "$out/self-test-$attempt.out" > "$out/self-test-$attempt.jsonl" || true
+            cat "$out/self-test-$attempt.jsonl"
+            if [ "$status" = 0 ] && [ "$(jq -s 'map(select(.part == "render")) | length == 1 and all(.ok == true)' "$out/self-test-$attempt.jsonl")" = true ]; then break; fi
+            tail -n 50 "$out/self-test-$attempt.log"
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::The wearable validator did not draw the fixture; drawing again"
           done
           # Two commands: under `bash -e` a failure left of `&&` does not stop the step.
-          test -s "$out/worn/male-avatar-000.png"
-          test -s "$out/alone/male-wearable-000.png"
-          jq -se 'map(.files[]) | length == 2 and all(.opaquePixels > 0)' "$out/results-$attempt.jsonl"
+          test -s "$out/pictures/BaseMale-wearable-000.png"
+          test -s "$out/pictures/BaseFemale-wearable-000.png"
           {
-            echo '### Item-render smoke (arm64)'
+            echo '### Wearable validator smoke (arm64)'
             echo
-            echo "a hat worn and alone drawn in $(( $(date +%s) - start )) s (attempt $attempt) on 2 processors:"
-            jq -sr 'map(.id + " " + (.ms | tostring) + " ms, " + (.frames | tostring) + " frames") | join("; ")' "$out/results-$attempt.jsonl"
+            echo "$(docker image inspect foundation-wearable-validator:nix --format '{{.Size}}' | numfmt --to=iec) unpacked;"
+            echo "a hat drawn for both body shapes in $(( $(date +%s) - start )) s (attempt $attempt) on 2 processors:"
+            jq -r 'select(.part == "render") | .measured' "$out/self-test-$attempt.jsonl"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Export the tested renderer
         id: renderer-export
@@ -477,6 +488,13 @@ jobs:
           compression-level: 0
           retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wearable-validator-image-linux-arm64-${{ github.sha }}
+          path: .cache/wearable-validator-image/image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: profile-images-smoke-${{ github.sha }}
@@ -508,3 +526,30 @@ jobs:
           QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
           QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
         run: python3 tooling/image-publish.py .cache/profile-images-publish --component profile-images
+  # The wearable validator's image, published as the profile-images image is, to its own repository: pair it with the
+  # APIs image of the same commit, since the job speaks the builder's validator routes.
+  publish-wearable-validator:
+    needs: build
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      ((github.event_name == 'push' && vars.QUAY_WEARABLE_VALIDATOR_REPOSITORY != '') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      QUAY_WEARABLE_VALIDATOR_REPOSITORY: ${{ vars.QUAY_WEARABLE_VALIDATOR_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wearable-validator-image-linux-arm64-${{ github.sha }}
+          path: .cache/wearable-validator-publish/wearable-validator-image-linux-arm64-${{ github.sha }}
+      - name: Install the image transfer tool
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Publish the tested archive and verify its architecture
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
+        run: python3 tooling/image-publish.py .cache/wearable-validator-publish --component wearable-validator

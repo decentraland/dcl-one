@@ -59,3 +59,5 @@ jobs:
       - run: $PNPM install --frozen-lockfile
       - run: $PNPM run typecheck
       - run: $PNPM test
+      # with nothing configured every part is skipped: the entry and its imports load
+      - run: $PNPM run self-test

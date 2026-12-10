@@ -44,22 +44,23 @@
       # builds its patched sources, and `nix flake check` evaluates every attribute of
       # `packages` and `checks`, so the Explorer is in neither. The same holds for its avatar
       # renderers, the profile-images image that carries them (`nix build .#image-profile-images`)
-      # and the wearable validator's item-render image (`.#image-item-render`), built for both Linux
+      # and the wearable validator's image (`.#image-wearable-validator`), built for both Linux
       # systems.
       legacyPackages = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
         let
           rust = rustPackages system;
           avatar-render = import ./infra/packages/avatar-render.nix rust;
-        in { inherit avatar-render; }
+          wearable-validator = rust.pkgs.callPackage ./infra/packages/wearable-validator.nix { };
+        in { inherit avatar-render wearable-validator; }
           // import ./infra/containers/profile-images.nix {
             inherit (rust) pkgs;
             inherit avatar-render;
             inherit (self.packages.${system}) catalyst;
             revision = self.rev or self.dirtyRev or "unversioned";
           }
-          // import ./infra/containers/item-render.nix {
+          // import ./infra/containers/wearable-validator.nix {
             inherit (rust) pkgs;
-            inherit avatar-render;
+            inherit avatar-render wearable-validator;
             revision = self.rev or self.dirtyRev or "unversioned";
           }
           // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {

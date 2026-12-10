@@ -9,6 +9,7 @@
   },
   "scripts": {
     "job": "tsx src/job.ts",
+    "self-test": "tsx src/self-test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --import tsx --test \"test/*.test.ts\""
   },

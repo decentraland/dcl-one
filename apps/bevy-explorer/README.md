@@ -408,7 +408,8 @@ cargo build --no-default-features --features=avatar_render --bin item_render
 target/debug/item_render --job job.json --out /tmp/item-render --realm <catalyst root>
 ```
 
-Its image is `.#image-item-render` (`infra/containers/item-render.nix`), drawing under lavapipe.
+The wearable validator's image carries it under lavapipe (`.#image-wearable-validator`,
+`infra/containers/wearable-validator.nix`).
 
 ## Headless scene metrics
 
