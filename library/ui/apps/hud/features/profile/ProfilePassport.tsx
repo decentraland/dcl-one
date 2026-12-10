@@ -401,10 +401,8 @@ function CreationsSection({ address, onShopItem }: { address: string; onShopItem
 
   if (load.status === 'loading') {
     return (
-      <section className={`${styles.card} ${styles.cardFill}`}>
-        <div className={styles.emptyState}>
-          <Spinner variant="thin" size={34} />
-        </div>
+      <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
+        <Spinner variant="thin" size={34} />
       </section>
     )
   }
@@ -424,27 +422,30 @@ function CreationsSection({ address, onShopItem }: { address: string; onShopItem
   const { wearables, emotes } = load.creations
   if (wearables.length === 0 && emotes.length === 0) {
     return (
-      <section className={`${styles.card} ${styles.cardFill}`}>
-        <div className={styles.emptyState}>
-          <span className={styles.emptyIcon}>
-            <Search size={34} />
-          </span>
-          <p className={styles.emptyText}>There are no creations to show yet</p>
-        </div>
+      <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
+        <EmptyState
+          size="lg"
+          icon={
+            <span className={styles.emptyIcon}>
+              <Search size={34} />
+            </span>
+          }
+          title="There are no creations to show yet"
+        />
       </section>
     )
   }
   return (
-    <section className={styles.card}>
+    <section className={`${styles.card} ${styles.cardLight} ${styles.cardGrow}`}>
       {wearables.length > 0 && (
         <>
-          <h2 className={styles.cardTitle}>Wearables</h2>
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Wearables:</h2>
           <EquippedRow tiles={wearables.map((w) => creationTile(w, false, onShopItem))} />
         </>
       )}
       {emotes.length > 0 && (
         <>
-          <h2 className={styles.cardTitle}>Emotes</h2>
+          <h2 className={`${styles.cardTitle} ${styles.creationsTitle}`}>Emotes:</h2>
           <EquippedRow tiles={emotes.map((e) => creationTile(e, true, onShopItem))} />
         </>
       )}
@@ -844,7 +845,7 @@ export function ProfilePassport({
               />
             )}
             {tab === 'overview' && !hasOverview && !editMode && !canEdit && (
-              <div className={styles.empty}>This profile has no details to show yet.</div>
+              <EmptyState variant="inline" title="This profile has no details to show yet." />
             )}
             {tab === 'overview' && (hasOverview || canEdit) && (
               <>
@@ -911,7 +912,7 @@ export function ProfilePassport({
                   </section>
                 )}
                 {hasBadges && (
-                  <section className={`${styles.card} ${styles.cardBadges}`}>
+                  <section className={`${styles.card} ${styles.cardLight}`}>
                     <h2 className={styles.cardTitle}>Badges</h2>
                     <div className={styles.badgeRow}>
                       {unlockedBadges.slice(0, OVERVIEW_BADGES).map((b) => <BadgeTile key={b.id} badge={b} />)}
@@ -922,7 +923,7 @@ export function ProfilePassport({
             )}
 
             {tab === 'badges' && (
-              <section className={`${styles.card} ${styles.cardBadges} ${badges.length > 0 ? styles.cardGrow : styles.cardFill}`}>
+              <section className={`${styles.card} ${styles.cardLight} ${badges.length > 0 ? styles.cardGrow : styles.cardFill}`}>
                 {badgeGroups.length > 0 ? (
                   <>
                     <div className={styles.badgePills} role="group" aria-label="Badge categories">
@@ -964,14 +965,17 @@ export function ProfilePassport({
                 isSelf={isSelf}
                 actions={photoActions}
                 empty={
-                  <section className={`${styles.card} ${styles.cardFill}`}>
-                    <div className={styles.emptyState}>
-                      <span className={styles.emptyIcon}>
-                        <Icon name="gallery" size={34} />
-                      </span>
-                      <p className={styles.emptyTitle}>No photos here yet!</p>
-                      {isSelf && <p className={styles.emptySub}>✨ Set your photos as public to make them visible in your Profile &amp; Communities ✨</p>}
-                    </div>
+                  <section className={`${styles.card} ${styles.cardLight} ${styles.cardFill}`}>
+                    <EmptyState
+                      size="lg"
+                      icon={
+                        <span className={`${styles.emptyIcon} ${styles.emptyIconLg}`}>
+                          <Icon name="gallery" size={44} />
+                        </span>
+                      }
+                      title="No photos here yet!"
+                      subtitle={isSelf ? '✨ Set your photos as public to make them visible in your Profile & Communities ✨' : undefined}
+                    />
                   </section>
                 }
               />

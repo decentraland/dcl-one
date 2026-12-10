@@ -73,13 +73,16 @@ describe('profile passport', () => {
     vi.unstubAllGlobals()
   })
 
-  it('shows the #tag of an unclaimed name only, and copies the name with it', () => {
+  it('shows the #tag of an unclaimed name only, and copies the name with it', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
     const { rerender } = render(<ProfilePassport profile={{ ...profile, name: 'kurd#b635', hasClaimedName: false }} onClose={vi.fn()} />)
     expect(screen.getByText('#b635')).toBeInTheDocument()
     expect(screen.queryByLabelText('verified')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Copy name' }))
+    // The button says it copied once the clipboard has answered.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy name' }))
+    })
     expect(writeText).toHaveBeenLastCalledWith('kurd#b635')
     rerender(<ProfilePassport profile={profile} onClose={vi.fn()} />)
     expect(screen.queryByText(/^#/)).toBeNull()
@@ -128,6 +131,7 @@ describe('profile passport', () => {
     afterEach(() => slot.mockClear())
 
     it("should show it in the column in the picture's place, over the background of the tab on show", async () => {
+      setPublicReelFetcher(async () => ({ ok: true, photos: [], total: 0, max: 500 }))
       render(<ProfilePassport profile={{ ...profile, bodyImage: 'https://x/body.png' }} avatar={slot} onClose={vi.fn()} />)
       expect(screen.getByTestId('live-avatar')).toHaveAttribute('data-background', 'overview')
       expect(screen.queryByRole('img', { name: 'kurd' })).toBeNull()
