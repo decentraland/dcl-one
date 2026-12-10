@@ -2,8 +2,13 @@
 //! build (sources in `crates/assets/LANDSCAPE_NOTICE.md`). They tile every few metres over ground
 //! seen out to the horizon, so each gets a mip chain as it loads (the PNG and JPEG loaders build
 //! none, and without one the distance shimmers) and a repeating, trilinear sampler.
+//!
+//! A material binds them as the layers of one array texture, the ground's three in one and the
+//! cliff's two in another. A browser lets a pipeline's fragment stage bind 16 sampled textures
+//! over all its bind groups; the mesh view and `StandardMaterial` take 15 of them, which leaves a
+//! material extension one (see `pipeline_test::assert_web_binding_budget`).
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use bevy::{
     asset::{LoadState, RenderAssetUsages},
@@ -12,7 +17,10 @@ use bevy::{
         ImageSamplerDescriptor,
     },
     prelude::*,
-    render::render_resource::{Extent3d, ShaderDefVal, TextureDimension, TextureFormat},
+    render::render_resource::{
+        Extent3d, ShaderDefVal, TextureDimension, TextureFormat, TextureViewDescriptor,
+        TextureViewDimension,
+    },
 };
 
 use crate::mips::{add_mips, TexelKind};
@@ -20,12 +28,27 @@ use crate::mips::{add_mips, TexelKind};
 /// The splat covers this many metres of ground and repeats beyond them.
 pub(crate) const GROUND_SPLAT_METRES: u32 = 1024;
 
-/// The splat size, for the pipeline of every shader that imports `landscape_ground.wgsl`.
-pub(crate) fn ground_shader_defs() -> [ShaderDefVal; 1] {
-    [ShaderDefVal::UInt(
-        "GROUND_SPLAT_METRES".to_owned(),
-        GROUND_SPLAT_METRES,
-    )]
+/// The splat size and the ground array's layers, for the pipeline of every shader that imports
+/// `landscape_ground.wgsl`.
+pub(crate) fn ground_shader_defs() -> [ShaderDefVal; 4] {
+    [
+        ShaderDefVal::UInt("GROUND_SPLAT_METRES".to_owned(), GROUND_SPLAT_METRES),
+        layer_def("GROUND_LAYER_SPLAT", &GROUND, SPLAT),
+        layer_def("GROUND_LAYER_GROUND", &GROUND, GROUND_COLOUR),
+        layer_def("GROUND_LAYER_SAND", &GROUND, SAND_COLOUR),
+    ]
+}
+
+/// The cliff array's layers, for the pipeline of the cliff's shader.
+pub(crate) fn cliff_shader_defs() -> [ShaderDefVal; 2] {
+    [
+        layer_def("CLIFF_LAYER_COLOUR", &CLIFF, CLIFF_COLOUR),
+        layer_def("CLIFF_LAYER_NORMAL", &CLIFF, CLIFF_NORMAL),
+    ]
+}
+
+fn layer_def(name: &str, array: &Range<usize>, source: usize) -> ShaderDefVal {
+    ShaderDefVal::UInt(name.to_owned(), (source - array.start) as u32)
 }
 
 pub(crate) struct LandscapeTexturesPlugin;
@@ -66,6 +89,15 @@ const FLAT_GROUND: [u8; 4] = [77, 115, 51, 255];
 /// The cliff rock's stand-in: a plain grey.
 const PLAIN_ROCK: [u8; 4] = [110, 105, 102, 255];
 
+/// The files of the ground array and of the cliff array, as indices of `SOURCES`, in layer order.
+const GROUND: Range<usize> = 0..3;
+const CLIFF: Range<usize> = 3..5;
+const SPLAT: usize = 0;
+const GROUND_COLOUR: usize = 1;
+const SAND_COLOUR: usize = 2;
+const CLIFF_COLOUR: usize = 3;
+const CLIFF_NORMAL: usize = 4;
+
 /// Each texture's file under `embedded://landscape/`, what it holds, and the one texel drawn in
 /// its place until it loads, or for good if it fails to decode: together they give the ground and
 /// cliffs flat colours.
@@ -94,19 +126,29 @@ enum TextureState {
     Failed,
 }
 
-/// The handles materials bind. Each holds a one-texel stand-in from the start, so the ground and
-/// cliffs always draw, and is replaced in place by its file, with mips, once that has loaded.
+/// One file's levels, as its layer of an array holds them.
+#[derive(Clone)]
+struct Layer {
+    size: UVec2,
+    levels: u32,
+    bytes: Vec<u8>,
+}
+
+/// The handles materials bind. Each holds an array of one-texel stand-ins from the start, so the
+/// ground and cliffs always draw, and is replaced in place by its files, with mips, once they have
+/// all loaded or failed.
 #[derive(Resource, Clone)]
 pub(crate) struct LandscapeTextures {
-    /// Ground weight in red, sand weight in green.
-    pub(crate) splat: Handle<Image>,
+    /// A layer each for the splat (ground weight in red, sand weight in green), the ground colour
+    /// and the sand colour.
     pub(crate) ground: Handle<Image>,
-    pub(crate) sand: Handle<Image>,
+    /// A layer each for the cliff rock's colour and its normal.
     pub(crate) cliff: Handle<Image>,
-    pub(crate) cliff_normal: Handle<Image>,
     /// The loading files, dropped once resolved.
     sources: [Option<Handle<Image>>; 5],
     states: [TextureState; 5],
+    /// The loaded files, until their array is built.
+    layers: [Option<Layer>; 5],
     /// What the flower and reed scatter reads of the splat, ground and sand files, taken as each
     /// loads: the drawn copies keep no main-world data.
     scatter_samples: [Option<Arc<[f32]>>; 3],
@@ -128,47 +170,111 @@ impl LandscapeTextures {
                 format!("embedded://landscape/{}", paths[i]),
                 move |settings: &mut ImageLoaderSettings| {
                     settings.is_srgb = kind == TexelKind::Colour;
-                    settings.sampler = tiling_sampler();
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 },
             ))
         });
         let mut images = world.resource_mut::<Assets<Image>>();
-        let [splat, ground, sand, cliff, cliff_normal] = SOURCES.map(|(_, kind, texel)| {
-            let mut image = Image::new_fill(
-                Extent3d::default(),
-                TextureDimension::D2,
-                &texel,
-                match kind {
-                    TexelKind::Colour => TextureFormat::Rgba8UnormSrgb,
-                    TexelKind::Data | TexelKind::Normal => TextureFormat::Rgba8Unorm,
-                },
+        let [ground, cliff] = [GROUND, CLIFF].map(|array| {
+            let layers = array.len() as u32;
+            let texels = SOURCES[array]
+                .iter()
+                .flat_map(|&(_, kind, texel)| stored(texel, kind))
+                .collect();
+            images.add(array_image(
+                UVec2::ONE,
+                1,
+                layers,
+                texels,
                 RenderAssetUsages::default(),
-            );
-            image.sampler = tiling_sampler();
-            images.add(image)
+            ))
         });
         Self {
-            splat,
             ground,
-            sand,
             cliff,
-            cliff_normal,
             sources,
             states: [TextureState::Loading; 5],
+            layers: Default::default(),
             scatter_samples: Default::default(),
         }
     }
+}
 
-    /// The bound handles, in `SOURCES` order.
-    pub(crate) fn all(&self) -> [(&Handle<Image>, TexelKind); 5] {
-        [
-            (&self.splat, TexelKind::Data),
-            (&self.ground, TexelKind::Colour),
-            (&self.sand, TexelKind::Colour),
-            (&self.cliff, TexelKind::Colour),
-            (&self.cliff_normal, TexelKind::Normal),
-        ]
+/// An array's one format is sRGB, as its colours need. A layer of data or normals holds each
+/// colour channel through the inverse of the sRGB curve, so a sample returns the value the file
+/// holds, to within 1.03 of its 255 steps.
+fn stored(texel: [u8; 4], kind: TexelKind) -> [u8; 4] {
+    let [r, g, b, a] = texel;
+    match kind {
+        TexelKind::Colour => texel,
+        TexelKind::Data | TexelKind::Normal => {
+            [srgb_encoded(r), srgb_encoded(g), srgb_encoded(b), a]
+        }
     }
+}
+
+fn srgb_encoded(byte: u8) -> u8 {
+    (Srgba::gamma_function_inverse(f32::from(byte) / 255.0) * 255.0).round() as u8
+}
+
+impl Layer {
+    /// The levels of `image`, which `add_mips` gave its mips. None if it holds no data.
+    fn new(image: Image, kind: TexelKind) -> Option<Self> {
+        let size = image.size();
+        let levels = image.texture_descriptor.mip_level_count;
+        let mut bytes = image.data?;
+        if kind != TexelKind::Colour {
+            // worked out once a value, not once a texel
+            let encoded: [u8; 256] = std::array::from_fn(|byte| srgb_encoded(byte as u8));
+            for [r, g, b, _] in bytes.as_chunks_mut::<4>().0 {
+                for channel in [r, g, b] {
+                    *channel = encoded[usize::from(*channel)];
+                }
+            }
+        }
+        Some(Self {
+            size,
+            levels,
+            bytes,
+        })
+    }
+}
+
+/// An array of `layers` layers `size` large, each holding `levels` levels: `data` holds every
+/// level of the first layer, then of the next.
+fn array_image(
+    size: UVec2,
+    levels: u32,
+    layers: u32,
+    data: Vec<u8>,
+    usage: RenderAssetUsages,
+) -> Image {
+    debug_assert_eq!(data.len(), layer_bytes(size, levels) * layers as usize);
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: size.x,
+            height: size.y,
+            depth_or_array_layers: layers,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        usage,
+    );
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..default()
+    });
+    image.sampler = tiling_sampler();
+    image
+}
+
+/// The bytes of one RGBA8 layer `size` large with `levels` levels.
+fn layer_bytes(size: UVec2, levels: u32) -> usize {
+    (0..levels)
+        .map(|level| (size.x as usize >> level).max(1) * (size.y as usize >> level).max(1) * 4)
+        .sum()
 }
 
 fn tiling_sampler() -> ImageSampler {
@@ -210,9 +316,9 @@ pub(crate) fn load_state(textures: &LandscapeTextures) -> &'static str {
     }
 }
 
-/// Moves each file, once loaded and given its mips, into its bound handle; a file that fails
-/// leaves its stand-in. Each file is handled once, so a failure or an unsupported image is
-/// reported once.
+/// Takes each file once it has loaded, with the mips it is given, and builds each array once every
+/// file of it has loaded or failed: a file that failed is a layer of its stand-in texel. Each file
+/// is handled once, so a failure or an unsupported image is reported once.
 fn resolve_textures(
     mut textures: ResMut<LandscapeTextures>,
     server: Res<AssetServer>,
@@ -224,8 +330,7 @@ fn resolve_textures(
         return;
     }
     let textures = &mut *textures;
-    let targets = textures.all().map(|(handle, kind)| (handle.id(), kind));
-    for (i, (target, kind)) in targets.into_iter().enumerate() {
+    for (i, (_, kind, _)) in SOURCES.into_iter().enumerate() {
         let Some(source) = textures.sources[i].as_ref() else {
             continue;
         };
@@ -236,17 +341,15 @@ fn resolve_textures(
                     continue;
                 };
                 if add_mips(&mut image, kind) {
-                    // drawn only, never read back: no main-world copy once uploaded
-                    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+                    if let Some(samples) = textures.scatter_samples.get_mut(i) {
+                        *samples = scatter_samples(&image, i);
+                    }
+                    textures.layers[i] = Layer::new(image, kind);
+                    TextureState::Ready
                 } else {
-                    warn!("landscape texture {path} is not plain RGBA8; drawn without mips");
+                    error!("landscape texture {path} is not plain RGBA8, drawing a flat colour");
+                    TextureState::Failed
                 }
-                if let Some(samples) = textures.scatter_samples.get_mut(i) {
-                    *samples = scatter_samples(&image, i);
-                }
-                images.insert(target, image);
-                replaced.write(LandscapeTexturesReplaced);
-                TextureState::Ready
             }
             LoadState::Failed(error) => {
                 error!("landscape texture {path} failed to load, drawing a flat colour: {error}");
@@ -255,6 +358,51 @@ fn resolve_textures(
             _ => continue,
         };
         textures.sources[i] = None;
+    }
+    for (array, target) in [(GROUND, textures.ground.id()), (CLIFF, textures.cliff.id())] {
+        if textures.states[array.clone()].contains(&TextureState::Loading) {
+            continue;
+        }
+        // the layers are taken, so each array is built once
+        let Some((size, levels)) = textures.layers[array.clone()]
+            .iter()
+            .flatten()
+            .map(|layer| (layer.size, layer.levels))
+            .next()
+        else {
+            continue;
+        };
+        for i in array.clone() {
+            let layer = &mut textures.layers[i];
+            if layer.as_ref().is_some_and(|layer| layer.size != size) {
+                error!(
+                    "landscape texture {} is not {size} texels like its array's other layers, drawing a flat colour",
+                    SOURCES[i].0
+                );
+                *layer = None;
+                textures.states[i] = TextureState::Failed;
+                if let Some(samples) = textures.scatter_samples.get_mut(i) {
+                    *samples = None;
+                }
+            }
+        }
+        let layers = array.len() as u32;
+        let texels = layer_bytes(size, levels) / 4;
+        let data = array
+            .flat_map(|i| match textures.layers[i].take() {
+                Some(layer) => layer.bytes,
+                None => {
+                    let (_, kind, texel) = SOURCES[i];
+                    std::iter::repeat_n(stored(texel, kind), texels)
+                        .flatten()
+                        .collect()
+                }
+            })
+            .collect();
+        // drawn only, never read back: no main-world copy once uploaded
+        let image = array_image(size, levels, layers, data, RenderAssetUsages::RENDER_WORLD);
+        images.insert(target, image);
+        replaced.write(LandscapeTexturesReplaced);
     }
     if scatter.0.is_none() {
         if let [Some(splat), Some(ground), Some(sand)] = &textures.scatter_samples {
@@ -365,19 +513,9 @@ fn level_texels(image: &Image, level: u32) -> Option<LevelTexels<'_>> {
         return None;
     }
     let data = image.data.as_ref()?;
-    let size = |level: u32| {
-        (
-            (image.width() as usize >> level).max(1),
-            (image.height() as usize >> level).max(1),
-        )
-    };
-    let start: usize = (0..level)
-        .map(|level| {
-            let (width, height) = size(level);
-            width * height * 4
-        })
-        .sum();
-    let (width, height) = size(level);
+    let start = layer_bytes(image.size(), level);
+    let width = (image.width() as usize >> level).max(1);
+    let height = (image.height() as usize >> level).max(1);
     let texels = data.get(start..start + width * height * 4)?;
     Some(LevelTexels {
         texels,

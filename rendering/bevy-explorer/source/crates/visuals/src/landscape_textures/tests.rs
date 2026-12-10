@@ -40,31 +40,46 @@ fn settle(app: &mut App) -> LandscapeTextures {
     app.world().resource::<LandscapeTextures>().clone()
 }
 
-/// Every texture loads from the embedded assets into the handle materials bind, gains a full
-/// mip chain, and keeps the colour space and tiling sampler its use needs.
+/// The bytes of every level of one 1024 square layer.
+fn full_layer_bytes() -> usize {
+    layer_bytes(UVec2::splat(1024), 11)
+}
+
+/// What a sample of a stored texel returns, in steps of 255.
+fn sampled(texel: &[u8]) -> Vec3 {
+    Vec3::from_array(
+        [0, 1, 2].map(|channel| Srgba::gamma_function(f32::from(texel[channel]) / 255.0) * 255.0),
+    )
+}
+
+/// Every texture loads from the embedded assets into its layer of the array materials bind, with
+/// a full mip chain; the arrays have the colours' format and the tiling sampler.
 #[test]
 fn ground_assets_load_embedded() {
     let mut app = app();
     let textures = settle(&mut app);
     assert_eq!(load_state(&textures), "loaded");
     let images = app.world().resource::<Assets<Image>>();
-    for ((handle, kind), (path, _, _)) in textures.all().into_iter().zip(SOURCES) {
+    for (handle, array) in [(&textures.ground, GROUND), (&textures.cliff, CLIFF)] {
         let image = images.get(handle).unwrap();
-        assert_eq!(image.size(), UVec2::splat(1024), "{path}");
-        assert_eq!(image.texture_descriptor.mip_level_count, 11, "{path}");
-        // every level of a 1024 square, four bytes a texel
-        let texels: usize = (0..11).map(|level| (1024usize >> level).pow(2)).sum();
-        assert_eq!(image.data.as_ref().unwrap().len(), texels * 4, "{path}");
+        assert_eq!(image.size(), UVec2::splat(1024), "{array:?}");
+        assert_eq!(
+            image.texture_descriptor.size.depth_or_array_layers as usize,
+            array.len()
+        );
+        assert_eq!(image.texture_descriptor.mip_level_count, 11, "{array:?}");
+        assert_eq!(
+            image.data.as_ref().unwrap().len(),
+            full_layer_bytes() * array.len(),
+            "{array:?}"
+        );
         assert_eq!(
             image.texture_descriptor.format,
-            match kind {
-                TexelKind::Colour => TextureFormat::Rgba8UnormSrgb,
-                TexelKind::Data | TexelKind::Normal => TextureFormat::Rgba8Unorm,
-            },
-            "{path}"
+            TextureFormat::Rgba8UnormSrgb,
+            "{array:?}"
         );
         let ImageSampler::Descriptor(sampler) = &image.sampler else {
-            panic!("{path}: default sampler");
+            panic!("{array:?}: default sampler");
         };
         assert!(
             matches!(
@@ -83,30 +98,77 @@ fn ground_assets_load_embedded() {
                     ImageFilterMode::Linear
                 )
             ),
-            "{path}: {sampler:?}"
+            "{array:?}: {sampler:?}"
         );
     }
+    // the last level of each layer is its file's mean: the cliff's normal points out of the rock,
+    // and the splat's blue and alpha are empty
+    let last_texel = |handle: &Handle<Image>, layer: usize| {
+        let data = images.get(handle).unwrap().data.as_ref().unwrap();
+        data[(layer + 1) * full_layer_bytes() - 4..(layer + 1) * full_layer_bytes()].to_vec()
+    };
+    let normal =
+        sampled(&last_texel(&textures.cliff, CLIFF_NORMAL - CLIFF.start)) / 255.0 * 2.0 - Vec3::ONE;
+    assert!(normal.z > 0.9 && normal.xy().length() < 0.2, "{normal}");
+    let splat = last_texel(&textures.ground, SPLAT - GROUND.start);
+    assert_eq!(splat[2..], [0, 0]);
+    assert!(splat[0] > splat[1], "{splat:?}");
 }
 
-/// Before any file has loaded, every bound handle already holds its one-texel stand-in, so the
-/// ground and cliffs draw from the first frame.
+/// Before any file has loaded, every bound array already holds a one-texel stand-in for each of
+/// its layers, so the ground and cliffs draw from the first frame.
 #[test]
 fn stand_ins_are_bound_from_the_start() {
     let app = app();
     let textures = app.world().resource::<LandscapeTextures>();
     assert_eq!(load_state(textures), "loading");
     let images = app.world().resource::<Assets<Image>>();
-    for ((handle, _), (_, _, texel)) in textures.all().into_iter().zip(SOURCES) {
+    for (handle, array) in [(&textures.ground, GROUND), (&textures.cliff, CLIFF)] {
         let image = images.get(handle).unwrap();
         assert_eq!(image.size(), UVec2::ONE);
-        assert_eq!(image.data.as_deref(), Some(texel.as_slice()));
+        let texels = image.data.as_ref().unwrap().chunks(4);
+        assert_eq!(texels.len(), array.len());
+        for (stored, (path, kind, texel)) in texels.zip(&SOURCES[array]) {
+            if *kind == TexelKind::Colour {
+                assert_eq!(stored, texel, "{path}");
+            } else {
+                let error = (sampled(stored) - sampled_as_stored(texel)).abs();
+                assert!(error.max_element() < 1.03, "{path}: {error}");
+                assert_eq!(stored[3], texel[3], "{path}");
+            }
+        }
     }
 }
 
-/// A file that does not decode leaves its flat stand-in bound, in the handle the materials use,
-/// and the debug reading says so; the other textures still load.
+/// The value a texel of data stands for, in steps of 255.
+fn sampled_as_stored(texel: &[u8; 4]) -> Vec3 {
+    Vec3::new(texel[0].into(), texel[1].into(), texel[2].into())
+}
+
+/// Data and normals are stored so that a sample of the sRGB array returns the value the file
+/// holds; colours and every alpha are stored as the file holds them.
 #[test]
-fn a_texture_that_fails_keeps_its_flat_stand_in() {
+fn data_layers_sample_as_their_files_hold_them() {
+    for byte in 0..=255u8 {
+        let texel = [byte, 255 - byte, byte / 2, byte];
+        for kind in [TexelKind::Data, TexelKind::Normal] {
+            let stored = stored(texel, kind);
+            let error = (sampled(&stored) - sampled_as_stored(&texel))
+                .abs()
+                .max_element();
+            assert!(error < 1.03, "{texel:?} {kind:?}: {error}");
+            assert_eq!(stored[3], byte);
+        }
+        assert_eq!(stored(texel, TexelKind::Colour), texel);
+    }
+    let file = image(1, &[[128, 128, 255, 7]], TextureFormat::Rgba8Unorm);
+    let layer = Layer::new(file, TexelKind::Normal).unwrap();
+    assert_eq!(layer.bytes, stored([128, 128, 255, 7], TexelKind::Normal));
+}
+
+/// An app whose texture `index` loads from `path` instead of its own file, once every texture has
+/// loaded or failed.
+fn settled_with(index: usize, path: &'static str) -> (App, LandscapeTextures) {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -122,25 +184,63 @@ fn a_texture_that_fails_keeps_its_flat_stand_in() {
             b"not an image".as_slice(),
         );
     let mut paths = SOURCES.map(|(path, _, _)| path);
-    paths[1] = "test/broken.jpg";
+    paths[index] = path;
     let textures = LandscapeTextures::load(app.world_mut(), paths);
     app.insert_resource(textures)
         .add_plugins(LandscapeTexturesPlugin);
     app.finish();
     app.cleanup();
-
     let textures = settle(&mut app);
-    assert_eq!(load_state(&textures), "failed");
-    let ground = crate::terrain::TerrainExtension::new(&textures).ground_colour;
-    assert_eq!(ground, textures.ground);
+    (app, textures)
+}
+
+/// The layers of the ground array, each with every level.
+fn ground_layers<'a>(app: &'a App, textures: &LandscapeTextures) -> Vec<&'a [u8]> {
     let images = app.world().resource::<Assets<Image>>();
-    let stand_in = images.get(&ground).unwrap();
-    assert_eq!(stand_in.size(), UVec2::ONE);
-    assert_eq!(stand_in.data.as_deref(), Some(FLAT_GROUND.as_slice()));
-    assert_eq!(
-        images.get(&textures.splat).unwrap().size(),
-        UVec2::splat(1024)
-    );
+    let array = images.get(&textures.ground).unwrap();
+    assert_eq!(array.size(), UVec2::splat(1024));
+    let layers: Vec<&[u8]> = array
+        .data
+        .as_ref()
+        .unwrap()
+        .chunks(full_layer_bytes())
+        .collect();
+    assert_eq!(layers.len(), GROUND.len());
+    layers
+}
+
+/// A file of another size than the rest of its array cannot be a layer of it: its layer is its
+/// flat stand-in, `ScatterGround` stays unset, and the debug reading says so.
+#[test]
+fn a_texture_of_another_size_is_a_flat_layer() {
+    // 512 texels a side
+    let (app, textures) = settled_with(SAND_COLOUR, "trees/terrain_color.jpg");
+    assert_eq!(load_state(&textures), "failed");
+    assert!(app.world().resource::<ScatterGround>().0.is_none());
+    let layers = ground_layers(&app, &textures);
+    assert!(layers[SAND_COLOUR]
+        .chunks(4)
+        .all(|texel| texel == FLAT_GROUND));
+    let first = &layers[GROUND_COLOUR][..4];
+    assert!(layers[GROUND_COLOUR].chunks(4).any(|texel| texel != first));
+}
+
+/// A file that does not decode leaves its flat stand-in as its layer of the array the materials
+/// bind, and the debug reading says so; the other textures still load.
+#[test]
+fn a_texture_that_fails_keeps_its_flat_stand_in() {
+    let (mut app, textures) = settled_with(GROUND_COLOUR, "test/broken.jpg");
+    assert_eq!(load_state(&textures), "failed");
+    let ground = crate::terrain::TerrainExtension::new(&textures).ground_textures;
+    assert_eq!(ground, textures.ground);
+    let layers = ground_layers(&app, &textures);
+    assert!(layers[GROUND_COLOUR]
+        .chunks(4)
+        .all(|texel| texel == FLAT_GROUND));
+    for loaded in [SPLAT, SAND_COLOUR] {
+        let first = &layers[loaded][..4];
+        assert!(layers[loaded].chunks(4).any(|texel| texel != first));
+    }
     // resolved once: later frames leave it alone
     let changed = app
         .world()

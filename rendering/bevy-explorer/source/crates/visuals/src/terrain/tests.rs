@@ -476,7 +476,9 @@ fn terrain_vertex_compiles() {
 fn soft_shadow_pipelines_compile() {
     use bevy::pbr::NotShadowCaster;
 
-    use pipeline_test::{compile_pipelines, fragment_pipelines, spawn_prepass_cameras};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, spawn_prepass_cameras,
+    };
 
     use crate::{
         coast::{self, cliff_material, CliffMaterial, WaterExtension, WaterMaterial},
@@ -546,6 +548,9 @@ fn soft_shadow_pipelines_compile() {
 
     spawn_prepass_cameras(&mut app, Vec3::new(0.0, 2.0, 6.0), Vec3::ZERO);
     compile_pipelines(&mut app);
+    assert_web_binding_budget::<TerrainFlatMaterial>(&app);
+    assert_web_binding_budget::<CliffMaterial>(&app);
+    assert_web_binding_budget::<WaterMaterial>(&app);
     for shader in ["terrain_flat.wgsl", "coast_cliff.wgsl", "coast_water.wgsl"] {
         let path = format!("embedded://visuals/{shader}");
         assert!(

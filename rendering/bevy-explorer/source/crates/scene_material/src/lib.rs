@@ -1417,7 +1417,7 @@ mod test {
                 storage::ShaderStorageBuffer,
             },
         };
-        use pipeline_test::{compile_pipelines, headless_app};
+        use pipeline_test::{assert_web_binding_budget, compile_pipelines, headless_app};
 
         use crate::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
 
@@ -1493,6 +1493,7 @@ mod test {
         ));
 
         compile_pipelines(&mut app);
+        assert_web_binding_budget::<SceneMaterial>(&app);
         for _ in 0..5 {
             app.update();
         }

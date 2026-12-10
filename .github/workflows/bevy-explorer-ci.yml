@@ -470,18 +470,21 @@ jobs:
           grep -Fx 'test environment::tests::scene_environment_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test terrain::tests::soft_shadow_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test grass::tests::grass_wind_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
+          grep -Fx 'test landscape_trees::spawn_tests::landscape_tree_shader_compiles ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test skinned_pipelines_test::skinned_meshes_draw_with_computed_skin_matrices ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
           grep -Fx 'test post_processing_pipelines_test::post_processing_variants_compile_and_draw ... ok' "$RUNNER_TEMP/explorer-shader-tests.log"
-      - name: Test imposter shader switching
+      - name: Test imposter shader pipelines
         if: runner.os == 'Linux'
         env:
           WGPU_BACKEND: vulkan
         run: |
           set -o pipefail
           python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl imposters \
-            debug_imposters::tests::debug_imposter_colors_render -- --ignored --exact --test-threads=1 \
+            -- --ignored --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+          grep -Fx 'test floor_imposter::test::floor_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+          grep -Fx 'test bake_scene::test::text_bake_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
       - name: Test scene material emission
         if: runner.os == 'Linux'
         env:
@@ -505,6 +508,29 @@ jobs:
           grep -Fx 'test plugin::tests::orientation_variants_compile_on_web_limits ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::every_simulate_pipeline_variant_compiles ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
           grep -Fx 'test plugin::tests::a_moving_emitter_leaves_an_even_trail_on_the_gpu ... ok' "$RUNNER_TEMP/explorer-particle-shader-tests.log"
+      - name: Test avatar shader pipelines
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl avatar \
+            -- --ignored --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test ghost::tests::ghost_and_reveal_shaders_compile ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test jump_marker::tests::jump_marker_pipeline_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test nametag::tests::nametag_shader_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+          grep -Fx 'test reaction::tests::reaction_shader_compiles ... ok' "$RUNNER_TEMP/explorer-avatar-shader-tests.log"
+      - name: Test lobby stage shader pipelines
+        if: runner.os == 'Linux'
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          set -o pipefail
+          python3 "$GITHUB_WORKSPACE/tooling/bevy-test-bin.py" target/cargo-messages/native-tests.jsonl system_ui \
+            lobby_stage::tests::lobby_stage_pipelines_compile -- --ignored --exact --test-threads=1 \
+            | tee "$RUNNER_TEMP/explorer-system-ui-shader-tests.log"
+          grep -Fx 'test lobby_stage::tests::lobby_stage_pipelines_compile ... ok' "$RUNNER_TEMP/explorer-system-ui-shader-tests.log"
       - name: Test the avatar renderer binary
         # The node's profile-image renderer. The bin needs its feature, which `cargo test --all` does not enable;
         # this is the feature set apps/bevy-explorer/build-avatar-render.py ships. Linux only, as the node is.

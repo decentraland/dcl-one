@@ -46,10 +46,9 @@ override fn ambient::ambient_light(world_position: vec4<f32>, world_normal: vec3
 #endif
 
 @group(2) @binding(100) var<uniform> land_bounds: vec4<f32>;
-@group(2) @binding(101) var rock_colour: texture_2d<f32>;
-@group(2) @binding(102) var rock_colour_sampler: sampler;
-@group(2) @binding(103) var rock_normal: texture_2d<f32>;
-@group(2) @binding(104) var rock_normal_sampler: sampler;
+// one array holds the rock's colour and its normal, a layer each (landscape_textures.rs)
+@group(2) @binding(101) var rock_textures: texture_2d_array<f32>;
+@group(2) @binding(102) var rock_sampler: sampler;
 
 // metres per repeat of the rock texture: the texel density of the reference cliff mesh's uvs
 const ROCK_TEXTURE_METRES: f32 = 17.08;
@@ -71,8 +70,9 @@ struct Rock {
 fn rock_plane(p: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, a: vec3<f32>) -> Rock {
     // image rows run down the texture, so v grows against b
     let uv = vec2(dot(p, t), -dot(p, b)) / ROCK_TEXTURE_METRES;
-    let albedo = textureSample(rock_colour, rock_colour_sampler, uv).rgb;
-    let detail = textureSample(rock_normal, rock_normal_sampler, uv).rgb * 2.0 - vec3(1.0);
+    let albedo = textureSample(rock_textures, rock_sampler, uv, #{CLIFF_LAYER_COLOUR}).rgb;
+    let detail = textureSample(rock_textures, rock_sampler, uv, #{CLIFF_LAYER_NORMAL}).rgb * 2.0
+        - vec3(1.0);
     let blended = vec3(detail.xy + vec2(dot(n, t), dot(n, b)), detail.z * dot(n, a));
     return Rock(albedo, t * blended.x + b * blended.y + a * blended.z);
 }
