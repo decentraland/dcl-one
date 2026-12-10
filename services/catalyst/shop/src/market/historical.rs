@@ -94,6 +94,7 @@ enum Failure {
 
 impl From<sqlx::Error> for Failure {
     fn from(error: sqlx::Error) -> Self {
+        crate::db::read_scope::observe(&error);
         tracing::warn!(%error, "historical marketplace read failed");
         Self::Unavailable
     }

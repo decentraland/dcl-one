@@ -262,7 +262,7 @@ describe('createCollection encoding', () => {
         'createCollection(address,address,bytes32,string,string,string,address,(string,uint256,address,string)[])'
       )
     )
-    expect(call.expiresAt).toBe(now / 1000 + 4 * 60)
+    expect(call.expiresAt).toBe(now / 1000 + 15 * 60)
     const decoded = decodeAbiParameters(
       parseAbiParameters(
         'address, address, bytes32, string, string, string, address, (string,uint256,address,string)[]'
@@ -408,7 +408,7 @@ describe('publishCollection', () => {
         vi.useRealTimers()
         resetServerClock()
       }
-      expect(authorize.mock.calls[0][0].externalCall.expiresAt).toBe(1_700_000_090 + 4 * 60)
+      expect(authorize.mock.calls[0][0].externalCall.expiresAt).toBe(1_700_000_090 + 15 * 60)
     })
   })
 
@@ -470,7 +470,7 @@ describe('publishCollection', () => {
         '6c6567656e646172790000000000000000000000000000000000000000000000' +
         '000000000000000000000000000000000000000000000000000000000000001a' +
         '313a773a4974656d20623a3a6861743a4261736546656d616c65000000000000',
-      expiresAt: 1700000240,
+      expiresAt: 1700000900,
       salt: '0x2222222222222222222222222222222222222222222222222222222222222222'
     })
     expect(toTransaction(send.mock.calls[0][0])).toEqual({
@@ -497,7 +497,7 @@ describe('publishCollection', () => {
         '0000000000000000000000005309ae874fc4eb21adcd63f8b6c3f766cc3b1849' +
         '35a629c200000000000000000000000000000000000000000000000000000000' +
         '00000000000000000000000000000000000000000000000000000000000000a0' +
-        '000000000000000000000000000000000000000000000000000000006553f1f0' +
+        '000000000000000000000000000000000000000000000000000000006553f484' +
         '2222222222222222222222222222222222222222222222222222222222222222' +
         '0000000000000000000000000000000000000000000000000000000000000460' +
         '0000000000000000000000007b1fe9de545b22cb553766817b84d655ce8121c9' +
@@ -718,7 +718,7 @@ describe('publishCollection', () => {
         authorize.mockImplementation(async (request: { externalCall: { expiresAt: number } }) => {
           expiries.push(request.externalCall.expiresAt)
           // The first call is left with no window; the wallet gets the second.
-          if (expiries.length === 1) vi.setSystemTime(1_700_000_000_000 + 4 * 60 * 1000 - 30_000)
+          if (expiries.length === 1) vi.setSystemTime(1_700_000_000_000 + 15 * 60 * 1000 - 30_000)
           return authorization
         })
         await publishCollection(params, deps)

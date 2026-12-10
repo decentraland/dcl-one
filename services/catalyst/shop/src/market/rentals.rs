@@ -175,8 +175,10 @@ pub async fn listings_of_nfts<'e>(
     Ok(rows.iter().map(row_to_listing).collect())
 }
 
-/// The published Account page has at most 24 asset IDs. Issue one indexed
-/// rental lookup per distinct ID in the page, preserving listing order.
+/// A published page from the Account listing rows has at most 100 asset IDs
+/// (`first` is at most 100 on every read): 24 on an owner's page, `first` on
+/// every seller's. Issue one indexed rental lookup per distinct ID in the
+/// page, preserving listing order.
 pub(super) async fn account_open_listings(
     conn: &mut sqlx::PgConnection,
     chain_id: i64,

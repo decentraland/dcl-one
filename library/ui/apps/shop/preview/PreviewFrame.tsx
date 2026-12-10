@@ -28,6 +28,12 @@ export type PreviewFrameOptions = {
   disableFadeEffect?: boolean;
   /** The camera's distance, as a percentage of the framed view (Babylon). */
   zoom?: number;
+  /** Keeps the camera where `offsetY` and `zoomScale` put it instead of fitting it to each outfit (Babylon). */
+  disableAutoCenter?: boolean;
+  /** Moves the model up (positive) or down, in scene units (Babylon). */
+  offsetY?: number;
+  /** Scales the framed view about its centre: under 1 draws the model smaller (Babylon). */
+  zoomScale?: number;
   wheelZoom?: number;
   wheelStart?: number;
   unity?: boolean;
@@ -185,9 +191,14 @@ type Props = {
    * scene has drawn its sound is off, and its emote plays again each time it ends, through the preview's controller.
    */
   ambient?: boolean;
+  /**
+   * Keeps the iframe invisible (and still drawing: transparent, not hidden, so the browser doesn't throttle it), for a
+   * stage that shows nothing until the scene has drawn. Clearing it fades the scene in.
+   */
+  concealed?: boolean;
 };
 
-export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false }: Props) {
+export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoad, onError, onReplaced, ambient = false, concealed = false }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const serialized = JSON.stringify(options);
   // The iframe keeps the URL it mounted with: a new `src` reloads the whole preview, not only its scene. It mounts again
@@ -350,5 +361,15 @@ export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoa
     if (live.current.n === mount.n && live.current.ready) control("play");
   }, [replay]);
 
-  return <iframe key={mount.n} ref={frame} className={styles.frame} src={mount.src} allow="autoplay" title="3D preview" />;
+  return (
+    <iframe
+      key={mount.n}
+      ref={frame}
+      className={styles.frame}
+      src={mount.src}
+      allow="autoplay"
+      title="3D preview"
+      data-concealed={concealed || undefined}
+    />
+  );
 }

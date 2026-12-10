@@ -29,6 +29,8 @@ pub(crate) struct FetchPolicy {
     pub(crate) headers_timeout: Duration,
     pub(crate) idle_timeout: Duration,
     pub(crate) max_attempts: u32,
+    /// Read the body only this far, dropping the rest of the response.
+    pub(crate) max_body: Option<usize>,
 }
 
 impl FetchPolicy {
@@ -38,6 +40,7 @@ impl FetchPolicy {
         headers_timeout: Duration::from_secs(30),
         idle_timeout: Duration::from_secs(10),
         max_attempts: MAX_ATTEMPTS,
+        max_body: None,
     };
 }
 
@@ -206,6 +209,58 @@ impl IpfsIo {
             .await
     }
 
+    /// The first `len` bytes of `remote`, through the request slots of `scene`'s queue: asked for
+    /// as a range, read no further when a host sends the whole body, and never cached.
+    pub(super) async fn fetch_prefix(
+        self: Arc<Self>,
+        remote: &str,
+        len: usize,
+        scene: Option<String>,
+    ) -> Result<Vec<u8>, AssetReaderError> {
+        let (_reader, attempts) = DownloadReaders::first(
+            &self.request_slots,
+            scene,
+            None,
+            self.preview_request_delay(),
+        );
+        let request = self
+            .client
+            .get(remote)
+            .header(reqwest::header::RANGE, format!("bytes=0-{}", len - 1))
+            .build()
+            .map_err(|e| AssetReaderError::Io(Arc::new(std::io::Error::other(e))))?;
+        let policy = FetchPolicy {
+            max_body: Some(len),
+            ..FetchPolicy::CONTENT
+        };
+        let fetched = self
+            .request_metrics
+            .measure(self.fetch_request_inner(
+                attempts,
+                request,
+                &self.client,
+                policy,
+                None,
+                async_std::task::sleep,
+            ))
+            .await
+            .map_err(|e| {
+                let detail = match e {
+                    platform::FetchError::Headers => "timed out awaiting headers".to_owned(),
+                    platform::FetchError::Stalled => "stalled".to_owned(),
+                    platform::FetchError::Send(e) => format!("server responded `{e}`"),
+                    platform::FetchError::Status(s, _) => {
+                        format!("server responded with status {s}")
+                    }
+                    platform::FetchError::Body(e) => format!("body stream error: {e}"),
+                };
+                AssetReaderError::Io(Arc::new(std::io::Error::other(format!(
+                    "first bytes of `{remote}`: {detail}"
+                ))))
+            })?;
+        Ok(fetched.body)
+    }
+
     /// Fetch unsigned content through its owner's gate queue, or the unowned queue.
     pub async fn fetch_request(
         &self,
@@ -230,6 +285,7 @@ impl IpfsIo {
                     headers_timeout,
                     idle_timeout,
                     max_attempts: MAX_ATTEMPTS,
+                    max_body: None,
                 },
                 None,
                 async_std::task::sleep,
@@ -262,6 +318,7 @@ impl IpfsIo {
                     headers_timeout,
                     idle_timeout,
                     max_attempts: 1,
+                    max_body: None,
                 },
                 None,
                 async_std::task::sleep,
@@ -295,26 +352,44 @@ impl IpfsIo {
                 .await
                 .map_err(|e| platform::FetchError::Send(anyhow!(e)))?;
             let mut observe = timing.as_deref_mut().map(DownloadTiming::begin_attempt);
-            let result = platform::http::fetch_with_permit(
-                permit,
-                request,
-                |request| {
-                    add_saturating(&self.request_metrics.attempts, 1);
-                    if attempt > 1 {
-                        add_saturating(&self.request_metrics.retries, 1);
-                    }
-                    async { client.execute(request).await.map_err(anyhow::Error::from) }
-                },
-                policy.headers_timeout,
-                policy.idle_timeout,
-                |bytes| {
-                    add_saturating(&self.request_metrics.bytes, bytes as u64);
-                    if let Some(observe) = &mut observe {
-                        observe(bytes);
-                    }
-                },
-            )
-            .await;
+            let send = |request: reqwest::Request| {
+                add_saturating(&self.request_metrics.attempts, 1);
+                if attempt > 1 {
+                    add_saturating(&self.request_metrics.retries, 1);
+                }
+                async { client.execute(request).await.map_err(anyhow::Error::from) }
+            };
+            let on_chunk = |bytes| {
+                add_saturating(&self.request_metrics.bytes, bytes as u64);
+                if let Some(observe) = &mut observe {
+                    observe(bytes);
+                }
+            };
+            let result = match policy.max_body {
+                Some(max_body) => {
+                    platform::http::fetch_prefix_with_permit(
+                        permit,
+                        request,
+                        send,
+                        policy.headers_timeout,
+                        policy.idle_timeout,
+                        max_body,
+                        on_chunk,
+                    )
+                    .await
+                }
+                None => {
+                    platform::http::fetch_with_permit(
+                        permit,
+                        request,
+                        send,
+                        policy.headers_timeout,
+                        policy.idle_timeout,
+                        on_chunk,
+                    )
+                    .await
+                }
+            };
             let retry = match &result {
                 Err(platform::FetchError::Status(status, headers)) => {
                     add_saturating(&self.request_metrics.status_failures, 1);
@@ -616,6 +691,8 @@ struct CacheTemp {
     published: bool,
 }
 
+// R14 exception: removes the staging file `cache_bytes` created. A cancelled caller is dropped
+// mid-await, so this is the only code of it that still runs, on the caller's own task.
 impl Drop for CacheTemp {
     fn drop(&mut self) {
         if !self.published {

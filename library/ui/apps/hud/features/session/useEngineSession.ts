@@ -609,14 +609,23 @@ export interface ShopState {
   /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
    *  is up; null once it closes. Absent where no scene request reaches the Shop. */
   request?: ShopRequestMessage | null
+  /** The item another HUD surface asked to open the Shop on (the passport's SHOP), while the Shop it
+   *  opened is up; null once it closes. A new object per ask, so the same item asked again is a new ask. */
+  item?: { urn: string } | null
+  /** Opens the Shop on an item (a collections-v2 item urn): its panel beside the Shop's home, the item
+   *  tried on. Absent where this host has no in-world Shop. */
+  openItem?: (urn: string) => void
 }
 
-// Unity's sidebar Skybox menu: time of day, driven through the engine's `/time <hours> <speed>`.
+// Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> <speed>`.
+/** The minimap's Night/Day footer: the time of day, and the Auto switch and slider it opens. */
 export interface SkyboxState {
+  /** The footer's switch and slider are shown. */
   open: boolean
+  /** Show or hide them, leaving every panel as it is: they belong to the minimap. */
   toggle: () => void
-  /** Close the menu alone, leaving the chat and the other panels as they are (an outside press). */
-  close: () => void
+  /** Ask the engine for the time of day while the footer shows it; returns the way to stop. */
+  watch: () => () => void
   /** Hour of day shown on the slider, 0–24. */
   hours: number
   /** The sky follows the engine's day cycle; the slider is locked while on. */
@@ -1025,10 +1034,13 @@ const MAX_CHAT_LINES = 200
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
-// The least time between two plays of one repeating sound, an incoming line's or the chat input's:
-// lines of a conversation and typed characters each sound, and a flood of lines or a held key does
-// not restart the clip faster than it can be heard.
+// The least time between two plays of one repeating sound, an incoming line's, the chat input's or
+// a slider's step: lines of a conversation, typed characters and steps of a drag each sound, and a
+// flood of lines, a held key or a fast drag does not restart the clip faster than it can be heard.
 const SOUND_FLOOR_MS = 100
+/** The sounds the page plays that repeat faster than they can be heard. A control's highlight is
+ *  not one: the pointer crossing a row of buttons sounds each of them. */
+const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'sliderStep'])
 
 /** Whether `sound` is past the floor since its last play in `playedAt`; a play that is due is noted. */
 function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
@@ -1892,6 +1904,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
   const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
+  // an item another HUD surface asked the Shop to open on, while the Shop it opened is up
+  const [shopItem, setShopItem] = useState<{ urn: string } | null>(null)
   const lastShopRequest = useRef<number | null>(null)
   const bridgeRequestRef = useRef(0)
   const bridgePendingRef = useRef(new Map<number, (msg: BridgeReply) => void>())
@@ -2458,17 +2472,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           setEmotes(msg.emotes)
           break
         case 'skyTime': {
-          // read before the engine applied what this menu just sent
+          // read before the engine applied what the footer just sent
           if (Date.now() - skyboxSentAt.current < SKYBOX_SETTLE_MS) break
           const { hours, locked, speed, followsClock } = msg.state
           setSkyboxSceneLocked(locked)
           setSkyboxProgressingState(speed !== 0)
           if (speed !== 0) skyboxDaySpeed.current = speed
-          // The menu shows the time the sky shows, except an hour the player dragged a stopped
+          // The footer shows the time the sky shows, except an hour the player dragged a stopped
           // clock to: the sky is still on its way there.
           const playersClock = followsClock && speed === 0 && !locked
           if (!playersClock) skyboxDragged.current = false
-          if (!skyboxDragged.current) setSkyboxHoursState(hours)
+          // to the minute, as the footer shows it: a report within the same minute renders nothing
+          if (!skyboxDragged.current) setSkyboxHoursState(Math.round(hours * 60) / 60)
           break
         }
         case 'mic':
@@ -3371,9 +3386,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
 
   const playUiSound = useCallback((sound: UiSound) => {
-    // a held key repeats faster than the input's clip can be heard
-    if (sound === 'chatInput' && !soundDue(soundAtRef.current, sound)) return
-    driverRef.current?.send({ kind: 'playUiSound', sound })
+    const driver = driverRef.current
+    // Messages sent before the bridge scene answers are held and then sent together: a sound from
+    // the sign-in screens would be heard late, all of them at once.
+    if (driver == null || (typeof driver.bridgeReady === 'function' && !driver.bridgeReady())) return
+    if (REPEATING_SOUNDS.has(sound) && !soundDue(soundAtRef.current, sound)) return
+    driver.send({ kind: 'playUiSound', sound })
   }, [])
 
   // Chat send doubles as the slash-command interceptor (parity with bevy-ui-scene's `sendChatMessage`):
@@ -3439,7 +3457,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // Toggle one exclusive panel (closing chat + all others); optionally run onOpen.
   // All exclusive (one-at-a-time) panel setters. Toggling one closes chat + the rest.
-  const panelSetters = [setFriendsOpen, setSettingsOpen, setProfileOpen, setNotificationsOpen, setEmotesOpen, setBackpackOpen, setCommunitiesOpen, setMapOpen, setPlacesOpen, setEventsOpen, setShopOpen, setGalleryOpen, setCreateOpen, setSkyboxOpen]
+  const panelSetters = [setFriendsOpen, setSettingsOpen, setProfileOpen, setNotificationsOpen, setEmotesOpen, setBackpackOpen, setCommunitiesOpen, setMapOpen, setPlacesOpen, setEventsOpen, setShopOpen, setGalleryOpen, setCreateOpen]
   const exclusive = useCallback(
     (setSelf: React.Dispatch<React.SetStateAction<boolean>>, onOpen?: () => void) => {
       setChatOpen(false)
@@ -3676,11 +3694,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // performs the one layered close (topmost popup, else open panels) for keyboard and
   // gamepad alike. No DOM cancel handling here; see the pre-world fallback further down.
   const anyPanelOpen =
-    menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen || skyboxOpen
+    menuPageOpen || friendsOpen || profileOpen || notificationsOpen || emotesOpen
   // Everything that can sit over the in-world lobby: Cancel closes these before the lobby.
   const anyPanelOpenExceptLobby =
     settingsOpen || backpackOpen || communitiesOpen || mapOpen || placesOpen || eventsOpen || shopOpen || galleryOpen ||
-    friendsOpen || profileOpen || notificationsOpen || emotesOpen || skyboxOpen
+    friendsOpen || profileOpen || notificationsOpen || emotesOpen
   const toggleFriends = useCallback(() => exclusive(setFriendsOpen), [exclusive])
   const closeFriends = useCallback(() => setFriendsOpen(false), [])
   const friendsVisitReported = useRef(false)
@@ -3789,12 +3807,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [showOnly, ensure]
   )
-  // the section a scene asked for lasts as long as the Shop it opened
+  // Opens the Shop on an item another HUD surface picked (the passport's SHOP). Never a toggle, as a
+  // scene's request.
+  const openShopItem = useCallback(
+    (urn: string) => {
+      setShopItem({ urn })
+      showShop()
+    },
+    [showShop]
+  )
+  // the section a scene asked for, and the item a surface asked for, last as long as the Shop they opened
   useEffect(() => {
     const source = shopOpenSource.current
     shopOpenSource.current = null
-    if (!shopOpen) setShopRequest(null)
-    else if (source != null) trackShop('shop_section_opened', { source })
+    if (!shopOpen) {
+      setShopRequest(null)
+      setShopItem(null)
+    } else if (source != null) trackShop('shop_section_opened', { source })
   }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
   const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
@@ -3807,8 +3836,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       ?.command?.(`/time ${hours.toFixed(2)} ${speed}`)
       .catch((e: unknown) => console.warn('[hud] /time failed:', e))
   }, [])
-  const toggleSkybox = useCallback(() => exclusive(setSkyboxOpen), [exclusive])
-  const closeSkybox = useCallback(() => setSkyboxOpen(false), [])
+  const toggleSkybox = useCallback(() => setSkyboxOpen((o) => !o), [])
+  // How many footers show the time of day: the engine reports it while one does.
+  const [skyWatchers, setSkyWatchers] = useState(0)
+  const watchSky = useCallback(() => {
+    setSkyWatchers((n) => n + 1)
+    return () => setSkyWatchers((n) => n - 1)
+  }, [])
+  const watchingSky = skyWatchers > 0
   const setSkyboxHours = useCallback(
     (hours: number) => {
       setSkyboxHoursState(hours)
@@ -3821,17 +3856,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const setSkyboxProgressing = useCallback(
     (on: boolean) => {
       setSkyboxProgressingState(on)
-      // Off freezes the clock at the hour shown, which follows the engine while the menu is open.
+      // Off freezes the clock at the hour shown, which follows the engine while the footer shows it.
       setClock(skyboxHours, on ? skyboxDaySpeed.current : 0)
     },
     [skyboxHours, setClock]
   )
-  // While the menu is open the engine reports the time of day: at once, then once a second.
+  // While a footer shows the time of day the engine reports it: at once, then once a second.
   useEffect(() => {
-    if (!skyboxOpen) return
-    skyboxDragged.current = false
+    if (!watchingSky) return
     driverRef.current?.send({ kind: 'watchSkyTime', on: true })
     return () => driverRef.current?.send({ kind: 'watchSkyTime', on: false })
+  }, [watchingSky])
+  // the slider follows the engine again each time it is shown
+  useEffect(() => {
+    if (skyboxOpen) skyboxDragged.current = false
   }, [skyboxOpen])
   const toggleGallery = useCallback(() => exclusive(setGalleryOpen), [exclusive])
   const setPhotoModeEnabled = useCallback((enable: boolean, source: PhotoModeSource) => {
@@ -6073,7 +6111,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     skybox: {
       open: skyboxOpen,
       toggle: toggleSkybox,
-      close: closeSkybox,
+      watch: watchSky,
       hours: skyboxHours,
       progressing: skyboxProgressing,
       sceneLocked: skyboxSceneLocked,
@@ -6101,7 +6139,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, item: shopItem, openItem: IN_WORLD_SHOP && !(EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')) ? openShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,
