@@ -1729,6 +1729,244 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             code, out = self.migrate('check', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 0, out)
 
+    def shop_pictures(self):
+        src, tgt = self.fresh_db('shop_picture_src'), self.catalyst_db('shop_picture_tgt')
+        self.sql(src, """CREATE TABLE outfit_thumbnails (
+            hash text PRIMARY KEY, size integer NOT NULL, bytes bytea NOT NULL,
+            content_type text NOT NULL DEFAULT 'image/png',
+            author_address text NOT NULL DEFAULT '0x0000000000000000000000000000000000000001',
+            created_at bigint NOT NULL DEFAULT 1700000000000);
+        """)
+        node = self.tmp / 'shop-picture-store'
+        self.addCleanup(shutil.rmtree, node, True)
+        patcher = unittest.mock.patch.dict(os.environ, {
+            'SHOP_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
+            'STORAGE_ROOT_FOLDER': str(node)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return src, tgt, node
+
+    def test_shop_pictures_copy_load_verify_and_repair(self):
+        src, tgt, node = self.shop_pictures()
+        data = blobs.PNG_MAGIC + bytes(range(256))
+        key, cid = hashlib.sha256(data).hexdigest(), blobs.hash_bytes_v1(data)
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        def command(*args):
+            return self.migrate(*args, sources_dir=migrate.SOURCES)
+        code, out = command('blobs', 'shop-server')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(blobs.Store(node).path(cid).read_bytes(), data)
+        self.assertEqual(self.sql(tgt, "SELECT object_key, hash, size FROM dcl_migration.blob_inventory WHERE source='shop-server';").strip(),
+                         f'{key}\t{cid}\t{len(data)}')
+        code, out = command('run', 'shop-server', '--step', 'outfit_thumbnail')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, 'SELECT hash, blob_cid, size FROM shop.outfit_thumbnails;').strip(),
+                         f'{key}\t{cid}\t{len(data)}')
+        code, out = command('blobs', 'shop-server')
+        self.assertEqual(code, 0, out)
+        self.assertIn('already there 1', out)
+        self.assertEqual(self.count(tgt, 'shop.outfit_thumbnails'), 1)
+        # Verify uses the target alone and detects same-size corruption as well as missing files.
+        with unittest.mock.patch.dict(os.environ, {'SHOP_SERVER_DATABASE_URL': ''}):
+            self.assertEqual(command('blobs', 'shop-server', '--verify')[0], 0)
+            blobs.Store(node).path(cid).write_bytes(b'x' * len(data))
+            self.assertEqual(command('blobs', 'shop-server', '--verify')[0], 1)
+        self.assertEqual(command('blobs', 'shop-server')[0], 0)
+        self.assertEqual(blobs.Store(node).path(cid).read_bytes(), data)
+        blobs.Store(node).path(cid).unlink()
+        self.assertEqual(command('run', 'shop-server', '--step', 'outfit_thumbnail', '--restart')[0], 1)
+        self.assertEqual(command('blobs', 'shop-server')[0], 0)
+        self.assertEqual(command('blobs', 'shop-server', '--verify')[0], 0)
+        self.assertEqual(self.sql(src, 'SELECT count(*) FROM outfit_thumbnails;').strip(), '1')
+
+    def test_shop_pictures_reject_invalid_bytes_and_resume(self):
+        src, tgt, node = self.shop_pictures()
+        def copy():
+            return self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(copy()[0], 0)  # Empty source is a valid no-op.
+        for data, size, key in [(b'', 0, '0' * 64), (b'x', 2, hashlib.sha256(b'x').hexdigest()),
+                                (b'x', 1, '0' * 64), (b'x', 1, '../invalid'),
+                                (b'x' * (1048576 + 1), 1, '0' * 64),
+                                (b'x' * (1048576 + 1), 1048576 + 1,
+                                 hashlib.sha256(b'x' * (1048576 + 1)).hexdigest()),
+                                (b'x', 1, 'bad\n' * 100)]:
+            with self.subTest(size=size, key=key):
+                self.sql(src, "TRUNCATE outfit_thumbnails; INSERT INTO outfit_thumbnails(hash, size, bytes) "
+                             f"VALUES ({migrate.literal(key)}, {size}, decode('{data.hex()}', 'hex'));")
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    self.assertEqual(copy()[0], 1)
+                self.assertIn(repr(key[:80]), errors.getvalue())
+                self.assertIn(f'declared size {size}, actual size {len(data)}', errors.getvalue())
+                self.assertLess(len(errors.getvalue()), 600)
+                self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 0)
+        data = b'valid picture bytes'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, "TRUNCATE outfit_thumbnails; INSERT INTO outfit_thumbnails(hash, size, bytes) "
+                     f"VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex')), ('{'f' * 64}', 1, decode('78', 'hex'));")
+        self.assertEqual(copy()[0], 1)
+        self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 1)
+        self.sql(src, f"DELETE FROM outfit_thumbnails WHERE hash = '{'f' * 64}';")
+        code, out = copy()
+        self.assertEqual(code, 0, out)
+        self.assertIn('already there 1', out)
+        self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 1)
+
+    def test_shop_pictures_batch_inventory_and_accept_exact_size_limit(self):
+        src, tgt, node = self.shop_pictures()
+        pictures = [b'x' * 1048576] + [f'picture {i}'.encode() for i in range(17)]
+        values = ','.join(f"('{hashlib.sha256(data).hexdigest()}', {len(data)}, decode('{data.hex()}', 'hex'))"
+                          for data in pictures)
+        self.sql(src, f'INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES {values};')
+        record = migrate.record_blobs
+        def record_after_files(target_url, source, stored, missing):
+            for _, cid, size in stored:
+                self.assertEqual(blobs.Store(node).intact(cid), size)
+            return record(target_url, source, stored, missing)
+        with unittest.mock.patch.object(migrate, 'record_blobs', side_effect=record_after_files) as writes, \
+                unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            code, out = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([len(call.args[2]) for call in writes.call_args_list], [16, 2])
+        reads = [call for call in queries.call_args_list if 'FROM outfit_thumbnails ' in call.args[1]]
+        self.assertEqual(len(reads), 5)  # Three metadata queries and two bounded payload queries.
+        self.assertTrue(all(call.kwargs.get('read_only') for call in reads))
+        self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 18)
+        self.assertEqual(blobs.Store(node).path(blobs.hash_bytes_v1(pictures[0])).read_bytes(), pictures[0])
+
+    def test_shop_pictures_rerun_skips_source_bytes_and_renews_gc_grace(self):
+        src, _, node = self.shop_pictures()
+        data = b'cached picture'
+        key, cid = hashlib.sha256(data).hexdigest(), blobs.hash_bytes_v1(data)
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        def copy(*flags):
+            return self.migrate('blobs', 'shop-server', *flags, sources_dir=migrate.SOURCES)
+        self.assertEqual(copy()[0], 0)
+        path = blobs.Store(node).path(cid)
+        os.utime(path, (1, 1))
+        inode = path.stat().st_ino
+        with unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            self.assertEqual(copy()[0], 0)
+        payloads = [call for call in queries.call_args_list if "encode(bytes, 'hex')" in call.args[1]]
+        self.assertEqual(payloads, [])
+        self.assertGreater(path.stat().st_mtime, 1)
+        self.assertEqual(path.stat().st_ino, inode)
+        self.assertEqual(path.read_bytes(), data)
+        fresh = b'new picture'
+        fresh_key = hashlib.sha256(fresh).hexdigest()
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{fresh_key}', {len(fresh)}, decode('{fresh.hex()}', 'hex'));")
+        with unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            self.assertEqual(copy()[0], 0)
+        payloads = [call for call in queries.call_args_list if "encode(bytes, 'hex')" in call.args[1]]
+        self.assertEqual(len(payloads), 1)
+        self.assertIn(fresh_key, payloads[0].args[1])
+        self.assertNotIn(key, payloads[0].args[1])
+        os.utime(path, (1, 1))
+        with unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            self.assertEqual(copy('--refresh')[0], 0)
+        self.assertEqual(sum("encode(bytes, 'hex')" in call.args[1] for call in queries.call_args_list), 1)
+        self.assertGreater(path.stat().st_mtime, 1)
+        self.assertEqual(path.stat().st_ino, inode)
+        with unittest.mock.patch.dict(os.environ, {'STORAGE_ROOT_FOLDER': ''}):
+            self.assertEqual(copy('--content-dir', str(path.parents[1]))[0], 0)
+
+    def test_shop_pictures_verify_uses_a_read_only_database_connection(self):
+        _, tgt, _ = self.shop_pictures()
+        self.assertEqual(self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)[0], 0)
+        readonly = self.url(tgt) + '?' + urllib.parse.urlencode({'options': '-c default_transaction_read_only=on'})
+        with unittest.mock.patch.dict(os.environ, {'TARGET_DATABASE_URL': readonly, 'SHOP_SERVER_DATABASE_URL': ''}):
+            code, out = self.migrate('blobs', 'shop-server', '--verify', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+
+    def test_shop_pictures_rejects_unsupported_options(self):
+        self.shop_pictures()
+        for flags in [('--allow-missing',), ('--retry-missing',), ('--skip-probe',),
+                      ('--max-missing', '2'), ('--max-missing-count', '20'), ('--workers', '2'),
+                      ('--s3-prefix', 'ignored'), ('--verify', '--refresh')]:
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as errors:
+                code, _ = self.migrate('blobs', 'shop-server', *flags, sources_dir=migrate.SOURCES)
+                self.assertEqual(code, 1)
+                self.assertIn('Shop pictures', errors.getvalue())
+
+    def test_shop_pictures_fails_before_any_full_import_step(self):
+        src, _, node = self.shop_pictures()
+        data = b'picture before treasury'
+        key, cid = hashlib.sha256(data).hexdigest(), blobs.hash_bytes_v1(data)
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        self.assertEqual(self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)[0], 0)
+        blobs.Store(node).path(cid).write_bytes(b'x' * len(data))
+        with unittest.mock.patch.object(migrate, 'run_step') as run, contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, _ = self.migrate('run', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        run.assert_not_called()
+        self.assertIn('missing or corrupt', errors.getvalue())
+        # Loss after the first check is reported accurately at the closing check too.
+        with unittest.mock.patch.object(migrate, 'verify_shop_pictures', side_effect=[0, 1]), \
+                unittest.mock.patch.object(migrate, 'run_step', return_value=(0, 'no writes')), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.migrate('run', 'shop-server', sources_dir=migrate.SOURCES)[0], 1)
+        self.assertIn('missing or corrupt', errors.getvalue())
+        # Financial steps alone never open or inspect the blob store.
+        with unittest.mock.patch.object(migrate, 'verify_blobs', side_effect=AssertionError('unexpected picture check')), \
+                unittest.mock.patch.object(migrate, 'run_step', return_value=(0, 'no writes')), \
+                unittest.mock.patch.dict(os.environ, {'STORAGE_ROOT_FOLDER': ''}):
+            self.assertEqual(self.migrate('run', 'shop-server', '--step', 'treasury_ledger',
+                                         '--step', 'treasury_pending_refill', sources_dir=migrate.SOURCES)[0], 0)
+
+    def test_shop_pictures_reports_null_size_and_disk_errors_without_tracebacks(self):
+        src, _, _ = self.shop_pictures()
+        data = b'picture'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, 'ALTER TABLE outfit_thumbnails ALTER COLUMN size DROP NOT NULL;'
+                     f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', NULL, decode('{data.hex()}', 'hex'));")
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, _ = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn(key, errors.getvalue())
+        self.assertIn('error:', errors.getvalue())
+        self.sql(src, f'UPDATE outfit_thumbnails SET size = {len(data)};')
+        with unittest.mock.patch.object(blobs, '_store_bytes', side_effect=OSError('disk full')), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, _ = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn('disk full', errors.getvalue())
+        self.assertIn(key, errors.getvalue())
+
+    def test_shop_pictures_reports_decode_errors_without_tracebacks(self):
+        src, _, _ = self.shop_pictures()
+        data = b'picture with malformed transport'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        query = migrate.psql
+        for malformed_key in (False, True):
+            def malformed(url, script, **kwargs):
+                result = query(url, script, **kwargs)
+                if url == self.url(src):
+                    if malformed_key and 'octet_length(bytes)' not in script:
+                        return 'ff\t1\n'  # Invalid UTF-8 key from the transport.
+                    if not malformed_key and "encode(bytes, 'hex')" in script:
+                        return f'{key.encode().hex()}\t{len(data)}\t{len(data)}\tzz\n'
+                return result
+            with self.subTest(malformed_key=malformed_key), \
+                    unittest.mock.patch.object(migrate, 'psql', side_effect=malformed), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                code, _ = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+            self.assertEqual(code, 1)
+            self.assertIn('error: shop-server:', errors.getvalue())
+            self.assertNotIn('Traceback', errors.getvalue())
+
+    def test_shop_pictures_preserves_picture_error_when_inventory_write_fails(self):
+        src, _, _ = self.shop_pictures()
+        data = b'valid prefix'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex')), ('{'f' * 64}', 1, decode('78', 'hex'));")
+        with unittest.mock.patch.object(migrate, 'record_blobs', side_effect=migrate.MigrationError('inventory unavailable')), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, out = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn('f' * 64, errors.getvalue())
+        self.assertIn('inventory unavailable', errors.getvalue() + out)
+
     # ── worlds-content-server: blobs, quota blocks, limits ──
 
     WCS_SCHEMA = textwrap.dedent('''
