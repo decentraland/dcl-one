@@ -16602,7 +16602,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunitiesPage.tsx",
-      "sha256": "d878f5d6d79a72cd6e212f52fefd3696cda24e9a663ff6e175d400002161eb6c"
+      "sha256": "32c43addbf157c7d79235038a71bb7542b0c4af47fb190fff1600e808e9fa982"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
@@ -17566,7 +17566,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "f6bc4d08d82b0a8b856ef65d89c8010192162f1ce71613e9569a6ddae53ed910"
+      "sha256": "e3f52a80cf23df46af9df02f2aecc96b3ddd4c8ed5626affb59feca397269f13"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -32206,6 +32206,21 @@
     {
       "from": "library/ui/apps/hud/features/communities/CommunitiesPage.tsx",
       "to": "library/explorer-core/features/communities/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunitiesPage.tsx",
+      "to": "library/explorer-core/features/communities/roles.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunitiesPage.tsx",
+      "to": "library/explorer-core/features/communities/roles.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunitiesPage.tsx",
+      "to": "library/explorer-core/features/communities/roles.ts",
       "kind": "test:runtime"
     },
     {
