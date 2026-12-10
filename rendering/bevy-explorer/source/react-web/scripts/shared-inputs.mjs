@@ -196,6 +196,7 @@ function regular(root, file) {
   if (!lstatSync(current).isFile()) throw Error('Non-file shared input: ' + file)
   return readFileSync(current)
 }
+const LFS_PREFIX = Buffer.from('version https://git-lfs.github.com/spec/v1\n', 'utf8')
 function indexLfsPointers(root, files) {
   if (!hasGit(root)) return undefined
   const pointers = new Map()
@@ -203,6 +204,7 @@ function indexLfsPointers(root, files) {
   if (wanted.size === 0) return pointers
   const stage = git(root, 'ls-files', '--stage', '-z').toString()
   const fileToOid = new Map()
+  const unmerged = new Set()
   for (const entry of stage.split('\0')) {
     if (!entry) continue
     const tab = entry.indexOf('\t')
@@ -212,7 +214,11 @@ function indexLfsPointers(root, files) {
     const parts = entry.slice(0, tab).split(' ')
     const oid = parts[1]
     const stageNum = parts[2]
-    if (stageNum === '0' || !fileToOid.has(file)) fileToOid.set(file, oid)
+    if (stageNum === '0') fileToOid.set(file, oid)
+    else unmerged.add(file)
+  }
+  for (const file of unmerged) {
+    if (!fileToOid.has(file)) throw Error(`path '${file}' is in the index, but not at stage 0`)
   }
   const blobToFiles = new Map()
   for (const [file, oid] of fileToOid) {
@@ -225,27 +231,13 @@ function indexLfsPointers(root, files) {
   }
   const oids = [...blobToFiles.keys()]
   if (oids.length === 0) return pointers
-  // LFS pointers are ~130 bytes; checking sizes first avoids streaming multi-MB tracked blobs.
-  const checkOut = execFileSync(
-    'git',
-    ['--no-replace-objects', '-C', root, 'cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'],
-    { input: oids.join('\n') + '\n', maxBuffer: 1 << 28 }
-  ).toString()
-  const candidateOids = []
-  for (const line of checkOut.split('\n')) {
-    if (!line) continue
-    const [oid, type, sizeStr] = line.split(' ')
-    const size = Number(sizeStr)
-    if (type === 'blob' && size >= 43 && size <= 4096) candidateOids.push(oid)
-  }
-  if (candidateOids.length === 0) return pointers
   const batchOut = execFileSync(
     'git',
     ['--no-replace-objects', '-C', root, 'cat-file', '--batch'],
-    { input: candidateOids.join('\n') + '\n', maxBuffer: 1 << 28 }
+    { input: oids.join('\n') + '\n', maxBuffer: 1 << 29 }
   )
   let offset = 0
-  for (let index = 0; index < candidateOids.length; index++) {
+  for (let index = 0; index < oids.length; index++) {
     const nl = batchOut.indexOf(10, offset)
     if (nl === -1) break
     const header = batchOut.subarray(offset, nl).toString('utf8')
@@ -253,11 +245,11 @@ function indexLfsPointers(root, files) {
     offset = nl + 1
     if (type !== 'blob') continue
     const size = Number(sizeStr)
-    const content = batchOut.subarray(offset, offset + size).toString('utf8')
-    offset += size + 1
-    if (content.startsWith('version https://git-lfs.github.com/spec/v1\n')) {
+    if (size >= LFS_PREFIX.length && batchOut.subarray(offset, offset + LFS_PREFIX.length).equals(LFS_PREFIX)) {
+      const content = batchOut.subarray(offset, offset + size).toString('utf8')
       for (const file of blobToFiles.get(oid) ?? []) pointers.set(file, content)
     }
+    offset += size + 1
   }
   return pointers
 }

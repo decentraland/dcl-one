@@ -70,25 +70,17 @@ def cargo_wasm(no_opt, features, env):
     return Path(env.get('CARGO_TARGET_DIR', SOURCE / 'target')) / 'wasm32-unknown-unknown/release'
 
 
-def bindgen_module(target, name, directory, no_opt, env):
-    output = SOURCE / 'deploy/web/engine' / directory
-    run('wasm-bindgen', str(target / f'{name}.wasm'), '--target', 'web',
-        '--typescript', '--out-dir', str(output), env=env)
-    if not no_opt:
-        wasm = output / f'{name}_bg.wasm'
-        optimized = wasm.with_suffix('.opt.wasm')
-        run('wasm-opt', str(wasm), '-O', '-o', str(optimized), env=env)
-        optimized.replace(wasm)
-
-
 def compile_wasm(no_opt, features, env):
     target = cargo_wasm(no_opt, features, env)
-    modules = (('webgpu_build', 'pkg'), ('dcl_scene_wasm', 'pkg-scene'))
-    with ThreadPoolExecutor(max_workers=len(modules)) as pool:
-        futures = [pool.submit(bindgen_module, target, name, directory, no_opt, env)
-                   for name, directory in modules]
-        for future in futures:
-            future.result()
+    for name, directory in (('webgpu_build', 'pkg'), ('dcl_scene_wasm', 'pkg-scene')):
+        output = SOURCE / 'deploy/web/engine' / directory
+        run('wasm-bindgen', str(target / f'{name}.wasm'), '--target', 'web',
+            '--typescript', '--out-dir', str(output), env=env)
+        if not no_opt:
+            wasm = output / f'{name}_bg.wasm'
+            optimized = wasm.with_suffix('.opt.wasm')
+            run('wasm-opt', str(wasm), '-O', '-o', str(optimized), env=env)
+            optimized.replace(wasm)
 
 
 def prepare_engine(no_opt, engine_cache, shared_build, features, env):
@@ -174,7 +166,7 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
     features = web_features(performance_profiler)
     env = build_environment()
     revision = os.environ.get('GITHUB_SHA', 'local')
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         installations = [
             pool.submit(run, *pnpm(), '--dir', scene,
                         'install', '--frozen-lockfile', '--ignore-scripts', env=env)
@@ -199,26 +191,18 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
         raise SystemExit('Sandbox worker must have one entry point and export nothing')
     # Relative URLs allow the same build at / or a gateway subpath. No upstream CDN stamping.
     web_env = {**env, 'PUBLIC_URL': '', 'SCENE_BASE_URL': '../'}
+    run(*pnpm(), '--dir', 'react-web', 'run', 'build', env=web_env)
+    run(*pnpm(), '--dir', 'react-web/bridge-scene',
+        '--filter', '@dcl/hashing', 'build', env=web_env)
+    run('node', str(ROOT / 'tooling/check-local-hashing.mjs'),
+        str(SOURCE / 'react-web/bridge-scene'), env=web_env)
     # Node 25+ ships a localStorage global (empty without --localstorage-file) that
     # vitest keeps over jsdom's; CI runs Node 24, so the tests see it switched off.
     node_options = ' '.join(filter(None, [env.get('NODE_OPTIONS'), '--no-experimental-webstorage']))
-
-    def build_web_bundles():
-        run(*pnpm(), '--dir', 'react-web', 'run', 'build', env=web_env)
-        run(*pnpm(), '--dir', 'react-web/bridge-scene',
-            '--filter', '@dcl/hashing', 'build', env=web_env)
-        run('node', str(ROOT / 'tooling/check-local-hashing.mjs'),
-            str(SOURCE / 'react-web/bridge-scene'), env=web_env)
-        run(*pnpm(), '--dir', 'react-web/bridge-scene', 'run', 'bundle', env=web_env)
-        # The engine's default portable on every web host, versioned with it (scripts/scene-export.mjs).
-        run(*pnpm(), '--dir', 'movement-scene', 'run', 'export-web', env=web_env)
-
-    # HUD Vitest tests read only tracked sources and generated bindings; run them beside the Vite/scene builds.
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        tests = pool.submit(run, *pnpm(), '--dir', 'react-web', 'run', 'test',
-                            env={**web_env, 'NODE_OPTIONS': node_options})
-        build_web_bundles()
-        tests.result()
+    run(*pnpm(), '--dir', 'react-web', 'run', 'test', env={**web_env, 'NODE_OPTIONS': node_options})
+    run(*pnpm(), '--dir', 'react-web/bridge-scene', 'run', 'bundle', env=web_env)
+    # The engine's default portable on every web host, versioned with it (scripts/scene-export.mjs).
+    run(*pnpm(), '--dir', 'movement-scene', 'run', 'export-web', env=web_env)
     output = APP / 'dist/web'
     if output.exists():
         shutil.rmtree(output)

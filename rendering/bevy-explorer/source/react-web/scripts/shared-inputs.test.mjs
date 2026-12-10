@@ -19,10 +19,16 @@ if (shardSpec) {
   if (shardPart >= shardTotal) throw Error('Invalid SHARED_INPUTS_SHARD: ' + shardSpec)
 }
 let testIndex = 0
-const it = (name, ...rest) => {
-  const index = testIndex++
-  if (index % shardTotal === shardPart) return nodeIt(name, ...rest)
-}
+const it =
+  shardTotal === 1
+    ? nodeIt
+    : Object.assign(
+        (name, ...rest) => {
+          const index = testIndex++
+          if (index % shardTotal === shardPart) return nodeIt(name, ...rest)
+        },
+        { only: nodeIt.only, skip: nodeIt.skip, todo: nodeIt.todo }
+      )
 import {
   BINDINGS,
   composedSpecifiers,
