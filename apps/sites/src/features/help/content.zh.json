@@ -2,14 +2,14 @@
   "title": "帮助中心",
   "description": "浏览常见问题和支持动态，或使用下方的联系方式获取帮助。",
   "tabs": {
-    "faq": "FAQ",
-    "creatorFund": "CREATOR FUND",
+    "faq": "常见问题",
+    "creatorFund": "创作者基金",
     "supportUpdates": "支持更新"
   },
   "faq": {
     "title": "常见问题",
-    "paragraph": "下面没有找到您的问题？查看我们完整的 FAQ 资源",
-    "ctaLink": "这里",
+    "paragraph": "没有找到你的问题？",
+    "ctaLink": "查看完整的常见问题列表",
     "items": [
       {
         "question": "如何进入 Decentraland？",
@@ -50,8 +50,8 @@
     ]
   },
   "creatorFund": {
-    "title": "Creator Fund",
-    "paragraph": "关于 Creator Fund 测试赛季的常见问题解答。",
+    "title": "创作者基金",
+    "paragraph": "关于创作者基金测试赛季的常见问题解答。",
     "contactPrompt": "如有疑问或需要支持，请发送邮件至",
     "items": [
       {
@@ -81,8 +81,8 @@
       },
       {
         "id": "runs",
-        "question": "Creator Fund 由谁运营？",
-        "answer": "Creator Fund 由 DCL Regenesis Labs Foundation 与 Decentraland Foundation 共同创立并出资，由 Decentraland Foundation 负责运营。"
+        "question": "创作者基金由谁运营？",
+        "answer": "创作者基金由 DCL Regenesis Labs Foundation 与 Decentraland Foundation 共同创立并出资，由 Decentraland Foundation 负责运营。"
       },
       {
         "id": "after",
@@ -92,7 +92,7 @@
       {
         "id": "grant",
         "question": "这是资助吗？",
-        "answer": "不是。资助用于支持项目上线之前的阶段。Creator Fund 奖励的是已在 Decentraland 上线并持续增长的体验。"
+        "answer": "不是。资助用于支持项目上线之前的阶段。创作者基金奖励的是已在 Decentraland 上线并持续增长的体验。"
       }
     ]
   },

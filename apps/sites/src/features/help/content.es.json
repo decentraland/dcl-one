@@ -2,13 +2,13 @@
   "title": "Centro de Ayuda",
   "description": "Consulta las preguntas frecuentes y las actualizaciones de soporte, o utiliza las opciones de contacto que aparecen abajo para obtener ayuda.",
   "tabs": {
-    "faq": "FAQ",
-    "creatorFund": "CREATOR FUND",
+    "faq": "PREGUNTAS FRECUENTES",
+    "creatorFund": "FONDO PARA CREADORES",
     "supportUpdates": "ACTUALIZACIONES DE SOPORTE"
   },
   "faq": {
     "title": "Preguntas Frecuentes",
-    "paragraph": "¿No encuentras tu pregunta abajo? Consulta nuestros recursos completos de FAQ",
+    "paragraph": "¿No encuentras tu pregunta? Consulta la lista completa de preguntas frecuentes",
     "ctaLink": "aquí",
     "items": [
       {
@@ -50,8 +50,8 @@
     ]
   },
   "creatorFund": {
-    "title": "Creator Fund",
-    "paragraph": "Respuestas sobre la Beta Season del Creator Fund.",
+    "title": "Fondo para creadores",
+    "paragraph": "Respuestas sobre la temporada beta del Fondo para creadores.",
     "contactPrompt": "¿Tienes preguntas o necesitas ayuda? Escríbenos a",
     "items": [
       {
@@ -81,8 +81,8 @@
       },
       {
         "id": "runs",
-        "question": "¿Quién gestiona el Creator Fund?",
-        "answer": "El Creator Fund fue creado y está financiado por DCL Regenesis Labs Foundation y la Decentraland Foundation. Lo opera la Decentraland Foundation."
+        "question": "¿Quién gestiona el Fondo para creadores?",
+        "answer": "El Fondo para creadores fue creado y está financiado por DCL Regenesis Labs Foundation y la Decentraland Foundation. Lo opera la Decentraland Foundation."
       },
       {
         "id": "after",
@@ -92,7 +92,7 @@
       {
         "id": "grant",
         "question": "¿Es una subvención?",
-        "answer": "No. Las subvenciones apoyan proyectos antes de su lanzamiento. Creator Fund recompensa a las experiencias que ya están activas y creciendo en Decentraland."
+        "answer": "No. Las subvenciones apoyan proyectos antes de su lanzamiento. El Fondo para creadores recompensa a las experiencias que ya están activas y creciendo en Decentraland."
       }
     ]
   },

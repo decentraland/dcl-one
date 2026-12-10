@@ -2,13 +2,13 @@
   "title": "Centre d'aide",
   "description": "Consultez la foire aux questions et les actualités de l’assistance ou utilisez les moyens de contact ci-dessous pour obtenir de l’aide.",
   "tabs": {
-    "faq": "FAQ",
-    "creatorFund": "CREATOR FUND",
+    "faq": "QUESTIONS FRÉQUENTES",
+    "creatorFund": "FONDS POUR LES CRÉATEURS",
     "supportUpdates": "MISES À JOUR DU SUPPORT"
   },
   "faq": {
     "title": "Questions Fréquentes",
-    "paragraph": "Vous ne trouvez pas votre question ci-dessous ? Consultez nos ressources FAQ complètes",
+    "paragraph": "Votre question ne figure pas dans la liste ? Consultez toutes les questions fréquentes",
     "ctaLink": "ici",
     "items": [
       {
@@ -50,8 +50,8 @@
     ]
   },
   "creatorFund": {
-    "title": "Creator Fund",
-    "paragraph": "Réponses sur la Beta Season du Creator Fund.",
+    "title": "Fonds pour les créateurs",
+    "paragraph": "Réponses sur la saison bêta du Fonds pour les créateurs.",
     "contactPrompt": "Des questions ou besoin d’aide ? Écrivez-nous à",
     "items": [
       {
@@ -81,8 +81,8 @@
       },
       {
         "id": "runs",
-        "question": "Qui gère le Creator Fund ?",
-        "answer": "Le Creator Fund a été créé et est financé par DCL Regenesis Labs Foundation et la Decentraland Foundation. Il est géré par la Decentraland Foundation."
+        "question": "Qui gère le Fonds pour les créateurs ?",
+        "answer": "Le Fonds pour les créateurs a été créé et est financé par DCL Regenesis Labs Foundation et la Decentraland Foundation. Il est géré par la Decentraland Foundation."
       },
       {
         "id": "after",
@@ -92,7 +92,7 @@
       {
         "id": "grant",
         "question": "S'agit-il d'une subvention ?",
-        "answer": "Non. Les subventions soutiennent des projets avant leur lancement. Creator Fund récompense les expériences déjà en ligne et en croissance sur Decentraland."
+        "answer": "Non. Les subventions soutiennent des projets avant leur lancement. Le Fonds pour les créateurs récompense les expériences déjà en ligne et en croissance sur Decentraland."
       }
     ]
   },

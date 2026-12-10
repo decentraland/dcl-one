@@ -90,7 +90,7 @@ describe("localized Help content", () => {
     expect(screen.getByRole("heading", { name: "Centro de Ayuda" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "¿Cómo entro a Decentraland?" }));
     expect(within(panel()).getByText(/Descarga la aplicación en decentraland.org/)).toBeTruthy();
-    await user.click(screen.getByRole("tab", { name: "CREATOR FUND" }));
+    await user.click(screen.getByRole("tab", { name: "FONDO PARA CREADORES" }));
     await user.click(screen.getByRole("button", { name: "¿Cómo me uno?" }));
     expect(onClick).toHaveBeenCalledWith("How Do I Join");
     expect(within(panel()).getByRole("link", { name: CREATOR_FUND_CONTACT_EMAIL }).getAttribute("href")).toBe(`mailto:${CREATOR_FUND_CONTACT_EMAIL}`);
@@ -98,6 +98,24 @@ describe("localized Help content", () => {
 });
 
 describe("HelpView tabs", () => {
+  it.each([
+    ["en", "FAQ", "CREATOR FUND", "SUPPORT UPDATES", "Creator Fund"],
+    ["es", "PREGUNTAS FRECUENTES", "FONDO PARA CREADORES", "ACTUALIZACIONES DE SOPORTE", "Fondo para creadores"],
+    ["fr", "QUESTIONS FRÉQUENTES", "FONDS POUR LES CRÉATEURS", "MISES À JOUR DU SUPPORT", "Fonds pour les créateurs"],
+    ["ja", "よくある質問", "クリエイターファンド", "サポートアップデート", "クリエイターファンド"],
+    ["ko", "자주 묻는 질문", "크리에이터 펀드", "지원 업데이트", "크리에이터 펀드"],
+    ["zh", "常见问题", "创作者基金", "支持更新", "创作者基金"],
+  ] as const)("should show the %s tab labels and name the selected panel", async (locale, faq, fund, updates, fundTitle) => {
+    renderView({}, locale);
+    const tabs = within(screen.getByRole("tablist"));
+    for (const name of [faq, fund, updates]) {
+      expect(tabs.getByRole("tab", { name }).textContent).toBe(name);
+    }
+    await user.click(tabs.getByRole("tab", { name: fund }));
+    const selected = within(screen.getByRole("tabpanel", { name: fund }));
+    expect(selected.getByRole("heading", { name: fundTitle })).toBeTruthy();
+  });
+
   describe("when the view opens", () => {
     beforeEach(() => {
       renderView();

@@ -2,14 +2,14 @@
   "title": "도움말 센터",
   "description": "자주 묻는 질문과 지원 공지를 살펴보거나 아래 연락처로 문의하세요.",
   "tabs": {
-    "faq": "FAQ",
-    "creatorFund": "CREATOR FUND",
+    "faq": "자주 묻는 질문",
+    "creatorFund": "크리에이터 펀드",
     "supportUpdates": "지원 업데이트"
   },
   "faq": {
     "title": "자주 묻는 질문",
-    "paragraph": "아래에서 질문을 찾지 못하셨나요? 전체 FAQ 리소스를 확인하세요",
-    "ctaLink": "여기",
+    "paragraph": "찾으시는 질문이 없나요?",
+    "ctaLink": "자주 묻는 질문 전체 보기",
     "items": [
       {
         "question": "Decentraland에 어떻게 입장하나요?",
@@ -50,8 +50,8 @@
     ]
   },
   "creatorFund": {
-    "title": "Creator Fund",
-    "paragraph": "Creator Fund 베타 시즌에 대한 질문과 답변입니다.",
+    "title": "크리에이터 펀드",
+    "paragraph": "크리에이터 펀드 베타 시즌에 대한 질문과 답변입니다.",
     "contactPrompt": "문의 사항이나 지원이 필요하시면 다음 주소로 연락해 주세요:",
     "items": [
       {
@@ -81,8 +81,8 @@
       },
       {
         "id": "runs",
-        "question": "Creator Fund는 누가 운영하나요?",
-        "answer": "Creator Fund는 DCL Regenesis Labs Foundation과 Decentraland Foundation이 만들고 자금을 지원합니다. 운영은 Decentraland Foundation이 맡습니다."
+        "question": "크리에이터 펀드는 누가 운영하나요?",
+        "answer": "크리에이터 펀드는 DCL Regenesis Labs Foundation과 Decentraland Foundation이 만들고 자금을 지원합니다. 운영은 Decentraland Foundation이 맡습니다."
       },
       {
         "id": "after",
@@ -92,7 +92,7 @@
       {
         "id": "grant",
         "question": "지원금(그랜트)인가요?",
-        "answer": "아니요. 그랜트는 출시 전 프로젝트를 지원합니다. Creator Fund는 이미 Decentraland에서 운영 중이며 성장하는 경험에 보상합니다."
+        "answer": "아니요. 그랜트는 출시 전 프로젝트를 지원합니다. 크리에이터 펀드는 이미 Decentraland에서 운영 중이며 성장하는 경험에 보상합니다."
       }
     ]
   },

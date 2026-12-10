@@ -2,14 +2,14 @@
   "title": "ヘルプセンター",
   "description": "よくある質問やサポートからのお知らせをご覧ください。以下の窓口からサポートに問い合わせることもできます。",
   "tabs": {
-    "faq": "FAQ",
-    "creatorFund": "CREATOR FUND",
+    "faq": "よくある質問",
+    "creatorFund": "クリエイターファンド",
     "supportUpdates": "サポートアップデート"
   },
   "faq": {
     "title": "よくある質問",
-    "paragraph": "下に質問が見つかりませんか？FAQリソース全体をご確認ください",
-    "ctaLink": "こちら",
+    "paragraph": "お探しの質問が見つからない場合は、",
+    "ctaLink": "よくある質問の一覧をご覧ください",
     "items": [
       {
         "question": "Decentraland に参加するには？",
@@ -50,8 +50,8 @@
     ]
   },
   "creatorFund": {
-    "title": "Creator Fund",
-    "paragraph": "Creator Fund ベータシーズンに関する質問と回答です。",
+    "title": "クリエイターファンド",
+    "paragraph": "クリエイターファンドのベータシーズンに関する質問と回答です。",
     "contactPrompt": "ご質問やサポートについては、こちらまでご連絡ください：",
     "items": [
       {
@@ -81,8 +81,8 @@
       },
       {
         "id": "runs",
-        "question": "Creator Fundは誰が運営していますか？",
-        "answer": "Creator FundはDCL Regenesis Labs FoundationとDecentraland Foundationが設立し、資金を提供しています。運営はDecentraland Foundationが行います。"
+        "question": "クリエイターファンドは誰が運営していますか？",
+        "answer": "クリエイターファンドはDCL Regenesis Labs FoundationとDecentraland Foundationが設立し、資金を提供しています。運営はDecentraland Foundationが行います。"
       },
       {
         "id": "after",
@@ -92,7 +92,7 @@
       {
         "id": "grant",
         "question": "これは助成金ですか？",
-        "answer": "いいえ。助成金はローンチ前のプロジェクトを支援するものです。Creator Fundが報酬を提供するのは、Decentralandですでに公開され、成長している体験です。"
+        "answer": "いいえ。助成金はローンチ前のプロジェクトを支援するものです。クリエイターファンドが報酬を提供するのは、Decentralandですでに公開され、成長している体験です。"
       }
     ]
   },
