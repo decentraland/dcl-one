@@ -685,16 +685,18 @@ describe('EventCard motion', () => {
     })
   })
 
+  describe('when a non-live card has its reminder on', () => {
+    it('should take the Remind Me surface while its reminder action is pressed', () => {
+      expect(blockOf(css, ".card:not(.isLive):has(.action[aria-pressed='true'])")).toContain(
+        '#b02eeb'
+      )
+    })
+  })
+
   describe('when a large card is live or its reminder is on', () => {
     it('should take the Event Live surface and bar when live', () => {
       expect(blockOf(css, '.day.isLive')).toContain('#680d4a')
       expect(blockOf(css, '.day.isLive::before')).toContain('background: var(--event-card-live)')
-    })
-
-    it('should take the Remind Me surface while its reminder action is pressed', () => {
-      expect(blockOf(css, ".day:not(.isLive):has(.action[aria-pressed='true'])")).toContain(
-        '#b02eeb'
-      )
     })
 
     it('should show its glyph faintly only in those two states and hide it on hover', () => {
