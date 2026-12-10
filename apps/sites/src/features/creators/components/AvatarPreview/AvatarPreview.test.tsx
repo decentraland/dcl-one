@@ -161,9 +161,11 @@ describe('AvatarPreview', () => {
     expect(screen.getByTestId('avatar-preview-unavailable')).toHaveTextContent(
       "The preview can't be shown on this device or browser."
     )
+    expect(screen.getByRole('alert')).toHaveTextContent("The preview can't be shown on this device or browser.")
     expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
     expect(screen.queryByTestId('avatar-preview-overlay')).not.toBeInTheDocument()
-    expect(onError).toHaveBeenCalledTimes(1)
+    // An expected outcome, already recorded by the renderer telemetry: not reported as an error.
+    expect(onError).not.toHaveBeenCalled()
   })
 
   it('reports loads and the controller and mirrors emote playback into the store', () => {

@@ -11,6 +11,7 @@ import { config } from '@/data/lib/creators/config'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
+import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 import {
   PREVIEW_WHEEL_START,
   PREVIEW_WHEEL_ZOOM,
@@ -52,7 +53,7 @@ type Props = {
 export function AvatarPreview(props: Props) {
   const renderer = usePreviewRenderer()
   const testId = props.testId ?? 'avatar-preview'
-  if (renderer === 'none') return <FailedPreview testId={testId} onError={props.onError} />
+  if (renderer === 'none') return <FailedPreview testId={testId} />
   if (renderer === undefined) {
     return (
       <div className={styles.wrap} data-testid={testId} data-loading>
@@ -65,19 +66,23 @@ export function AvatarPreview(props: Props) {
   return <MountedPreview key={renderer} {...props} renderer={renderer} />
 }
 
-/** No renderer can draw on this page: a line saying so, with no frame and no controls over it. */
-function FailedPreview({ testId, onError }: { testId: string; onError?: (error: Error) => void }) {
+/**
+ * No renderer can draw on this page: a line saying so, with no frame and no controls over it. Not reported through
+ * `onError`: it is an expected outcome, which the renderer telemetry already records.
+ */
+function FailedPreview({ testId }: { testId: string }) {
   const { t } = useTranslation()
-  const onErrorRef = useRef(onError)
-  onErrorRef.current = onError
-  useEffect(() => {
-    onErrorRef.current?.(new Error('No preview renderer can draw on this device'))
-  }, [])
   return (
     <div className={styles.wrap} data-testid={testId} data-failed>
-      <p className={styles.unavailable} data-testid={`${testId}-unavailable`}>
-        {t('avatar_preview.unavailable')}
-      </p>
+      <div className={styles.error}>
+        <EmptyState
+          variant="inline"
+          tone="error"
+          title={t('avatar_preview.unavailable')}
+          role="alert"
+          data-testid={`${testId}-unavailable`}
+        />
+      </div>
     </div>
   )
 }
@@ -95,7 +100,7 @@ function MountedPreview({
   error,
   children,
   testId = 'avatar-preview'
-}: Props & { renderer: 'bevy' | 'unity' }) {
+}: Props & { renderer: FrameRenderer }) {
   const [snapshot] = useState(() => ({ ...avatar, emote, emoteSubject: isEmoteSubject(source) }))
   const [isLoading, setLoading] = useState(true)
   const bridgeRef = useRef<PreviewBridge | null>(null)

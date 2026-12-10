@@ -22,20 +22,6 @@
   pointer-events: none;
 }
 
-.unavailable {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0;
-  padding: 24px;
-  text-align: center;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-err-strong);
-}
-
 .error {
   position: absolute;
   inset: 0;
