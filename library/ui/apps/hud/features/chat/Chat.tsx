@@ -49,9 +49,12 @@ import { DclLogo, MaskIcon, Switch, Tooltip, VoiceBars } from '@dcl/one-ui'
 
 const MAX_LEN = 500
 
-/** What a line's translation is filed under. */
+/** What a line's translation is filed under. Only a system line's key takes its id: a DM stored
+ *  before message ids is numbered again when its tab reopens. */
 function lineKey(line: ChatLine): string {
-  return line.messageId !== '' ? line.messageId : `${line.sender.toLowerCase()}|${line.ts}`
+  if (line.messageId !== '') return line.messageId
+  const key = `${line.sender.toLowerCase()}|${line.ts}`
+  return isSystem(line.sender) ? `${key}|${line.id}` : key
 }
 
 /** The newest lines of a conversation translated when it auto-translates (older ones by hand). */
@@ -317,6 +320,9 @@ export const ChatBubble = memo(function ChatBubble({
   const clickable = !own && !system && onOpenProfile != null
   const reactable = !system && line.messageId !== '' && onReact != null
   const bubble = useRef<HTMLDivElement>(null)
+  const translatable = useMemo(() => hasTranslatableText(line.message), [line.message])
+  const translate = translatable ? onTranslate : undefined
+  const seeOriginal = translatable ? onShowOriginal : undefined
   const text = translation?.status === 'done' && !translation.showOriginal ? translation.text : line.message
 
   const openSender = (e: React.MouseEvent): void => {
@@ -367,8 +373,8 @@ export const ChatBubble = memo(function ChatBubble({
           </span>
           <span className={styles.time}>
             {formatTime(line.ts)}
-            {onTranslate != null && onShowOriginal != null && (
-              <TranslationMark line={line} translation={translation} own={own} autoTranslate={autoTranslate} onTranslate={onTranslate} onShowOriginal={onShowOriginal} onHover={onTranslationHover} />
+            {translate != null && seeOriginal != null && (
+              <TranslationMark line={line} translation={translation} own={own} autoTranslate={autoTranslate} onTranslate={translate} onShowOriginal={seeOriginal} onHover={onTranslationHover} />
             )}
           </span>
           {onToggleReaction != null && <ReactionPills line={line} me={me?.address} onToggle={onToggleReaction} onHover={onReactionHover} />}
@@ -378,8 +384,8 @@ export const ChatBubble = memo(function ChatBubble({
           bubble={bubble}
           text={text}
           translation={translation}
-          onTranslate={onTranslate != null ? () => onTranslate(line) : undefined}
-          onShowOriginal={onShowOriginal != null ? (original) => onShowOriginal(line, original) : undefined}
+          onTranslate={translate != null ? () => translate(line) : undefined}
+          onShowOriginal={seeOriginal != null ? (original) => seeOriginal(line, original) : undefined}
         />
       </div>
       {reactable && (

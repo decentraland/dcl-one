@@ -838,10 +838,11 @@ Every message (another user's, the local user's, a system line) has its options
 (`features/chat/MessageMenu.tsx`): the dots in the bubble's top right corner, shown while the
 message is hovered, the dots hold the keyboard's focus or their menu is open. The menu is Copy, which
 takes the words the bubble shows (the translation while it is shown) and says nothing, and then
-Translate, or See Original on a message showing its translation. It opens beside the bubble with its
-top at the bubble's, on the bubble's other side when it would pass the window's right edge, follows
-the message while the list scrolls and closes once the message leaves the list's view. The keyboard
-and focus rules are the conversation options'. The icon by a message's time is also the one-click
+Translate, or See Original on a message showing its translation; a message with nothing to translate
+(emoji, numbers or punctuation alone) has Copy only, and no icon by its time. It opens beside the
+bubble with its top at the bubble's, on the bubble's other side when it would pass the window's
+right edge, follows the message while the list scrolls and closes once the message leaves the list's
+view. The keyboard and focus rules are the conversation options'. The icon by a message's time is also the one-click
 Translate on a message of another user or a system line with no translation; it and the icon of a
 translation set aside show only while the message is hovered or the icon is focused, as does every
 state but a waiting one on the local user's message and in a conversation that translates by itself.

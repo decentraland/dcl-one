@@ -355,6 +355,22 @@ describe('message options', () => {
     expect(await screen.findByText('hello')).toBeInTheDocument()
   })
 
+  it('a message with nothing to translate has Copy alone, and no icon', async () => {
+    renderChat([line({ message: '👍 123' })])
+    expect(screen.queryByRole('button', { name: 'Translate' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Message options' }))
+    expect(rows()).toEqual(['Copy'])
+  })
+
+  it('system lines of the same millisecond keep a translation each', async () => {
+    mockServer(es({ hola: 'hello', adios: 'bye' }))
+    renderChat([line({ sender: '', messageId: '', id: 1 }), line({ sender: '', messageId: '', id: 2, message: 'adios' })])
+    await userEvent.click(screen.getAllByRole('button', { name: 'Message options' })[0])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Translate' }))
+    expect(await screen.findByText('hello')).toBeInTheDocument()
+    expect(screen.getByText('adios')).toBeInTheDocument()
+  })
+
   it('opened from the keyboard, the focus goes to Copy and comes back to the dots', async () => {
     stubClipboard()
     renderChat([line({})])

@@ -16337,7 +16337,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "15ce7deaf2732ccf14b8d6129acdfe924ef462d749b7bd3020992ff582cc32d2"
+      "sha256": "eea053829d95d5070b160268f5220311e5207a92c96f7a0bc14da436d18ca51f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -18001,7 +18001,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatTranslation.test.tsx",
-      "sha256": "2887281c132c41cdd411de8456d3907dc9bbee50c674ec3f402f225f46ecf00f"
+      "sha256": "b5612bffe9677c95135e2b87ab555be0c03f864c33c25e0c44a89abbeb167eec"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/clicks.test.tsx",
