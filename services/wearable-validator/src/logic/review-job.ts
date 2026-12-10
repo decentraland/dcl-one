@@ -1,8 +1,6 @@
 /**
- * The queue-driven validation: a collection published in the Builder has each of its items fetched, checked, rendered
- * and reviewed, and one result for the whole collection goes back to the Builder's callback. The task runs until the
- * queue is empty and exits, so it scales to zero between collections; a message is deleted only once the Builder has
- * the result, so a failure to reach the callback is retried by SQS.
+ * The validation of one collection published in the Builder: each of its items is fetched, checked, rendered and
+ * reviewed, and one result for the whole collection goes back to the Builder.
  */
 import { setTimeout as delay } from "node:timers/promises";
 import type { ILoggerComponent } from "@well-known-components/interfaces";
@@ -10,13 +8,10 @@ import { fileSizeLimit, fixes, manifest, registry, uniqueBytesTotal, validate, t
 import type { IBuilderComponent } from "../adapters/builder.js";
 import type { IRendererComponent } from "../adapters/renderer.js";
 import type { ISlackComponent, ItemSize } from "../adapters/slack.js";
-import type { IWorkQueueComponent, QueueMessage } from "../adapters/work-queue.js";
 import { runCodeChecks } from "./code-checks.js";
 import { InvalidReviewRequest, parseReviewRequest, summarizeRequest, type ReviewItem, type ValidationRequest } from "./review-request.js";
 
 const CODE_CHECKS_TIMEOUT_MS = 120_000;
-// a transient SQS error must not end the drain: nothing relaunches this task until the next collection
-const MAX_CONSECUTIVE_RECEIVE_FAILURES = 5;
 // the checks that need the renderer or the model: run after the code checks, with both
 const MODEL_CHECKS = registry.filter((check) => check.group === "rendering" || check.group === "code").map((check) => check.name);
 // a model check the model did not answer — its row is errored and `retryable`: the call failed, timed out or was rate
@@ -73,7 +68,6 @@ export interface CollectionResultBody {
 
 export interface ReviewJobComponents {
   logs: ILoggerComponent;
-  queue: IWorkQueueComponent;
   builder: IBuilderComponent;
   renderer: IRendererComponent;
   reviewer: Reviewer;
@@ -82,12 +76,6 @@ export interface ReviewJobComponents {
   visualRetryDelaysMs?: number[];
   /** Waits `ms`, or less once `signal` aborts (stop() was called). Tests pass one that returns at once. */
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
-}
-
-export interface DrainOptions {
-  maxRuntimeMs: number;
-  /** Empty long polls in a row before the queue counts as drained. */
-  emptyReceivesToExit: number;
 }
 
 const numeric = (value: number | string | undefined): number | undefined => (typeof value === "number" ? value : undefined);
@@ -199,14 +187,14 @@ export function collectionResult(request: ValidationRequest, items: ItemResult[]
 }
 
 export function createReviewJob(components: ReviewJobComponents) {
-  const { logs, queue, builder, renderer, reviewer, slack } = components;
+  const { logs, builder, renderer, reviewer, slack } = components;
   const retryDelaysMs = components.visualRetryDelaysMs ?? VISUAL_RETRY_DELAYS_MS;
   const sleep = components.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).catch(() => {}));
   const log = logs.getLogger("review-job");
   let stopping = false;
   // stop() aborts it: a wait before a retry ends at once
   const stopped = new AbortController();
-  // drain() sets it: a retry is started only if it fits in what is left of the runtime budget
+  // process() sets it: a retry is started only if it fits in what is left of the runtime budget
   let deadline = Infinity;
 
   /** Why the checks are not asked again now, or undefined when they are. */
@@ -271,23 +259,22 @@ export function createReviewJob(components: ReviewJobComponents) {
     }
   }
 
-  /** "delete" once the Builder has the result or the message can never be acted on; "retry" leaves it for SQS to redeliver. */
-  async function process(message: QueueMessage): Promise<"delete" | "retry"> {
-    const summary = summarizeRequest(message.body);
-    const named = { id: message.id, collection: summary.collectionId ?? "unknown", validation: summary.validationId ?? "unknown", items: summary.items ?? 0 };
+  /** True once the Builder has the result, or when the request can never be acted on; false to try it again. */
+  async function process(value: unknown, until = Infinity): Promise<boolean> {
+    deadline = until;
+    const summary = summarizeRequest(value);
+    const named = { collection: summary.collectionId ?? "unknown", validation: summary.validationId ?? "unknown", items: summary.items ?? 0 };
     log.info("request received", named);
     let request: ValidationRequest;
     try {
-      request = parseReviewRequest(message.body);
+      request = parseReviewRequest(value);
     } catch (error) {
       if (!(error instanceof InvalidReviewRequest)) throw error;
       // never dropped unseen: the curators are told this collection gets no automatic review, and why
       log.error("request refused: not validated", { ...named, reason: error.message });
       await slack.requestRefused(summary, error.message);
-      return "delete";
+      return true;
     }
-    // a collection of many items outlasts one visibility timeout: keep it hidden from other tasks while it is in hand
-    const heartbeat = setInterval(() => void queue.extend(message.receiptHandle).catch(() => {}), (queue.visibilityTimeout * 1000) / 3);
     try {
       const started = Date.now();
       // nothing is kept after the job exits: the channel is where a curator sees each item, as it is validated
@@ -302,53 +289,19 @@ export function createReviewJob(components: ReviewJobComponents) {
       if (run) await slack.collectionFinished(run.message, request, body, Date.now() - started);
       await builder.postResult(request.collectionId, body);
       log.info("collection validated", { validation: request.validationId, collection: request.collectionId, items: items.length, verdict: body.verdict, ms: Date.now() - started });
-      return "delete";
+      return true;
     } catch (error) {
-      log.warn("could not post the result: left on the queue to retry", { validation: request.validationId, reason: error instanceof Error ? error.message : String(error) });
-      return "retry";
-    } finally {
-      clearInterval(heartbeat);
+      log.warn("could not post the result", { validation: request.validationId, reason: error instanceof Error ? error.message : String(error) });
+      return false;
     }
   }
 
   return {
     process,
-    /** The collection in hand finishes, with no more waits or retries; then the drain ends. */
+    /** The collection in hand finishes, with no more waits or retries. */
     stop(): void {
       stopping = true;
       stopped.abort();
-    },
-    /** Works through the queue until it is empty, the runtime budget is spent or stop() is called. */
-    async drain(options: DrainOptions): Promise<number> {
-      deadline = Date.now() + options.maxRuntimeMs;
-      let processed = 0;
-      let empty = 0;
-      let failures = 0;
-      while (!stopping && Date.now() < deadline) {
-        let message;
-        try {
-          message = await queue.receive();
-          failures = 0;
-        } catch (error) {
-          failures++;
-          log.warn("could not read the work queue", { failures, reason: error instanceof Error ? error.message : String(error) });
-          if (failures >= MAX_CONSECUTIVE_RECEIVE_FAILURES) break;
-          await new Promise((resolve) => setTimeout(resolve, 1000 * failures));
-          continue;
-        }
-        if (!message) {
-          if (++empty >= options.emptyReceivesToExit) break;
-          continue;
-        }
-        empty = 0;
-        if ((await process(message)) === "delete") {
-          // a failed delete only means the message comes back; the Builder gets the same result twice
-          await queue.delete(message.receiptHandle).catch((error: unknown) => log.warn("could not delete a handled message", { id: message.id, reason: error instanceof Error ? error.message : String(error) }));
-        }
-        processed++;
-      }
-      log.info("drain finished", { processed, stopped: String(stopping) });
-      return processed;
     }
   };
 }

@@ -1,8 +1,8 @@
-# The validation job's image: the job plus the native render server (a Unity player that draws on the CPU). It drains
-# the work queue once and exits (packages/job/.env.default lists what it reads).
+# The validation job's image: the job plus the native render server (a Unity player that draws on the CPU)
+# (packages/job/.env.default lists what it reads).
 #
 #   docker build --platform linux/amd64 -t wearable-validator .
-#   docker run --rm --memory=4g -e WORK_QUEUE_URL=... -e BUILDER_API_URL=... \
+#   docker run --rm --memory=4g -e BUILDER_API_URL=... \
 #     -e BUILDER_CALLBACK_SECRET=... -e ANTHROPIC_OAUTH_SETUP_TOKEN=... wearable-validator
 #
 # Stages: 1. render server download  2. the image (system, app, users, runtime)

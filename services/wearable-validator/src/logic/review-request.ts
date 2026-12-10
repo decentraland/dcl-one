@@ -1,10 +1,8 @@
 /**
- * The Builder's validation request as it arrives from the work queue, checked before anything acts on it: one job per
- * collection, every item carrying its entity metadata and the hash of each file.
+ * The Builder's validation request, checked before anything acts on it: one job per collection, every item carrying
+ * its entity metadata and the hash of each file.
  */
 import { assertItemPath, manifest } from "@dcl-regenesislabs/wearable-validator";
-
-export const REVIEW_EVENT = { type: "builder", subType: "collection-validation-requested" } as const;
 
 export interface ReviewItem {
   itemId: string;
@@ -33,7 +31,7 @@ export interface ValidationRequest {
   slack?: SlackThread;
 }
 
-/** What a message says about itself before it is checked, for the log and the curators: only well-formed ids are kept. */
+/** What a request says about itself before it is checked, for the log and the curators: only well-formed ids are kept. */
 export interface RequestSummary {
   collectionId?: string;
   validationId?: string;
@@ -41,7 +39,7 @@ export interface RequestSummary {
   slack?: SlackThread;
 }
 
-/** A message the job can never act on: deleted, not retried. */
+/** A request the job can never act on. */
 export class InvalidReviewRequest extends Error {}
 
 // Builder ids are UUIDs; stored contents are content-addressed hashes (CIDs)
@@ -95,16 +93,9 @@ function slackThread(value: unknown): SlackThread | undefined {
   return { channel, threadTs };
 }
 
-/** Never throws: whatever of the collection, the attempt and the item count the message names. */
-export function summarizeRequest(body: string): RequestSummary {
-  let event: unknown;
-  try {
-    event = JSON.parse(body);
-    if (isRecord(event) && typeof event.Message === "string") event = JSON.parse(event.Message);
-  } catch {
-    return {};
-  }
-  const request = isRecord(event) && isRecord(event.metadata) ? event.metadata : {};
+/** Never throws: whatever of the collection, the attempt and the item count the request names. */
+export function summarizeRequest(value: unknown): RequestSummary {
+  const request = isRecord(value) ? value : {};
   const id = (value: unknown): string | undefined => (typeof value === "string" && UUID.test(value) ? value : undefined);
   const collectionId = id(request.collectionId);
   const validationId = id(request.validationId);
@@ -117,18 +108,8 @@ export function summarizeRequest(body: string): RequestSummary {
   };
 }
 
-/** The body of one queue message: the event itself, or wrapped in the SNS envelope a topic subscription delivers. */
-export function parseReviewRequest(body: string): ValidationRequest {
-  let event: unknown;
-  try {
-    event = JSON.parse(body);
-    if (isRecord(event) && typeof event.Message === "string") event = JSON.parse(event.Message);
-  } catch {
-    throw new InvalidReviewRequest("The message is not JSON.");
-  }
-  if (!isRecord(event) || event.type !== REVIEW_EVENT.type || event.subType !== REVIEW_EVENT.subType) throw new InvalidReviewRequest(`Not a ${REVIEW_EVENT.type}/${REVIEW_EVENT.subType} event.`);
-  const request = event.metadata;
-  if (!isRecord(request)) throw new InvalidReviewRequest("The event has no metadata.");
+export function parseReviewRequest(request: unknown): ValidationRequest {
+  if (!isRecord(request)) throw new InvalidReviewRequest("The request is not an object.");
   const items = request.items;
   if (!Array.isArray(items) || items.length === 0) throw new InvalidReviewRequest("The request has no items.");
   if (items.length > MAX_ITEMS) throw new InvalidReviewRequest(`The request has more than ${MAX_ITEMS} items.`);

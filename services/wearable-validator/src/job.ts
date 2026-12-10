@@ -1,7 +1,4 @@
-/**
- * The validation job: drains the work queue of collections published in the Builder, validates every item, posts
- * one result per collection back to the Builder, and exits once the queue is empty, so its task scales to zero.
- */
+/** The validation job: validates every item of a collection published in the Builder and posts one result back. */
 import { resolve } from "node:path";
 import { composeConfigProviders, createConfigComponent, createDotEnvConfigComponent } from "@well-known-components/env-config-provider";
 import { createJsonLogComponent, createLogComponent } from "@well-known-components/logger";
@@ -9,7 +6,6 @@ import { createBuilderComponent } from "./adapters/builder.js";
 import { createRendererComponent } from "./adapters/renderer.js";
 import { createReviewer } from "./adapters/reviewer.js";
 import { createSlackComponent } from "./adapters/slack.js";
-import { createWorkQueueComponent } from "./adapters/work-queue.js";
 import { createReviewJob, visualRetryDelays } from "./logic/review-job.js";
 
 const config = composeConfigProviders(createConfigComponent(process.env), await createDotEnvConfigComponent({ path: [resolve(import.meta.dirname, "../.env.default")] }));
@@ -17,18 +13,12 @@ const config = composeConfigProviders(createConfigComponent(process.env), await 
 const logs = (await config.getString("LOG_FORMAT")) === "json" ? await createJsonLogComponent({ config }) : await createLogComponent({ config });
 const job = createReviewJob({
   logs,
-  queue: await createWorkQueueComponent({ config }),
   builder: await createBuilderComponent({ config, logs }),
   renderer: await createRendererComponent({ config, logs }),
   reviewer: await createReviewer({ config, logs }),
   slack: await createSlackComponent({ config, logs }),
   visualRetryDelaysMs: visualRetryDelays(await config.getString("VISUAL_RETRY_DELAYS_MS"))
 });
-// ECS stops a task with SIGTERM: the collection in hand finishes with no more retries, then the task exits and the rest
-// wait for the next one
 process.once("SIGTERM", () => job.stop());
-await job.drain({
-  maxRuntimeMs: ((await config.getNumber("MAX_RUNTIME_MINUTES")) ?? 55) * 60_000,
-  emptyReceivesToExit: (await config.getNumber("EMPTY_RECEIVES_TO_EXIT")) ?? 2
-});
-process.exit(0);
+// no source of requests: the builder's claims client takes the place of the work queue
+throw new Error("The job has no source of validation requests.");
