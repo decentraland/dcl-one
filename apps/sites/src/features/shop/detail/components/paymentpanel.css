@@ -6,13 +6,13 @@
 .shop-pay {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--dcl-space-16);
   margin-top: 16px;
 }
 .shop-pay__block {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--dcl-space-16);
 }
 .shop-pdp__nfs {
   margin-top: 16px;
@@ -22,7 +22,7 @@
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--dcl-space-16);
   width: 100%;
 }
 .shop-pay__pricecol {
@@ -237,7 +237,7 @@
 .shop-pay__ctas {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--dcl-space-16);
 }
 /* The phone's pinned bar (Figma pdp-buy-bar): never on a wider screen. */
 .shop-pay__bar,
