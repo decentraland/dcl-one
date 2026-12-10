@@ -90,6 +90,15 @@ def main():
                 actual = docker('exec', name, 'sha256sum', '/tmp/smoke.wasm').stdout.split()[0]
                 expected = hashlib.sha256((Path(__file__).parent / 'dist/web' / path).read_bytes()).hexdigest()
                 assert actual == expected, f'WASM bytes differ: {path}'
+            asset_path = 'engine/assets/animations/walk.glb'
+            asset_resp = docker('exec', name, 'wget', '-S', '-O', '/tmp/smoke.asset', f'http://127.0.0.1:8080/{asset_path}?v=smoke')
+            asset_headers = asset_resp.stderr.lower()
+            assert 'cross-origin-embedder-policy: credentialless' in asset_headers, asset_headers
+            assert 'cross-origin-resource-policy: cross-origin' in asset_headers, asset_headers
+            assert 'cache-control: public, max-age=31536000, immutable' in asset_headers, asset_headers
+            actual_asset = docker('exec', name, 'sha256sum', '/tmp/smoke.asset').stdout.split()[0]
+            expected_asset = hashlib.sha256((Path(__file__).parent / 'dist/web' / asset_path).read_bytes()).hexdigest()
+            assert actual_asset == expected_asset, f'Staged asset bytes differ: {asset_path}'
             logs.write_text(docker('logs', name).stdout + '\n' + json.dumps(headers, indent=2))
         sandboxed = ', scene host sandboxed' if args.product == 'headless' else ''
         print(f'Image smoke passed: bevy-explorer-{args.product}, linux/{args.arch}, non-root, read-only, '

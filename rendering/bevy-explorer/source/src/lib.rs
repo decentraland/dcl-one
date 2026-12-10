@@ -1244,6 +1244,7 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
         // `engine_run` sets the console panic hook itself and, with a benchmark stream, chains the
         // stream's hand-over ahead of it; this plugin would replace both with the console hook
         .disable::<bevy::app::PanicHandlerPlugin>()
+        .add_before::<AssetPlugin>(assets::WebAssetsSourcePlugin)
         .add_before::<AssetPlugin>(IpfsIoPlugin {
             preview: decentraland_app_config.arguments.launch.preview,
             starting_realm: Some(map_realm_name(&decentraland_app_config.starting_realm())),

@@ -264,6 +264,31 @@ pub async fn body_prefix(
 
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// Default maximum attempts for retried HTTP fetches (initial attempt plus retries).
+pub const DEFAULT_RETRY_ATTEMPTS: u32 = 4;
+
+/// Growing backoff before retrying a transient HTTP failure (`500ms * attempt`).
+fn growing_retry_wait(attempt: u32) -> Duration {
+    Duration::from_millis(500 * u64::from(attempt))
+}
+
+/// Whether a failed send broke an established request rather than failing to connect: a
+/// connection reset or a protocol error before the response, which a new connection may not
+/// meet. A host that cannot be reached, a request that could not be built, and a closed gate
+/// are answered at once. A browser's fetch does not say whether it reached the host, so on the
+/// web a failed send is never one.
+pub fn send_broke(error: &reqwest::Error) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        error.is_request() && !error.is_connect() && !error.is_timeout()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = error;
+        false
+    }
+}
+
 /// Parse a delay in seconds or an HTTP date. Callers decide whether the delay fits their deadline.
 pub fn parse_retry_after(value: &str, now: std::time::SystemTime) -> Option<Duration> {
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
@@ -275,6 +300,127 @@ pub fn parse_retry_after(value: &str, now: std::time::SystemTime) -> Option<Dura
             .duration_since(now)
             .unwrap_or_default(),
     )
+}
+
+fn server_retry_delay_at(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    now: std::time::SystemTime,
+) -> Option<Duration> {
+    if !matches!(
+        status,
+        reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+    ) {
+        return None;
+    }
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    parse_retry_after(value, now)
+}
+
+/// Parse the `Retry-After` delay from a `429 Too Many Requests` or `503 Service Unavailable`
+/// response relative to the current wall clock.
+pub fn server_retry_delay(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Option<Duration> {
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .ok()?;
+    server_retry_delay_at(status, headers, std::time::UNIX_EPOCH + now)
+}
+
+fn transient_retry_delay_at<'a, E>(
+    attempt: u32,
+    max_attempts: u32,
+    retry_all_sends: bool,
+    err: &'a FetchError<E>,
+    as_reqwest: impl FnOnce(&'a E) -> Option<&'a reqwest::Error>,
+    now: std::time::SystemTime,
+) -> Option<Duration> {
+    if attempt >= max_attempts {
+        return None;
+    }
+    match err {
+        FetchError::Status(status, headers) => server_retry_delay_at(*status, headers, now)
+            .filter(|delay| *delay <= MAX_RETRY_AFTER)
+            // A host that is briefly unavailable (a gateway error, a CDN that lost its
+            // origin, or GitHub Pages' 503 under load) answers the same request a
+            // moment later and says nothing usable about when: wait a little longer
+            // each time, then ask.
+            .or_else(|| {
+                matches!(status.as_u16(), 502..=504 | 520..=524)
+                    .then(|| growing_retry_wait(attempt))
+            }),
+        // A connection that broke mid-request (reset, refused stream, protocol error)
+        // fails every download on it at once; a moment later a new one serves them.
+        FetchError::Body(_) => Some(growing_retry_wait(attempt)),
+        FetchError::Headers | FetchError::Stalled => Some(Duration::ZERO),
+        FetchError::Send(e) => {
+            if let Some(req_err) = as_reqwest(e) {
+                if req_err.is_timeout() {
+                    return Some(Duration::ZERO);
+                }
+                if send_broke(req_err) {
+                    return Some(growing_retry_wait(attempt));
+                }
+            }
+            retry_all_sends.then(|| growing_retry_wait(attempt))
+        }
+    }
+}
+
+fn transient_retry_delay<'a, E>(
+    attempt: u32,
+    max_attempts: u32,
+    retry_all_sends: bool,
+    err: &'a FetchError<E>,
+    as_reqwest: impl FnOnce(&'a E) -> Option<&'a reqwest::Error>,
+) -> Option<Duration> {
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(std::time::UNIX_EPOCH, |d| std::time::UNIX_EPOCH + d);
+    transient_retry_delay_at(attempt, max_attempts, retry_all_sends, err, as_reqwest, now)
+}
+
+/// Run an HTTP fetch up to `max_attempts` times, retrying transient [`FetchError`]s with the
+/// shared backoff policy (`Retry-After` on `429`/`503`, `502..=504` / `520..=524`, body errors,
+/// broken established sends, and timeouts).
+///
+/// When `retry_all_sends` is `true` (for idempotent static-asset GETs on `wasm32`, where browser
+/// `fetch()` does not distinguish connection drops from connect failures), any [`FetchError::Send`]
+/// is retried with growing backoff (and timeouts still retry immediately).
+pub async fn retry_fetch<S, T, E, MakeFut, SleepFut>(
+    mut state: S,
+    max_attempts: u32,
+    retry_all_sends: bool,
+    mut attempt_fn: impl FnMut(S, u32) -> MakeFut,
+    mut as_reqwest: impl FnMut(&E) -> Option<&reqwest::Error>,
+    mut on_retry: impl FnMut(u32, u32, &FetchError<E>, Duration),
+    mut sleep: impl FnMut(Duration) -> SleepFut,
+) -> Result<T, FetchError<E>>
+where
+    MakeFut: Future<Output = (S, Result<T, FetchError<E>>)>,
+    SleepFut: Future<Output = ()>,
+{
+    let max = max_attempts.max(1);
+    for attempt in 1..=max {
+        let (next_state, result) = attempt_fn(state, attempt).await;
+        state = next_state;
+        let Err(err) = result else {
+            return result;
+        };
+        if let Some(delay) =
+            transient_retry_delay(attempt, max, retry_all_sends, &err, &mut as_reqwest)
+        {
+            on_retry(attempt, max, &err, delay);
+            if !delay.is_zero() {
+                sleep(delay).await;
+            }
+            continue;
+        }
+        return Err(err);
+    }
+    unreachable!()
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -497,5 +643,163 @@ mod admission_tests {
             bounded_delay("Mon, 12 Jan 1970 13:47:10 GMT", now),
             Some(Duration::from_secs(30))
         );
+    }
+
+    #[test]
+    fn transient_retry_policy_matches_shared_gateway_and_timeout_rules() {
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let empty = reqwest::header::HeaderMap::new();
+        fn no_reqwest(_: &()) -> Option<&reqwest::Error> {
+            None
+        }
+
+        for code in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::NOT_FOUND,
+            reqwest::StatusCode::BAD_REQUEST,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            reqwest::StatusCode::NOT_IMPLEMENTED,
+            reqwest::StatusCode::HTTP_VERSION_NOT_SUPPORTED,
+        ] {
+            let err: FetchError<()> = FetchError::Status(code, empty.clone());
+            assert_eq!(
+                transient_retry_delay_at(1, DEFAULT_RETRY_ATTEMPTS, false, &err, no_reqwest, now),
+                None,
+                "{code} must not retry"
+            );
+        }
+
+        for code in [
+            reqwest::StatusCode::BAD_GATEWAY,
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            reqwest::StatusCode::GATEWAY_TIMEOUT,
+            reqwest::StatusCode::from_u16(520).unwrap(),
+            reqwest::StatusCode::from_u16(524).unwrap(),
+        ] {
+            let err: FetchError<()> = FetchError::Status(code, empty.clone());
+            assert_eq!(
+                transient_retry_delay_at(1, DEFAULT_RETRY_ATTEMPTS, false, &err, no_reqwest, now),
+                Some(Duration::from_millis(500)),
+                "{code} should retry with growing wait"
+            );
+            assert_eq!(
+                transient_retry_delay_at(2, DEFAULT_RETRY_ATTEMPTS, false, &err, no_reqwest, now),
+                Some(Duration::from_millis(1000))
+            );
+            assert_eq!(
+                transient_retry_delay_at(
+                    DEFAULT_RETRY_ATTEMPTS,
+                    DEFAULT_RETRY_ATTEMPTS,
+                    false,
+                    &err,
+                    no_reqwest,
+                    now
+                ),
+                None
+            );
+        }
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "7".parse().unwrap());
+        let err_503: FetchError<()> =
+            FetchError::Status(reqwest::StatusCode::SERVICE_UNAVAILABLE, headers);
+        assert_eq!(
+            transient_retry_delay_at(1, DEFAULT_RETRY_ATTEMPTS, false, &err_503, no_reqwest, now),
+            Some(Duration::from_secs(7))
+        );
+
+        let err_send: FetchError<()> = FetchError::Send(());
+        assert_eq!(
+            transient_retry_delay_at(1, DEFAULT_RETRY_ATTEMPTS, false, &err_send, no_reqwest, now),
+            None
+        );
+        assert_eq!(
+            transient_retry_delay_at(1, DEFAULT_RETRY_ATTEMPTS, true, &err_send, no_reqwest, now),
+            Some(Duration::from_millis(500))
+        );
+        let err_headers: FetchError<()> = FetchError::Headers;
+        assert_eq!(
+            transient_retry_delay_at(
+                1,
+                DEFAULT_RETRY_ATTEMPTS,
+                false,
+                &err_headers,
+                no_reqwest,
+                now
+            ),
+            Some(Duration::ZERO)
+        );
+        let err_stalled: FetchError<()> = FetchError::Stalled;
+        assert_eq!(
+            transient_retry_delay_at(
+                1,
+                DEFAULT_RETRY_ATTEMPTS,
+                false,
+                &err_stalled,
+                no_reqwest,
+                now
+            ),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn retry_fetch_retries_static_sends_and_stops_on_404() {
+        async_std::task::block_on(async {
+            let mut sleeps = Vec::new();
+            let result: Result<&'static str, FetchError<()>> = retry_fetch(
+                0u32,
+                DEFAULT_RETRY_ATTEMPTS,
+                true,
+                |seen, attempt| async move {
+                    let next = seen + 1;
+                    if attempt < 3 {
+                        (next, Err(FetchError::Send(())))
+                    } else {
+                        (next, Ok("ok"))
+                    }
+                },
+                |_| None,
+                |_, _, _, _| {},
+                |delay| {
+                    sleeps.push(delay);
+                    async {}
+                },
+            )
+            .await;
+            assert_eq!(result.ok(), Some("ok"));
+            assert_eq!(
+                sleeps,
+                vec![Duration::from_millis(500), Duration::from_millis(1000)]
+            );
+
+            let mut attempts = 0u32;
+            let err: Result<(), FetchError<()>> = retry_fetch(
+                (),
+                DEFAULT_RETRY_ATTEMPTS,
+                true,
+                |(), _| {
+                    attempts += 1;
+                    async {
+                        (
+                            (),
+                            Err(FetchError::Status(
+                                reqwest::StatusCode::NOT_FOUND,
+                                reqwest::header::HeaderMap::new(),
+                            )),
+                        )
+                    }
+                },
+                |_| None,
+                |_, _, _, _| {},
+                |_| async {},
+            )
+            .await;
+            assert!(matches!(
+                err,
+                Err(FetchError::Status(reqwest::StatusCode::NOT_FOUND, _))
+            ));
+            assert_eq!(attempts, 1);
+        });
     }
 }

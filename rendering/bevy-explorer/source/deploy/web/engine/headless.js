@@ -69,6 +69,7 @@ export async function startHeadless(compiledModule, options) {
   const glue = await import(glueUrl);
   // given no memory, the glue creates this instance's own at the minimum the module declares
   const sharedMemory = (await glue.default({ module_or_path: compiledModule })).memory;
+  glue.engine_set_assets_base_url(new URL("./assets", import.meta.url).href);
   // The client's Pulse certificate pin (EngineHost.tsx), set again here: this instance's statics
   // are its own, and the server joins the same Pulse server as a listener.
   const pulseCertificateHash = window.parent.__bevyPulseCertificateHash;

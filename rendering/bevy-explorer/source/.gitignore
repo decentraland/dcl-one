@@ -13,6 +13,7 @@ config.json
 /deploy/web/favicon
 /deploy/web/sidebar-icons
 /deploy/web/modules
+/deploy/web/engine/assets
 /deploy/web/engine/pkg
 /deploy/web/engine/pkg-guest
 /deploy/web/engine/pkg-rewrite

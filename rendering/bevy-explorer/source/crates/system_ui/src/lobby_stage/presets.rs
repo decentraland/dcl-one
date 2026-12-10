@@ -353,7 +353,7 @@ const CANDLE_LIGHT: Color = Color::srgba(1.0, 0.72, 0.38, 1.0);
 pub const PRESETS: &[StagePreset] = &[
     StagePreset {
         id: "game-world",
-        backdrop: "embedded://lobby_stage/game_world_backdrop.jpg",
+        backdrop: common::bundled_path!("lobby_stage/game_world_backdrop.jpg"),
         blend_screen_height: 0.445,
         blend_depth: 4.85,
         blend_hardness: 0.342,
@@ -379,7 +379,7 @@ pub const PRESETS: &[StagePreset] = &[
     },
     StagePreset {
         id: "halloween-2026",
-        backdrop: "embedded://lobby_stage/halloween_backdrop.jpg",
+        backdrop: common::bundled_path!("lobby_stage/halloween_backdrop.jpg"),
         blend_screen_height: 0.445,
         blend_depth: 4.85,
         blend_hardness: 0.342,
@@ -407,7 +407,7 @@ pub const PRESETS: &[StagePreset] = &[
     },
     StagePreset {
         id: "holidays-2026",
-        backdrop: "embedded://lobby_stage/holidays_backdrop.jpg",
+        backdrop: common::bundled_path!("lobby_stage/holidays_backdrop.jpg"),
         blend_screen_height: 0.341,
         blend_depth: 4.85,
         blend_hardness: 0.3,
@@ -425,8 +425,8 @@ pub const PRESETS: &[StagePreset] = &[
             ..VIGNETTE
         },
         snow: Some(Snow {
-            mask: "embedded://lobby_stage/holidays_window_mask.png",
-            texture: "embedded://lobby_stage/snow.png",
+            mask: common::bundled_path!("lobby_stage/holidays_window_mask.png"),
+            texture: common::bundled_path!("lobby_stage/snow.png"),
             color: Color::srgba(1.0, 1.0, 1.0, 0.95),
             glow: Color::srgba(0.55, 0.75, 1.0, 0.6),
             speed: 0.02,

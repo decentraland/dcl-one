@@ -183,6 +183,7 @@ fn load_frame(
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
 ) {
+    let mut failed_types = Vec::new();
     for (ent, frame) in q.iter() {
         // get frame
         let h_gltf = match gltf_handles.entry(frame.frame_type) {
@@ -197,7 +198,15 @@ fn load_frame(
             Entry::Occupied(occupancy) => occupancy.get().clone(),
         };
         let Some(gltf) = gltfs.get(h_gltf.id()) else {
-            debug!("waiting for frame");
+            if asset_server.load_state(h_gltf.id()).is_failed() {
+                if !failed_types.contains(&frame.frame_type) {
+                    warn!("failed to load NFT frame {:?}", frame.frame_type);
+                    failed_types.push(frame.frame_type);
+                }
+                commands.entity(ent).remove::<FrameLoading>();
+            } else {
+                debug!("waiting for frame");
+            }
             continue;
         };
 
@@ -219,6 +228,9 @@ fn load_frame(
                 color: frame.color,
             })
             .try_push_children(&[child]);
+    }
+    for frame_type in failed_types {
+        gltf_handles.remove(&frame_type);
     }
 }
 
@@ -597,55 +609,88 @@ fn resize_nft(
 static NFTSHAPE_LOOKUP: Lazy<HashMap<NftFrameType, Option<&'static str>>> = Lazy::new(|| {
     use NftFrameType::*;
     HashMap::from_iter([
-        (NftClassic, Some("embedded://nft_shapes/Classic.glb")),
+        (
+            NftClassic,
+            Some(common::bundled_path!("nft_shapes/Classic.glb")),
+        ),
         (
             NftBaroqueOrnament,
-            Some("embedded://nft_shapes/Baroque_Ornament.glb"),
+            Some(common::bundled_path!("nft_shapes/Baroque_Ornament.glb")),
         ),
         (
             NftDiamondOrnament,
-            Some("embedded://nft_shapes/Diamond_Ornament.glb"),
+            Some(common::bundled_path!("nft_shapes/Diamond_Ornament.glb")),
         ),
         (
             NftMinimalWide,
-            Some("embedded://nft_shapes/Minimal_Wide.glb"),
+            Some(common::bundled_path!("nft_shapes/Minimal_Wide.glb")),
         ),
         (
             NftMinimalGrey,
-            Some("embedded://nft_shapes/Minimal_Grey.glb"),
+            Some(common::bundled_path!("nft_shapes/Minimal_Grey.glb")),
         ),
-        (NftBlocky, Some("embedded://nft_shapes/Blocky.glb")),
-        (NftGoldEdges, Some("embedded://nft_shapes/Gold_Edges.glb")),
-        (NftGoldCarved, Some("embedded://nft_shapes/Gold_Carved.glb")),
-        (NftGoldWide, Some("embedded://nft_shapes/Gold_Wide.glb")),
+        (
+            NftBlocky,
+            Some(common::bundled_path!("nft_shapes/Blocky.glb")),
+        ),
+        (
+            NftGoldEdges,
+            Some(common::bundled_path!("nft_shapes/Gold_Edges.glb")),
+        ),
+        (
+            NftGoldCarved,
+            Some(common::bundled_path!("nft_shapes/Gold_Carved.glb")),
+        ),
+        (
+            NftGoldWide,
+            Some(common::bundled_path!("nft_shapes/Gold_Wide.glb")),
+        ),
         (
             NftGoldRounded,
-            Some("embedded://nft_shapes/Gold_Rounded.glb"),
+            Some(common::bundled_path!("nft_shapes/Gold_Rounded.glb")),
         ),
         (
             NftMetalMedium,
-            Some("embedded://nft_shapes/Metal_Medium.glb"),
+            Some(common::bundled_path!("nft_shapes/Metal_Medium.glb")),
         ),
-        (NftMetalWide, Some("embedded://nft_shapes/Metal_Wide.glb")),
-        (NftMetalSlim, Some("embedded://nft_shapes/Metal_Slim.glb")),
+        (
+            NftMetalWide,
+            Some(common::bundled_path!("nft_shapes/Metal_Wide.glb")),
+        ),
+        (
+            NftMetalSlim,
+            Some(common::bundled_path!("nft_shapes/Metal_Slim.glb")),
+        ),
         (
             NftMetalRounded,
-            Some("embedded://nft_shapes/Metal_Rounded.glb"),
+            Some(common::bundled_path!("nft_shapes/Metal_Rounded.glb")),
         ),
-        (NftPins, Some("embedded://nft_shapes/Pins.glb")),
+        (NftPins, Some(common::bundled_path!("nft_shapes/Pins.glb"))),
         (
             NftMinimalBlack,
-            Some("embedded://nft_shapes/Minimal_Black.glb"),
+            Some(common::bundled_path!("nft_shapes/Minimal_Black.glb")),
         ),
         (
             NftMinimalWhite,
-            Some("embedded://nft_shapes/Minimal_White.glb"),
+            Some(common::bundled_path!("nft_shapes/Minimal_White.glb")),
         ),
-        (NftTape, Some("embedded://nft_shapes/Tape.glb")),
-        (NftWoodSlim, Some("embedded://nft_shapes/Wood_Slim.glb")),
-        (NftWoodWide, Some("embedded://nft_shapes/Wood_Wide.glb")),
-        (NftWoodTwigs, Some("embedded://nft_shapes/Wood_Twigs.glb")),
-        (NftCanvas, Some("embedded://nft_shapes/Canvas.glb")),
+        (NftTape, Some(common::bundled_path!("nft_shapes/Tape.glb"))),
+        (
+            NftWoodSlim,
+            Some(common::bundled_path!("nft_shapes/Wood_Slim.glb")),
+        ),
+        (
+            NftWoodWide,
+            Some(common::bundled_path!("nft_shapes/Wood_Wide.glb")),
+        ),
+        (
+            NftWoodTwigs,
+            Some(common::bundled_path!("nft_shapes/Wood_Twigs.glb")),
+        ),
+        (
+            NftCanvas,
+            Some(common::bundled_path!("nft_shapes/Canvas.glb")),
+        ),
         (NftNone, None),
     ])
 });

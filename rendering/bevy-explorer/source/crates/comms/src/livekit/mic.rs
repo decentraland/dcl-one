@@ -1110,14 +1110,14 @@ async fn build_audio_local_track(
 
 fn ping_enabled(mut commands: Commands, mic_state: Res<MicState>, last: Res<LastTransmission>) {
     commands.send_event(
-        SystemAudio::new("embedded://sounds/ui/voice_chat_mic_on.wav")
+        SystemAudio::new(common::bundled_path!("sounds/ui/voice_chat_mic_on.wav"))
             .with_volume(mic_chime_volume(&mic_state, last.call)),
     );
 }
 
 fn ping_disabled(mut commands: Commands, mic_state: Res<MicState>, last: Res<LastTransmission>) {
     commands.send_event(
-        SystemAudio::new("embedded://sounds/ui/voice_chat_mic_off.wav")
+        SystemAudio::new(common::bundled_path!("sounds/ui/voice_chat_mic_off.wav"))
             .with_volume(mic_chime_volume(&mic_state, last.call)),
     );
 }

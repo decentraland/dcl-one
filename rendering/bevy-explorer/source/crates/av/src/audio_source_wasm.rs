@@ -257,7 +257,7 @@ fn play_system_audio(
     mut commands: Commands,
     mut events: EventReader<SystemAudio>,
     ipfas: IpfsAssetServer,
-    stopped_playing: Query<Entity, (With<OneShotAudio>, Without<RetryEmitter>, Without<Playing>)>,
+    oneshots: Query<(Entity, &AudioEmitter, Has<RetryEmitter>, Has<Playing>), With<OneShotAudio>>,
 ) {
     for event in events.read() {
         let handle = ipfas.asset_server().load(&event.path);
@@ -274,8 +274,15 @@ fn play_system_audio(
         ));
     }
 
-    for ent in stopped_playing.iter() {
-        debug!("drop system audio");
-        commands.entity(ent).despawn();
+    for (ent, emitter, retrying, playing) in oneshots.iter() {
+        if (!retrying && !playing)
+            || ipfas
+                .asset_server()
+                .load_state(emitter.handle.id())
+                .is_failed()
+        {
+            debug!("drop system audio");
+            commands.entity(ent).despawn();
+        }
     }
 }

@@ -17,6 +17,9 @@ avatar-preview = []
 bevy = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+async-std = { workspace = true }
+platform = { workspace = true }
+reqwest = { workspace = true }
 wasm-bindgen = { workspace = true }
 
 [build-dependencies]

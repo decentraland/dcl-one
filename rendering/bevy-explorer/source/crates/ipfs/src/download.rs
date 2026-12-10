@@ -44,12 +44,7 @@ impl FetchPolicy {
     };
 }
 
-const MAX_ATTEMPTS: u32 = 4;
-
-/// The wait before asking again after a failure that may pass a moment later: longer each time.
-fn growing_wait(attempt: u32) -> Duration {
-    Duration::from_millis(500 * u64::from(attempt))
-}
+const MAX_ATTEMPTS: u32 = platform::http::DEFAULT_RETRY_ATTEMPTS;
 
 /// `error` and every error under it, outermost first: a body that failed mid-transfer reads as
 /// "error decoding response body" until its sources say whether the connection was reset, the
@@ -68,21 +63,10 @@ pub(crate) fn with_sources(error: &dyn std::error::Error) -> String {
     text
 }
 
-/// Whether a failed send broke an established request rather than failing to connect: a
-/// connection reset or a protocol error before the response, which a new connection may not
-/// meet. A host that cannot be reached, a request that could not be built, and a closed gate
-/// are answered at once. A browser's fetch does not say whether it reached the host, so on the
-/// web a failed send is never one.
 fn send_broke(error: &anyhow::Error) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
-    return error
+    error
         .downcast_ref::<reqwest::Error>()
-        .is_some_and(|error| error.is_request() && !error.is_connect() && !error.is_timeout());
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = error;
-        false
-    }
+        .is_some_and(platform::http::send_broke)
 }
 
 impl IpfsIo {
@@ -329,122 +313,108 @@ impl IpfsIo {
     /// A retry competes with every other waiting download, even for an immediate timeout retry.
     async fn fetch_request_inner<F: std::future::Future<Output = ()>>(
         &self,
-        mut attempts: DownloadAttempts,
+        attempts: DownloadAttempts,
         request: reqwest::Request,
         client: &reqwest::Client,
         policy: FetchPolicy,
-        mut timing: Option<&mut DownloadTiming>,
+        timing: Option<&mut DownloadTiming>,
         retry_wait: impl Fn(Duration) -> F,
     ) -> Result<platform::FetchedResponse, platform::FetchError<anyhow::Error>> {
         let is_get = request.method() == reqwest::Method::GET;
-        let max = policy.max_attempts.max(1);
-        let mut original = Some(request);
-        for attempt in 1..=max {
-            // Keep a replayable GET for the next attempt. Consume every other request once.
-            let request = original
-                .as_ref()
-                .filter(|_| is_get && attempt < max)
-                .and_then(reqwest::Request::try_clone)
-                .or_else(|| original.take())
-                .expect("request is replayable or this is its only attempt");
-            let permit = attempts
-                .acquire()
-                .await
-                .map_err(|e| platform::FetchError::Send(anyhow!(e)))?;
-            let mut observe = timing.as_deref_mut().map(DownloadTiming::begin_attempt);
-            let send = |request: reqwest::Request| {
-                add_saturating(&self.request_metrics.attempts, 1);
-                if attempt > 1 {
-                    add_saturating(&self.request_metrics.retries, 1);
-                }
-                async { client.execute(request).await.map_err(anyhow::Error::from) }
-            };
-            let on_chunk = |bytes| {
-                add_saturating(&self.request_metrics.bytes, bytes as u64);
-                if let Some(observe) = &mut observe {
-                    observe(bytes);
-                }
-            };
-            let result = match policy.max_body {
-                Some(max_body) => {
-                    platform::http::fetch_prefix_with_permit(
-                        permit,
-                        request,
-                        send,
-                        policy.headers_timeout,
-                        policy.idle_timeout,
-                        max_body,
-                        on_chunk,
-                    )
-                    .await
-                }
-                None => {
-                    platform::http::fetch_with_permit(
-                        permit,
-                        request,
-                        send,
-                        policy.headers_timeout,
-                        policy.idle_timeout,
-                        on_chunk,
-                    )
-                    .await
-                }
-            };
-            let retry = match &result {
-                Err(platform::FetchError::Status(status, headers)) => {
+        // Keep a replayable GET for retries. Consume every other request once.
+        let max = if is_get && request.try_clone().is_some() {
+            policy.max_attempts.max(1)
+        } else {
+            1
+        };
+        let url = request.url().clone();
+        platform::http::retry_fetch(
+            (attempts, timing, Some(request)),
+            max,
+            false,
+            |(mut attempts, mut timing, mut original), attempt| async move {
+                let request = original
+                    .as_ref()
+                    .filter(|_| attempt < max)
+                    .and_then(reqwest::Request::try_clone)
+                    .or_else(|| original.take())
+                    .expect("request is replayable or this is its only attempt");
+                let permit = match attempts.acquire().await {
+                    Ok(permit) => permit,
+                    Err(e) => {
+                        return (
+                            (attempts, timing, original),
+                            Err(platform::FetchError::Send(anyhow!(e))),
+                        );
+                    }
+                };
+                let mut observe = timing.as_deref_mut().map(DownloadTiming::begin_attempt);
+                let send = |request: reqwest::Request| {
+                    add_saturating(&self.request_metrics.attempts, 1);
+                    if attempt > 1 {
+                        add_saturating(&self.request_metrics.retries, 1);
+                    }
+                    async { client.execute(request).await.map_err(anyhow::Error::from) }
+                };
+                let on_chunk = |bytes| {
+                    add_saturating(&self.request_metrics.bytes, bytes as u64);
+                    if let Some(observe) = &mut observe {
+                        observe(bytes);
+                    }
+                };
+                let result = match policy.max_body {
+                    Some(max_body) => {
+                        platform::http::fetch_prefix_with_permit(
+                            permit,
+                            request,
+                            send,
+                            policy.headers_timeout,
+                            policy.idle_timeout,
+                            max_body,
+                            on_chunk,
+                        )
+                        .await
+                    }
+                    None => {
+                        platform::http::fetch_with_permit(
+                            permit,
+                            request,
+                            send,
+                            policy.headers_timeout,
+                            policy.idle_timeout,
+                            on_chunk,
+                        )
+                        .await
+                    }
+                };
+                if matches!(result, Err(platform::FetchError::Status(..))) {
                     add_saturating(&self.request_metrics.status_failures, 1);
-                    server_retry_delay(*status, headers)
-                        .filter(|delay| *delay <= platform::http::MAX_RETRY_AFTER)
-                        // A host that is briefly unavailable (a gateway error, a CDN that lost its
-                        // origin, or GitHub Pages' 503 under load) answers the same request a
-                        // moment later and says nothing usable about when: wait a little longer
-                        // each time, then ask.
-                        .or_else(|| {
-                            matches!(status.as_u16(), 502..=504 | 520..=524)
-                                .then(|| growing_wait(attempt))
-                        })
                 }
-                // A connection that broke mid-request (reset, refused stream, protocol error)
-                // fails every download on it at once; a moment later a new one serves them.
-                Err(platform::FetchError::Body(_)) => Some(growing_wait(attempt)),
-                Err(platform::FetchError::Send(e)) if send_broke(e) => Some(growing_wait(attempt)),
-                Err(platform::FetchError::Headers | platform::FetchError::Stalled) => {
-                    Some(Duration::ZERO)
-                }
-                Err(platform::FetchError::Send(e))
-                    if e.downcast_ref::<reqwest::Error>()
-                        .is_some_and(reqwest::Error::is_timeout) =>
-                {
-                    Some(Duration::ZERO)
-                }
-                _ => None,
-            };
-            if let (Some(request), Some(delay)) = (&original, retry) {
-                let url = request.url();
-                match &result {
-                    Err(platform::FetchError::Status(status, _)) => warn!(
-                        "content request to `{url}` returned {status}, retrying in {delay:?} (attempt {attempt}/{max})"
-                    ),
-                    Err(platform::FetchError::Stalled) => warn!(
-                        "body from `{url}` stalled, retrying in {delay:?} (attempt {attempt}/{max})"
-                    ),
-                    Err(platform::FetchError::Body(e)) => warn!(
-                        "body from `{url}` failed: {}; retrying in {delay:?} (attempt {attempt}/{max})",
-                        with_sources(e)
-                    ),
-                    Err(platform::FetchError::Send(e)) if send_broke(e) => warn!(
-                        "request to `{url}` broke: {e:#}; retrying in {delay:?} (attempt {attempt}/{max})"
-                    ),
-                    _ => warn!("request to `{url}` timed out, retrying in {delay:?} (attempt {attempt}/{max})"),
-                }
-                if !delay.is_zero() {
-                    retry_wait(delay).await;
-                }
-                continue;
-            }
-            return result;
-        }
-        unreachable!()
+                drop(observe);
+                ((attempts, timing, original), result)
+            },
+            |e| e.downcast_ref::<reqwest::Error>(),
+            |attempt, max, err, delay| match err {
+                platform::FetchError::Status(status, _) => warn!(
+                    "content request to `{url}` returned {status}, retrying in {delay:?} (attempt {attempt}/{max})"
+                ),
+                platform::FetchError::Stalled => warn!(
+                    "body from `{url}` stalled, retrying in {delay:?} (attempt {attempt}/{max})"
+                ),
+                platform::FetchError::Body(e) => warn!(
+                    "body from `{url}` failed: {}; retrying in {delay:?} (attempt {attempt}/{max})",
+                    with_sources(e)
+                ),
+                platform::FetchError::Send(e) if send_broke(e) => warn!(
+                    "request to `{url}` broke: {e:#}; retrying in {delay:?} (attempt {attempt}/{max})"
+                ),
+                _ => warn!(
+                    "request to `{url}` timed out, retrying in {delay:?} (attempt {attempt}/{max})"
+                ),
+            },
+            retry_wait,
+        )
+        .await
     }
 
     async fn download_inner(

@@ -658,7 +658,7 @@ fn clean_images(
         let Some(image) = images.get(id) else {
             continue;
         };
-        if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+        if should_drop_main_world_copy(image.asset_usage) {
             let image = images.get_mut(id).unwrap();
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }
@@ -678,12 +678,21 @@ fn clean_images(
                 retry.push(*id);
                 continue;
             };
-            if image.asset_usage.intersects(RenderAssetUsages::MAIN_WORLD) {
+            if should_drop_main_world_copy(image.asset_usage) {
                 let image = images.get_mut(*id).unwrap();
                 image.asset_usage = RenderAssetUsages::RENDER_WORLD;
             }
         }
     }
+}
+
+/// Only strip `MAIN_WORLD` from images that are also `RENDER_WORLD` (standard GPU textures whose
+/// CPU copy can be freed once uploaded). CPU-only `MAIN_WORLD` staging images (such as sky cloud
+/// strips combined across frames by `stack_cloud_strips`) must never be hijacked into
+/// `RENDER_WORLD`, which causes extraction to `take()` their pixel buffers while another layer is
+/// still downloading.
+fn should_drop_main_world_copy(usage: RenderAssetUsages) -> bool {
+    usage == (RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD)
 }
 
 fn screenshot_reference(path: &AssetPath<'_>) -> bool {
@@ -710,6 +719,18 @@ mod screenshot_reference_tests {
         ] {
             assert!(!screenshot_reference(&AssetPath::parse(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn only_drops_main_world_copy_for_dual_usage_images() {
+        assert!(should_drop_main_world_copy(
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD
+        ));
+        assert!(!should_drop_main_world_copy(RenderAssetUsages::MAIN_WORLD));
+        assert!(!should_drop_main_world_copy(
+            RenderAssetUsages::RENDER_WORLD
+        ));
+        assert!(!should_drop_main_world_copy(RenderAssetUsages::empty()));
     }
 }
 

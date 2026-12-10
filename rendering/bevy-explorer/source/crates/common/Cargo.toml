@@ -10,6 +10,9 @@ workspace = true
 
 [features]
 dcl-assert = []
+# Enabled by `avatar/avatar-preview` so `common::bundled_path!` keeps using
+# `embedded://` in standalone `dcl_avatar_preview` wasm builds.
+avatar-preview = []
 
 [dependencies]
 platform = { workspace = true }

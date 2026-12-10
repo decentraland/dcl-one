@@ -1206,30 +1206,13 @@ pub struct RealmConfig {
     pub spawn_parcel: Option<IVec2>,
 }
 
-fn server_retry_delay(
-    status: StatusCode,
-    headers: &reqwest::header::HeaderMap,
-) -> Option<Duration> {
-    if !matches!(
-        status,
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-    ) {
-        return None;
-    }
-    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    let now = web_time::SystemTime::now()
-        .duration_since(web_time::UNIX_EPOCH)
-        .ok()?;
-    platform::http::parse_retry_after(value, std::time::UNIX_EPOCH + now)
-}
-
 fn readiness_retry_delay(
     status: StatusCode,
     headers: &reqwest::header::HeaderMap,
     remaining: Duration,
     retries: &mut u8,
 ) -> Option<Duration> {
-    let delay = if let Some(delay) = server_retry_delay(status, headers) {
+    let delay = if let Some(delay) = platform::http::server_retry_delay(status, headers) {
         if *retries >= 3 || delay > platform::http::MAX_RETRY_AFTER || delay >= remaining {
             return None;
         }
