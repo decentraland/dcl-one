@@ -153,6 +153,26 @@ describe('createBevyToolSurface', () => {
       ]);
     });
 
+    it('should take Shift and Ctrl from the press itself over a remembered key state', () => {
+      // The remembered state says Shift is held (a release it missed); the press says not.
+      sendRay();
+      engineWindow.dispatchEvent(
+        Object.assign(new Event('pointerdown'), { button: 0, shiftKey: false, ctrlKey: false }),
+      );
+      expect(events.at(-1)).toMatchObject({
+        phase: 'down',
+        modifiers: { shift: false, ctrl: false },
+      });
+    });
+
+    it('should report the keys of the latest pointer move with the next ray', () => {
+      engineWindow.dispatchEvent(
+        Object.assign(new Event('pointermove'), { shiftKey: false, metaKey: true }),
+      );
+      sendRay();
+      expect(events.at(-1)?.modifiers).toEqual({ shift: false, ctrl: true, alt: false });
+    });
+
     it('should turn a press and a release in the engine into down and up at the last ray', () => {
       sendRay();
       press(engineWindow, 'pointerdown');

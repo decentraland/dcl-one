@@ -57,7 +57,8 @@ export interface BevyToolSurfaceOptions {
     setGltfOverride(entity: Entity, src: string | null): void;
     setToolHidden(entities: Entity[], hidden: boolean): void;
   } | null;
-  /** Live modifier keys (the agent cannot read them). */
+  /** Modifier keys (the agent cannot read them); for Shift and Ctrl, only until the engine's
+   * own pointer or key events say. */
   modifiers: () => { shift: boolean; ctrl: boolean; alt: boolean };
   /** The engine iframe, for `pointerleave`. */
   iframe?: Pick<HTMLElement, 'addEventListener' | 'removeEventListener'>;
@@ -297,7 +298,21 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     const msg = env.msg;
     if (msg.kind !== 'tool-ray') return;
     ray = { origin: { ...msg.origin }, direction: { ...msg.direction } };
-    emit({ phase: 'move', ray, button: -1, modifiers: options.modifiers() });
+    emit({ phase: 'move', ray, button: -1, modifiers: modifiersNow() });
+  };
+
+  // Shift and Ctrl as the engine's latest pointer or key event had them. A key state kept
+  // from presses and releases alone stays held after a release it never saw, and Shift
+  // then turns every Paint stroke into Grass; each pointer event carries the truth.
+  let held: { shift: boolean; ctrl: boolean } | null = null;
+  const noteHeld = (event: Event) => {
+    const e = event as MouseEvent;
+    if (typeof e.shiftKey !== 'boolean') return;
+    held = { shift: e.shiftKey, ctrl: !!(e.ctrlKey || e.metaKey) };
+  };
+  const modifiersNow = (): ToolPointerEvent['modifiers'] => {
+    const live = options.modifiers();
+    return held ? { ...live, ...held } : live;
   };
 
   const NO_RAY: ToolPointerEvent['ray'] = {
@@ -306,26 +321,28 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   };
   const onDown = (event: Event) => {
     const { button } = event as MouseEvent;
+    noteHeld(event);
     if (listeners.size === 0 || !ray) return;
     pressed.add(button);
-    emit({ phase: 'down', ray, button, modifiers: options.modifiers() });
+    emit({ phase: 'down', ray, button, modifiers: modifiersNow() });
   };
   const onUp = (event: Event) => {
     const { button } = event as MouseEvent;
     if (!pressed.delete(button)) return;
-    emit({ phase: 'up', ray: ray ?? NO_RAY, button, modifiers: options.modifiers() });
+    emit({ phase: 'up', ray: ray ?? NO_RAY, button, modifiers: modifiersNow() });
   };
   const onCancel = () => {
     for (const button of [...pressed]) onUp({ button } as unknown as Event);
   };
   const onLeave = () => {
     ray = null;
-    emit({ phase: 'leave', ray: NO_RAY, button: -1, modifiers: options.modifiers() });
+    emit({ phase: 'leave', ray: NO_RAY, button: -1, modifiers: modifiersNow() });
   };
 
   const keyListeners = new Set<(event: ToolKeyEvent) => boolean | void>();
   // The engine window has the keyboard while the pointer is over the viewport.
   const onKey = (event: Event) => {
+    noteHeld(event);
     if (keyListeners.size > 0) dispatchToolKey(keyListeners, event as KeyboardEvent);
   };
 
@@ -333,6 +350,8 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   const listenEngine = (on: boolean) => {
     const method = on ? 'addEventListener' : 'removeEventListener';
     engineWindow?.[method]('keydown', onKey, true);
+    engineWindow?.[method]('keyup', noteHeld, true);
+    engineWindow?.[method]('pointermove', noteHeld, true);
     engineWindow?.[method]('pointerdown', onDown, true);
     engineWindow?.[method]('pointerup', onUp, true);
     engineWindow?.[method]('pointercancel', onCancel, true);
@@ -432,6 +451,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       listenEngine(true);
       pressed.clear();
       ray = null;
+      held = null;
     },
     resend() {
       postPointerMode();

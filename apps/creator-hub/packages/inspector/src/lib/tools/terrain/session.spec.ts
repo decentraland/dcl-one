@@ -685,6 +685,24 @@ describe('the terrain session with model previews', () => {
       return field;
     };
 
+    it('should paint a stroke pressed off the ground once it reaches the ground', async () => {
+      const session = await start();
+      await session.perform({ type: 'setMode', mode: 'paint' });
+      await session.perform({ type: 'setBrush', brush: { layer: 1 } });
+      const before = dataLayer.importAsset.mock.calls.length;
+      // Pressed past the scene's edge, then dragged in.
+      pointer('move', -4, 8);
+      pointer('down', -4, 8);
+      pointer('move', 4, 8);
+      pointer('move', 8, 8);
+      await until(() => surface.setPreviewModel.mock.calls.length > 0);
+      pointer('up', 8, 8);
+      await until(() => dataLayer.importAsset.mock.calls.length > before);
+      await until(() => !session.getState().saving);
+
+      expect(savedField().paintAt(8, 8)).toBe(1);
+    });
+
     it('should list the scene images a layer can use', async () => {
       files.set('assets/images/stone.png', png(256, 256));
       files.set('assets/images/notes.txt', new Uint8Array([1]));

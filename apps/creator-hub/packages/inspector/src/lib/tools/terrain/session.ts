@@ -2509,6 +2509,15 @@ export async function startTerrainSession(
     });
   };
 
+  const isRamp = () => state.mode === 'sculpt' && state.brush.kind === 'ramp';
+
+  /** Where a stroke first meets the ground: its axis lock, stamp and Flatten heights start there. */
+  const beginStrokeAt = (point: { x: number; y: number; z: number }) => {
+    strokeStart = point;
+    stampBase = point.y;
+    flattenTarget = state.flattenHeight ?? point.y;
+  };
+
   const onPointer = (event: ToolPointerEvent) => {
     if (!field || state.status !== 'ready') return;
     modifiers = event.modifiers;
@@ -2519,6 +2528,8 @@ export async function startTerrainSession(
       drawCursor();
       return;
     }
+    // A stroke pressed off the ground starts where the pointer first reaches it.
+    if (point && stroking && !strokeStart) beginStrokeAt(point);
     hit = point && stroking ? onAxis(point) : point;
     if (state.showReadout) {
       const readout = hit ? readoutAt(hit) : null;
@@ -2533,18 +2544,21 @@ export async function startTerrainSession(
     drawCursor();
     if (event.phase === 'move') warmWater();
     if (state.mode === 'generate' || state.generating) return;
-    if (event.phase === 'down' && event.button === 0 && point) {
+    if (event.phase === 'down' && event.button === 0) {
       if (state.hint) setState({ hint: null });
-      if (event.modifiers.alt) {
+      // Picking, water and a ramp's ends need the ground under the press; a stroke doesn't.
+      const aimed = event.modifiers.alt || state.mode === 'water' || isRamp();
+      if (!point && aimed) return;
+      if (point && event.modifiers.alt) {
         pick(point);
         drawCursor();
         return;
       }
-      if (state.mode === 'water') {
+      if (point && state.mode === 'water') {
         addWaterAt(point);
         return;
       }
-      if (state.mode === 'sculpt' && state.brush.kind === 'ramp') {
+      if (point && isRamp()) {
         rampClick(point);
         drawCursor();
         return;
@@ -2566,16 +2580,16 @@ export async function startTerrainSession(
       stroking = true;
       strokeMode = state.mode;
       strokeLocks = locks;
-      strokeStart = point;
+      strokeStart = null;
       lastStamp = null;
-      stampBase = point.y;
       // Masks follow the ground as the stroke found it, so a stroke can't fight itself.
       const tab = state.mode as MaskTab;
       const mask = locks ? NO_MASK : (state.masks[tab] ?? NO_MASK);
       strokeMasks = strokeMask(field, mask, mask.layers ? bakedNow().paint : field.paint);
       strokeWet = null;
       lastApplied = null;
-      flattenTarget = state.flattenHeight ?? point.y;
+      flattenTarget = undefined;
+      if (point) beginStrokeAt(point);
       lastFrame = performance.now();
       frame = requestAnimationFrame(step);
     } else if (event.phase === 'up' && event.button === 0) {
