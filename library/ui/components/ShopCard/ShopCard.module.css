@@ -356,15 +356,18 @@
   }
 
   /* priceStatus: a status in the price's place (Not for sale, Sold out), in body/xs-strong and Text/Secondary as the
-     web shop-card's not-for-sale label is grey and small. It keeps to the tags' row: with too little room beside the
-     widest labels it wraps inside its own box, two lines as tall as the tag, rather than dropping under it. */
-  .meta[data-price-status] {
-    flex-wrap: nowrap;
+     web shop-card's not-for-sale label is grey and small. It keeps to the tags' row while its longest word fits beside
+     them, taking the room left and wrapping in it (two lines as tall as the tag beside the widest labels); a word that
+     can't fit there ("unavailable" beside LEGENDARY) takes the status to its own line under them, as an amount does.
+     The tags keep their width, so the status never runs into them. */
+  .meta[data-price-status] > .tags {
+    flex: none;
   }
 
   .meta[data-price-status] > .price {
-    flex: 0 1 auto;
-    min-width: 0;
+    flex: 1 1 0;
+    justify-content: flex-end;
+    min-width: min-content;
     color: var(--dcl-text-secondary);
     font-size: var(--dcl-font-size-body-xs);
     font-weight: 600;
@@ -522,7 +525,7 @@
 
   /* The web shop-card's category flap is the design's size=large one on desktop: about 74px, its glyph 26px at
      6.7px from the corner. Up to 720px wide it keeps the regular 45px flap with a 16px glyph, as the thumbnails
-     shrink (the in-world card always does). */
+     shrink (the in-world card asks for its own size, flapSize). */
   @media (min-width: 721px) {
     .catalogue .flap {
       width: 74.47px;

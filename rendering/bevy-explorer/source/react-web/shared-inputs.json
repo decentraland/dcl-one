@@ -21615,7 +21615,7 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "df17d9f014dc4552b88658d85ce1233d38f92c11711ebd0b0bb6f74e2f40d1fa"
+      "sha256": "e52285fc25eeeb01990768dc43ef0b600034e6e50a603a20212ceb0149c4f432"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",

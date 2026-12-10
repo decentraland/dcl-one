@@ -539,11 +539,11 @@ describe('ShopCard flap size and status price', () => {
     expect(mediaOf('min-width: 721px')).not.toContain("data-flap='large'")
   })
 
-  it('keeps a status price on the tags row, shrinking and wrapping in its own box', () => {
-    expect(blockOf(css, '.meta[data-price-status]')).toContain('flex-wrap: nowrap')
+  it('lets a status price take the room the tags leave, never under its longest word, the tags keeping their width', () => {
+    expect(blockOf(css, '.meta[data-price-status] > .tags')).toContain('flex: none')
     const price = blockOf(css, '.meta[data-price-status] > .price')
-    expect(price).toContain('flex: 0 1 auto')
-    expect(price).toContain('min-width: 0')
+    expect(price).toContain('flex: 1 1 0')
+    expect(price).toContain('min-width: min-content')
   })
 })
 
