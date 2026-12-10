@@ -15,7 +15,7 @@ separate from the current runtime described here.
 - Services talk over core NATS, at most once; it was kept over gRPC, Zenoh and Postgres NOTIFY because it alone covers per-key events, snapshots, fan-out and request/reply.
 - The gatekeeper runs inside the primary `catalyst serve`; only the primary serves `/ws`. Pulse runs as `catalyst pulse`. The community chat message router runs as its own binary, `catalyst-message-router` (crate `services/catalyst/message-router`), outside `catalyst`, so a libwebrtc fault cannot stop `serve`.
 - The shared vocabulary lives in comms; ban status has one answer, comms moderation; the MLS delivery service stays in social.
-- Friends' and community co-members' online status comes from Pulse's islands snapshot united with World presence: room joins and leaves applied on every replica as they arrive, corrected by each replica's complete LiveKit reads ([ADR](../../../../docs/adr/2026-11-21-world-presence-counts-as-online.md)). LiveKit supplies room occupancy. [World player admission](../../../../docs/adr/2026-12-03-world-player-capacity.md) also accounts for outstanding player tokens in PostgreSQL. Pulse is the target occupancy authority.
+- Friends' and community co-members' online status comes from Pulse's islands snapshot united with World presence: room joins and leaves applied on every replica as they arrive, corrected by each replica's complete LiveKit reads ([ADR](../../../../docs/adr/2026-11-21-world-presence-counts-as-online.md)). LiveKit supplies room occupancy; after a complete read finds listed rooms no LiveKit node answers for, the gatekeeper re-homes them ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)). [World player admission](../../../../docs/adr/2026-12-03-world-player-capacity.md) also accounts for outstanding player tokens in PostgreSQL. Pulse is the target occupancy authority.
 - Pulse retains unfinished takeover work in memory; gatekeeper alone applies LiveKit cleanup, confirms completion and mints under the authoritative token floor.
 - Pulse and the native Bevy client use one pinned, patched ENet source in `library/vendor/rusty_enet`. Each keeps its own transport driver; channel 1 explicitly bypasses local sender throttling while retaining sequenced-unreliable semantics. Pulse implements the opt-in 8192 payload/65536 charged queued bytes/256 command native receive boundary, with typed terminal early reason 16 and exact release; shared Explorer defaults/outgoing limits remain. Ordinary/connected event adapters preserve session ownership. No service/process/channel is added. Check current acceptance evidence in the task report before making runtime claims.
 - Public Pulse V4 and Archipelago native/negotiated V4 authentication are separate proposed capabilities, deferred pending a separate user verdict. Ordinary signed `/ws` and its configured ownership remain supported. Profile announcements require nonnegative, strictly increasing versions but do not consume the teleport/emote budget; emote IDs follow the baseline without a separate 512-character cap.
@@ -67,10 +67,15 @@ the player report routes under the gatekeeper's own mount (the intake is the
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants` | explore live counts, the presence archive |
+| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants`: reads only rooms one shared `ListRooms` (kept 3 s, a failure too) lists, whatever count it reports, and is unknown when that listing or a listed room's read fails. A room created after a listing reads empty for up to about 33 s (the 3 s listing plus Explore's 30 s cache) | explore live counts |
+| `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
+
+Known gap: `handlers::participants` (the presence archive and `GET /scene-participants`) does not
+ask `ListRooms` first, so a read of a room no node hosts still waits about 3 s for LiveKit's 503,
+and it answers that failure as an empty room.
 
 ## Placement
 
@@ -641,6 +646,15 @@ UUIDs stay retained; UUID inequality alone proves no supersession. Independent
 cleanup and takeover obligations keep their existing owners. Wallets present in the
 sorted complete current view keep their exact predecessors until reseeding; absent
 old wallets can still retire to free capacity.
+
+Fenced recovery first asks LiveKit whether the wallet already holds its island room:
+`ListRooms` names the room, and only a listed room's participant is read. An orphaned room,
+left listed by a node that stopped without closing it, answers that read 503 after about 3 s
+until presence recovery re-homes it ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)). The listing and the read together are cut at
+4 s, inside the 10 s recovery budget. A recovery reads the occupant again after minting; when the budget ends during that second read it is dropped without a report, after the first read already reported. A failed or cut read delays that wallet's next
+reconciliation 10 s, then 20 s, then 30 s for each further failure, well inside the realm row's
+90 s lapse; a successful read or a new desire resets the delay, and a read begun before a new
+desire sets none. The failure is logged with LiveKit's status.
 
 Discovery runs as a cooperative future inside the existing subscriber job. It
 retains one complete bounded target vector and rotates through 128-target batches,

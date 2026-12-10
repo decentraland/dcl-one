@@ -76,13 +76,21 @@ describe('place detail', () => {
     expect(detail.getByText('1.5K')).toBeInTheDocument()
     expect(detail.getByText('07/03/2026')).toBeInTheDocument()
     expect(detail.getByText('3')).toBeInTheDocument()
-    expect(await detail.findByLabelText('3 online')).toBeInTheDocument()
+    // the list's count (4) is larger than the room read (3): players can be present with a shorter roster
+    expect(await detail.findByLabelText('4 online')).toBeInTheDocument()
     expect(detail.getByLabelText('1 friend here')).toBeInTheDocument()
     fireEvent.mouseEnter(detail.getByLabelText('Live: Sunset Set'))
     expect(screen.getByRole('tooltip')).toHaveTextContent('Sunset Set')
     expect(detail.getByText('SOCIAL')).toBeInTheDocument()
     expect(detail.getByText('MUSIC')).toBeInTheDocument()
     expect(detail.queryByText('POI')).toBeNull()
+  })
+
+  it('lists the categories in the configured order, not the order the API returns them in', () => {
+    show(fakeSession(), { ...PLAZA, categories: ['shop', 'music', 'game', 'social'] })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    const section = detail.getByRole('heading', { name: 'CATEGORIES' }).parentElement as HTMLElement
+    expect(within(section).getAllByRole('listitem').map((chip) => chip.textContent)).toEqual(['SOCIAL', 'GAME', 'MUSIC', 'SHOP'])
   })
 
   it('takes the signed read of the votes, and puts a refused like back', async () => {

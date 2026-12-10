@@ -152,7 +152,7 @@ cargo build --release --bin headless --no-default-features --features headless,l
 
 `cargo run --release --bin decentra-bevy -- --help` lists every flag with its description.
 
-The launch parameters shared with the web build — realm, spawn parcel, ui scene, portables, preview, editor, content server, pulse server, imposter source, base domain, fps logging, gpu bytes per frame — are declared once, in `crates/system_api_types/src/launch_options.rs`: each field is the native `--flag`, the `engine_run` options key and the entry-url query param, and the react page's parameter table is generated from it. Which of those a link may set without a warning is the page's own policy (`react-web/src/lib/launchGate.ts`). Native-only flags (rendering, imposters, debug, the `--builtin-*` ui pieces) live on `DecentralandArguments` in `src/lib.rs`.
+The launch parameters shared with the web build — realm, spawn parcel, ui scene, portables, preview, editor, content server, pulse server, imposter source, base domain, fps logging, gpu bytes per frame — are declared once, in `crates/system_api_types/src/launch_options.rs`: each field is the native `--flag`, the `engine_run` options key and the entry-url query param, and the react page's parameter table is generated from it. Which of those a link may set without a warning is the page's own policy (`react-web/src/lib/launchGate.ts`). The realm is one of them: a realm that is not Decentraland's or the deployment's own stops on the launch gate, on web before the engine loads and natively with the world held on the home realm (`crates/common/src/trusted_realm.rs`, `library/explorer-core/lib/trustedRealm.ts`; [Running](../docs/guidelines/running.md#native)). Native-only flags (rendering, imposters, debug, the `--builtin-*` ui pieces) live on `DecentralandArguments` in `src/lib.rs`.
 
 ### Bevy variants (prototype)
 
@@ -385,9 +385,10 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
   pointer target in the debug overlay and replies JSON with what the pointer targets now: its
   `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
-- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client]` reads the scene's
-  log lines after a header `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as
-  `--since` to get only newer lines, `--client` adds the engine's warnings and errors as
+- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client] [--all-scenes]`
+  reads the scene's (or every loaded scene's with `--all-scenes`) log lines after a header
+  `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as `--since` to get only newer
+  lines, `--client` adds the engine's warnings and errors (plus info with `--all-scenes`) as
   `[client:<target>]` (`docs/guidelines/running.md`).
 - Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
   answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a

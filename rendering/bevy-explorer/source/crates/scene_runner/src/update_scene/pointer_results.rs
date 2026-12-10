@@ -56,7 +56,9 @@ use dcl_component::{
     SceneComponentId, SceneEntityId,
 };
 use dcl_types::interface::CrdtType;
-use input_manager::{InputManager, InputPriority, InputType, MouseInteractionComponent};
+use input_manager::{
+    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses,
+};
 
 pub trait IaToDcl {
     fn to_dcl(&self) -> InputAction;
@@ -483,6 +485,8 @@ fn update_pointer_target(
             },
         );
 
+    // the player's own avatar is no pointer target: it must not hide what is behind it
+    let own_avatar = ColliderId::new(SceneEntityId::PLAYER, None, 0);
     let avatars = &mut *avatar_colliders;
     let maybe_nearest_avatar = avatars.collider_data.cast_ray_nearest_excluding(
         ray.origin,
@@ -494,11 +498,13 @@ fn update_pointer_target(
         u32::MAX,
         true,
         false,
-        avatars
-            .lookup
-            .iter()
-            .filter(|(_, entity)| moderated.contains(**entity))
-            .map(|(id, _)| id),
+        std::iter::once(&own_avatar).chain(
+            avatars
+                .lookup
+                .iter()
+                .filter(|(_, entity)| moderated.contains(**entity))
+                .map(|(id, _)| id),
+        ),
     );
 
     world_target.0 = None;
@@ -1803,10 +1809,13 @@ fn send_action_events(
     synthetic: Res<SyntheticPointer>,
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
+    mut presses: Local<ScenePresses>,
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
-    for down in input_mgr.iter_scene_just_down().map(IaToDcl::to_dcl) {
+    let edges = input_mgr.scene_edges(&mut presses);
+
+    for down in edges.down.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1887,7 +1896,7 @@ fn send_action_events(
     // Release lifecycle. The Release category covers PetUp and PetDragEnd —
     // resolved independently from the press so a PetUp-only entity doesn't
     // outbid a PetDown-only proximity candidate for the press itself.
-    for up in input_mgr.iter_scene_just_up().map(IaToDcl::to_dcl) {
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         let consumed_by = match resolve_action_winner(
             target.0.as_ref(),
             &proximity,
@@ -1943,8 +1952,7 @@ fn send_action_events(
     }
 
     // send drag ends
-    for up in input_mgr.iter_scene_just_up() {
-        let up = up.to_dcl();
+    for up in edges.up.iter().map(IaToDcl::to_dcl) {
         if let Some(cap) = action_target.entities.remove(&up) {
             send_action_event(
                 &pointer_requests,
@@ -2437,55 +2445,7 @@ mod pointer_target_tests {
     use rapier3d_f64::prelude::{ColliderBuilder, Group, InteractionGroups, InteractionTestMode};
     use scene_material::SceneBounds;
 
-    #[test]
-    fn the_pointer_passes_a_scenes_collider_over_another_scenes_parcel() {
-        let (mut world, behind_the_notch) = notch_world();
-
-        world.run_system_once(update_pointer_target).unwrap();
-
-        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
-        assert_eq!(hit.container, behind_the_notch);
-        assert!((hit.camera_distance.0 - 21.5).abs() < 1e-3);
-    }
-
-    #[test]
-    fn the_pointer_passes_through_a_player_hidden_by_moderation() {
-        let (mut world, behind_the_notch) = notch_world();
-        // a remote player standing between the camera and the post
-        let player = world.spawn(BlockedOrBanned).id();
-        let id = ColliderId::new(
-            SceneEntityId {
-                id: 600,
-                generation: 0,
-            },
-            None,
-            0,
-        );
-        let mut avatars = world.resource_mut::<AvatarColliders>();
-        avatars.collider_data.set_collider(
-            &id,
-            ColliderBuilder::capsule_y(0.5, 0.4).build(),
-            Some(player),
-        );
-        avatars
-            .collider_data
-            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -12.0));
-        avatars.lookup.insert(id, player);
-
-        world.run_system_once(update_pointer_target).unwrap();
-        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
-        assert_eq!(hit.container, behind_the_notch);
-        assert_eq!(hit.ty, PointerTargetType::World);
-
-        world.entity_mut(player).remove::<BlockedOrBanned>();
-        world.run_system_once(update_pointer_target).unwrap();
-        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
-        assert_eq!(hit.container, player);
-        assert_eq!(hit.ty, PointerTargetType::Avatar);
-    }
-
-    /// A scene around a notch, the player in the notch aiming along -z at a post of the scene
-    /// behind it, which the pointer hits 21.5 m away: the world and that post.
+    /// A world with the notch scene below and the player aiming along -z at the post behind it.
     fn notch_world() -> (World, Entity) {
         // A scene around a notch: parcels (0, 0) and (2, 0), joined by the row (0, 1), (1, 1),
         // (2, 1). The notch at (1, 0), which is not the scene's, spans world x 16 to 32 and z
@@ -2592,5 +2552,74 @@ mod pointer_target_tests {
         })));
 
         (world, behind_the_notch)
+    }
+
+    #[test]
+    fn the_pointer_passes_a_scenes_collider_over_another_scenes_parcel() {
+        let (mut world, behind_the_notch) = notch_world();
+
+        world.run_system_once(update_pointer_target).unwrap();
+
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
+        assert!((hit.camera_distance.0 - 21.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_pointer_passes_through_a_player_hidden_by_moderation() {
+        let (mut world, behind_the_notch) = notch_world();
+        // a remote player standing between the camera and the post
+        let player = world.spawn(BlockedOrBanned).id();
+        let id = ColliderId::new(
+            SceneEntityId {
+                id: 600,
+                generation: 0,
+            },
+            None,
+            0,
+        );
+        let mut avatars = world.resource_mut::<AvatarColliders>();
+        avatars.collider_data.set_collider(
+            &id,
+            ColliderBuilder::capsule_y(0.5, 0.4).build(),
+            Some(player),
+        );
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -12.0));
+        avatars.lookup.insert(id, player);
+
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
+        assert_eq!(hit.ty, PointerTargetType::World);
+
+        world.entity_mut(player).remove::<BlockedOrBanned>();
+        world.run_system_once(update_pointer_target).unwrap();
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, player);
+        assert_eq!(hit.ty, PointerTargetType::Avatar);
+    }
+
+    #[test]
+    fn the_players_own_avatar_does_not_hide_what_is_behind_it() {
+        let (mut world, behind_the_notch) = notch_world();
+        // the player's capsule across the ray, in front of the post
+        let own_avatar = world.spawn_empty().id();
+        let id = ColliderId::new(SceneEntityId::PLAYER, None, 0);
+        let capsule = ColliderBuilder::capsule_y(0.5, 0.3).build();
+        let mut avatars = world.resource_mut::<AvatarColliders>();
+        avatars
+            .collider_data
+            .set_collider(&id, capsule, Some(own_avatar));
+        avatars
+            .collider_data
+            .update_collider_transform(&id, &GlobalTransform::from_xyz(24.0, 2.0, -8.0));
+        avatars.lookup.insert(id, own_avatar);
+
+        world.run_system_once(update_pointer_target).unwrap();
+
+        let hit = world.resource::<WorldPointerTarget>().0.clone().unwrap();
+        assert_eq!(hit.container, behind_the_notch);
     }
 }

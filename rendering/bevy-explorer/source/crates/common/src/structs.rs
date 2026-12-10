@@ -22,8 +22,8 @@ use dcl_component::proto_components::{
     social_service::v2::PrivateMessagePrivacySetting,
 };
 pub use platform::{
-    default_color_grading, scatter_bloom, scatter_lerp, BLOOM_SCATTER, GRADING_MIDTONES_RANGE,
-    GRADING_SHADOWS_WEIGHT,
+    default_color_grading, scaled_bloom, scatter_bloom, scatter_lerp, CameraLook, BLOOM_SCATTER,
+    GRADING_MIDTONES_RANGE, GRADING_SHADOWS_WEIGHT,
 };
 use serde::{Deserialize, Serialize};
 use system_api_types::SatelliteView;
@@ -537,6 +537,20 @@ pub struct PrimaryCamera {
     pub scene_override: Option<CameraOverride>,
     /// The scene whose camera mode area or virtual camera set `scene_override`.
     pub scene_override_owner: Option<Entity>,
+    /// The last move to a new view the camera started; set by `user_input`'s
+    /// `update_camera_position`.
+    pub last_move: Option<CameraMove>,
+}
+
+/// A move of the primary camera to a new view: what it moves to and over how long.
+#[derive(Clone, Debug)]
+pub struct CameraMove {
+    /// the override in effect at the end of the move
+    pub to: Option<CameraOverride>,
+    /// seconds; 0 when the camera snaps
+    pub time: f32,
+    /// `Time::elapsed_secs_f64` when the move started
+    pub started: f64,
 }
 
 /// Where the camera sits relative to the player, with a scene's override applied.
@@ -618,6 +632,7 @@ impl Default for PrimaryCamera {
             shoulder: Default::default(),
             scene_override: None,
             scene_override_owner: None,
+            last_move: None,
         }
     }
 }
@@ -1044,7 +1059,21 @@ pub const SETTINGS_GENERATION: u32 = 7;
 
 /// bump to run one-time migrations of saved input binding tables
 /// (see [`AppConfig::migrate_inputs`])
-pub const INPUTS_GENERATION: u32 = 3;
+pub const INPUTS_GENERATION: u32 = 4;
+
+/// each quick emote with its numpad key and its top-row digit
+const QUICK_EMOTE_KEYS: [(SystemAction, KeyCode, KeyCode); 10] = [
+    (SystemAction::QuickEmote0, KeyCode::Numpad0, KeyCode::Digit0),
+    (SystemAction::QuickEmote1, KeyCode::Numpad1, KeyCode::Digit1),
+    (SystemAction::QuickEmote2, KeyCode::Numpad2, KeyCode::Digit2),
+    (SystemAction::QuickEmote3, KeyCode::Numpad3, KeyCode::Digit3),
+    (SystemAction::QuickEmote4, KeyCode::Numpad4, KeyCode::Digit4),
+    (SystemAction::QuickEmote5, KeyCode::Numpad5, KeyCode::Digit5),
+    (SystemAction::QuickEmote6, KeyCode::Numpad6, KeyCode::Digit6),
+    (SystemAction::QuickEmote7, KeyCode::Numpad7, KeyCode::Digit7),
+    (SystemAction::QuickEmote8, KeyCode::Numpad8, KeyCode::Digit8),
+    (SystemAction::QuickEmote9, KeyCode::Numpad9, KeyCode::Digit9),
+];
 
 /// bump when the terms of use change, so every install accepts them again
 pub const TERMS_VERSION: u32 = 1;
@@ -1550,7 +1579,7 @@ impl AppConfig {
     /// (generation 1: RollLeft/RollRight KeyT/KeyG freed for ChatPanel/Gallery, quick emotes
     /// moved off the Action 3-6 digits onto the numpad; generation 2: the microphone moved
     /// from KeyV to KeyT and ChatPanel lost KeyT; generation 3: Gallery moved from KeyG to
-    /// KeyK), and add
+    /// KeyK; generation 4: quick emotes also take their top-row digit), and add
     /// defaults for any actions the saved table doesn't mention
     pub fn migrate_inputs(&mut self) {
         if self.inputs_generation < 1 {
@@ -1649,6 +1678,34 @@ impl AppConfig {
                 for (action, bindings) in self.inputs.0.iter_mut() {
                     if *action == gallery && *bindings == [g] {
                         *bindings = vec![k];
+                    }
+                }
+            }
+        }
+        if self.inputs_generation < 4 {
+            let defaults = InputMapSerialized::default().0;
+            for (emote, numpad, digit) in QUICK_EMOTE_KEYS {
+                let emote = Action::System(emote);
+                let numpad = InputIdentifier::Key(numpad);
+                let digit = InputIdentifier::Key(digit);
+                // a quick emote still on its numpad default takes the digit too, unless an
+                // action that does not share the digit by default holds it; otherwise one
+                // press would fire both. The scene actions on the digits 1 to 4 share them:
+                // a quick emote plays only while the emotes wheel is open, and scenes get
+                // neither edge of a key pressed while it is
+                let digit_taken = self.inputs.0.iter().any(|(action, bindings)| {
+                    *action != emote
+                        && bindings.contains(&digit)
+                        && !defaults.iter().any(|(default_action, default_bindings)| {
+                            default_action == action && default_bindings.contains(&digit)
+                        })
+                });
+                if digit_taken {
+                    continue;
+                }
+                for (action, bindings) in self.inputs.0.iter_mut() {
+                    if *action == emote && *bindings == [numpad] {
+                        bindings.push(digit);
                     }
                 }
             }
@@ -2018,11 +2075,6 @@ pub struct StageLight;
 /// alone.
 #[derive(Component)]
 pub struct ShadowlessLight;
-
-/// The camera that shows the lobby stage, drawn with no post-processing: the bloom setting
-/// leaves it alone.
-#[derive(Component)]
-pub struct StageCamera;
 
 /// The sun's cascades for a quality and a shadow distance, `None` when it casts no shadows. Low's
 /// one cascade stops at `SUN_LOW_MAX_DISTANCE`.
@@ -3269,7 +3321,10 @@ pub struct DebugInfo {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum GlobalCrdtStateUpdate {
-    Crdt(Vec<u8>, dcl_component::Localizer),
+    Crdt(
+        #[serde(with = "crate::rpc::binary_bytes")] Vec<u8>,
+        dcl_component::Localizer,
+    ),
     Time(TimeOfDay),
     /// Vertical FOV of the active camera, in radians. Pushed when the value
     /// changes (camera zoom etc.).
@@ -3770,6 +3825,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn scaled_bloom_multiplies_the_whole_glow() {
+        let own = scatter_bloom(BLOOM_SCATTER);
+        let max_mip = 7.0;
+        let weights = |b: &bevy::core_pipeline::bloom::Bloom| {
+            let mut weight = 1.0;
+            (0..=7)
+                .map(|mip| {
+                    weight *= bevy_bloom_blend(b, mip as f32, max_mip);
+                    weight
+                })
+                .collect::<Vec<f32>>()
+        };
+        let base = weights(&own);
+        for scale in [0.0, 0.5, 1.5, 2.0] {
+            for (mip, (w, b)) in weights(&scaled_bloom(&own, scale))
+                .iter()
+                .zip(&base)
+                .enumerate()
+            {
+                assert!(
+                    (w - b * scale).abs() < 1e-5,
+                    "scale {scale}, mip {mip}: {w} vs {b}"
+                );
+            }
+        }
+        // capped where the composite reaches full weight
+        assert_eq!(scaled_bloom(&own, 4.0).intensity, 1.0);
+        assert_eq!(
+            weights(&scaled_bloom(&own, 4.0)),
+            weights(&scaled_bloom(&own, 2.0))
+        );
     }
 
     #[test]
@@ -4593,10 +4682,14 @@ mod tests {
         );
         // the legacy ShowProfile row is stripped, not merged back
         assert_eq!(get(&config, SystemAction::ShowProfile), None);
-        // quick emotes: old digit default remapped to the numpad, a rebind preserved
+        // quick emotes: old digit default remapped to the numpad, which then takes the digit
+        // beside it (generation 4); a rebind preserved
         assert_eq!(
             get(&config, SystemAction::QuickEmote3),
-            Some(vec![InputIdentifier::Key(KeyCode::Numpad3)])
+            Some(vec![
+                InputIdentifier::Key(KeyCode::Numpad3),
+                InputIdentifier::Key(KeyCode::Digit3)
+            ])
         );
         assert_eq!(
             get(&config, SystemAction::QuickEmote4),
@@ -4722,6 +4815,92 @@ mod tests {
         config.inputs_generation = INPUTS_GENERATION;
         config.migrate_inputs();
         assert_eq!(bindings_of(&config, SystemAction::Microphone), vec![v]);
+    }
+
+    #[test]
+    fn migrate_inputs_gives_quick_emotes_their_digit() {
+        let key = InputIdentifier::Key;
+        let scene_on =
+            |action: CommonInputAction, code: KeyCode| (Action::Scene(action), vec![key(code)]);
+
+        // on the numpad default: the digit joins it, for a digit a scene action shares by
+        // default (1 to 4) and for a free one alike
+        let mut config = input_table(
+            3,
+            &[
+                (SystemAction::QuickEmote3, Some(KeyCode::Numpad3)),
+                (SystemAction::QuickEmote7, Some(KeyCode::Numpad7)),
+            ],
+        );
+        config
+            .inputs
+            .0
+            .push(scene_on(CommonInputAction::IaAction5, KeyCode::Digit3));
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote3),
+            vec![key(KeyCode::Numpad3), key(KeyCode::Digit3)]
+        );
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote7),
+            vec![key(KeyCode::Numpad7), key(KeyCode::Digit7)]
+        );
+        assert_eq!(config.inputs_generation, INPUTS_GENERATION);
+
+        // a rebound or unbound quick emote keeps what the player chose
+        let mut config = input_table(
+            3,
+            &[
+                (SystemAction::QuickEmote3, Some(KeyCode::KeyX)),
+                (SystemAction::QuickEmote7, None),
+            ],
+        );
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote3),
+            vec![key(KeyCode::KeyX)]
+        );
+        assert_eq!(bindings_of(&config, SystemAction::QuickEmote7), vec![]);
+
+        // a digit the player gave another action stays that action's alone: a system action,
+        // or a scene action other than the one that shares the digit by default
+        let mut config = input_table(
+            3,
+            &[
+                (SystemAction::QuickEmote7, Some(KeyCode::Numpad7)),
+                (SystemAction::Map, Some(KeyCode::Digit7)),
+                (SystemAction::QuickEmote2, Some(KeyCode::Numpad2)),
+            ],
+        );
+        config
+            .inputs
+            .0
+            .push(scene_on(CommonInputAction::IaPrimary, KeyCode::Digit2));
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote7),
+            vec![key(KeyCode::Numpad7)]
+        );
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote2),
+            vec![key(KeyCode::Numpad2)]
+        );
+
+        // a table already at this generation is left alone: a player may take the digit off
+        let mut config = input_table(4, &[(SystemAction::QuickEmote3, Some(KeyCode::Numpad3))]);
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote3),
+            vec![key(KeyCode::Numpad3)]
+        );
+
+        // a table with no quick emote rows takes the defaults, both keys
+        let mut config = input_table(3, &[(SystemAction::Map, Some(KeyCode::KeyM))]);
+        config.migrate_inputs();
+        assert_eq!(
+            bindings_of(&config, SystemAction::QuickEmote1),
+            vec![key(KeyCode::Numpad1), key(KeyCode::Digit1)]
+        );
     }
 
     #[test]

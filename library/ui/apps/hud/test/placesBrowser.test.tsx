@@ -76,6 +76,90 @@ describe('when a Places section tab is chosen', () => {
   })
 })
 
+describe('when the Places browser shows its category chips', () => {
+  beforeEach(servePlaces)
+
+  it('should list them in the product order, with All first, Featured after it and Shop last', () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+
+    const chips = within(screen.getByRole('group', { name: 'Categories' })).getAllByRole('button')
+
+    expect(chips.map((chip) => chip.textContent)).toEqual(['all', 'featured', 'social', 'game', 'music', 'art', 'fashion', 'sports', 'education', 'business', 'shop'])
+  })
+})
+
+describe('when the Featured chip is chosen', () => {
+  const requests = (): string[] => vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+  const chip = (name: string): HTMLElement => within(screen.getByRole('group', { name: 'Categories' })).getByRole('button', { name })
+
+  beforeEach(servePlaces)
+
+  it('should show the curated places only, read from the destinations feed with no category', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    const results = screen.getByRole('region', { name: 'Places results' })
+    expect(await within(results).findByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
+
+    await userEvent.click(chip('featured'))
+
+    expect(await within(results).findByRole('button', { name: /Curated World/ })).toBeInTheDocument()
+    expect(within(results).queryByRole('button', { name: /Busy Club/ })).not.toBeInTheDocument()
+    expect(chip('featured')).toHaveAttribute('aria-pressed', 'true')
+    const read = requests().at(-1)!
+    expect(read).toContain('/destinations?')
+    expect(read).toContain('only_highlighted=true')
+    expect(read).not.toContain('categories=')
+  })
+
+  it('should turn Filter & Sort off, and on again with another chip', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    const sort = screen.getByRole('button', { name: /Filter & Sort/ })
+    expect(sort).toBeEnabled()
+
+    await userEvent.click(chip('featured'))
+    expect(sort).toBeDisabled()
+
+    await userEvent.click(chip('all'))
+    expect(sort).toBeEnabled()
+  })
+
+  it('should leave the sort chosen before it aside, and take it up again with another chip', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /Filter & Sort/ }))
+    await userEvent.click(screen.getByRole('option', { name: 'Most liked' }))
+    await waitFor(() => expect(requests().at(-1)).toContain('order_by=like_score_best'))
+
+    await userEvent.click(chip('featured'))
+    await waitFor(() => expect(requests().at(-1)).toContain('only_highlighted=true'))
+    expect(requests().at(-1)).toContain('/destinations?')
+    expect(requests().at(-1)).not.toContain('like_score_best')
+
+    await userEvent.click(chip('art'))
+    await waitFor(() => expect(requests().at(-1)).toContain('categories=art'))
+    expect(requests().at(-1)).toContain('order_by=like_score_best')
+  })
+
+  it('should leave the Recent section for Explore, and Recent should leave it for All', async () => {
+    render(<PlacesBrowser onPick={vi.fn()} />)
+    const tab = (name: string): HTMLElement => screen.getByRole('tab', { name })
+    await userEvent.click(tab('Recent'))
+    await waitFor(() => expect(requests().at(-1)).toContain('order_by=created_at'))
+
+    await userEvent.click(chip('featured'))
+    expect(tab('Explore')).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(requests().at(-1)).toContain('only_highlighted=true'))
+
+    const results = screen.getByRole('region', { name: 'Places results' })
+    expect(await within(results).findByRole('button', { name: /Curated World/ })).toBeInTheDocument()
+    expect(within(results).queryByRole('button', { name: /Busy Club/ })).not.toBeInTheDocument()
+
+    await userEvent.click(tab('Recent'))
+    expect(chip('all')).toHaveAttribute('aria-pressed', 'true')
+    expect(chip('featured')).toHaveAttribute('aria-pressed', 'false')
+    // the newest places again, which the cache still holds
+    expect(await within(results).findByRole('button', { name: /Busy Club/ })).toBeInTheDocument()
+  })
+})
+
 describe('places browser', () => {
   it('shows the places a search finds when the worlds search is down', async () => {
     const fetchMock = vi.fn((url: string) =>

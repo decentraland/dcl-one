@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "react-router";
 
+import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { ShopServicesProvider, useShopServices, type ShopServices } from "@/features/shop/checkout/services";
 import ShopChrome from "./frames/ShopChrome";
@@ -11,8 +12,9 @@ import type { ShopWalletHost } from "@dcl/one-ui/apps/shop/session";
 import type { AuthIdentity } from "@web-core/auth/identity";
 
 import { useAuth } from "@/data/lib/auth/index";
-import { browserProvider, currentWalletKind, inAppSessionFor, managedShopProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
+import { browserProvider, currentWalletKind, managedShopProvider, managedSignerFor, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
+import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import SitesTopBar from "@/features/components/chrome/SitesTopBar";
 
@@ -35,10 +37,11 @@ export function useSitesShopHost(): ShopWalletHost {
     return {
       identity,
       walletKind,
+      // A managed login signs through its in-app signer: a thirdweb session or a Magic sign-in (as the in-world Shop's wallet).
       provider:
         walletKind === "web3"
           ? browserProvider
-          : identity && inAppSessionFor(identity.signer)
+          : identity && managedSignerFor(identity.signer)
             ? () => managedShopProvider(identity.signer)
             : null,
       onSignIn: signIn,
@@ -60,9 +63,11 @@ export function ShopProviders({ host, services, children }: { host: ShopWalletHo
     [host.identity, services],
   );
   return (
-    <ShopWalletProvider host={host}>
-      <ShopServicesProvider value={value}>{children}</ShopServicesProvider>
-    </ShopWalletProvider>
+    <RemoteFlagsProvider reader={readDappsFlags}>
+      <ShopWalletProvider host={host}>
+        <ShopServicesProvider value={value}>{children}</ShopServicesProvider>
+      </ShopWalletProvider>
+    </RemoteFlagsProvider>
   );
 }
 

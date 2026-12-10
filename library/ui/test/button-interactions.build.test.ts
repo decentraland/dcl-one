@@ -34,16 +34,7 @@ beforeAll(async () => {
     'test/consumer/button-browser.tsx',
     '<style>body{padding:20px;background:white}main{display:flex;flex-direction:column;align-items:flex-start;gap:24px}</style>'
   ))
-  session = await openSession(
-    await findBrowser([
-      process.env.BROWSER_PATH,
-      process.env.CHROME_PATH,
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      '/usr/bin/google-chrome',
-      '/usr/bin/chromium',
-      '/usr/bin/chromium-browser'
-    ])
-  )
+  session = await openSession(await findBrowser())
   await session.navigate(server.resolvedUrls!.local[0]!)
   await evaluate(
     `(async()=>{for(let n=0;n<100 && document.querySelectorAll('button').length!==10;n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`

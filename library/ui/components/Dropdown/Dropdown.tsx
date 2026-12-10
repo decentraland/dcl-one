@@ -7,6 +7,7 @@ import {
   type HudDropdownProps,
   type HudSortDropdownProps
 } from './HudDropdown'
+import { viewportShift } from '../../hooks/viewportShift'
 import styles from './Dropdown.module.css'
 
 export type DropdownOption<T extends string = string> = {
@@ -112,10 +113,7 @@ function useInViewport(
       const at = from.getBoundingClientRect()
       if (below.bottom > viewport.clientHeight - GUTTER && at.top > viewport.clientHeight - at.bottom)
         element.dataset.side = 'top'
-      const room = viewport.clientWidth - GUTTER
-      const shift =
-        below.right > room ? Math.max(room - below.right, GUTTER - below.left) : below.left < GUTTER ? GUTTER - below.left : 0
-      element.style.setProperty('--dropdown-shift', `${shift}px`)
+      element.style.setProperty('--dropdown-shift', `${viewportShift(below, GUTTER)}px`)
     }
     place()
     window.addEventListener('resize', place)
