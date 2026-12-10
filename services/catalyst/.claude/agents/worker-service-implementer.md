@@ -45,8 +45,9 @@ hand over a branch or a PR.
    of the list has a state and an owner; the deployment proof is recorded after deploy.
 7. **Self-check.** Walk the [worker service review](../../docs/worker-services.md#worker-service-review)
    over the whole diff against its merge base, in fresh context when you can start a subagent (give it
-   the diff and the guideline, not this transcript). Fix each gap and walk again. Done when no rule is
-   a gap and each unverified rule names its settling observation. Report it as a self-check: it does
+   the diff and the guideline, not this transcript). Fix each gap and walk again. Done when every gap
+   is fixed or reported as a decision for the user, and each unverified rule names its settling
+   observation. Report it as a self-check: it does
    not replace the worker service review that root `AGENTS.md` calls for.
 8. **Hand over.** Push and open the PR only when the caller asks, written per
    `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, each label-only job with its head, and

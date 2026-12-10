@@ -205,7 +205,8 @@ to the user, who decides; an unresolved gap is not approval.
 - **8.3 Build from the owner's recipe.** When the image builds another team's code, import that team's
   build definition instead of copying it; each new file gets the owner of what it builds
   (`ownership.json`, then `python3 tooling/owners.py`). **Pass:** no build setup is copied;
-  `python3 tooling/owners.py --check` passes and names the owning team for each new file.
+  `python3 tooling/owners.py --check` passes, and the PR names the `ownership.json` area that covers
+  each new file.
 
 ## 9. Metrics, capacity and placement
 
@@ -236,8 +237,9 @@ to the user, who decides; an unresolved gap is not approval.
 - **10.2 Mark "not yet" answers `no-store`.** Every answer that can change once the work is done or a
   dependency recovers (not produced yet, unavailable, a transient failure) carries
   `Cache-Control: no-store`; a permanent refusal may be cached. Verify it through the real CDN after
-  deploy: a CDN rule can override the origin. **Pass:** a test per answer reads the header; the
-  deployment proof (13.1) shows the CDN passing it. *Example:* `images.rs`.
+  deploy: a CDN rule can override the origin. **Pass:** a test per answer reads the header, and the
+  deployment list carries a CDN header check with an owner; after deploy, the proof (13.1) shows the
+  CDN passing it. *Example:* `images.rs`.
 
 ## 11. Checks
 
