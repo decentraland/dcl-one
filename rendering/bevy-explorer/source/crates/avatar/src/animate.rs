@@ -64,6 +64,7 @@ use scene_runner::{
 };
 
 use crate::{
+    foreign_dynamics::RemoteGait,
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
     AVATAR_DITHER_BASE_OPACITY,
@@ -805,6 +806,16 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
     (&playback.urn, playback.mask, playback.generation)
 }
 
+/// The clip of a moving gait and the speed it is drawn for, m/s; `None` for standing still. The
+/// engine has one clip for both jogging and running.
+pub(crate) fn gait_clip(gait: MoveKind) -> Option<(&'static EmoteUrn, f32)> {
+    match gait {
+        MoveKind::Walk => Some((&URN_WALK, 1.5)),
+        MoveKind::Jog | MoveKind::Run => Some((&URN_RUN, 4.5)),
+        _ => None,
+    }
+}
+
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
 pub(crate) fn animate(
@@ -820,6 +831,7 @@ pub(crate) fn animate(
             Option<&mut LastEmoteCommand>,
             Option<Ref<SceneDrivenAnim>>,
             Has<PrimaryUser>,
+            Option<&RemoteGait>,
         ),
         Without<FrozenPose>,
     >,
@@ -845,6 +857,7 @@ pub(crate) fn animate(
         last_emote,
         maybe_scene_anim,
         is_player,
+        remote_gait,
     ) in avatars.iter_mut()
     {
         let Some((mut active_emote, mut anim_state, mut masked)) = active_emote else {
@@ -1031,7 +1044,8 @@ pub(crate) fn animate(
             > (time.elapsed_secs_f64() - time_to_peak as f64 / 2.0).max(0.0);
         let (velocity_emote, velocity_move_kind) =
             if dynamic_state.move_kind == MoveKind::DoubleJump {
-                // Set on foreign avatars from rfc4::Movement.jump_count >= 2 (see foreign_dynamics).
+                // Set on foreign avatars while the state at their playhead has jump_count >= 2
+                // in the air (see foreign_dynamics).
                 (
                     ActiveEmote {
                         playback: EmotePlayback {
@@ -1045,8 +1059,8 @@ pub(crate) fn animate(
                     MoveKind::DoubleJump,
                 )
             } else if dynamic_state.move_kind == MoveKind::Glide {
-                // Set on foreign avatars from rfc4::Movement.glide_state ∈ {OPENING_PROP, GLIDING},
-                // or CLOSING_PROP in the air.
+                // Set on foreign avatars while the state at their playhead has glide_state
+                // OPENING_PROP or GLIDING, or CLOSING_PROP in the air (see foreign_dynamics).
                 // Frozen at the neutral (straight) pose since we have no tilt input available.
                 (
                     ActiveEmote {
@@ -1103,51 +1117,36 @@ pub(crate) fn animate(
             } else {
                 let directional_velocity_len =
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
-                if damped_velocity_len.abs() > 0.1 {
-                    if damped_velocity_len.abs() <= 2.6 {
-                        (
-                            ActiveEmote {
-                                playback: EmotePlayback {
-                                    urn: URN_WALK.clone(),
-                                    repeat: true,
-                                    ..Default::default()
-                                },
-                                speed: directional_velocity_len / 1.5,
-                                transition_seconds: 0.4,
-                                ..Default::default()
-                            },
-                            MoveKind::Walk,
-                        )
+                // A remote avatar shows the gait its sender sends; every other avatar, and a
+                // remote one on the far tier, the gait of its speed.
+                let gait = remote_gait.and_then(|gait| gait.move_kind()).unwrap_or(
+                    if damped_velocity_len.abs() > 0.1 {
+                        if damped_velocity_len.abs() <= 2.6 {
+                            MoveKind::Walk
+                        } else {
+                            MoveKind::Jog
+                        }
                     } else {
-                        (
-                            ActiveEmote {
-                                playback: EmotePlayback {
-                                    urn: URN_RUN.clone(),
-                                    repeat: true,
-                                    ..Default::default()
-                                },
-                                speed: directional_velocity_len / 4.5,
-                                transition_seconds: 0.4,
-                                ..Default::default()
-                            },
-                            MoveKind::Jog,
-                        )
-                    }
-                } else {
-                    (
-                        ActiveEmote {
-                            playback: EmotePlayback {
-                                urn: URN_IDLE.clone(),
-                                repeat: true,
-                                ..Default::default()
-                            },
-                            speed: 1.0,
-                            transition_seconds: 0.4,
+                        MoveKind::Idle
+                    },
+                );
+                let (urn, speed) = match gait_clip(gait) {
+                    Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
+                    None => (&*URN_IDLE, 1.0),
+                };
+                (
+                    ActiveEmote {
+                        playback: EmotePlayback {
+                            urn: urn.clone(),
+                            repeat: true,
                             ..Default::default()
                         },
-                        MoveKind::Idle,
-                    )
-                }
+                        speed,
+                        transition_seconds: 0.4,
+                        ..Default::default()
+                    },
+                    gait,
+                )
             };
 
         // play requested emote

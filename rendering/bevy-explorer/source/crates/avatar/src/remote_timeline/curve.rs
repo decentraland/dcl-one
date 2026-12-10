@@ -157,7 +157,9 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
         m1[axis] = tangent(points, i + 1, i, span, axis);
     }
     let contact = a.grounded != b.grounded;
-    let edge_pair = contact || a.jump_count != b.jump_count;
+    // A count changed on the ground is a jump clip ending or a count kept after landing, not an
+    // impulse.
+    let edge_pair = contact || (a.jump_count != b.jump_count && !(a.grounded && b.grounded));
     if unexplained_hole(a, b) {
         // A straight line: the silence says nothing of how the sender got there.
         m0 = chord;
@@ -827,6 +829,37 @@ mod tests {
             assert!(start > 4.85, "{edge:?} left at {start}");
             let mean = (at(start + 0.3) - at(start)) / 0.3;
             assert!((mean - speed).abs() <= 0.2 * speed, "{edge:?} {mean} m/s");
+        }
+    }
+
+    /// A jump count that changes between two grounded samples (a sender's jump clip ending) is
+    /// no edge: the walk is drawn as it is without the change.
+    #[test]
+    fn a_count_changed_on_the_ground_is_no_edge() {
+        // Slowing from 2 to 1 m/s over a pair whose chord is shorter than the speeds say: an
+        // edge would end the segment on the slope `2·chord − v0`, not the sent one.
+        let walk = |counts: [u32; 2]| {
+            buffer_of([
+                (
+                    0.0,
+                    Pose {
+                        jump_count: counts[0],
+                        ..moving(Vec3::ZERO, Vec3::X * 2.0, true)
+                    },
+                ),
+                (
+                    0.1,
+                    Pose {
+                        jump_count: counts[1],
+                        ..moving(Vec3::X * 0.1, Vec3::X, true)
+                    },
+                ),
+            ])
+        };
+        let (kept, ended) = (walk([2, 2]), walk([2, 0]));
+        for t in millis(0.0, 0.099) {
+            let edge = EdgeMode::OneSidedHermite;
+            assert_eq!(pose_at(&ended, t, edge), pose_at(&kept, t, edge), "{t}");
         }
     }
 

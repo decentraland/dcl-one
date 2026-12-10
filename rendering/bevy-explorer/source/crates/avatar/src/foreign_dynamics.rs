@@ -10,9 +10,11 @@
 //! 4. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
 //!    movement state to the animation state.
 //!
-//! The gait comes from that velocity: the path's derivative at the playhead, so it is the speed
-//! the body is drawn moving at, on every tier and from every sender. The scene's movement clip is
-//! still applied from the newest received state, not from the playhead.
+//! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne. On
+//! the far tier, which sends no blend, it comes from that velocity: the path's derivative at the
+//! playhead, the speed the body is drawn moving at. The clip's pace always follows that speed.
+//! The scene's movement clip is still applied from the newest received state, not from the
+//! playhead.
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
@@ -60,14 +62,21 @@ const SENDER_CLOCK_EPOCH: u32 = u32::MAX;
 /// its samples rather than held at the oldest one kept.
 const PRUNE_MARGIN_SECS: f64 = 0.6;
 
-/// Regular delta gaps the cadence reads the tier from. At 30% random loss, six gaps in a row
-/// lengthened by a loss come about once in three and a half minutes; four did every 17 seconds.
+/// Regular delta gaps the cadence reads the tier from: enough that loss rarely lengthens all of
+/// them at once. At 30% random loss, six gaps in a row lengthened by a loss come about once in
+/// three and a half minutes.
 const CADENCE_GAPS: usize = 6;
 /// The far tier sends a delta every 200 ms, the nearer ones every 100 ms, and a lost delta leaves
 /// one 200 ms gap among 100 ms ones. So the far tier is taken only once each of the last
 /// [`CADENCE_GAPS`] gaps is over the first bound, and left on the first gap under the second.
 const FAR_CADENCE_ABOVE_SECS: f64 = 0.17;
 const NEAR_CADENCE_BELOW_SECS: f64 = 0.14;
+
+/// Half a step of the `movement_blend` Pulse sends, 5 bits over 0 to 3: a blend at a gait's
+/// index, the top of its speed range, arrives up to this much above it.
+const BLEND_HALF_STEP: f32 = 3.0 / 31.0 / 2.0;
+/// A blend at or below this is standing still: the sender sends none below it.
+const BLEND_IDLE: f32 = 0.05;
 
 /// Time constant of the scene clip's lean following its newest value, seconds: about one movement
 /// interval, so a new lean blends in instead of snapping.
@@ -313,6 +322,29 @@ fn movement_report(
 #[derive(Resource, Default)]
 struct PulseClock(ClockFloor);
 
+/// The gait blend a remote avatar's sender sends, read at the playhead
+/// ([`Locomotion::movement_blend`]). `None` where the server sends none (the far tier): the
+/// animation then reads the gait from the drawn speed.
+#[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RemoteGait(pub(crate) Option<f32>);
+
+impl RemoteGait {
+    /// The gait the sender shows, as its blend defines it: 0 idle, up to 1 walk, up to 2 jog,
+    /// up to 3 run.
+    pub(crate) fn move_kind(self) -> Option<MoveKind> {
+        let blend = self.0?;
+        Some(if blend <= BLEND_IDLE {
+            MoveKind::Idle
+        } else if blend <= 1.0 + BLEND_HALF_STEP {
+            MoveKind::Walk
+        } else if blend <= 2.0 + BLEND_HALF_STEP {
+            MoveKind::Jog
+        } else {
+            MoveKind::Run
+        })
+    }
+}
+
 /// One remote avatar's playback: its received states on the clock that stamped them, a playhead a
 /// measured delay behind the newest one, and the pose drawn there.
 #[derive(Component)]
@@ -399,8 +431,10 @@ impl RemoteTimeline {
             self.buffer.set_tier(self.cadence.tier());
         }
         if self.cadence.tier() == Tier::Far {
-            // The far tier sends no velocity: what the decoder holds is from the last nearer state.
+            // The far tier sends neither velocity nor gait blend: what the decoder holds is from
+            // the last nearer state.
             sample.pose.velocity = None;
+            sample.pose.movement_blend = None;
         }
 
         self.delay.observe(&sample, theta, frame_dt_real);
@@ -436,13 +470,13 @@ impl RemoteTimeline {
     }
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
-    /// local virtual time, then drops the samples it no longer needs.
-    fn sample(&mut self, dt_real: f64, now: f64) {
+    /// local virtual time and `dt` its virtual length, then drops the samples it no longer needs.
+    fn sample(&mut self, dt_real: f64, dt: f64, now: f64) {
         let Some(step) = self.step else { return };
         self.pose = self.sampler.sample(&self.buffer, &step, dt_real);
         self.locomotion = self
             .states
-            .advance(self.buffer.points(), &step, dt_real, now);
+            .advance(self.buffer.points(), &step, dt_real.min(dt), now);
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
     }
 }
@@ -513,6 +547,7 @@ impl Received {
                         Some(MoveKind::Glide) => Announced::Glide,
                         _ => Announced::None,
                     },
+                    movement_blend: Some(ev.movement_blend),
                     half_step: ev.precision,
                 },
             },
@@ -673,6 +708,7 @@ fn ingest_remote_samples(
         commands.entity(player).try_insert((
             timeline,
             AvatarDynamicState::default(),
+            RemoteGait::default(),
             PendingSceneAnim::default(),
         ));
     }
@@ -733,9 +769,10 @@ fn sample_remote_poses(
     time: Res<Time>,
 ) {
     let dt_real = real.delta_secs_f64();
+    let dt = time.delta_secs_f64();
     let now = time.elapsed_secs_f64();
     for mut timeline in timelines.iter_mut() {
-        timeline.sample(dt_real, now);
+        timeline.sample(dt_real, dt, now);
     }
 }
 
@@ -769,12 +806,13 @@ fn write_remote_poses(
         &RemoteTimeline,
         &mut Transform,
         &mut AvatarDynamicState,
+        &mut RemoteGait,
         Option<&mut PendingSceneAnim>,
     )>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (foreign_ent, timeline, mut actual, mut dynamic_state, mut maybe_pending) in
+    for (foreign_ent, timeline, mut actual, mut dynamic_state, mut gait, mut maybe_pending) in
         avatars.iter_mut()
     {
         let (Some(pose), Some(locomotion)) = (timeline.pose, timeline.locomotion) else {
@@ -785,6 +823,7 @@ fn write_remote_poses(
         // movement played, not the corrections.
         dynamic_state.velocity = pose.velocity;
         apply_locomotion(&mut dynamic_state, &locomotion);
+        gait.0 = locomotion.movement_blend;
 
         // Compose the render-only lean onto the played yaw. The yaw itself is what scenes read
         // through the CRDT transform, so the lean never enters it.
@@ -865,6 +904,7 @@ mod tests {
             jump_count: 0,
             glide_state: GlideState::PropClosed,
             jumping: false,
+            movement_blend: 0.0,
             teleport: false,
             precision: Vec3::ZERO,
             receipt: None,
@@ -1347,6 +1387,7 @@ mod tests {
                     position: Vec3::new(s as f32, 0.0, 0.0),
                     velocity: Some(velocity),
                     grounded: true,
+                    movement_blend: Some(1.0),
                     ..Pose::default()
                 },
             },
@@ -1406,16 +1447,18 @@ mod tests {
         assert!((walked.interval().unwrap() - 0.1).abs() < 1e-9);
     }
 
-    /// The far tier sends no velocity, so the path is drawn without the one the decoder kept;
-    /// the report still shows it as received.
+    /// The far tier sends no velocity and no gait blend, so the path is drawn without the ones
+    /// the decoder kept; the report still shows the velocity as received.
     #[test]
     fn the_far_tier_drops_the_velocity() {
         let mut timeline = RemoteTimeline::new();
         let mut clock = ClockFloor::default();
         for k in 0..8 {
             timeline.ingest(received(0.2 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
-            let velocity = timeline.buffer.points().last().unwrap().velocity;
+            let newest = timeline.buffer.points().last().unwrap();
+            let velocity = newest.velocity;
             assert_eq!(velocity.is_none(), k >= 6, "delta {k}: {velocity:?}");
+            assert_eq!(newest.movement_blend.is_none(), k >= 6, "delta {k}");
             assert_eq!(timeline.newest.unwrap().velocity, Vec3::X);
         }
     }
@@ -1667,7 +1710,7 @@ mod tests {
             set.jump_time
         );
         assert!(
-            set.now - expected <= frame,
+            (0.0..=frame).contains(&(set.now - expected)),
             "the take-off was set at {}, the playhead reached it at {expected}",
             set.now
         );
@@ -1802,6 +1845,54 @@ mod tests {
         frame(&mut app, &mut feed);
         assert!(!airborne(&app));
         assert!(state(&app, avatar).0 < 0.0);
+    }
+
+    /// A sender running at 10 m/s sends a blend of 3: its avatar plays the run gait, where its
+    /// speed alone reads a jog.
+    #[test]
+    fn a_sender_at_ten_metres_a_second_plays_the_run_gait() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let s0 = SERVER_AHEAD + 0.5;
+        let states = (0..20)
+            .map(|k| {
+                let s = s0 + 0.1 * k as f64;
+                let mut ev = event(avatar, s, k as f32, 10.0);
+                ev.movement_blend = 3.0;
+                let received = s - SERVER_AHEAD + 0.020 + jitter(k);
+                pulse(&app, ev, PulseSampleKind::Delta, 0, received)
+            })
+            .collect();
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        for _ in 0..200 {
+            if t_play(&app, avatar) >= s0 + 1.0 {
+                break;
+            }
+            frame(&mut app, &mut feed);
+        }
+        assert!(t_play(&app, avatar) >= s0 + 1.0);
+        let gait = *app.world().get::<RemoteGait>(avatar).unwrap();
+        assert_eq!(gait.move_kind(), Some(MoveKind::Run), "{gait:?}");
+        let (clip, _) = crate::animate::gait_clip(MoveKind::Run).unwrap();
+        assert_eq!(*clip, collectibles::EmoteUrn::new("run").unwrap());
+    }
+
+    /// The gait of a blend as Pulse quantizes it: a walk or a jog at the top of its range
+    /// arrives a little above its index and keeps its gait.
+    #[test]
+    fn the_gait_of_a_quantized_blend() {
+        let quantized = |k: f32| Some(3.0 * k / 31.0);
+        for (blend, gait) in [
+            (Some(0.0), Some(MoveKind::Idle)),
+            (quantized(10.0), Some(MoveKind::Walk)),
+            (quantized(16.0), Some(MoveKind::Jog)),
+            (quantized(21.0), Some(MoveKind::Jog)),
+            (quantized(26.0), Some(MoveKind::Run)),
+            (Some(3.0), Some(MoveKind::Run)),
+            (None, None),
+        ] {
+            assert_eq!(RemoteGait(blend).move_kind(), gait, "{blend:?}");
+        }
     }
 
     #[test]

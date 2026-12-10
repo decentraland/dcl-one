@@ -38,6 +38,7 @@ pub(crate) struct Point {
     pub(crate) grounded: bool,
     pub(crate) jump_count: u32,
     pub(crate) announced: Announced,
+    pub(crate) movement_blend: Option<f32>,
     /// The pair ending here is a discontinuity (a teleport, or too far or too fast to be
     /// locomotion): the pose holds the previous point and snaps here.
     pub(crate) snap: bool,
@@ -243,6 +244,7 @@ impl SampleBuffer {
                 grounded: sample.pose.grounded,
                 jump_count: sample.pose.jump_count,
                 announced: sample.pose.announced,
+                movement_blend: sample.pose.movement_blend,
                 snap: false,
                 continuous: false,
                 synthetic: false,

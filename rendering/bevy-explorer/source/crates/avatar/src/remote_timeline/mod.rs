@@ -13,7 +13,8 @@
 //! - [`PoseSampler`](curve::PoseSampler) (one per avatar) reads that path at the playhead and
 //!   hides corrections of the path under an offset that decays.
 //! - [`StateSampler`](state::StateSampler) (one per avatar) steps the movement state (grounded,
-//!   the announced jump, air jump or glide, the take-off) as the playhead passes the points.
+//!   the announced jump, air jump or glide, the take-off) as the playhead passes the points, and
+//!   reads the sender's gait blend at the playhead.
 //!
 //! Plain arithmetic on seconds and vectors, no ECS: the receiver systems own the samples and
 //! call in.
@@ -67,6 +68,9 @@ pub(crate) struct Pose {
     /// The sender's jump count as sent: a change is a jump impulse, an edge of the path.
     pub(crate) jump_count: u32,
     pub(crate) announced: state::Announced,
+    /// The sender's `movement_blend`, 0 to 3 over idle, walk, jog and run. `None` where the
+    /// server sends none (the far tier).
+    pub(crate) movement_blend: Option<f32>,
     /// Half the quantization step of the position on each axis: the true position lies within
     /// `position ± half_step`. Zero for an exact position.
     pub(crate) half_step: Vec3,

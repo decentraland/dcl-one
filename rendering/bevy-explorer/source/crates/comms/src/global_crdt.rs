@@ -687,6 +687,9 @@ pub struct PlayerPositionEvent {
     pub glide_state: rfc4::movement::GlideState,
     /// `is_jumping` or `is_long_jump`. Pulse sends no `is_jumping`.
     pub jumping: bool,
+    /// The sender's `movement_blend_value`: 0 to 3 over idle, walk, jog and run (see `gait`).
+    /// On Pulse's far tier it is the value of the last nearer state.
+    pub movement_blend: f32,
     /// This update is a discontinuous reposition, such as a Pulse `TeleportPerformed` or the
     /// first snapshot for a newly observed join. The avatar snaps to this position.
     pub teleport: bool,
@@ -907,6 +910,7 @@ fn apply_foreign_movement(
         jump_count: m.jump_count.max(0) as u32,
         glide_state: m.glide_state(),
         jumping: m.is_jumping || m.is_long_jump,
+        movement_blend: m.movement_blend_value,
         teleport,
         precision,
         receipt,
@@ -2701,7 +2705,7 @@ mod tests {
     }
 
     /// A Pulse state reaches `foreign_dynamics` with the receipt the decoder gave it: the time the
-    /// transport read it, not the time of the frame that applies it.
+    /// transport read it, not the time of the frame that applies it. Its gait blend rides along.
     #[test]
     fn a_pulse_movement_keeps_the_time_the_transport_read_it() {
         use bevy::platform::time::Instant;
@@ -2724,7 +2728,10 @@ mod tests {
                 PlayerUpdate {
                     transport_id: transport,
                     message: PlayerMessage::Movement {
-                        movement: Box::default(),
+                        movement: Box::new(rfc4::Movement {
+                            movement_blend_value: 2.5,
+                            ..Default::default()
+                        }),
                         teleport: false,
                         timestamp: 3.0,
                         receipt: Some(receipt),
@@ -2743,6 +2750,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].receipt, Some(receipt));
+        assert_eq!(events[0].movement_blend, 2.5);
         // on the scale `Time<Real>` counts its elapsed time on
         let real = Time::<bevy::time::Real>::new(startup);
         assert_eq!(receipt.received_secs(&real), 1.25);
