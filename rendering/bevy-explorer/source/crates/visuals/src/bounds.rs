@@ -122,12 +122,14 @@ mod tests {
 
     #[test]
     fn a_body_whose_centre_is_on_the_set_touches_no_wall() {
-        // one parcel, an L, two parcels apart, two touching only at a corner
+        // one parcel, an L, two parcels apart, a zig-zag, and two touching only at a corner, both ways
         for set in [
             vec![IVec2::ZERO],
             vec![IVec2::ZERO, IVec2::X, IVec2::ONE],
             vec![IVec2::ZERO, IVec2::new(2, 0)],
             vec![IVec2::ZERO, IVec2::Y, IVec2::new(1, 1), IVec2::new(1, 2)],
+            vec![IVec2::ZERO, IVec2::ONE],
+            vec![IVec2::X, IVec2::Y],
         ] {
             let bounds = PlayerBounds::new(set.clone());
             for (x, z) in points_on(&set) {
@@ -136,6 +138,61 @@ mod tests {
                         to_wall(x, z, *wall) >= RADIUS - 1e-4,
                         "{set:?}: ({x}, {z}) is {} from {wall:?}",
                         to_wall(x, z, *wall)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parcels_meeting_only_at_a_corner_keep_their_walls_off_each_other_and_close_both_gaps() {
+        for (pair, corner) in [
+            (vec![IVec2::ZERO, IVec2::ONE], Vec2::new(16.0, -16.0)),
+            (vec![IVec2::X, IVec2::Y], Vec2::new(16.0, -16.0)),
+        ] {
+            let bounds = PlayerBounds::new(pair.clone());
+            // half a metre into each held parcel from the corner: clear of every wall
+            for p in &pair {
+                let into = Vec2::new(
+                    p.x as f32 * PARCEL_SIZE + 8.0,
+                    -(p.y as f32) * PARCEL_SIZE - 8.0,
+                ) - corner;
+                let point = corner + into.signum() * 0.5;
+                for wall in bounds.walls() {
+                    assert!(
+                        to_wall(point.x, point.y, *wall) >= RADIUS - 1e-4,
+                        "{pair:?}: {point} by {wall:?}"
+                    );
+                }
+            }
+            // a body pushing into either parcel left out, by the corner, gets a few centimetres past it at most
+            let mut walls = colliders_of(&bounds);
+            for p in &pair {
+                let centre = Vec2::new(
+                    p.x as f32 * PARCEL_SIZE + 8.0,
+                    -(p.y as f32) * PARCEL_SIZE - 8.0,
+                );
+                let side = (centre - corner).signum();
+                // along x and along z from inside the held parcel, 5 cm off the corner's lines
+                for (from, dir) in [
+                    (
+                        corner + Vec2::new(side.x * 6.0, side.y * 0.05),
+                        Vec3::new(-side.x, 0.0, 0.0),
+                    ),
+                    (
+                        corner + Vec2::new(side.x * 0.05, side.y * 6.0),
+                        Vec3::new(0.0, 0.0, -side.y),
+                    ),
+                ] {
+                    let at = stop(&mut walls, (from.x, from.y), dir);
+                    let past = if dir.x != 0.0 {
+                        (at.x - corner.x) * dir.x
+                    } else {
+                        (at.z - corner.y) * dir.z
+                    };
+                    assert!(
+                        past < 0.15,
+                        "{pair:?}: from {from} along {dir} stopped at {at}"
                     );
                 }
             }

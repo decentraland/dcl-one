@@ -2874,9 +2874,10 @@ impl PlayerBounds {
     /// corner (the edge's next parcel along it is off the set) it runs on by `WALL_OFFSET` plus its
     /// thickness, so it meets the pushed-out wall of the other edge there. Along a straight run (the
     /// next parcel is on the set, the one beyond it off) it stops where the next parcel's wall
-    /// starts. At an inner corner (both on the set: the outline turns) it stops `WALL_OFFSET` short,
-    /// out of reach of a body on the parcel beyond, and still crosses that parcel's wall, which stops
-    /// as short: a centre may reach a few centimetres past the corner, never further.
+    /// starts. Where the parcel beyond is on the set (an inner corner, or two parcels of the set
+    /// meeting only at that corner) it stops `WALL_OFFSET` short, out of reach of a body on the
+    /// parcel beyond, and still crosses that parcel's wall, which stops as short: a centre may reach
+    /// a few centimetres past the corner, never further.
     fn walls_of(parcels: &[IVec2], set: &HashSet<IVec2>) -> Vec<(Vec3, Vec3)> {
         let has = |p: IVec2| set.contains(&p);
         let mid_y = (Self::WALL_BOTTOM + Self::WALL_TOP) / 2.0;
@@ -2899,11 +2900,12 @@ impl PlayerBounds {
             )
         };
         // how far a wall runs past its edge's end: `next`, the parcel on along the edge, and
-        // `outward`, the side the wall stands on, tell an outer corner, a straight run or an inner one
+        // `outward`, the side the wall stands on, tell an outer corner, a straight run, or a parcel
+        // of the set beyond the corner
         let end = |next: IVec2, outward: IVec2| match (has(next), has(next + outward)) {
-            (false, _) => run_on,
+            (false, false) => run_on,
             (true, false) => 0.0,
-            (true, true) => -Self::WALL_OFFSET,
+            (_, true) => -Self::WALL_OFFSET,
         };
         let (x, y) = (IVec2::X, IVec2::Y);
         let mut out = Vec::new();
