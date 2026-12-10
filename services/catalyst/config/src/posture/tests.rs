@@ -36,6 +36,47 @@ fn parsed_with_flags(pairs: &[(&str, &str)], flags: &[&str]) -> Config {
 }
 
 #[test]
+fn translation_upstream_is_only_defaulted_for_mirror() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let mirror = parsed(&[db, (ENV, "mirror")]).social;
+    assert!(mirror.translate_backend.is_empty());
+    assert_eq!(
+        mirror.translate_backend_url,
+        "https://autotranslate-server.decentraland.org"
+    );
+    for pairs in [
+        vec![db],
+        vec![db, (ENV, "island")],
+        vec![db, (ENV, "journey")],
+    ] {
+        let config = parsed(&pairs).social;
+        assert!(config.translate_backend.is_empty(), "{pairs:?}");
+        assert!(config.translate_backend_url.is_empty(), "{pairs:?}");
+    }
+}
+
+#[test]
+fn translation_explicit_settings_override_posture_defaults() {
+    for posture in Posture::ALL {
+        for (backend, url) in [
+            ("http", "https://translate.example.org"),
+            ("disabled", ""),
+            ("", ""),
+        ] {
+            let config = parsed(&[
+                ("DATABASE_URL", "postgres:///catalyst"),
+                (ENV, posture.name()),
+                ("TRANSLATE_BACKEND", backend),
+                ("TRANSLATE_BACKEND_URL", url),
+            ])
+            .social;
+            assert_eq!(config.translate_backend, backend);
+            assert_eq!(config.translate_backend_url, url);
+        }
+    }
+}
+
+#[test]
 fn worlds_mirror_filters_are_opt_in() {
     let db = ("DATABASE_URL", "postgres:///catalyst");
     let defaults = parsed(&[db, (ENV, "mirror")]).worlds_content;

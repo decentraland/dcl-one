@@ -741,8 +741,13 @@ const ROWS: &[Row] = &[
         "PROFILE_IMAGES_CACHE_MAX_BYTES",
         PROFILE_IMAGES_CACHE_BYTES,
     ),
-    // A translation backend is a third party or a local service the operator names.
+    // An empty kind selects HTTP only when a URL is present; isolated postures have none.
     same("caches", "TRANSLATE_BACKEND", ""),
+    upstream(
+        "caches",
+        "TRANSLATE_BACKEND_URL",
+        "https://autotranslate-server.decentraland.org",
+    ),
     write("CONTENT_WRITES_ENABLED"),
     write("CREATE_WRITES_ENABLED"),
     write("DATA_WRITES_ENABLED"),

@@ -18,12 +18,18 @@ are external. Explorer images: pipeline.
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
 - Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
-- The APIs image sets `TRANSLATE_BACKEND=http` and
-  `TRANSLATE_BACKEND_URL=https://autotranslate-server.decentraland.org`.
+- With `NODE_POSTURE=mirror`, the APIs default `TRANSLATE_BACKEND_URL` to
+  `https://autotranslate-server.decentraland.org`; the empty backend kind selects HTTP.
   `/autotranslate-server/translate` keeps its local cache and forwards uncached
-  text to that service's `/translate` endpoint. The service must be reachable
-  over HTTPS. Override these environment variables to use another engine, or
-  set `TRANSLATE_BACKEND=disabled` to turn translation off (HTTP 503).
+  text to that service's `/translate` endpoint. Translation stays disabled under
+  `island`, `journey`, or no posture unless an operator configures an engine.
+  For a connected deployment without the mirror posture, set `TRANSLATE_BACKEND=http`
+  and `TRANSLATE_BACKEND_URL=https://autotranslate-server.decentraland.org` explicitly.
+  The upstream must be the standalone translation service or a LibreTranslate instance,
+  never this node's own hostname. Change the upstream before any DNS cutover that
+  points `autotranslate-server.decentraland.org` at this node, to avoid forwarding loops.
+  The service must be reachable over HTTPS. Explicit environment values override
+  posture defaults; set `TRANSLATE_BACKEND=disabled` to turn translation off (HTTP 503).
 - PostgreSQL connections from the `apis` image (the message router included) use TLS whenever the
   server offers it, without checking its certificate, and fail if that handshake fails. This
   default (`prefer`) only stops passive eavesdropping: an on-path attacker can refuse TLS.
