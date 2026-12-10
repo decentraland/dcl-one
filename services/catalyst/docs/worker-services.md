@@ -29,8 +29,9 @@ the diff (its paths and its text):
 - section 13, when what ships changes: the image, the schema, settings or endpoints;
 - rule 14.1, when the diff adds or changes a sentence that states behaviour;
 - rule 14.2, at the first review and after a base merge;
-- for a diff of documentation only, instead of the first four bullets: the rules whose **Pass** cites
-  the text it changes (the workload section, the decision record).
+- for a diff of documentation only (module docs in `.rs` files included), instead of the first four
+  bullets: the rules whose **Pass** cites the text it changes (for example the workload section, the
+  decision record, the module docs or the deployment docs).
 
 Nothing else is walked, and rules outside the walk are not listed. For each rule walked, read first the
 evidence the pull request states for it (the implementer gives it per rule), and open code
