@@ -92,6 +92,43 @@ describe('conflictsFor', () => {
     expect(conflictsFor(table, { System: 'Map' }, 'KeyU')).toEqual(['Camera Zoom In'])
   })
 
+  it('a quick emote shares its default digit with the scene action that holds it, without a warning', () => {
+    const table: BindingEntry[] = [
+      [{ Scene: 'IaAction3' }, ['Digit1']],
+      [{ Scene: 'IaAction6' }, ['Digit4']],
+      [{ System: 'QuickEmote1' }, ['Numpad1', 'Digit1']],
+      [{ System: 'QuickEmote4' }, ['Numpad4', 'Digit4']]
+    ]
+
+    expect(conflictsFor(table, { System: 'QuickEmote1' }, 'Digit1')).toEqual([])
+    expect(conflictsFor(table, { Scene: 'IaAction3' }, 'Digit1')).toEqual([])
+    expect(conflictsFor(table, { System: 'QuickEmote4' }, 'Digit4')).toEqual([])
+    expect(conflictsFor(table, { Scene: 'IaAction6' }, 'Digit4')).toEqual([])
+  })
+
+  it('a quick emote on any other shared input is a conflict', () => {
+    const table: BindingEntry[] = [
+      // a scene action moved onto a quick emote's digit
+      [{ Scene: 'IaPrimary' }, ['Digit2']],
+      [{ System: 'QuickEmote2' }, ['Numpad2', 'Digit2']],
+      // a quick emote moved onto another slot's default pair, and onto a scene action's own key
+      [{ Scene: 'IaAction5' }, ['Digit3']],
+      [{ Scene: 'IaSecondary' }, ['KeyF']],
+      [{ System: 'QuickEmote7' }, ['Digit3', 'KeyF']],
+      // two system actions
+      [{ System: 'QuickEmote5' }, ['Numpad5', 'Digit5']],
+      [{ System: 'Map' }, ['Digit5']]
+    ]
+
+    expect(conflictsFor(table, { System: 'QuickEmote2' }, 'Digit2')).toEqual(['Primary Action'])
+    expect(conflictsFor(table, { Scene: 'IaPrimary' }, 'Digit2')).toEqual(['Quick Emote 2'])
+    expect(conflictsFor(table, { System: 'QuickEmote7' }, 'Digit3')).toEqual(['Action 5'])
+    expect(conflictsFor(table, { Scene: 'IaAction5' }, 'Digit3')).toEqual(['Quick Emote 7'])
+    expect(conflictsFor(table, { System: 'QuickEmote7' }, 'KeyF')).toEqual(['Secondary Action'])
+    expect(conflictsFor(table, { System: 'QuickEmote5' }, 'Digit5')).toEqual(['Map'])
+    expect(conflictsFor(table, { System: 'Map' }, 'Digit5')).toEqual(['Quick Emote 5'])
+  })
+
   it('ignores unlisted actions and deduplicates repeated inputs on the same action', () => {
     const table: BindingEntry[] = [
       [{ Scene: 'IaAny' }, ['KeyE']],

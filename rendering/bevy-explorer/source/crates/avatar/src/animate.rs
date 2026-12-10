@@ -226,7 +226,7 @@ impl MaskedEmote {
 /// which booth avatars lack, and spring bones simulate only for the player or for avatars in
 /// front of a `PrimaryCamera`, so neither moves a booth avatar.
 #[derive(Component, Default, Debug, Clone, Copy)]
-pub(crate) struct FrozenPose;
+pub struct FrozenPose;
 
 /// Why a frozen avatar has no pose: its standing clip could not be loaded. The renderer that
 /// set `FrozenPose` reads it and ends the run.
@@ -845,7 +845,7 @@ pub(crate) fn gait_clip(gait: MoveKind) -> Option<(&'static EmoteUrn, f32)> {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-pub(crate) fn animate(
+pub fn animate(
     mut commands: Commands,
     mut avatars: Query<
         (
@@ -1499,7 +1499,7 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
-/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// Marks an emote prop's wrapper. `find_bones` skips it, since an emote GLB carries its own copy
 /// of the avatar's armature.
 #[derive(Component)]
 pub(crate) struct EmoteProp;
@@ -2620,7 +2620,7 @@ fn emote_console_command(
 // loads it again. A clip whose load fails does not play then: the audio backend keeps
 // retrying its emitter, which holds the clip and plays it late if a later load of the
 // clip succeeds.
-fn play_scene_driven_sounds(
+pub fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
     ipfas: IpfsAssetServer,

@@ -8,6 +8,7 @@
 - [Frontend testing standards](frontend-testing.md)
 - [Database contract](../DATABASE.md)
 - [Images](../infra/containers/README.md)
+- [Worker services](../services/catalyst/docs/worker-services.md)
 - [Comms ownership and agent workflow](../services/catalyst/docs/comms/README.md)
 - [Explorer guidelines](../rendering/bevy-explorer/docs/guidelines/README.md)
 

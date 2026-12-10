@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { usdCents } from "@shop/model/money";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
-import { parcelResale, storeMint, web2, web3 } from "@shop/payment/fixtures";
+import { parcelResale, SIGNED_OUT, storeMint, web2, web3 } from "@shop/payment/fixtures";
 import { diffLine, SEEN_RECENT_MS, seenRecently, type OfferFetcher } from "@shop/cart/revalidate";
 import { useCartRevalidation } from "./revalidate";
 
@@ -38,7 +38,10 @@ describe("diffLine", () => {
       { lineId: "l0", kind: "priceChanged", method: "credits", before: { method: "credits", quoted: 115 }, after: { method: "credits", quoted: 130 } },
     ]);
     expect(diffLine(lineFor(offer), null, s)).toEqual([{ lineId: "l0", kind: "unavailable" }]);
-    expect(diffLine(lineFor(offer, { method: "mana" }), storeMint(web2()), web2())).toEqual([
+    // A web2 account may pay MANA on a Polygon mint: its MANA line stays (the payment checks what it holds).
+    expect(diffLine(lineFor(offer, { method: "mana" }), storeMint(web2()), web2())).toEqual([]);
+    // A session that can't pay MANA has it withdrawn, never moved to Credits.
+    expect(diffLine(lineFor(offer, { method: "mana" }), storeMint(SIGNED_OUT), SIGNED_OUT)).toEqual([
       { lineId: "l0", kind: "methodWithdrawn", method: "mana", allowed: ["credits"] },
     ]);
     expect(diffLine(lineFor(offer, { quantity: 4 }), { ...offer, available: 3 }, s)).toEqual([
