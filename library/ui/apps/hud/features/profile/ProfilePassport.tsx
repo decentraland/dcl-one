@@ -33,7 +33,7 @@ import {
   type FriendCTALabels
 } from '@dcl/one-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Avatar, BlockUserIcon, Check, ColorPicker, ContextMenu, Copy, Icon, Kebab, Message, Pencil, ReportFlag, Search, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
+import { Avatar, BlockUserIcon, Check, ColorPicker, ContextMenu, ControlButton, Copy, Icon, Kebab, Message, Pencil, ReportFlag, Search, Tabs, VerifiedBadge, showConfirm, type ContextMenuItem, type TabItem, NameSeal } from '../../design'
 import giftIcon from '../../assets/gifting/gift.png'
 import jumpInIcon from '../../assets/friends/jump-in.png'
 import callIcon from '../../assets/voice/call.png'
@@ -708,9 +708,9 @@ export function ProfilePassport({
               )}
               <CopyButton value={claimed ? base : profile.name} label="name" copied="Name copied!" />
               {canEdit && (
-                <Button appearance="hud" control="square" className={styles.squareBtn} aria-label="Edit name" aria-pressed={undefined} onClick={editing.editName}>
+                <ControlButton className={styles.squareBtn} aria-label="Edit name" aria-pressed={undefined} onClick={editing.editName}>
                   <Pencil size={22} />
-                </Button>
+                </ControlButton>
               )}
               {/* CLAIM NAME shows beside an unclaimed name; it opens the name
                   editor, which is where a claimed name is picked. */}
@@ -736,6 +736,7 @@ export function ProfilePassport({
             {/* Tips open below: the panel clips at its top edge, which a tip above these buttons would cross. */}
             {!isSelf && !theyBlockedYou && (
               <FriendCTA
+                fixedWidth
                 status={friendStatus}
                 labels={relationship === 'incoming' ? ACCEPT_LABELS : FRIEND_LABELS}
                 onClick={() => friendAction?.(profile.address)}
@@ -743,31 +744,31 @@ export function ProfilePassport({
             )}
             {canTalk && onMessage != null && (
               <Tooltip appearance="hud" label="Chat" side="bottom">
-                <Button appearance="hud" control="square" className={styles.headIconBtn} aria-label="Chat" aria-pressed={undefined} onClick={() => onMessage(profile.address)}>
+                <ControlButton className={styles.headIconBtn} aria-label="Chat" aria-pressed={undefined} onClick={() => onMessage(profile.address)}>
                   <Message size={24} lines />
-                </Button>
+                </ControlButton>
               </Tooltip>
             )}
             {canTalk && onCall != null && (
               <Tooltip appearance="hud" label="Call" side="bottom">
-                <Button appearance="hud" control="square" className={styles.headIconBtn} aria-label="Call" aria-pressed={undefined} onClick={() => onCall(profile.address)}>
+                <ControlButton className={styles.headIconBtn} aria-label="Call" aria-pressed={undefined} onClick={() => onCall(profile.address)}>
                   <MaskIcon src={callIcon} size={24} />
-                </Button>
+                </ControlButton>
               </Tooltip>
             )}
             {!isSelf && onJump != null && (
               <Tooltip appearance="hud" label="Jump To Location" side="bottom">
-                <Button appearance="hud" control="square" className={styles.headIconBtn} aria-label="Jump to Location" aria-pressed={undefined} onClick={() => onJump(profile.address)}>
+                <ControlButton className={styles.headIconBtn} aria-label="Jump to Location" aria-pressed={undefined} onClick={() => onJump(profile.address)}>
                   <img src={jumpInIcon} alt="" width={24} height={24} />
-                </Button>
+                </ControlButton>
               </Tooltip>
             )}
             {options.length > 0 && (
               <div ref={menuRef} className={styles.menuWrap}>
                 <Tooltip appearance="hud" label="Menu" side="bottom" disabled={menuOpen}>
-                  <Button appearance="hud" control="square" className={styles.headIconBtn} aria-label="More options" aria-haspopup="menu" aria-expanded={menuOpen} aria-pressed={undefined} onClick={() => setMenuOpen((o) => !o)}>
+                  <ControlButton className={styles.headIconBtn} aria-label="More options" aria-haspopup="menu" aria-expanded={menuOpen} aria-pressed={undefined} onClick={() => setMenuOpen((o) => !o)}>
                     <Kebab size={24} r={2.2} vertical />
-                  </Button>
+                  </ControlButton>
                 </Tooltip>
                 {menuOpen && (
                   <div className={styles.menu}>
@@ -830,9 +831,9 @@ export function ProfilePassport({
                   <div className={styles.cardHead}>
                     <h2 className={styles.cardTitle}>About Me</h2>
                     {canEdit && (
-                      <Button appearance="hud" control="square" className={`${styles.squareBtn} ${styles.cardEdit}`} aria-label="Edit profile" aria-pressed={undefined} onClick={startEdit}>
+                      <ControlButton className={`${styles.squareBtn} ${styles.cardEdit}`} aria-label="Edit profile" aria-pressed={undefined} onClick={startEdit}>
                         <Pencil size={22} />
-                      </Button>
+                      </ControlButton>
                     )}
                   </div>
                   <p className={profile.description ? styles.about : `${styles.about} ${styles.aboutNone}`}>{profile.description || (canEdit ? 'No intro.' : '')}</p>
@@ -857,9 +858,9 @@ export function ProfilePassport({
                       <div className={styles.cardHead}>
                         <h2 className={styles.cardTitle}>Links</h2>
                         {canEdit && (
-                          <Button appearance="hud" control="square" className={`${styles.squareBtn} ${styles.cardEdit}`} aria-label="Edit links" aria-pressed={undefined} onClick={startEdit}>
+                          <ControlButton className={`${styles.squareBtn} ${styles.cardEdit}`} aria-label="Edit links" aria-pressed={undefined} onClick={startEdit}>
                             <Pencil size={22} />
-                          </Button>
+                          </ControlButton>
                         )}
                       </div>
                       {profile.links != null && profile.links.length > 0 ? (
