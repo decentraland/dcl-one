@@ -14534,7 +14534,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "9987132dc1d74ee147971a272baa16ae5ac80c5b4062e5fefaf72f281c1c9ed4"
+      "sha256": "e16d9d274653b98511ea8c50dda090631a9280ec4830a6af11db3d417187d5e1"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -21178,7 +21178,7 @@
     },
     {
       "path": "library/ui/components/FavoriteCounter/FavoriteCounter.tsx",
-      "sha256": "b40a2124eddf7d7d78f6d271ac8460126f12fa597bb989158ce216342b7fc67b"
+      "sha256": "f10e696f0a23238016963e9694587259f5619c405e0a7f297fd13146928d761c"
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",

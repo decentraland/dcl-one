@@ -14,6 +14,12 @@ describe('FavoriteCounter', () => {
       expect(screen.getByText('12').tagName).toBe('SPAN')
     })
 
+    it("should hide the plain count from assistive technology, for the heart's label to name it", () => {
+      render(<FavoriteCounter aria-label="Save Nacho Hat. Saved by 0 people" selected={false} onToggle={() => {}} count={{ text: '0' }} />)
+      expect(screen.getByText('0')).toHaveAttribute('aria-hidden', 'true')
+      expect(screen.getByRole('button', { name: 'Save Nacho Hat. Saved by 0 people' })).toBeInTheDocument()
+    })
+
     it('should mark the heart pressed when the item is a favorite', () => {
       render(<FavoriteCounter aria-label="Unfavorite Nacho Hat" selected onToggle={() => {}} count={{ text: '12' }} />)
       expect(screen.getByRole('button', { name: 'Unfavorite Nacho Hat' })).toHaveAttribute('aria-pressed', 'true')

@@ -53,6 +53,8 @@ const SLOT_ICON: Record<string, IconName> = {
   top_head: "cat-top-head",
   upper_body: "cat-upper",
   hands_wear: "cat-handwear",
+  // Not a wearable slot but a body part a skin covers (Hides): drawn as handwear.
+  hands: "cat-handwear",
   lower_body: "cat-lower",
   feet: "cat-feet",
   earring: "cat-earring",

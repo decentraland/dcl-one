@@ -15,8 +15,9 @@ type CountBase = {
 }
 
 /**
- * The count beside the heart. Plain text by default, which a press on reaches the heart; with `onClick` it is its own
- * button, such as one that lists who saved the item, and the heart keeps the rest of the pill.
+ * The count beside the heart. Plain text by default, which a press on reaches the heart and which assistive technology
+ * does not read: the heart's `aria-label` names it. With `onClick` it is its own button, such as one that lists who saved
+ * the item, named by its own `aria-label`, and the heart keeps the rest of the pill.
  */
 export type FavoriteCounterCount = CountBase &
   (
@@ -90,7 +91,7 @@ export function FavoriteCounter({
           {count.text}
         </button>
       ) : count ? (
-        <span className={styles.count} title={count.title} data-testid={count['data-testid']}>
+        <span className={styles.count} title={count.title} data-testid={count['data-testid']} aria-hidden="true">
           {count.text}
         </span>
       ) : null}

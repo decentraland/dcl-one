@@ -190,9 +190,9 @@
   align-self: flex-start;
 }
 
-/* A favorite that failed to save outlines its pill until it is retried. */
-.shop-fav-wrap[data-failed] > span {
-  box-shadow: 0 0 0 1px #ff7439;
+/* A favorite that failed to save outlines its pill (not the error popup beside it) until it is retried. */
+.shop-fav-wrap[data-failed] > .shop-fav__pill {
+  box-shadow: 0 0 0 1px var(--dcl-brand-orange);
 }
 
 .shop-pdp .shop-detail__chips {

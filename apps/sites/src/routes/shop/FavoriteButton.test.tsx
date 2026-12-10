@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "@/features/shop/test-setup";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import userEvent from "@testing-library/user-event";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -31,6 +33,14 @@ it("saves the actual collection item and rolls a failed signed update back with 
   fireEvent.click(screen.getByRole("button", { name: "Save Jacket" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't update favorites");
   expect(screen.getByRole("button", { name: "Save Jacket" })).toHaveAttribute("aria-pressed", "false");
+  // The failed outline goes on the pill alone, never on the error beside it.
+  const wrap = screen.getByRole("alert").parentElement!;
+  expect(wrap).toHaveAttribute("data-failed");
+  expect(screen.getByRole("button", { name: "Save Jacket" }).closest(".shop-fav__pill")?.parentElement).toBe(wrap);
+  expect(screen.getByRole("alert")).not.toHaveClass("shop-fav__pill");
+  expect(readFileSync(join(__dirname, "../../features/shop/detail/itemdetail.css"), "utf8")).toMatch(
+    /\.shop-fav-wrap\[data-failed\] > \.shop-fav__pill \{\s*box-shadow: 0 0 0 1px var\(--dcl-brand-orange\);/,
+  );
   expect(shopFavorites.getState().items).toEqual({});
   fail = false;
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -135,7 +145,9 @@ describe("who saved an item", () => {
     heart({ count: 0 });
     expect(await screen.findByTestId("fav-count")).toHaveTextContent("0");
     expect(screen.getByTestId("fav-count").closest("button")).toBeNull();
-    expect(screen.getByRole("button", { name: "Save Jacket" })).toBeTruthy();
+    // The plain count is hidden from assistive technology; the heart names it.
+    expect(screen.getByTestId("fav-count")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByRole("button", { name: "Save Jacket. Saved by 0 people" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /See who saved/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
   });

@@ -131,6 +131,30 @@ describe("the item route (a collection item, sold by its creator)", () => {
     await waitFor(() => expect(thumb?.querySelector("img")?.getAttribute("src")).toBe(picture));
   });
 
+  it("links the gender tag to the catalogue's body shape filter, with its own hint", async () => {
+    itemPage({ offers: { kind: "storeMint" } });
+    const link = await screen.findByTestId("detail-gender-link");
+    expect(link.getAttribute("href")).toBe("/shop/items?category=wearable&bodyShape=unisex");
+    expect(link).toHaveAttribute("title", "Browse Unisex wearables");
+  });
+
+  it("draws the collection picture on the gray glow for a rarity it has no colour for", async () => {
+    const answers = defaultAnswers();
+    const oddRarity = (answer: unknown) => {
+      const page = answer as { data: { rarity?: string }[] };
+      return { ...page, data: page.data.map((row) => ({ ...row, rarity: "special" })) };
+    };
+    itemPage({
+      offers: { kind: "storeMint" },
+      overrides: {
+        "/v3/catalog/unified": (url: URL) => oddRarity(answers["/v3/catalog/unified"]!(url)),
+        "/v1/items": (url: URL) => oddRarity(answers["/v1/items"]!(url)),
+      },
+    });
+    const line = await screen.findByRole("link", { name: "Collection Nacho Collection" });
+    expect(line.querySelector("[data-rarity]")).toBeNull();
+  });
+
   it("opens the rarity hint on hover and dismisses it with Escape", async () => {
     itemPage({ offers: { kind: "storeMint" } });
     const link = await screen.findByRole("link", { name: /^epic$/i });
@@ -554,6 +578,15 @@ describe("the slots the item hides", () => {
     expect(within(hides).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["hair", "eyewear", "tiara"]);
     expect(within(hides).getAllByRole("listitem").every((li) => li.querySelector("svg"))).toBe(true);
     expect(within(hides).queryByRole("link")).toBeNull();
+  });
+
+  it("lists the body parts a skin covers, hands included, each with its icon", async () => {
+    entity({ category: "skin" });
+    itemPage();
+    const hides = await screen.findByTestId("detail-hides");
+    const items = within(hides).getAllByRole("listitem");
+    expect(items.map((li) => li.textContent)).toContain("hands");
+    expect(items.every((li) => li.querySelector("svg"))).toBe(true);
   });
 
   it("shows no Hides for a wearable that hides nothing, or whose entity can't be read", async () => {

@@ -118,9 +118,14 @@ function genderLabel(gender: CatalogItem["gender"]): string | null {
 const TAG_RARITIES = new Set<string>(["base", "common", "uncommon", "rare", "epic", "legendary", "exotic", "mythic", "unique"]);
 
 /** The rarity tag's colour: the item's rarity, or Common's for one the design has no colour for. */
+/** The rarity the tags and thumbnails have colours for, or undefined for any other. */
+function knownRarity(rarity: string | null | undefined): RarityTagRarity | undefined {
+  const key = rarity?.toLowerCase();
+  return key && TAG_RARITIES.has(key) ? (key as RarityTagRarity) : undefined;
+}
+
 function tagRarity(rarity: string): RarityTagRarity {
-  const key = rarity.toLowerCase();
-  return (TAG_RARITIES.has(key) ? key : "common") as RarityTagRarity;
+  return knownRarity(rarity) ?? "common";
 }
 
 /** Figma's item-category-tag: the item's category, gender or trait with its icon, 26px (24 on one column). */
@@ -817,7 +822,7 @@ export default function ItemDetail() {
                       <ItemTag icon={catIco}>{categoryLabel(current)}</ItemTag>
                     )}
                     {gender && genderHref(current) ? (
-                      <Link className="shop-pdp__tag" to={genderHref(current)!} title={t("filter.browseByCategory", { category: gender })} data-testid="detail-gender-link">
+                      <Link className="shop-pdp__tag" to={genderHref(current)!} title={t("itemDetail.browseBodyShape", { bodyShape: gender })} data-testid="detail-gender-link">
                         <ItemTag icon={genderIco}>{gender}</ItemTag>
                       </Link>
                     ) : gender ? (
@@ -889,7 +894,7 @@ export default function ItemDetail() {
                   <div className="shop-detail__meta" data-testid="detail-meta">
                     {showCreator ? <DetailCreator address={current.creator} /> : null}
                     {collectionQ.data?.name ? (
-                      <DetailCollection contractAddress={contractAddress} name={collectionQ.data.name} image={current.thumbnail} rarity={tagRarity(rarity)} label={(name) => <>{t("itemDetail.collection")} {name}</>} />
+                      <DetailCollection contractAddress={contractAddress} name={collectionQ.data.name} image={current.thumbnail} rarity={knownRarity(current.rarity)} label={(name) => <>{t("itemDetail.collection")} {name}</>} />
                     ) : collectionPending ? (
                       <ShopBadgeSkeleton testId="collection-loading" />
                     ) : null}

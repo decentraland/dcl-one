@@ -60,14 +60,19 @@ export default function FavoriteButton({
   const error = failed || !!favorites.error;
   const syncing = favorites.status === "loading" || favorites.account !== (account?.toLowerCase() ?? null);
   const savedCount = count !== undefined ? pdpText("itemDetail.savedCount", { count }) : undefined;
+  const heartAction = saved ? pdpText("itemDetail.unfavorite", { name }) : pdpText("itemDetail.favorite", { name });
+  // A count with no action of its own (zero saves) is plain text the pill hides from assistive technology: the heart
+  // names it. A count above zero is its own button, named on its own.
+  const heartLabel = count === 0 ? `${heartAction}. ${savedCount}` : heartAction;
   return (
     <span className="shop-fav-wrap" data-failed={error || undefined}>
       <FavoriteCounter
+        className="shop-fav__pill"
         theme="dark"
         size="md"
         selected={saved}
         busy={busy || syncing}
-        aria-label={saved ? pdpText("itemDetail.unfavorite", { name }) : pdpText("itemDetail.favorite", { name })}
+        aria-label={heartLabel}
         onToggle={() => void toggle()}
         count={
           count === undefined
