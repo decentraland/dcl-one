@@ -630,7 +630,7 @@ class ImageRetentionTest(unittest.TestCase):
         # Every prefix the workflow writes; the catalyst hand-over has its own test below.
         self.assertEqual(prefixes, ['profile-images-handoff-catalyst-arm64-', 'profile-images-renderer-arm64-',
                                     'profile-images-renderer-deps-arm64-'])
-        prefixes = prefixes[1:]
+        prefixes = [prefix for prefix in prefixes if not prefix.startswith('profile-images-handoff-')]
         rows = []
         for ref in ('refs/heads/main', 'refs/heads/ci/profile-images-measure'):
             for prefix in prefixes:
@@ -642,7 +642,7 @@ class ImageRetentionTest(unittest.TestCase):
                          created_at='2026-12-08T00:00:00Z'))
         self.assertEqual(self.sweep(rows), {1, 3})
 
-    def test_a_catalyst_handover_goes_hours_after_its_run_on_every_ref(self):
+    def test_a_catalyst_handoff_goes_hours_after_its_run_on_every_ref(self):
         # Only the run that saved it restores it, so a branch's goes too; a closed pull request's goes at once.
         workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
         key = 'key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}'
@@ -733,6 +733,31 @@ class CatalystJobTest(unittest.TestCase):
 
     def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
         self.assertIn('\n    continue-on-error: true\n', self.job('catalyst'))
+
+    def test_build_finds_the_catalyst_job_by_its_job_id(self):
+        # The wait selects `.name == "catalyst"`: a display name would make every run compile in `build`.
+        self.assertNotRegex(self.job('catalyst'), r'(?m)^    name:')
+        self.assertIn('select(.name == "catalyst")', self.job('build'))
+
+    def test_both_jobs_compute_the_keys_the_same_way(self):
+        # The lookups' key expressions match (below); so must the commands behind their values.
+        def identities(name):
+            step = re.search(r'(?ms)^      - name: Identify the cached derivations\n(.*?)(?=^      - )', self.job(name))
+            self.assertIsNotNone(step, name)
+            return {line.strip() for line in step[1].splitlines()}
+        catalyst, build = identities('catalyst'), identities('build')
+        for line in ['catalyst=$(nix eval --raw .#catalyst.drvPath)',
+                     'store_hash() { local name=${1#/nix/store/}; echo "${name%%-*}"; }',
+                     'echo "renderer=$(store_hash "$renderer")" | tee -a "$GITHUB_OUTPUT"',
+                     'echo "catalyst=$(store_hash "$catalyst")" | tee -a "$GITHUB_OUTPUT"']:
+            self.assertIn(line, catalyst)
+            self.assertIn(line, build)
+        keys = {line for line in catalyst | build if line.startswith('python3 tooling/image-cache.py keys')}
+        self.assertEqual(len(keys), 1, keys)
+        self.assertTrue(all(keys <= lines for lines in (catalyst, build)))
+        # The renderer's derivation: evaluated directly here, with its deps layer in build.
+        self.assertIn('renderer=$(nix eval --raw .#avatar-render.drvPath)', catalyst)
+        self.assertIn('read -r renderer deps <<< "$drvs"', build)
 
     def test_both_jobs_look_up_the_same_entries_under_matching_conditions(self):
         catalyst, build = self.steps('catalyst'), self.steps('build')
