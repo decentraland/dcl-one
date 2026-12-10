@@ -35,7 +35,9 @@ Nothing else is walked, and rules outside the walk are not listed. For each rule
 evidence the pull request states for it (the implementer gives it per rule), and open code
 only where a rule has none or the evidence does not show its Pass. Where a Pass names a test, open
 the test's body and confirm it asserts the claim (11.1). Each rule gets **pass**, **gap**,
-**unverified** (with the smallest observation that would settle it) or **not applicable**. Report each
+**unverified** (with the smallest observation that would settle it) or **not applicable**. A figure
+that needs the running worker (9.2, 9.3, 10.1) is unverified until measured, naming the run that will
+give it, and a gap only when no such run is planned. Report each
 gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
 rule with its observation; then one line of the rule numbers that pass and one of those not
 applicable. Keep exploitable findings in the private review workspace, never in tracked files

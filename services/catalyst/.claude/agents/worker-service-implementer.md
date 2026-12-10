@@ -69,7 +69,8 @@ branch:          <name> at <head sha>, base <sha>
 changed paths:   <one per line>
 checks run:      <command: pass/fail, tail>; not run: <command: reason, where it will run>
 end-to-end:      <run or command, head, result>
-self-check:      <rule: gap | unverified, evidence> one per line; pass: <rule numbers>;
+self-check:      <rule: gap, claim, file:line, mechanism, fix | unverified, settling observation>
+                 one per line; pass: <rule numbers>;
                  not applicable: <rule numbers>
 deployment list: <item: state, owner> for each item rule 13.1 names
 decisions:       <n. question; recommended option; current behaviour; cost>
