@@ -1,11 +1,13 @@
-# The engine's headless avatar renderer, the binary `catalyst profile-images` runs
-# (PROFILE_IMAGES_AVATAR_RENDER_BIN), for x86_64 and ARM64 Linux. It is the Nix form of
-# apps/bevy-explorer/build-avatar-render.py: the bin's own feature set (media decoding, the scene
-# inspector and the social service client; no HUD, no CEF, no LiveKit) in the release profile, and
-# the scene sidecar `dcl_deno_ipc`, which the renderer starts from the directory of its own binary.
+# The engine's headless avatar renderers, for x86_64 and ARM64 Linux: `avatar_render`, the binary
+# `catalyst profile-images` runs (PROFILE_IMAGES_AVATAR_RENDER_BIN), and `item_render`, which draws a
+# wearable or an emote from local files for the wearable validator (infra/containers/item-render.nix).
+# It is the Nix form of apps/bevy-explorer/build-avatar-render.py: the bins' own feature set (media
+# decoding, the scene inspector and the social service client; no HUD, no CEF, no LiveKit) in the
+# release profile, so the second bin compiles only itself, and the scene sidecar `dcl_deno_ipc`, which
+# a renderer starts from the directory of its own binary.
 #
-# `bin/avatar_render` is a wrapper that draws with Mesa's software Vulkan driver, lavapipe, through
-# the Vulkan loader, so the renderer needs no GPU and no driver on the host. The caller's
+# `bin/avatar_render` and `bin/item_render` are wrappers that draw with Mesa's software Vulkan driver,
+# lavapipe, through the Vulkan loader, so the renderers need no GPU and no driver on the host. The caller's
 # VK_DRIVER_FILES or WGPU_BACKEND wins, so a host with a GPU can name its own driver. lavapipe
 # starts one thread per processor the host has unless LP_NUM_THREADS says otherwise, so set it to
 # the CPU limit of the container that runs this (infra/containers/README.md).
@@ -37,7 +39,7 @@ let
   json = "--message-format json-render-diagnostics";
   cargoBuild = ''
     cargoWithProfile build --locked ${json} -p dcl_deno_ipc >"$TMPDIR/sidecar.json"
-    cargoWithProfile build --locked ${json} --no-default-features --features avatar_render --bin avatar_render >"$TMPDIR/renderer.json"
+    cargoWithProfile build --locked ${json} --no-default-features --features avatar_render --bin avatar_render --bin item_render >"$TMPDIR/renderer.json"
   '';
   countUnits = ''
     for build in sidecar renderer; do
@@ -104,12 +106,14 @@ let
     '';
     doInstallCargoArtifacts = false;
     installPhaseCommand = ''
-      install -Dm755 -t $out/libexec/avatar-render target/release/avatar_render target/release/dcl_deno_ipc
+      install -Dm755 -t $out/libexec/avatar-render target/release/avatar_render target/release/item_render target/release/dcl_deno_ipc
       test -e ${lavapipe}
-      makeWrapper $out/libexec/avatar-render/avatar_render $out/bin/avatar_render \
-        --set-default WGPU_BACKEND vulkan \
-        --set-default VK_DRIVER_FILES ${lavapipe} \
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.vulkan-loader ]}
+      for bin in avatar_render item_render; do
+        makeWrapper $out/libexec/avatar-render/$bin $out/bin/$bin \
+          --set-default WGPU_BACKEND vulkan \
+          --set-default VK_DRIVER_FILES ${lavapipe} \
+          --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.vulkan-loader ]}
+      done
     '';
     passthru = { inherit lavapipe deps; };
     meta.mainProgram = "avatar_render";

@@ -48,6 +48,7 @@ on:
       - 'infra/packages/librusty-v8.nix'
       - 'infra/containers/layered.nix'
       - 'infra/containers/profile-images.nix'
+      - 'infra/containers/item-render.nix'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - 'tooling/image-cache.py'
@@ -73,6 +74,7 @@ on:
       - 'infra/packages/patched-source.nix'
       - 'infra/containers/layered.nix'
       - 'infra/containers/profile-images.nix'
+      - 'infra/containers/item-render.nix'
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - 'tooling/image-cache.py'
@@ -395,6 +397,47 @@ jobs:
             echo
             echo "$IMAGE, $(docker image inspect "$IMAGE" --format '{{.Size}}' | numfmt --to=iec) unpacked;"
             echo "base avatar drawn in $(( $(date +%s) - start )) s (attempt $attempt) on 2 processors: body $(stat -c %s "$out/body.png") B, face $(stat -c %s "$out/face.png") B"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      # The wearable validator's renderer, from the same renderer build: a fixture hat drawn worn by a
+      # base avatar and on its own, as a validator pod runs it (read-only root, writable /tmp, two
+      # CPUs). The base avatar comes from the content server, so a failure the renderer calls
+      # retryable is drawn again, three attempts in all; a picture that is missing or empty fails.
+      - name: Draw a wearable in the item-render image
+        run: |
+          image=$(nix build .#image-item-render-stream --print-out-paths --no-link -L)
+          "$image" | docker load
+          out="$RUNNER_TEMP/smoke/item-render"
+          mkdir -p "$out" && chmod 777 "$out"
+          entity='{"data": {"category": "hat", "hides": [], "replaces": [], "representations": [{
+            "bodyShapes": ["urn:decentraland:off-chain:base-avatars:BaseMale"], "mainFile": "hat.glb",
+            "contents": [{"key": "hat.glb", "url": "file:///in/hat.glb"}], "overrideHides": [], "overrideReplaces": []}]}}'
+          jq -nc --argjson entity "$entity" \
+            '{id: "worn", entity: $entity, bodyShapes: ["male"], view: "avatar", yaws: [0], size: 256},
+             {id: "alone", entity: $entity, bodyShapes: ["male"], view: "wearable", yaws: [0], size: 256}' \
+            > "$out/jobs.jsonl"
+          for attempt in 1 2 3; do
+            start=$(date +%s)
+            docker run --rm -i --cpus 2 -e LP_NUM_THREADS=2 --read-only --tmpfs /tmp:exec,size=2g \
+              -v "$PWD/tooling/creators-e2e/fixtures/files:/in:ro" -v "$out:/out" foundation-item-render:nix \
+              --serve --out /out --realm https://peer.decentraland.org \
+              < "$out/jobs.jsonl" > "$out/results-$attempt.jsonl" 2> "$out/render-$attempt.log" || true
+            cat "$out/results-$attempt.jsonl"
+            if [ "$(jq -s 'length == 2 and all(.ok)' "$out/results-$attempt.jsonl")" = true ]; then break; fi
+            tail -n 50 "$out/render-$attempt.log"
+            if [ "$attempt" = 3 ] || [ "$(jq -s 'any(.ok == false and .retryable == false)' "$out/results-$attempt.jsonl")" = true ]; then
+              exit 1
+            fi
+            echo "::warning::The item renderer did not draw both jobs; drawing again"
+          done
+          # Two commands: under `bash -e` a failure left of `&&` does not stop the step.
+          test -s "$out/worn/male-avatar-000.png"
+          test -s "$out/alone/male-wearable-000.png"
+          jq -se 'map(.files[]) | length == 2 and all(.opaquePixels > 0)' "$out/results-$attempt.jsonl"
+          {
+            echo '### Item-render smoke (arm64)'
+            echo
+            echo "a hat worn and alone drawn in $(( $(date +%s) - start )) s (attempt $attempt) on 2 processors:"
+            jq -sr 'map(.id + " " + (.ms | tostring) + " ms, " + (.frames | tostring) + " frames") | join("; ")' "$out/results-$attempt.jsonl"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Export the tested renderer
         id: renderer-export
