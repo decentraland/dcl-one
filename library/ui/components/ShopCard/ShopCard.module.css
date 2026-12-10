@@ -355,6 +355,23 @@
     margin-left: auto;
   }
 
+  /* priceStatus: a status in the price's place (Not for sale, Sold out), in body/xs-strong and Text/Secondary as the
+     web shop-card's not-for-sale label is grey and small. It keeps to the tags' row: with too little room beside the
+     widest labels it wraps inside its own box, two lines as tall as the tag, rather than dropping under it. */
+  .meta[data-price-status] {
+    flex-wrap: nowrap;
+  }
+
+  .meta[data-price-status] > .price {
+    flex: 0 1 auto;
+    min-width: 0;
+    color: var(--dcl-text-secondary);
+    font-size: var(--dcl-font-size-body-xs);
+    font-weight: 600;
+    line-height: 1.1;
+    text-align: right;
+  }
+
   /* The price leads the row (the NAMEs card has no tags before it). */
   .meta[data-price-align='start'] {
     justify-content: flex-start;
@@ -488,6 +505,19 @@
   .catalogue .flapIcon > * {
     width: 100%;
     height: 100%;
+  }
+
+  /* flapSize="large": the design's size=large CategoryFlap at any width, as the in-world Shop's explorer-shop-card
+     (Figma DCL-ONE Design System 17087:98111) draws it: about 74px, its 26px glyph 6.7px from the corner. */
+  .card[data-flap='large'] .flap {
+    width: 74.47px;
+    height: 74.2px;
+    padding: 6.7px 0 0 6.7px;
+  }
+
+  .card[data-flap='large'] .flapIcon {
+    width: 26px;
+    height: 26px;
   }
 
   /* The web shop-card's category flap is the design's size=large one on desktop: about 74px, its glyph 26px at

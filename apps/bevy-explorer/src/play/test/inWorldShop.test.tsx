@@ -1831,6 +1831,30 @@ describe('in-world shop', () => {
     expect(open).toHaveBeenCalledWith(expect.stringContaining(`/shop/item/${CONTRACT}/1`), '_blank', 'noopener')
   })
 
+  it("draws a card that isn't for sale with the large flap, its status beside the tags and a VIEW that fits beside TAKE OFF", async () => {
+    serve({ catalogue: [[catalogueRow({ isOnSale: false, price: '0', priceCredits: 0 })]] })
+    renderShop()
+    await openTab('Wearables')
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Not for sale' }))
+    const card = await cardOf()
+    expect(card).toHaveAttribute('data-flap', 'large')
+    expect(within(card).getByText('Not for sale').closest('[data-price-status]')).not.toBeNull()
+    // the item card's VIEW goes without the external mark, so it shares the 155px row with TAKE OFF
+    const view = within(card).getByRole('button', { name: /view/i })
+    expect(view).toHaveTextContent(/^VIEW$/)
+    expect(view.children).toHaveLength(0)
+  })
+
+  it('keeps an amount price as an amount, on the large-flap card', async () => {
+    serve({ listings: [[listingRow()]] })
+    renderShop()
+    await openTab('Wearables')
+    const card = await cardOf()
+    expect(card).toHaveAttribute('data-flap', 'large')
+    expect(card.querySelector('[data-price-status]')).toBeNull()
+  })
+
   it('frames the whole avatar when it opens', () => {
     serve({})
     const { props } = renderShop()

@@ -5,7 +5,7 @@
 // Backpack's and the off-screen ones. The engine's ECS is a fake that keeps components as plain records.
 import { describe, expect, it, vi } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
-import type { PageToScene } from '@explorer-core/engine/protocol'
+import { PREVIEW_MIN_ZOOM, type PageToScene } from '@explorer-core/engine/protocol'
 
 const ecs = vi.hoisted(() => {
   type Record_ = Record<string, unknown>
@@ -450,6 +450,20 @@ describe("the Backpack's camera", () => {
     expect(shop.height()).toBe(at)
     shop.emit({ kind: 'previewZoom', zoom: 2, anchor: 0.5 } as PageToScene)
     expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range / 2, 9)
+  })
+
+  it("zooms the Shop's stage out about the avatar's feet, as far as PREVIEW_MIN_ZOOM, and back in", async () => {
+    const shop = await openShop('catalog')
+    const at = shop.height()
+    shop.emit({ kind: 'previewZoom', zoom: 0.5, anchor: 0.2 } as PageToScene)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range / 0.5, 9)
+    // the view's centre rises with it, so the feet (height 0) stay where the framing shows them
+    expect(shop.height() - at).toBeCloseTo(SHOP_FRAMING.centerY / 0.5 - SHOP_FRAMING.centerY, 9)
+    shop.emit({ kind: 'previewZoom', zoom: 0.05, anchor: 0.5 } as PageToScene)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range / PREVIEW_MIN_ZOOM, 9)
+    shop.emit({ kind: 'previewZoom', zoom: 1, anchor: 0.5 } as PageToScene)
+    expect(shop.camera()).toBeCloseTo(SHOP_FRAMING.range, 9)
+    expect(shop.height()).toBeCloseTo(at, 9)
   })
 })
 

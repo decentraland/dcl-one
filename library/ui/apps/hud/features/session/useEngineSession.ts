@@ -282,8 +282,8 @@ export interface BackpackState {
   emote: (urn: string | null) => void
   /** Turn the preview avatar by `degrees` about its vertical axis (a drag over it). */
   rotate: (degrees: number) => void
-  /** Zoom the preview avatar's camera: `zoom` × the framing in use, 1 to PREVIEW_MAX_ZOOM, keeping the height
-   *  `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it). */
+  /** Zoom the preview avatar's camera: `zoom` × the framing in use, PREVIEW_MIN_ZOOM to PREVIEW_MAX_ZOOM, keeping the
+   *  height `anchor` (0 top, 1 bottom of the camera's view) where it is (the wheel over it); zoomed out, about the feet. */
   zoom: (zoom: number, anchor: number) => void
   /** The wheel over the Backpack's preview avatar (previewScroll). */
   scroll: (delta: number) => void
