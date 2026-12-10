@@ -1604,8 +1604,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
       and Jog put each foot down at the same normalized time; Run's feet reach furthest forward
       and land 0.07 to 0.09 of a cycle earlier, so Run's phase is offset by 0.08.
     - A stop records the gait phase of the clip that gives way to Idle. While Idle plays, that
-      phase moves on at Idle's rate, as the tree's shared time does with Idle leading, and the
-      next start from Idle takes it up. The first start plays Walk from its first frame.
+      phase moves on at Idle's rate, as the tree's shared time does with Idle leading. The next
+      start from Idle rounds it up to the next point where Walk's feet pass (0.286, the right
+      foot planted, or 0.784, the left) and opens half way from there to the widest stance
+      (0.5 or 1.0): at 0.393 or 0.892, the stride under way and on the foot the phase reached.
+      Before the first stop the phase starts at 0.
     - Every switch between Walk, Jog and Run, and a stop's switch from Walk to Idle once the
       blend falls from Jog, cross-fades over 0.1 s. The clip switches at the blend's midpoint
       between two gaits, where Unity has already moved half the weight, so a 0.2 s fade showed

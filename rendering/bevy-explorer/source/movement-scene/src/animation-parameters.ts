@@ -87,8 +87,9 @@ export class AnimationParameters {
   private prevJumpStartHeight: number | undefined = undefined;
   // The locomotion clip of the last tick.
   private prevLocomotion: string | undefined = undefined;
-  // The gait phase the last stop left off at, moved on while Idle plays; the next start from Idle takes it up.
-  private stoppedPhase: number | undefined = undefined;
+  // The gait phase the last stop left off at, moved on while Idle plays; the next start from Idle opens after the next
+  // point where the feet pass (nextFeetPass). Before the first stop, 0.
+  private stoppedPhase = 0;
   // Whether the avatar moved under its keys last tick, and whether the current stop started on Walk.
   private prevMoving = false;
   private stopFromWalk = false;
@@ -148,18 +149,18 @@ export class AnimationParameters {
   }
 
   // Where this tick's locomotion clip starts. A gait clip that gives way to Idle records its gait phase, and the next
-  // gait clip to follow Idle starts there; between gaits, gaitClipSeek. While Idle plays, the recorded phase moves on
-  // at Idle's rate, as the tree's shared normalized time does with Idle leading.
+  // gait clip to follow Idle opens past the first point after it where the feet pass; between gaits, gaitClipSeek. While
+  // Idle plays, the recorded phase moves on at Idle's rate, as the tree's shared normalized time does with Idle leading.
   private locomotionSeek(src: string, played: PlayedClip | undefined, stepTime: number, dt: number): number | undefined {
     const prev = this.prevLocomotion;
     if (prev !== undefined && GAIT_CLIPS.includes(prev) && src === LOCOMOTION.idle) {
       const phase = playedPhase(prev, played, stepTime);
       if (phase !== undefined) this.stoppedPhase = toGaitPhase(prev, phase);
-    } else if (prev === LOCOMOTION.idle && src === LOCOMOTION.idle && this.stoppedPhase !== undefined) {
+    } else if (prev === LOCOMOTION.idle && src === LOCOMOTION.idle) {
       this.stoppedPhase = (this.stoppedPhase + dt / CHARACTER_ANIMATOR.clips[LOCOMOTION.idle].length) % 1;
     }
-    if (prev === LOCOMOTION.idle && GAIT_CLIPS.includes(src) && this.stoppedPhase !== undefined) {
-      return fromGaitPhase(src, this.stoppedPhase);
+    if (prev === LOCOMOTION.idle && GAIT_CLIPS.includes(src)) {
+      return fromGaitPhase(src, nextFeetPass(this.stoppedPhase) + START_PAST_FEET_PASS);
     }
     return gaitClipSeek(src, prev, played, stepTime);
   }
@@ -253,6 +254,13 @@ function gaitClipSeek(src: string, prev: string | undefined, played: PlayedClip 
 // cycle earlier (foot contact and furthest reach measured from the clips).
 const GAIT_PHASE_OFFSET: Record<string, number> = { [LOCOMOTION.run]: -0.08 };
 const wrap01 = (x: number) => ((x % 1) + 1) % 1;
+// Where Walk's feet pass each other, in the gait phase: the right foot planted, then the left (measured from the clip).
+// A start from Idle opens its stride from there, on the foot after the one the last stop left planted.
+const FEET_PASS = [0.286, 0.784];
+const nextFeetPass = (phase: number) => FEET_PASS.find((p) => p >= phase) ?? FEET_PASS[0];
+// How far past that point (in the gait phase) a start from Idle opens: half way to the widest stance, which Walk
+// reaches at 0.5 and 1.0, so the stride is under way.
+const START_PAST_FEET_PASS = 0.107;
 // A gait clip's normalized time as the shared gait phase (Walk's), and back.
 const toGaitPhase = (clip: string, phase: number) => wrap01(phase - (GAIT_PHASE_OFFSET[clip] ?? 0));
 const fromGaitPhase = (clip: string, phase: number) =>

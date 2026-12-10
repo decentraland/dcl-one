@@ -90,14 +90,23 @@ function clipChanges(...legs: [ModelState['gait'], number, number][]): [string?,
 // Run's feet land 0.08 of a cycle before Walk's and Jog's.
 const GAIT_OFFSET: Record<string, number> = { Walk: 0, Jog: 0, Run: -0.08 }
 const wrap01 = (x: number) => ((x % 1) + 1) % 1
+// Where Walk's feet pass each other, and the first of them at or after a gait phase.
+const FEET_PASS = [0.286, 0.784]
+const nextFeetPass = (phase: number) => FEET_PASS.find((p) => p >= phase) ?? FEET_PASS[0]
+// A start from Idle opens half way from that point to the widest stance.
+const startAfter = (phase: number) => wrap01(nextFeetPass(phase) + 0.107)
 
 test('a gait\'s clip that takes over from another gait\'s starts at the gait phase the engine plays', () => {
   const changes = clipChanges(['idle', 0, 10], ['walk', 1.5, 100], ['jog', 8, 70], ['run', 10, 70], ['idle', 0, 60])
   assert.deepEqual(changes.map(([from, , to]) => `${from} -> ${to}`),
     ['Idle -> Walk', 'Walk -> Jog', 'Jog -> Run', 'Run -> Jog', 'Jog -> Walk', 'Walk -> Idle'])
   for (const [from, at, to, start] of changes) {
-    // the first start from Idle and a stop to it start the clip at its start
-    if (from === 'Idle' || to === 'Idle') {
+    // the first start from Idle opens at the first point where the feet pass; a stop starts Idle at its start
+    if (from === 'Idle') {
+      assert.ok(Math.abs(start! - startAfter(0)) < 2e-6, `${from} -> ${to}: ${start}`)
+      continue
+    }
+    if (to === 'Idle') {
       assert.equal(start, undefined, `${from} -> ${to}`)
       continue
     }
@@ -106,7 +115,7 @@ test('a gait\'s clip that takes over from another gait\'s starts at the gait pha
   }
 })
 
-test('a start from Idle takes up the gait phase the last stop left off at, moved on at Idle\'s rate', () => {
+test('a start from Idle opens where the feet pass next after the last stop\'s gait phase, moved on at Idle\'s rate', () => {
   const idleLength = CHARACTER_ANIMATOR.clips[LOCOMOTION.idle].length
   for (const [gait, speed] of [['walk', 1.5], ['run', 10]] as const) {
     const changes = clipChanges(['walk', 1.5, 100], [gait, speed, 100], ['idle', 0, 40], ['walk', 1.5, 10])
@@ -114,7 +123,7 @@ test('a start from Idle takes up the gait phase the last stop left off at, moved
     const [from, , to, start, startTick] = changes[changes.length - 1]
     assert.equal(`${from} -> ${to}`, 'Idle -> Walk')
     // Idle plays from the stop's tick to the tick before the start; the phase moves on from the tick after the stop's
-    const expected = wrap01(stoppedAt! + (startTick! - stopTick! - 1) * DT / idleLength)
+    const expected = startAfter(wrap01(stoppedAt! + (startTick! - stopTick! - 1) * DT / idleLength))
     assert.ok(Math.abs(start! - expected) < 2e-6, `after ${gait}: ${start} for ${expected}`)
   }
 })
