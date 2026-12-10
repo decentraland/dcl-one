@@ -12,7 +12,8 @@ const page = browserPage("/src/features/shop/detail/components/detailMeta.browse
 beforeAll(page.open, 120_000);
 afterAll(page.close);
 
-type Badge = { top: number; bottom: number; width: number; cut: boolean };
+// `natural`: the width the badge would take with its whole name.
+type Badge = { top: number; bottom: number; width: number; natural: number; cut: boolean };
 type Meta = { row: number; overflows: boolean; creator: Badge; collection: Badge };
 async function at(viewport: number, column: number) {
   await page.send("Emulation.setDeviceMetricsOverride", { width: viewport, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -22,7 +23,8 @@ async function at(viewport: number, column: number) {
     document.getElementById("column").style.setProperty("--column", "${column}px");
     const badge = (el) => {
       const r = el.getBoundingClientRect(), name = el.querySelector('[data-testid="creator-name"]');
-      return { top: r.top, bottom: r.bottom, width: r.width, cut: name.scrollWidth > name.clientWidth };
+      const hidden = name.scrollWidth - name.clientWidth;
+      return { top: r.top, bottom: r.bottom, width: r.width, natural: r.width + hidden, cut: hidden > 0 };
     };
     const out = {};
     for (const row of document.querySelectorAll(".shop-detail__meta")) {
@@ -49,9 +51,11 @@ describe("on a desktop, in the 423px column of a 1440px page", () => {
   it("should give a creator too long for the row half of it, cut short, and the collection the rest", async () => {
     const { long } = await at(1440, 423);
     expect(long.collection.top).toBe(long.creator.top);
-    expect(long.creator.width).toBeLessThanOrEqual(long.row / 2);
+    expect(long.creator.width).toBeCloseTo(long.row / 2, 0);
     expect(long.creator.cut).toBe(true);
-    expect(long.collection.cut).toBe(false);
+    // The rest of the row, 32px after the creator, or less if its whole name needs less. Whether "Lumina" fits there
+    // depends on the font the machine draws (Inter is a Git LFS file a checkout may not have), so the width is measured.
+    expect(long.collection.width).toBeCloseTo(Math.min(long.collection.natural, long.row / 2 - 32), 0);
   }, 30_000);
 
   it("should keep two long names on one row, both cut short, without spilling past the column", async () => {
