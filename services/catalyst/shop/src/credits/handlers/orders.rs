@@ -371,7 +371,9 @@ pub struct ResumeOut {
 /// `POST /credits/orders/{id}/resume`: the same hosted page while Stripe
 /// still has the session open (200 `{orderId, url}`); a paid or no longer
 /// payable order answers 409 with its status, retiring an expired one so the
-/// click cleans up after itself.
+/// click cleans up after itself. The card switch gates only the hosted page:
+/// paused, a session still payable answers 403 `CARD_PURCHASES_PAUSED`, and a
+/// paid or ended order still answers what it is.
 pub async fn resume_order(
     State(state): State<SharedState>,
     Path(order_id): Path<String>,
@@ -383,11 +385,11 @@ pub async fn resume_order(
         Ok(signer) => signer,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = super::require_card(&state) {
-        return e.into_response();
-    }
     match resume(&state, &order_id, signer.as_str()).await {
-        Ok(crate::credits::orders::Resume::Url(url)) => Json(ResumeOut { order_id, url }).into_response(),
+        Ok(crate::credits::orders::Resume::Url(url)) => match super::require_card(&state) {
+            Ok(()) => Json(ResumeOut { order_id, url }).into_response(),
+            Err(e) => e.into_response(),
+        },
         Ok(crate::credits::orders::Resume::Paid(status)) | Ok(crate::credits::orders::Resume::NoLongerPayable(status)) => {
             (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "order is no longer payable", "message": "order is no longer payable", "status": status }))).into_response()
         }

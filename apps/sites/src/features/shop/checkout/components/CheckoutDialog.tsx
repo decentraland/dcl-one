@@ -300,15 +300,17 @@ export function NoFundsBody(props: {
   }, []);
   const iap = isIapMode();
   // The node's card switch (`cardPurchases` on the buyer's balance read): off, the packs and Buy give way to a
-  // line saying so, as in the app. A balance that can't be read leaves the node's own refusal to say so.
+  // line saying so, as in the app. A balance that can't be read leaves the node's own refusal to say so; one still
+  // being read lets no pack be bought until it lands.
   const { account } = useShopWallet();
   const balance = useBalance(account);
   const card = !account || balance.isError ? "open" : cardPurchasesOf(balance.data);
   const closed = card === "paused" ? card : null;
   const noPacks = iap || closed != null;
+  const cardPending = card === undefined;
 
   async function buy() {
-    if (!selected || props.checking) return;
+    if (!selected || props.checking || cardPending) return;
     setBusy(true);
     setError(null);
     const review = props.review();
@@ -406,7 +408,7 @@ export function NoFundsBody(props: {
           {TEXT.cancel}
         </DialogButton>
         {noPacks ? null : (
-          <DialogButton variant="gradient" onClick={() => void buy()} disabled={busy || !selected || !!props.checking} data-testid={`${props.testId}-topup`}>
+          <DialogButton variant="gradient" onClick={() => void buy()} disabled={busy || !selected || !!props.checking || cardPending} data-testid={`${props.testId}-topup`}>
             {TEXT.buy}
           </DialogButton>
         )}
