@@ -16,8 +16,11 @@ import {
   SpecialNotification,
   QuantityButton,
   QuantityStepper,
+  PaymentOption,
+  type PaymentOptionProps,
   Radio,
   RadioLabel,
+  ResultsBlogEntry,
   SearchBar,
   Step,
   StepConnector,
@@ -41,10 +44,13 @@ import {
   FieldError,
   FieldLabel,
   SubmitField,
+  ShopCredits,
+  PriceRange,
   RangeSlider,
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
+import { covers } from './data'
 import layout from './layout.module.css'
 
 function QuantityExamples({ size }: { size: 'md' | 'sm' }) {
@@ -363,7 +369,67 @@ function BodyShapeDemo({ device }: { device: 'mobile' | 'desktop' }) {
   )
 }
 
+type PaymentRow = Omit<PaymentOptionProps, 'name' | 'checked' | 'onSelect'>
+
+const paymentRows: PaymentRow[] = [
+  {
+    value: 'credits',
+    currency: 'credits',
+    label: 'Credits',
+    balanceLabel: 'Credits Balance:',
+    balance: '30',
+    price: '97',
+    disabled: true,
+    unavailableText: 'Not enough Credits'
+  },
+  {
+    value: 'mana',
+    currency: 'mana',
+    label: 'Ethereum MANA',
+    balanceLabel: 'MANA Balance:',
+    balance: '1,000',
+    price: '970',
+    rate: '1 Credit = 10 MANA'
+  }
+]
+
+// The rows are one choice: the arrow keys move it, and the disabled row can't be picked.
+function PaymentChoice() {
+  const [picked, setPicked] = useState('mana')
+  return (
+    <fieldset
+      aria-label="Payment method"
+      className={layout.purchaseSurface}
+      style={{ border: 0, margin: 0 }}
+    >
+      {paymentRows.map((row) => (
+        <PaymentOption
+          key={row.value}
+          {...row}
+          name="payment-gallery"
+          checked={picked === row.value}
+          onSelect={setPicked}
+        />
+      ))}
+    </fieldset>
+  )
+}
+
 export const formEntries: GalleryEntry[] = [
+  {
+    name: 'PaymentOption',
+    group: 'Forms',
+    summary:
+      'One way to pay in a checkout, as a radio worn as a checkbox; the rows are one choice. Desktop, and the mobile layout below 600px.',
+    components: ['PaymentOption'],
+    examples: [
+      {
+        id: 'choice',
+        title: 'Credits (not enough) and Ethereum MANA (picked)',
+        render: () => <PaymentChoice />
+      }
+    ]
+  },
   {
     name: 'Checkbox',
     group: 'Forms',
@@ -454,6 +520,36 @@ export const formEntries: GalleryEntry[] = [
             <Radio aria-label="Outline" variant="outline" size="sm" />
             <Radio aria-label="Filled" variant="filled" defaultChecked />
             <Radio aria-label="Unavailable" size="lg" disabled />
+          </div>
+        )
+      },
+      {
+        id: 'check-look',
+        title: 'The check look: a single choice drawn with checkboxes (payment-option)',
+        render: () => (
+          <div className={layout.row} role="radiogroup" aria-label="Payment method">
+            <Radio
+              aria-label="Credits"
+              name="look-gallery"
+              look="check"
+              variant="filled"
+              defaultChecked
+            />
+            <Radio aria-label="MANA" name="look-gallery" look="check" variant="filled" />
+            <Radio
+              aria-label="Outline"
+              name="look-gallery-2"
+              look="check"
+              size="sm"
+              defaultChecked
+            />
+            <Radio
+              aria-label="Unavailable"
+              name="look-gallery"
+              look="check"
+              variant="filled"
+              disabled
+            />
           </div>
         )
       }
@@ -1060,6 +1156,71 @@ export const formEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'ResultsBlogEntry',
+    group: 'Forms',
+    summary:
+      'A blog search result: the article picture, a one-line title and a two-line summary, the words the search term starts drawn bold.',
+    components: ['ResultsBlogEntry'],
+    examples: [
+      {
+        id: 'web',
+        title: 'Web (dark background): default, hover (keyboard selection), no picture, long text',
+        render: () => (
+          <div className={layout.entries}>
+            <ResultsBlogEntry
+              product="web"
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland. Protect your wallet, NAMEs, and assets with tips on impersonation, phishing, fake giveaways and more."
+              term="decentraland"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              product="web"
+              active
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland."
+              term="scam"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              product="web"
+              title="Genesis Plaza relaunched"
+              summary="No picture: the placeholder gradient is painted."
+              term="genesis"
+            />
+            <ResultsBlogEntry
+              product="web"
+              title="A very long title that does not fit on a single line of the result and is cut with an ellipsis"
+              summary="A very long summary that keeps going well past two lines so the clamp has something to cut, with the term decentraland near the end of the text where it is no longer visible."
+              term="decentraland"
+              image={covers.plaza}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'explorer',
+        title: 'Explorer (light background): default and hover',
+        render: () => (
+          <div className={`${layout.entries} ${layout.lightRoom}`}>
+            <ResultsBlogEntry
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland. Protect your wallet, NAMEs, and assets with tips on impersonation, phishing, fake giveaways and more."
+              term="decentraland"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              active
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland."
+              term="decentraland"
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'FieldLabel',
     group: 'Forms',
     summary: 'A field label with an optional notice and helper line.',
@@ -1181,6 +1342,20 @@ export const formEntries: GalleryEntry[] = [
         id: 'range',
         title: 'A range, and disabled',
         render: () => <RangeSliderExample />
+      }
+    ]
+  },
+  {
+    name: 'PriceRange',
+    group: 'Forms',
+    summary:
+      'Figma\'s price-range (product=web): Min and Max fields either side of "to", over RangeSlider and the range\'s two ends.',
+    components: ['PriceRange'],
+    examples: [
+      {
+        id: 'web',
+        title: 'Credits, with bounds the caller refuses, and the slider alone',
+        render: () => <PriceRangeExample />
       }
     ]
   },
@@ -1323,6 +1498,111 @@ function DateFieldExample({
         disabled={disabled}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
+    </div>
+  )
+}
+
+function PriceRangeExample() {
+  const [range, setRange] = useState({ low: 100, high: 800 })
+  const [distance, setDistance] = useState({ low: 2, high: 6 })
+  const [min, setMin] = useState('100')
+  const [max, setMax] = useState('800')
+  const lo = Number(min)
+  const hi = Number(max)
+  const refused = min !== '' && max !== '' && (Number.isNaN(lo) || Number.isNaN(hi) || lo > hi)
+  const problem = !refused
+    ? undefined
+    : Number.isNaN(lo) || Number.isNaN(hi)
+      ? 'Enter an amount, such as 10.'
+      : 'The minimum is above the maximum.'
+  const end = (amount: number) => (
+    <>
+      <ShopCredits size={16} aria-hidden="true" />
+      {amount.toLocaleString('en-US')}
+    </>
+  )
+  // A typed amount moves its handle once it is a number on the scale; anything else stays in the field alone.
+  const type = (handle: 'low' | 'high', set: (value: string) => void) => (value: string) => {
+    set(value)
+    const amount = Number(value)
+    if (value !== '' && Number.isFinite(amount) && amount >= 0 && amount <= 1000)
+      // The handles never cross: a refused pair stays in the fields and stops the handle at the other one.
+      setRange((current) =>
+        handle === 'low'
+          ? { ...current, low: Math.min(amount, current.high) }
+          : { ...current, high: Math.max(amount, current.low) }
+      )
+  }
+  const slider = {
+    low: range.low,
+    high: range.high,
+    max: 1000,
+    lowLabel: 'Minimum price slider',
+    highLabel: 'Maximum price slider',
+    onChange: (handle: 'low' | 'high', value: number) => {
+      setRange((current) => ({ ...current, [handle]: value }))
+      if (handle === 'low') setMin(String(value))
+      else setMax(String(value))
+    }
+  }
+  return (
+    <div className={layout.narrow}>
+      <div className={layout.priceRanges}>
+        <PriceRange
+          min={{
+            label: 'Min',
+            'aria-label': 'Minimum price',
+            value: min,
+            onChange: type('low', setMin)
+          }}
+          max={{
+            label: 'Max',
+            'aria-label': 'Maximum price',
+            value: max,
+            onChange: type('high', setMax)
+          }}
+          to="to"
+          error={problem}
+          slider={slider}
+          ends={[end(0), end(1000)]}
+        />
+        <PriceRange
+          min={{
+            label: 'Min',
+            'aria-label': 'Minimum price, refused',
+            value: '900',
+            onChange: () => {}
+          }}
+          max={{
+            label: 'Max',
+            'aria-label': 'Maximum price, refused',
+            value: '200',
+            onChange: () => {}
+          }}
+          to="to"
+          error="The minimum is above the maximum."
+          slider={{
+            ...slider,
+            low: 200,
+            high: 900,
+            lowLabel: 'Minimum, refused',
+            highLabel: 'Maximum, refused',
+            onChange: () => {}
+          }}
+          ends={[end(0), end(1000)]}
+        />
+        <PriceRange
+          slider={{
+            low: distance.low,
+            high: distance.high,
+            max: 10,
+            lowLabel: 'Minimum distance',
+            highLabel: 'Maximum distance',
+            onChange: (handle, value) => setDistance((current) => ({ ...current, [handle]: value }))
+          }}
+          ends={['0', '10']}
+        />
+      </div>
     </div>
   )
 }

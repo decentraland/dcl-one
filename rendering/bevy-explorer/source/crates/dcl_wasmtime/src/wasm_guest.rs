@@ -177,43 +177,90 @@ fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
         .find(|file| file.is_file())
 }
 
+// Keep the assets loaded before confinement and their embedded counterparts in one manifest.
+macro_rules! runtime_assets {
+    ($($asset:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        enum RuntimeAsset { $($asset),+ }
+
+        impl RuntimeAsset {
+            #[cfg(any(not(feature = "embed-scene-runtime"), test))]
+            const ALL: &'static [Self] = &[$(Self::$asset),+];
+
+            fn name(self) -> &'static str {
+                match self { $(Self::$asset => $name),+ }
+            }
+
+            #[cfg(feature = "embed-scene-runtime")]
+            fn bytes(self) -> &'static [u8] {
+                match self {
+                    $(Self::$asset => include_bytes!(concat!(
+                        env!("DCL_ONE_ROOT"),
+                        "/rendering/bevy-explorer/source/assets/scene-runtime/",
+                        $name
+                    )).as_slice()),+
+                }
+            }
+        }
+    };
+}
+
+runtime_assets! {
+    Guest => "js_guest.wasm",
+    Tables => "tables.txt",
+    Library => "library.js",
+}
+
 /// What a file of the scene runtime holds, with a name for where it is from.
 type RuntimeFile = (String, std::io::Result<std::borrow::Cow<'static, [u8]>>);
 
 /// A file of the scene runtime, read from where it is found.
 #[cfg(not(feature = "embed-scene-runtime"))]
-fn runtime(name: &str) -> Option<RuntimeFile> {
-    let path = runtime_file(name)?;
+fn read_runtime(asset: RuntimeAsset) -> Option<RuntimeFile> {
+    let path = runtime_file(asset.name())?;
     Some((
         format!("{path:?}"),
         std::fs::read(&path).map(std::borrow::Cow::Owned),
     ))
 }
 
-/// A file of the scene runtime as this executable carries it: the files that were in
-/// `assets/scene-runtime` when it was built. Nothing on disk is looked at, so a packaged
-/// client runs scenes in the guest it was built with wherever it is started from.
-#[cfg(feature = "embed-scene-runtime")]
-fn runtime(name: &str) -> Option<RuntimeFile> {
-    macro_rules! carried {
-        ($file:literal) => {
-            include_bytes!(concat!(
-                env!("DCL_ONE_ROOT"),
-                "/rendering/bevy-explorer/source/assets/scene-runtime/",
-                $file
-            ))
-            .as_slice()
-        };
-    }
-    let bytes: &'static [u8] = match name {
-        "js_guest.wasm" => carried!("js_guest.wasm"),
-        "tables.txt" => carried!("tables.txt"),
-        "library.js" => carried!("library.js"),
-        _ => return None,
+#[cfg(not(feature = "embed-scene-runtime"))]
+static PREPARED_RUNTIME: once_cell::sync::OnceCell<Vec<Option<RuntimeFile>>> =
+    once_cell::sync::OnceCell::new();
+
+/// Reads the declared runtime assets before the host restricts filesystem access. Runtime
+/// initialization stays under the sandbox. Packaged hosts already carry the same assets.
+pub fn prepare_runtime_files() {
+    #[cfg(not(feature = "embed-scene-runtime"))]
+    PREPARED_RUNTIME.get_or_init(|| {
+        RuntimeAsset::ALL
+            .iter()
+            .copied()
+            .map(read_runtime)
+            .collect()
+    });
+}
+
+#[cfg(not(feature = "embed-scene-runtime"))]
+fn runtime(asset: RuntimeAsset) -> Option<RuntimeFile> {
+    let Some(prepared) = PREPARED_RUNTIME.get() else {
+        return read_runtime(asset);
     };
+    let (from, read) = prepared[asset as usize].as_ref()?;
     Some((
-        format!("{name}, carried in this executable"),
-        Ok(std::borrow::Cow::Borrowed(bytes)),
+        from.clone(),
+        read.as_ref()
+            .map(|bytes| std::borrow::Cow::Borrowed(bytes.as_ref()))
+            .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
+    ))
+}
+
+/// Packaged hosts load the runtime they were built with regardless of their working directory.
+#[cfg(feature = "embed-scene-runtime")]
+fn runtime(asset: RuntimeAsset) -> Option<RuntimeFile> {
+    Some((
+        format!("{}, carried in this executable", asset.name()),
+        Ok(std::borrow::Cow::Borrowed(asset.bytes())),
     ))
 }
 
@@ -221,7 +268,7 @@ fn runtime(name: &str) -> Option<RuntimeFile> {
 /// the process.
 pub(crate) fn interpreter() -> Option<Module> {
     static INTERPRETER: Lazy<Option<Module>> = Lazy::new(|| {
-        let Some((from, wasm)) = runtime("js_guest.wasm") else {
+        let Some((from, wasm)) = runtime(RuntimeAsset::Guest) else {
             error!("no interpreter guest (assets/scene-runtime/js_guest.wasm): build it with `just scene-runtime`");
             return None;
         };
@@ -248,7 +295,7 @@ pub(crate) fn interpreter() -> Option<Module> {
 /// process.
 fn rewriter() -> Option<&'static scene_rewrite::Rewriter> {
     static REWRITER: Lazy<Option<scene_rewrite::Rewriter>> = Lazy::new(|| {
-        let files = runtime("tables.txt").zip(runtime("library.js"));
+        let files = runtime(RuntimeAsset::Tables).zip(runtime(RuntimeAsset::Library));
         let Some(((tables, tables_read), (library, library_read))) = files else {
             info!("javascript scenes run as they are: there are no tables and library to rewrite them with (`just scene-runtime` builds them)");
             return None;
@@ -1770,8 +1817,10 @@ mod tests {
         ignore = "needs the scene runtime built: see scene-runtime/README.md"
     )]
     fn the_scene_runtime_is_found_and_used() {
-        for name in ["js_guest.wasm", "tables.txt", "library.js"] {
-            let (from, read) = runtime(name).expect(name);
+        prepare_runtime_files();
+        for &asset in RuntimeAsset::ALL {
+            let name = asset.name();
+            let (from, read) = runtime(asset).expect(name);
             assert_eq!(
                 from.ends_with("carried in this executable"),
                 cfg!(feature = "embed-scene-runtime"),
@@ -1779,7 +1828,6 @@ mod tests {
             );
             assert!(!read.unwrap().is_empty(), "{name}");
         }
-        assert!(runtime("anything else").is_none());
         assert!(interpreter().is_some());
         assert!(rewriter().is_some());
     }
