@@ -7,6 +7,7 @@ import type { CliComponents } from '../../components'
 import { buildScene } from '../build'
 import { declareArgs } from '../../logic/args'
 import { getBaseCoords } from '../../logic/scene-validations'
+import type { SceneWithMultiplayer } from '../../logic/scene-validations'
 import { getPort } from '../../logic/get-free-port'
 import type { PreviewComponents } from './types'
 import { createTestMetricsComponent } from '@well-known-components/metrics'
@@ -30,7 +31,7 @@ import type { Result } from 'arg'
 import { startValidations } from '../../logic/project-validations'
 import { runExplorerAlpha } from './explorer-alpha'
 import { getLanUrl } from './utils'
-import { spawnAuthServer, waitForServerReady } from './multiplayer-server'
+import { multiplayerServerOnDemand, spawnAuthServer, waitForServerReady } from './multiplayer-server'
 import { webExplorerBaseUrl, webExplorerEnvParams, lsdDeepLinkPulseParams } from './dcl-env'
 
 interface Options {
@@ -151,6 +152,9 @@ export async function main(options: Options) {
   if (workspace.projects.length > 1)
     printWarning(options.components.logger, 'Support for multiple projects is still experimental.')
 
+  // Set once the preview is up. Rebuilds call it, so a scene that starts to use the network gets its server.
+  let startMultiplayerServer = (_needed: boolean) => {}
+
   for (const project of workspace.projects) {
     if (project.kind === 'scene' || project.kind === 'smart-wearable') {
       printCurrentProjectStarting(options.components.logger, project, workspace)
@@ -158,7 +162,11 @@ export async function main(options: Options) {
       // first run `npm run build`, this can be disabled with --skip-build
       // then start the embedded compiler, this can be disabled with --no-watch
       if (watch || build) {
-        await buildScene({ ...options, args: { '--dir': project.workingDirectory, '--watch': watch, _: [] } }, project)
+        await buildScene(
+          { ...options, args: { '--dir': project.workingDirectory, '--watch': watch, _: [] } },
+          project,
+          project === workspace.projects[0] ? { onMultiplayerServer: (needed) => startMultiplayerServer(needed) } : {}
+        )
         await startValidations(options.components, project.workingDirectory)
       }
 
@@ -231,8 +239,15 @@ export async function main(options: Options) {
       await startComponents()
 
       const project = workspace.projects[0]
-      const multiplayerServerReady =
-        project && !skipServer ? spawnAuthServer(components, project, `http://localhost:${port}`, dclenv) : undefined
+      const multiplayerServer =
+        project && !skipServer
+          ? multiplayerServerOnDemand(() => spawnAuthServer(components, project, `http://localhost:${port}`, dclenv))
+          : undefined
+      if (multiplayerServer) {
+        startMultiplayerServer = multiplayerServer.start
+        // the build left the flag on the project; when nothing was built it is what scene.json says
+        multiplayerServer.start(!!(project.scene as SceneWithMultiplayer).authoritativeMultiplayer)
+      }
 
       const networkInterfaces = os.networkInterfaces()
       const availableURLs: string[] = []
@@ -274,6 +289,7 @@ export async function main(options: Options) {
       components.logger.log('\nPress CTRL+C to exit\n')
 
       const launchesClient = !skipClient && !isMobile && (explorerAlpha || openBrowser)
+      const multiplayerServerReady = multiplayerServer?.ready()
       if (multiplayerServerReady && launchesClient) {
         await waitForServerReady(components, multiplayerServerReady)
       }

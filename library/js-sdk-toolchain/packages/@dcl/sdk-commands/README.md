@@ -100,6 +100,31 @@ For detailed documentation on using the CLI tools, visit:
 
 - [CLI Documentation](https://docs.decentraland.org/creator/development-guide/sdk7/cli/)
 
+### Multiplayer server flag
+
+`authoritativeMultiplayer` in `scene.json` tells the preview and the deployed infrastructure to run
+a multiplayer server for the scene. Every full project build sets it when it writes the bundle,
+from what the bundle holds after tree shaking, so a value set by hand does not last:
+
+| The bundle holds | Flag |
+| --- | --- |
+| `@dcl/sdk/network` (`syncEntity`, `isServer`, …) or `@dcl/sdk/server` (`Storage`, `EnvVar`) | turned on |
+| neither | removed |
+
+An editor scene pulls in `@dcl/sdk/network` only when its `main.composite` has synced entities,
+the Admin Toolkit or an action that spawns another composite. The build prints the decision and
+what caused it (`Multiplayer server: needed (src/index.ts → @dcl/sdk/network)`). The flag follows
+the bundle on disk, so it is also updated when the type checker then fails. A build that writes no
+bundle and a single-file build leave `scene.json` alone; a build with `--ignoreComposite` can turn
+the flag on and never removes it, because its bundle leaves out the scripts of the composite.
+
+`sdk-commands start` spawns the Multiplayer Server only for a scene that has the flag on, and
+starts it later if a rebuild turns the flag on. `sdk-commands deploy` sends the value of the build
+it has just run.
+
+`MessageBus` does not turn the flag on: its messages go from player to player, with or without a
+server. Use `room.send` from `@dcl/sdk/network` for messages that go through the server.
+
 ### Server logs package script
 
 Full project builds (including previews unless `--skip-build` is set, and

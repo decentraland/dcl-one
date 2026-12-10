@@ -250,8 +250,25 @@ export async function waitForServerReady(
 }
 
 /**
+ * Starts the scene's Multiplayer Server the first time the scene needs one, and never a second:
+ * two servers for the same scene fight over the scene room.
+ */
+export function multiplayerServerOnDemand(spawn: () => Promise<boolean> | undefined) {
+  let started = false
+  let ready: Promise<boolean> | undefined
+  return {
+    start(needed: boolean) {
+      if (!needed || started) return
+      started = true
+      ready = spawn()
+    },
+    /** Resolves as `spawnAuthServer` does; undefined while no server was started. */
+    ready: () => ready
+  }
+}
+
+/**
  * Spawns the multiplayer server for the project.
- * In the auth-server SDK, all scenes are authoritative multiplayer.
  * Uses npx to handle installation and execution in a single step (works in Electron).
  *
  * Which implementation runs is chosen by DCL_SERVER_ENGINE (bevy | hammurabi), defaulting

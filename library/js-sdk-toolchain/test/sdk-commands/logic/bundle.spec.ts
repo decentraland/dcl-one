@@ -8,7 +8,7 @@ describe('rebuildToDisk', () => {
   let directory: string
   let source: string
   let bundle: string
-  let context: esbuild.BuildContext<{ write: false }>
+  let context: esbuild.BuildContext<{ write: false; metafile: true }>
 
   beforeEach(async () => {
     directory = mkdtempSync(path.join(os.tmpdir(), 'rebuild-to-disk-'))
@@ -21,6 +21,7 @@ describe('rebuildToDisk', () => {
       format: 'cjs',
       outfile: bundle,
       write: false,
+      metafile: true,
       logLevel: 'silent'
     })
   })

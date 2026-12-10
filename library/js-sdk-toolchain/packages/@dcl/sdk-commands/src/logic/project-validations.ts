@@ -165,25 +165,46 @@ export async function startValidations(components: Pick<CliComponents, 'spawner'
  * Evaluated on every (re)build when `~sdk/script-utils` is generated.
  */
 export async function isEditorScene(components: Pick<CliComponents, 'fs'>, workingDirectory: string): Promise<boolean> {
+  const mainComposite = await mainCompositeComponents(components, workingDirectory)
+  // asset-packs::Script is a build-time component — it doesn't require the initAssetPacks runtime entrypoint.
+  return mainComposite.some(({ name }) => name.startsWith('asset-packs::') && name !== 'asset-packs::Script')
+}
+
+/**
+ * Says whether an editor scene's asset-packs needs `@dcl/sdk/network`: only for the synced entities
+ * and the Admin Toolkit of its `main.composite`. Without them the scene boots asset-packs with no
+ * network code, so its bundle holds none and the scene gets no multiplayer server.
+ */
+export async function editorSceneNeedsNetwork(
+  components: Pick<CliComponents, 'fs'>,
+  workingDirectory: string
+): Promise<boolean> {
+  const mainComposite = await mainCompositeComponents(components, workingDirectory)
+  return mainComposite.some(({ name, data }) => {
+    // the editor leaves a component in the composite after its last entity is removed
+    if (!Object.keys(Object(data)).length) return false
+    // asset-packs names the later versions of a component with a suffix
+    if (name === 'core-schema::Sync-Components' || name.startsWith('asset-packs::AdminTools')) return true
+    // a composite that an action spawns may hold synced entities, and the build does not read it
+    return name.startsWith('asset-packs::Actions') && JSON.stringify(data).includes('"type":"spawn_entity"')
+  })
+}
+
+async function mainCompositeComponents(
+  components: Pick<CliComponents, 'fs'>,
+  workingDirectory: string
+): Promise<{ name: string; data?: unknown }[]> {
   const mainCompositePath = path.resolve(workingDirectory, 'assets', 'scene', 'main.composite')
-  if (!(await components.fs.fileExists(mainCompositePath))) return false
+  if (!(await components.fs.fileExists(mainCompositePath))) return []
 
   try {
     const fileBuffer = await components.fs.readFile(mainCompositePath)
     const json = JSON.parse(new TextDecoder().decode(fileBuffer))
-    // asset-packs::Script is a build-time component — it doesn't require the initAssetPacks runtime entrypoint.
-    const SCRIPT_COMPONENT = 'asset-packs::Script'
-    return (
-      Array.isArray(json.components) &&
-      json.components.some(
-        (c: unknown) =>
-          typeof (c as Record<string, unknown>).name === 'string' &&
-          ((c as Record<string, unknown>).name as string).startsWith('asset-packs::') &&
-          (c as Record<string, unknown>).name !== SCRIPT_COMPONENT
-      )
+    return (json.components as { name?: unknown }[]).filter(
+      (component): component is { name: string } => typeof component.name === 'string'
     )
   } catch {
     // Malformed composite — treat as non-editor scene to avoid bundling unnecessary code
-    return false
+    return []
   }
 }

@@ -95,6 +95,8 @@ Downloads a ZIP from the official GitHub template, extracts it, then runs `npm i
 
 Uses esbuild with `platform: 'browser'`, `format: 'cjs'`, `target: 'es2020'`, and `treeShaking: true`. Bakes `DEBUG=true` (dev) or `DEBUG=false` (production) into the bundle. Runs TypeScript type-checking in a separate process (`tsc --noEmit`). Generates a virtual entry point that imports the scene's `src/index.ts`, SDK composites, and the `main()` startup system. Output path is taken from `scene.json`'s `main` field.
 
+When a full project build writes the bundle (not `--single`), it sets `authoritativeMultiplayer` in `scene.json` from the modules esbuild kept in it (`logic/multiplayer.ts`): on when the bundle holds `@dcl/sdk/network` or `@dcl/sdk/server`, removed otherwise. `MessageBus` does not count: its messages go from player to player. Editor scenes boot asset-packs with `syncEntity` only when `main.composite` has synced entities, the Admin Toolkit or a spawn action, so the rest hold no network code. A build with `--ignoreComposite` only ever turns the flag on. The flag is what makes the preview and the deployed infrastructure run a multiplayer server for the scene.
+
 **esbuild module aliases:**
 - `react` → scene's `node_modules` → SDK's `react` (forces single instance)
 - `@dcl/sdk` → workspace SDK (prevents version mismatches)
@@ -118,7 +120,7 @@ Uses esbuild with `platform: 'browser'`, `format: 'cjs'`, `target: 'es2020'`, an
 | `--explorer-alpha` | Use the new Alpha Explorer deeplink (default) |
 | `--web, --bevy-web` | Open the preview in Bevy Web (`https://decentraland.org/bevy-web/`) instead of the desktop Explorer. Chrome 142+ requires the Local Network Access permission ("Apps on device" in 145+) for the page to reach the localhost preview server; the CLI prints instructions |
 | `--mobile` | Print ASCII QR code for mobile preview |
-| `--no-server` | Don't spawn the Multiplayer Server. Use it when another preview of the same project already runs one, because two servers for one scene fight over the scene room |
+| `--no-server` | Don't spawn the Multiplayer Server, which the preview starts for a scene whose `scene.json` has `authoritativeMultiplayer` on (the build sets it). Use it when another preview of the same project already runs one, because two servers for one scene fight over the scene room |
 | `--position <x,y>` | Initial spawn position (default: from `scene.json`) |
 | `--skip-auth-screen` | Skip Explorer's authentication screen |
 | `--hub` | Enable Hub mode |
