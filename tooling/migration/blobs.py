@@ -884,31 +884,38 @@ def copy_filename(source, store, key):
     return copy_one(source, store, key, filename=True)
 
 
-def verify_publication(inventory, storage_root=None, *, content_dir=None, tree='contents'):
+def verify_publication(inventory, storage_root=None, *, content_dir=None, tree='contents', rehash=True):
     """Client-side psql backslash-copy helper. The parent psql holds the GC shared lock.
 
     Fail before emitting any verification receipt if a staged CID vanished or
-    changed. No source access, image transformation, SQL, or network I/O.
+    changed; without `rehash` (`verify-presence`), only if it vanished or changed
+    size. No source access, image transformation, SQL, or network I/O.
     """
     store = Store(storage_root, content_dir=content_dir, tree=tree)
     checked = []
     with open(inventory, newline='') as stream:
         for cid, size in csv.reader(stream):
-            if not is_canonical_cid(cid) or store.intact(cid) != int(size):
-                raise RuntimeError('staged blob missing or corrupt; recopy blobs before resuming')
+            if not is_canonical_cid(cid) or (store.intact(cid) != int(size) if rehash else not store.has(cid, int(size))):
+                if rehash:
+                    raise RuntimeError('staged blob missing or corrupt; recopy blobs before resuming')
+                raise RuntimeError(f'{cid}: copied blob missing from {store.contents} or of another size; re-run'
+                                   ' `blobs` (was the storage GC run between `blobs` and `run`?)')
             checked.append((cid, size))
     csv.writer(sys.stdout).writerows(checked)
 
 
 if __name__ == '__main__':
-    usage = ('usage: blobs.py verify-publication INVENTORY'
+    usage = ('usage: blobs.py (verify-publication | verify-presence) INVENTORY'
              ' (STORAGE_ROOT [--tree TREE] | --content-dir TREE_DIR)')
-    argv = sys.argv[1:]
-    if len(argv) == 3 and argv[0] == 'verify-publication' and not argv[2].startswith('-'):
-        verify_publication(argv[1], argv[2])
-    elif len(argv) == 5 and argv[0] == 'verify-publication' and not argv[2].startswith('-') and argv[3] == '--tree':
-        verify_publication(argv[1], argv[2], tree=argv[4])
-    elif len(argv) == 4 and argv[0] == 'verify-publication' and argv[2] == '--content-dir':
-        verify_publication(argv[1], content_dir=argv[3])
+    command, argv = sys.argv[1] if len(sys.argv) > 1 else None, sys.argv[2:]
+    if command not in ('verify-publication', 'verify-presence'):
+        raise SystemExit(usage)
+    rehash = command == 'verify-publication'
+    if len(argv) == 2 and not argv[1].startswith('-'):
+        verify_publication(argv[0], argv[1], rehash=rehash)
+    elif len(argv) == 4 and not argv[1].startswith('-') and argv[2] == '--tree':
+        verify_publication(argv[0], argv[1], tree=argv[3], rehash=rehash)
+    elif len(argv) == 3 and argv[1] == '--content-dir':
+        verify_publication(argv[0], content_dir=argv[2], rehash=rehash)
     else:
         raise SystemExit(usage)

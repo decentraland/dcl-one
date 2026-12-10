@@ -25,6 +25,7 @@ import tempfile
 import tomllib
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1129,6 +1130,25 @@ def camera_publication(store, inventory):
             'DROP TABLE camera_verified;']
 
 
+def item_files_presence(store, inventory):
+    """psql lines that take the shared GC lock, then check that every file the batch's items name
+    (their contents and videos, but for those recorded missing) is in the store at its recorded
+    size. The lock is held until the batch commits its `uploaded_contents` rows, which the
+    collector counts, so a GC can no longer remove a copied file the batch is about to reference."""
+    command = shlex.join([sys.executable, str(HERE / 'blobs.py'), 'verify-presence',
+                          str(inventory), *store.verify_args()])
+    query = ("SELECT DISTINCT b.hash, b.size FROM dcl_migration.blob_inventory b"
+             " WHERE b.source = 'builder-server' AND b.object_key IN (SELECT hash FROM stage UNION"
+             " SELECT i.video FROM builder.items i WHERE i.id IN (SELECT item_id FROM stage) AND i.video IS NOT NULL)"
+             " AND NOT EXISTS (SELECT 1 FROM dcl_migration.blob_missing m"
+             " WHERE m.source = b.source AND m.object_key = b.object_key)")
+    return [f'SELECT pg_advisory_xact_lock_shared({STORE_LOCK_KEY});',
+            f"\\copy ({query}) TO {psql_path(inventory)} WITH (FORMAT csv)",
+            'CREATE TEMP TABLE item_files_present (hash text, size bigint) ON COMMIT DROP;',
+            f"\\copy item_files_present FROM PROGRAM {literal(command)} WITH (FORMAT csv)",
+            'DROP TABLE item_files_present;']
+
+
 def step_vars(step, dry_run):
     variables = [f'\\set source {literal(step.source)}', f'\\set step {literal(step.name)}',
                  f"\\set dry_run {'true' if dry_run else 'false'}",
@@ -1304,6 +1324,9 @@ def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log,
             else:
                 with data.open('wb') as fh:
                     stream.take(fh, batch_size)
+                if store is not None and not dry and step.name in BLOB_SETS.get(step.source, {}).get('steps', ()) \
+                        and BLOB_SETS[step.source].get('tree') == 'item-files':
+                    publication = item_files_presence(store, Path(tmp) / 'present.csv')
             script.write_text(batch_script(step, batch_walk, batch_size=batch_size, expected=expected,
                                            publication=publication, dry=dry, first=batch_no == 1))
             with data.open('rb') as fh:
@@ -2258,8 +2281,12 @@ def cmd_blobs(args, sources):
     repairs = set(held) if args.repair else set()
     unrepaired = []
 
+    renew = [k for k in held if k not in repairs] if item_files else []
+
     def tally(outcomes):
         for outcome in outcomes:
+            if item_files and outcome.status == 'present':
+                renew.append(outcome.cid)
             if outcome.key in repairs and not outcome.cid and outcome.status != 'failed':
                 unrepaired.append((outcome.key, outcome.reason))
                 continue
@@ -2278,6 +2305,9 @@ def cmd_blobs(args, sources):
     log(f'{args.source}: copied {counts["copied"]}, already in the store {counts["present"]},'
         f' absent or unreadable upstream {counts["missing"]}, hash mismatch {counts["corrupt"]},'
         f' not a content id {counts["invalid"]}, read failed {counts["failed"]}')
+    if renew:
+        renew_ages(store, renew, args.workers)
+        log(f'{args.source}: restarted the GC age of {len(renew)} files copied before')
     if too_many_missing(newly['missing'], len(fresh), args) and not args.allow_missing:
         for line in report[:20]:
             log(line)
@@ -2309,6 +2339,21 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(u, 'UTF8'), 'hex'
     ) a CROSS JOIN LATERAL jsonb_path_query(a.assets, 'strict $.**') v
     WHERE jsonb_typeof(v) = 'string'
 ) x ORDER BY u, o"""
+
+
+def renew_ages(store, keys, workers):
+    """Restarts the age of files already in the store, as the node does when a write meets a file
+    it holds, so the GC's one-hour orphan grace counts from this copy, not from an earlier one."""
+    def touch(key):
+        try:
+            os.utime(store.path(key), None, follow_symlinks=False)
+        except FileNotFoundError:
+            pass  # gone since it was found; `run`'s check reports it
+        except PermissionError as e:
+            raise MigrationError(f'{store.path(key)}: cannot restart its age ({e.strerror}); run the copy as the'
+                                 ' uid that owns the tree, as the node must (services/catalyst/docs/storage.md)') from e
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(touch, keys))
 
 
 def badge_art_paths(target_url, base):

@@ -1298,6 +1298,27 @@ class ItemFilesTreeSelection(unittest.TestCase):
                     self.assertEqual((code, '--repair applies only to a copy of builder-server, worlds-content-server'
                                       in err), (1, True), err)
 
+    def test_when_checking_presence_it_should_fail_on_a_missing_or_resized_file_without_rehashing(self):
+        store = blobs.Store(content_dir=self.item_files, tree='item-files')
+        data = b'item file'
+        cid = blobs.hash_bytes_v1(data)
+        store.path(cid).parent.mkdir(parents=True)
+        store.path(cid).write_bytes(b'same size')  # bytes are not rehashed: --verify does that
+        inventory = self.tmp / 'inventory.csv'
+        inventory.write_text(f'{cid},{len(data)}\n')
+        check = lambda: subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-presence',  # noqa: E731
+                                        str(inventory), *store.verify_args()], capture_output=True, text=True)
+        done = check()
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{cid},{len(data)}'), done.stderr)
+        for change in (lambda: store.path(cid).write_bytes(b'shorter'), lambda: store.path(cid).unlink()):
+            change()
+            done = check()
+            self.assertEqual((done.returncode != 0, done.stdout, 'was the storage GC run' in done.stderr),
+                             (True, '', True), done.stderr)
+        lines = migrate.item_files_presence(store, inventory)
+        self.assertEqual(lines[0], f'SELECT pg_advisory_xact_lock_shared({migrate.STORE_LOCK_KEY});')
+        self.assertIn(migrate.shlex.join(['verify-presence', str(inventory), *store.verify_args()]), lines[3])
+
     def test_when_verifying_a_publication_in_the_legacy_item_files_tree_it_should_open_that_tree(self):
         store = blobs.Store(self.tmp / 'node', tree='item-files')
         self.assertEqual(store.verify_args(), [str((self.tmp / 'node').resolve()), '--tree', 'item-files'])

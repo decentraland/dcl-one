@@ -126,6 +126,18 @@ class ContentMigrationCases:
         self.assertEqual(code, 1, out)
         self.assertIn(f"{ITEM}/model.glb: 1 missing or corrupt: {hashes['model.glb']}", out)
 
+    def test_when_copying_again_it_should_restart_the_gc_age_of_the_files_copied_before(self):
+        _, _, upstream, node, copy, item = self.builder_blobs('builder_blobs_renew')
+        hashes, _ = item(ITEM, {'model.glb': b'glb bytes'})
+        self.assertEqual(copy('--from-dir', str(upstream))[0], 0)
+        stored = self.in_tree(node / 'item-files', hashes['model.glb'])
+        two_hours_ago = time.time() - 7200
+        os.utime(stored, (two_hours_ago, two_hours_ago))
+        code, out = copy('--from-dir', str(upstream))
+        self.assertEqual(code, 0, out)
+        self.assertIn('restarted the GC age of 1 files copied before', out)
+        self.assertGreater(stored.stat().st_mtime, time.time() - 600)
+
     def test_when_an_upstream_file_does_not_hash_to_its_name_the_copy_should_fail_naming_it_until_accepted(self):
         _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_corrupt')
         hashes, _ = item(ITEM, {'model.glb': b'glb bytes', 'thumbnail.png': b'png bytes'})
@@ -1254,6 +1266,38 @@ class ContentMigrationCases:
                                                "LEFT JOIN builder.item_contents c ON c.item_id = i.id;\n").strip(),
                                  f'{ITEM} model.glb')
                 self.assertIn(f'first: {refused}', out + err.getvalue())
+
+    def run_builder_on(self, src, tgt, *args, env=()):
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
+               'FORUM_URL': 'https://forum.example.test', **dict(env)}
+        err = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
+            code, out = self.migrate('run', 'builder-server', *args, sources_dir=harness.migrate.SOURCES)
+        return code, out + err.getvalue()
+
+    def test_when_a_copied_item_file_is_gone_before_the_run_the_item_content_batch_should_stop_without_referencing_it(self):
+        src, tgt = self.builder_source('builder_gc_gap_src'), self.content_db('builder_gc_gap_tgt')
+        node = self.builder_volume(tgt, 'builder_gc_gap_node')
+        (node / 'item-files' / harness.blobs.shard(MODEL) / MODEL).unlink()  # as a GC between `blobs` and `run` would
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(f'{MODEL}: copied blob missing from', out)
+        self.assertEqual(self.sql(tgt, 'SELECT count(*) FROM builder.uploaded_contents;\n').strip(), '0')
+
+    def test_when_the_node_sets_storage_item_files_dir_the_run_should_check_that_tree_not_the_root(self):
+        src, tgt = self.builder_source('builder_item_files_dir_src'), self.content_db('builder_item_files_dir_tgt')
+        node = self.builder_volume(tgt, 'builder_item_files_dir_node')
+        local = self.tmp / 'builder_item_files_dir_local'
+        self.addCleanup(shutil.rmtree, local, True)
+        local.mkdir()
+        env = {'STORAGE_ROOT_FOLDER': str(local), 'STORAGE_ITEM_FILES_DIR': str(node / 'item-files')}
+        code, out = self.run_builder_on(src, tgt, env=env)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'checked in {node / "item-files"}', out)
+        self.assertEqual(list(local.iterdir()), [])
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(local), env=env)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('STORAGE_ITEM_FILES_DIR names', out)
 
     def builder_run(self, name, items, upstream=''):
         """Runs the whole import of `builder_source` plus `upstream` (SQL) and `items` (SQL rows of upstream `items`)
