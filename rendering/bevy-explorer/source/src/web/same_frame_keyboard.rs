@@ -33,7 +33,7 @@ fn sample_keyboard(
     virtual_time: Res<Time<Virtual>>,
     time: Res<Time>,
     strategy: Res<TimeUpdateStrategy>,
-    preview: Res<PreviewMode>,
+    (preview, experiment): (Res<PreviewMode>, Option<Res<WebEarlyKeyExperiment>>),
     primary: Query<Entity, With<PrimaryWindow>>,
     winit_windows: NonSend<WinitWindows>,
     mut raw: EventReader<RawWinitWindowEvent>,
@@ -43,7 +43,6 @@ fn sample_keyboard(
     input_map: Res<InputMap>,
     axes: Res<CumulativeAxisData>,
     gamepads: Query<(), With<Gamepad>>,
-    experiment: Option<Res<WebEarlyKeyExperiment>>,
 ) {
     let held = keys.pressed(KeyCode::KeyW);
     let prior = std::mem::replace(&mut *last_held, held);
