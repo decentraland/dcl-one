@@ -249,3 +249,6 @@ allocators' default tuning.
 
 A memory or CPU profile from the desktop client, or from a headless run on macOS, does not
 match the linux server: the allocator, the arenas and the trim differ.
+
+The single-threaded schedules of server mode and `--compute-threads` are described under
+[scheduling](scheduling.md#headless).

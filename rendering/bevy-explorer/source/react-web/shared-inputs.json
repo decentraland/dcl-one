@@ -8611,6 +8611,18 @@
           "kind": "regular"
         },
         {
+          "name": "BlogSearchResult.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "BlogSearchResult.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "BlogSearchResult.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "BlogShare.module.css",
           "kind": "regular"
         },
@@ -8632,6 +8644,14 @@
         },
         {
           "name": "NOTICE",
+          "kind": "regular"
+        },
+        {
+          "name": "blogHighlight.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "blogHighlight.ts",
           "kind": "regular"
         },
         {
@@ -9989,7 +10009,7 @@
           "kind": "directory"
         },
         {
-          "name": "ResultsBlogEntry",
+          "name": "ResultsAssetEntry",
           "kind": "directory"
         },
         {
@@ -11849,26 +11869,22 @@
       ]
     },
     {
-      "path": "library/ui/components/ResultsBlogEntry",
+      "path": "library/ui/components/ResultsAssetEntry",
       "entries": [
         {
-          "name": "ResultsBlogEntry.figma.ts",
+          "name": "ResultsAssetEntry.figma.ts",
           "kind": "regular"
         },
         {
-          "name": "ResultsBlogEntry.module.css",
+          "name": "ResultsAssetEntry.module.css",
           "kind": "regular"
         },
         {
-          "name": "ResultsBlogEntry.test.tsx",
+          "name": "ResultsAssetEntry.test.tsx",
           "kind": "regular"
         },
         {
-          "name": "ResultsBlogEntry.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "highlight.ts",
+          "name": "ResultsAssetEntry.tsx",
           "kind": "regular"
         }
       ]
@@ -14472,7 +14488,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "5e6b4fccf938ffa4222fc9999c5de832e50842480366e7088f6dfd806758fa96"
+      "sha256": "69e85d8755956b70518d65d1bfed644cb132b4895bb9b833b93f2426d2c195f7"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -18884,11 +18900,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.module.css",
-      "sha256": "33d378fd988c41d72800902b55ff5f33b3416a4b6454628ff349d4b3afa87745"
+      "sha256": "e10a11fe175ffb9317e14320a08c419985f670ebd485263734a86ccfbd619539"
     },
     {
       "path": "library/ui/apps/shop/ShopSearch.tsx",
-      "sha256": "adecdd1675c231e687d5ee70969c4c76a576f57a245440d59fcb49e5d89a143c"
+      "sha256": "ff4a77450fe9d390f1e6e0acae359774847e9ac8df7adfd597bc087cfa837be9"
     },
     {
       "path": "library/ui/apps/shop/ShopSellForm.module.css",
@@ -19912,11 +19928,19 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.module.css",
-      "sha256": "5cfe287860df343f3c47704c2d24c17dc49e0a0525840bcd312c6cc7a3692fcd"
+      "sha256": "55ae6efbdf00c736144f986cfa6191bde4a47a30fee439f986ac26d7815a1ef7"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "sha256": "2a339fa514485e55e23a368379d2f692a767ae08beb71bae6854dd876c37da5c"
+      "sha256": "558bc563f4261706d6079d00d88a3c1b2667ba787024395df589491f2e6f894d"
+    },
+    {
+      "path": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "sha256": "b2ea5d732403e368a4e390b3753d864443ffbe8eeb49d14be4518bdae4b587c2"
+    },
+    {
+      "path": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "sha256": "31d358f1816ab607e6cd2d7ef64087d4a50bb89bf76200f5966b20585962b032"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogShare.module.css",
@@ -19939,12 +19963,16 @@
       "sha256": "2ce2d2ae078840eab41eb2e22659c75cd31d782a1558e2c85ec0d6332807b25f"
     },
     {
+      "path": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "sha256": "568e6432fb2edbe2821f728e433256f4e13c0089298807ed1600b8511e53d268"
+    },
+    {
       "path": "library/ui/apps/sites/blog/blogLinks.ts",
       "sha256": "2c907c64e86e450ec030edb7306f543780279e0066129dab7b7946d4d2228a66"
     },
     {
       "path": "library/ui/apps/sites/blog/blogModel.ts",
-      "sha256": "c228bd954cffc745c0d6006fd1bad89515c582380774a4ca05fda4460727ebda"
+      "sha256": "758244fa82d530a41c6cb578e7cced71d8573dfae75930bd14c5b1301ef5f03b"
     },
     {
       "path": "library/ui/apps/sites/blog/index.ts",
@@ -20884,7 +20912,7 @@
     },
     {
       "path": "library/ui/components/CardImage/CardImage.module.css",
-      "sha256": "e846c16a94538bd90c4d7e5aba46d33c2a02091e4d288340de9390579c7e49ec"
+      "sha256": "a6a9650562e99da54b2a94c6e32da534c8e9cd81727bf9e96027aad189603667"
     },
     {
       "path": "library/ui/components/CardImage/CardImage.module.css.d.ts",
@@ -20892,7 +20920,7 @@
     },
     {
       "path": "library/ui/components/CardImage/CardImage.tsx",
-      "sha256": "9551455d4c805966a94f83e4779566423704c33e17c6c3161db3946582274f18"
+      "sha256": "a23f66bd573e7ba3a4488b9524a33901f463bc36b0e3a0f7392cd98622e29ecf"
     },
     {
       "path": "library/ui/components/CartItem/CartItem.module.css",
@@ -21471,16 +21499,12 @@
       "sha256": "635d72b7cfae751c0464cf9aa958dfbd7ea3a8c47adacdbff9613316be0a4c48"
     },
     {
-      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "sha256": "c396d94d19a6853f16cf44361dc2997ef59bf6d9f355e25a4dd5c19ca5639b10"
+      "path": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
+      "sha256": "e2eb9fecbae13fcb6f0bb22ead51f25735f98e6048d4aaf69723c1da6c1c3d0b"
     },
     {
-      "path": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "sha256": "0caa41eaa29131d00e88effb67390898722ab2f470123f5f13b81b2a284f44d8"
-    },
-    {
-      "path": "library/ui/components/ResultsBlogEntry/highlight.ts",
-      "sha256": "52aa82a8cd99de6b0ed40da06352801ce74e02ff878cc093412fafa5e3bb840c"
+      "path": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "sha256": "9b9f42c785a7438a6519932a9ecb9d5dccbcbf1358cf60339fd6d7a7a52c3d78"
     },
     {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
@@ -21496,7 +21520,7 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "a9b0f6084949d968cd2fc466f77d6028b3b55cd5f38f6d11f3404cc79fa98037"
+      "sha256": "0fee168d7dd68dad6369d0ed9e479fbd6a989ad80cf03adc54b4598dfde8c16e"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
@@ -21832,7 +21856,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "cf5f030a38674603a44c103e118f466aaaad68742dbd2ecf557f65d5318a4bdc"
+      "sha256": "d812d0b18c254c8f494693be75eedfacf461fb1a162294be82b59e9202f026d0"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -66037,6 +66061,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopSearch.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -66064,6 +66103,21 @@
     {
       "from": "library/ui/apps/shop/ShopSearch.tsx",
       "to": "library/ui/apps/shop/ShopSearch.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68798,6 +68852,21 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/apps/sites/blog/blogModel.ts",
       "kind": "native:runtime"
     },
@@ -68813,32 +68882,62 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
       "kind": "native:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
       "kind": "production:runtime"
     },
     {
-      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "to": "library/ui/foundations/icons/general.tsx",
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogCover.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "test:runtime"
     },
     {
@@ -81097,62 +81196,47 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
       "kind": "native:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
       "kind": "production:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.module.css",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/CardImage/CardImage.tsx",
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
       "kind": "native:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
       "kind": "production:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "to": "library/ui/text-styles.ts",
       "kind": "native:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "to": "library/ui/text-styles.ts",
       "kind": "production:runtime"
     },
     {
-      "from": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "from": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "to": "library/ui/text-styles.ts",
       "kind": "test:runtime"
     },
@@ -83723,17 +83807,17 @@
     },
     {
       "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/index.ts",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "kind": "test:runtime"
     },
     {
@@ -89083,6 +89167,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/blog/BlogSearchResult.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogShare.tsx",
       "kind": "type"
     },
@@ -89094,6 +89183,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/blog/BlogTabsMenu.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/blog/blogHighlight.ts",
       "kind": "type"
     },
     {
@@ -90123,12 +90217,7 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/ResultsBlogEntry/highlight.ts",
+      "to": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.tsx",
       "kind": "type"
     },
     {

@@ -252,6 +252,8 @@ export type {
 
 export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export { ResultsAssetEntry } from './components/ResultsAssetEntry/ResultsAssetEntry'
+export type { ResultsAssetEntryProps } from './components/ResultsAssetEntry/ResultsAssetEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { ResultsBlogEntry } from './components/ResultsBlogEntry/ResultsBlogEntry'
 export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/ResultsBlogEntry'
