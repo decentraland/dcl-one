@@ -242,6 +242,7 @@ allocators' default tuning.
 
 | Setting | What it is | Default | Applies to | Override |
 |---|---|---|---|---|
+| Memory sampling | None (`src/headless/app.rs`): natively the clients read the process's memory four times a second for the debug panel, performance sampler and frame analytics, none of which a run without a renderer has. `MemoryStatus` has no reading | off | every run without a renderer | none |
 | Transparent huge pages | Off for the engine process (`PR_SET_THP_DISABLE`) and, inherited, the sidecar. On a node with THP `always`, the engine otherwise commits several times the memory it uses | off | every headless run on Linux | none |
 | Engine allocator | glibc malloc in a linux-gnu build, mimalloc in the others, chosen at compile time. mimalloc held more of the engine's freed memory than glibc with two arenas and the trim. The sidecar is on mimalloc in every build | per build | every run of that build | none |
 | Engine malloc arenas | The engine's limit on glibc arenas (`mallopt(M_ARENA_MAX)`). glibc's own is 8 per core, and each arena keeps its own free memory | 2 | `--orchestrated`, linux-gnu | none |
