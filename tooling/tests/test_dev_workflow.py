@@ -153,8 +153,17 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         web = jobs()['web']
         original = re.search(r'(?ms)^      - name: Run Sites unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
         self.assertIn('id: sites-tests', original)
-        self.assertIn('run: nix develop --command pnpm --dir apps/sites test\n', original)
+        self.assertIn(
+            'run: python3 tooling/vitest-select.py run --suite sites -- nix develop --command pnpm --dir apps/sites test\n',
+            original,
+        )
         self.assertNotIn('continue-on-error', original)
+        play = re.search(r'(?ms)^      - name: Run the /play web host unit tests\n(.*?)(?=^      - |\Z)', web).group(1)
+        self.assertIn(
+            'run: python3 tooling/vitest-select.py run --suite play -- nix develop --command pnpm --dir apps/bevy-explorer/src/play test\n',
+            play,
+        )
+        self.assertNotIn('continue-on-error', play)
         control = re.findall(r'(?ms)^      - name: Diagnose isolated header geometry startup\n(.*?)(?=^      - |\Z)', web)
         self.assertEqual(len(control), 1)
         control = control[0]
