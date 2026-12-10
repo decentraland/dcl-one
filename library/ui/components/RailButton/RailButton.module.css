@@ -54,7 +54,8 @@
 }
 
 /* The count, the dot and the corner picture sit over the rings above, which are generated last and would
-   otherwise cover what reaches the circle's edge. */
+   otherwise cover what reaches the circle's edge. This rule stays after `.root > *`: the two have the same
+   specificity, so the later one sets the layer. */
 .badge,
 .indicator,
 .cornerArt {

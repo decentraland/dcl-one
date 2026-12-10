@@ -143,15 +143,24 @@ describe('RailButton', () => {
 
   it('should draw the count, the dot and the corner picture over both rings', () => {
     // Vitest runs from library/ui (its config's root), where jsdom gives no file URL for this module.
-    const css = readFileSync(join(process.cwd(), 'components/RailButton/RailButton.module.css'), 'utf8')
-    const layer = (selector: string): number => {
-      const rule = css.slice(css.indexOf(`${selector} {`))
-      return Number(/z-index: (\d+);/.exec(rule.slice(0, rule.indexOf('}')))?.[1])
+    // A checkout may give the stylesheet CRLF line ends.
+    const css = readFileSync(join(process.cwd(), 'components/RailButton/RailButton.module.css'), 'utf8').replace(/\r\n/g, '\n')
+    const MARKS = '.badge,\n.indicator,\n.cornerArt {'
+    /** The declarations of the first rule that `selector` opens at or after `from`. */
+    const rule = (selector: string, from = 0): string => {
+      const start = css.indexOf(selector, from)
+      expect(start, selector).toBeGreaterThanOrEqual(0)
+      return css.slice(start, css.indexOf('}', start))
     }
-    const marks = layer('.badge,\n.indicator,\n.cornerArt')
-    expect(marks).toBeGreaterThan(layer('.active::after'))
-    expect(marks).toBeGreaterThan(layer('.voice::after'))
-    // No mark sets a layer of its own under the shared one.
-    expect(css.match(/z-index/g)).toHaveLength(4)
+    const layer = (declarations: string): number => Number(/z-index: (\d+);/.exec(declarations)?.[1])
+    const marks = layer(rule(MARKS))
+    expect(marks).toBeGreaterThan(layer(rule('.active::after {')))
+    expect(marks).toBeGreaterThan(layer(rule('.voice::after {')))
+    // The marks' rule has the specificity of the one that puts the button's children under the rings, so it
+    // wins only by coming after it.
+    expect(css.indexOf(MARKS)).toBeGreaterThan(css.indexOf('.root > * {'))
+    // No mark's own rule, after the shared one, sets a layer of its own.
+    const own = css.indexOf('}', css.indexOf(MARKS))
+    for (const selector of ['.badge', '.indicator', '.cornerArt']) expect(rule(`\n${selector} {`, own), selector).not.toMatch(/z-index/)
   })
 })
