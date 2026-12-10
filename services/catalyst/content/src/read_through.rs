@@ -539,9 +539,18 @@ impl ReadThrough {
     /// Fetches a content file this node does not hold; `true` when the caller should look
     /// again (a fill ran or was joined).
     pub async fn fill_content(&self, hash: &str) -> bool {
-        if !is_canonical_cid(hash) || self.upstream.storage.denylist().contains(hash) {
+        let Ok(Some(checked)) = self.upstream.storage.check(hash).await else {
+            return false;
+        };
+        self.fill_checked(&checked).await
+    }
+
+    /// Fill the exact blob already admitted for this response, on this store.
+    pub async fn fill_checked(&self, checked: &crate::storage::CheckedContent<'_>) -> bool {
+        if !checked.belongs_to(&self.upstream.storage) {
             return false;
         }
+        let hash = checked.hash();
         let upstream = self.upstream.clone();
         let hash = hash.to_string();
         self.fills
@@ -583,8 +592,7 @@ fn missing_values(
     } else {
         let covered: HashSet<String> = docs
             .iter()
-            .filter_map(EntityDoc::to_value)
-            .flat_map(|doc| entity_pointers(&doc))
+            .flat_map(|doc| doc.pointers.iter().map(|p| p.to_lowercase()))
             .collect();
         let mut seen = HashSet::new();
         values

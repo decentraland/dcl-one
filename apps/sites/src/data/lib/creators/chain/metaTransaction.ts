@@ -31,6 +31,13 @@ export class MetaTransactionError extends Error {
   }
 }
 
+/**
+ * The relayer answered a signed meta-transaction with a refusal: it sent nothing. Its own `not_sent: true` says so,
+ * whatever status carries it; a gateway or an upstream relay never writes that field, so an answer without it stays
+ * indeterminate.
+ */
+export class RelayRefusedError extends MetaTransactionError {}
+
 /** The wallet requests a meta-transaction makes; lib/auth answers them over the session's provider. */
 export type MetaTransactionWallet = {
   /** `eth_getCode` at the latest block. */
@@ -117,7 +124,8 @@ export const RELAY_BODY_TIMEOUT_MS = 15_000
  * which pays the gas. Resolves with the relayed transaction's hash; every failure is a `MetaTransactionError`.
  * `postTimeoutMs` bounds the relayer's answer, from the moment the signed call is posted: past it the outcome is
  * unknown (`indeterminate`), as for any other answer that never came. Once the answer has come, reading its body gets
- * `bodyTimeoutMs` of its own, so a hash that arrives just before the deadline isn't lost while it is read.
+ * `bodyTimeoutMs` of its own, so a hash that arrives just before the deadline isn't lost while it is read. `headers`
+ * go with the post, besides its content type.
  */
 export async function sendMetaTransaction(
   wallet: MetaTransactionWallet,
@@ -126,7 +134,11 @@ export async function sendMetaTransaction(
   calldata: string,
   contract: ContractData,
   serverURL: string,
-  { postTimeoutMs, bodyTimeoutMs = RELAY_BODY_TIMEOUT_MS }: { postTimeoutMs?: number; bodyTimeoutMs?: number } = {}
+  {
+    postTimeoutMs,
+    bodyTimeoutMs = RELAY_BODY_TIMEOUT_MS,
+    headers
+  }: { postTimeoutMs?: number; bodyTimeoutMs?: number; headers?: Record<string, string> } = {}
 ): Promise<string> {
   if (!contract.address.trim()) {
     throw new MetaTransactionError(
@@ -177,7 +189,7 @@ export async function sendMetaTransaction(
     let response: Response
     try {
       response = await fetch(`${serverURL}/transactions`, {
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify({ transactionData: { from: account, params: [contract.address, txData] } }),
         method: 'POST',
         ...(controller ? { signal: controller.signal } : {})
@@ -198,16 +210,15 @@ export async function sendMetaTransaction(
       not_sent?: unknown
     } | null
     if (body?.ok === false || !response.ok) {
-      // Only the relayer's explicit `not_sent: true` says nothing went out. The same code answers a relayer that created
-      // no transaction and one that broadcast it, and an answer forwarded from an upstream relay never says either way.
       const notSent = body?.not_sent === true
       if (body?.message && body.code) {
+        if (notSent) throw new RelayRefusedError(body.message, body.code)
         const refused = new MetaTransactionError(body.message, body.code)
-        refused.indeterminate = !notSent
+        refused.indeterminate = true
         throw refused
       }
       const status = `HTTP Error. Status: ${response.status}.`
-      if (notSent) throw new MetaTransactionError(status, MetaTransactionErrorCode.UNKNOWN)
+      if (notSent) throw new RelayRefusedError(status, MetaTransactionErrorCode.UNKNOWN)
       throw new Error(status)
     }
     // Waiting on a missing hash would poll forever, and anything but 32 bytes names no transaction.

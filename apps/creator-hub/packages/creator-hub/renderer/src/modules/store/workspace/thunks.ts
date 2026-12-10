@@ -84,6 +84,17 @@ const installForcedSdkUpdate = async (path: string) => {
   }
 };
 
+const updateUnguardedProtocol = async (path: string) => {
+  try {
+    await npm.updateUnguardedProtocol(path);
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'workspace', event: 'protocol-update' },
+      extra: { path },
+    });
+  }
+};
+
 export const installProject = createAsyncThunk(
   'npm/install',
   async ({ path, packages }: { path: string; packages?: string[] }, { dispatch }) => {
@@ -96,7 +107,10 @@ export const installProject = createAsyncThunk(
       });
       throw error;
     }
-    if (!packages) await installForcedSdkUpdate(path);
+    if (!packages) {
+      await installForcedSdkUpdate(path);
+      await updateUnguardedProtocol(path);
+    }
     await npm.getContextFiles(path);
     await dispatch(fetchSdkCommandsVersion(path));
   },
@@ -125,6 +139,7 @@ export const updatePackages = createAsyncThunk(
     const latestPackages = Object.entries(project.dependencyAvailableUpdates).map(
       ([pkg, { latest }]) => `${pkg}@${latest}`,
     );
+    if (latestPackages.length === 0) return;
     await dispatch(installProject({ path: project.path, packages: latestPackages })).unwrap();
   },
 );
@@ -196,8 +211,12 @@ export const runProject = createAsyncThunk(
     let dependencyAvailableUpdates: DependencyState = {};
 
     try {
-      if (hasNodeModules) await installForcedSdkUpdate(project.path);
-      else await dispatch(installProject({ path: project.path })).unwrap();
+      if (hasNodeModules) {
+        await installForcedSdkUpdate(project.path);
+        await updateUnguardedProtocol(project.path);
+      } else {
+        await dispatch(installProject({ path: project.path })).unwrap();
+      }
       dependencyAvailableUpdates = await workspace.getOutdatedPackages(project.path);
     } catch (error) {
       console.warn(

@@ -371,6 +371,7 @@ async fn run(out: Out) -> anyhow::Result<()> {
     let room = Arc::new(room);
     out.send(json!({
         "type": "ready",
+        "roomSid": room.sid().await.to_string(),
         "roomMetadata": room.metadata(),
         "participantCount": participant_count(&room),
     }))
@@ -405,6 +406,9 @@ async fn run(out: Out) -> anyhow::Result<()> {
         let result: anyhow::Result<()> = async {
             match command.kind.as_str() {
                 "publishVideo" => {
+                    if video.is_some() {
+                        return Err(anyhow!("presentation video already published"));
+                    }
                     let (w, h) = (command.width.unwrap_or(0), command.height.unwrap_or(0));
                     video = Some(publish_video(&room, w, h).await?);
                     Ok(())

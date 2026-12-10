@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use bevy::{
     asset::io::memory::{Dir, MemoryAssetReader},
     ecs::component::Tick,
-    gltf::{Gltf, GltfMesh},
+    gltf::{Gltf, GltfMesh, GltfNode},
     platform::collections::HashSet,
     scene::{scene_spawner_system, ScenePlugin},
 };
@@ -42,6 +42,8 @@ pub(crate) fn test_app() -> (App, Entity) {
         .init_asset::<SceneMaterial>()
         .init_asset::<Gltf>()
         .init_asset::<GltfMesh>()
+        .init_asset::<GltfNode>()
+        .init_resource::<crate::update_world::gltf_container::SharedMeshes>()
         .init_resource::<AppConfig>()
         .init_resource::<InstantiationCharges>()
         .init_resource::<ProcessingDeadline>()

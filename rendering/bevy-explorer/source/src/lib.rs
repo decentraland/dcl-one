@@ -6,12 +6,13 @@ mod client_window_focus;
 mod commands;
 mod debug_panel;
 mod deep_link;
-mod ext;
 mod gpu_memory;
 mod memory;
 #[cfg(test)]
 mod memory_tests;
 pub mod perf;
+#[cfg(target_os = "linux")]
+mod wayland_clipboard;
 #[cfg(target_arch = "wasm32")]
 mod web;
 pub mod world_state;
@@ -50,14 +51,15 @@ use common::{
     inputs::InputMap,
     sets::SetupSets,
     structs::{
-        AppConfig, AvatarDynamicState, HeadSync, IVec2Arg, LandscapeDistance, PointAtSync,
-        PrimaryCamera, PrimaryCameraRes, PrimaryPlayerRes, SceneImposterBake, SceneLoadDistance,
-        ShowOutOfBounds, StartupScene, StartupScenes, Version, GROUND_RENDERLAYER,
+        AppConfig, AvatarDynamicState, ConfigValue, FogSetting, HeadSync, IVec2Arg,
+        LandscapeDistance, PointAtSync, PrimaryCamera, PrimaryCameraRes, PrimaryPlayerRes,
+        SceneImposterBake, SceneLoadDistance, ShowOutOfBounds, StartupScene, StartupScenes,
+        Version, GROUND_RENDERLAYER,
     },
     util::UtilsPlugin,
 };
 use comms::CommsPlugin;
-use console::{ConsolePlugin, DoAddConsoleCommand};
+use console::{AddDebugSection, ConsolePlugin, DebugSection, DoAddConsoleCommand};
 use image_processing::ImageProcessingPlugin;
 use imposters::DclImposterPlugin;
 use input_manager::InputManagerPlugin;
@@ -98,16 +100,14 @@ use visuals::VisualsPlugin;
 use wallet::WalletPlugin;
 use world_ui::WorldUiPlugin;
 
+use crate::commands::{
+    change_location, lock_preview, run_overrides, scene_distance, scene_threads, session_graphics,
+    set_fps, unlock_preview, ChangeLocationCommand, FpsCommand, LockPreviewCommand,
+    RunOverridesCommand, SceneDistanceCommand, SceneThreadsCommand, SessionGraphicsCommand,
+    UnlockPreviewCommand,
+};
 #[cfg(target_arch = "wasm32")]
 pub use crate::web::*;
-use crate::{
-    commands::{
-        change_location, lock_preview, scene_distance, scene_threads, session_graphics, set_fps,
-        unlock_preview, ChangeLocationCommand, FpsCommand, LockPreviewCommand,
-        SceneDistanceCommand, SceneThreadsCommand, SessionGraphicsCommand, UnlockPreviewCommand,
-    },
-    ext::ReplaceIfSome,
-};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(target_arch = "wasm32"))]
@@ -210,6 +210,50 @@ impl DecentralandAppConfig {
             .unwrap_or_else(|| self.app_config.home_realm())
     }
 
+    /// Whether the launch's realm waits for the player's word: the HUD's launch gate asks before
+    /// the engine enters a realm that is not Decentraland's or this deployment's own
+    /// ([`DecentralandArguments::realm_awaits_consent`]). Only where the react HUD runs: it is
+    /// what asks.
+    pub fn realm_awaits_consent(&self) -> bool {
+        cfg!(all(not(target_arch = "wasm32"), feature = "react-hud-cef"))
+            && self
+                .arguments
+                .realm_awaits_consent(common::trusted_realm::is_trusted_for_session)
+    }
+
+    /// The realm the engine starts on: [`Self::boot_server`], unless that one waits for consent.
+    /// Then it is the home realm, with the world held, and nothing is asked of the launch's realm
+    /// until the HUD travels there.
+    pub fn starting_realm(&self) -> String {
+        if self.realm_awaits_consent() {
+            self.app_config.home_realm()
+        } else {
+            self.boot_server()
+        }
+    }
+
+    /// The `--content-server` override for [`Self::starting_realm`]. None while the launch's realm
+    /// waits for consent: the override is that realm's, not the home realm's the engine starts on
+    /// ([`Self::held_content_server`]).
+    pub fn boot_content_server(&self) -> Option<String> {
+        if self.realm_awaits_consent() {
+            return None;
+        }
+        self.arguments.launch.content_server.clone()
+    }
+
+    /// The `--content-server` override of a launch whose realm waits for consent, with that
+    /// realm: the change that takes the player there applies it.
+    pub fn held_content_server(&self) -> Option<ipfs::HeldRealmContentServer> {
+        if !self.realm_awaits_consent() {
+            return None;
+        }
+        Some(ipfs::HeldRealmContentServer {
+            realm: self.boot_server(),
+            content_server: self.arguments.launch.content_server.clone()?,
+        })
+    }
+
     /// The parcel the player spawns at: an explicit --position, else the home parcel.
     /// Same contract as [`Self::boot_server`].
     pub fn boot_location(&self) -> IVec2 {
@@ -251,8 +295,13 @@ pub struct DecentralandArguments {
     /// Echo scene logs to the console
     #[arg(long = "scene_log_to_console", help_heading = DEBUG)]
     pub scene_log_to_console: bool,
+    /// Run every scene's javascript in V8 instead of the wasm container, where a debugger can
+    /// attach (`--inspect`). Needs a scene host built with `--features v8`
+    #[cfg(not(target_arch = "wasm32"))]
+    #[arg(long, help_heading = DEBUG)]
+    pub v8: bool,
     /// Pause that scene's js runtime until a debugger (e.g. chrome://inspect) attaches. Needs
-    /// `--features inspect`
+    /// `--v8`
     #[arg(long, value_name = "scene_hash", help_heading = DEBUG)]
     pub inspect: Option<String>,
     /// Target fps (default 60; 999 is Max; with vsync on, capped at the refresh rate). Also `/fps`
@@ -361,6 +410,28 @@ impl DecentralandArguments {
         self.testing || self.test_scenes.is_some()
     }
 
+    /// Whether this launch's realm must be confirmed by the player before the engine enters it:
+    /// an explicit realm (`--realm`, or a
+    /// `--deep-link`'s, which is how a link reaches a launch) that `trusted` does not vouch for.
+    /// The home realm is the player's own pin and is never asked about. Exempt, as local scene
+    /// development is there: `--preview` and `--editor`. Exempt because nobody could answer and
+    /// the realm comes from the same command line as the flag: `--autopilot`, test mode and a
+    /// launch without the react HUD (`--system-scene`). No link can set any of these
+    /// (`platform::deeplink::parse_place_link`). `--content-server` exempts nothing: it repoints
+    /// the realm's scene and asset fetches and says nothing about the realm, so the realm is held
+    /// like any other and the override waits with it (`ipfs::HeldRealmContentServer`).
+    pub fn realm_awaits_consent(&self, trusted: impl Fn(&str) -> bool) -> bool {
+        let Some(realm) = self.launch.realm.as_deref() else {
+            return false;
+        };
+        self.hud
+            && !self.test_mode()
+            && !self.launch.preview
+            && !self.client.editor
+            && !self.client.autopilot
+            && !trusted(realm)
+    }
+
     /// The super-user ui scene: `--system-scene` / `?systemScene=`, less the `none` opt-out.
     pub fn ui_scene(&self) -> Option<&str> {
         self.client
@@ -446,11 +517,19 @@ impl DecentralandApp {
             let welcome = !decentraland_app_config.app_config.terms_accepted()
                 && !decentraland_app_config.arguments.guest
                 && !autopilot;
-            if (server.is_none() || welcome) && !launch.preview {
+            // a realm that waits for the player's consent holds the world too, on the home realm
+            // (`starting_realm`): the page's launch gate asks, then travels to it or quits
+            let realm_held = decentraland_app_config.realm_awaits_consent();
+            if (server.is_none() || welcome || realm_held) && !launch.preview {
                 app.insert_resource(common::structs::WorldHold);
+            }
+            // its --content-server waits with it, for the change that takes the player there
+            if let Some(held) = decentraland_app_config.held_content_server() {
+                app.insert_resource(held);
             }
             app.add_plugins(react_hud_cef::ReactHudCefPlugin {
                 server,
+                realm_held,
                 position: launch.position.clone(),
                 guest: decentraland_app_config.arguments.guest,
                 debug_panel: decentraland_app_config.arguments.debug_panel,
@@ -463,7 +542,7 @@ impl DecentralandApp {
 
         info!("Bevy-Explorer version {}", version);
 
-        let boot_server = map_realm_name(&decentraland_app_config.boot_server());
+        let boot_server = map_realm_name(&decentraland_app_config.starting_realm());
         let boot_location = BootLocation {
             parcel: decentraland_app_config.boot_location(),
             explicit: decentraland_app_config.arguments.location().is_some(),
@@ -758,9 +837,7 @@ impl DecentralandApp {
             .add_plugins(ConsolePlugin {
                 add_bevy_console: true,
             })
-            .add_plugins(VisualsPlugin {
-                no_fog: decentraland_app_config.arguments.no_fog,
-            })
+            .add_plugins(VisualsPlugin)
             .add_plugins(WalletPlugin)
             .add_plugins(CommsPlugin)
             .add_plugins(SocialPlugin)
@@ -842,6 +919,11 @@ impl DecentralandApp {
         app.configure_sets(Startup, SetupSets::Init.before(SetupSets::Main));
         app.add_systems(Startup, setup.in_set(SetupSets::Init));
         app.add_systems(Startup, save_fresh_user_id);
+        #[cfg(target_os = "linux")]
+        app.add_plugins((
+            WaylandWindowPlugin,
+            wayland_clipboard::WaylandClipboardPlugin,
+        ));
 
         // Commands
         app.add_console_command::<ChangeLocationCommand, _>(change_location);
@@ -851,23 +933,45 @@ impl DecentralandApp {
         app.add_console_command::<SceneThreadsCommand, _>(scene_threads);
         app.add_console_command::<FpsCommand, _>(set_fps);
         app.add_console_command::<SessionGraphicsCommand, _>(session_graphics);
+        app.add_console_command::<RunOverridesCommand, _>(run_overrides);
+        app.add_debug_section(DebugSection {
+            title: "Run overrides",
+            query: "/run_overrides",
+            fields: &[("In force: field run (player)", "summary")],
+            actions: &[("Clear all", "/run_overrides clear all")],
+            inputs: &[],
+        });
         app.add_plugins(debug_panel::MemoryDebugPanelPlugin);
 
-        run_small_schedules_in_order(&mut app);
+        run_schedules_in_order(&mut app, InOrderSchedules::Small);
 
         app
     }
 }
 
-/// Runs the main schedules other than `PostUpdate` one system after another, on the thread that
-/// runs the schedule (the engine worker on the web). Most of their systems take microseconds, and
-/// handing each to a compute thread and waiting for it costs more than running it. `PostUpdate`
-/// stays multi-threaded: its systems (transform propagation, visibility) are large enough to gain
-/// from the compute threads.
-fn run_small_schedules_in_order(app: &mut App) {
+/// The schedules [`run_schedules_in_order`] runs one system after another.
+pub enum InOrderSchedules {
+    /// The main schedules other than `First` and `PostUpdate`: `PostUpdate`'s systems (transform
+    /// propagation, visibility) are large enough to gain from the compute threads.
+    Small,
+    /// Every main schedule, and the ones Bevy runs inside them (state transitions, the fixed
+    /// timestep, transform propagation): a server's systems are all small.
+    All,
+}
+
+/// Runs `schedules` one system after another, on the thread that runs the schedule (the engine
+/// worker on the web). Most of their systems take microseconds, and handing each to a compute
+/// thread and waiting for it costs more than running it. Called once the plugins are added, so
+/// each schedule exists with its systems.
+pub fn run_schedules_in_order(app: &mut App, schedules: InOrderSchedules) {
     use bevy::{
-        app::{RunFixedMainLoop, SpawnScene},
+        app::{
+            FixedFirst, FixedLast, FixedPostUpdate, FixedPreUpdate, FixedUpdate, RunFixedMainLoop,
+            SpawnScene,
+        },
         ecs::schedule::{ExecutorKind, Schedule},
+        state::state::StateTransition,
+        transform::plugins::PropagateTransforms,
     };
 
     let in_order = |schedule: &mut Schedule| {
@@ -878,11 +982,22 @@ fn run_small_schedules_in_order(app: &mut App) {
         .edit_schedule(Update, in_order)
         .edit_schedule(SpawnScene, in_order)
         .edit_schedule(Last, in_order);
+    if let InOrderSchedules::All = schedules {
+        app.edit_schedule(First, in_order)
+            .edit_schedule(StateTransition, in_order)
+            .edit_schedule(FixedFirst, in_order)
+            .edit_schedule(FixedPreUpdate, in_order)
+            .edit_schedule(FixedUpdate, in_order)
+            .edit_schedule(FixedPostUpdate, in_order)
+            .edit_schedule(FixedLast, in_order)
+            .edit_schedule(PostUpdate, in_order)
+            .edit_schedule(PropagateTransforms, in_order);
+    }
 }
 
 fn save_fresh_user_id(config: Res<AppConfig>) {
     if config.is_fresh_user_id {
-        platform::write_config_file(&*config);
+        config.save();
     }
 }
 
@@ -952,28 +1067,45 @@ fn update_app_config_from_arguments(
     base_app_config: &mut AppConfig,
     arguments: &DecentralandArguments,
 ) {
-    base_app_config
-        .graphics
-        .vsync
-        .replace_if_some(arguments.vsync);
-    base_app_config
-        .graphics
-        .fps_target
-        .replace_if_some(arguments.fps_target);
+    // these settings flags hold for this run only: the config file keeps the player's values
+    let flags = [
+        arguments.vsync.map(ConfigValue::Vsync),
+        arguments.fps_target.map(ConfigValue::FpsTarget),
+        arguments
+            .no_fog
+            .then_some(ConfigValue::Fog(FogSetting::Off)),
+        arguments.scene_threads.map(ConfigValue::SceneThreads),
+        arguments.scene_imposter_bake.map(ConfigValue::ImposterBake),
+        arguments
+            .scene_imposter_distances
+            .clone()
+            .map(|distances| ConfigValue::ImposterDistances(cover_imposter_mips(distances))),
+        arguments
+            .scene_imposter_multisample
+            .map(|on| ConfigValue::ImposterMultisample {
+                on,
+                amount: base_app_config.scene_imposter_multisample_amount,
+            }),
+        arguments
+            .sysinfo_visible
+            .then_some(ConfigValue::SysinfoVisible(true)),
+        arguments
+            .scene_log_to_console
+            .then_some(ConfigValue::SceneLogToConsole(true)),
+    ];
+    for value in flags.into_iter().flatten() {
+        base_app_config.override_for_run(value);
+    }
 
-    base_app_config
-        .scene_threads
-        .replace_if_some(arguments.scene_threads);
-    base_app_config
-        .scene_imposter_bake
-        .replace_if_some(arguments.scene_imposter_bake);
+    base_app_config.scene_imposter_distances = cover_imposter_mips(std::mem::take(
+        &mut base_app_config.scene_imposter_distances,
+    ));
+}
 
-    base_app_config
-        .scene_imposter_distances
-        .replace_if_some(arguments.scene_imposter_distances.clone());
-    base_app_config.scene_imposter_distances = base_app_config
-        .scene_imposter_distances
-        .iter()
+/// Each imposter distance at least as far as the diagonal of its level's tile.
+fn cover_imposter_mips(distances: Vec<f32>) -> Vec<f32> {
+    distances
+        .into_iter()
         .enumerate()
         .map(|(ix, d)| {
             let edge_distance = (1 << ix) as f32 * PARCEL_SIZE;
@@ -981,13 +1113,7 @@ fn update_app_config_from_arguments(
             // println!("[{ix}] -> {}", d.max(diagonal_distance));
             d.max(diagonal_distance)
         })
-        .collect();
-
-    base_app_config
-        .scene_imposter_multisample
-        .replace_if_some(arguments.scene_imposter_multisample);
-    base_app_config.sysinfo_visible |= arguments.sysinfo_visible;
-    base_app_config.scene_log_to_console |= arguments.scene_log_to_console;
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -996,7 +1122,7 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
     // count, not from what IO and async leave over (bevy assigns those first).
     let compute_threads = decentraland_app_config
         .arguments
-        .client
+        .launch
         .compute_threads
         .unwrap_or_else(|| (bevy::tasks::available_parallelism() / 2).clamp(2, 8));
     DefaultPlugins
@@ -1053,17 +1179,14 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
         })
         .set(
             bevy::gltf::GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .build()
         .add_before::<bevy::asset::AssetPlugin>(IpfsIoPlugin {
             preview: decentraland_app_config.arguments.launch.preview,
-            starting_realm: Some(map_realm_name(&decentraland_app_config.boot_server())),
-            content_server_override: decentraland_app_config
-                .arguments
-                .launch
-                .content_server
-                .clone(),
+            starting_realm: Some(map_realm_name(&decentraland_app_config.starting_realm())),
+            content_server_override: decentraland_app_config.boot_content_server(),
             num_slots: decentraland_app_config.app_config.max_concurrent_remotes,
         })
         .add_before::<IpfsIoPlugin>(NftReaderPlugin)
@@ -1114,7 +1237,8 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
         })
         .set(
             bevy::gltf::GltfPlugin::default()
-                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri)),
+                .with_uri_resolver(std::sync::Arc::new(ipfs::ipfs_path::resolve_content_uri))
+                .with_image_path(std::sync::Arc::new(ipfs::ipfs_path::gltf_image_path)),
         )
         .disable::<LogPlugin>()
         // `engine_run` sets the console panic hook itself and, with a benchmark stream, chains the
@@ -1122,12 +1246,8 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
         .disable::<bevy::app::PanicHandlerPlugin>()
         .add_before::<AssetPlugin>(IpfsIoPlugin {
             preview: decentraland_app_config.arguments.launch.preview,
-            starting_realm: Some(map_realm_name(&decentraland_app_config.boot_server())),
-            content_server_override: decentraland_app_config
-                .arguments
-                .launch
-                .content_server
-                .clone(),
+            starting_realm: Some(map_realm_name(&decentraland_app_config.starting_realm())),
+            content_server_override: decentraland_app_config.boot_content_server(),
             num_slots: decentraland_app_config.app_config.max_concurrent_remotes,
         })
         .add_before::<IpfsIoPlugin>(NftReaderPlugin)
@@ -1157,4 +1277,151 @@ pub fn version() -> String {
 
     #[cfg(debug_assertions)]
     "debug".to_string()
+}
+
+#[cfg(target_os = "linux")]
+struct WaylandWindowPlugin;
+
+#[cfg(target_os = "linux")]
+impl Plugin for WaylandWindowPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(PreUpdate, mark_wayland_window);
+    }
+}
+
+/// Marks the primary window with [`common::structs::WaylandWindow`] when winit created it on
+/// Wayland, and downgrades exclusive fullscreen to borderless fullscreen because Wayland has no
+/// exclusive fullscreen mode. Runs in [`PreUpdate`] so settings and input systems in [`Update`]
+/// see the marker on the first frame.
+#[cfg(target_os = "linux")]
+fn mark_wayland_window(
+    mut commands: Commands,
+    mut windows: Query<
+        (Entity, &mut Window, &bevy::window::RawHandleWrapper),
+        (
+            With<bevy::window::PrimaryWindow>,
+            Added<bevy::window::RawHandleWrapper>,
+        ),
+    >,
+) {
+    for (entity, mut window, handle) in &mut windows {
+        if matches!(
+            handle.get_display_handle(),
+            winit::raw_window_handle::RawDisplayHandle::Wayland(_)
+        ) {
+            commands
+                .entity(entity)
+                .insert(common::structs::WaylandWindow);
+            if matches!(window.mode, bevy::window::WindowMode::Fullscreen(..)) {
+                window.mode = bevy::window::WindowMode::BorderlessFullscreen(
+                    bevy::window::MonitorSelection::Current,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    /// A launch with the react HUD, as main.rs marks one without `--system-scene`.
+    fn hud_launch(flags: &[&str]) -> DecentralandArguments {
+        let mut arguments = DecentralandArguments::try_parse_from(
+            ["decentra-bevy"].into_iter().chain(flags.iter().copied()),
+        )
+        .unwrap();
+        arguments.hud = true;
+        arguments
+    }
+
+    #[test]
+    fn a_launch_realm_nothing_vouches_for_waits_for_the_player() {
+        let trusted = |realm: &str| realm != "https://realm.example";
+        assert!(hud_launch(&["--realm", "https://realm.example"]).realm_awaits_consent(trusted));
+        assert!(
+            hud_launch(&["--realm", "https://realm.example", "--position", "1,2"])
+                .realm_awaits_consent(trusted)
+        );
+        // a realm the rule trusts, and a launch that names none (the home realm is never asked about)
+        assert!(!hud_launch(&["--realm", "boedo.dcl.eth"]).realm_awaits_consent(trusted));
+        assert!(!hud_launch(&[]).realm_awaits_consent(|_| false));
+        assert!(!hud_launch(&["--position", "1,2"]).realm_awaits_consent(|_| false));
+    }
+
+    #[test]
+    fn a_content_server_override_does_not_let_the_realm_skip_the_question() {
+        let trusted = |realm: &str| realm != "https://realm.example";
+        let untrusted = hud_launch(&[
+            "--realm",
+            "https://realm.example",
+            "--content-server",
+            "http://127.0.0.1:5000",
+        ]);
+        assert!(untrusted.realm_awaits_consent(trusted));
+        // and it holds nothing by itself
+        let named = hud_launch(&[
+            "--realm",
+            "boedo.dcl.eth",
+            "--content-server",
+            "http://127.0.0.1:5000",
+        ]);
+        assert!(!named.realm_awaits_consent(trusted));
+        let home = hud_launch(&["--content-server", "http://127.0.0.1:5000"]);
+        assert!(!home.realm_awaits_consent(|_| false));
+    }
+
+    #[test]
+    fn local_development_and_runs_with_nobody_to_ask_are_not_held() {
+        let never = |_: &str| false;
+        for flag in ["--preview", "--editor", "--autopilot", "--testing"] {
+            let arguments = hud_launch(&["--realm", "https://realm.example", flag]);
+            assert!(!arguments.realm_awaits_consent(never), "{flag}");
+        }
+        // no react HUD (an explicit --system-scene): nothing could show the question
+        let mut no_hud = hud_launch(&["--realm", "https://realm.example"]);
+        no_hud.hud = false;
+        assert!(!no_hud.realm_awaits_consent(never));
+    }
+
+    #[test]
+    fn the_settings_flags_hold_for_the_run_and_are_never_saved() {
+        let player = AppConfig::default();
+        let arguments = DecentralandArguments::try_parse_from([
+            "decentra-bevy",
+            "--fps",
+            "1000",
+            "--vsync",
+            "false",
+            "--no_fog",
+            "--threads",
+            "9",
+            "--impost",
+            "50,60",
+            "--impost_multi",
+            "true",
+            "--bake",
+            "f",
+            "--sysinfo",
+            "--scene_log_to_console",
+        ])
+        .unwrap();
+        let mut config = player.clone();
+        update_app_config_from_arguments(&mut config, &arguments);
+
+        assert_eq!(config.graphics.fps_target, 1000);
+        assert!(!config.graphics.vsync);
+        assert_eq!(config.graphics.fog, FogSetting::Off);
+        assert_eq!(config.scene_threads, 9);
+        assert_eq!(config.scene_imposter_distances, vec![50.0, 60.0]);
+        assert!(config.scene_imposter_multisample);
+        assert!(config.scene_imposter_bake == SceneImposterBake::FullSpeed);
+        assert!(config.sysinfo_visible && config.scene_log_to_console);
+        assert_eq!(
+            serde_json::to_value(config.saved()).unwrap(),
+            serde_json::to_value(&player).unwrap()
+        );
+    }
 }

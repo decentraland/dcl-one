@@ -5,6 +5,8 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { docsUrl } from "@web-core/docs";
 
+import { readStoredReferrer, storeReferrer } from "@/core/lib/referrer";
+
 import { InvitePage } from "./InvitePage";
 import { referralUrl } from "./referral-url";
 
@@ -23,7 +25,7 @@ vi.mock("@/features/components/chrome/SitesLayout", () => ({
     return <>{children}</>;
   },
 }));
-vi.mock("@ui/wearable-preview/WearablePreview", () => ({
+vi.mock("@/features/wearable-preview/WearablePreview", () => ({
   default: ({ profile, controls }: { profile: string; controls?: boolean }) => (
     <canvas data-testid="avatar" data-profile={profile} data-controls={String(controls)} />
   ),
@@ -37,12 +39,14 @@ const ADDRESS = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01";
 
 // Loaded once up front, so a page that asks for the renderer gets it within a tick in every test.
 beforeAll(async () => {
-  await import("@ui/wearable-preview/WearablePreview");
+  await import("@/features/wearable-preview/WearablePreview");
 });
 
 afterEach(() => {
   cleanup();
   layout.mockReset();
+  window.sessionStorage.clear();
+  window.localStorage.clear();
 });
 
 const avatarSlots = (container: HTMLElement) =>
@@ -103,5 +107,26 @@ describe("when the invite page renders", () => {
       await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
       expect(avatarSlots(container)).toEqual([0, 0]);
     });
+
+    it("should not erase an earlier stored inviter", () => {
+      const earlier = "0x1111111111111111111111111111111111111111";
+      storeReferrer(earlier);
+      render(<InvitePage referrerName={null} referrerAddress={null} />);
+      expect(readStoredReferrer()).toBe(earlier);
+    });
+  });
+
+  it("should replace an earlier stored inviter when opening a valid invite page", () => {
+    const earlier = "0x1111111111111111111111111111111111111111";
+    storeReferrer(earlier);
+    render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} />);
+    expect(readStoredReferrer()).toBe(ADDRESS.toLowerCase());
+  });
+
+  it("should link straight to /download on desktop when directDownload is enabled", () => {
+    render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} directDownload />);
+    const expected = referralUrl(ADDRESS.toLowerCase(), { directDownload: true });
+    expect(screen.getByRole("link", { name: "JOIN NOW" }).getAttribute("href")).toBe(expected);
+    expect(screen.getByRole("link", { name: "JOIN FREE" }).getAttribute("href")).toBe(expected);
   });
 });

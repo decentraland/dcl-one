@@ -292,7 +292,7 @@ impl Signed {
         self.files.iter().map(|f| hash_bytes_v1(f)).collect()
     }
 
-    /// Deploys through a fresh deployer (its rate limiter is per instance).
+    /// Deploys through a fresh deployer that keeps its rate limit to itself.
     async fn deploy(
         &self,
         pool: &PgPool,
@@ -302,6 +302,7 @@ impl Signed {
         let mut uploads = vec![self.entity.clone()];
         uploads.extend(self.files.iter().cloned());
         WriteDeployer::with_partial_validation_for_tests(pool.clone(), storage.clone(), None)
+            .with_own_rate_limits_only()
             .with_forwarder(forward.cloned())
             .deploy_entity(uploads, &self.entity_id, self.chain.clone(), "LOCAL")
             .await
@@ -1329,11 +1330,11 @@ async fn a_late_finish_never_overwrites_a_newer_claim() {
         .deploy(&lab.pool, &lab.storage, Some(&lab.forwarder))
         .await
         .unwrap();
-    let first = lab.forwarder.claim().await.unwrap().unwrap();
+    let first = lab.forwarder.claim(None).await.unwrap().unwrap();
     assert_eq!(first.attempts, 1);
     // Its lease runs out while it still sends, and another worker claims it.
     lab.make_due(&signed.entity_id).await;
-    let second = lab.forwarder.claim().await.unwrap().unwrap();
+    let second = lab.forwarder.claim(None).await.unwrap().unwrap();
     assert_eq!((second.id, second.attempts), (first.id, 2));
 
     // The first worker's late outcome, or its release, is dropped.

@@ -24,6 +24,31 @@
     color: var(--dcl-neutrals-snow);
   }
 
+  /* Figma's filter-chip (Design System | Web): body/sm in text/primary-light on Transparencies/White 10, White 20
+     under the pointer, at radius/full with 4px, 8px and 12px of space (12px before the label, 8px after the close
+     icon, 4px around and between them). */
+  .filter {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+
+    height: auto;
+    padding: var(--dcl-space-4) var(--dcl-space-8) var(--dcl-space-4) var(--dcl-space-12);
+    gap: var(--dcl-space-4);
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-transparencies-white-10);
+    color: var(--dcl-text-primary);
+  }
+
+  .filter:hover {
+    background: var(--dcl-transparencies-white-20);
+  }
+
+  /* body/sm on the design's 20px line: the chip is 28px tall. */
+  .filter .label {
+    font: inherit;
+    line-height: 20px;
+    text-transform: none;
+  }
+
   /* a11y exception chip-selected-contrast (docs/ui-standards.md): snow on this orange is 2.62:1. */
   .selected {
     background: var(--dcl-brand-orange);
@@ -60,6 +85,13 @@
 
   /* The keyboard's focus: a ring in the chip's own text colour, so it shows on the light, the dark and the
      selected chip. */
+  .clearOnly {
+    border: none;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .clearOnly:focus-visible,
   .main:focus-visible,
   .clear:focus-visible {
     outline: 2px solid currentColor;

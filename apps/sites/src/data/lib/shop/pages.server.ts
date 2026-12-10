@@ -1,21 +1,25 @@
-// The /shop SSR loaders' server-only reads. Every read goes through ui3's ONE Shop client over the
+// The /shop SSR loaders' server-only reads. Every read goes through the shared Shop client over the
 // canonical /shop-api paths (SHOP_API_MODE=legacy sends them to the legacy aliases while a node has
 // not mounted /shop-api), unsigned: the server never reads anything on a visitor's behalf, so only
 // public catalogue answers are fetched and primed into the page's query cache. Each answer is primed
-// under the exact key the ui3 page asks for, so the first paint and hydration show it and the page's
+// under the exact key the Shop page asks for, so the first paint and hydration show it and the page's
 // own hooks keep it current (a money read such as a listing is refetched on mount, never trusted).
 
-import { createShopClient, hostApiOptions, type ShopClient } from "@ui/shop/api";
+import { createShopClient, type ShopClient } from "@shop/api/shop";
+import { fetchTransport } from "@web-core/auth/shopRequest";
 import { fetchCollection } from "@shop/discovery/api";
 import { fetchItemMeta, fetchPrimaryListingForItem, fetchTokenById, itemListingKey } from "@shop/detail/api";
 import { LAND_NETWORKS } from "@shop/land/contracts";
-import { itemIdFromTokenId } from "@ui/shop/detail/lib/token-id";
-import { routeSegment } from "@ui/shop/discovery/lib/routes";
+import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
+import { routeSegment } from "@shop/discovery/lib/routes";
 import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsPageIndex, itemsPageRequest, itemsQuery } from "@shop/discovery/lib/itemsGrid";
 import { readUrlFilters } from "@shop/discovery/lib/urlFilters";
 import { REMOTE_FLAG, remoteFlagOn } from "@shop/discovery/lib/rolloutFlags";
-import { RAIL_KEYS, readDeals, readListings, readTrending } from "@ui/shop/discovery/pages/overviewRails";
-import type { ShopPageId } from "@ui/shop/routes";
+import { RAIL_KEYS, readDeals, readListings, readTrending } from "@shop/discovery/overviewRails";
+import { CAMPAIGN_KEYS, readActiveCampaign, readCampaignItems, readCampaignRail } from "@shop/discovery/campaign";
+import type { ShopPageId } from "@shop/route-pages";
+import { SHOP_BASE } from "@shop/route-aliases";
+import type { Campaign } from "@catalyst-api/market/Campaign";
 
 import { catalystUrl, processEnv, publicPageUrl, type BaseEnv } from "../catalyst/bases";
 import { dappsFlagsAnswer, hasCachedDappsFlags, type DappsFlags, type DappsFlagsAnswer, type DappsFlagVariants } from "../feature-flags.server";
@@ -36,8 +40,11 @@ function shopTarget(env: BaseEnv) {
 /** The server's unsigned client for CATALYST_URL, rebuilt when the base or the mode changes. */
 export function serverShopClient(env: BaseEnv = processEnv(), fetchImpl?: typeof fetch): ShopClient {
   const { base, mode, key } = shopTarget(env);
-  if (fetchImpl) return createShopClient(hostApiOptions({ base, mode, signer: null, fetchImpl }));
-  if (!shared || shared.key !== key) shared = { key, client: createShopClient(hostApiOptions({ base, mode, signer: null })) };
+  if (fetchImpl || !shared || shared.key !== key) {
+    const client = createShopClient({ base, mode, signer: null, transport: fetchTransport(fetchImpl) });
+    if (fetchImpl) return client;
+    shared = { key, client };
+  }
   return shared.client;
 }
 
@@ -53,7 +60,8 @@ export type ShopLoadInput = {
   flagVariants?: DappsFlagVariants;
 };
 
-export type ShopPageLoad = { data: ShopPageData; status: number };
+/** `redirect`: where the document sends the visitor instead (the campaign page, with no campaign running). */
+export type ShopPageLoad = { data: ShopPageData; status: number; redirect?: string };
 
 function deadline(request: Request): AbortSignal {
   return AbortSignal.any([request.signal, AbortSignal.timeout(SHOP_SSR_READ_MS)]);
@@ -134,6 +142,18 @@ async function settle<T>(read: Promise<T>): Promise<{ ok: true; value: T } | { o
   } catch (error) {
     return { ok: false, error };
   }
+}
+
+/**
+ * `read` settled, or a failure once `budget` runs out: the document stops waiting for it there, while a shared read goes
+ * on for the documents after it.
+ */
+function settleWithin<T>(read: Promise<T>, budget: AbortSignal): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
+  if (budget.aborted) return Promise.resolve({ ok: false, error: budget.reason });
+  return Promise.race([
+    settle(read),
+    new Promise<{ ok: false; error: unknown }>((resolve) => budget.addEventListener("abort", () => resolve({ ok: false, error: budget.reason }), { once: true })),
+  ]);
 }
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
@@ -252,6 +272,39 @@ async function itemsPage(ctx: ReadCtx, client: ShopClient, env: BaseEnv): Promis
   return { queries: page.ok ? [[key, page.value.value, page.value.at]] : [], seo, status: 200 };
 }
 
+const CAMPAIGN_PAGES: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["overview", "event", "items"]);
+
+/**
+ * The active campaign under the page's key, and on the overview its rail, on the event page its single items. The rail
+ * or the items wait on the campaign, so both reads share one SSR budget: past it the document goes without them, and the
+ * browser reads them. `none`: the read answered that no campaign is running (never set by a failed read).
+ */
+async function campaignQueries(
+  ctx: ReadCtx,
+  client: ShopClient,
+  page: ShopPageId,
+  read: Promise<{ ok: true; value: { value: Campaign | null; at: number } } | { ok: false; error: unknown }>,
+  budget: AbortSignal,
+): Promise<{ queries: PrimedQuery[]; none: boolean }> {
+  const answer = await read;
+  // A failed read paints the Shop's own hero and no tab, as an answer already stale so the browser asks again once it
+  // hydrates. Not on the event page, which that "none" would send away: it waits for the browser's read instead.
+  if (!answer.ok) return { queries: page === "event" ? [] : [[CAMPAIGN_KEYS.active, null, 0]], none: false };
+  const { value: campaign, at } = answer.value;
+  const queries: PrimedQuery[] = [[CAMPAIGN_KEYS.active, campaign, at]];
+  if (!campaign) return { queries, none: true };
+  const opts = (signal: AbortSignal) => ({ client, creatorSales: () => ctx.creatorSales, signal });
+  const key = `${campaign.id}|${campaign.updatedAt}`;
+  if (page === "overview") {
+    const rail = await settleWithin(publicRead(ctx, `shop-campaign-rail|${key}`, (signal) => readCampaignRail(campaign, opts(signal))), budget);
+    if (rail.ok) queries.push([CAMPAIGN_KEYS.rail(campaign), rail.value.value, rail.value.at]);
+  } else if (page === "event") {
+    const items = await settleWithin(publicRead(ctx, `shop-campaign-items|${key}`, (signal) => readCampaignItems(campaign, opts(signal))), budget);
+    if (items.ok) queries.push([CAMPAIGN_KEYS.items(campaign), items.value.value, items.value.at]);
+  }
+  return { queries, none: false };
+}
+
 /** Statuses whose response has no body (a Response built with one throws). */
 const NULL_BODY: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -295,6 +348,20 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     shareTarget: input.client || coldDetail ? null : shopTarget(env).key,
     get creatorSales() { return creatorSales; },
   };
+  // The overview and event pages draw the campaign's banner and items, and the collectibles grid sits beside its tab,
+  // so their first paint shows the campaign as it stands, never a default the client's answer then replaces. Item,
+  // private and Marketplace pages keep their reads as they are; their tab arrives with the page's own read.
+  // Started beside the page's own reads, so the document waits for the slower of the two rather than for both in turn;
+  // the campaign and its rail or items, read one after the other, keep to one read's budget between them.
+  const campaignReads: Promise<{ queries: PrimedQuery[]; none: boolean }> = CAMPAIGN_PAGES.has(page)
+    ? campaignQueries(
+        ctx,
+        client,
+        page,
+        settle(publicRead(ctx, "shop-campaign", (signal) => readActiveCampaign({ client, creatorSales: () => ctx.creatorSales, signal }))),
+        deadline(request),
+      )
+    : Promise.resolve({ queries: [], none: false });
   let collected: Collected;
   switch (page) {
     case "itemDetail":
@@ -316,11 +383,16 @@ export async function loadShopPage(page: ShopPageId, input: ShopLoadInput): Prom
     default:
       collected = { queries: [], seo: defaultShopSeo(page, publicPageUrl(request, pathname, env)), status: 200 };
   }
+  const campaign = await campaignReads;
   const answer = await ready;
   const featureFlags = answer.flags;
   const featureFlagVariants = Object.keys(answer.variants).length > 0 ? answer.variants : undefined;
+  // The campaign page without a campaign running goes to the collectibles from the server, as the page would once
+  // hydrated. Only on an answer that none runs: after a failed read the browser reads it again.
+  const noCampaign = page === "event" && campaign.none;
   return {
-    data: { page, seo: collected.seo, queries: collected.queries, featureFlags, ...(featureFlagVariants ? { featureFlagVariants } : {}) },
+    data: { page, seo: collected.seo, queries: [...collected.queries, ...campaign.queries], featureFlags, ...(featureFlagVariants ? { featureFlagVariants } : {}) },
     status: collected.status,
+    ...(noCampaign ? { redirect: `${SHOP_BASE}/items` } : {}),
   };
 }

@@ -34,12 +34,10 @@ The rest of `apps/bevy-explorer/src/play` adapts `source/react-web/src` with the
 - `main.tsx` → `mount.tsx` (`mountPlayApp`), `shell/main.ts` → `shell/mount.ts` (`mountPlayShell`).
 - Same-origin paths resolve against `/play/`: `lib/engineLaunch.ts` (the engine artifact under
   `/play/engine`), `lib/systemScene.ts` (no `sdk-commands` live preview), `lib/publicUrl.ts`
-  (`apps/ui3/public/play`).
+  (`apps/sites/public/play`).
 - Off `decentraland.org`, service URLs come from the gateway's prefix table (`lib/baseDomain.ts`);
   `?baseDomain=decentraland.org` selects the Foundation deployments.
-- `lib/editorEmbed.ts`: the Creator Hub editor frames `/play/` with its trusted scene, the session
-  fragment becomes the sandbox channel suffix, the engine runs with `editor`, and no bridge is
-  reported. The shell mounts its app once per document.
+- The shell mounts its app once per document.
 - The native CEF HUD and its SDK bridge receive gateway service URLs from the desktop engine.
   CEF routes eligible snapshot images when displaying profiles and notifications (`@hud-host`'s
   `nativeProfileImage`, `react-web/src/host.ts`). Sites uses its web service configuration and the
@@ -113,11 +111,15 @@ revision in the task report; a matching fingerprint alone does not establish acc
 
 ## Benchmark
 
-A pull request that changes the explorer's web app is measured against main in Chrome on the laptop fleet:
-`.github/workflows/bevy-explorer-benchmark.yml` takes both web apps (`bevy-explorer-web-<sha>`) and
-the `benchmark` runner (`source/local-harness/benchmark`, `bevy-explorer-benchmark-<os>-<arch>-<sha>`)
-from CI's artifacts and writes the report into the pull request's CI status comment. How a run
-starts, how to read the report and how to set up a laptop: [Benchmark](docs/guidelines/benchmark.md).
+With `BEVY_PERF_REMOTE_ENABLED=true`, a successful web build for an open same-repository PR
+that has the `performance-suite` label automatically queues a comparison. The label is
+temporary: the benchmark is meant for every Explorer PR once the laptops can take them.
+A GitHub-hosted job rechecks the full PR head SHA, the label and the web
+artifact ID before `dcl-perf-dispatch` requests a benchmark in `decentraland/performance-testing`.
+That repository runs Chrome on its laptops, compares the PR build with main and updates the
+existing PR CI comment. With the flag unset or false, dcl-one sends no benchmark requests.
+For setup, manual private runs, local CLI usage and report interpretation, see the
+[benchmark guide](docs/guidelines/benchmark.md).
 
 ## Authenticated login events
 

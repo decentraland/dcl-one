@@ -502,8 +502,8 @@ no snapshot in either tree:
 - Upstream: `Date.now()` taken before the stream opens (`logic/snapshots/component.ts:39`).
 - dcl-one:
   - the start of the oldest open transaction, capped at `now()` (`snapshot_gen.rs`, `read_horizon_ms`);
-  - a deleter repair that superseded rows of a window sets `outdated` on its row and leaves this value
-    as it was; the next pass regenerates the window.
+  - a deleter drain chunk that superseded rows of a window sets `outdated` on its row and leaves this
+    value as it was; the next pass regenerates the window.
 
 **`hash`**:
 
@@ -702,6 +702,18 @@ Upstream: `decentraland/catalyst:src/controllers/handlers/get-entity-thumbnail-h
   (lookup is case-insensitive).
 - `emission` is optional.
 - No auth.
+- The same handler answers at `/lambdas/collections/standard/erc721/:chainId/:contract/:option/:emission?`,
+  the base URI a standard collection stores on chain:
+  - Upstream: the peer's gateway proxies that path to `/queries/erc721/`
+    (`decentraland/catalyst-owner@1866250d:local/nginx/include/lambdas.conf`). On the production
+    peer both paths answer the same status, body and headers, including the content CORS
+    (`access-control-allow-origin: *`, `access-control-expose-headers: *`,
+    `x-content-type-options: nosniff`) and no `cache-control`, for a deployed item, an unknown
+    contract (404), a non-numeric or unknown chain id (400) and a contract that is not an address
+    (404).
+  - dcl-one: content's router mounts both forms beside `/lambdas/collections/contents/*`
+    (`services/catalyst/content/src/lib.rs` `build_router`), and `routing::content_cors` gives the
+    prefix the content CORS. MATCH.
 
 ### Responses
 
@@ -899,9 +911,9 @@ catalyst list and its `/about` is healthy.
 12. **CS-12 · `/snapshots` · `generationTimestamp` 0 and empty `hash`.** Status: MATCH, no work.
     - Upstream: lists only stored snapshots, each with the real generation time
       (`decentraland/catalyst:src/logic/snapshots/component.ts:39,126-133`).
-    - dcl-one: rows without a hash are left out; the deleter repair marks a window with
+    - dcl-one: rows without a hash are left out; a deleter drain chunk marks a window with
       `content.snapshots.outdated` (step `0026_content_snapshots_outdated`) and keeps its generation time
-      (`services/catalyst/content/src/snapshot_gen.rs`, `content/src/sync/repository.rs`), pinned in
+      (`services/catalyst/content/src/snapshot_gen.rs`, `content/src/sync/deleter_drain.rs`), pinned in
       `tests/snapshot_generation.rs`.
     - Severity: none (closed).
 

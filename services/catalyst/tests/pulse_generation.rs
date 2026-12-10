@@ -4,6 +4,7 @@
 mod auth;
 use crate::db;
 use crate::gate;
+use crate::lost_commit;
 use catalyst::comms::interfaces::PulseGeneration;
 
 #[cfg(unix)]
@@ -203,7 +204,10 @@ async fn generation_is_exclusive_monotonic_and_does_not_persist_assignments() {
     let stored: (i64, String) = sqlx::query_as("SELECT epoch,source_incarnation::text FROM social.pulse_authority_generation WHERE deployment_audience='generation-test'").fetch_one(&db.pool).await.unwrap();
     assert_eq!(
         stored,
-        (binding.epoch as i64, binding.source_incarnation.clone())
+        (
+            i64::try_from(binding.epoch).unwrap(),
+            binding.source_incarnation.clone()
+        )
     );
     let assignments: i64 =
         sqlx::query_scalar("SELECT count(*) FROM social.archipelago_v4_assignments")
@@ -262,9 +266,6 @@ async fn held_generation_connection_loss_revokes_local_capability_before_reuse()
     db.teardown().await;
 }
 
-#[path = "support/lost_commit.rs"]
-mod lost_commit;
-
 #[tokio::test]
 async fn lost_generation_commit_ack_never_publishes_a_capability_and_fresh_acquisition_rotates() {
     gate::required_database_in_ci();
@@ -293,7 +294,7 @@ async fn lost_generation_commit_ack_never_publishes_a_capability_and_fresh_acqui
     )
     .await
     .unwrap();
-    assert!(successor.binding().epoch > stored.0 as u64);
+    assert!(successor.binding().epoch > u64::try_from(stored.0).unwrap());
     assert_ne!(successor.binding().source_incarnation, stored.1);
     successor.close().await;
     drop(successor);
@@ -461,7 +462,7 @@ mod room_authority {
         }
     }
     fn request(source: &str) -> Request<Body> {
-        let now = chrono::Utc::now().timestamp() as u64;
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
         let claims = serde_json::json!({"iss":"key", "sub":format!("0x{}", "11".repeat(20)), "exp":now+60, "video":{"room":"scene-room","roomJoin":true,"canPublishData":true}});
         let hp = format!(
             "{}.{}",
@@ -907,10 +908,82 @@ async fn current_view_retains_exact_predecessor_until_reseed_and_reclaims_absent
     let absent_row: (String, i64) = sqlx::query_as("SELECT owner_session,owner_epoch FROM social.archipelago_v4_assignments WHERE deployment_audience=$1 AND owner_address=$2 AND lane_key='realm'").bind(audience).bind(&absent.wallet).fetch_one(&db.pool).await.unwrap();
     assert_eq!(
         absent_row,
-        (absent.session, absent_fence.owner_epoch as i64),
+        (
+            absent.session,
+            i64::try_from(absent_fence.owner_epoch).unwrap()
+        ),
         "retiring its slot does not mutate the existing SQL row"
     );
     current.close().await;
     drop((first, current, fence));
     db.teardown().await;
+}
+
+/// Two deployments on one database with the same audience hold different
+/// locks, as their fleet jobs do; within one namespace the lease is exclusive.
+#[tokio::test]
+async fn generation_lease_is_taken_in_the_deployment_lease_namespace() {
+    gate::required_database_in_ci();
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let settings = |namespace: &str| catalyst::jobs::LeaseSettings {
+        namespace: namespace.into(),
+        ..Default::default()
+    };
+    let acquire = |namespace: &'static str| {
+        catalyst::pulse_generation::HeldPulseGeneration::acquire_with(
+            db.pool.clone(),
+            "namespace-test".into(),
+            settings(namespace),
+        )
+    };
+    let blue = acquire("blue").await.unwrap();
+    assert!(acquire("blue").await.is_err(), "one holder in a namespace");
+    let green = acquire("green").await.unwrap();
+    assert!(
+        green.binding().epoch > blue.binding().epoch,
+        "the row's epoch still orders the two"
+    );
+    blue.close().await;
+    green.close().await;
+}
+
+#[test]
+fn pulse_reads_the_lease_settings_of_the_deployment_from_its_environment() {
+    use catalyst::pulse_generation::lease_settings;
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        }
+    };
+    let defaults = lease_settings(env(&[])).unwrap();
+    assert_eq!(defaults.namespace, "catalyst");
+    assert_eq!(defaults.keepalive, std::time::Duration::from_secs(5));
+    assert_eq!(defaults.poll, std::time::Duration::from_secs(15));
+    let blank = lease_settings(env(&[
+        ("JOB_LEASE_NAMESPACE", " "),
+        ("JOB_LEASE_POLL_MS", ""),
+    ]));
+    assert_eq!(blank.unwrap().namespace, "catalyst");
+    let set = lease_settings(env(&[
+        ("JOB_LEASE_NAMESPACE", "blue"),
+        ("JOB_LEASE_KEEPALIVE_MS", "3000"),
+        ("JOB_LEASE_POLL_MS", "6000"),
+    ]))
+    .unwrap();
+    assert_eq!(set.namespace, "blue");
+    assert_eq!(set.keepalive, std::time::Duration::from_secs(3));
+    assert_eq!(set.poll, std::time::Duration::from_secs(6));
+    for refused in [
+        &[("JOB_LEASE_KEEPALIVE_MS", "500")][..],
+        &[("JOB_LEASE_KEEPALIVE_MS", "fast")][..],
+        &[("JOB_LEASE_POLL_MS", "1000")][..],
+    ] {
+        let refused: &'static [(&str, &str)] = refused;
+        assert!(lease_settings(env(refused)).is_err(), "{refused:?}");
+    }
 }

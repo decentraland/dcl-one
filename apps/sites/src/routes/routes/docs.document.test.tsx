@@ -22,7 +22,7 @@ afterAll(() => {
 });
 
 /**
- * The pipeline `react-router-serve` runs (`createRequestHandler`) over the real entry, root and docs
+ * The pipeline the Sites server runs (`createRequestHandler`) over the real entry, root and docs
  * modules. Unmarked, the same docs page is mounted without its middleware, as a private page.
  */
 function app(marked: boolean) {

@@ -37,7 +37,12 @@ vi.mock('@/data/lib/creators/linkedContract', async importOriginal => ({
   checkLinkedContract: vi.fn(async () => 'ok' as const)
 }))
 
-import { fetchAllLinkedCollectionItems, fetchItemCurations, fetchLinkedCollectionItems } from '@/data/lib/creators/builder'
+import {
+  BuilderServerError,
+  fetchAllLinkedCollectionItems,
+  fetchItemCurations,
+  fetchLinkedCollectionItems
+} from '@/data/lib/creators/builder'
 import { relinkCollection } from '@/data/lib/creators/relinkCollection'
 import { captureError } from '@/data/lib/creators/monitoring'
 
@@ -259,6 +264,19 @@ describe('LinkedCollectionView', () => {
     expect(await rows()).toHaveLength(1)
   })
 
+  it("should say the node's own reason for a listing it refused at one of its bounds", async () => {
+    setup({ page: [item('1')] })
+    const reason = 'Too many requests, try again in a minute'
+    vi.mocked(fetchLinkedCollectionItems).mockRejectedValue(
+      new BuilderServerError(reason, 429, {}, { reason, retryAfterSecs: 42 })
+    )
+    renderView()
+
+    expect(await screen.findByTestId('linked-items-error')).toHaveTextContent(
+      /Too many requests, try again in a minuteTry again$/
+    )
+  })
+
   it('keeps Publish available when counting what is left to publish fails', async () => {
     setup({ page: [item('1')] })
     const list = vi.mocked(fetchLinkedCollectionItems).getMockImplementation()!
@@ -378,7 +396,8 @@ describe('LinkedCollectionView', () => {
       expect(run.deps().isCancelled?.()).toBe(true)
 
       run.fail(new RelinkCancelledError())
-      await waitFor(() => expect(screen.getByTestId('edit-contract-submit')).toBeEnabled())
+      // The form the cancel brought back checks its contract again, after the fields' one-second pause.
+      await waitFor(() => expect(screen.getByTestId('edit-contract-submit')).toBeEnabled(), { timeout: 3000 })
       expect(screen.queryByTestId('edit-contract-error')).not.toBeInTheDocument()
     })
 

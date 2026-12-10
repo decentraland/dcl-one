@@ -63,7 +63,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "AUTHORITATIVE_SERVER_ADDRESS",
-        "the authoritative scene host's wallet, admitted as a scene listener (written by catalyst secrets init); a malformed value fails startup",
+        "authoritative scene host wallet (catalyst secrets init writes one); Pulse alone accepts a comma-separated list here. Each listed wallet can exceed the parcel budget on authenticated listener handshakes and updates for encoded AoIs up to 4096 bytes. The same wallets are the only signers of scene-listener grants; a malformed value fails startup",
     ),
     (
         "PULSE_BANS_URL",
@@ -112,11 +112,11 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_SCENE_LISTENER_MAX_PARCELS",
-        "scene-listener AoI budget in parcels: sum of rect areas over every announced realm plus 4 per realm (default 4096)",
+        "scene-listener AoI budget in parcels, except for a listener admitted by a grant: that listener is bounded by its grant's area, which only the multiplayer controller's MULTIPLAYER_MAX_SCENE_PARCELS limits below the map, and like the authoritative host it is priced only past a 4096-byte encoded AoI. A priced AoI counts the sum of rect areas over every announced realm plus 4 per realm (default 4096)",
     ),
     (
         "PULSE_SCENE_LISTENER_WALLETS",
-        "comma-separated wallets allowed to open a scene listener, in addition to AUTHORITATIVE_SERVER_ADDRESS; with neither set every listener handshake is refused",
+        "comma-separated wallets allowed to open a scene listener, in addition to AUTHORITATIVE_SERVER_ADDRESS; any other listener needs a grant signed by AUTHORITATIVE_SERVER_ADDRESS, and with neither set every listener handshake is refused",
     ),
     (
         "PULSE_IP_LIMITER_ENABLED",
@@ -225,7 +225,15 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "PULSE_REPLAY_STATE_PATH",
-        "durable consumed-handshake journal; startup fails closed if it cannot be opened or parsed (default data/pulse-replay.tsv)",
+        "standalone durable consumed-handshake journal, created with its directory on first start; startup fails closed if it cannot be opened or parsed; excludes PULSE_REPLAY_STATE_DIR (default data/pulse-replay.tsv)",
+    ),
+    (
+        "PULSE_REPLAY_STATE_DIR",
+        "absolute path of the retained replay-state directory, which holds the journal (journal.tsv) and its lock and compaction siblings; replaces PULSE_REPLAY_STATE_PATH, which must then be unset; the directory and a journal with its floor record must already exist, otherwise startup fails and nothing is admitted (default unset)",
+    ),
+    (
+        "PULSE_REPLAY_STATE_INITIALIZE",
+        "true creates a missing journal in PULSE_REPLAY_STATE_DIR with a floor two freshness windows past the wall clock, refusing every handshake until the clock passes it; an existing journal is opened unchanged; only with the previous writer stopped; set it for one start only (default false)",
     ),
     (
         "PULSE_REPLAY_ENTRIES_PER_SOURCE",
@@ -359,16 +367,22 @@ pub async fn run_from_env_with_generation_until(
     server.max_admitted_connections = options.max_peers;
     let tick_ms = u64::from(server.simulation.base_tick_ms);
     server.ban_snapshots = Some(ban_poller.spawn());
-    let replay_state_path = std::env::var("PULSE_REPLAY_STATE_PATH")
-        .unwrap_or_else(|_| DEFAULT_REPLAY_STATE_PATH.to_string());
-    server.replay_policy = HandshakeReplayPolicy::durable(
-        true,
-        MAX_TIMESTAMP_SKEW_MS,
-        ENET_CAPACITY + WT_CAPACITY,
-        &replay_state_path,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .map_err(|_| anyhow::anyhow!("cannot open the Pulse replay journal"))?;
+    let replay_state = replay_state_from(
+        env_value(
+            "PULSE_REPLAY_STATE_PATH",
+            std::env::var("PULSE_REPLAY_STATE_PATH"),
+        )?,
+        env_value(
+            "PULSE_REPLAY_STATE_DIR",
+            std::env::var("PULSE_REPLAY_STATE_DIR"),
+        )?,
+        env_value(
+            "PULSE_REPLAY_STATE_INITIALIZE",
+            std::env::var("PULSE_REPLAY_STATE_INITIALIZE"),
+        )?,
+    )?;
+    server.replay_policy =
+        open_replay_policy(&replay_state, chrono::Utc::now().timestamp_millis())?;
     server.replay_policy.set_max_entries_per_source(env_or(
         "PULSE_REPLAY_ENTRIES_PER_SOURCE",
         DEFAULT_REPLAY_ENTRIES_PER_SOURCE,
@@ -442,6 +456,82 @@ pub async fn run_from_env_with_generation_until(
         publisher.shutdown().await;
     }
     result
+}
+
+/// Where the consumed-handshake journal lives.
+#[derive(Debug, PartialEq, Eq)]
+enum ReplayState {
+    /// `PULSE_REPLAY_STATE_PATH`, or its default: a file created with its directory on first start.
+    Standalone(std::path::PathBuf),
+    /// `PULSE_REPLAY_STATE_DIR`: an existing retained directory whose journal must already exist,
+    /// unless `initialize` (`PULSE_REPLAY_STATE_INITIALIZE`) asks to create a missing one.
+    Retained {
+        dir: std::path::PathBuf,
+        initialize: bool,
+    },
+}
+
+/// Unset and blank mean unset. The two placements exclude each other, so an operator moving to
+/// the retained directory cannot leave the journal silently on the old path, and initialization
+/// applies to the retained directory only.
+fn replay_state_from(
+    path: Option<String>,
+    dir: Option<String>,
+    initialize: Option<String>,
+) -> anyhow::Result<ReplayState> {
+    let path = path.filter(|value| !value.trim().is_empty());
+    let dir = dir.filter(|value| !value.trim().is_empty());
+    let initialize = parse_bool("PULSE_REPLAY_STATE_INITIALIZE", initialize)?;
+    match (path, dir) {
+        (Some(_), Some(_)) => anyhow::bail!(
+            "PULSE_REPLAY_STATE_PATH and PULSE_REPLAY_STATE_DIR are both set; set only one"
+        ),
+        (None, Some(dir)) => {
+            let dir = std::path::PathBuf::from(dir);
+            anyhow::ensure!(
+                dir.is_absolute(),
+                "PULSE_REPLAY_STATE_DIR `{}`: must be an absolute path",
+                dir.display()
+            );
+            Ok(ReplayState::Retained { dir, initialize })
+        }
+        (path, None) => {
+            anyhow::ensure!(
+                !initialize,
+                "PULSE_REPLAY_STATE_INITIALIZE applies only to PULSE_REPLAY_STATE_DIR"
+            );
+            Ok(ReplayState::Standalone(
+                path.unwrap_or_else(|| DEFAULT_REPLAY_STATE_PATH.to_string())
+                    .into(),
+            ))
+        }
+    }
+}
+
+/// The durable replay policy over `state`; any failure, including unverified continuity of a
+/// retained journal, refuses startup, so nothing is admitted.
+fn open_replay_policy(state: &ReplayState, now_ms: i64) -> anyhow::Result<HandshakeReplayPolicy> {
+    let capacity = ENET_CAPACITY + WT_CAPACITY;
+    match state {
+        ReplayState::Standalone(path) => {
+            HandshakeReplayPolicy::durable(true, MAX_TIMESTAMP_SKEW_MS, capacity, path, now_ms)
+                .map_err(|error| anyhow::anyhow!("cannot open the Pulse replay journal: {error}"))
+        }
+        ReplayState::Retained { dir, initialize } => HandshakeReplayPolicy::retained(
+            true,
+            MAX_TIMESTAMP_SKEW_MS,
+            capacity,
+            dir,
+            *initialize,
+            now_ms,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "cannot open the retained Pulse replay journal in `{}`: {error}; admission stays closed until the journal is restored or initialized",
+                dir.display()
+            )
+        }),
+    }
 }
 
 struct StartupOptions {
@@ -543,49 +633,41 @@ fn limiter_options_from_lookup(
     })
 }
 
-/// The scene-listener wallets: `PULSE_SCENE_LISTENER_WALLETS` plus the
-/// authoritative server's address; empty refuses every listener.
-fn scene_listener_wallets_from(
+fn listener_wallets_from(
     env: &dyn Fn(&str) -> Option<String>,
+    key: &str,
 ) -> anyhow::Result<std::collections::HashSet<String>> {
     let mut wallets = std::collections::HashSet::new();
-    for key in [
-        "PULSE_SCENE_LISTENER_WALLETS",
-        "AUTHORITATIVE_SERVER_ADDRESS",
-    ] {
-        for wallet in env(key)
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|wallet| !wallet.is_empty())
-        {
-            let address = crate::Address::parse(wallet)
-                .map_err(|e| anyhow::anyhow!("{key} must list wallet addresses: {e}"))?;
-            wallets.insert(address.as_str().to_owned());
-        }
+    for wallet in env(key)
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let address = crate::Address::parse(wallet)
+            .map_err(|e| anyhow::anyhow!("{key} must list wallet addresses: {e}"))?;
+        wallets.insert(address.as_str().to_owned());
     }
     Ok(wallets)
 }
 
-/// The listener allow-list Pulse starts with; warns when it refuses every listener.
-fn scene_listener_allow_list(
+/// The scene-listener allow-list, exempt hosts and grant signers `run_from_env` gives the server.
+pub(crate) fn apply_scene_listener_env(
+    server: &mut PulseServer,
     env: &dyn Fn(&str) -> Option<String>,
-) -> anyhow::Result<std::collections::HashSet<String>> {
-    let listeners = scene_listener_wallets_from(env)?;
+) -> anyhow::Result<()> {
+    let hosts = listener_wallets_from(env, "AUTHORITATIVE_SERVER_ADDRESS")?;
+    let mut listeners = listener_wallets_from(env, "PULSE_SCENE_LISTENER_WALLETS")?;
+    listeners.extend(hosts.iter().cloned());
     if listeners.is_empty() {
         tracing::warn!(
             "PULSE_SCENE_LISTENER_WALLETS and AUTHORITATIVE_SERVER_ADDRESS are unset; scene listeners are refused"
         );
     }
-    Ok(listeners)
-}
-
-/// The scene-listener allow-list `run_from_env` gives the server.
-pub(crate) fn apply_scene_listener_env(
-    server: &mut PulseServer,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> anyhow::Result<()> {
-    server.scene_listener_wallets = Some(scene_listener_allow_list(env)?);
+    server.scene_listener_wallets = Some(listeners);
+    // the host key also signs scene-listener grants
+    server.scene_listener_grant_signers.clone_from(&hosts);
+    server.authoritative_listener_wallets = hosts;
     Ok(())
 }
 
@@ -1206,6 +1288,12 @@ mod tests {
             ("PULSE_NATS_URL", "unset".to_string()),
             ("NATS_URL", "unset".to_string()),
             (
+                "PULSE_REPLAY_STATE_PATH",
+                DEFAULT_REPLAY_STATE_PATH.to_string(),
+            ),
+            ("PULSE_REPLAY_STATE_DIR", "unset".to_string()),
+            ("PULSE_REPLAY_STATE_INITIALIZE", false.to_string()),
+            (
                 "PULSE_WT_MAX_DATAGRAM_BYTES",
                 DEFAULT_MAX_DATAGRAM_BYTES.to_string(),
             ),
@@ -1271,30 +1359,57 @@ mod tests {
                     .map(|(_, v)| v.to_string())
             }
         };
-        let none = scene_listener_allow_list(&lookup(vec![])).unwrap();
+        let allowed = |pairs| -> anyhow::Result<_> {
+            let mut srv = PulseServer::new();
+            apply_scene_listener_env(&mut srv, &lookup(pairs))?;
+            Ok(srv.scene_listener_wallets.unwrap())
+        };
+        let none = allowed(vec![]).unwrap();
         assert!(
             none.is_empty(),
             "no configured wallet refuses every listener"
         );
-        let host_only =
-            scene_listener_wallets_from(&lookup(vec![("AUTHORITATIVE_SERVER_ADDRESS", host)]))
-                .unwrap();
+        let host_only = allowed(vec![("AUTHORITATIVE_SERVER_ADDRESS", host)]).unwrap();
         assert_eq!(host_only.len(), 1);
         assert!(host_only.contains(&host.to_ascii_lowercase()));
-        let both = scene_listener_wallets_from(&lookup(vec![
+        let both = allowed(vec![
             ("PULSE_SCENE_LISTENER_WALLETS", extra),
             ("AUTHORITATIVE_SERVER_ADDRESS", host),
-        ]))
+        ])
         .unwrap();
         assert_eq!(both.len(), 2, "an extra listener never drops the host");
         assert!(both.contains(extra) && both.contains(&host.to_ascii_lowercase()));
         for bad in ["nope", "0x123"] {
             assert!(
-                scene_listener_wallets_from(&lookup(vec![("PULSE_SCENE_LISTENER_WALLETS", bad)]))
-                    .is_err(),
+                allowed(vec![("PULSE_SCENE_LISTENER_WALLETS", bad)]).is_err(),
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn only_the_authoritative_server_signs_listener_grants() {
+        let host = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+        let extra = "0x1111111111111111111111111111111111111111";
+        let signers = |pairs: Vec<(&'static str, &'static str)>| {
+            let mut srv = PulseServer::new();
+            apply_scene_listener_env(&mut srv, &|key| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            })
+            .unwrap();
+            srv.scene_listener_grant_signers
+        };
+        assert!(signers(vec![]).is_empty(), "no host, no grant");
+        assert_eq!(
+            signers(vec![
+                ("PULSE_SCENE_LISTENER_WALLETS", extra),
+                ("AUTHORITATIVE_SERVER_ADDRESS", host),
+            ]),
+            std::collections::HashSet::from([host.to_ascii_lowercase()])
+        );
     }
 
     #[test]
@@ -1460,6 +1575,118 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn replay_state_keeps_the_standalone_path_and_binds_the_retained_directory_explicitly() {
+        use crate::pulse::hardening::{RETAINED_INITIAL_FLOOR_WINDOWS, RETAINED_REPLAY_JOURNAL};
+
+        let standalone = |path: &str| ReplayState::Standalone(path.into());
+        assert_eq!(
+            replay_state_from(None, None, None).unwrap(),
+            standalone(DEFAULT_REPLAY_STATE_PATH)
+        );
+        assert_eq!(
+            replay_state_from(Some(" ".into()), Some("".into()), Some("".into())).unwrap(),
+            standalone(DEFAULT_REPLAY_STATE_PATH)
+        );
+        assert_eq!(
+            replay_state_from(Some("/tmp/pulse-replay.tsv".into()), None, None).unwrap(),
+            standalone("/tmp/pulse-replay.tsv")
+        );
+        assert_eq!(
+            replay_state_from(None, Some("/local/state/pulse-replay".into()), None).unwrap(),
+            ReplayState::Retained {
+                dir: "/local/state/pulse-replay".into(),
+                initialize: false,
+            }
+        );
+        assert_eq!(
+            replay_state_from(
+                None,
+                Some("/local/state/pulse-replay".into()),
+                Some("true".into())
+            )
+            .unwrap(),
+            ReplayState::Retained {
+                dir: "/local/state/pulse-replay".into(),
+                initialize: true,
+            }
+        );
+        for (path, dir, initialize, expected) in [
+            (
+                Some("/tmp/pulse-replay.tsv"),
+                Some("/local/state/pulse-replay"),
+                None,
+                "both set",
+            ),
+            (None, Some("local/state"), None, "must be an absolute path"),
+            (
+                None,
+                None,
+                Some("true"),
+                "applies only to PULSE_REPLAY_STATE_DIR",
+            ),
+            (
+                Some("/tmp/pulse-replay.tsv"),
+                None,
+                Some("true"),
+                "applies only to PULSE_REPLAY_STATE_DIR",
+            ),
+            (
+                None,
+                Some("/local/state/pulse-replay"),
+                Some("maybe"),
+                "PULSE_REPLAY_STATE_INITIALIZE `maybe`",
+            ),
+        ] {
+            let error = replay_state_from(
+                path.map(String::from),
+                dir.map(String::from),
+                initialize.map(String::from),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        assert_eq!(RETAINED_INITIAL_FLOOR_WINDOWS, 2);
+        assert!(doc_for("PULSE_REPLAY_STATE_INITIALIZE").contains("two freshness windows"));
+        assert!(doc_for("PULSE_REPLAY_STATE_DIR").contains(RETAINED_REPLAY_JOURNAL));
+    }
+
+    #[test]
+    fn a_missing_retained_journal_refuses_startup() {
+        let dir = std::env::temp_dir().join(format!(
+            "catalyrst-pulse-env-retained-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let retained = ReplayState::Retained {
+            dir: dir.clone(),
+            initialize: false,
+        };
+        let error = open_replay_policy(&retained, 1_700_000_000_000)
+            .err()
+            .expect("a missing journal refuses startup")
+            .to_string();
+        assert!(error.contains("journal is missing"), "{error}");
+        assert!(error.contains("admission stays closed"), "{error}");
+        assert!(
+            !dir.join(crate::pulse::hardening::RETAINED_REPLAY_JOURNAL)
+                .exists(),
+            "a refused start creates no journal"
+        );
+        let missing = ReplayState::Retained {
+            dir: dir.join("not-mounted"),
+            initialize: true,
+        };
+        let error = open_replay_policy(&missing, 1_700_000_000_000)
+            .err()
+            .expect("a missing directory refuses startup even when initializing")
+            .to_string();
+        assert!(error.contains("directory is missing"), "{error}");
+        assert!(!dir.join("not-mounted").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

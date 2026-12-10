@@ -2,7 +2,10 @@
 //! middleware (the creator plane's, reused by camera-reel), the data plane's [`DataWrites`] (`DATA_WRITES_ENABLED`) and the
 //! operator plane's [`OPS_WRITES_ENABLED`]. Off, a gated mutating request
 //! answers 503 with a `Retry-After`; the reads keep answering. On, the
-//! plane's writes go through.
+//! plane's writes go through. Authenticated operator sync controls and snapshot
+//! rebuild requests are deliberate emergency exceptions: they persist audited
+//! fleet intent even from an OPS_WRITES_ENABLED=false replica. Cache flushes
+//! and operator data edits remain gated (the write-switch ADR defines this policy).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -330,12 +333,13 @@ mod tests {
 
     /// Every non-test source file that stores into the blob Storage, with
     /// the plane whose switch gates the write; `mirror` is a read-through
-    /// copy of upstream bytes, fetched again on a miss.
+    /// copy of upstream bytes, fetched again on a miss, and `derived` a
+    /// document computed from this node's own rows, stored whatever the
+    /// switches say and computed again on a miss.
     #[cfg(unix)]
     const STORAGE_WRITERS: &[(&str, &str)] = &[
-        ("builder/src/catalog.rs", "create"),
-        ("builder/src/drafts.rs", "create"),
-        ("builder/src/projects.rs", "create"),
+        ("builder/src/items/upload.rs", "create"),
+        ("builder/src/items/video.rs", "create"),
         ("camera-reel/src/handlers/images.rs", "create"),
         ("camera-reel/src/import.rs", "create"),
         ("comms/src/gatekeeper/reports.rs", "social"),
@@ -347,7 +351,9 @@ mod tests {
         ("explore/src/api/posters.rs", "mirror"),
         ("explore/src/api/satellite.rs", "mirror"),
         ("explore/src/api/world_manifest.rs", "mirror"),
+        ("explore/src/api/world_manifest/native.rs", "derived"),
         ("explore/src/events/posters.rs", "data"),
+        ("shop/src/campaigns/images.rs", "data"),
         ("shop/src/outfits/store.rs", "data"),
         ("social/src/communities/fed_content.rs", "social"),
         ("social/src/communities/thumbnail.rs", "social"),
@@ -464,7 +470,7 @@ mod tests {
         let planes = Switches::default().planes().map(|(plane, _, _)| plane);
         for (file, plane) in STORAGE_WRITERS {
             assert!(
-                *plane == "mirror" || planes.contains(plane),
+                ["mirror", "derived"].contains(plane) || planes.contains(plane),
                 "{file} names {plane}, which is not a write plane"
             );
         }

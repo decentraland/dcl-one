@@ -1,3 +1,5 @@
+-- Nonempty changed target projections advance worlds.index_revision in this transaction;
+-- replicas discover imports through the same marker as API and mirror writes.
 -- Imported worlds are local (mirror_source NULL). Columns upstream lacks
 -- (blocked_since, realm_name_override, preview_wearable_urns) are untouched.
 
@@ -52,6 +54,8 @@ ON CONFLICT (legacy_sha256) DO UPDATE SET mirror_expires_at = NULL
 WHERE worlds.thumbnail_aliases.blob_cid = EXCLUDED.blob_cid
   AND worlds.thumbnail_aliases.mirror_expires_at IS NOT NULL;
 
+-- Changed access fields advance the retained scene-host access revision and
+-- notify replicas through the canonical worlds_host_access_change trigger.
 INSERT INTO worlds.worlds AS w (
     name, owner, access_type, access_secret_hash, access_nft, spawn_coordinates,
     title, description, content_rating, skybox_time, categories, single_player,

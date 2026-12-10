@@ -5,7 +5,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { evmAddress } from "@shop/model/address";
 import { itemAsset } from "@shop/model/asset";
 import { CHAIN } from "@shop/model/chain";
-import { createCartStore, type CartStorage } from "@ui/shop/cart/store";
+import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
+import { type CartStorage } from "@shop/cart/store";
 
 import { testRequestHandler } from "@/core/lib/server-build.test-helper";
 
@@ -43,7 +44,7 @@ function storageOfA(): CartStorage {
 const flags = (async (input: RequestInfo | URL) =>
   String(input).endsWith("/dapps.json") ? Response.json({ flags: { "dapps-shop-my-store": true } }) : new Response(null, { status: 404 })) as typeof fetch;
 
-/** The pipeline `react-router-serve` runs (`createRequestHandler`) over the real entry, root, Shop layout and cart. */
+/** The pipeline the Sites server runs (`createRequestHandler`) over the real entry, root, Shop layout and cart. */
 const handler = testRequestHandler(entry, [
   { id: "root", path: "", module: root },
   { id: "routes/shop", parentId: "root", path: "shop", module: shop, loader: false },

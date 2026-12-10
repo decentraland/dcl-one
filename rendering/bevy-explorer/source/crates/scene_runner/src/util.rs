@@ -12,7 +12,8 @@ use bevy::{
 };
 use bevy_console::{ConsoleCommand, PrintConsoleLine};
 use common::{
-    structs::{PreviewCommand, PrimaryUser, ReturnedToWorld},
+    runtime_analytics::LoadingEvent,
+    structs::{PreviewCommand, PrimaryUser},
     util::{JoinRelativeExt, TaskExt},
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
@@ -40,7 +41,7 @@ impl Plugin for SceneUtilPlugin {
         app.add_preview_console_command::<DebugDumpScene, _>(debug_dump_scene);
         app.add_console_command::<ReloadCommand, _>(reload_command);
         app.init_resource::<settle::SceneWaits>();
-        app.add_event::<ReturnedToWorld>();
+        app.add_event::<LoadingEvent>();
         app.add_plugins(rapid_reload::RapidReloadPlugin);
         app.add_preview_console_command::<ClearStoreCommand, _>(clear_store_command);
         app.add_systems(
@@ -229,10 +230,11 @@ fn reload_command(
         timeout_seconds,
     })) = input.take()
     {
-        let timeout = match settle::wait_timeout(wait, timeout_seconds) {
-            Ok(timeout) => timeout,
-            Err(e) => return input.reply_failed(e),
-        };
+        let timeout =
+            match settle::wait_timeout(wait, timeout_seconds, settle::DEFAULT_TIMEOUT_SECONDS) {
+                Ok(timeout) => timeout,
+                Err(e) => return input.reply_failed(e),
+            };
         if current {
             let Some(current) = targets.running_hash(&live_scenes) else {
                 input.reply_failed("No running parcel scene under the player");

@@ -265,6 +265,7 @@ pub fn fold(
             reviewed_at: add.block_time,
             sold_at: 0,
             first_listed_at: None,
+            content_hash: None,
         });
     }
     Some(Folded {
@@ -392,16 +393,12 @@ pub async fn project_in(
         unrepresented += f.unrepresented.len();
         folded.push((f.collection, f.items));
     }
-    sqlx::query("DELETE FROM shop.items WHERE network = $1")
-        .bind(net.db_name())
-        .execute(&mut *conn)
-        .await?;
     sqlx::query("DELETE FROM shop.collections WHERE network = $1")
         .bind(net.db_name())
         .execute(&mut *conn)
         .await?;
     let written_from = crate::shared::now_utc();
-    super::collections_projection::write(conn, net, &folded).await?;
+    super::collections_projection::write(conn, net, net.chain_id(), &folded, None).await?;
     // The v1 royalty catalogue follows the rows the projection wrote, as it
     // follows a completed mirror pass (`shop.publish_v1_royalty_catalogue`,
     // which the mirror's pass marker triggers): the rows of this write, and
@@ -577,15 +574,20 @@ impl ChainIndex for CollectionsV1Index {
 
     /// Projects the log into the catalogue when this process owns Ethereum's,
     /// in the transaction that publishes the fold at `upto`.
-    async fn publish(&self, conn: &mut PgConnection, upto: i64) -> anyhow::Result<()> {
+    async fn publish(&self, conn: &mut PgConnection, upto: i64) -> anyhow::Result<Option<String>> {
         if self.project {
             if !self.rebuilt.load(Ordering::SeqCst) {
                 // In the publishing transaction: no reader sees the block
                 // cleared, only the rebuilt rows.
                 super::collections_projection::invalidate(conn, ChainNet::Ethereum).await?;
             }
-            let out =
-                super::collections_projection::project_in(conn, ChainNet::Ethereum, upto).await?;
+            let out = super::collections_projection::project_in(
+                conn,
+                ChainNet::Ethereum,
+                ChainNet::Ethereum.chain_id(),
+                upto,
+            )
+            .await?;
             if out.rebuilt {
                 tracing::info!(
                     upto,
@@ -595,7 +597,8 @@ impl ChainIndex for CollectionsV1Index {
                 );
             }
         }
-        Ok(())
+        // The closed v1 set waits for no creation read.
+        Ok(None)
     }
 }
 
@@ -852,10 +855,14 @@ mod tests {
 
     async fn project(pool: &PgPool, upto: i64) -> Projected {
         let mut tx = pool.begin().await.unwrap();
-        let out =
-            super::super::collections_projection::project_in(&mut tx, ChainNet::Ethereum, upto)
-                .await
-                .unwrap();
+        let out = super::super::collections_projection::project_in(
+            &mut tx,
+            ChainNet::Ethereum,
+            ChainNet::Ethereum.chain_id(),
+            upto,
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         out
     }

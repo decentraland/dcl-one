@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
@@ -37,6 +37,20 @@ function pressBackdrop(dialog: HTMLElement) {
 }
 
 describe('Modal', () => {
+  it('keeps an explicit-cancel step open for Escape and the native cancel event', () => {
+    const onClose = vi.fn()
+    render(<Modal title="Approval" onClose={onClose} closeOnEscape={false} />)
+    const dialog = screen.getByRole('dialog', { name: 'Approval' })
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    fireEvent(dialog, new Event('cancel', { bubbles: false, cancelable: true }))
+    dialog.removeAttribute('open')
+    fireEvent(dialog, new Event('close'))
+    expect(dialog).toHaveAttribute('open')
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
   describe('when it is mounted', () => {
     it('opens as a modal dialog named by its title and described by its text', () => {
       render(
@@ -373,6 +387,165 @@ describe('when a caller handles keys', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
 
     expect(onDismiss).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the layout is titled (the web modal with its title bar)', () => {
+  it('puts the title and the close button in one bar, the description and children below it', async () => {
+    const onClose = vi.fn()
+    render(
+      <Modal layout="titled" title="Buy MANA" description="Pay by card." onClose={onClose}>
+        <p>Body</p>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Buy MANA' })
+    expect(dialog).toHaveAttribute('data-layout', 'titled')
+    const heading = screen.getByRole('heading', { name: 'Buy MANA' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    expect(heading.parentElement).toBe(close.parentElement)
+    expect(close).toHaveAttribute('data-variant', 'thick')
+    expect(heading).not.toHaveAttribute('data-hidden')
+    expect(screen.getByText('Pay by card.').closest('[id]')).toBe(
+      document.getElementById(dialog.getAttribute('aria-describedby') ?? '')
+    )
+    expect(screen.getByText('Body')).toBeInTheDocument()
+    await userEvent.click(close)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts a subtitle under the title, inside the bar, and ignores it in the other layouts', () => {
+    const view = render(
+      <Modal
+        layout="titled"
+        title="Buy NAME"
+        subtitle={<span>My Credits Balance: 9</span>}
+        onClose={() => undefined}
+      />
+    )
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const line = screen.getByText('My Credits Balance: 9')
+    expect(heading.parentElement).toBe(line.parentElement?.parentElement)
+    expect(heading.parentElement?.parentElement).toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
+    view.rerender(
+      <Modal title="Leave?" subtitle={<span>Not here</span>} onClose={() => undefined} />
+    )
+    expect(screen.queryByText('Not here')).toBeNull()
+  })
+
+  it('draws no subtitle line for a subtitle React renders as nothing, and keeps 0', () => {
+    const titled = (subtitle: ReactNode) => (
+      <Modal layout="titled" title="Buy NAME" subtitle={subtitle} onClose={() => undefined} />
+    )
+    const view = render(titled(false))
+    const heading = screen.getByRole('heading', { name: 'Buy NAME' })
+    const bar = screen.getByRole('button', { name: 'Close' }).parentElement
+    // With nothing to show, the heading sits in the bar itself, as without the prop.
+    expect(heading.parentElement).toBe(bar)
+    for (const nothing of [true, '']) {
+      view.rerender(titled(nothing))
+      expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).toBe(
+        screen.getByRole('button', { name: 'Close' }).parentElement
+      )
+    }
+    view.rerender(titled(0))
+    expect(screen.getByText('0')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Buy NAME' }).parentElement).not.toBe(
+      screen.getByRole('button', { name: 'Close' }).parentElement
+    )
+  })
+
+  it('keeps the bar without a close button when the caller hides it', () => {
+    render(
+      <Modal layout="titled" title="Processing" closeButton={false} onClose={() => undefined} />
+    )
+    expect(screen.getByRole('heading', { name: 'Processing' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+  })
+
+  it('closes on a press on the backdrop unless the caller keeps it open', () => {
+    const onClose = vi.fn()
+    const view = render(<Modal layout="titled" title="Buy MANA" onClose={onClose} />)
+    pressBackdrop(screen.getByRole('dialog'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    view.rerender(
+      <Modal layout="titled" title="Buy MANA" closeOnBackdrop={false} onClose={onClose} />
+    )
+    pressBackdrop(screen.getByRole('dialog'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('when the layout is purchase (the shop purchase modal)', () => {
+  it('puts the icon, the title and the close button in one row, the subtitle under it, then the children and the actions', async () => {
+    const onClose = vi.fn()
+    render(
+      <Modal
+        layout="purchase"
+        title="Purchase complete!"
+        titleIcon={<svg data-testid="check" />}
+        subtitle={<span>My Credits Balance: 150</span>}
+        actions={<button type="button">My items</button>}
+        onClose={onClose}
+      >
+        <p>Body</p>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Purchase complete!' })
+    expect(dialog).toHaveAttribute('data-layout', 'purchase')
+    expect(dialog).toHaveAttribute('data-actions')
+    const heading = screen.getByRole('heading', { name: 'Purchase complete!' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    const icon = screen.getByTestId('check').parentElement!
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(heading.parentElement).toBe(close.parentElement)
+    expect(icon.parentElement).toBe(heading.parentElement)
+    expect(close).toHaveAttribute('data-variant', 'thick')
+    const line = screen.getByText('My Credits Balance: 150')
+    expect(line.parentElement?.previousElementSibling).toBe(heading.parentElement)
+    const order = [
+      heading,
+      line,
+      screen.getByText('Body'),
+      screen.getByRole('button', { name: 'My items' })
+    ]
+    for (let i = 1; i < order.length; i++)
+      expect(
+        order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    await userEvent.click(close)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks a card without actions, draws no subtitle line for nothing and keeps 0', () => {
+    const purchase = (subtitle: ReactNode) => (
+      <Modal layout="purchase" title="Buy NAME" subtitle={subtitle} onClose={() => undefined}>
+        <p>Completing transaction...</p>
+      </Modal>
+    )
+    const view = render(purchase(false))
+    const dialog = screen.getByRole('dialog', { name: 'Buy NAME' })
+    expect(dialog).not.toHaveAttribute('data-actions')
+    const header = screen.getByRole('heading', { name: 'Buy NAME' }).parentElement!.parentElement!
+    expect(header.children).toHaveLength(1)
+    view.rerender(purchase(''))
+    expect(header.children).toHaveLength(1)
+    view.rerender(purchase(0))
+    expect(header.children).toHaveLength(2)
+    expect(within(header).getByText('0')).toBeInTheDocument()
+  })
+
+  it('ignores a title icon in the other layouts', () => {
+    render(
+      <Modal
+        layout="titled"
+        title="Buy MANA"
+        titleIcon={<svg data-testid="check" />}
+        onClose={() => undefined}
+      />
+    )
+    expect(screen.queryByTestId('check')).toBeNull()
   })
 })
 

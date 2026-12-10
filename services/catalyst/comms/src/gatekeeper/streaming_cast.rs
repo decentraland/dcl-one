@@ -72,7 +72,9 @@
 //! (it only skips `/get-scene-adapter`'s deployment check); upstream's Cast
 //! skips the place permission check for them when that setting is on.
 
+use crate::gatekeeper::{room_metadata, webhook::durable::WebhookSession};
 use parking_lot::Mutex;
+use sqlx::postgres::PgListener;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -86,7 +88,6 @@ use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 use uuid::Uuid;
 
 use super::super::admission::scene::{self, PlaceLookup};
@@ -467,14 +468,23 @@ const CHANNELS: [&str; 2] = ["new_deployment", "world_authority"];
 /// [`CHANNELS`], and with an empty one at each subscription: PostgreSQL keeps
 /// no notification for a session that is away. The subscription holds one
 /// connection of `pool` and is read while a check runs. The payloads that
-/// wait are a set: those that repeat during a check are one check. A session
+/// wait are a set capped at 1,024 keys: repeats coalesce, and overflow requests
+/// one complete recheck. Root starts the sole production subscription; its
+/// callback only queues local hints, while a separate leased worker owns effects. A session
 /// that is idle for a minute is asked a statement: one that ended with no
 /// error fails there, and the listener subscribes again.
-pub(crate) async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn(String) -> F) {
+pub async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn(String) -> F) {
     let waiting = Mutex::new(BTreeSet::new());
     let ready = tokio::sync::Notify::new();
     let wake = |payload: &str| {
-        waiting.lock().insert(payload.to_owned());
+        let mut queued = waiting.lock();
+        if payload.is_empty() || queued.len() >= 1024 {
+            queued.clear();
+            queued.insert(String::new());
+        } else if !queued.contains("") {
+            queued.insert(payload.to_owned());
+        }
+        drop(queued);
         ready.notify_one();
     };
     let subscription = async {
@@ -490,7 +500,8 @@ pub(crate) async fn listen<F: Future<Output = ()>>(pool: &PgPool, check: impl Fn
                             let Some(message) = message? else {
                                 return Ok(());
                             };
-                            if let Some(("scene" | "world", _)) = message.payload().split_once(':')
+                            if message.payload().len() <= 4096
+                                && matches!(message.payload().split_once(':'), Some(("scene" | "world", key)) if !key.is_empty())
                             {
                                 wake(message.payload());
                             }
@@ -603,6 +614,40 @@ fn classify_publisher(identity: &str, room: &str) -> Publisher {
         None if Uuid::parse_str(rest).is_ok() => Publisher::Untagged,
         None => Publisher::Other,
     }
+}
+
+/// Fence presenter additions against credential deactivation. The caller holds
+/// the room lock and keeps this share lock until its presenter write commits.
+/// Bulk credential locks follow UUID order, matching place-removal deactivation.
+pub(crate) async fn presenter_grants_on(
+    conn: &mut sqlx::PgConnection,
+    room: &str,
+    identities: &[String],
+) -> Result<std::collections::HashSet<String>, sqlx::Error> {
+    let mut ids = Vec::new();
+    let mut legacy = false;
+    for identity in identities {
+        match classify_publisher(identity, room) {
+            Publisher::Tagged(id) => ids.push(id),
+            Publisher::Untagged => legacy = true,
+            Publisher::Other => {}
+        }
+    }
+    let active: Vec<Uuid> = if ids.is_empty() && !legacy {
+        Vec::new()
+    } else {
+        sqlx::query_scalar("SELECT id FROM social.scene_stream_access WHERE (id=ANY($1::uuid[]) OR $3) AND room_id=$2 AND active AND COALESCE(expiration_time,created_at+interval '4 days')>timezone('UTC',now()) ORDER BY id FOR SHARE")
+            .bind(&ids).bind(room).bind(legacy).fetch_all(conn).await?
+    };
+    Ok(identities
+        .iter()
+        .filter(|identity| match classify_publisher(identity, room) {
+            Publisher::Other => true,
+            Publisher::Untagged => !active.is_empty(),
+            Publisher::Tagged(id) => active.contains(&id),
+        })
+        .cloned()
+        .collect())
 }
 
 /// The credential a publisher identity names, wherever it joins:
@@ -1000,18 +1045,10 @@ fn room_service_failure(room: &str, error: impl std::fmt::Debug) -> ApiError {
 /// Upstream's `addPresenter`: the room is created when missing, so a
 /// streamer can be a presenter before anyone joins.
 async fn add_presenter(state: &CommsState, room: &str, identity: &str) -> Result<(), ApiError> {
-    let rooms = state.room_service();
-    rooms
-        .ensure_room(room)
+    room_metadata::edit(state, room, identity, true)
         .await
-        .map_err(|e| room_service_failure(room, e))?;
-    rooms
-        .append_to_room_metadata_array(room, PRESENTERS_FIELD, identity)
-        .await
-        .map_err(|e| room_service_failure(room, e))
+        .map_err(|error| room_service_failure(room, error))
 }
-
-const PRESENTERS_FIELD: &str = "presenters";
 
 /// How many streamer ids of one place `presenters` keeps. Each streamer
 /// token adds one, connected or not.
@@ -1033,12 +1070,18 @@ async fn add_streamer_presenter(
     room: &str,
     place_id: &str,
     identity: &str,
+    event: Option<(&WebhookSession, Uuid)>,
 ) -> Result<(), ApiError> {
     let rooms = state.room_service();
-    rooms
-        .ensure_room(room)
-        .await
-        .map_err(|e| room_service_failure(room, e))?;
+    let live_sid = if event.is_none() {
+        Some(
+            room_metadata::create_or_get(state, room)
+                .await
+                .map_err(|error| room_service_failure(room, error))?,
+        )
+    } else {
+        None
+    };
     let connected: std::collections::HashSet<String> = match rooms.list_participants(room).await {
         Ok(participants) => participants.into_iter().map(|p| p.identity).collect(),
         Err(crate::shared::livekit::RoomServiceError::NotFound) => Default::default(),
@@ -1046,12 +1089,15 @@ async fn add_streamer_presenter(
     };
     let prefix = format!("stream:{place_id}:");
     let now = now_ms();
-    rooms
-        .rewrite_room_metadata_array(room, PRESENTERS_FIELD, |current| {
-            prune_streamers(current, &prefix, &connected, now, identity)
-        })
-        .await
-        .map_err(|e| room_service_failure(room, e))
+    room_metadata::rewrite_for_sid(
+        state,
+        room,
+        event.map(|(proof, attempt)| (proof, identity, attempt)),
+        live_sid.as_deref(),
+        |current| prune_streamers(current, &prefix, &connected, now, identity),
+    )
+    .await
+    .map_err(|error| room_service_failure(room, error))
 }
 
 /// `add_streamer_presenter`'s rewrite of `presenters`.
@@ -1095,15 +1141,16 @@ pub async fn forget_departed_streamer(
     state: &CommsState,
     room: &str,
     identity: &str,
+    proof: &WebhookSession,
+    attempt: Uuid,
 ) -> Result<bool, ApiError> {
     if !state.livekit.configured || !identity.starts_with("stream:") {
         return Ok(false);
     }
-    state
-        .room_service()
-        .remove_from_room_metadata_array(room, PRESENTERS_FIELD, identity)
-        .await
-        .map_err(|e| ApiError::internal(format!("cast presenters: {e}")))?;
+    room_metadata::rewrite(state, room, Some((proof, identity, attempt)), |current| {
+        current.into_iter().filter(|id| id != identity).collect()
+    })
+    .await?;
     Ok(true)
 }
 
@@ -1522,7 +1569,7 @@ pub async fn streamer_token(
             },
         },
     )?;
-    add_streamer_presenter(&state, &room, &place_id, &identity).await?;
+    add_streamer_presenter(&state, &room, &place_id, &identity, None).await?;
     tracing::info!(room, place_id, "cast streamer token issued");
     Ok(Json(Credentials {
         url: state.livekit.client_url.clone(),
@@ -1750,66 +1797,67 @@ pub(crate) fn watcher_wallet(
 
 // ── revoking a credential ──
 
-/// The Cast publishers a revoked or replaced credential admitted, removed
-/// from the room and from its `presenters`. The streaming key mints WebRTC
-/// publishers, which deleting the RTMP ingress does not stop. Each publisher
-/// identity names the credential that minted it (`publisher_identity`), so
-/// only `keep`'s publishers stay (the credential that replaced the revoked
-/// one in this room, if any), however late they connect. Untagged
-/// publishers, minted before identities carried the credential, always go.
-/// Idempotent; the durable cleanup retries it, and `refuse_revoked_publisher`
-/// removes a revoked publisher that connects later.
+/// Remove the exact credential's publishers and untagged legacy publishers.
+/// A later replacement keeps its grants, even if it was minted after cleanup
+/// began. Physical eviction and SQL revocation are independent retry obligations;
+/// committed metadata repair can proceed after the cleanup receipt is delivered.
 pub(crate) async fn evict_revoked_publishers(
     state: &CommsState,
     room: &str,
-    keep: Option<Uuid>,
+    revoked_access: Uuid,
 ) -> Result<(), ApiError> {
-    if !state.livekit.configured {
-        return Ok(());
-    }
     let rooms = state.room_service();
     let revoked = |identity: &str| match classify_publisher(identity, room) {
         Publisher::Other => false,
         Publisher::Untagged => true,
-        Publisher::Tagged(access) => Some(access) != keep,
+        Publisher::Tagged(access) => access == revoked_access,
     };
-    let participants = match rooms.list_participants(room).await {
-        Ok(participants) => participants,
-        Err(crate::shared::livekit::RoomServiceError::NotFound) => Vec::new(),
-        Err(e) => return Err(ApiError::internal(format!("cast eviction: {e}"))),
-    };
-    for p in participants.iter().filter(|p| revoked(&p.identity)) {
-        rooms
-            .remove_participant(room, &p.identity)
-            .await
-            .map_err(|e| ApiError::internal(format!("cast eviction: {e}")))?;
-        tracing::info!(room, identity = %p.identity, "cast publisher of a revoked credential removed");
-    }
-    let presenters: Vec<String> = match rooms.get_room_info(room).await {
-        Ok(Some(info)) => {
-            let metadata = crate::shared::livekit::parse_room_metadata(
-                info.get("metadata").and_then(|m| m.as_str()),
-            );
-            metadata
-                .get(PRESENTERS_FIELD)
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
+    let evicted = async {
+        if !state.livekit.configured {
+            return Err(ApiError::http(503, "Publisher eviction requires LiveKit"));
         }
-        Ok(None) | Err(crate::shared::livekit::RoomServiceError::NotFound) => Vec::new(),
-        Err(e) => return Err(ApiError::internal(format!("cast eviction: {e}"))),
+        let participants = match rooms.list_participants(room).await {
+            Ok(participants) => participants,
+            Err(crate::shared::livekit::RoomServiceError::NotFound) => Vec::new(),
+            Err(e) => return Err(ApiError::internal(format!("cast eviction: {e}"))),
+        };
+        for p in participants.iter().filter(|p| revoked(&p.identity)) {
+            rooms.remove_participant(room, &p.identity).await
+                .map_err(|e| ApiError::internal(format!("cast eviction: {e}")))?;
+            tracing::info!(room, identity = %p.identity, "cast publisher of a revoked credential removed");
+        }
+        Ok(())
+    }.await;
+    let pruned = async {
+    let sid = match room_metadata::remove_matching(state, room, revoked).await? {
+        Some(sid) => sid,
+        None => {
+            if !state.livekit.configured {
+                return Err(ApiError::http(
+                    503,
+                    "Legacy presenter cleanup requires LiveKit",
+                ));
+            }
+            // Initial legacy adoption remains explicit. Missing inventory cannot
+            // claim that a never-adopted provider presenter list was cleaned.
+            room_metadata::observe(state, room, None, true)
+                .await?
+                .ok_or_else(|| {
+                    ApiError::http(503, "Legacy presenter cleanup remains unobserved")
+                })?;
+            room_metadata::remove_matching(state, room, revoked)
+                .await?
+                .ok_or_else(|| ApiError::http(503, "Presenter cleanup scope changed"))?
+        }
     };
-    for id in presenters.iter().filter(|id| revoked(id)) {
-        rooms
-            .remove_from_room_metadata_array(room, PRESENTERS_FIELD, id)
-            .await
-            .map_err(|e| ApiError::internal(format!("cast eviction: {e}")))?;
+    if state.livekit.configured
+        && let Err(error) = room_metadata::project(state, room, Some(&sid)).await
+    {
+        tracing::warn!(room, error = %error.message, "revoked presenter metadata retained for repair");
     }
-    Ok(())
+        Ok(())
+    }.await;
+    evicted.and(pruned)
 }
 
 /// The `participant_joined` guard: a Cast publisher whose credential is no
@@ -1828,6 +1876,8 @@ pub async fn on_publisher_joined(
     room: &str,
     identity: &str,
     watcher: Option<&Address>,
+    proof: &WebhookSession,
+    attempt: Uuid,
 ) -> Result<(), ApiError> {
     if refuse_on_join(state, room, identity, watcher).await? || !identity.starts_with("stream:") {
         return Ok(());
@@ -1836,16 +1886,17 @@ pub async fn on_publisher_joined(
         return Ok(());
     }
     // The guard let it in, so the room has an active credential.
-    let access = access_by_room(&state.pool, room).await;
-    let access = access.inspect_err(
-        |error| tracing::warn!(room, %error, "cast credential not read for a streamer's join"),
-    );
-    let Ok(Some(access)) = access else {
+    let Some(access) = access_by_room(&state.pool, room).await? else {
         return Ok(());
     };
-    if let Err(error) = add_streamer_presenter(state, room, &access.place_id, identity).await {
-        tracing::warn!(room, %error, "cast presenters not updated on join");
-    }
+    add_streamer_presenter(
+        state,
+        room,
+        &access.place_id,
+        identity,
+        Some((proof, attempt)),
+    )
+    .await?;
     Ok(())
 }
 
@@ -1939,12 +1990,24 @@ pub async fn add_admin_presenter_on_join(
     state: &CommsState,
     room: &str,
     identity: &crate::Address,
+    captured: Option<&(String, i64)>,
 ) -> Result<bool, ApiError> {
     if !state.livekit.configured {
         return Ok(false);
     }
     let Some(access) = access_by_room(&state.pool, room).await? else {
         return Ok(false);
+    };
+    let revision;
+    let captured = match captured {
+        Some(captured) => captured,
+        None => {
+            revision = room_metadata::admission_revision(state, room, identity.as_str()).await?;
+            let Some(captured) = revision.as_ref() else {
+                return Ok(false);
+            };
+            captured
+        }
     };
     // The room's own scene: explicit admins are granted on its place.
     let place = match room_scene(state, room).await? {
@@ -1954,7 +2017,7 @@ pub async fn add_admin_presenter_on_join(
     .unwrap_or_else(|| PlaceLookup::new(state, &access.place_id, scene::NO_ADMINS));
     match scene::scene_manager_decision(state, &place, identity).await {
         PermissionDecision::Allowed => {
-            add_presenter(state, room, identity.as_str()).await?;
+            room_metadata::finish_admission(state, room, identity.as_str(), captured).await?;
             Ok(true)
         }
         PermissionDecision::Refused(_) => Ok(false),
@@ -1965,6 +2028,7 @@ pub async fn add_admin_presenter_on_join(
 /// lookup (a missed promotion, never a refused join).
 const ADMIN_LOOKUP_PERMITS: usize = 8;
 /// One admin lookup's bound: the DB reads plus the LAND or world owner lookup.
+const ADMIN_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 const ADMIN_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// A (room, wallet) looked at recently is not looked at again for this long.
 const ADMIN_LOOKUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -2002,12 +2066,13 @@ fn admin_lookup_recent(room: &str, identity: &Address) -> bool {
     false
 }
 
-/// Runs `add_admin_presenter_on_join` off the join's response, bounded: a
+/// Captures the edit fence inline within 250 ms, then runs the authority lookup
+/// off the join response. A
 /// (room, wallet) seen in the last minute is skipped, at most
 /// `ADMIN_LOOKUP_PERMITS` run at once (a join past them skips the lookup)
 /// and each is cut at `ADMIN_LOOKUP_TIMEOUT`. Throwaway wallets joining a
 /// live cast cannot pile up lookups this way.
-pub fn spawn_admin_presenter_on_join(state: SharedState, room: String, identity: Address) {
+pub async fn spawn_admin_presenter_on_join(state: SharedState, room: String, identity: Address) {
     if !state.livekit.configured || admin_lookup_recent(&room, &identity) {
         return;
     }
@@ -2018,11 +2083,24 @@ pub fn spawn_admin_presenter_on_join(state: SharedState, room: String, identity:
         );
         return;
     };
+    // Capture before the task and its authority lookup can be delayed by a
+    // manual presenter edit. Failure only skips this best-effort promotion.
+    let captured = match tokio::time::timeout(ADMIN_CAPTURE_TIMEOUT, async {
+        if access_by_room(&state.pool, &room).await?.is_none() {
+            return Ok(None);
+        }
+        room_metadata::admission_revision(&state, &room, identity.as_str()).await
+    })
+    .await
+    {
+        Ok(Ok(Some(captured))) => captured,
+        _ => return,
+    };
     crate::shared::task::spawn(async move {
         let _permit = permit;
         match tokio::time::timeout(
             ADMIN_LOOKUP_TIMEOUT,
-            add_admin_presenter_on_join(&state, &room, &identity),
+            add_admin_presenter_on_join(&state, &room, &identity, Some(&captured)),
         )
         .await
         {
@@ -2148,25 +2226,16 @@ pub async fn list_presenters(
     )
     .await?;
     let room = presenter_room(&state, &sf).await?;
-    // Room metadata is the source of truth; an unreadable room has none.
-    let info = match state.room_service().get_room_info(&room).await {
-        Ok(info) => info,
-        Err(error) => {
-            tracing::warn!(room, ?error, "cast presenters: room info unavailable");
-            None
+    // Preserve the route's empty response for an absent or unreadable room;
+    // a successful observation reads authority from its matching SQL incarnation.
+    let presenters = match room_metadata::observe(&state, &room, None, true).await {
+        Ok(Some(sid)) => room_metadata::list(&state.pool, &room, &sid).await?,
+        Ok(None) => Vec::new(),
+        Err(error) if error.code == 503 => {
+            tracing::warn!(room, %error, "cast presenters: room info unavailable");
+            Vec::new()
         }
-    };
-    let metadata = crate::shared::livekit::parse_room_metadata(
-        info.as_ref()
-            .and_then(|i| i.get("metadata"))
-            .and_then(Value::as_str),
-    );
-    let presenters = match metadata.get(PRESENTERS_FIELD) {
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect(),
-        _ => Vec::new(),
+        Err(error) => return Err(error),
     };
     Ok(Json(Presenters { presenters }))
 }
@@ -2225,11 +2294,9 @@ pub async fn demote_presenter(
     .await?;
     checked_identity(&identity)?;
     let room = presenter_room(&state, &sf).await?;
-    state
-        .room_service()
-        .remove_from_room_metadata_array(&room, PRESENTERS_FIELD, &identity)
+    room_metadata::edit(&state, &room, &identity, false)
         .await
-        .map_err(|e| room_service_failure(&room, e))?;
+        .map_err(|error| room_service_failure(&room, error))?;
     tracing::info!(room, "cast presenter demoted");
     Ok(Json(
         json!({ "message": "Participant demoted from presenter" }),

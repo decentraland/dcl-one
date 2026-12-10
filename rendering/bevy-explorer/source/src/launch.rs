@@ -68,12 +68,16 @@ pub fn apply(app: &mut App, launch: &LaunchOptions, config: &AppConfig, boot_ser
         content_server: _,
         // the startup scenes are the binary's
         portables: _,
+        bundled_portables: _,
         // latch
         base_domain: _,
         gateway: _,
         services: _,
         preview,
         log_fps,
+        // sizes the task pool, which exists before plugins run (lib.rs desktop_default_plugins;
+        // web.rs engine_start spawns the workers; bin/headless.rs)
+        compute_threads: _,
     } = launch;
 
     app.insert_resource(PreviewMode {
@@ -109,12 +113,10 @@ pub fn apply_client(
         // seed the analytics common fields (lib.rs SegmentConfig)
         session_id: _,
         campaign_anon_user_id: _,
+        referrer,
         imposter_source,
         bevy_variants,
         gpu_bytes_per_frame,
-        // sizes the task pool, which exists before plugins run (lib.rs desktop_default_plugins;
-        // web.rs engine_start spawns the workers)
-        compute_threads: _,
         // the app assembly (lib.rs) inserts `common::autopilot::Autopilot`: only it knows the
         // CSV destination, a native flag or a web page param
         autopilot: _,
@@ -131,6 +133,10 @@ pub fn apply_client(
     });
 
     app.insert_resource(EditorMode(*editor));
+
+    app.insert_resource(system_ui::referral::LaunchReferrer::from_option(
+        referrer.as_deref(),
+    ));
 
     // preview mode refuses realm changes, so nothing could ever release the hold
     if *hold_world && !launch.preview {

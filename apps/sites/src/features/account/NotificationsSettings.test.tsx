@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -256,6 +256,25 @@ describe("NotificationsSettings", () => {
       });
     });
 
+    describe("and a toggle saves but its re-read fails", () => {
+      beforeEach(async () => {
+        api.fetchSubscription.mockResolvedValueOnce(confirmed).mockRejectedValueOnce(new Error("offline"));
+        api.putSubscription.mockResolvedValueOnce(undefined);
+        show();
+        await loaded();
+        await openMarketplace(user);
+        await user.click(screen.getByRole("switch", { name: "Bid Received" }));
+        await screen.findByRole("alert");
+      });
+
+      it("should keep the email and saved preference visible next to the load error", () => {
+        expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe(confirmed.email);
+        expect((screen.getByRole("switch", { name: "Bid Received" }) as HTMLInputElement).checked).toBe(true);
+        expect(screen.getByRole("alert").textContent).toContain("We couldn't load your notification settings");
+        expect(screen.queryByText("Your email settings were saved.")).toBeNull();
+      });
+    });
+
     describe("and a toggled type fails to save", () => {
       beforeEach(async () => {
         api.putSubscription.mockRejectedValue(new Error("500"));
@@ -341,6 +360,75 @@ describe("NotificationsSettings", () => {
       expect(screen.queryByText("Confirmation email sent, check your inbox.")).toBeNull();
     });
 
+    describe("and the member saves their already confirmed address", () => {
+      beforeEach(async () => {
+        api.putEmail.mockResolvedValueOnce(undefined);
+        api.fetchSubscription.mockResolvedValue(confirmed);
+        const field = screen.getByRole("textbox", { name: "Email address" });
+        await user.clear(field);
+        await user.type(field, "jane.doe@example.com");
+        await user.click(screen.getByRole("button", { name: "Save" }));
+        await screen.findByText("confirmed");
+      });
+
+      it("should show the confirmed address without telling the member to check their inbox", () => {
+        expect(api.putEmail).toHaveBeenCalledWith(identity, "jane.doe@example.com");
+        expect(screen.getByText("Your email has been confirmed.")).toBeTruthy();
+        expect(screen.queryByText("Confirmation email sent, check your inbox.")).toBeNull();
+      });
+    });
+
+    describe("and the member edits the field after a successful resend", () => {
+      beforeEach(async () => {
+        api.putEmail.mockResolvedValueOnce(undefined);
+        await user.click(screen.getByRole("button", { name: "Resend" }));
+        await screen.findByText("Confirmation email sent, check your inbox.");
+        await user.type(screen.getByRole("textbox", { name: "Email address" }), "x");
+      });
+
+      it("should show the pending description without implying a send to the edited address", () => {
+        expect(screen.getByText("This email address is awaiting confirmation.")).toBeTruthy();
+        expect(screen.queryByText("Confirmation email sent, check your inbox.")).toBeNull();
+      });
+    });
+
+    describe("and a later refresh fails after a completed resend and read", () => {
+      beforeEach(async () => {
+        api.putEmail.mockResolvedValueOnce(undefined);
+        await user.click(screen.getByRole("button", { name: "Resend" }));
+        await screen.findByText("Confirmation email sent, check your inbox.");
+        api.fetchSubscription.mockRejectedValueOnce(new Error("unavailable"));
+        await act(() => client.refetchQueries());
+      });
+
+      it("should offer a read retry without reporting the old save as a new one", async () => {
+        expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+        expect(screen.queryByText("Your email settings were saved.")).toBeNull();
+      });
+    });
+
+    describe("and the member resends again after a successful send", () => {
+      let reject: (error: Error) => void;
+
+      beforeEach(async () => {
+        api.putEmail.mockResolvedValueOnce(undefined);
+        await user.click(screen.getByRole("button", { name: "Resend" }));
+        await screen.findByText("Confirmation email sent, check your inbox.");
+        api.putEmail.mockImplementationOnce(() => new Promise<void>((_, fail) => {
+          reject = fail;
+        }));
+        await user.click(screen.getByRole("button", { name: "Resend" }));
+      });
+
+      it("should show the request in progress, then the pending address if the resend fails", async () => {
+        expect(await screen.findByText("Sending confirmation email…")).toBeTruthy();
+        expect(screen.queryByText("Confirmation email sent, check your inbox.")).toBeNull();
+        reject(new Error("send failed"));
+        await screen.findByText("We couldn't save your email. Please try again.");
+        expect(screen.getByText("This email address is awaiting confirmation.")).toBeTruthy();
+      });
+    });
+
     describe("and the resend fails", () => {
       beforeEach(async () => {
         api.putEmail.mockRejectedValueOnce(new Error("send failed"));
@@ -350,6 +438,7 @@ describe("NotificationsSettings", () => {
 
       it("should keep the address pending and offer a retry without claiming delivery", () => {
         expect(screen.getByText("pending approval")).toBeTruthy();
+        expect(screen.getByText("This email address is awaiting confirmation.")).toBeTruthy();
         expect(screen.queryByText("Confirmation email sent, check your inbox.")).toBeNull();
         expect((screen.getByRole("button", { name: "Resend" }) as HTMLButtonElement).disabled).toBe(false);
       });
@@ -467,6 +556,70 @@ describe("NotificationsSettings", () => {
       });
     });
 
+    describe("and the address saves but refreshing the subscription fails", () => {
+      beforeEach(async () => {
+        api.fetchSubscription.mockResolvedValueOnce({ address: SIGNER, details });
+        api.putEmail.mockResolvedValueOnce(undefined);
+        api.fetchSubscription.mockRejectedValueOnce(new Error("unavailable"));
+        show();
+        await loaded();
+        await user.type(screen.getByRole("textbox", { name: "Email address" }), "new@example.com");
+        await user.click(screen.getByRole("button", { name: "Submit" }));
+      });
+
+      describe("and the retry is still reading", () => {
+        let finish: (value: SubscriptionResponse) => void;
+        let retry: HTMLElement;
+
+        beforeEach(async () => {
+          await screen.findByText("Your email settings were saved.");
+          api.fetchSubscription.mockReturnValueOnce(new Promise<SubscriptionResponse>((resolve) => (finish = resolve)));
+          retry = screen.getByRole("button", { name: "Try again" });
+          await user.click(retry);
+        });
+
+        it("should show progress and keep one read in flight", async () => {
+          await waitFor(() => expect(retry.getAttribute("aria-busy")).toBe("true"));
+          await user.click(retry);
+          expect(api.fetchSubscription).toHaveBeenCalledTimes(3);
+          await act(async () => finish(confirmed));
+          await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+          expect(api.putEmail).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      it("should show the read failure and recover without sending a second email", async () => {
+        expect((await screen.findByRole("alert")).textContent).toContain("We couldn't load your notification settings");
+        expect(await screen.findByText("Your email settings were saved.")).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+        expect(screen.queryByText("We couldn't save your email. Please try again.")).toBeNull();
+        api.fetchSubscription.mockResolvedValue({ address: SIGNER, unconfirmedEmail: "new@example.com", details });
+        await user.click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByText("pending approval")).toBeTruthy();
+        expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("new@example.com");
+        expect(await screen.findByText("Confirmation email sent, check your inbox.")).toBeTruthy();
+        expect(api.putEmail).toHaveBeenCalledTimes(1);
+      });
+
+      describe("and a later background read fails after recovery", () => {
+        beforeEach(async () => {
+          await screen.findByText("Your email settings were saved.");
+          api.fetchSubscription.mockResolvedValueOnce({ address: SIGNER, unconfirmedEmail: "new@example.com", details });
+          await user.click(screen.getByRole("button", { name: "Try again" }));
+          await screen.findByText("pending approval");
+          api.fetchSubscription.mockRejectedValueOnce(new Error("offline"));
+          await act(() => client.invalidateQueries());
+          await screen.findByRole("alert");
+        });
+
+        it("should keep the recovered email and notification groups visible", () => {
+          expect((screen.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe("new@example.com");
+          expect(screen.getByText("Marketplace")).toBeTruthy();
+          expect(screen.queryByText("Your email settings were saved.")).toBeNull();
+        });
+      });
+    });
+
     describe("and the address is being saved", () => {
       let land: () => void;
       let field: HTMLInputElement;
@@ -485,6 +638,20 @@ describe("NotificationsSettings", () => {
 
       it("should lock the field", async () => {
         await waitFor(() => expect(field.disabled).toBe(true));
+      });
+
+      describe("and a subscription read finishes before the save is accepted", () => {
+        beforeEach(async () => {
+          await act(() => client.invalidateQueries());
+          api.fetchSubscription.mockRejectedValueOnce(new Error("offline"));
+          land();
+          await screen.findByRole("alert");
+        });
+
+        it("should report the accepted save until a later read confirms it", async () => {
+          expect(await screen.findByText("Your email settings were saved.")).toBeTruthy();
+          expect(screen.queryByRole("textbox", { name: "Email address" })).toBeNull();
+        });
       });
 
       describe("and the save lands", () => {

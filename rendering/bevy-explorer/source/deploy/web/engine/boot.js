@@ -12,6 +12,11 @@
 //                            base64) of a self-signed Pulse server's certificate, pinned in the
 //                            wasm before the engine can connect (not a launch option: a page-only
 //                            switch, like ?guest=)
+//                          window.__bevySceneJs — OPTIONAL: true has javascript scenes run in the
+//                            sandbox worker's own javascript engine, for the browser's debugger,
+//                            not in the interpreter guest (the entry url's ?sceneJs, which a host
+//                            puts to the user before it boots; engine.js hands it to the sandbox
+//                            host)
 //                          window.__bevyPerfStream — OPTIONAL: { path, csv }, the benchmark stream
 //                            (the entry url's ?perfStream and ?perfCsv), which only a host that
 //                            acts on the benchmark's switches sets: `path` is a path on this
@@ -36,8 +41,9 @@
 //       heartbeat stops and that is no crash, so the watchdog and the host stand down
 //       (library/explorer-core/engine/bridgeChannel.ts reads it, through each host's engineExited)
 //     __engineHeartbeat / reportEngineError / __rearmCrashWatchdog — crash watchdog plumbing
-//     __engineTextFocus — true while an engine-rendered text field holds keyboard focus (the
-//       wasm keeps it current via __setEngineTextFocus); HUD hotkeys must not fire while set
+//     __engineTextFocus — true while anything claims the keyboard: an engine-rendered text field,
+//       press-a-key capture, or the HUD's own declared `text` focus (the wasm keeps it current via
+//       __setEngineTextFocus); HUD hotkeys must not fire while set
 //     __onEngineCrash(message, source) — OPTIONAL host callback; the watchdog calls it instead of
 //       rendering any overlay (React owns the error UI). The watchdog also posts the engine's
 //       Explorer Error itself (engine_crash_event): the engine can no longer.
@@ -51,6 +57,9 @@
 //       sync only: the host's default realm, a service's resolved base url (its ?<name>= override,
 //       else composed from the base domain), and the domain a url without ?baseDomain= means
 //       here. The engine itself takes the domain and the overrides as engine_run options.
+//     __hostDefaultOption(name) — OPTIONAL, HOST-PROVIDED, for the url sync only: the value the host
+//       passes for a launch option when the entry url does not name it (a service url behind the
+//       gateway, the node's imposter source), or null. The sync leaves such a value out of the url.
 //     __bevyHomeScene() — the persisted home scene { realm, parcel: "x,y" } (realm null = none
 //       pinned), for the host's "Skip to Home"; set alongside __bevyReadyToLaunch
 //     __bevyTermsAccepted() — whether the persisted config has accepted the terms (null =
@@ -311,9 +320,10 @@ publish()
 const config = window.__bevyBootConfig ?? {}
 
 // ---- engine text focus (CALLED BY THE WASM — src/web.rs update_text_focus) -----------------------
-// True while an engine-rendered text field (e.g. a scene textinput) holds keyboard focus. Those
-// fields live on the canvas, so DOM focus checks can't see them — the HUD's systemAction
-// dispatcher reads this flag instead to leave keys alone while the user is typing.
+// True while anything claims the keyboard: an engine-rendered text field (e.g. a scene
+// textinput), press-a-key capture, or the HUD's declared `text` focus. Engine fields live on the
+// canvas, so DOM focus checks can't see them — the HUD's systemAction dispatcher reads this flag
+// instead to leave keys alone while the user is typing.
 window.__engineTextFocus = false
 window.__setEngineTextFocus = (focused) => {
   window.__engineTextFocus = !!focused
@@ -337,21 +347,45 @@ window.__setShaderCompiling = (on) => {
 // canvas as target, which the target check drops (no loop).
 const ACTIVATION_KEYS = new Set(['Space', 'Enter', 'NumpadEnter'])
 const CONTROLS = 'button, a[href], select, summary, [role="button"], input[type="checkbox"], input[type="radio"]'
-// Inputs that take no text: a focused one (the HUD's switches are checkboxes) leaves every other key
-// to the engine, so Escape still closes its panel. The HUD declares text focus to the engine by the
-// same rule (isEditableTarget, library/ui/apps/hud/lib/bindingLabels.ts): change both together.
+// Which focused element keeps the keys from the engine, one rule with the `text` focus the HUD declares
+// (isEditableTarget, library/ui/apps/hud/lib/bindingLabels.ts, which states it): change both together.
+// A text field keeps every key. So does a slider (a range input): its arrows, Home, End and Page keys
+// adjust it, and the HUD itself closes the top layer on its cancel key, which the engine never hears. An
+// input that takes no text (the HUD's switches are checkboxes) leaves every other key to the engine, so
+// Escape still closes its panel. The rest of a press a field kept (its repeats, its keyup) stays off the
+// engine after the field loses the focus: the engine never heard the press, so a repeat would reach it as
+// a fresh one (a held Escape that left a slider would close a second layer).
 const NON_TEXT_INPUTS = new Set(['checkbox', 'radio'])
 const isTextField = (t) =>
   t instanceof HTMLElement && ((t.tagName === 'INPUT' && !NON_TEXT_INPUTS.has(t.type)) || t.tagName === 'TEXTAREA' || t.isContentEditable)
 // codes whose keydown pressed a control: their keyup stays off the engine too, so Jump is never half-sent
 const pressedControl = new Set()
+// codes whose keydown a text field kept, until their keyup
+const keptByField = new Set()
 const forwardKeyToEngine = (e) => {
   const canvas = document.getElementById('mygame-canvas')
   if (!canvas || e.target === canvas) return
   // the composed path: a field inside a shadow root (the scene editor's UI) is retargeted to its host
   const t = e.composedPath()[0] ?? e.target
-  if (isTextField(t)) return
+  if (isTextField(t)) {
+    if (e.type === 'keydown') keptByField.add(e.code)
+    else keptByField.delete(e.code)
+    return
+  }
+  if (keptByField.has(e.code)) {
+    if (e.type === 'keyup') {
+      keptByField.delete(e.code)
+      return
+    }
+    if (e.repeat) return
+    keptByField.delete(e.code) // a fresh press: its keyup was lost
+  }
   if (e.code === 'Tab') return
+  // F11 is the page's own key (fullscreen, below), never an engine binding: the clone would bubble back
+  // to window and request fullscreen a second time (or exit it, where the browser already reports the
+  // change). The same test as the handler's, so a remapped key that reports only `key` is kept off the
+  // engine too
+  if (e.code === 'F11' || e.key === 'F11') return
   // Space/Enter press a focused control (the HUD's or the scene editor's), not Jump
   if (e.type === 'keydown' && ACTIVATION_KEYS.has(e.code) && t instanceof Element && t.closest(CONTROLS)) {
     pressedControl.add(e.code)
@@ -394,6 +428,8 @@ const explicitSystemScene = new URLSearchParams(window.location.search).has('sys
 // engine = NO ui scene (systemScene=none); an explicit ?systemScene= boot override stays across
 // reloads, only the host's default scene is omitted. baseDomain: the host always passes the
 // resolved domain, so it is a url param only when it differs from what this origin derives.
+// Any other option (a service url, the imposter source): omitted when it repeats the value the host
+// passes when the link does not name it (__hostDefaultOption), so the url keeps only what a link set.
 const urlValue = (name, value) => {
   switch (name) {
     case 'realm':
@@ -405,7 +441,8 @@ const urlValue = (name, value) => {
       value = value ?? 'none'
       return explicitSystemScene || value !== (config.systemScene ?? 'none') ? value : null
     default:
-      return value
+      // an option the host passes on its own: a reload passes it again, so the url does not carry it
+      return value != null && value === window.__hostDefaultOption?.(name) ? null : value
   }
 }
 window.set_url_params = (optionsJson) => {
@@ -415,25 +452,28 @@ window.set_url_params = (optionsJson) => {
     applyOptionsToUrlParams(urlParams, options)
     // a `world=` link named the realm the sync now writes; one destination in the url
     urlParams.delete('world')
-    history.replaceState(null, '', window.location.pathname + '?' + urlParams.toString())
+    // a comma stays as it is (position=4,5): legal in a query, and a %2C in the output is always a comma
+    const search = '?' + urlParams.toString().replace(/%2C/g, ',')
+    history.replaceState(null, '', window.location.pathname + search)
     // inside the web shell (react-web/index.html) this page is an iframe; the shell owns the address bar
     if (window.parent !== window && !window.credentialless) {
-      window.parent.postMessage({ type: 'bevy-shell:url', search: '?' + urlParams.toString() }, window.location.origin)
+      window.parent.postMessage({ type: 'bevy-shell:url', search }, window.location.origin)
     }
   } catch (e) {
     console.log(`set url params failed: ${e}`)
   }
 }
 
-// ---- F11 fullscreen (ported from the old page) ---------------------------------------------------
+// ---- F11 fullscreen -----------------------------------------------------------------------------
+// The page goes fullscreen, not the canvas: the HUD is DOM beside the canvas (EngineHost), and a
+// fullscreen element shows only itself and what it holds, so a fullscreen canvas hid every panel.
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()
-    const canvas = document.getElementById('mygame-canvas')
-    if (canvas) {
-      if (!document.fullscreenElement) canvas.requestFullscreen?.()
-      else document.exitFullscreen?.()
-    }
+    // a refusal (an embedder without allow="fullscreen", a pending request, a user setting) is not an
+    // engine error: the unhandledrejection listener above would record it as one
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.()?.catch(() => {})
+    else document.exitFullscreen?.()?.catch(() => {})
   }
 })
 

@@ -1,0 +1,98 @@
+/* from: shop@3a322cf9:app/src/components/CreatorBadge/badge.styles.ts, app/src/components/CollectionBadge/CollectionBadge.styles.ts,
+   app/src/pages/ItemDetail.styles.ts (badgeDetailCss), app/src/pages/Cart.styles.ts (Creator: the sm size) */
+.root {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--dcl-neutrals-snow);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.root:hover .name {
+  text-decoration: underline;
+}
+/* Figma pdp-info's creator and collection lines: a 32px picture 8px before body/md-strong, the name or collection in
+   System/Blue Light 1. The cart's and the cards' sizes below keep their own gap. */
+.root:not([data-size='sm'], [data-size='card']) {
+  gap: var(--dcl-space-8);
+}
+/* Figma's profile-pic 32: the 2px White 60 ring inside the 32px. */
+.root:not([data-size='sm'], [data-size='card']) .ava {
+  box-sizing: border-box;
+  border-color: var(--dcl-transparencies-white-60);
+}
+
+.ava {
+  flex: none;
+  width: var(--dcl-space-32);
+  height: var(--dcl-space-32);
+  border: 2px solid rgba(255, 255, 255, 0.5);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  object-fit: cover;
+  overflow: hidden;
+}
+.ava[data-letter] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dcl-neutrals-white);
+  font-size: var(--dcl-font-size-body-sm);
+  font-weight: 700;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.name {
+  overflow: hidden;
+  color: var(--dcl-text-primary);
+  font-size: var(--dcl-font-size-body-md-strong);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.display {
+  color: var(--dcl-system-blue-light-1);
+}
+.thumb {
+  flex: none;
+}
+
+/* The cart line's creator: a small ringed avatar and the bare name in the line's ink. */
+.root:is([data-size='sm'], [data-size='card']) {
+  font-size: 12px;
+  font-weight: 400;
+}
+.root:is([data-size='sm'], [data-size='card']) .ava {
+  width: 20px;
+  height: 20px;
+  border-width: 1.43px;
+}
+.root:is([data-size='sm'], [data-size='card']) .ava[data-letter] {
+  font-size: 11px;
+}
+.root:is([data-size='sm'], [data-size='card']) .name {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.2;
+}
+.root:is([data-size='sm'], [data-size='card']) .display {
+  color: inherit;
+}
+
+.root[data-size='card']:hover .name {
+  text-decoration: none;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

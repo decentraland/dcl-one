@@ -43,11 +43,25 @@ class CiLocalTest(unittest.TestCase):
         self.assertFalse(ci.triggered('development.yml', {'docs/README.md'}, event='push'))
         self.assertTrue(ci.triggered('apis-sites-images.yml', {'tooling/image-smoke.py'}))
         self.assertTrue(ci.triggered('structure.yml', {'docs/README.md'}))
-        for hook in (ci.pre_commit_steps, ci.pre_push_steps):
+        for hook, names in ((ci.pre_commit_steps, ['ownership catalogue', 'module layers', 'workflow tests']),
+                            (ci.pre_push_steps, ['ownership catalogue', 'module layers', 'migration steps',
+                                                 'workflow tests'])):
             for changed in ({'docs/README.md'}, {'.github/workflows/ui-library.yml'}):
                 with self.subTest(hook=hook.__name__, changed=changed):
-                    self.assertEqual([s.name for s in hook(changed)],
-                                     ['ownership catalogue', 'module layers', 'workflow tests'])
+                    self.assertEqual([s.name for s in hook(changed)], names)
+
+    def test_a_step_that_checked_nothing_passes_and_is_not_cached(self):
+        self.assertIn(f'--unchecked-exit {ci.MIGRATION_STEPS.unchecked}', ci.MIGRATION_STEPS.command)
+        with tempfile.TemporaryDirectory() as folder, patch.object(ci, 'STATE', Path(folder)), \
+                patch.object(ci, 'TREE', Path(folder)), patch.object(ci, 'git', return_value='tree'), \
+                patch.object(ci, 'nix_env', return_value=None), patch('sys.stdout', io.StringIO()):
+            stamps = Path(folder) / 'passed' / 'tree'
+            unchecked = ci.Step('unchecked', 'exit 75', tools=(), unchecked=75)
+            self.assertTrue(ci.run_steps('test', 'HEAD', [unchecked]))
+            self.assertFalse(stamps.exists(), 'a pass that checked nothing is not cached')
+            self.assertTrue(ci.run_steps('test', 'HEAD', [ci.Step('checked', 'exit 0', tools=(), unchecked=75)]))
+            self.assertEqual(len(list(stamps.iterdir())), 1)
+            self.assertFalse(ci.run_steps('test', 'HEAD', [ci.Step('failing', 'exit 1', tools=(), unchecked=75)]))
 
     def test_clippy_runs_from_the_catalyst_folder_and_lints_scene_cli_only_changes(self):
         steps = {s.name: s.command for s in ci.pre_push_steps({'services/catalyst/src/lib.rs'})}
@@ -126,21 +140,23 @@ class CiLocalTest(unittest.TestCase):
         for path in ('apps/sites/src/routes/root.tsx', 'library/ui/figma/src/cli.ts'):
             with self.subTest(path=path):
                 self.assertIn('sites unit tests', names({path}))
-                self.assertNotIn('ui3 unit tests', names({path}))
+                self.assertNotIn('/play web host unit tests', names({path}))
         for path in ('library/ui/apps/shop/ShopChrome.tsx', 'library/ui/apps/hud/Panel.tsx',
                      'library/ui/components/AppChrome/SiteLayout.tsx', 'library/ui/apps/sites/chrome/SitesFooter.tsx',
                      'library/ui/components/NavBar/NavMenuItem.tsx', 'library/ui/components/Button/Button.tsx',
                      'library/ui/apps/sites/shared/Carousel.tsx', 'library/ui/apps/sites/events/MyEvents.tsx',
-                     'library/ui/foundations/icons/index.ts', 'library/ui/index.ts'):
+                     'library/ui/foundations/icons/index.ts', 'library/ui/hooks/useMediaQuery.ts', 'library/ui/index.ts'):
             with self.subTest(path=path):
-                self.assertIn('ui3 unit tests', names({path}))
+                self.assertIn('/play web host unit tests', names({path}))
                 self.assertIn('sites unit tests', names({path}))
         self.assertNotIn('sites unit tests', names({'docs/README.md'}))
 
     def test_play_web_host_edits_run_its_tests_and_the_sites_tests_before_commit(self):
         names = lambda changed: [step.name for step in ci.pre_commit_steps(changed)]
         for path in ('apps/bevy-explorer/src/play/App.tsx', 'apps/bevy-explorer/src/play/pnpm-lock.yaml',
-                     'apps/ui3/src/shop/checkout/useCheckout.ts', 'library/explorer-core/hostContract.ts'):
+                     'library/shop/checkout/lib/api.ts', 'library/web-core/auth/shopRequest.ts',
+                     'library/explorer-core/hostContract.ts', 'apps/sites/src/features/shop/market/lib/metaTx.ts',
+                     'apps/sites/src/features/shop/names/reads.ts', 'apps/sites/src/features/shop/discovery/fixtures.ts'):
             with self.subTest(path=path):
                 self.assertIn('/play web host unit tests', names({path}))
                 self.assertIn('sites unit tests', names({path}))
@@ -149,20 +165,20 @@ class CiLocalTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotIn('/play web host unit tests', names({path}))
 
-    def test_every_library_ui_module_ui3_imports_selects_the_ui3_tests(self):
+    def test_every_library_ui_module_the_play_host_imports_selects_its_tests(self):
         root = Path(__file__).resolve().parents[2]
-        # The ui3 Vitest project excludes *.browser.test.ts; *.browser.test.tsx still runs with the unit tests.
+        # The play Vitest project excludes *.browser.test.ts; *.browser.test.tsx still runs with the unit tests.
         specifier = re.compile(r"""['"](?:@dcl/one-ui|(?:\.\./)+library/ui)(/[^'"?]*)?['"?]""")
         imported = set()
-        for source in (*(root / 'apps/ui3/src').rglob('*'), *(root / 'apps/bevy-explorer/src/play').rglob('*')):
+        for source in (root / 'apps/bevy-explorer/src/play').rglob('*'):
             if source.suffix not in ('.ts', '.tsx') or 'node_modules' in source.parts or source.name.endswith('.browser.test.ts'):
                 continue
             for match in specifier.finditer(source.read_text(encoding='utf-8', errors='ignore')):
                 sub = (match.group(1) or '').strip('/')
                 imported.add(f'library/ui/{sub}' if sub else 'library/ui/index.ts')
         self.assertTrue(imported)
-        uncovered = sorted(path for path in imported if not ci.touches({path}, *ci.UI3_SOURCES))
-        self.assertEqual(uncovered, [], 'add the folder to UI3_SOURCES in tooling/ci-local.py')
+        uncovered = sorted(path for path in imported if not ci.touches({path}, *ci.PLAY_SOURCES))
+        self.assertEqual(uncovered, [], 'add the folder to PLAY_SOURCES in tooling/ci-local.py')
 
     def test_engine_edits_select_the_engine_and_its_sites_consumer(self):
         changed = {'rendering/bevy-explorer/source/src/lib.rs'}
@@ -171,12 +187,11 @@ class CiLocalTest(unittest.TestCase):
         self.assertFalse(ci.triggered('development.yml', changed, event='push'))
 
     def test_zip_extract_edits_select_the_scenes_that_install_it(self):
-        # The bridge scene and the editor scene copy it (pnpm-workspace.yaml); Creator Hub CI builds neither.
         changed = {'apps/creator-hub/packages/zip-extract/index.js'}
         for event in ('push', 'pull_request'):
             self.assertTrue(ci.triggered('bevy-explorer-ci.yml', changed, event=event))
         self.assertTrue(ci.triggered('apis-sites-images.yml', changed))
-        self.assertTrue(ci.triggered('development.yml', changed, event='push'))
+        self.assertFalse(ci.triggered('development.yml', changed, event='push'))
 
     def test_root_cargo_and_toolchain_edits_select_sites_and_its_web_producer(self):
         for path in ('.cargo/config.toml', 'rust-toolchain', 'rust-toolchain.toml'):
@@ -212,6 +227,22 @@ class CiLocalTest(unittest.TestCase):
                      'apps/bevy-explorer/Dockerfile.web', 'tooling/patched-sources.py',
                      'rendering/bevy-explorer/patches/bevy/series/0001-scene-spawner.patch'):
             self.assertFalse(ci.triggered('bevy-explorer-headless.yml', {name}, event='push'), name)
+
+    def test_multiplayer_image_inputs_are_checked_to_evaluate(self):
+        changed = {'infra/packages/multiplayer.nix'}
+        self.assertTrue(ci.triggered('multiplayer-images.yml', changed))
+        self.assertTrue(ci.triggered('multiplayer-images.yml', {'services/catalyst/comms/src/lib.rs'}))
+        self.assertIn('multiplayer image', [step.name for step in ci.pre_push_steps(changed)])
+        self.assertNotIn('multiplayer image',
+                         [step.name for step in ci.pre_push_steps({'services/catalyst/comms/src/lib.rs'})])
+
+    def test_scene_insights_image_inputs_are_checked_to_evaluate(self):
+        changed = {'infra/packages/scene-insights.nix'}
+        self.assertTrue(ci.triggered('scene-insights-images.yml', changed))
+        self.assertTrue(ci.triggered('scene-insights-images.yml', {'services/catalyst/scene-insights/src/lib.rs'}))
+        self.assertIn('scene-insights image', [step.name for step in ci.pre_push_steps(changed)])
+        self.assertNotIn('scene-insights image',
+                         [step.name for step in ci.pre_push_steps({'services/catalyst/comms/src/lib.rs'})])
 
     def test_gateway_edits_select_explorer_contract_but_not_application_images(self):
         changed = {'infra/gateway/gateway.py'}

@@ -11,6 +11,7 @@ import {
   EXTENSIONS,
   getCurrentCompositePath,
   getFilesInDirectory,
+  readFileRange,
   withAssetDir,
 } from './fs-utils';
 import type { FileOperation } from './undo-redo-provider';
@@ -333,8 +334,11 @@ export async function initRpcMethods(
       });
     },
 
-    async getFile(req) {
-      const content = await fs.readFile(req.path);
+    async getFile({ path, offset, length }) {
+      const content =
+        length === undefined
+          ? await fs.readFile(path)
+          : await readFileRange(fs, path, offset ?? 0, length);
       return { content };
     },
 

@@ -3,20 +3,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
 
-import type { ShopHost, ShopMount } from "@ui/shop/native-contract";
-import { isShopPath } from "@ui/shop/native-contract";
+import { isShopPath, type ShopHost, type ShopMount } from "./native-contract";
 
 import { setHostIdentity } from "@/data/lib/auth/session";
 import { installHostWalletProvider } from "@/data/lib/auth/wallet";
 import { installHostSignIn } from "@/features/components/auth/signin-store";
 
-import { primeDappsFlags } from "@/data/lib/feature-flags.browser";
+import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
+import { primeDappsFlags, readDappsFlags } from "@/data/lib/feature-flags.browser";
 
 import { installSitesShopClient } from "@/data/lib/auth/shop-client";
 import { nativeShopRoutes } from "./native-routes";
 import "./native.css";
 
-// The Explorer's native Shop (ui3/src/shop/native-contract.ts, version 1): the same ui3 Shop pages and
+// The Explorer's native Shop mounts version 1 of the host contract: the same Shop pages and
 // route table the website serves, in the Explorer's own document and memory router, on the identity and
 // wallet the Explorer hands over. Old /marketplace paths resolve to their Shop page here too.
 
@@ -87,7 +87,9 @@ export function mountShop(container: HTMLElement, host: ShopHost): ShopMount {
     }, [queryClient]);
     return (
       <QueryClientProvider client={queryClient}>
-        <RouterProvider router={router} />
+        <RemoteFlagsProvider reader={readDappsFlags}>
+          <RouterProvider router={router} />
+        </RemoteFlagsProvider>
       </QueryClientProvider>
     );
   }

@@ -6,6 +6,7 @@ import { cx } from '../../lib/utils/cx';
 import { useSelectedEntity } from '../../hooks/sdk/useSelectedEntity';
 import { useInspectorUIState } from '../../hooks/sdk/useInspectorUIState';
 import { useSyncSceneRunWithMode } from '../../hooks/useSyncSceneRunWithMode';
+import { useAutosaveAlwaysOn } from '../../hooks/useAutosaveAlwaysOn';
 import { useRestorePersistedMode } from '../../hooks/useRestorePersistedMode';
 import { useWindowSize } from '../../hooks/useWindowSize';
 import { getConfig } from '../../lib/logic/config';
@@ -23,6 +24,7 @@ import { Renderer } from '../Renderer';
 import { Box } from '../Box';
 import { Toolbar } from '../Toolbar';
 import Assets from '../Assets';
+import ImportAsset from '../ImportAsset';
 import { SceneInfoPanel } from '../SceneInfoPanel';
 import UIDesigner from '../UIDesigner/UIDesigner';
 import { SdkUpgradeNotice } from '../UIDesigner/SdkUpgradeNotice';
@@ -48,6 +50,7 @@ const App = () => {
   useRestorePersistedMode();
 
   useSyncSceneRunWithMode();
+  useAutosaveAlwaysOn();
 
   const modeResolved = uiState !== null;
 
@@ -180,6 +183,8 @@ const App = () => {
                 {isUIDesigner ? (
                   <div className="ui-designer-bottom-bar">
                     <Palette />
+                    {/* The Assets panel, which imports dropped files in 3D, is not shown here. */}
+                    <ImportAsset />
                   </div>
                 ) : (
                   <Assets

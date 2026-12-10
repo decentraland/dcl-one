@@ -26,7 +26,7 @@ use crate::shared::casts::{index_usize, len_i64, saturating_i64, to_usize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::NaiveDateTime;
 use reqwest::Url;
 use tokio::sync::Mutex;
 
@@ -66,7 +66,15 @@ pub enum PollFailure {
     /// Our own database -- our fault, recorded as a peer-poll failure because that is
     /// what a caller observes. The peer's rows survive the rollback.
     Store(String),
+    /// Another poll of the peer began after this one (the poller and an admin
+    /// refresh, possibly in two processes): its listing is the newer, so this
+    /// one wrote nothing and left the status record to it.
+    Superseded,
 }
+
+/// What [`PollFailure::Superseded`] reads as.
+pub const SUPERSEDED_REASON: &str =
+    "a later poll of this peer began; its listing replaces this one, which wrote nothing";
 
 /// What [`PollFailure::Store`] publishes in place of the database's own words. A named
 /// constant so the redaction is matchable in a test rather than a literal in two files.
@@ -84,6 +92,7 @@ impl std::fmt::Display for PollFailure {
             }
             Self::Malformed(e) => write!(f, "peer body is not a worlds listing: {e}"),
             Self::Store(e) => write!(f, "mirror store: {e}"),
+            Self::Superseded => f.write_str(SUPERSEDED_REASON),
         }
     }
 }
@@ -215,8 +224,12 @@ impl WorldsMirror {
     /// there is no client and no URL) -> TLS against the pinned root -> 2xx -> JSON
     /// content type -> body under the byte cap -> parses as a listing -> per-entry name
     /// admission -> row cap -> one transaction. Anything short of the end leaves the
-    /// previous rows untouched. The clock is read once, here, and handed to every
-    /// statement of the poll.
+    /// previous rows untouched. The clock is read once, here, on the database, and
+    /// handed to every statement of the poll: it is the poll's attempt
+    /// ([`RemoteWorldsComponent::begin_attempt`]). The in-process lock keeps this
+    /// process to one poll of a peer; across processes the attempt that began last
+    /// is the only one that writes, so a listing fetched earlier never replaces a
+    /// later one.
     pub async fn poll_peer(&self, peer: &AdmittedPeer) -> Result<PollReport, PollFailure> {
         let peer_id = peer.peer_id();
         let lock = self
@@ -225,27 +238,13 @@ impl WorldsMirror {
             .cloned()
             .unwrap_or_else(|| Arc::new(Mutex::new(())));
         let _guard = lock.lock().await;
-        let now = Utc::now().naive_utc();
-
-        if let Err(e) = self.store.record_attempt(peer_id, now).await {
-            return Err(PollFailure::Store(e.to_string()));
-        }
+        let now = match self.store.begin_attempt(peer_id).await {
+            Ok(attempt) => attempt,
+            Err(e) => return Err(PollFailure::Store(e.to_string())),
+        };
 
         match self.collect_and_apply(peer, now).await {
             Ok(report) => {
-                if let Err(e) = self
-                    .store
-                    .record_success(
-                        peer_id,
-                        report.worlds_observed,
-                        saturating_i64(report.entries_skipped),
-                        report.truncated,
-                        now,
-                    )
-                    .await
-                {
-                    return Err(PollFailure::Store(e.to_string()));
-                }
                 if let Some(reason) = report.collisions.unavailable_reason() {
                     tracing::warn!(
                         peer = %peer_id,
@@ -255,7 +254,7 @@ impl WorldsMirror {
                     );
                     let note =
                         format!("{COLLISION_PROBE_UNAVAILABLE_PREFIX}{PROBE_FAULT_PUBLIC_REASON}");
-                    if let Err(e) = self.store.record_failure(peer_id, &note, now).await {
+                    if let Err(e) = self.store.record_failure_of(peer_id, now, &note).await {
                         tracing::error!(
                             peer = %peer_id,
                             error = %e,
@@ -268,10 +267,17 @@ impl WorldsMirror {
                 }
                 Ok(report)
             }
+            Err(PollFailure::Superseded) => {
+                tracing::info!(
+                    peer = %peer_id,
+                    "worlds mirror poll overtaken by a later poll of the peer; nothing written"
+                );
+                Err(PollFailure::Superseded)
+            }
             Err(failure) => {
                 if let Err(e) = self
                     .store
-                    .record_failure(peer_id, &failure.published(), now)
+                    .record_failure_of(peer_id, now, &failure.published())
                     .await
                 {
                     tracing::error!(peer = %peer_id, error = %e, "could not record peer poll failure");
@@ -333,10 +339,20 @@ impl WorldsMirror {
 
         let names: Vec<RemoteWorldName> = rows.iter().map(|r| r.name.clone()).collect();
 
-        self.store
-            .replace_peer_worlds(peer_id, &rows)
+        let applied = self
+            .store
+            .apply_poll(
+                peer_id,
+                observed_at,
+                &rows,
+                saturating_i64(skipped),
+                truncated,
+            )
             .await
             .map_err(|e| PollFailure::Store(e.to_string()))?;
+        if !applied {
+            return Err(PollFailure::Superseded);
+        }
 
         let collisions = match self.probe.local_names_also_claimed(&names).await {
             Ok(hits) => LocalNameCollisions::Checked(hits),
@@ -378,6 +394,7 @@ impl WorldsMirror {
         for peer in peers.peers() {
             let outcome = match self.poll_peer(peer).await {
                 Ok(report) => PollOutcome::Polled(report),
+                Err(PollFailure::Superseded) => PollOutcome::Superseded,
                 Err(failure) => PollOutcome::Failed(failure.to_string()),
             };
             out.push((peer.peer_id().clone(), outcome));
@@ -392,6 +409,10 @@ impl WorldsMirror {
 pub enum PollOutcome {
     Polled(PollReport),
     Failed(String),
+    /// A later poll of the peer began and applies its own listing
+    /// ([`PollFailure::Superseded`]): this one wrote nothing, and nothing
+    /// failed.
+    Superseded,
 }
 
 /// Read at most `max_bytes` of a peer response. The status and content-type gates run

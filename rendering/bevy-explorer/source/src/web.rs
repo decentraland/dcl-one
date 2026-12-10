@@ -1,6 +1,9 @@
 use bevy::{
     asset::WasmLoaderHandle,
-    log::{BoxedLayer, Level, LogPlugin},
+    log::{
+        tracing_subscriber::{Layer, Registry},
+        BoxedLayer, Level, LogPlugin,
+    },
     prelude::*,
     render::{render_resource::PipelineCompilationHandler, renderer::RenderDevice},
     tasks::BoxedFuture,
@@ -13,11 +16,11 @@ use common::{
     perf::{HudMainThreadCostDataPoint, LongAnimationFrameSums, ReactCommitSums},
     rpc::RpcResultSender,
     structs::{
-        AppConfig, CurrentRealm, EditorMode, PreviewMode, PrimaryUser, SessionGraphics,
-        StartupScenes, WorldHold,
+        AppConfig, CurrentRealm, EditorMode, PreviewMode, PrimaryUser, StartupScenes, WorldHold,
     },
     util::JsThread,
 };
+use console::log_ring::LogRingLayer;
 use dcl_wasm::init_runtime;
 use futures_lite::io::{AsyncReadExt, AsyncWriteExt};
 use input_manager::InputPriorities;
@@ -159,9 +162,11 @@ extern "C" {
     #[wasm_bindgen(js_name = "__engineHeartbeat")]
     fn engine_heartbeat();
 
-    /// Mirror "an engine text field holds keyboard focus" to the page (boot.js stores it
-    /// on window.__engineTextFocus). The react HUD's hotkey handlers see key events before
-    /// the engine does (capture-phase window listener vs the canvas), and an engine-rendered
+    /// Mirror "something claims the keyboard" to the page (boot.js stores it on
+    /// window.__engineTextFocus): an engine text field, press-a-key capture, or the HUD's
+    /// declared text focus.
+    /// The react HUD's hotkey handlers see key events before the engine does
+    /// (capture-phase window listener vs the canvas), and an engine-rendered
     /// text field is invisible to their DOM-focus checks — this flag is how they know to
     /// leave keys alone while the user types into scene UI.
     #[wasm_bindgen(js_name = "__setEngineTextFocus")]
@@ -501,7 +506,7 @@ pub fn engine_start(
     glue_url: String,
 ) -> Result<JsValue, JsValue> {
     let compute_threads = parse_options(&options)?
-        .client
+        .launch
         .compute_threads
         .map_or_else(default_compute_threads, |n| n as u32);
     let config = web_worker_config(glue_url, options, compute_threads);
@@ -606,21 +611,16 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
         level: Level::INFO,
         filter,
         custom_layer: |_| {
-            // the benchmark log when the page streams it
+            // the benchmark log when the page streams it, then the ring `/scene_logs` reads
             let benchmark_log = perf_output::stream::log_sink().map(PerfLogLayer::new);
+            let layer = <Option<PerfLogLayer> as Layer<Registry>>::and_then(
+                benchmark_log,
+                LogRingLayer::new(),
+            );
             // and in a `performance-profiler` build the scope profiler's layer
             #[cfg(feature = "performance-profiler")]
-            {
-                use bevy::log::tracing_subscriber::{Layer, Registry};
-                Some(
-                    Box::new(<Option<PerfLogLayer> as Layer<Registry>>::and_then(
-                        benchmark_log,
-                        crate::perf::profiled_scopes::profiled_scopes_layer(),
-                    )) as BoxedLayer,
-                )
-            }
-            #[cfg(not(feature = "performance-profiler"))]
-            benchmark_log.map(|layer| Box::new(layer) as BoxedLayer)
+            let layer = layer.and_then(crate::perf::profiled_scopes::profiled_scopes_layer());
+            Some(Box::new(layer) as BoxedLayer)
         },
     });
 
@@ -816,6 +816,8 @@ fn perf_flush() {
 #[derive(Resource)]
 struct PerfStreamEnd;
 
+// R14 exception: dropping the world is the last of the engine's code to run, so the page's perf
+// stream can only be flushed and ended here.
 impl Drop for PerfStreamEnd {
     fn drop(&mut self) {
         if perf_output::stream::mark_ended() {
@@ -856,11 +858,10 @@ fn update_text_focus(priorities: Res<InputPriorities>, mut prev: Local<bool>, _j
 
 pub fn update_winit_fps(
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
     mut winit: ResMut<WinitSettings>,
     mut last_target: Local<Option<usize>>,
 ) {
-    let fps_target = session.fps_target(&config);
+    let fps_target = config.graphics.fps_target;
     let target = if VIEWPORT_ACTIVE.load(Ordering::Relaxed) {
         fps_target.max(1)
     } else {
@@ -933,8 +934,9 @@ fn update_url_params(
             realm: Some(server.to_owned()),
             position,
             preview: preview.is_preview,
-            // the default set is omitted so the canonical url stays clean (the page doesn't know it)
-            portables: portables.filter(|p| p != system_api_types::web_params::DEFAULT_PORTABLES),
+            portables: launched.launch.url_portables(portables),
+            // the host's call for this load, never a link's
+            bundled_portables: None,
             ..launched.launch
         },
         client: ClientOptions {
@@ -944,6 +946,7 @@ fn update_url_params(
             hold_world: false,
             session_id: None,
             campaign_anon_user_id: None,
+            referrer: None,
             ..launched.client
         },
     };

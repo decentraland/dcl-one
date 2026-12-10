@@ -83,6 +83,15 @@ describe('the Credits balance before the Shop is loaded', () => {
     expect(await ask('shop.balance')).toMatchObject({ result: { v: 1, credits: 700 } })
     expect(shop.request).not.toHaveBeenCalled()
   })
+
+  // Last here: it loads the Shop's code.
+  it('loads the Shop’s code for the header’s ask, which wants the MANA too', async () => {
+    session.login = {}
+    shop.request.mockResolvedValue({ v: 1, credits: 700, mana: '1' })
+    expect(await ask('shop.balance', { mana: true })).toMatchObject({ result: { v: 1, credits: 700, mana: '1' } })
+    expect(shop.request).toHaveBeenCalledWith('shop.balance', { mana: true })
+    expect(light.readShellBalance).not.toHaveBeenCalled()
+  })
 })
 
 describe('the shell’s answers to the app', () => {
@@ -206,6 +215,16 @@ describe('the app’s sign-out in world', () => {
     sessionLive(true)
     expect(!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
     urlSync('?realm=main&position=12%2C20&preview=1')
+    expect(location.search).toBe('?preview=1')
+  })
+  it('Connection Error’s Continue drops the place and loads the page again once, keeping the sign-in', async () => {
+    localStorage.setItem(ACCOUNT_KEY, '{}')
+    urlSync('?realm=main&position=10%2C20&preview=1')
+    page.reload.mockImplementation(() => expect(location.search).toBe('?preview=1'))
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:lobby' }, origin: location.origin, source: app }))
+    urlSync('?realm=main&position=11%2C20&preview=1')
+    await vi.waitFor(() => expect(page.reload).toHaveBeenCalledTimes(1))
+    expect(localStorage.getItem(ACCOUNT_KEY)).toBe('{}')
     expect(location.search).toBe('?preview=1')
   })
 })

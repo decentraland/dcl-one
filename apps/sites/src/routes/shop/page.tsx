@@ -1,13 +1,14 @@
-// One /shop route = one ui3 Shop page plus the SSR data sites adds: the document head and the public
+// One /shop route = one Shop page plus the SSR data sites adds: the document head and the public
 // reads the server primed into the page's query cache. The server's data is used for the first paint
 // and hydration only; after that the page reads for itself (client navigations skip the server loader),
 // so a price on screen is always the page's own current read, never a stale server copy.
 
 import { useState, type ReactNode } from "react";
+import { useLoaderData } from "react-router";
 
-import { SHOP_DEFAULT_TITLE, shopDocumentTitle } from "@ui/shop/discovery/hooks";
-import { primeShopQuery, resetShopQueries } from "@ui/shop/discovery/query";
-import type { ShopPageId } from "@ui/shop/routes";
+import { SHOP_DEFAULT_TITLE, shopDocumentTitle } from "@web-core/shop-document";
+import { primeShopQuery, resetShopQueries } from "@shop/discovery/queryCache";
+import type { ShopPageId } from "@shop/route-pages";
 
 import { primeDappsFlags } from "@/data/lib/feature-flags.browser";
 import { defaultShopSeo, type ShopPageData, type ShopSeo } from "@/data/lib/shop/pages";
@@ -16,17 +17,19 @@ import { absoluteUrl, publicBase, socialMeta, SCHEMA_ORG, SITE_NAME } from "../l
 
 const primed = new WeakSet<object>();
 
-/** Seeds the page's queries from its loader data, once per loader answer, before the page reads them. */
+/** Seeds the page's queries from its loader data, once per loader answer, before the frame or the page reads them. */
 export function primeShopPageData(data: ShopPageData | null | undefined): void {
-  if (!data || primed.has(data)) return;
-  primed.add(data);
-  // The server's cache only ever holds primed answers; keeping just this document's bounds it. A page
-  // reads its answers in the same synchronous render pass that primed them.
+  if (data && primed.has(data)) return;
+  // The server's cache only ever holds primed answers and every document shares it, so each one starts empty, with
+  // or without data of its own. A document reads its answers in the same synchronous render pass that primed them.
   if (typeof window === "undefined") resetShopQueries();
+  if (!data) return;
+  primed.add(data);
   for (const [key, value, at] of data.queries) primeShopQuery(key, value, at);
 }
 
-export function ShopPage({ data, children }: { data: ShopPageData | null | undefined; children: ReactNode }) {
+export function ShopPage({ children }: { children: ReactNode }) {
+  const data = useLoaderData<ShopPageData | null>();
   useState(() => primeShopPageData(data));
   return <>{children}</>;
 }
@@ -36,7 +39,7 @@ const NOINDEX: ReadonlySet<ShopPageId> = new Set<ShopPageId>(["event"]);
 
 /**
  * The document title as upstream Shop's useSeo writes it (shop@2d3bf62 app/src/hooks/useSeo.ts):
- * `<title> | Decentraland Shop`, the Overview as its default title. Same text as ui3's client-side
+ * `<title> | Decentraland Shop`, the Overview as its default title. Same text as the page's client-side
  * useSeo (discovery/hooks.ts shopDocumentTitle), so hydration never changes the tab title.
  */
 export function shopTitle(page: ShopPageId, title: string): string {
@@ -96,7 +99,7 @@ export function shopHeaders({ loaderHeaders, parentHeaders }: { loaderHeaders: H
 }
 
 /**
- * Client navigations never wait on the server: the ui3 page fetches its own data. They do wait (briefly, once per
+ * Client navigations never wait on the server: the Shop page fetches its own data. They do wait (briefly, once per
  * document) for the rollout flags a server render would have carried, so a Shop reached by a link takes the same
  * branches as one loaded directly.
  */

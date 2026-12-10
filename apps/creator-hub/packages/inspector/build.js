@@ -12,13 +12,25 @@ const PRODUCTION = process.argv.includes('--production');
 
 const externalModulesArray = getNotBundledModules();
 
-// The shared ui3 and library/ui components are bundled from source. Their files sit outside this
-// workspace, so `react` is pinned to the copy installed here: one React per bundle.
-const UI3_ALIAS = {
-  '@ui': path.resolve(__dirname, '../../../ui3/src'),
+// The Creator Hub atoms and the library/ui components are bundled from source. Their files sit
+// outside this package, so `react` is pinned to the copy installed here: one React per bundle.
+const SHARED_ALIAS = {
+  '@atoms': path.resolve(__dirname, '../creator-hub/renderer/src/atoms'),
   '@dcl/one-ui': path.resolve(__dirname, '../../../../library/ui'),
   react: path.dirname(require.resolve('react/package.json')),
   'react-dom': path.dirname(require.resolve('react-dom/package.json')),
+};
+
+// This React 18 host takes only the foundations (icons, tokens) from the `@dcl/one-ui` entry: the
+// full entry also carries the sites and Shop apps, whose assets and styles this bundle doesn't load
+// (Tooltip comes by its own path). `tsconfig.json`, `tsconfig.shared.json` and `vitest.config.js`
+// map the bare name the same way; extend them with any new export.
+const ONE_UI_FOUNDATIONS = path.resolve(__dirname, '../../../../library/ui/foundations/index.ts');
+const oneUiFoundationsPlugin = {
+  name: 'one-ui-foundations',
+  setup(build) {
+    build.onResolve({ filter: /^@dcl\/one-ui$/ }, () => ({ path: ONE_UI_FOUNDATIONS }));
+  },
 };
 
 async function main() {
@@ -31,7 +43,8 @@ async function main() {
     bundle: true,
     platform: 'browser',
     outfile: 'public/bundle.js',
-    alias: UI3_ALIAS,
+    alias: SHARED_ALIAS,
+    plugins: [oneUiFoundationsPlugin],
     sourcemap: 'linked',
     minify: PRODUCTION,
     loader: {
@@ -267,8 +280,8 @@ function runTsc(args) {
 
 async function runTypeChecker() {
   console.time('> Running typechecker');
-  // tsconfig.json reads the types of the shared ui3 files from this referenced project.
-  await runTsc(['-p', 'tsconfig.ui3.json']);
+  // tsconfig.json reads the types of the shared files from this referenced project.
+  await runTsc(['-p', 'tsconfig.shared.json']);
 
   if (WATCH_MODE) {
     // Runs until the build stops and prints its own errors.

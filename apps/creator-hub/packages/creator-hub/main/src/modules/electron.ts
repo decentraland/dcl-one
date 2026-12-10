@@ -14,15 +14,22 @@ import { getDefaultScenesPath } from '/shared/paths';
 import type { Env } from '/shared/types/env';
 import type { DeploymentLogEntry, RendererErrorLogEntry } from '/shared/types/ipc';
 
-// Store environment override from CLI arguments
-let envOverride: Env | null = null;
+/** Where the environment override came from: an `--env` launch argument or the app settings. */
+export type EnvSource = 'argument' | 'setting';
 
-export function setEnvOverride(value: Env | null) {
-  envOverride = value;
+let envOverride: { env: Env; source: EnvSource } | null = null;
+
+export function setEnvOverride(value: Env | null, source: EnvSource = 'argument') {
+  envOverride = value ? { env: value, source } : null;
 }
 
 export function getEnvOverride(): Env | null {
-  return envOverride;
+  return envOverride?.env ?? null;
+}
+
+/** Whether an `--env` launch argument picked the environment, which the settings can't change. */
+export function isEnvFromArgument(): boolean {
+  return envOverride?.source === 'argument';
 }
 
 export function getHome() {
@@ -120,6 +127,10 @@ export async function logDeployment(entry: DeploymentLogEntry): Promise<void> {
     log.info(
       `[Deploy] Published "${entry.title}" to ${entry.target} at ${entry.baseParcel}: ${entry.rootCID}`,
     );
+  } else if (entry.outcome === 'status') {
+    const message = `[Deploy] Asset bundle status of ${entry.rootCID} from ${entry.registry}: ${entry.result}`;
+    if (entry.result === 'polling' || entry.result === 'complete') log.info(message);
+    else log.warn(message);
   } else {
     log.warn(`[Deploy] Publish failed: ${entry.error}`);
   }

@@ -39,14 +39,45 @@ export type HeldCredits = {
   purchases: { credits: number; releasesAtSeconds: number | null; contractAddress: string | null; itemId: string | null }[];
 };
 
-export type UsdBalance = { balanceCents: UsdCents; credits: number; held?: HeldCredits };
+/**
+ * Whether Credits can be bought by card now, as the node answers it (`dapps-shop-credits-card`, read by the node, never
+ * from the flags file here): only `open` offers a pack purchase; `paused` is the switch off.
+ */
+export type CardPurchases = "open" | "paused";
+
+/**
+ * `balanceCents`, `credits` and `held` are the `usd` block; `cardPurchases` is the read's own field, absent from a node
+ * that has no card switch, where card purchases stay as they were (open).
+ */
+export type UsdBalance = { balanceCents: UsdCents; credits: number; held?: HeldCredits; cardPurchases?: CardPurchases };
 
 export type UserCreditsResponse = {
   credits: ServerCredit[];
   totalCredits: number;
   totals: { expiring: number; nonExpiring: number };
   usd?: UsdBalance;
+  cardPurchases: CardPurchases;
 };
+
+/** The node's `cardPurchases`: absent is a node without the switch (open); a value this page does not know closes it. */
+export function decodeCardPurchases(v: unknown): CardPurchases {
+  return v === undefined || v === "open" ? "open" : "paused";
+}
+
+/** What a page says where it would offer a pack while the card is paused. */
+export const CARD_CLOSED: Record<Exclude<CardPurchases, "open">, string> = {
+  paused: "Buying Credits by card is paused for now. The Credits you have still work everywhere in the Shop.",
+};
+
+/** A pack order the node refused by its card switch (403 `CARD_PURCHASES_PAUSED`), as the state it stands for; else null. */
+export function cardRefusal(e: unknown): Exclude<CardPurchases, "open"> | null {
+  return (e as { code?: unknown } | null)?.code === "CARD_PURCHASES_PAUSED" ? "paused" : null;
+}
+
+/** Whether a pack may be offered for this balance's wallet: unknown until its read lands, then `open` only. */
+export function cardPurchasesOf(balance: UsdBalance | undefined): CardPurchases | undefined {
+  return balance ? (balance.cardPurchases ?? "open") : undefined;
+}
 
 type Json = Record<string, unknown>;
 
@@ -104,6 +135,7 @@ export function decodeUserCredits(v: unknown): UserCreditsResponse {
     totalCredits: num(r.totalCredits),
     totals: { expiring: num(totals.expiring), nonExpiring: num(totals.nonExpiring) },
     ...(r.usd !== undefined ? { usd: decodeUsdBalance(r.usd) } : {}),
+    cardPurchases: decodeCardPurchases(r.cardPurchases),
   };
 }
 
@@ -112,10 +144,10 @@ export async function getUserCredits(address: string, client: ShopClient, signal
   return decodeUserCredits(await client.credits.balance<unknown>(address, { signal }));
 }
 
-/** The spendable USD balance; zero when the feature is off or nothing was bought yet. */
+/** The spendable USD balance (zero when the feature is off or nothing was bought yet), with the wallet's `cardPurchases`. */
 export async function getUsdBalance(address: string, client: ShopClient, signal?: AbortSignal): Promise<UsdBalance> {
-  const { usd } = await getUserCredits(address, client, signal);
-  return usd ?? { balanceCents: ZERO_CENTS, credits: 0 };
+  const { usd, cardPurchases } = await getUserCredits(address, client, signal);
+  return { ...(usd ?? { balanceCents: ZERO_CENTS, credits: 0 }), cardPurchases };
 }
 
 /** One checkout line: what is bought and what it is quoted at. The credit that pays for it is shared. */
@@ -139,9 +171,41 @@ export async function authorizeUsdCreditGroup(
   /** The buyer's confirmation these credits are for: read right before the node is asked; ended, nothing is reserved. */
   review: ReviewToken,
   session?: SignedSession,
+  /**
+   * The purchase the request names (see CreditBatchRequest), sent at the top level of the body beside `items`, and the
+   * caller's last check once it is signed (`beforeSend`: a throw keeps it from being sent). An id that isn't a UUID is
+   * refused before anything is signed.
+   */
+  named?: NamedAuthorization,
 ): Promise<CreditBatchAuthorization> {
   assertReviewLive(review);
-  return client.authorizations.authorizeGroup({ items: lines, source }, session ? { metadata: session } : undefined);
+  if (named) assertOperationId(named.operationId);
+  const beforeSend = named ? lastCheck(named, review) : undefined;
+  return client.authorizations.authorizeGroup(
+    { items: lines, source, ...(named ? { operationId: named.operationId } : {}) },
+    { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}), review },
+  );
+}
+
+/**
+ * A named authorization's check once it is signed, right before it is sent: the caller's own, then the confirmation it is
+ * for, still live (else it is never sent, whoever called the helper).
+ */
+function lastCheck(named: NamedAuthorization, review: ReviewToken): () => void {
+  return () => {
+    named.beforeSend?.();
+    assertReviewLive(review);
+  };
+}
+
+/** A credit authorization that names its purchase: the id, and the caller's last check before it is sent. */
+export type NamedAuthorization = { operationId: string; beforeSend?: () => void };
+
+const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A purchase's id as the node takes one (a UUID), or a throw before anything is signed or sent. */
+function assertOperationId(id: unknown): asserts id is string {
+  if (typeof id !== "string" || !OPERATION_ID.test(id)) throw new Error("A credit authorization's operationId must be a UUID.");
 }
 
 /**
@@ -159,13 +223,17 @@ export async function authorizeUsdCredit(
     creditsCents?: number;
     session?: SignedSession;
     source?: "website" | "client";
+    /** The purchase the request names, and the caller's last check before it is sent (authorizeUsdCreditGroup's `named`). */
+    named?: NamedAuthorization;
   } = {},
   client: ShopClient,
   /** The buyer's confirmation this credit is for: read right before the node is asked; ended, nothing is reserved. */
   review: ReviewToken,
 ): Promise<CreditAuthorization> {
   assertReviewLive(review);
-  const signed = opts.session ? { metadata: opts.session } : undefined;
+  if (opts.named) assertOperationId(opts.named.operationId);
+  const beforeSend = opts.named ? lastCheck(opts.named, review) : undefined;
+  const signed = { ...(opts.session ? { metadata: opts.session } : {}), ...(beforeSend ? { beforeSend } : {}), review };
   return client.authorizations.authorize({
     usdPriceCents,
     ...(opts.tradeId ? { tradeId: opts.tradeId } : {}),
@@ -173,6 +241,7 @@ export async function authorizeUsdCredit(
     ...(opts.registeredName ? { name: opts.registeredName } : {}),
     ...(opts.creditsCents !== undefined ? { creditsCents: opts.creditsCents } : {}),
     source: opts.source ?? "website",
+    ...(opts.named ? { operationId: opts.named.operationId } : {}),
   }, signed);
 }
 
@@ -251,9 +320,10 @@ export async function fetchUserPurchases(
 }
 
 /**
- * credits-server's own pack-order vocabulary: `initiated` (checkout opened, nobody paid, still
- * payable), `processing`/`crediting` (money in, credits not yet in the balance), `credited`, `failed`,
- * `abandoned` (retired unpaid).
+ * Pack-order statuses accepted by Shop. In order status reads, Catalyst uses `processing`
+ * for unsettled orders, including unpaid ones. `initiated` remains payable. A provider returning
+ * `crediting` has confirmed payment and is still granting Credits. `credited`, `failed`, and
+ * `abandoned` end the order.
  */
 export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "failed" | "abandoned";
 
@@ -322,7 +392,9 @@ export async function resumeCreditOrder(orderId: string, client: ShopClient): Pr
   } catch (e) {
     if (!isShopApiError(e) || (e as ShopApiError).status !== 409) return { kind: "unavailable" };
     const status = obj((e as ShopApiError).body)?.status;
-    if (status === "processing" || status === "crediting" || status === "credited") return { kind: "paid" };
+    if (status === "crediting" || status === "credited") return { kind: "paid" };
+    // A provider can complete the checkout while its payment is still processing.
+    if (status === "processing") return { kind: "unavailable" };
     return typeof status === "string" && status ? { kind: "expired" } : { kind: "unavailable" };
   }
 }

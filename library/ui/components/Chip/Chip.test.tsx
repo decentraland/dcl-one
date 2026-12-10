@@ -32,6 +32,17 @@ describe('Chip', () => {
       expect(onClick).toHaveBeenCalledTimes(1)
     })
 
+    it('takes the filter variant, removed whole with its own close icon', () => {
+      const onClear = vi.fn()
+      render(<Chip label="Deals" variant="filter" clearOnly onClear={onClear} clearLabel="Remove Deals" clearIcon={<i data-testid="close" />} />)
+      const chip = screen.getByRole('button', { name: 'Remove Deals' })
+      expect(chip.className).toMatch(/filter/)
+      expect(chip.className).not.toMatch(/dark/)
+      expect(chip).toContainElement(screen.getByTestId('close'))
+      fireEvent.click(chip)
+      expect(onClear).toHaveBeenCalledTimes(1)
+    })
+
     it('does nothing on a click without onClick', () => {
       render(<Chip label="Hats" />)
       expect(() => fireEvent.click(screen.getByRole('button', { name: 'Hats' }))).not.toThrow()
@@ -39,6 +50,17 @@ describe('Chip', () => {
   })
 
   describe('when it has a clear action', () => {
+    it('exposes one action for a removable filter, including its label and glyph', () => {
+      const onClear = vi.fn()
+      render(<Chip label="Hats" clearOnly onClear={onClear} clearLabel="Remove Hats" />)
+      const [clear] = screen.getAllByRole('button')
+      expect(screen.getAllByRole('button')).toHaveLength(1)
+      expect(clear).toHaveAccessibleName('Remove Hats')
+      expect(clear).not.toHaveAttribute('aria-pressed')
+      fireEvent.click(screen.getByText('Hats'))
+      expect(onClear).toHaveBeenCalledOnce()
+    })
+
     it('adds a second button with the default name and a cross', () => {
       render(<Chip label="Hats" selected onClear={() => {}} />)
       const clear = screen.getByRole('button', { name: 'Clear' })

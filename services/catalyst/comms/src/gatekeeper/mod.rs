@@ -43,6 +43,8 @@
 //! mints a place's RTMP ingress credential (`streaming`); the Cast 2.0
 //! routes (`/cast/*`, `streaming::cast`) hand out stream links and the
 //! streamer, watcher and presentation-bot tokens over the same credential.
+//! `/scene-screens` keeps what an admin put on each Admin Tools screen of a
+//! scene, for the clients that start it later (`moderation::screens`).
 //!
 //! The island feed (`admission::cluster`: Pulse's cluster changes turned
 //! into island credentials, the realm-lane fence of configured legacy owners) backs
@@ -70,6 +72,7 @@ pub(crate) mod removal;
 pub mod removed_places;
 pub mod reports;
 pub mod revocation;
+pub(crate) mod room_metadata;
 pub mod streaming;
 pub mod voice;
 pub mod webhook;
@@ -108,6 +111,9 @@ pub struct RawSettings {
     pub livekit_host: String,
     /// `LIVEKIT_API_HOST`: the API base this process calls when it differs.
     pub livekit_api_host: Option<String>,
+    /// `LIVEKIT_LIVE_PARTICIPANTS_API_URL`: operator declaration of a live
+    /// participant reader. Default unknown; changing endpoint requires new evidence.
+    pub livekit_live_participants_api_url: Option<String>,
     /// `LIVEKIT_WS_URL`: the client-facing signaling URL when it differs.
     pub livekit_ws_url: Option<String>,
     pub livekit_api_key: String,
@@ -118,7 +124,7 @@ pub struct RawSettings {
     /// `PRIVATE_MESSAGES_ROOM_ID` (default `private-messages`).
     pub private_messages_room_id: String,
     /// `AUTHORITATIVE_SERVER_ADDRESS`: the one wallet that may mint the host
-    /// token; unset refuses every `/get-server-scene-adapter` caller.
+    /// token and read `/v1/scene-rooms`; unset refuses the mint and makes the reads 503.
     pub authoritative_server_address: Option<String>,
     /// `MODERATOR_TOKEN`: the bearer of the user-moderation routes.
     pub moderator_token: Option<String>,
@@ -164,6 +170,29 @@ pub struct RawSettings {
     pub realm_name: Option<String>,
 }
 
+const BAN_REMOVAL_JOB: &str = "comms-livekit-ban-removal";
+const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
+const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
+const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
+
+const WEBHOOK_COMPACTION_JOB: &str = "comms-webhook-compaction";
+
+/// Every serve can compact shared webhook receipts. The other cleanup leases
+/// also need a replica configured to perform their media operations.
+pub fn standby_cleanup_jobs(media_cleanup: bool) -> &'static [&'static str] {
+    if media_cleanup {
+        &[
+            WEBHOOK_COMPACTION_JOB,
+            BAN_REMOVAL_JOB,
+            STREAMING_CLEANUP_JOB,
+            PLACE_REMOVAL_JOB,
+            VOICE_EXPIRATION_JOB,
+        ]
+    } else {
+        &[WEBHOOK_COMPACTION_JOB]
+    }
+}
+
 impl RawSettings {
     /// The old binary's defaults for everything but the credentials.
     pub fn defaults() -> Self {
@@ -185,6 +214,8 @@ pub use crate::shared::livekit::LiveKit;
 #[derive(Clone)]
 pub struct Settings {
     pub livekit: LiveKit,
+    /// Resolved endpoint-specific live-reader capability; never inferred from a hostname.
+    pub livekit_live_participants_api_url: Option<String>,
     pub private_messages_room_id: String,
     pub authoritative_server_address: Option<Address>,
     pub moderator_token: Option<String>,
@@ -269,6 +300,30 @@ fn upstream_url(var: &str, raw: Option<&str>) -> anyhow::Result<Option<String>> 
 }
 
 impl Settings {
+    fn declares_live_participant_reads(&self, livekit: &LiveKit) -> bool {
+        livekit.configured
+            && self
+                .livekit_live_participants_api_url
+                .as_deref()
+                .is_some_and(|endpoint| {
+                    endpoint.trim_end_matches('/') == livekit.api_url.trim_end_matches('/')
+                })
+    }
+
+    /// Require the operator's endpoint-bound declaration before durable webhook
+    /// admission is enabled. This does not inspect the remote server's mode.
+    pub fn validate_webhook_startup(&self, social_writes_enabled: bool) -> anyhow::Result<()> {
+        if social_writes_enabled
+            && self.livekit.configured
+            && !self.declares_live_participant_reads(&self.livekit)
+        {
+            return Err(anyhow!(
+                "durable LiveKit webhook admission requires LIVEKIT_LIVE_PARTICIPANTS_API_URL to match the resolved RoomService API URL (LIVEKIT_API_HOST or LIVEKIT_HOST); verify api.enable_psrpc_for_get_list_participants=true on the self-hosted LiveKit deployment before declaring that endpoint (URL equality does not verify its mode)"
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the credentials the way the old binary did at startup: unset or
     /// placeholder LiveKit credentials refuse to start unless the dev opt-in
     /// is set; a non-wallet authoritative address is refused.
@@ -321,7 +376,16 @@ impl Settings {
         let gatekeeper_auth_token = raw.gatekeeper_auth_token.filter(|s| !s.is_empty());
         if authoritative_server_address.is_none() {
             tracing::warn!(
-                "AUTHORITATIVE_SERVER_ADDRESS unset; POST /get-server-scene-adapter rejects every caller"
+                "AUTHORITATIVE_SERVER_ADDRESS unset; POST /get-server-scene-adapter refuses every caller and GET /v1/scene-rooms answers 503"
+            );
+        }
+        let realm_name = raw
+            .realm_name
+            .unwrap_or_else(|| crate::world_identity::GENESIS_CITY_REALM.to_string());
+        if admission::scene_rooms::genesis_room_realm(&realm_name).is_none() {
+            tracing::warn!(
+                realm_name,
+                "REALM_NAME cannot name a Genesis City room; GET /v1/scene-rooms/main/... answers 503 genesis-not-hosted"
             );
         }
         if moderator_token.is_none() && moderator_addresses.is_empty() {
@@ -342,7 +406,12 @@ impl Settings {
             "LEASE_AUTHORIZATIONS_URL",
             raw.lease_authorizations_url.as_deref(),
         )?;
+        let livekit_live_participants_api_url = upstream_url(
+            "LIVEKIT_LIVE_PARTICIPANTS_API_URL",
+            raw.livekit_live_participants_api_url.as_deref(),
+        )?;
         Ok(Self {
+            livekit_live_participants_api_url,
             livekit: LiveKit {
                 api_key,
                 api_secret,
@@ -375,9 +444,7 @@ impl Settings {
             },
             commit_hash: raw.commit_hash,
             allow_local_preview: raw.allow_local_preview,
-            realm_name: raw
-                .realm_name
-                .unwrap_or_else(|| crate::world_identity::GENESIS_CITY_REALM.to_string()),
+            realm_name,
         })
     }
 
@@ -385,6 +452,7 @@ impl Settings {
     /// against a stub, every gate unset unless a test sets it.
     pub fn for_tests() -> Self {
         Self {
+            livekit_live_participants_api_url: None,
             livekit: LiveKit {
                 api_key: livekit::DEV_API_KEY.to_string(),
                 api_secret: livekit::DEV_API_SECRET.to_string(),
@@ -429,6 +497,7 @@ crate::shared::send_sync_once! {
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
         metadata_cursor: Mutex<Option<String>>,
+        authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
         /// The marketplace readers (ENS names, world-name ownership); `None`
         /// answers empty names and refuses non-admin world moderation.
@@ -509,6 +578,7 @@ impl CommsState {
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
             metadata_cursor: Mutex::new(None),
+            authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
             livekit: settings.livekit.clone(),
             policy,
@@ -539,6 +609,12 @@ impl CommsState {
         }
     }
 
+    /// A committed authority hint from serve's subscription. No external or SQL
+    /// work happens here; the existing fleet lease admits key rechecks.
+    pub fn authority_changed(&self, payload: &str) {
+        self.authority_hints.changed(payload);
+    }
+
     /// Attaches the refreshed dapps flags document the moderator gate reads (once).
     pub fn set_platform_moderator_flags(&self, flags: Arc<crate::shared::feature_flags::Snapshot>) {
         let _ = self.platform_moderator_flags.set(flags);
@@ -551,8 +627,8 @@ impl CommsState {
     /// A failed refresh keeps the last document with no age limit, so a
     /// revocation waits for the next successful refresh. Social's
     /// `social_dapps_flags_last_refresh_timestamp_seconds` shows its age; it
-    /// exists only after a process's first successful refresh, so a staleness
-    /// alert must also fire while it is absent.
+    /// exists only once a document is stored, so a staleness alert must also
+    /// fire while it is absent.
     pub fn platform_moderators(&self) -> std::borrow::Cow<'_, [Address]> {
         let held = self
             .platform_moderator_flags
@@ -724,6 +800,7 @@ impl CommsState {
             identity_prefix,
             &self.settings.private_messages_room_id,
             self.livekit.clone(),
+            self.pool.clone(),
         )
         .map_err(|e| anyhow!("MESSAGE_ROUTER_KEY: {e}"))?;
         self.message_router = Some(Arc::new(authority));
@@ -825,11 +902,8 @@ impl CommsState {
         self.eip1654.as_deref()
     }
 
-    /// The RoomService client over the shared unguarded client (the API host
-    /// is operator configuration, commonly a private address).
-    /// Read-only local recovery runs in every serving replica, independently
-    /// of fleet-wide jobs and the primary connector assignment subscriber.
-    /// Every replica applies any replica's World room events to its online view.
+    /// Every serving replica recovers presence, webhook work and room metadata
+    /// independently of fleet leases. World room events feed each replica's online view.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
         use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
         let presence = self.presence.clone();
@@ -843,8 +917,97 @@ impl CommsState {
             }),
         );
         self.presence.spawn_recovery(self.clone(), events, jobs);
+        webhook::spawn_recovery(self, jobs);
+        room_metadata::spawn_recovery(self, jobs);
     }
 
+    /// Admission evidence requires the live room reader, not the provider's
+    /// persisted inventory. The operator declaration is bound to the API URL;
+    /// matching it does not remotely verify the server configuration.
+    pub(crate) fn require_live_participant_reads(&self) -> Result<(), errors::ApiError> {
+        if !self.settings.declares_live_participant_reads(&self.livekit) {
+            return Err(errors::ApiError::http(
+                503,
+                "Live participant observation capability is unknown",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Moves rooms LiveKit lists but no node answers for onto a live node. A LiveKit node killed
+    /// before its rooms close leaves them in the shared store, and only a join or `CreateRoom`
+    /// re-homes one; a join never comes while admission waits on the room's roster. A name-only
+    /// `CreateRoom` keeps a live room's SID, metadata and timeouts. Rooms still unsettled after
+    /// `limit` count as failed.
+    pub(crate) async fn rehome_rooms(&self, rooms: Vec<livekit::OccupancyRoom>, limit: Duration) {
+        let total = rooms.len();
+        let settled = std::sync::atomic::AtomicUsize::new(0);
+        let count_many = |result: &'static str, rooms: usize| {
+            settled.fetch_add(rooms, std::sync::atomic::Ordering::Relaxed);
+            crate::metrics::declarations::PRESENCE_REHOMED_ROOMS
+                .handle([result])
+                .increment(rooms as u64);
+        };
+        if tokio::time::timeout(limit, self.rehome_listed(rooms, &count_many))
+            .await
+            .is_err()
+        {
+            let rooms = total - settled.load(std::sync::atomic::Ordering::Relaxed);
+            tracing::warn!(rooms, "re-homing LiveKit rooms ran out of time");
+            count_many("failed", rooms);
+        }
+    }
+
+    async fn rehome_listed(
+        &self,
+        rooms: Vec<livekit::OccupancyRoom>,
+        count_many: &impl Fn(&'static str, usize),
+    ) {
+        use futures::StreamExt;
+        let count = |result| count_many(result, 1);
+        if rooms.is_empty() {
+            return;
+        }
+        let service = self.room_service();
+        // A room that closed after it was listed answers the same 503; re-creating it would
+        // bring back a room LiveKit or a cleanup just ended.
+        let listed = match service.occupancy_rooms().await {
+            Ok(listed) => listed,
+            Err(error) => {
+                tracing::warn!(%error, "listing LiveKit rooms before re-homing them");
+                count_many("failed", rooms.len());
+                return;
+            }
+        };
+        let (rooms, gone): (Vec<_>, Vec<_>) =
+            rooms.into_iter().partition(|room| listed.contains(room));
+        count_many("not_listed", gone.len());
+        futures::stream::iter(rooms)
+            .for_each_concurrent(3, |room| {
+                let service = &service;
+                async move {
+                    let name = room.name.as_str();
+                    match service.create_or_get_room_info(name).await {
+                        Ok(info) if info["sid"].as_str() == Some(room.sid.as_str()) => {
+                            count("ok");
+                            tracing::info!(room = name, "re-homed a LiveKit room no node answered for");
+                        }
+                        // The room closed after the second listing and LiveKit made a new one.
+                        Ok(info) => {
+                            count("sid_changed");
+                            tracing::warn!(room = name, old = room.sid, new = info["sid"].as_str(), "re-homing created a new LiveKit room");
+                        }
+                        Err(error) => {
+                            count("failed");
+                            tracing::warn!(room = name, %error, "re-homing a LiveKit room no node answered for");
+                        }
+                    }
+                }
+            })
+            .await;
+    }
+
+    /// RoomService uses the shared unguarded client for the operator's LiveKit API host.
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
         livekit::RoomServiceClient::new(
             self.http.raw(),
@@ -868,18 +1031,32 @@ impl CommsState {
     /// the rows.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         // Every serve dials the existing link for read-only island validation.
-        // Fleet-disabled replicas still start no destructive subscriber/job.
+        // Connector ownership is assigned separately from cleanup leases.
         self.bus.connect();
         streaming::spawn_jobs(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
         jobs.spawn_periodic_leased(
-            "comms-place-maintenance",
+            PLACE_REMOVAL_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { moderation::maintenance::run_once(&state).await }
+                async move { moderation::maintenance::drain_removed_places(&state, &ctx.cancel).await }
+            },
+        );
+        let state = self.clone();
+        jobs.spawn_periodic_leased(
+            "comms-room-maintenance",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let state = state.clone();
+                async move {
+                    if ctx.cancel.is_cancelled() {
+                        return Ok(());
+                    }
+                    revocation::sweep(&state).await
+                }
             },
         );
         let pool = self.pool.clone();
@@ -900,7 +1077,7 @@ impl CommsState {
         );
         let state = self.clone();
         jobs.spawn_periodic_leased(
-            "comms-voice-expiration",
+            VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
             move |_ctx| {
@@ -1012,6 +1189,14 @@ pub fn router(state: SharedState) -> Router {
             get(admission::handlers::list_participants),
         )
         .route(
+            admission::scene_rooms::LIST_PATH,
+            get(admission::scene_rooms::list),
+        )
+        .route(
+            admission::scene_rooms::MEMBER_PATH,
+            get(admission::scene_rooms::get),
+        )
+        .route(
             "/scene-admin",
             get(moderation::handlers::list_admins)
                 .post(erase(moderation::handlers::add_admin))
@@ -1022,6 +1207,10 @@ pub fn router(state: SharedState) -> Router {
             get(moderation::handlers::list_bans)
                 .post(erase(moderation::handlers::ban_user))
                 .delete(erase(moderation::handlers::unban_user)),
+        )
+        .route(
+            moderation::screens::PATH,
+            get(moderation::screens::list).put(erase(moderation::screens::put)),
         )
         .route(
             "/scene-bans/addresses",

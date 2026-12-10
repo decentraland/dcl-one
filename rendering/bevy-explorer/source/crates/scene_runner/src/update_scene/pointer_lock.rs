@@ -55,12 +55,25 @@ impl From<PbPointerLock> for PointerLock {
     }
 }
 
+/// The longest a button may be seen down, in seconds, for letting it go to be a click. Past it
+/// the release ends a hold.
+const CLICK_MAX_SECS: f64 = 0.25;
+
 #[derive(SystemParam)]
 pub struct CameraInteractionState<'w, 's> {
     input_manager: InputManager<'w, 's>,
-    state: Local<'s, (ClickState, f64)>,
+    state: Local<'s, Press>,
     time: Res<'w, Time>,
     _p: PhantomData<&'s ()>,
+}
+
+/// The press being followed: its state, when it was first seen and when the button was last
+/// seen down.
+#[derive(Default)]
+struct Press {
+    state: ClickState,
+    pressed_at: f64,
+    held_until: f64,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,27 +87,46 @@ pub enum ClickState {
 
 impl CameraInteractionState<'_, '_> {
     pub fn update(&mut self, action: Action) -> ClickState {
-        match self.state.0 {
+        let now = self.time.elapsed_secs_f64();
+        match self.state.state {
             ClickState::None | ClickState::Released => {
                 if self.input_manager.just_down(action, InputPriority::None) {
-                    *self.state = (ClickState::Held, self.time.elapsed_secs_f64());
+                    // a press and its release can arrive in one frame: the button is up again,
+                    // so it is a whole click and nothing is held
+                    if self.input_manager.just_up(action)
+                        && !self.input_manager.is_down(action, InputPriority::None)
+                    {
+                        self.state.state = ClickState::Clicked;
+                    } else {
+                        *self.state = Press {
+                            state: ClickState::Held,
+                            pressed_at: now,
+                            held_until: now,
+                        };
+                    }
                 } else {
-                    self.state.0 = ClickState::None;
+                    self.state.state = ClickState::None;
                 }
             }
             ClickState::Held => {
                 if self.input_manager.just_up(action) {
-                    if self.time.elapsed_secs_f64() - self.state.1 > 0.25 {
-                        self.state.0 = ClickState::Released;
+                    // timed by how long the button was seen down. The frame that brings the
+                    // release is left out: a slow frame before it delays it, and that must not
+                    // turn a click into a hold. A hold that no frame after the press saw down
+                    // is a click too: the camera could not turn in it
+                    if self.state.held_until - self.state.pressed_at > CLICK_MAX_SECS {
+                        self.state.state = ClickState::Released;
                     } else {
-                        self.state.0 = ClickState::Clicked;
+                        self.state.state = ClickState::Clicked;
                     }
+                } else {
+                    self.state.held_until = now;
                 }
             }
-            ClickState::Clicked => self.state.0 = ClickState::Released,
+            ClickState::Clicked => self.state.state = ClickState::Released,
         }
 
-        self.state.0
+        self.state.state
     }
 }
 
@@ -506,6 +538,22 @@ mod tests {
                 .release(button);
         }
 
+        /// A right click as two frames see it: the press, then the release.
+        fn right_click(&mut self) {
+            self.press(MouseButton::Right);
+            self.frame();
+            self.release(MouseButton::Right);
+            self.frame();
+        }
+
+        /// Moves the frame clock on, as a frame that took this long does for the next one.
+        fn advance(&mut self, millis: u64) {
+            self.app
+                .world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(millis));
+        }
+
         fn move_pointer(&mut self, moving: bool) {
             let mut keys = self.app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             if moving {
@@ -609,10 +657,7 @@ mod tests {
     #[test]
     fn a_locked_cursor_does_not_pan() {
         let mut rig = Rig::new(true);
-        rig.press(MouseButton::Right);
-        rig.frame();
-        rig.release(MouseButton::Right);
-        rig.frame();
+        rig.right_click();
         assert!(rig.camera_locked(), "a right click toggles the lock on");
         rig.drag();
         assert_eq!(rig.phase(), Phase::Spent);
@@ -628,10 +673,7 @@ mod tests {
         rig.press(MouseButton::Right);
         rig.frame();
         // held longer than a click, so releasing it does not toggle the lock
-        rig.app
-            .world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_millis(300));
+        rig.advance(300);
         rig.release(MouseButton::Left);
         rig.frame();
         assert!(rig.camera_locked(), "the right button still holds it");
@@ -708,6 +750,7 @@ mod tests {
             normal: None,
             face: None,
             ty: PointerTargetType::World,
+            screen_space: false,
         };
         rig.app
             .world_mut()
@@ -805,5 +848,85 @@ mod tests {
         rig.frame();
         assert!(rig.camera_locked(), "the right button still holds it");
         assert_eq!(rig.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn a_right_click_within_one_frame_frees_a_locked_cursor() {
+        let mut rig = Rig::new(true);
+        rig.right_click();
+        assert!(rig.camera_locked(), "a right click toggles the lock on");
+        rig.frame();
+        // both edges arrive together, as they do after a frame longer than the click
+        rig.press(MouseButton::Right);
+        rig.release(MouseButton::Right);
+        rig.frame();
+        assert!(!rig.camera_locked() && !rig.crdt_lock());
+        rig.frame();
+        assert!(!rig.camera_locked(), "nothing is left held");
+        rig.right_click();
+        assert!(rig.camera_locked(), "the next click is read as a click");
+    }
+
+    #[test]
+    fn a_right_click_within_one_frame_locks_a_free_cursor() {
+        let mut rig = Rig::new(true);
+        rig.press(MouseButton::Right);
+        rig.release(MouseButton::Right);
+        rig.frame();
+        assert!(
+            rig.camera_locked() && rig.crdt_lock(),
+            "the click toggles the lock on"
+        );
+        rig.frame();
+        rig.frame();
+        rig.right_click();
+        assert!(
+            !rig.camera_locked(),
+            "the first click after it frees the cursor"
+        );
+    }
+
+    #[test]
+    fn a_click_released_after_a_long_frame_frees_a_locked_cursor() {
+        let mut rig = Rig::new(true);
+        rig.right_click();
+        assert!(rig.camera_locked(), "a right click toggles the lock on");
+        rig.frame();
+        rig.press(MouseButton::Right);
+        rig.frame();
+        // the frame that saw the press took 400 ms, so the release is seen that much later
+        rig.advance(400);
+        rig.release(MouseButton::Right);
+        rig.frame();
+        assert!(!rig.camera_locked() && !rig.crdt_lock());
+    }
+
+    #[test]
+    fn a_button_seen_down_past_the_click_time_is_a_hold() {
+        let mut rig = Rig::new(true);
+        // from a free cursor: the camera is held while the button is down, and no longer
+        rig.press(MouseButton::Right);
+        rig.frame();
+        assert!(rig.camera_locked(), "the held button holds the camera");
+        rig.advance(300);
+        rig.frame();
+        rig.release(MouseButton::Right);
+        rig.frame();
+        assert!(!rig.camera_locked() && !rig.crdt_lock());
+        rig.frame();
+        assert!(!rig.camera_locked(), "the hold did not toggle the lock on");
+
+        // from a locked cursor: the hold leaves the lock on
+        rig.right_click();
+        assert!(rig.camera_locked(), "a right click toggles the lock on");
+        rig.frame();
+        rig.press(MouseButton::Right);
+        rig.frame();
+        rig.advance(300);
+        rig.frame();
+        rig.release(MouseButton::Right);
+        rig.frame();
+        rig.frame();
+        assert!(rig.camera_locked(), "the hold did not toggle the lock off");
     }
 }

@@ -2,19 +2,25 @@
 //! resolve for every realm that is not decentraland.org itself (its
 //! `occupied` set drives genesis terrain generation and gates scene loading;
 //! the web client's fetch shim rewrites
-//! `places-dcf8abb.s3.amazonaws.com/WorldManifest.json` to this path). This
-//! realm mirrors Genesis City, so the canonical manifest is copied verbatim
-//! from decentraland's places pipeline: the roads/occupied/empty split cannot
-//! be derived from deployments alone.
+//! `places-dcf8abb.s3.amazonaws.com/WorldManifest.json` to this path).
 //!
-//! The old `catalyrst-world-manifest-mirror` timer curled it into the www
-//! root nginx served; here the `world-manifest` pass (a periodic job, daily
-//! by default) sends the held copy's validators, keeps the bytes in the ONE
-//! blob store and keys them in the one-row `explore.world_manifest`. A body
-//! that is not a JSON object whose `occupied`, `roads` and `empty` are arrays
-//! (or absent), or that has no occupied parcel, never replaces the held copy
-//! (explorers treat `occupied` as the whole city). Before the first pass the
-//! route answers the unavailable envelope instead of the old bare 404.
+//! One document is held: its bytes in the ONE blob store, keyed by the
+//! one-row `explore.world_manifest`, loaded by every process. Which job
+//! writes that row follows `WORLD_MANIFEST_UPSTREAM_URL`
+//! ([`super::Settings::world_manifest_copied`]):
+//!
+//! - **Unset**: the node computes the manifest from its own active scenes
+//!   and road list ([`native`]) and serves it for revalidation on every use.
+//! - **Set** (the mirror posture): the `world-manifest` pass (a periodic
+//!   job, daily by default, with the explorer mirrors) copies the document
+//!   verbatim from decentraland's places pipeline, sending the held copy's
+//!   validators, and it is served for a day (the old `expires 1d`). A body
+//!   that is not a JSON object whose `occupied`, `roads` and `empty` are
+//!   arrays (or absent), or that has no occupied parcel, never replaces the
+//!   held copy (explorers treat `occupied` as the whole city). The computed
+//!   manifest is then only compared with the copy ([`native`]).
+//!
+//! While no document is held the route answers the unavailable envelope.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +39,9 @@ use super::Shared;
 use super::mirror::{self, Conditional};
 use crate::jobs::JobContext;
 use crate::storage::Storage;
+
+pub mod native;
+pub mod universe;
 
 pub const MIRROR: &str = "world-manifest";
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(24 * 3600);
@@ -84,6 +93,19 @@ pub struct Held {
 #[derive(Default)]
 pub struct WorldManifestState {
     current: RwLock<Option<Arc<Held>>>,
+    reload: tokio::sync::Mutex<()>,
+}
+
+/// A known replacement must not leave the previous document current on error
+/// or cancellation. Successful reads install their bytes before disarming this.
+struct PendingReplacement<'a>(Option<&'a WorldManifestState>);
+
+impl Drop for PendingReplacement<'_> {
+    fn drop(&mut self) {
+        if let Some(state) = self.0 {
+            *state.current.write() = None;
+        }
+    }
 }
 
 impl WorldManifestState {
@@ -98,6 +120,7 @@ impl WorldManifestState {
     /// The persisted copy, if a pass ever stored one and the store still
     /// holds its bytes (a lost blob is refetched unconditionally by the next pass).
     pub async fn load(&self, pool: &PgPool, storage: &Storage) -> anyhow::Result<()> {
+        let _reload = self.reload.lock().await;
         let row: Option<(String, i32, i32, i32, NaiveDateTime)> = sqlx::query_as(
             "SELECT blob_cid, occupied_count, roads_count, empty_count, fetched_at FROM explore.world_manifest WHERE id = 1",
         )
@@ -105,8 +128,28 @@ impl WorldManifestState {
         .await
         .context("reading explore.world_manifest")?;
         let Some((cid, occupied, roads, empty, fetched_at)) = row else {
+            *self.current.write() = None;
             return Ok(());
         };
+        let counts = Counts {
+            occupied,
+            roads,
+            empty,
+        };
+        if let Some(held) = self.snapshot().filter(|held| held.cid == cid) {
+            if held.fetched_at != fetched_at || held.counts != counts {
+                self.set(Held {
+                    body: held.body.clone(),
+                    cid,
+                    counts,
+                    fetched_at,
+                });
+            }
+            return Ok(());
+        }
+        // Keep serving during the read, then atomically install the replacement.
+        // Failed or cancelled reads clear the superseded document.
+        let mut replacement = PendingReplacement(Some(self));
         match storage
             .retrieve(&cid)
             .await
@@ -115,17 +158,12 @@ impl WorldManifestState {
             Some(body) => self.set(Held {
                 body,
                 cid,
-                counts: Counts {
-                    occupied,
-                    roads,
-                    empty,
-                },
+                counts,
                 fetched_at,
             }),
-            None => {
-                tracing::warn!(blob = %cid, "the world manifest blob is missing from the store; the next pass fetches it again")
-            }
+            None => anyhow::bail!("world manifest blob {cid} is unavailable"),
         }
+        replacement.0 = None;
         Ok(())
     }
 }
@@ -212,7 +250,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
                     .await
                     .context("storing the manifest blob")?;
             }
-            let (fetched_at,): (NaiveDateTime,) = sqlx::query_as(
+            let (_fetched_at,): (NaiveDateTime,) = sqlx::query_as(
                 "INSERT INTO explore.world_manifest
                      (id, blob_cid, byte_size, occupied_count, roads_count, empty_count, etag, last_modified, fetched_at, checked_at)
                  VALUES (1, $1, $2, $3, $4, $5, $6, $7, timezone('UTC', now()), timezone('UTC', now()))
@@ -241,12 +279,7 @@ pub async fn pass_body(state: &Shared) -> anyhow::Result<Counts> {
                 bytes = body.len(),
                 "world-manifest.json mirrored"
             );
-            state.world_manifest.set(Held {
-                body,
-                cid,
-                counts,
-                fetched_at,
-            });
+            state.world_manifest.load(&state.pool, storage).await?;
             Ok(counts)
         }
     }
@@ -256,23 +289,36 @@ fn http_date(t: chrono::DateTime<chrono::Utc>) -> String {
     t.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
-/// `GET /world-manifest.json`: the held bytes, `max-age` one day (the old
-/// `expires 1d`), the blob id as the ETag.
+/// `GET /world-manifest.json`: the held bytes, the blob id as the ETag. A
+/// copy is served `max-age` one day (the old `expires 1d`): it is fetched
+/// once a day. A computed manifest follows deployments within minutes, so it
+/// is served `no-cache`: a client asks before every use and an unchanged one
+/// costs a 304 with no body. A `max-age`, however short, would hide a parcel
+/// that just became occupied from a client that gates scene loading on the
+/// list (the places server uploads its own `no-store, no-cache`).
 pub async fn get(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    let copied = state.settings.world_manifest_copied();
     let Some(held) = state.world_manifest.snapshot() else {
-        return super::unavailable(
-            MIRROR,
-            Some("EXPLORER_MIRRORS_ENABLED"),
-            "the world manifest has not been mirrored yet (the world-manifest pass runs with the explorer mirrors)",
-        );
+        return if copied {
+            super::unavailable(
+                MIRROR,
+                Some("EXPLORER_MIRRORS_ENABLED"),
+                "the world manifest has not been mirrored yet (the world-manifest pass runs with the explorer mirrors)",
+            )
+        } else {
+            super::unavailable(
+                MIRROR,
+                None,
+                "the world manifest has not been computed yet: this node computes it from its active Genesis \
+                 scenes once it holds them all, and holds none while no Genesis scene is active",
+            )
+        };
     };
     let etag = format!("\"{}\"", held.cid);
     let now = chrono::Utc::now();
-    let mut resp = if headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
-    {
+    // Compared weakly: a CDN that compresses on the fly weakens the tag, and
+    // `no-cache` costs a full body on every revalidation without the 304.
+    let mut resp = if super::map::http_cache::if_none_match(&headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let mut r = Response::new(axum::body::Body::from(held.body.clone()));
@@ -288,6 +334,10 @@ pub async fn get(State(state): State<Shared>, headers: HeaderMap) -> Response {
     }
     if let Ok(v) = HeaderValue::from_str(&http_date(held.fetched_at.and_utc())) {
         h.insert(header::LAST_MODIFIED, v);
+    }
+    if !copied {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        return resp;
     }
     if let Ok(v) = HeaderValue::from_str(&http_date(now + chrono::Duration::seconds(MAX_AGE_SECS)))
     {

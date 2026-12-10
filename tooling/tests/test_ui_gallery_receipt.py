@@ -494,7 +494,7 @@ class WorkflowTest(unittest.TestCase):
     def test_a_commit_changing_the_gallerys_nix_inputs_gets_a_scan(self):
         nix = (ROOT / 'infra/packages/ui-gallery.nix').read_text()
         roots = {'library/ui', 'infra/packages/ui-gallery.nix', 'flake.lock'}
-        roots |= {f'library/{name}' for name in re.findall(r'root \+ /library/([\w-]+)', nix)}
+        roots |= {f'library/{name}' for name in re.findall(r'root \+ /library/([\w./-]+)', nix)}
         for workflow in ('ui-library.yml', 'ui-library-key-scan.yml'):
             text = (ROOT / '.github/workflows' / workflow).read_text()
             scope = re.search(r'--diff-merges=cc "\$range" -- ([^)\n]+)\)', text)[1].split()
@@ -507,7 +507,7 @@ class WorkflowTest(unittest.TestCase):
         nix = set(re.findall(r'nodejs-slim_(\d+)', (ROOT / 'infra/packages/ui-gallery.nix').read_text()))
         self.assertEqual(nix, {ci})
         sites = (ROOT / 'infra/packages/sites.nix').read_text()
-        self.assertIn(f'import ./ui-gallery.nix {{ inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm nodejs-slim_{ci}; }}', sites)
+        self.assertIn(f'import ./ui-gallery.nix {{ inherit lib stdenv fetchPnpmDeps pnpmConfigHook pnpm-fleet pnpm_12 nodejs-slim_{ci}; }}', sites)
 
     def test_every_build_that_can_publish_requires_the_receipt_before_its_smoke_test(self):
         images = (ROOT / '.github/workflows/apis-sites-images.yml').read_text()

@@ -1,15 +1,13 @@
-// Which entry-url params stop the boot on the UntrustedLaunchGate — THIS front-end's policy.
-// The engine's web param table (lib/webParams.ts) says what a param does; whether a link may set
-// it is decided here, because trust is a property of the host: the editor app trusts its editor
-// scene, this app trusts its bundled bridge scene and Decentraland's own deployments.
-
 import { SERVICES, type ServiceDef } from '@explorer-core/engine/generated'
-import { BASE_DOMAIN, GATEWAY, derivedServiceUrl, entryServiceUrl, hostBaseDomain, isTrustedBaseDomain } from './baseDomain'
+import { BASE_DOMAIN, GATEWAY, derivedServiceUrl, entryServiceUrl, hostBaseDomain, isTrustedBaseDomain, serviceUrl } from './baseDomain'
 import { bootMode } from './bootMode'
 import { isTrustedSystemScene } from './systemScene'
 import { webParam } from '@explorer-core/lib/webParams'
 import { gatewayLaunchValue, gatewayLaunchWarning, isTrustedGatewayLaunchValue } from '@explorer-core/lib/gateway'
 import type { UntrustedParam } from '@explorer-core/hostContract'
+import { launchRealmTrust, REALM_HELD_PARAM, type PendingRealmTrust } from '@explorer-core/lib/trustedRealm'
+import { entryRealm } from './entryParams'
+import { PAGE_DIR } from './publicUrl'
 
 export type { UntrustedParam }
 
@@ -118,6 +116,16 @@ GATES.pulseCertificateHash = {
   read: (native) => (native ? null : new URLSearchParams(location.search).get('pulseCertificateHash')),
   isTrusted: () => false
 }
+// Another PAGE param: scenes run in the worker's own javascript engine, where the browser's
+// debugger can step through one, and not in the scene container that confines them. A developer
+// debugging a scene clicks through once; no link is trusted to ask. Read by its presence: it
+// takes no value.
+GATES.sceneJs = {
+  warning:
+    'Runs every scene directly in the browser’s JavaScript engine, for debugging one, instead of inside the Explorer’s scene container. Scenes are less tightly confined there.',
+  read: (native) => (native || !new URLSearchParams(location.search).has('sceneJs') ? null : 'on'),
+  isTrusted: () => false
+}
 
 /** The gated params whose entry-url value this front-end doesn't recognise. Empty = boot. */
 export function untrustedLaunchParams({ native }: { native: boolean }): UntrustedParam[] {
@@ -128,4 +136,27 @@ export function untrustedLaunchParams({ native }: { native: boolean }): Untruste
     out.push({ name, value, warning: gate.warning })
   }
   return out
+}
+
+// The start-up realm (`realm`, or `world` as a name): the one gate that may need a lookup, so it is
+// apart from the table above. The rule is in lib/trustedRealm.ts: world names,
+// loopback, Decentraland's named hosts, the session's own base domain and services pass at once;
+// anything else is asked of the catalyst server list, and the gate shows it when the list does not
+// name it. The list is read only from a catalyst the gate does not ask about itself: with an
+// untrusted `baseDomain`, `gateway` or `catalyst` in the link nothing is fetched and the realm is
+// shown. `preview` and `editor` do not exempt a realm here: a link can set them. The scene
+// editor's own preview realm needs no exemption: the service worker serves it under this page
+// (deploy/web/PREVIEW_REALM.md), out of what the editor stored in this browser. On native the
+// engine decides whether there is a question at all (its `--preview` and `--editor` are the user's
+// own flags): it holds the world and says so with `realmHeld`.
+export function untrustedLaunchRealm({ native }: { native: boolean }): PendingRealmTrust | null {
+  const q = new URLSearchParams(location.search)
+  if (native && q.get(REALM_HELD_PARAM) !== '1') return null
+  return launchRealmTrust(entryRealm(q), {
+    baseDomain: BASE_DOMAIN,
+    customBaseDomain: hostBaseDomain(BASE_DOMAIN) == null,
+    serviceUrl,
+    ownRealms: [`${PAGE_DIR}preview`],
+    untrusted: untrustedLaunchParams({ native })
+  })
 }

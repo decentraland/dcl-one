@@ -7,10 +7,8 @@ import {
 } from '../../../components/EventCard/EventCard'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
-import { PlaceCard } from '../../../components/PlaceCard/PlaceCard'
 import {
   GeneralAddToCalendar,
-  GeneralCopy,
   GeneralReminderOff,
   GeneralReminderOn,
   MenusShare
@@ -23,7 +21,6 @@ import type {
   EventCardCreator,
   ExperienceCardProps,
   JumpIn,
-  LiveEventCardProps,
   MyEventCardProps,
   RemindControl
 } from './types'
@@ -38,43 +35,6 @@ export function hostOf(creator: EventCardCreator): PublicCreator {
 }
 
 const creatorOf = (creator: EventCardCreator | undefined) => (creator ? hostOf(creator) : undefined)
-
-/** Live Now: a live event or a busy place, as the public PlaceCard's Live Now variant. */
-function LiveNowCard({
-  title,
-  image,
-  href,
-  onOpen,
-  users,
-  usersLabel,
-  creator,
-  live,
-  jumpIn,
-  priority = false
-}: LiveEventCardProps & { priority?: boolean }) {
-  const { text } = useEventsCopy()
-  return (
-    <PlaceCard
-      variant="live"
-      title={title}
-      href={href}
-      onOpen={onOpen}
-      image={image ?? undefined}
-      priority={priority}
-      // A missing count is unknown and shows none; a known zero shows 0.
-      players={users ?? 0}
-      showPlayers={users !== undefined}
-      playersLabel={usersLabel}
-      live={live}
-      creator={creatorOf(creator)}
-      jumpHref={jumpIn?.href}
-      jumpLabel={text('Jump In')}
-      liveLabel={text('LIVE')}
-      byLabel={text('By')}
-      onJumpIn={jumpIn?.onJumpIn}
-    />
-  )
-}
 
 type ActionProps = { title: string; remind?: RemindControl; calendarHref?: string }
 
@@ -114,9 +74,9 @@ function useCopyLink(href: string) {
 }
 
 /**
- * The public EventCard's actions. A day card: Remind me (with its label), Add to calendar and Copy link
- * at 20px. A small card: the same as icon-only 24px glyphs, or for a live event JUMP IN (when it has
- * somewhere to go) and Copy link.
+ * The public EventCard's actions, with 24px glyphs. A day card: Remind me (with its label), Add to
+ * calendar and Copy link. A small card: the same, icon-only. A live event: JUMP IN (when it has
+ * somewhere to go, 48px in a day card) and Copy link.
  */
 function EventActions({
   title,
@@ -134,14 +94,15 @@ function EventActions({
 }) {
   const { text } = useEventsCopy()
   const small = size === 'small'
-  const glyph = small ? 24 : 20
+  const glyph = 24
   const [requestedReminder, setRequestedReminder] = useState(false)
   const [copyAnchor, setCopyAnchor] = useState<HTMLButtonElement | null>(null)
   const Reminder = remind?.active ? GeneralReminderOn : GeneralReminderOff
-  const Share = small ? MenusShare : GeneralCopy
+  const Share = MenusShare
   const share = (
     <Tooltip
       anchor={copyAnchor}
+      surface="dark-bold"
       label={copyFeedback.status}
       open={Boolean(copyFeedback.status)}
       trigger="manual"
@@ -168,7 +129,7 @@ function EventActions({
       <>
         {jumpIn ? (
           <JumpInCTA
-            size="sm"
+            size={small ? 'sm' : 'lg'}
             label={text('Jump in')}
             href={jumpIn.href}
             onClick={jumpIn.onJumpIn}
@@ -263,7 +224,7 @@ function UpcomingCard({
   )
 }
 
-/** A card in an All Events day column, with actions matched to the event state. */
+/** A large event card for Live Now or an All Events day column. */
 function DayCard({
   title,
   image,
@@ -276,8 +237,14 @@ function DayCard({
   time,
   remind,
   calendarHref,
-  jumpIn
-}: ExperienceCardProps) {
+  jumpIn,
+  priority = false,
+  placeFallback = false
+}: Omit<ExperienceCardProps, 'time'> & {
+  time?: ExperienceCardProps['time']
+  priority?: boolean
+  placeFallback?: boolean
+}) {
   const { text } = useEventsCopy()
   const copyFeedback = useCopyLink(href)
   return (
@@ -287,18 +254,19 @@ function DayCard({
       href={href}
       onOpen={onOpen}
       image={image}
+      priority={priority}
       creator={creatorOf(creator)}
       byLabel={text('By')}
       liveLabel={text('LIVE')}
-      live={live}
+      {...(placeFallback ? { appearance: 'live' } : { live })}
       players={live ? users : undefined}
       playersLabel={live ? usersLabel : undefined}
-      time={live ? undefined : time}
+      time={time}
       actions={
         <EventActions
           size="day"
           title={title}
-          live={live}
+          live={live || placeFallback}
           jumpIn={jumpIn}
           remind={remind}
           calendarHref={calendarHref}
@@ -335,4 +303,4 @@ function MyEventCard({ title, image, href, creator, time, status }: MyEventCardP
   )
 }
 
-export { DayCard, LiveNowCard, MyEventCard, UpcomingCard }
+export { DayCard, MyEventCard, UpcomingCard }

@@ -23,6 +23,7 @@ use super::types::{
     DEFAULT_PAGE_LIMIT, DbCouponWithState, MAX_COUPON_COLLECTIONS, MAX_COUPON_DURATION_MS,
     MAX_COUPON_SCHEDULE_AHEAD_MS, MAX_DISCOUNT_PPM, MIN_DISCOUNT_PPM,
 };
+use crate::jobs::JobContext;
 use crate::market::listings::{TradeChecksInput, checks_json, network_for_chain};
 
 /// The SQL of the old `sql.rs`, on v2's schema: `shop.coupons` and
@@ -48,11 +49,18 @@ mod sql {
          ) \
          SELECT id::text, created_at FROM c";
 
+    /// The refreshed state, stored only over the state the refresh selected
+    /// the coupon with (`$5`, its `checked_at`; NULL for none): a read that
+    /// began before another write of the row does not replace that write.
+    /// Of two overlapping refreshes that selected the same state, the first
+    /// to write is kept, which may be the older chain read; uses, `cancelled`
+    /// and `revoked` only grow on chain, so the next refresh stores the rest.
     pub const UPSERT_COUPON_STATE: &str = "INSERT INTO shop.coupon_state (coupon_id, uses, cancelled, revoked, checked_at) \
          VALUES ($1::uuid, $2, $3, $4, timezone('UTC', now())) \
          ON CONFLICT (coupon_id) DO UPDATE SET \
            uses = EXCLUDED.uses, cancelled = EXCLUDED.cancelled, \
-           revoked = EXCLUDED.revoked, checked_at = EXCLUDED.checked_at";
+           revoked = EXCLUDED.revoked, checked_at = EXCLUDED.checked_at \
+         WHERE shop.coupon_state.checked_at = $5";
 
     const SELECT_WITH_STATE: &str = "SELECT c.id::text AS id, c.network, c.chain_id, c.signer, c.signature, c.state_key, \
                 c.coupon_manager, c.coupon_address, c.checks, c.discount_type, c.discount_ppm, \
@@ -137,6 +145,32 @@ pub struct ValidatedCoupon {
     pub signature: String,
     pub hashed_signature: [u8; 32],
     pub state_key: [u8; 32],
+}
+
+/// A coupon body past every local check ([`CouponsComponent::prepare`]),
+/// with the keys derived from it. `hashed_signature` and `state_key` are
+/// the unique keys its row is stored under; `digest_key` is `None` when the
+/// digest state key could not be derived (refused as an invalid signature
+/// at admission, after the manager's allow-list and index answers, as the
+/// POST always refused it).
+#[derive(Debug)]
+pub struct Prepared {
+    pub creation: CouponCreation,
+    pub signer: String,
+    pub validated: ValidatedCoupon,
+    pub hashed_signature: String,
+    pub state_key: String,
+    digest_key: Option<String>,
+}
+
+/// What a job's admission adds to the POST's: the lease it runs under,
+/// checked last before the commit, and the time before which a coupon that
+/// already took effect has its favorite-discount announcement closed in the
+/// same transaction (history is never announced).
+pub struct JobAdmission<'a> {
+    /// The job's context; `None` where the job runs without leases (tests).
+    pub ctx: Option<&'a JobContext>,
+    pub close_announcement_before: Option<NaiveDateTime>,
 }
 
 fn normalize_collections(collections: &[String]) -> Result<Vec<String>, CouponError> {
@@ -296,17 +330,16 @@ impl CouponsComponent {
         Self { pool, chain }
     }
 
-    pub async fn add_coupon(
-        &self,
+    /// Every check a coupon body passes without the database or the chain
+    /// ([`validate_creation`] for `signer`), and the keys its admission and
+    /// its held lookup use, all derived here: nothing an upstream reported
+    /// about the coupon (its id, root or manager) is taken on trust.
+    pub fn prepare(
         coupon: CouponCreation,
         signer: &str,
         now_ms: i64,
-    ) -> Result<Coupon, CouponError> {
+    ) -> Result<Prepared, CouponError> {
         let validated = validate_creation(&coupon, signer, now_ms)?;
-
-        self.validate_creator(signer, &validated.collections, coupon.chain_id)
-            .await?;
-
         let state_key = to_hex32(validated.state_key);
         let digest_key = coupon_signing_hash(
             coupon.chain_id,
@@ -315,18 +348,73 @@ impl CouponsComponent {
             &coupon.coupon_address,
             &validated.data,
         )
-        .map_err(|_| CouponError::InvalidSignature)
-        .and_then(|digest| {
-            digest_coupon_state_key(signer, digest)
-                .map_err(|_| CouponError::InvalidSignature)
-                .map(to_hex32)
-        });
+        .ok()
+        .and_then(|digest| digest_coupon_state_key(signer, digest).ok())
+        .map(to_hex32);
+        Ok(Prepared {
+            signer: signer.to_owned(),
+            hashed_signature: to_hex32(validated.hashed_signature),
+            creation: coupon,
+            validated,
+            state_key,
+            digest_key,
+        })
+    }
+
+    /// The signer created every collection the coupon covers, on its chain
+    /// (the collections mirror, or the collections index's authorizing
+    /// publication on a network it owns).
+    pub async fn check_creator(&self, prepared: &Prepared) -> Result<(), CouponError> {
+        self.validate_creator(
+            &prepared.signer,
+            &prepared.validated.collections,
+            prepared.creation.chain_id,
+        )
+        .await
+    }
+
+    /// Whether this node already stores the coupon, under any of the keys
+    /// its insert is unique on.
+    pub async fn is_held(&self, prepared: &Prepared) -> Result<bool, CouponError> {
+        let held: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM shop.coupons \
+             WHERE signature = $1 OR hashed_signature = $2 OR state_key = $3 LIMIT 1",
+        )
+        .bind(&prepared.validated.signature)
+        .bind(&prepared.hashed_signature)
+        .bind(&prepared.state_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(held.is_some())
+    }
+
+    /// Asks the coupon's manager what [`prepare`](Self::prepare) cannot
+    /// know (the coupon contract allowed, the signature indexes current, the
+    /// coupon not cancelled and with uses left) and stores the coupon with
+    /// that state in one transaction. A job's admission (`job`) checks its
+    /// lease fence last before the commit, and may close the coupon's
+    /// favorite-discount announcement in the same transaction.
+    pub async fn admit(
+        &self,
+        prepared: Prepared,
+        now_ms: i64,
+        job: Option<&JobAdmission<'_>>,
+    ) -> Result<Coupon, CouponError> {
+        let Prepared {
+            creation: coupon,
+            signer,
+            validated,
+            state_key,
+            digest_key,
+            hashed_signature,
+        } = prepared;
+        let signer = signer.as_str();
 
         // The three manager reads are independent; their results are checked in the original
         // order so a coupon failing several checks still gets the same error as before.
         let state_fut = async {
             match &digest_key {
-                Ok(digest_key) => self
+                Some(digest_key) => self
                     .chain
                     .read_state(
                         coupon.chain_id,
@@ -335,7 +423,7 @@ impl CouponsComponent {
                     )
                     .await
                     .map(Some),
-                Err(_) => Ok(None),
+                None => Ok(None),
             }
         };
         let (allowed, indexes, chain_state) = tokio::join!(
@@ -369,7 +457,9 @@ impl CouponsComponent {
             return Err(CouponError::InvalidSignatureIndex);
         }
 
-        digest_key?;
+        if digest_key.is_none() {
+            return Err(CouponError::InvalidSignature);
+        }
         let chain_state = chain_state
             .map_err(|e| CouponError::Internal(e.to_string()))?
             .ok_or_else(|| CouponError::Internal("coupon state was not read".to_string()))?;
@@ -405,12 +495,13 @@ impl CouponsComponent {
             .map_err(|_| CouponError::InvalidDiscount(discount_out_of_bounds()))?;
         let state_uses = uses_column(state.uses)?;
 
+        let mut tx = self.pool.begin().await?;
         let inserted: (String, NaiveDateTime) = sqlx::query_as(sql::INSERT_COUPON_WITH_STATE)
             .bind(&validated.network)
             .bind(chain_id)
             .bind(coupon.signer.to_lowercase())
             .bind(&validated.signature)
-            .bind(to_hex32(validated.hashed_signature))
+            .bind(&hashed_signature)
             .bind(&state_key)
             .bind(validated.contracts.coupon_manager.address.to_lowercase())
             .bind(coupon.coupon_address.to_lowercase())
@@ -424,7 +515,7 @@ impl CouponsComponent {
             .bind(state_uses)
             .bind(state.cancelled)
             .bind(state.revoked)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| {
                 if is_unique_violation(&e) {
@@ -434,11 +525,38 @@ impl CouponsComponent {
                 }
             })?;
         let (id, created_at) = inserted;
+        if let Some(job) = job {
+            if let Some(before) = job.close_announcement_before
+                && effective_since.naive_utc() <= before
+            {
+                sqlx::query(
+                    "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) \
+                     VALUES ($1::uuid, $2) ON CONFLICT (coupon_id) DO NOTHING",
+                )
+                .bind(&id)
+                .bind(ms_to_utc(now_ms).map(|t| t.naive_utc()))
+                .execute(&mut *tx)
+                .await?;
+            }
+            // Last before the commit: a pass whose lease another process took stores nothing.
+            // Only a lease another acquisition claimed is `Fenced`; a check that failed is the
+            // database's error, not proof the pass is stale.
+            if let Some(ctx) = job.ctx {
+                ctx.check_fence(&mut tx).await.map_err(|e| match e {
+                    crate::jobs::FenceError::Database(db) => CouponError::Db(db),
+                    stale @ crate::jobs::FenceError::Fenced { .. } => {
+                        CouponError::Fenced(stale.to_string())
+                    }
+                })?;
+            }
+        }
+        tx.commit().await?;
 
         tracing::info!(
             coupon = %id,
             signer = %signer,
             collections = validated.collections.len(),
+            imported = job.is_some(),
             "coupon created"
         );
 
@@ -465,6 +583,19 @@ impl CouponsComponent {
             state_checked_at: ms_to_utc(now_ms).map(|t| t.naive_utc()),
         };
         Ok(to_coupon(&row, now_ms))
+    }
+
+    /// `POST /v1/coupons` after its signed fetch: the local checks, the
+    /// creator, then the manager and the insert, in that order.
+    pub async fn add_coupon(
+        &self,
+        coupon: CouponCreation,
+        signer: &str,
+        now_ms: i64,
+    ) -> Result<Coupon, CouponError> {
+        let prepared = Self::prepare(coupon, signer, now_ms)?;
+        self.check_creator(&prepared).await?;
+        self.admit(prepared, now_ms, None).await
     }
 
     async fn validate_creator(
@@ -631,10 +762,15 @@ impl CouponsComponent {
                             cancelled: state.cancelled,
                             revoked,
                         },
+                        row.state_checked_at,
                     )
                     .await
                 {
-                    Ok(()) => refreshed += 1,
+                    Ok(true) => refreshed += 1,
+                    Ok(false) => tracing::info!(
+                        coupon = %row.id,
+                        "coupon state written since this refresh read it; keeping the newer state"
+                    ),
                     Err(e) => {
                         tracing::warn!(error = %e, coupon = %row.id, "could not store the refreshed coupon state")
                     }
@@ -652,15 +788,23 @@ impl CouponsComponent {
         Ok(refreshed)
     }
 
-    async fn upsert_state(&self, id: &str, state: CouponStoredState) -> Result<(), CouponError> {
-        sqlx::query(sql::UPSERT_COUPON_STATE)
+    /// Stores `state` over the state read at `read_checked_at`; `false` when
+    /// the row was written since, which leaves it as it is.
+    async fn upsert_state(
+        &self,
+        id: &str,
+        state: CouponStoredState,
+        read_checked_at: Option<NaiveDateTime>,
+    ) -> Result<bool, CouponError> {
+        let stored = sqlx::query(sql::UPSERT_COUPON_STATE)
             .bind(id)
             .bind(uses_column(state.uses)?)
             .bind(state.cancelled)
             .bind(state.revoked)
+            .bind(read_checked_at)
             .execute(&self.pool)
             .await?;
-        Ok(())
+        Ok(stored.rows_affected() == 1)
     }
 }
 
