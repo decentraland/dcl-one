@@ -707,6 +707,26 @@ class CatalystJobTest(unittest.TestCase):
     def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
         self.assertIn('\n    continue-on-error: true\n', self.job('catalyst'))
 
+    def test_the_wearable_validator_neither_holds_nor_fails_the_profile_images_image(self):
+        # Its own job after `build`, outside the run's conclusion, which the APIs pairing reads; `build` hands
+        # item_render over only after the profile-images image's artifact, and a failed hand-over fails nothing.
+        validator = self.job('wearable-validator')
+        self.assertTrue(validator.startswith('    needs: build\n'), validator[:40])
+        self.assertIn('\n    continue-on-error: true\n', validator)
+        self.assertNotIn('wearable-validator', self.job('publish'))
+        build = self.job('build')
+        self.assertNotIn('image-wearable-validator', build)
+        handed = build.index('Export item_render for the wearable validator')
+        self.assertLess(build.index('name: profile-images-image-linux-arm64-'), handed)
+        self.assertLess(build.index('Save the tested renderer'), handed)
+        steps = self.steps('build')
+        self.assertEqual(steps['item-render-export'].get('continue-on-error'), 'true')
+        self.assertEqual(steps['Hand item_render over to the wearable validator'].get('continue-on-error'), 'true')
+        publish = self.job('publish-wearable-validator')
+        self.assertTrue(publish.startswith('    needs: wearable-validator\n'), publish[:40])
+        self.assertIn("needs.wearable-validator.outputs.tested == 'true'", publish)
+        self.assertIn("vars.QUAY_WEARABLE_VALIDATOR_REPOSITORY != ''", publish)
+
     def test_a_change_to_the_workflow_alone_runs_these_checks(self):
         # Tooling tests runs on changes under tooling/tests; this workflow runs on changes to itself.
         for test in ('CatalystJobTest', 'CatalystWaitTest'):

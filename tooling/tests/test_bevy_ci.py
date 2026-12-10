@@ -792,8 +792,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn(f'cargo test {flags} --profile ci-test --locked\n', step)
         _, _, after = workflow.partition('      - name: Avatar renderer binaries with their feature\n')
         step = after.split('      - ', 1)[0]
-        self.assertIn(f'cargo clippy --locked {flags} --all-targets --message-format=json-render-diagnostics -- -D warnings'
+        self.assertIn(f'cargo clippy --locked {flags} --message-format=json-render-diagnostics -- -D warnings'
                       ' > target/cargo-messages/avatar-render.jsonl', step)
+        # the bins' tests are linted too, and no other target of the package
+        self.assertIn(f'cargo clippy --locked {flags} --profile test --message-format=json-render-diagnostics -- -D warnings'
+                      ' > target/cargo-messages/avatar-render-tests.jsonl', step)
+        self.assertNotIn('--all-targets', step)
         # The tests are in the job and the lint in the job that the gate requires.
         jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
         self.assertIn('Test the avatar renderer binaries', jobs['test'])

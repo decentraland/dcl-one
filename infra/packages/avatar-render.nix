@@ -6,6 +6,10 @@
 # release profile, so the second bin compiles only itself, and the scene sidecar `dcl_deno_ipc`, which
 # a renderer starts from the directory of its own binary.
 #
+# One build, two outputs, each with its own copy of the sidecar: `out` holds `avatar_render`, which the
+# profile-images image carries, and `item` holds `item_render`, which the wearable validator's image
+# carries, so neither image carries the other's renderer.
+#
 # `bin/avatar_render` and `bin/item_render` are wrappers that draw with Mesa's software Vulkan driver,
 # lavapipe, through the Vulkan loader, so the renderers need no GPU and no driver on the host. The caller's
 # VK_DRIVER_FILES or WGPU_BACKEND wins, so a host with a GPU can name its own driver. lavapipe
@@ -92,11 +96,16 @@ let
   renderer = crane.mkCargoDerivation (common // {
     inherit (explorer) src;
     cargoArtifacts = deps;
+    outputs = [ "out" "item" ];
     # The Explorer's vendor directory is only a config.toml that names its two vendor trees
     # (bevy-explorer.nix, vendorDir), so the hook's own pass reaches neither: strip each tree too.
+    # The hooks' own passes strip `out` alone.
     postInstall = ''
+      removeReferencesToRustToolchain "$item"
+      removeReferencesToVendoredSources "$item"
       for tree in $(grep -o '${builtins.storeDir}/[a-z0-9]\{32\}-[^"/]*' "$cargoVendorDir/config.toml" | sort -u); do
         removeReferencesToVendoredSources "$out" "$tree"
+        removeReferencesToVendoredSources "$item" "$tree"
       done
     '';
     buildPhaseCargoCommand = ''
@@ -106,14 +115,17 @@ let
     '';
     doInstallCargoArtifacts = false;
     installPhaseCommand = ''
-      install -Dm755 -t $out/libexec/avatar-render target/release/avatar_render target/release/item_render target/release/dcl_deno_ipc
+      install -Dm755 -t $out/libexec/avatar-render target/release/avatar_render target/release/dcl_deno_ipc
+      install -Dm755 -t $item/libexec/item-render target/release/item_render target/release/dcl_deno_ipc
       test -e ${lavapipe}
-      for bin in avatar_render item_render; do
-        makeWrapper $out/libexec/avatar-render/$bin $out/bin/$bin \
+      wrap() {
+        makeWrapper "$1/libexec/$2/$3" "$1/bin/$3" \
           --set-default WGPU_BACKEND vulkan \
           --set-default VK_DRIVER_FILES ${lavapipe} \
           --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.vulkan-loader ]}
-      done
+      }
+      wrap $out avatar-render avatar_render
+      wrap $item item-render item_render
     '';
     passthru = { inherit lavapipe deps; };
     meta.mainProgram = "avatar_render";

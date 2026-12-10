@@ -30,7 +30,7 @@ let
   src = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions ((map (p: job + p) [
-      /package.json /pnpm-lock.yaml /pnpm-workspace.yaml /.env.default /src /fixtures
+      /package.json /pnpm-lock.yaml /pnpm-workspace.yaml /.env.default /src /fixtures /LICENSE
     ]) ++ (map (p: library + p) [ /package.json /src /LICENSE ]));
   };
   home = "$out/libexec/wearable-validator";
@@ -44,7 +44,7 @@ in stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p ${home}
-    cp -r package.json .env.default src fixtures node_modules ${home}/
+    cp -r package.json LICENSE .env.default src fixtures node_modules ${home}/
     test -e ${home}/node_modules/tsx/package.json
     test -e ${home}/node_modules/@dcl-regenesislabs/wearable-validator/src/manifest/manifest.json
     for command in job self-test; do
