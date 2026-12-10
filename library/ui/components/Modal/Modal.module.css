@@ -153,7 +153,14 @@
 
   .root[data-layout='sheet'] .title:not([data-hidden]) {
     min-height: var(--dcl-space-48);
+    padding-right: calc(var(--dcl-space-48) + var(--dcl-space-8));
     font-size: var(--dcl-font-size-heading-3);
+  }
+
+  /* Figma's close: 48px, 16px from the top and the edge, so it centres on the title's 48px row. */
+  .root[data-layout='sheet'] > .close {
+    top: var(--dcl-space-16);
+    right: var(--dcl-space-16);
   }
 
   .root[data-layout='list'] {
