@@ -1436,6 +1436,134 @@ describe("the cart page", () => {
     expect(demo.relay.posts).toHaveLength(0);
   });
 
+  it("web2: CHECK AGAIN removes a confirmed sale's lines even when the sale no longer prices (its listing gone)", async () => {
+    const hash = `0x${"f".repeat(64)}`;
+    let clock = 0;
+    let gaveUp!: () => void;
+    const watchGaveUp = new Promise<void>((resolve) => (gaveUp = resolve));
+    const wait = {
+      timeoutMs: 40,
+      pollMs: 10,
+      now: () => {
+        if (clock >= 40) gaveUp();
+        return clock;
+      },
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+    };
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const { demo } = renderCart(
+      {
+        session: "web2",
+        lines: [
+          { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" },
+          { offer: (s) => storeMint(s), name: "Hat", method: "credits" },
+        ],
+        resolvers: { trade: async () => whole },
+        // the bundle's listing reads as gone now (its own sale took it), so its group no longer prices
+        offers: "sold",
+        // the bundle's MANA sale was relayed and isn't mined yet; the Credits mint is still to pay
+        checkout: (_lines, cart) => {
+          const [bundle, hat] = cart.getSnapshot().lines as [CartLine, CartLine];
+          const part = partitionCart([{ line: bundle, offer: bundleOrder(session) }, { line: hat, offer: storeMint(session) }], session, { manaBalance: 10n ** 21n as never });
+          const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+          const b = state.groups.findIndex((g) => g.key.call.kind === "accept");
+          state.groups[b] = { ...state.groups[b]!, status: "pending", txHash: hash, attempts: 1 };
+          return state;
+        },
+      },
+      (d) => {
+        d.services.wait = wait;
+      },
+    );
+    await act(() => watchGaveUp);
+    demo.chain.receipts.set(hash, "success");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    // the bundle is bought: out of the cart, so nothing can buy it again; the mint stays to pay
+    await waitFor(() => expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Hat"]));
+  });
+
+  it("web2: RESUME removes the lines of a sale it watched to confirmation, though that sale no longer prices", async () => {
+    const hash = `0x${"d".repeat(64)}`;
+    let clock = 0;
+    let gaveUp!: () => void;
+    const watchGaveUp = new Promise<void>((resolve) => (gaveUp = resolve));
+    const wait = {
+      timeoutMs: 40,
+      pollMs: 10,
+      now: () => {
+        if (clock >= 40) gaveUp();
+        return clock;
+      },
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+    };
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const { demo } = renderCart(
+      {
+        session: "web2",
+        lines: [
+          { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" },
+          { offer: (s) => storeMint(s), name: "Hat", method: "credits" },
+        ],
+        resolvers: { trade: async () => whole },
+        // the bundle's listing reads as gone now (its own sale took it), so its group no longer prices
+        offers: "sold",
+        // the bundle's MANA sale was relayed and isn't mined yet; the Credits mint is still to pay
+        checkout: (_lines, cart) => {
+          const [bundle, hat] = cart.getSnapshot().lines as [CartLine, CartLine];
+          const part = partitionCart([{ line: bundle, offer: bundleOrder(session) }, { line: hat, offer: storeMint(session) }], session, { manaBalance: 10n ** 21n as never });
+          const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+          const b = state.groups.findIndex((g) => g.key.call.kind === "accept");
+          state.groups[b] = { ...state.groups[b]!, status: "pending", txHash: hash, attempts: 1 };
+          return state;
+        },
+      },
+      (d) => {
+        d.services.wait = wait;
+      },
+    );
+    await act(() => watchGaveUp);
+    demo.chain.receipts.set(hash, "success");
+    // the resume watches the bundle's sale to its end
+    await clickWhenEnabled(() => screen.getByTestId("resume-checkout"));
+    await waitFor(() => expect(demo.cart.getSnapshot().checkout?.groups.find((g) => g.key.call.kind === "accept")?.status).toBe("confirmed"), { timeout: 8000 });
+    // the watched bundle's line goes, so nothing can buy it again once the checkout ends; the mint stays
+    await waitFor(() => expect(demo.cart.getSnapshot().lines.map((l) => l.display.name)).toEqual(["Hat"]), { timeout: 8000 });
+  }, 20_000);
+
+  it("a sale the cart's watcher sees confirmed, with nothing running, ends the checkout with its receipt", async () => {
+    const hash = `0x${"c".repeat(64)}`;
+    const session = { kind: "web3", wallet: BOOK.buyer } as const;
+    const demo = createDemo({
+      session: "web3",
+      lines: [{ offer: (s) => storeMint(s), name: "Rainbow Hat" }],
+      checkout: (_lines, cart) => {
+        const [hat] = cart.getSnapshot().lines as [CartLine];
+        const part = partitionCart([{ line: hat, offer: storeMint(session) }], session);
+        const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "earlier");
+        state.groups[0] = { ...state.groups[0]!, status: "pending", txHash: hash, attempts: 1 };
+        return state;
+      },
+    });
+    // mined while the page was away: the watcher started on load confirms it
+    demo.chain.receipts.set(hash, "success");
+    const onComplete = vi.fn();
+    renderHook(() => useCheckout({ onComplete }), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
+    const [purchased, , groups] = onComplete.mock.calls[0]!;
+    expect(purchased.map((p: { name: string }) => p.name)).toEqual(["Rainbow Hat"]);
+    expect(groups.map((g: { key: { call: { kind: string } } }) => g.key.call.kind)).toEqual(["storeBuy"]);
+    expect(demo.cart.getSnapshot().lines).toEqual([]);
+    expect(demo.cart.getSnapshot().checkout).toBeNull();
+  });
+
   it("CHECK AGAIN only checks: a payment held behind one in flight starts on the buyer's own Resume, not on the check", async () => {
     const hash = `0x${"e".repeat(64)}`;
     let clock = 0;

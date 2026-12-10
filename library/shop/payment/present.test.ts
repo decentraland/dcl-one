@@ -69,13 +69,13 @@ describe("the rule mirror (src/shop/policy.rs tests)", () => {
       for (const sale of SALE_KINDS) {
         for (const chainId of [CHAIN.POLYGON, CHAIN.ETHEREUM]) {
           for (const bundle of [false, true]) {
-            for (const session of SESSIONS) {
+            for (const [session, relayed] of SESSIONS.flatMap((s) => [[s, true], [s, false]] as const)) {
               const eligible =
                 !bundle &&
                 (((sale === "primaryMint" && (kind === "wearable" || kind === "emote")) && chainId === CHAIN.POLYGON) ||
                   (sale === "primaryNameRegistration" && kind === "name"));
-              const got = present(restrictions(kind, sale, chainId, bundle), session, chainId);
-              const kase = `${kind} ${sale} ${chainId} bundle=${bundle} ${session.kind}`;
+              const got = present(restrictions(kind, sale, chainId, bundle), session, chainId, relayed);
+              const kase = `${kind} ${sale} ${chainId} bundle=${bundle} ${session.kind} relayed=${relayed}`;
               if (eligible) {
                 expect(got.default, kase).toBe("credits");
                 expect(got.guidance, kase).toBeNull();
@@ -89,8 +89,11 @@ describe("the rule mirror (src/shop/policy.rs tests)", () => {
                 expect(got.default, kase).toBe("mana");
                 expect(got.reasons.length, kase).toBeGreaterThan(0);
                 expect(got.reasons.some((r) => CREDIT_REASONS.includes(r)), `${kase}: a MANA-only line never mentions credits`).toBe(false);
-                // a wallet is asked for where the session can't pay the MANA (web2 only off Polygon), written out
-                expect(got.guidance !== null, kase).toBe(!paysManaExpected(session, chainId));
+                // a wallet is asked for where the session can't pay the MANA, written out: web2 off Polygon, or on a route
+                // the relay doesn't take (the buyer's own transaction), which also needs gas wherever it settles
+                const asks = session.kind !== "web3" && (!relayed || !paysManaExpected(session, chainId));
+                expect(got.guidance !== null, kase).toBe(asks);
+                if (got.guidance) expect(got.guidance.nativeGasRequired, kase).toBe(chainId === CHAIN.ETHEREUM || !relayed);
                 if (kind === "parcel" || kind === "estate" || kind === "rental") expect(got.reasons, kase).toContain("landOrRental");
                 if (sale === "secondary") expect(got.reasons, kase).toContain("secondarySale");
               }
@@ -443,6 +446,26 @@ describe("outages keep the correct choices with an explanation", () => {
     expect(optionStateText("credits", view.options[0]!.state)).toBe(
       "The Credits price is unavailable right now: the MANA price feed is not answering. Try again in a moment.",
     );
+  });
+
+  it("web2: a Polygon resale whose MANA can't be priced is unavailable, not a wallet's to pay, with no rule mismatch", () => {
+    // the server sends no MANA settlement when the MANA quote is incomplete: no call to read the route from
+    const manaOutage = (offer: PurchaseOffer): PurchaseOffer => ({
+      ...offer,
+      quotes: offer.quotes.filter((q) => q.method !== "mana"),
+      settlement: offer.settlement.filter((x) => x.method !== "mana"),
+      unavailable: [{ method: "mana", missing: "manaUsdRate" }],
+    });
+    for (const offer of [wearableResale(web2()), bundleOrder(web2())]) {
+      const { view, issues } = show(manaOutage(offer), web2(), { manaBalance: manaFromWhole(1000) as never });
+      expect(issues).toEqual([]);
+      expect(view.guidance).toBeNull();
+      expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "unavailable"]]);
+    }
+    const { view, issues } = show(manaOutage(legacyOrder(web2())), web2(), { manaBalance: manaFromWhole(1000) as never });
+    expect(issues).toEqual([]);
+    // a legacy order reads the same during the outage: MANA unavailable, the server and the rule agreeing
+    expect(view.options.map((o) => [o.method, o.state.kind])).toEqual([["mana", "unavailable"]]);
   });
 
   it("web2: the credits option stays, unavailable, and MANA is not offered in its place without MANA held", () => {

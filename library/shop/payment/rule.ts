@@ -25,8 +25,8 @@ export function restrictions(kind: AssetKind, sale: SaleKind, chainId: ChainId, 
 
 /**
  * `relayed`: whether the line's MANA settles through a call an in-app signer's relayed meta-transaction makes (a trade's
- * `accept`, a store's `buy`). A legacy `executeOrder` or a rental (a `one` call) is the buyer's own wallet's transaction,
- * so only a web3 wallet pays its MANA.
+ * `accept`, a store's `buy`). The clients send a legacy `executeOrder` or a rental (a `one` call) from the buyer's own
+ * wallet, not through the relay, so only a web3 wallet pays its MANA, and with gas wherever it settles.
  */
 export function present(restricted: Reason[], session: Session, manaChain: ChainId, relayed = true): Eligibility {
   if (restricted.length === 0) {

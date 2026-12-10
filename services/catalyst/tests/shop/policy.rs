@@ -961,6 +961,54 @@ fn a_negative_broker_debit_is_refused() {
     );
 }
 
+/// A wearable resale on the Polygon marketplace's legacy order book: the buyer's own wallet sends its
+/// `executeOrder`, so the relay doesn't take it.
+fn polygon_legacy_order_facts(b: &Book, session: Session) -> Facts {
+    Facts {
+        session,
+        offer: Offer::LegacyOrder {
+            venue: b.legacy,
+            nft: b.collection,
+            token_id: n(TOKEN),
+            price: ManaWei::from_mana(20),
+        },
+        contract: Lookup::Found(ContractRole::Collection),
+        item: Lookup::Found(item_record(b, ChainId::POLYGON, ItemKind::Wearable)),
+        token: Lookup::Found(token_record(ChainId::POLYGON, b.collection, b.reseller)),
+    }
+}
+
+#[test]
+fn a_web2_account_is_asked_for_a_wallet_and_gas_on_a_polygon_legacy_order_but_not_on_a_trade() {
+    let b = book();
+    // the same resale through the relayed `accept`: a web2 account pays its MANA with no wallet
+    let trade = derive(wearable_resale_facts(
+        &b,
+        web2(&b),
+        b.reseller,
+        ItemKind::Wearable,
+    ));
+    assert_eq!(eligibility(&trade).allowed, vec![Mana]);
+    assert_eq!(eligibility(&trade).guidance, None);
+    // a legacy order is the buyer's own transaction: a wallet, and its gas on Polygon too
+    let legacy = derive(polygon_legacy_order_facts(&b, web2(&b)));
+    assert_eq!(eligibility(&legacy).allowed, vec![Mana]);
+    assert_eq!(
+        eligibility(&legacy).guidance,
+        Some(WalletGuidance {
+            chain_id: ChainId::POLYGON,
+            native_gas_required: true,
+            account: Some(b.buyer)
+        })
+    );
+    // a web3 wallet sends it itself: no guidance
+    let web3 = derive(polygon_legacy_order_facts(
+        &b,
+        Session::Web3 { wallet: b.buyer },
+    ));
+    assert_eq!(eligibility(&web3).guidance, None);
+}
+
 fn buy_resale_call(b: &Book) -> ExternalCall {
     ExternalCall::LegacyExecuteOrder {
         venue: b.legacy,
