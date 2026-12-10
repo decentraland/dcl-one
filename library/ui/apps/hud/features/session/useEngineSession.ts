@@ -1034,13 +1034,15 @@ const MAX_CHAT_LINES = 200
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
-// The least time between two plays of one repeating sound, an incoming line's, the chat input's or
-// a slider's step: lines of a conversation, typed characters and steps of a drag each sound, and a
-// flood of lines, a held key or a fast drag does not restart the clip faster than it can be heard.
+// The least time between two plays of one repeating sound, an incoming line's, the chat input's, a
+// search field's, a slider's step or a friend coming online: lines of a conversation, typed
+// characters and steps of a drag each sound, and a flood of lines, a held key, a fast drag or
+// several friends arriving together does not restart the clip faster than it can be heard.
 const SOUND_FLOOR_MS = 100
 /** The sounds the page plays that repeat faster than they can be heard. A control's highlight is
- *  not one: the pointer crossing a row of buttons sounds each of them. */
-const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'sliderStep'])
+ *  not one: the pointer crossing a row of buttons sounds each of them. The sounds the session
+ *  plays itself (an incoming line, a friend coming online) are floored where it plays them. */
+const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'searchInput', 'sliderStep'])
 
 /** Whether `sound` is past the floor since its last play in `playedAt`; a play that is due is noted. */
 function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
@@ -2345,6 +2347,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'friendOnline':
           toastFriendOnline(msg.address)
+          if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
           break
         case 'friends':
           setFriendsData({
