@@ -29,7 +29,20 @@ const CONTEXT_LOST = [
 const lostContext = (error) =>
   error?.cdp?.code === -32000 && CONTEXT_LOST.some((text) => error.cdp.message?.startsWith(text))
 
-async function findBrowser(candidates) {
+/** Where the capture tools and the browser tests look for Chromium: the environment's choice, then the usual installs. */
+function browserCandidates() {
+  return [
+    process.env.BROWSER_PATH,
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/run/current-system/sw/bin/chromium'
+  ]
+}
+
+async function findBrowser(candidates = browserCandidates()) {
   for (const candidate of candidates.filter(Boolean)) {
     try {
       await access(candidate, constants.X_OK)
@@ -460,4 +473,4 @@ async function openSession(executable, { signal, startTimeoutMs = START_TIMEOUT_
   }
 }
 
-export { NavigationInterrupted, findBrowser, openSession }
+export { NavigationInterrupted, browserCandidates, findBrowser, openSession }

@@ -2,7 +2,7 @@
 
 @layer dcl.components {
   .root {
-    --button-height: 56px;
+    composes: sized from './buttonSize.module.css';
     --button-gap: var(--dcl-space-12);
     --button-background: var(--dcl-primary-primary);
     --button-hover: var(--dcl-primary-primary-light-1);
@@ -33,36 +33,22 @@
     cursor: pointer;
   }
   .root[data-size='lg'] {
-    --button-mobile-height: 52px;
-    --button-height: 48px;
     --button-gap: var(--dcl-space-8);
     padding-inline: var(--dcl-space-24);
     border-radius: var(--dcl-radius-md);
     font-size: var(--dcl-font-size-button-lg);
   }
   .root[data-size='md'] {
-    --button-mobile-height: 48px;
-    --button-height: 40px;
     --button-gap: var(--dcl-space-8);
     font-size: var(--dcl-font-size-button-md);
     padding-inline: var(--dcl-space-16);
     border-radius: var(--dcl-radius-md);
   }
   .root[data-size='sm'] {
-    --button-mobile-height: 44px;
-    --button-height: 32px;
     --button-gap: var(--dcl-space-4);
     font-size: var(--dcl-font-size-button-sm);
     padding-inline: var(--dcl-space-12);
     border-radius: var(--dcl-radius-sm);
-  }
-  .root[data-viewport='mobile']:not([data-size='xl']) {
-    --button-height: var(--button-mobile-height);
-  }
-  @media (max-width: 767px), (pointer: coarse) {
-    .root[data-viewport='responsive']:not([data-size='xl']) {
-      --button-height: var(--button-mobile-height);
-    }
   }
   .root[data-variant='secondary'] {
     --button-background: var(--dcl-transparencies-white-10);
@@ -248,6 +234,9 @@
   .root[data-round='28'] {
     --button-round: 28px;
   }
+  .root[data-round='32'] {
+    --button-round: 32px;
+  }
   .root[data-round='34'] {
     --button-round: 34px;
   }
@@ -281,6 +270,13 @@
     --button-hover: var(--dcl-bg-hover);
     --button-pressed: var(--dcl-bg-hover);
     border-width: 2px;
+  }
+  .root[data-icon-only='true'][data-round][data-variant='translucent'] {
+    --button-background: var(--dcl-transparencies-black-40);
+    --button-color: var(--dcl-neutrals-white);
+    --button-hover: var(--dcl-neutrals-black);
+    --button-pressed: var(--dcl-neutrals-black);
+    border-width: 0;
   }
   .root[data-icon-only='true'][data-round]:is(:focus-visible, [data-force-state='focus']) {
     outline-color: var(--dcl-text-primary);

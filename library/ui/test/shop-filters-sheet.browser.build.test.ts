@@ -1,0 +1,154 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import { productionBrowser } from './production-browser.helpers'
+
+const browser = productionBrowser('test/consumer/shop-filters-sheet-browser.tsx')
+
+type Box = { x: number; y: number; width: number; height: number }
+type Sheet = {
+  background: string
+  radius: string
+  sheet: Box
+  title: Box
+  titleFont: string
+  content: Box
+  scroll: { height: number; client: number; top: number }
+  action: Box
+}
+
+// A phone (390 by 844) without motion, so a turned chevron is measured at rest.
+async function open() {
+  await browser.session.send('Emulation.setDeviceMetricsOverride', {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 1,
+    mobile: true
+  })
+  await browser.session.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
+  })
+  await browser.session.navigate(browser.origin)
+  await browser.evaluate(`(async()=>{
+    for (let n = 0; n < 100 && !document.querySelector('dialog[open]'); n++) await new Promise((r) => setTimeout(r, 20))
+    await document.fonts.ready
+  })()`)
+}
+
+const sheet = () =>
+  browser.evaluate<Sheet>(`(()=>{
+    const d = document.querySelector('dialog[open]')
+    const box = (e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } }
+    const title = [...d.querySelectorAll('*')].find((e) => e.childElementCount === 0 && e.textContent.trim() === 'Filters')
+    const content = [...d.querySelectorAll('div')].find((e) => getComputedStyle(e).overflowY === 'auto')
+    const action = [...d.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Show items')
+    const cs = getComputedStyle(d)
+    const tcs = getComputedStyle(title)
+    return { background: cs.backgroundColor, radius: cs.borderTopLeftRadius + ' ' + cs.borderTopRightRadius, sheet: box(d), title: box(title),
+      titleFont: tcs.fontSize + ' ' + tcs.fontWeight, content: box(content), scroll: { height: content.scrollHeight, client: content.clientHeight, top: content.scrollTop }, action: box(action) }
+  })()`)
+
+const chevron = (name: string) =>
+  browser.evaluate<string>(`(()=>{
+    const head = [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === ${JSON.stringify(name)})
+    const marks = head.querySelectorAll('svg, [class*="chev"]')
+    return head.getAttribute('aria-expanded') + ' ' + getComputedStyle(marks[marks.length - 1]).transform
+  })()`)
+
+const up = 'matrix(-1, 0, 0, -1, 0, 0)'
+
+describe('when the Shop filters open in the phone sheet', () => {
+  it('should draw the brand surface with radius/lg on top', async () => {
+    await open()
+    const s = await sheet()
+    expect([s.background, s.radius]).toEqual(['rgb(76, 20, 124)', '16px 16px'])
+  })
+
+  it('should put a heading/3 title on a 48px row and the filters 72px under the top, edge to edge', async () => {
+    await open()
+    const s = await sheet()
+    expect([s.title.y - s.sheet.y, s.title.height, s.titleFont]).toEqual([16, 48, '22px 600'])
+    expect([s.content.y - s.sheet.y, s.content.x, s.content.width]).toEqual([72, 0, 390])
+  })
+
+  it('should keep a 52px action 16px over the bottom, with space/16 over it', async () => {
+    await open()
+    const s = await sheet()
+    expect([s.action.height, s.sheet.y + s.sheet.height - (s.action.y + s.action.height)]).toEqual([
+      52, 16
+    ])
+    expect(s.action.y - (s.content.y + s.content.height)).toBe(16)
+  })
+
+  it('should scroll the filters alone, leaving the title and the action in place', async () => {
+    await open()
+    const before = await sheet()
+    expect(before.scroll.height).toBeGreaterThan(before.scroll.client)
+    await browser.evaluate(
+      `(()=>{ const c = [...document.querySelector('dialog[open]').querySelectorAll('div')].find((e) => getComputedStyle(e).overflowY === 'auto'); c.scrollTop = c.scrollHeight })()`
+    )
+    const after = await sheet()
+    expect(after.scroll.top).toBeGreaterThan(0)
+    expect([after.sheet, after.title, after.action]).toEqual([
+      before.sheet,
+      before.title,
+      before.action
+    ])
+  })
+})
+
+describe('when a filter section is open', () => {
+  it('should turn its chevron up, and keep a closed one down', async () => {
+    await open()
+    expect(await chevron('Price')).toBe(`true ${up}`)
+    expect(await chevron('Rarity')).toBe('false none')
+  })
+
+  it('should turn a category group chevron up once the group opens', async () => {
+    await open()
+    expect(await chevron('Wearables')).toBe('false none')
+    await browser.evaluate(
+      `[...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === 'Wearables').click()`
+    )
+    expect(await chevron('Wearables')).toBe(`true ${up}`)
+  })
+})
+
+describe('when the filter sections draw their titles', () => {
+  it("should start the Price title at the price fields' edge, as filter-price does, and keep space/12 elsewhere", async () => {
+    await open()
+    const edges = await browser.evaluate<{
+      price: number
+      min: number
+      field: number
+      rarity: number
+      chevrons: number[]
+    }>(`(()=>{
+      const head = (name) => [...document.querySelectorAll('button[aria-expanded]')].find((b) => b.textContent.trim() === name)
+      const left = (e) => Math.round(e.getBoundingClientRect().left)
+      const price = head('Price'), rarity = head('Rarity')
+      const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
+      const label = input.labels[0]
+      const field = [...input.closest('[data-surface]').children].find((c) => c !== label && c.contains(input))
+      const chevron = (h) => { const s = h.querySelectorAll('svg'); return Math.round(h.getBoundingClientRect().right - s[s.length - 1].getBoundingClientRect().right) }
+      return { price: left(price.querySelector('span')) - left(price), min: left(label.firstElementChild ?? label) - left(price), field: left(field) - left(price),
+        rarity: left(rarity.querySelector('span')) - left(rarity), chevrons: [chevron(price), chevron(rarity)] }
+    })()`)
+    expect(edges).toEqual({ price: 0, min: 0, field: 0, rarity: 12, chevrons: [12, 12] })
+  })
+})
+
+describe('when the price range shows its fields', () => {
+  it("should label them with input-semi-transparent's title, body/sm in text/secondary 2px over the field", async () => {
+    await open()
+    const label = await browser.evaluate<{ font: string; color: string; gap: number }>(`(()=>{
+      const input = document.querySelector('input[aria-label="Minimum price in Credits"]')
+      const label = input.labels[0]
+      const text = label.firstElementChild ?? label
+      const cs = getComputedStyle(text)
+      const frame = input.closest('[data-surface]').lastElementChild ?? input
+      const field = [...input.closest('[data-surface]').children].find((c) => c !== label && c.contains(input))
+      return { font: cs.fontSize + ' ' + cs.fontWeight, color: cs.color, gap: Math.round(field.getBoundingClientRect().top - label.getBoundingClientRect().bottom) }
+    })()`)
+    expect(label).toEqual({ font: '14px 400', color: 'rgb(160, 155, 168)', gap: 2 })
+  })
+})

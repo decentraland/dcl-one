@@ -27,6 +27,7 @@ import type {
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
+  FeatureFlag,
   ItemPurchaseItem,
   ItemPurchaseState,
   ShopRefusal,
@@ -109,6 +110,8 @@ export interface SendChatReactionRequest {
   messageId: string
   emoji: string
   remove: boolean
+  /** Whether another player already used this emoji on the message, when the caller can tell. */
+  participated?: boolean
 }
 
 /** React with an emoji, shown over the local user's avatar (page → engine via the scene's
@@ -130,7 +133,9 @@ export interface ChatBubbleTextRequest {
 
 /** Reload a scene: the one under the player (the `/reload` chat command), or `scene`, a live scene's
  *  hash such as a preview's scene id (the texture optimization toast's Reload). The scene runs the
- *  engine's `reload <hash>`, which drops the live scene as a preview file save does. */
+ *  engine's `reload <hash>`, which drops the live scene as a preview file save does. Outside a
+ *  preview, the scene under the player also puts the player back on its spawn point once it has
+ *  loaded again; a reload by `scene` moves nobody. */
 export interface ReloadSceneRequest {
   kind: 'reloadScene'
   scene?: string
@@ -319,9 +324,9 @@ export type PageToScene =
   | EngineViewportRequest
   | InteractableAreaMessage
   | GetGalleryRequest
-  | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
+  | GetFeatureFlagsRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
   | SetPhotoModeRequest
@@ -938,6 +943,8 @@ export interface MicMessage {
   sceneBlocked?: boolean
   /** Counts the mic opens the scene refused. */
   refusals?: number
+  /** A press of the mic key is holding the nearby mic open. */
+  keyHeld?: boolean
 }
 
 export interface SetMicRequest {
@@ -1080,6 +1087,14 @@ export interface RealmInfoMessage {
 /** The lobby stage and its avatar have been drawn (scene → page), so the page's stand-in can go. */
 export interface LobbyStageReadyMessage {
   kind: 'lobbyStageReady'
+}
+
+/** The lobby stage looks this session offers (scene → page), by `LOBBY_STAGE_PRESETS` id, the
+ *  default one first. Sent once the engine has read its feature flags, and again with each hello
+ *  and each report of the lobby's region. A stored choice that is not among them shows the first. */
+export interface LobbyStagePresetsMessage {
+  kind: 'lobbyStagePresets'
+  ids: string[]
 }
 
 /** The sign-in stage (its background and the new account's avatar podium) has been drawn (scene →
@@ -1420,7 +1435,8 @@ export interface EngineViewportRequest {
   /** Avatar preview region only: the box (same units) the page shows the preview in; the scene draws none
    *  of the preview outside it. Absent: all of `rect`. */
   clip?: { x: number; y: number; width: number; height: number }
-  /** A `LOBBY_STAGE_PRESETS` id; lobby region only. */
+  /** The player's stored choice, a `LOBBY_STAGE_PRESETS` id or `NO_STAGE_CHOICE`; lobby region only.
+   *  The scene shows it while the session offers it, else the session's default look. */
   stagePreset?: string
   /** Lobby region only: the pages that borrow the stage leave the avatar still. */
   idleEmotes?: boolean
@@ -1486,6 +1502,14 @@ export interface RequestFailedMessage {
 export interface AvatarSaveFailedMessage {
   kind: 'avatarSaveFailed'
   message: string
+}
+
+export type BackpackSource = 'explore' | 'lobby'
+
+/** A changed Backpack look was deployed for the current player. */
+export interface AvatarSavedMessage {
+  kind: 'avatarSaved'
+  source: BackpackSource
 }
 
 /** The communities the user is a member of: My Communities (scene → page). */
@@ -2016,8 +2040,20 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" popup, its
- *  toast as it arrives and its "received" popup showing (`giftPopup`). */
+ *  taken or the emoji panel opening, and a gift's "sent" and "received" popups showing
+ *  (`giftPopup`). The HUD's controls: a button pressed (`buttonPress`,
+ *  `buttonClose` for one that closes or dismisses), the pointer coming onto one (`buttonHover`),
+ *  a tab or page selected (`tabSelect`), a switch or checkbox turned on or off (`toggleOn`,
+ *  `toggleOff`), a slider moved (`sliderStep`) and a menu opened from its button
+ *  (`contextMenuOpen`). The HUD's surfaces as they open and close: the full-screen pages
+ *  (`menuOpen`, `menuClose`), the emotes wheel (`emoteWheelOpen`, `emoteWheelClose`) and the
+ *  friends panel (`friendsOpen`, `friendsClose`). A search field's text changing (`searchInput`).
+ *  The backpack: an item, an emote or an outfit going on (`backpackEquip`) and one coming off
+ *  (`backpackUnequip`). The map: the pointer coming onto a marker (`mapHover`), a click on a
+ *  marker or a parcel (`mapClick`) and a zoom step (`mapZoomIn`, `mapZoomOut`). A toast as it
+ *  shows: a friend request (`toastFriendRequest`), a request accepted (`toastFriendAccepted`),
+ *  a badge or a completed Credits goal (`toastReward`), a gift (`toastGift`) and a friend
+ *  coming online (`toastFriendOnline`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2028,7 +2064,30 @@ export type UiSound =
   | 'buttonPress'
   | 'buttonHover'
   | 'buttonClose'
+  | 'tabSelect'
+  | 'toggleOn'
+  | 'toggleOff'
+  | 'sliderStep'
+  | 'contextMenuOpen'
+  | 'menuOpen'
+  | 'menuClose'
+  | 'emoteWheelOpen'
+  | 'emoteWheelClose'
+  | 'friendsOpen'
+  | 'friendsClose'
   | 'giftPopup'
+  | 'searchInput'
+  | 'backpackEquip'
+  | 'backpackUnequip'
+  | 'mapHover'
+  | 'mapClick'
+  | 'mapZoomIn'
+  | 'mapZoomOut'
+  | 'toastFriendRequest'
+  | 'toastFriendAccepted'
+  | 'toastReward'
+  | 'toastGift'
+  | 'toastFriendOnline'
 export interface PlayUiSoundRequest {
   kind: 'playUiSound'
   sound: UiSound
@@ -2115,9 +2174,23 @@ export interface WorldAccessMessage {
   access: WorldAccessVerdict
 }
 
-/** Native only: the web page has nothing to close. */
-export interface QuitRequest {
-  kind: 'quit'
+export type { FeatureFlag, FeatureFlagVariant, FeatureFlagPayload } from './generated'
+
+/** The named feature flags, as the engine has them after its `ff` launch overrides (page → scene).
+ *  Answered once the engine has read its flags. */
+export interface GetFeatureFlagsRequest {
+  kind: 'getFeatureFlags'
+  requestId: number
+  names: string[]
+}
+
+/** `flags` follows the order asked; a name the engine doesn't read is off with no variant, and so is
+ *  every flag when the engine's flags read failed. It is null when the engine could not answer (an
+ *  older engine without the call, or the call threw). */
+export interface FeatureFlagsMessage {
+  kind: 'featureFlags'
+  requestId: number
+  flags: FeatureFlag[] | null
 }
 
 /** One page of the local player's camera reel (signed, so private photos are included), newest
@@ -2182,7 +2255,7 @@ export interface MapPlayer {
   z: number
 }
 
-/** The Skybox menu opens or closes; while it is open the scene reports the time of day, at once
+/** The minimap's Night/Day footer shows or goes; while it shows the scene reports the time of day, at once
  *  and then once a second. */
 export interface WatchSkyTimeRequest {
   kind: 'watchSkyTime'
@@ -2377,6 +2450,7 @@ export interface EquipRequest {
 /** The Backpack closed: deploy its look if it changed (page → scene → BevyApi.setAvatar). */
 export interface CommitAvatarRequest {
   kind: 'commitAvatar'
+  source?: BackpackSource
 }
 
 /** Drop the Backpack's look after a failed deploy and put back the last one that deployed. */
@@ -2549,6 +2623,12 @@ export type OutfitsMetadata = Omit<OutfitsData, 'outfits'> & { outfits: OutfitSl
 export interface OutfitsMessage {
   kind: 'outfits'
   metadata: OutfitsMetadata
+  /** Present only when this reply confirms that a new outfit was saved. */
+  savedWearables?: string[]
+}
+
+export interface OutfitEquippedMessage {
+  kind: 'outfitEquipped'
 }
 
 /** A save or delete of a saved outfit was refused, so the outfits stay as they were (scene → page). */
@@ -2831,8 +2911,9 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
+  | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
-  /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
+  /** The time of day for the minimap's Night/Day footer, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }
   | { kind: 'connectivityRetry'; requestId: string; error?: string }
   | BridgeUnavailableMessage
@@ -2899,6 +2980,8 @@ export type SceneToPage =
   | CommunityDeletedMessage
   | TravelResultMessage
   | AvatarSaveFailedMessage
+  | AvatarSavedMessage
+  | OutfitEquippedMessage
   | RequestFailedMessage
   | CommunityDetailMessage
   | CommunityInvitesMessage
@@ -2931,6 +3014,7 @@ export type SceneToPage =
   | RealmInfoMessage
   | SceneInfoMessage
   | LobbyStageReadyMessage
+  | LobbyStagePresetsMessage
   | SigninStageReadyMessage
   | AvatarPreviewReadyMessage
   | PassportPreviewStateMessage
