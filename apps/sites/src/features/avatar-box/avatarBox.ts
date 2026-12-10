@@ -1,7 +1,8 @@
 import type { CSSProperties } from "react";
 
 // The Bevy preview's default view frames the avatar about a fifth larger than the three.js renderer did; zoom 24 pulls
-// the camera back to the size and place the box has always shown it.
+// the camera back to the size and place the box has always shown it. Calibrated for Bevy only: under the Unity fallback
+// the same value travels in the mount URL and may frame the avatar differently.
 export const AVATAR_ZOOM = 24;
 
 // The preview draws a soft floor shadow that can reach the iframe's sides and bottom, where the frame would cut it
