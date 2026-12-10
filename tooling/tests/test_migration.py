@@ -728,10 +728,21 @@ class BlobCopy(unittest.TestCase):
         directory = self.tmp / 'node' / 'contents' / blobs.shard(cid)
         directory.mkdir(parents=True)
         seq = next(blobs._seq) + 1
-        (directory / f'{cid}.{os.getpid()}.{seq}.tmp').symlink_to(target)
+        (directory / f'{cid}.{blobs.STAGING_TOKEN}.{seq}.tmp').symlink_to(target)
         with self.assertRaises(FileExistsError):
             self.store.staging(cid)
         self.assertEqual(target.read_bytes(), b'keep')
+
+    def test_when_a_killed_run_left_staging_files_it_should_stage_under_new_names(self):
+        cid = blobs.hash_bytes_v1(b'x')
+        directory = self.tmp / 'node' / 'contents' / blobs.shard(cid)
+        directory.mkdir(parents=True)
+        for seq in range(4):
+            (directory / f'{cid}.{os.getpid()}.{seq}.tmp').write_bytes(b'left by a killed run')
+        path, out = self.store.staging(cid)
+        out.close()
+        self.assertNotIn(str(os.getpid()), path.name.split('.')[1])
+        self.assertRegex(path.name, rf'^{cid}\.import-[0-9a-f]{{16}}\.[0-9]+\.tmp$')
 
     def test_when_copying_many_keys_it_should_submit_a_bounded_window_in_order(self):
         keys = [blobs.hash_bytes_v1(str(i).encode()) for i in range(200)]

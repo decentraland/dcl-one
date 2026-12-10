@@ -5,7 +5,7 @@ communities' thumbnails into the store (`blobs social-service-ea`), and the impo
 
 The store layout is `services/catalyst/storage`'s: `<STORAGE_ROOT_FOLDER>/contents/<shard>/<cid>`,
 or `<STORAGE_CONTENT_DIR>/<shard>/<cid>` when that setting names the content tree,
-shard = the first four hex digits of sha1(cid), written through a `<name>.<pid>.<seq>.tmp` staging
+shard = the first four hex digits of sha1(cid), written through a `<name>.import-<token>.<seq>.tmp` staging
 file and a rename. The node's staging sweep does not remove such a file a crash leaves behind: it
 takes only staging files with an owner file (services/catalyst/docs/storage.md, "Collection and
 file use", says how an operator removes these). A source whose blobs live in another tree of
@@ -26,6 +26,7 @@ import http.client
 import itertools
 import os
 import re
+import secrets
 import stat
 import sys
 import time
@@ -52,6 +53,9 @@ S3_RETRYABLE = {'SlowDown', 'InternalError', 'ServiceUnavailable', 'RequestTimeo
                 'ThrottlingException'}
 B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 _seq = itertools.count()
+# Per process, so a rerun in a fresh container (pid 1 again) never meets a staging file a killed
+# run left; `import-` keeps the name outside the node's own `<cid>.<32 hex>.<seq>` staging names.
+STAGING_TOKEN = 'import-' + secrets.token_hex(8)
 
 
 # ── CIDs (library/dcl-auth/src/{hash,cid,unixfs}.rs) ────────────────────────
@@ -406,7 +410,7 @@ class Store:
         """A new staging file (path, open binary file), never an existing file or a symlink."""
         directory = self.contents / shard(key)
         directory.mkdir(parents=not self.direct, exist_ok=True)
-        path = directory / f'{key}.{os.getpid()}.{next(_seq)}.tmp'
+        path = directory / f'{key}.{STAGING_TOKEN}.{next(_seq)}.tmp'
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         return path, os.fdopen(fd, 'wb')
 
