@@ -36,7 +36,7 @@ flowchart LR
 
 `PreUpdate`, `RunFixedMainLoop`, `Update`, `SpawnScene` and `Last` run their systems one
 after another on the thread that runs the schedule (the engine worker on the web), in an order
-that still honours every `before`, `after` and set chain (`run_small_schedules_in_order`,
+that still honours every `before`, `after` and set chain (`run_schedules_in_order`,
 `src/lib.rs`). Most of their systems take microseconds, and handing one to a compute thread and
 waiting for it costs more than running it. `PostUpdate` keeps the multi-threaded executor: its
 systems (transform propagation, visibility) are large enough to gain from the compute threads.
@@ -211,7 +211,9 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
 - **`PreUpdate`**: `UiActionSet` (system-UI actions; interact sounds before it, text links
   after), the web livekit page-event dispatch, media source serving, the headless supervisor.
   The input manager's readers (bindings, the system-action stream, native input) run after
-  bevy's `InputSystem`, so each reads the frame's input once.
+  bevy's `InputSystem`, so each reads the frame's input once. Analytics runs `mark_local_scene`
+  here so producers in `Update` see the realm and preview mode set in the previous
+  `PostUpdate`.
 - **`SpawnScene`** (bevy's, between `Update` and `PostUpdate`), in order:
   - `slice_scene_spawning` sets this frame's instantiation slice: a quarter of the target frame
     (`SceneUpdates::frame_target`, 60 fps when uncapped) from when it runs, less what
@@ -254,6 +256,12 @@ The headless server uses the same `ScenePlugin`, so the `SceneSets` chain and th
 are identical. There is no render app and no window, so the frame budget comes from the fps
 target, and the plugin set is narrower: see the security guide on what must not be scheduled
 there.
+
+In server mode the headless binary also runs every main schedule, `First` and `PostUpdate`
+included, and the schedules Bevy runs inside them on the single-threaded executor
+(`run_schedules_in_order`, `src/lib.rs`). The task pools keep Bevy's sizes, which follow the cores
+the process may use and so a container's CPU limit: with a limit of one CPU, one thread each.
+`--compute-threads <n>`, the launch option the clients take too, sets the compute pool's size.
 
 ## Content request scheduling
 

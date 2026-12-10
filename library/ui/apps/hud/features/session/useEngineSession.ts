@@ -609,6 +609,12 @@ export interface ShopState {
   /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
    *  is up; null once it closes. Absent where no scene request reaches the Shop. */
   request?: ShopRequestMessage | null
+  /** The item another HUD surface asked to open the Shop on (the passport's SHOP), while the Shop it
+   *  opened is up; null once it closes. A new object per ask, so the same item asked again is a new ask. */
+  item?: { urn: string } | null
+  /** Opens the Shop on an item (a collections-v2 item urn): its panel beside the Shop's home, the item
+   *  tried on. Absent where this host has no in-world Shop. */
+  openItem?: (urn: string) => void
 }
 
 // Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> <speed>`.
@@ -1899,6 +1905,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
   const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
+  // an item another HUD surface asked the Shop to open on, while the Shop it opened is up
+  const [shopItem, setShopItem] = useState<{ urn: string } | null>(null)
   const lastShopRequest = useRef<number | null>(null)
   const bridgeRequestRef = useRef(0)
   const bridgePendingRef = useRef(new Map<number, (msg: BridgeReply) => void>())
@@ -3801,12 +3809,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [showOnly, ensure]
   )
-  // the section a scene asked for lasts as long as the Shop it opened
+  // Opens the Shop on an item another HUD surface picked (the passport's SHOP). Never a toggle, as a
+  // scene's request.
+  const openShopItem = useCallback(
+    (urn: string) => {
+      setShopItem({ urn })
+      showShop()
+    },
+    [showShop]
+  )
+  // the section a scene asked for, and the item a surface asked for, last as long as the Shop they opened
   useEffect(() => {
     const source = shopOpenSource.current
     shopOpenSource.current = null
-    if (!shopOpen) setShopRequest(null)
-    else if (source != null) trackShop('shop_section_opened', { source })
+    if (!shopOpen) {
+      setShopRequest(null)
+      setShopItem(null)
+    } else if (source != null) trackShop('shop_section_opened', { source })
   }, [shopOpen])
   const toggleCreate = useCallback(() => exclusive(setCreateOpen), [exclusive])
   const showCreate = useCallback((open: boolean) => showOnly(open ? setCreateOpen : null), [showOnly])
@@ -6122,7 +6141,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, item: shopItem, openItem: IN_WORLD_SHOP && !(EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')) ? openShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,

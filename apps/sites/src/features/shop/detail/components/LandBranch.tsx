@@ -723,7 +723,8 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                         <img src={offerIcon} alt="" aria-hidden />
                         Make an offer
                       </button>
-                      <span id={lockedReasonId} className="shop-landpdp__sr">
+                      {/* hidden: read once, as the button's description, not again in the reading order */}
+                      <span id={lockedReasonId} hidden>
                         {lockedReason}
                       </span>
                     </>
@@ -798,7 +799,10 @@ function estateContract(chainId: number): string {
 function DetailsBox({ result, land, rental, order }: { result: NftResult; land: LandNftData; rental: RentalListing | null; order: NftResult["order"] }) {
   const { nft } = result;
   const activeRental = !!rental && (rental.status === "open" || rental.status === "executed");
-  const owner = activeRental && rental?.lessor ? rental.lessor : nft.owner;
+  // the lessor of a rental under way, else whoever the page's owner row names: a parcel inside an estate names the
+  // estate's owner, never the Estate registry, and a LAND or estate the Rentals contract holds names nobody
+  const holder = useLandHolder(nft, land);
+  const owner = activeRental && rental?.lessor ? rental.lessor : holder.owner;
   return (
     <div className="shop-landtoken__box" data-testid="land-details">
       <div className="shop-landtoken__box-header">Item details</div>
