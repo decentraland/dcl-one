@@ -44,7 +44,7 @@ function renderPending() {
 }
 
 describe("the no-funds body while the card switch is still being read", () => {
-  it("shows the packs but lets none be bought, and takes them away when the switch is off", async () => {
+  it("disables Buy while the switch is pending, so a press creates no order, and takes the packs away once it reads paused", async () => {
     const { demo, land } = renderPending();
     await waitFor(() => expect(screen.getAllByTestId("credit-pack").length).toBeGreaterThan(0));
     const buy = screen.getByTestId("nofunds-topup");

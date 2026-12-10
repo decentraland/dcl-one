@@ -129,6 +129,29 @@ describe('who may buy Credits here', () => {
     }
   })
 
+  it('a card switch read that answers before the bound is the answer, and the bound passing then changes nothing', async () => {
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | undefined
+      const late = (s?: AbortSignal) => (
+        (signal = s),
+        new Promise<UsdBalance>((resolve) => setTimeout(() => resolve(account(12, 'paused')), CARD_READ_BOUND_MS - 1))
+      )
+      const t = setup({ account: (_a, _c, s) => late(s) })
+      let answer: unknown
+      void t.topUp.request('credits.capabilities', undefined).then((a) => (answer = a))
+      await vi.advanceTimersByTimeAsync(CARD_READ_BOUND_MS - 1)
+      expect(answer).toEqual({ v: 1, available: false, reason: 'paused' })
+      // The bound's timer is cleared with the answer: nothing is left to fire or to call the read off.
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(CARD_READ_BOUND_MS)
+      expect(signal?.aborted).toBe(false)
+      expect(answer).toEqual({ v: 1, available: false, reason: 'paused' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a dialog opened while the switch is off says why, with no packs, no retry and no payment tab', async () => {
     const t = setup({ account: async () => account(12, 'paused') })
     await t.open()

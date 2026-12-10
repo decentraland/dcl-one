@@ -310,6 +310,7 @@ export function NoFundsBody(props: {
   const cardPending = card === undefined;
 
   async function buy() {
+    // The Buy button's `disabled` is what stops a press; this only guards a call from anywhere else.
     if (!selected || props.checking || cardPending) return;
     setBusy(true);
     setError(null);

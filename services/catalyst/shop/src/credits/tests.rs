@@ -13846,6 +13846,36 @@ mod card_admission_tests {
         let body = Some(json!({"packId":"credits_usd_5","source":"website"}));
         let (status, _, one) = send(&api, "POST", path, headers.clone(), body.clone()).await;
         assert_eq!(status, StatusCode::OK, "{one}");
+        // Both calls fall in the same second, so a replay that rebuilt the form, or only its
+        // `expires_at`, would match the first call by chance. Move the saved expiry to a sentinel,
+        // in the saved form and in what Stripe holds under the key: only a replay that sends the
+        // saved form as it is matches it.
+        let saved: String =
+            sqlx::query_scalar("SELECT card_provider_params FROM credits.purchases")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let expires_at: u64 = saved
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("expires_at="))
+            .expect("the saved form carries its expiry")
+            .parse()
+            .unwrap();
+        let sentinel = saved.replace(
+            &format!("expires_at={expires_at}"),
+            &format!("expires_at={}", expires_at - 7),
+        );
+        assert_ne!(sentinel, saved);
+        sqlx::query("UPDATE credits.purchases SET card_provider_params = $1")
+            .bind(&sentinel)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        {
+            let mut calls = seen.lock().unwrap();
+            assert_eq!(calls[0].1, saved, "the first call sends the form it saves");
+            calls[0].1 = sentinel.clone();
+        }
         sqlx::query("UPDATE credits.packs SET title='Renamed pack' WHERE sku='credits_usd_5'")
             .execute(&db.pool)
             .await
@@ -13860,6 +13890,10 @@ mod card_admission_tests {
             assert_eq!(
                 calls[0], calls[1],
                 "Stripe receives identical parameters and key"
+            );
+            assert_eq!(
+                calls[1].1, sentinel,
+                "the replay sends the saved form, byte for byte"
             );
         }
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM credits.purchases")

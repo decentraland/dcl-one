@@ -59,10 +59,11 @@ const STRIPE_MIN_SESSION_SECS: u64 = 30 * 60;
 
 /// The longest a saved checkout form can wait before it reaches Stripe. The form, and so its
 /// `expires_at`, is saved with the purchase and sent again unchanged when the same signed request
-/// is replayed. A signature may be up to one window ahead of the first arrival and is honoured up
-/// to one window past its timestamp, so a replay can come two windows later, plus one request.
-const REPLAY_DELAY_SECS: u64 = 2 * crate::shared::signed_fetch::SIGNED_FETCH_WINDOW_SECS
-    .unsigned_abs()
+/// is replayed. A signature may be up to dcl-auth's `MAX_FUTURE_SKEW_SECS` ahead of the first
+/// arrival and is honoured up to its `SIGNED_FETCH_WINDOW_SECS` past its timestamp, so a replay can
+/// come that much later, plus one request.
+const REPLAY_DELAY_SECS: u64 = dcl_auth::signed_fetch::MAX_FUTURE_SKEW_SECS.unsigned_abs()
+    + dcl_auth::signed_fetch::SIGNED_FETCH_WINDOW_SECS.unsigned_abs()
     + REQUEST_TIMEOUT.as_secs();
 
 /// How far this node's clock may be behind Stripe's.
@@ -549,7 +550,9 @@ mod tests {
 
     #[test]
     fn a_checkout_session_expires_after_stripes_floor_with_room_for_a_replay() {
-        let replay = 2 * crate::shared::signed_fetch::SIGNED_FETCH_WINDOW_SECS.unsigned_abs()
+        // From the signature limits themselves: widening either one past the margin fails here.
+        let replay = dcl_auth::signed_fetch::MAX_FUTURE_SKEW_SECS.unsigned_abs()
+            + dcl_auth::signed_fetch::SIGNED_FETCH_WINDOW_SECS.unsigned_abs()
             + REQUEST_TIMEOUT.as_secs();
         let by_stripes_clock = CHECKOUT_SESSION_TTL_SECS - replay - 60;
         assert!(
