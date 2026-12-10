@@ -864,7 +864,8 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   `aria-haspopup="menu"` plays `contextMenuOpen`; a dropdown's field and options press without a
   highlight; a slider plays `sliderStep` as it moves. A disabled control is silent.
 - **A control that needs another sound** says so with `data-ui-sound`: `soft`, `press` (no
-  highlight, for a dense grid), `tab` (a button that selects a page, as the menu's page list),
+  highlight, for a dense grid, and for the emotes wheel's centre, which the pointer crosses between
+  slots), `tab` (a button that selects a page, as the menu's page list),
   `menu` (a button that opens a menu and has no `aria-haspopup`), `equip` or `unequip` (a button
   that puts an item on or takes it off: `backpackEquip` and `backpackUnequip`, on the item card's
   EQUIP and UNEQUIP, a slot's unequip and an outfit's EQUIP), `map` (the map's markers and the
@@ -973,6 +974,12 @@ Expectations:
   with `failed`. The points-of-interest list, the connected players and the parcel grid's age
   (`/v2/tiles/info` on `mapApi`) are plain fetches; `?mock=1` answers all three from fixed data
   (`fixMapPublicReads`) and reads none of them.
+- **Satellite images** use a separate public manifest. The full map and minimap share a one-minute
+  refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts read
+  the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
+  preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
+  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
+  tile reads separately when checking the imagery offline.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope
