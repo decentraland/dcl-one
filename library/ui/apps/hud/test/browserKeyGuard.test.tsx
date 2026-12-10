@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import { dismissToast, ToastHost } from '../design'
@@ -296,12 +298,11 @@ describe('the notice’s words', () => {
     act(() => dismissToast('browser-chord'))
   })
 
-  it('names Ctrl+W among the held modifier’s shortcuts after the question, which a reload or a mouse close brings too, and how to walk without the chord', () => {
+  it('says what Ctrl+W does after the question, which a reload or a mouse close brings too, and how to walk without the chord', () => {
     render(<ToastHost />)
     act(() => showBrowserChordToast({ modifier: 'ControlLeft', leave: true }))
     expect(screen.getByRole('status').textContent).toBe(
-      'The page asks before it goes while Ctrl is held: the browser catches Ctrl+W and other Ctrl shortcuts. ' +
-        'Tap Ctrl to toggle walk, or press F11 for fullscreen to hold it.'
+      'Ctrl+W closes the browser tab. Tap Ctrl to toggle walking, or go fullscreen (F11) to hold it.'
     )
   })
 
@@ -309,7 +310,7 @@ describe('the notice’s words', () => {
     render(<ToastHost />)
     act(() => showBrowserChordToast({ modifier: 'ControlLeft', leave: false }))
     expect(screen.getByRole('status').textContent).toBe(
-      'The browser catches Ctrl+T and other Ctrl shortcuts. Tap Ctrl to toggle walk, or press F11 for fullscreen to hold it.'
+      'Ctrl+T and other Ctrl shortcuts belong to the browser. Tap Ctrl to toggle walking, or go fullscreen (F11) to hold it.'
     )
   })
 
@@ -318,7 +319,7 @@ describe('the notice’s words', () => {
     render(<ToastHost />)
     act(() => showBrowserChordToast({ modifier: 'MetaLeft', leave: true }))
     expect(screen.getByRole('status').textContent).toBe(
-      'The page asks before it goes while Cmd is held: the browser catches Cmd+W and other Cmd shortcuts. Press Ctrl+Cmd+F for fullscreen to use it.'
+      'Cmd+W closes the browser tab. Go fullscreen (Ctrl+Cmd+F) to use Cmd.'
     )
   })
 
@@ -330,7 +331,7 @@ describe('the notice’s words', () => {
     render(<ToastHost />)
     act(() => showBrowserChordToast({ modifier: 'MetaLeft', leave: false }))
     expect(screen.getByRole('status').textContent).toBe(
-      'The browser catches Cmd+T and other Cmd shortcuts. Tap Cmd to toggle walk, or press Ctrl+Cmd+F for fullscreen to hold it.'
+      'Cmd+T and other Cmd shortcuts belong to the browser. Tap Cmd to toggle walking, or go fullscreen (Ctrl+Cmd+F) to hold it.'
     )
   })
 
@@ -338,8 +339,21 @@ describe('the notice’s words', () => {
     render(<ToastHost />)
     act(() => showBrowserChordToast({ modifier: 'ControlRight', leave: true }))
     expect(screen.getByRole('status').textContent).toBe(
-      'The page asks before it goes while R-Ctrl is held: the browser catches R-Ctrl+W and other R-Ctrl shortcuts. ' +
-        'Press F11 for fullscreen to use it.'
+      'R-Ctrl+W closes the browser tab. Go fullscreen (F11) to use R-Ctrl.'
     )
+  })
+
+  it('keeps the key caps in the sentence’s line: one run of text and inline caps, no cap on a line of its own', () => {
+    render(<ToastHost />)
+    act(() => showBrowserChordToast({ modifier: 'ControlLeft', leave: true }))
+    const sentence = screen.getByText(/closes the browser tab/)
+    const parts = [...sentence.childNodes]
+    const caps = parts.filter((n): n is HTMLElement => n instanceof HTMLElement)
+    expect(caps.map((c) => c.textContent)).toEqual(['Ctrl', 'W', 'Ctrl', 'F11'])
+    expect(parts.every((n) => n.nodeType === Node.TEXT_NODE || (n instanceof HTMLSpanElement && n.childElementCount === 0))).toBe(true)
+    // the caps are KeyCap's: an inline box that a longer key name widens, not a block of a letter's width
+    const keyCap = /\n\.keyCap \{([^}]*)\}/.exec(readFileSync(join(process.cwd(), 'components/HintsButton/HintsButton.module.css'), 'utf8'))?.[1] ?? ''
+    expect(keyCap).toMatch(/\bdisplay:\s*inline-flex;/)
+    expect(keyCap).not.toMatch(/(^|[^-])width:/)
   })
 })

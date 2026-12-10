@@ -11,7 +11,7 @@
 // chord did instead. Ctrl+W, Ctrl+Shift+W and Ctrl+F4 go to leave the page: the shell asks first and
 // says so as it asks (bevy-shell:browser-chord), and the notice shows if the player stays. The shell
 // asks however the page goes with the modifier held (a reload or a mouse close too) and cannot tell
-// how, so that notice names Ctrl+W as one of the modifier's shortcuts, not as the one pressed. Ctrl+T,
+// how, so that notice says what Ctrl+W does, not that it was pressed. Ctrl+T,
 // Ctrl+N and Ctrl+Tab take the player to another tab or window: the page is hidden or loses the focus
 // with the bound modifier held. The shell's word can come after the page has the focus back, so the
 // notice for another tab or window waits one task and gives way to it. In fullscreen Chrome keeps only
@@ -78,21 +78,20 @@ export function showBrowserChordToast(chord: BrowserChord): void {
     <span>
       {chord.leave ? (
         <>
-          The page asks before it goes while <KeyCap label={modifier} /> is held: the browser catches{' '}
-          <KeyCap label={modifier} />+<KeyCap label="W" /> and other <KeyCap label={modifier} /> shortcuts.{' '}
+          <KeyCap label={modifier} />+<KeyCap label="W" /> closes the browser tab.{' '}
         </>
       ) : (
         <>
-          The browser catches <KeyCap label={modifier} />+<KeyCap label="T" /> and other <KeyCap label={modifier} /> shortcuts.{' '}
+          <KeyCap label={modifier} />+<KeyCap label="T" /> and other <KeyCap label={modifier} /> shortcuts belong to the browser.{' '}
         </>
       )}
       {walks ? (
         <>
-          Tap <KeyCap label={modifier} /> to toggle walk, or press {fullscreen} for fullscreen to hold it.
+          Tap <KeyCap label={modifier} /> to toggle walking, or go fullscreen ({fullscreen}) to hold it.
         </>
       ) : (
         <>
-          Press {fullscreen} for fullscreen to use it.
+          Go fullscreen ({fullscreen}) to use <KeyCap label={modifier} />.
         </>
       )}
     </span>,
