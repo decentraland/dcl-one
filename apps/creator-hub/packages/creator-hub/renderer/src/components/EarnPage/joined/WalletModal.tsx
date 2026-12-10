@@ -62,7 +62,7 @@ function WalletField({
 }: {
   value: string;
   invalid: boolean;
-  inputRef: React.RefObject<HTMLInputElement>;
+  inputRef: React.RefObject<HTMLInputElement | null>;
   onChange: (value: string) => void;
   onBlur: () => void;
 }) {

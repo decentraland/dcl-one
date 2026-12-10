@@ -53,7 +53,7 @@ export function EmoteViewer({ file, previewEmote, onDuration }: Props) {
     return { ...emote, emoteDataADR74: { ...emote.emoteDataADR74, loop } };
   }, [file, loop]);
 
-  const controller = useRef<PreviewController>();
+  const controller = useRef<PreviewController>(undefined);
   const loopRef = useRef(loop);
   loopRef.current = loop;
   const lengthRef = useRef(0);

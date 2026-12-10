@@ -25,7 +25,7 @@ interface PickItem {
 
 interface VariablePickerProps {
   field: FieldConfig;
-  anchorRef: React.RefObject<HTMLElement>;
+  anchorRef: React.RefObject<HTMLElement | null>;
   onPick: (expr: string) => void;
   onDismiss: () => void;
 }

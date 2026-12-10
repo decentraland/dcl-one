@@ -48,6 +48,54 @@ def tracked_files():
                                    text=True).splitlines()
 
 
+def library_project(tsconfig):
+    """The tracked files a TypeScript project lists: its `files`, and the `include` and `exclude` it extends."""
+    config = json.loads(tsconfig.read_text())
+    base_path = (tsconfig.parent / config['extends']).resolve()
+    base = json.loads(base_path.read_text())
+
+    def patterns(entries, directory):
+        found = []
+        for entry in entries:
+            path = os.path.relpath((directory / entry).resolve(), ROOT)
+            found.append(f'{path}/**' if (ROOT / path).is_dir() else path)
+        return found
+
+    listed = patterns(config.get('files', []), tsconfig.parent) + patterns(base['include'], base_path.parent)
+    excluded = ['!' + pattern for pattern in patterns(base.get('exclude', []), base_path.parent)]
+    return set(ci.paths.matching_paths(tracked_files(), listed + excluded))
+
+
+def library_imports(sources, aliases):
+    """The library TypeScript files `sources` import, directly or through other library files."""
+    pending = [path for path in sources if not re.search(r'\.(test|spec)\.', path.name)]
+    seen = set(pending)
+    reached = set()
+    while pending:
+        source = pending.pop()
+        for spec in re.findall(r"""(?:from|import)\s*\(?\s*['"]([^'"]+)['"]""", source.read_text()):
+            alias = next((prefix for prefix in aliases if spec == prefix or spec.startswith(prefix)), None)
+            if alias:
+                base = aliases[alias] / spec[len(alias):]
+            elif spec.startswith('.'):
+                base = source.parent / spec
+            else:
+                continue
+            found = next((candidate.resolve() for candidate in
+                          (base, *(Path(f'{base}{suffix}') for suffix in
+                                   ('.ts', '.tsx', '/index.ts', '/index.tsx')))
+                          if candidate.is_file() and candidate.suffix in ('.ts', '.tsx')), None)
+            if found and found not in seen and ROOT / 'library' in found.parents:
+                seen.add(found)
+                pending.append(found)
+                reached.add((found.relative_to(ROOT).as_posix(), source.name))
+    return reached
+
+
+LIBRARY_ALIASES = {'@shop/': ROOT / 'library/shop', '@web-core/': ROOT / 'library/web-core',
+                   '@catalyst-api/': ROOT / 'library/catalyst-api', '@dcl/one-ui': ROOT / 'library/ui/index.ts'}
+
+
 class SelectionTest(unittest.TestCase):
 
     def test_an_inspector_stylesheet_requires_no_e2e(self):
@@ -123,8 +171,7 @@ class SelectionTest(unittest.TestCase):
     def test_library_files_neither_bundle_reaches_require_no_e2e(self):
         for path in ('library/shop/checkout/chain/metatx.ts', 'library/shop/checkout/chain/contracts.ts',
                      'library/shop/cart/splitPlan.ts', 'library/shop/model/purchase.ts',
-                     'library/web-core/catalyst/backpack.ts', 'library/web-core/auth/identity.ts',
-                     'library/ui/components/Button/Button.tsx'):
+                     'library/web-core/catalyst/backpack.ts', 'library/web-core/auth/identity.ts'):
             with self.subTest(path=path):
                 got = resolve(path)
                 self.assertEqual((got.creator_hub, got.inspector, got.offline, got.live), (True, set(), False, False))
@@ -143,7 +190,8 @@ class SelectionTest(unittest.TestCase):
                 self.assertEqual((got.offline, got.live), (True, True))
 
     def test_a_component_shared_by_both_bundles_requires_both_suites(self):
-        for path in (CH + 'renderer/src/atoms/Alert.tsx', 'library/ui/components/Tooltip/Tooltip.tsx'):
+        for path in (CH + 'renderer/src/atoms/Alert.tsx', 'library/ui/components/Tooltip/Tooltip.tsx',
+                     'library/ui/components/Button/Button.tsx', 'library/ui/index.ts', 'library/shop/land/tiles.ts'):
             with self.subTest(path=path):
                 got = resolve(path)
                 self.assertEqual((got.inspector, got.offline), (ci.ALL, True))
@@ -261,11 +309,8 @@ class PlanTest(unittest.TestCase):
 class SelectionFileTest(unittest.TestCase):
 
     def test_every_library_file_the_renderer_typechecks_requires_the_offline_suite(self):
-        renderer = CH + 'renderer'
-        tsconfig = json.loads((ROOT / renderer / 'tsconfig.library.json').read_text())
-        includes = [os.path.normpath(os.path.join(renderer, include)) for include in tsconfig['include']]
-        outside = sorted(path for path in ci.paths.matching_paths(tracked_files(), includes)
-                         if not path.startswith('apps/creator-hub/') and not re.search(r'\.(test|spec)\.', path))
+        outside = sorted(path for path in library_project(ROOT / CH / 'renderer/tsconfig.library.json')
+                         if not path.startswith('apps/creator-hub/'))
         self.assertTrue(outside)
         for path in outside:
             with self.subTest(path=path):
@@ -274,32 +319,21 @@ class SelectionFileTest(unittest.TestCase):
 
     def test_every_library_file_the_renderer_imports_is_in_its_library_project(self):
         renderer = ROOT / CH / 'renderer'
-        tsconfig = json.loads((renderer / 'tsconfig.library.json').read_text())
-        project = {(renderer / include).resolve() for include in tsconfig['include']}
-        aliases = {'@shop/': ROOT / 'library/shop', '@web-core/': ROOT / 'library/web-core',
-                   '@dcl/one-ui': ROOT / 'library/ui/apps/creatorHub.ts'}
-        pending = [path for path in (renderer / 'src').rglob('*.ts*') if not re.search(r'\.(test|spec)\.', path.name)]
-        seen = set(pending)
-        while pending:
-            source = pending.pop()
-            for spec in re.findall(r"""(?:from|import)\s*\(?\s*['"]([^'"]+)['"]""", source.read_text()):
-                alias = next((prefix for prefix in aliases if spec == prefix or spec.startswith(prefix)), None)
-                if alias:
-                    base = aliases[alias] / spec[len(alias):]
-                elif spec.startswith('.'):
-                    base = source.parent / spec
-                else:
-                    continue
-                found = next((candidate.resolve() for candidate in
-                              (base, *(Path(f'{base}{suffix}') for suffix in
-                                       ('.ts', '.tsx', '/index.ts', '/index.tsx')))
-                              if candidate.is_file() and candidate.suffix in ('.ts', '.tsx')), None)
-                if found and found not in seen and ROOT / 'library' in found.parents:
-                    seen.add(found)
-                    pending.append(found)
-                    with self.subTest(imported=found.relative_to(ROOT).as_posix(), by=source.name):
-                        self.assertIn(found, project)
-        self.assertTrue(any(ROOT / 'library' in path.parents for path in seen), 'no library file reached')
+        project = library_project(renderer / 'tsconfig.library.json')
+        reached = library_imports((renderer / 'src').rglob('*.ts*'), LIBRARY_ALIASES)
+        self.assertTrue(reached, 'no library file reached')
+        for path, importer in sorted(reached):
+            with self.subTest(imported=path, by=importer):
+                self.assertIn(path, project)
+
+    def test_every_library_file_the_inspector_imports_requires_its_whole_suite(self):
+        inspector = ROOT / INSPECTOR
+        reached = library_imports((inspector / 'src').rglob('*.ts*'), LIBRARY_ALIASES)
+        self.assertIn('library/ui/index.ts', {path for path, _ in reached})
+        for path, importer in sorted(reached):
+            with self.subTest(imported=path, by=importer):
+                got = resolve(path)
+                self.assertEqual((got.inspector, got.offline), (ci.ALL, True))
 
     def test_every_file_the_live_specs_import_requires_the_live_suite(self):
         e2e = ROOT / CH / 'e2e'

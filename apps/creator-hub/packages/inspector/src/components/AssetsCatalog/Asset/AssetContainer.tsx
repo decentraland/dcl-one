@@ -196,7 +196,7 @@ const SmartItemTooltipContent: React.FC<{ asset: AssetType }> = ({ asset }) => {
 
 const SmartItemTooltip: React.FC<{
   asset: AssetType;
-  assetRef: React.RefObject<HTMLDivElement>;
+  assetRef: React.RefObject<HTMLDivElement | null>;
   open: boolean;
 }> = ({ asset, assetRef, open }) => {
   const author = useAuthorData(asset.author || null);
@@ -234,7 +234,7 @@ const AssetContainer: React.FC<AssetContainerProps> = ({ value, onAddToFilesyste
   const [hiddenByScroll, setHiddenByScroll] = useState(false);
   const [namePosition, setNamePosition] = useState<NamePosition>('top center');
   const assetRef = useRef<HTMLDivElement>(null);
-  const timeoutRef = useRef<NodeJS.Timeout>();
+  const timeoutRef = useRef<NodeJS.Timeout>(undefined);
 
   const handleInfoTooltipOpen = useCallback(() => {
     setNamePosition(getNameTooltipPosition(assetRef.current));

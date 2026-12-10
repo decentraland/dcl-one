@@ -48,7 +48,7 @@ export const useSdkContext = () => {
   }, [catalog, preferences, canvas]);
 
   const renderer = useCallback(
-    (ref: React.RefObject<HTMLCanvasElement>) => {
+    (ref: React.RefObject<HTMLCanvasElement | null>) => {
       if (!canvas && ref.current) {
         setCanvas(ref.current);
       }

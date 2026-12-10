@@ -1,3 +1,4 @@
+import { useDndRef } from '../../../../../hooks/useDndRef';
 import React, { useCallback } from 'react';
 import { useDrop } from 'react-dnd';
 import { cx } from '../../../../../lib/utils/cx';
@@ -65,6 +66,7 @@ export default React.memo(
       }),
       [files],
     );
+    const dropRef = useDndRef(drop);
 
     const renderUrlInfo = useCallback(() => {
       return (
@@ -86,7 +88,7 @@ export default React.memo(
       <div className={cx({ hover: isHover })}>
         <Block
           label={<>Path/URL {renderUrlInfo()}</>}
-          ref={drop}
+          ref={dropRef}
         >
           <TextField
             autoSelect

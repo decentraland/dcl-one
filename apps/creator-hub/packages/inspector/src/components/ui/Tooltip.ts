@@ -1,1 +1,1 @@
-export { Tooltip } from '@dcl/one-ui/components/Tooltip/Tooltip';
+export { Tooltip } from '@dcl/one-ui';

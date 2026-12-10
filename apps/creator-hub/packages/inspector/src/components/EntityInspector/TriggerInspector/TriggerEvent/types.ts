@@ -1,3 +1,4 @@
+import type { JSX } from 'react';
 import type { Trigger } from '@dcl/asset-packs';
 
 export type Props = {

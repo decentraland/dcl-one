@@ -7,7 +7,9 @@ import type { SdkContextValue } from '../../lib/sdk/context';
  */
 export const SdkContext = React.createContext<{
   sdk: SdkContextValue | null;
-  renderer: (ref: React.RefObject<HTMLCanvasElement>) => React.RefObject<HTMLCanvasElement>;
+  renderer: (
+    ref: React.RefObject<HTMLCanvasElement | null>,
+  ) => React.RefObject<HTMLCanvasElement | null>;
 }>({ sdk: null, renderer: ref => ref });
 
 export const SdkProvider: React.FC<{ children: React.ReactNode }> = props => {

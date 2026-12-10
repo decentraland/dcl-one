@@ -20,7 +20,7 @@ export function AssetSearchField({
   className,
 }: Props) {
   const [text, setText] = useState(value);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const lastReported = useRef(value);
 
   // Adopt resets coming from outside (breadcrumb clicks, "Clear") without fighting typing.

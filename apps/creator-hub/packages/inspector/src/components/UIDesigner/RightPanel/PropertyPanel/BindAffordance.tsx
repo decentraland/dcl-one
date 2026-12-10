@@ -5,7 +5,7 @@ import type { FieldConfig } from './field-configs';
 
 interface BindAffordanceProps {
   field: FieldConfig;
-  anchorRef: React.RefObject<HTMLButtonElement>;
+  anchorRef: React.RefObject<HTMLButtonElement | null>;
   pickerOpen: boolean;
   setPickerOpen: (open: boolean) => void;
   onBind: (expr: string) => void;
