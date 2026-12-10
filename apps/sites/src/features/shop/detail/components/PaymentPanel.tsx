@@ -241,16 +241,16 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           <div className="shop-pay__pricecol" data-method={current.method}>
             <span className="shop-pay__caption">{resale ? pdpText("itemDetail.resalePrice") : t("itemDetail.price")}</span>
             <div className="shop-pay__price" data-testid="item-price">
+              <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
               {resale ? (
-                // A resale is paid in MANA only: the price says which, and where, on hover and on focus.
-                <Tooltip anchor={manaTipAnchor} label={manaHint} side="top" keepInViewport maxWidth={240} arrow>
-                  <span ref={setManaTipAnchor} className="shop-pay__manatip" tabIndex={0} aria-description={manaHint} data-testid="resale-mana">
-                    <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+                // A resale is paid in MANA only: the info mark after its price says so, on hover and on focus, as the
+                // page's "Not for Sale" mark does.
+                <Tooltip anchor={manaTipAnchor} label={manaHint} side="top" keepInViewport maxWidth={240} arrow tipClassName="shop-pdp__tip">
+                  <span ref={setManaTipAnchor} className="shop-pay__info" tabIndex={0} role="img" aria-label={pdpText("itemDetail.resaleManaInfo")} aria-description={manaHint} data-testid="resale-mana">
+                    <Icon name="info" size={16} />
                   </span>
                 </Tooltip>
-              ) : (
-                <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
-              )}
+              ) : null}
               {sale ? (
                 <>
                   <s className="shop-pay__was" data-testid="detail-price-was">

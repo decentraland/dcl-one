@@ -18,6 +18,7 @@ const LOCAL: Readonly<Record<string, string>> = {
   "itemDetail.resell": "Resell item",
   "itemDetail.resalePrice": "Resale price",
   "itemDetail.viewAllResellers": "View all resellers",
+  "itemDetail.resaleManaInfo": "About paying in MANA",
   "itemDetail.resaleManaHint": "A resale is paid in MANA, Decentraland's currency, on {network}.",
   "savedBy.title": "Saved by",
   "savedBy.open": "See who saved {name}",

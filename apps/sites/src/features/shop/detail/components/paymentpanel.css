@@ -75,15 +75,6 @@
   line-height: 1.5;
   color: var(--dcl-text-primary);
 }
-.shop-pay__manatip {
-  display: inline-flex;
-  border-radius: var(--dcl-radius-xs, 6px);
-  cursor: help;
-}
-.shop-pay__manatip:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
-}
 /* Figma pdp-buy-section, type=secondary: the resale price beside its caption on one line, and the stock as one body/md-strong
    phrase on the right. */
 .shop-pay__row[data-resale] {
@@ -139,6 +130,11 @@
   display: inline-flex;
   color: #a09ba8;
   cursor: help;
+}
+.shop-pay__info:focus-visible {
+  border-radius: 50%;
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
 }
 .shop-pay__noprice {
   font-size: 30px;
