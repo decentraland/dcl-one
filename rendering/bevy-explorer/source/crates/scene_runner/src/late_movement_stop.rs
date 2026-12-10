@@ -166,7 +166,26 @@ fn is_ready_stop_for(
     reply.0 == request.scene && is_small_fresh_stop(&reply.1, previous, request.expected_runtime)
 }
 
+pub(crate) fn trace_movement(crdt: &CrdtStore) -> Option<(u32, [f32; 3])> {
+    let entry = crdt
+        .lww
+        .get(&SceneComponentId::AVATAR_MOVEMENT)?
+        .last_write
+        .get(&SceneEntityId::PLAYER)?;
+    if !entry.is_some || entry.data.len() > MAX_STOP_BYTES {
+        return None;
+    }
+    let velocity = PbAvatarMovement::from_reader(&mut DclReader::new(&entry.data))
+        .ok()?
+        .velocity
+        .unwrap_or_default();
+    Some((entry.timestamp.0, [velocity.x, velocity.y, velocity.z]))
+}
+
 pub(crate) fn run(world: &mut World, schedule: &mut Schedule) {
+    if !common::latency_probe::ready_stop_enabled() {
+        return;
+    }
     if !cfg!(target_arch = "wasm32") || !world.contains_resource::<PortableScenes>() {
         return;
     }
@@ -205,9 +224,26 @@ pub(crate) fn run(world: &mut World, schedule: &mut Schedule) {
     if world.resource::<LateMovementStop>().front.is_some() {
         return;
     }
-    let Ok(reply) = world.resource_mut::<SceneUpdates>().receiver().try_recv() else {
-        return;
-    };
+    let tracing = common::latency_probe::is_enabled();
+    let frame = world
+        .get_resource::<bevy::diagnostic::FrameCount>()
+        .map_or(0, |frame| frame.0);
+    let poll_started = tracing.then(common::latency_probe::stamp);
+    let result = world.resource_mut::<SceneUpdates>().receiver().try_recv();
+    if let Some(started) = poll_started {
+        let ended = common::latency_probe::stamp();
+        common::latency_probe::mark_detail(
+            "ReadyStopPoll",
+            frame,
+            request.scene_tick,
+            [0.0; 3],
+            serde_json::json!({
+                "lower_ms": started, "upper_ms": ended, "late": true,
+                "reply": result.as_ref().ok().map(|(id, _)| id.0.to_bits().to_string()),
+            }),
+        );
+    }
+    let Ok(reply) = result else { return };
     let accepted = is_ready_stop_for(&reply, request, previous);
     let mut late = world.resource_mut::<LateMovementStop>();
     late.front = Some(reply);

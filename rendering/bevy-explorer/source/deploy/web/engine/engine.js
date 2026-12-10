@@ -1,6 +1,23 @@
 // Engine logic - ES module
 // Handles WASM/WebGPU initialization and game execution
 
+import { engine_latency_probe_start, engine_latency_probe_stamp, engine_latency_probe_stop, engine_latency_probe_ready_stop } from "./pkg/webgpu_build.js";
+
+if (typeof window === "object" && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+  let readyStopMode = "fix";
+  window.__locomotionLatency = {
+    start: engine_latency_probe_start,
+    stamp: engine_latency_probe_stamp,
+    stop: engine_latency_probe_stop,
+    configureReadyStop(mode) {
+      if (mode !== "control" && mode !== "fix") throw new Error("Expected control or fix");
+      readyStopMode = engine_latency_probe_ready_stop(mode === "fix") ? "fix" : "control";
+      return readyStopMode;
+    },
+    readyStopMode: () => readyStopMode,
+  };
+}
+
 import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_active, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
 import { createSandboxHost } from "./sandbox_host.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";

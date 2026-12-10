@@ -691,6 +691,7 @@ pub(crate) fn apply_movement(
     mut last_step: ResMut<LastMovementStep>,
     movement_control: Res<EngineMovementControl>,
     central: Res<CentralCollisions>,
+    frame: Res<FrameCount>,
     penetration_bounds: Res<PenetrationBounds>,
 ) {
     let Ok((player, mut transform, mut dynamic_state, movement, mut ground)) = player.single_mut()
@@ -703,6 +704,19 @@ pub(crate) fn apply_movement(
     let rose = dynamic_state.velocity.y > 0.0;
     let requested = movement.component.requested_velocity();
 
+    if common::latency_probe::is_enabled() {
+        common::latency_probe::mark_detail(
+            "Requested",
+            frame.0,
+            0,
+            requested.to_array(),
+            serde_json::json!({
+                "root": movement.scene().to_bits().to_string(), "generation": movement.scene_start_tick,
+                "selected_frame": movement.scene_last_update, "dt": time_res.delta_secs_f64(),
+            }),
+        );
+    }
+    let origin = transform.translation;
     info.0.step_time = time_res.delta_secs();
 
     // Orientation was already set this frame by `apply_rotation` (pipeline step 1);
@@ -727,6 +741,13 @@ pub(crate) fn apply_movement(
                 .or(Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))),
             external_velocity: info.0.external_velocity,
         };
+        common::latency_probe::mark(
+            "Applied",
+            frame.0,
+            0,
+            (transform.translation - origin).to_array(),
+        );
+        common::latency_probe::mark("Pose", frame.0, 0, transform.translation.to_array());
         return;
     };
 
@@ -812,6 +833,13 @@ pub(crate) fn apply_movement(
     let velocity = velocity.as_vec3();
 
     transform.translation = position.with_y(position.y.max(0.0));
+    common::latency_probe::mark(
+        "Applied",
+        frame.0,
+        0,
+        (transform.translation - origin).to_array(),
+    );
+    common::latency_probe::mark("Pose", frame.0, 0, transform.translation.to_array());
 
     // for now we hack in the old dynamic state values for animations
     dynamic_state.velocity = velocity;
