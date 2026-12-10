@@ -297,6 +297,7 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
                 .as_ref()
                 .map(std::path::PathBuf::from),
             config.explore.asset_bundles_dir.clone(),
+            config.explore.satellite_maps_published_dir.clone(),
             config.imposters.imposters_dir.clone(),
         ]
         .into_iter()
@@ -389,6 +390,8 @@ mod tests {
         .unwrap();
         let root = std::env::temp_dir();
         config.explore.asset_bundles_dir = Some(root.join("published"));
+        let photos = root.join("bevy-photos");
+        config.explore.satellite_maps_published_dir = Some(photos.clone());
         config.explore.ab_cdn_cache_dir = root.join("local").display().to_string();
         let tiles = root.join("local/satellite-maps");
         let protected = |config: &Config| {
@@ -399,6 +402,11 @@ mod tests {
         assert!(protected(&config));
         config.ab_cdn.ab_cdn_enabled = false;
         assert!(!protected(&config));
+        assert!(
+            super::generator_confinement(&config)
+                .unwrap()
+                .contains(&photos)
+        );
         config.ab_cdn.ab_cdn_enabled = true;
         config.ab_cdn.satellite_maps_upstream_url = "  ".into();
         assert!(!protected(&config));

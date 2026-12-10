@@ -113,6 +113,8 @@ export type {
   CheckboxLabelProps
 } from './components/CheckboxLabel/CheckboxLabel'
 
+export { CoverUploader } from './components/CoverUploader/CoverUploader'
+export type { CoverUploaderProps } from './components/CoverUploader/CoverUploader'
 export { InputExplorerNames } from './components/InputExplorerNames/InputExplorerNames'
 export type { InputExplorerNamesProps } from './components/InputExplorerNames/InputExplorerNames'
 
