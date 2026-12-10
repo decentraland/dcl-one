@@ -72,8 +72,12 @@ export function manaChainOf(offer: Pick<PurchaseOffer, "asset" | "settlement">):
 export function ruleFor(
   offer: Pick<PurchaseOffer, "asset" | "kind" | "sale" | "bundle" | "settlement">,
   session: Session,
+  /** For an unpriced line (no settlement yet): whether its listing names a relayed route (a trade, a store), not a
+   * legacy order or a rental. Unknown counts as the buyer's own wallet's. */
+  relayedIfUnpriced = false,
 ): Eligibility {
   const sale = identitySale(offer);
-  const relayed = offer.settlement.find((s) => s.method === "mana")?.key.call.kind !== "one";
+  const call = offer.settlement.find((s) => s.method === "mana")?.key.call.kind;
+  const relayed = call === undefined ? relayedIfUnpriced : call !== "one";
   return present(restrictions(offer.kind, sale, offer.asset.chainId, offer.bundle), session, manaChainOf(offer), relayed);
 }

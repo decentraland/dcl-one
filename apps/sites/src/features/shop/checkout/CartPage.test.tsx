@@ -10,7 +10,7 @@ import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import { bundleOrder, creatorOrder, storeMint, wearableResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
-import { useCheckout } from "./useCheckout";
+import { lineRule, useCheckout } from "./useCheckout";
 import { batchAuthorization, creatorTrade, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
@@ -921,6 +921,100 @@ describe("the cart page", () => {
     expect(sale).toContain(word(7));
     expect(sale).not.toContain(word(8));
   }, 20_000);
+
+  it("a resume on the stored method receipts its line even after the cart moved it to another method", async () => {
+    const session = { kind: "web3", wallet: BOOK.buyer } as const;
+    // mint 7 interrupted on MANA, then switched to Credits in the cart: the resume runs the stored MANA sale
+    const demo = createDemo({
+      session: "web3",
+      lines: [{ offer: (s) => storeMint(s, "wearable", 7n), name: "Hat 7", method: "mana" }],
+      checkout: (_lines, cart) => {
+        const [seven] = cart.getSnapshot().lines as [CartLine];
+        const part = partitionCart([{ line: seven, offer: storeMint(session, "wearable", 7n) }], session);
+        return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+      },
+    });
+    demo.chain.allowances.set(`137:${BOOK.buyer.toLowerCase()}:${BOOK.store.contract.toLowerCase()}`, 10n ** 30n);
+    render(<DemoShell demo={demo}><CartPage /></DemoShell>);
+    const seven = demo.cart.getSnapshot().lines[0]!;
+    act(() => demo.cart.setMethod(seven.id, "credits"));
+    await clickWhenEnabled(() => screen.getByRole("button", { name: "Resume" }));
+    // the confirmed MANA sale takes its line out of the cart, though the cart had it on Credits
+    await waitFor(() => expect(demo.cart.getSnapshot().lines).toEqual([]), { timeout: 8000 });
+    expect(demo.shop.log.some((r) => r.name === "authorizeCreditBatch")).toBe(false);
+  }, 20_000);
+
+  it("web2: an unpriced resale line asks for a wallet only when it's a legacy order", () => {
+    const resale = { ...createDemo({ session: "web2", lines: [{ offer: (s) => wearableResale(s), name: "Hat" }] }).cart.getSnapshot().lines[0]! };
+    const trade = { ...resale, listing: { tradeId: "trade-1" } };
+    // a trade's MANA goes through the relayed `accept`; a legacy order is the buyer's own wallet's executeOrder
+    expect(lineRule(trade, { kind: "web2", account: BOOK.buyer }).guidance).toBeNull();
+    expect(lineRule({ ...resale, listing: { orderId: "order-1" } }, { kind: "web2", account: BOOK.buyer }).guidance).toMatchObject({ nativeGasRequired: true });
+  });
+
+  it("web2: a resume that sends no MANA isn't held by the relay or the MANA balance", async () => {
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    // the interrupted checkout's only group pays Credits; a MANA-only bundle outside it is held (relay off)
+    const demo = createDemo({
+      session: "web2",
+      lines: [
+        { offer: (s) => storeMint(s), name: "Hat", method: "credits" },
+        { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle" },
+      ],
+      resolvers: { trade: async () => whole },
+      checkout: (_lines, cart) => {
+        const [hat] = cart.getSnapshot().lines as [CartLine];
+        const part = partitionCart([{ line: hat, offer: storeMint(session) }], session);
+        return newCheckout(BOOK.buyer, part.groups, Date.now(), "interrupted");
+      },
+    });
+    demo.services.gasless = false;
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    await waitFor(() => expect(result.current.blocks.some((b) => b.kind === "manaHeld")).toBe(true));
+    await waitFor(() => expect(result.current.canResume).toBe(true));
+  });
+
+  it("web2: a resume leaves room for MANA a sale in flight is about to spend", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const session = { kind: "web2", account: BOOK.buyer } as const;
+    // the 2 MANA bundle is in flight (submitted) and the 2.3 MANA mint unfinished
+    const seeded = (wei: bigint) => {
+      const demo = createDemo({
+        session: "web2",
+        lines: [
+          { offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" },
+          { offer: (s) => storeMint(s), name: "Hat", method: "mana" },
+        ],
+        resolvers: { trade: async () => whole },
+        checkout: (_lines, cart) => {
+          const [bundle, hat] = cart.getSnapshot().lines as [CartLine, CartLine];
+          const part = partitionCart([{ line: bundle, offer: bundleOrder(session) }, { line: hat, offer: storeMint(session) }], session, { manaBalance: 10n ** 21n as never });
+          const state = newCheckout(BOOK.buyer, part.groups, Date.now(), "in flight");
+          const b = state.groups.findIndex((g) => g.key.call.kind === "accept");
+          state.groups[b] = { ...state.groups[b]!, status: "submitted", txHash: `0x${"aa".repeat(32)}`, attempts: 1 };
+          return state;
+        },
+      });
+      demo.services.wait = { timeoutMs: 60_000, pollMs: 60_000 };
+      demo.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, wei);
+      return demo;
+    };
+    // 4 MANA read, 2 of it about to go: the mint's 2.3 doesn't fit
+    const tight = seeded(4n * 10n ** 18n);
+    const a = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={tight}>{children}</DemoShell> });
+    await waitFor(() => expect(a.result.current.manaBalance).toBe(4n * 10n ** 18n));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(a.result.current.canResume).toBe(false);
+    a.unmount();
+    // 5 MANA leaves the 2.3 after the 2 in flight
+    const room = seeded(5n * 10n ** 18n);
+    const b = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={room}>{children}</DemoShell> });
+    await waitFor(() => expect(b.result.current.manaBalance).toBe(5n * 10n ** 18n));
+    await waitFor(() => expect(b.result.current.canResume).toBe(true));
+  });
 
   it("a line confirmed in an earlier run isn't bought again after its method changes", async () => {
     const session = { kind: "web3", wallet: BOOK.buyer } as const;

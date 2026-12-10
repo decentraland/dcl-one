@@ -10,7 +10,7 @@ import { type LineChange, type OfferFetcher } from "@shop/cart/revalidate";
 import { useCartRevalidation } from "../cart/revalidate";
 import { checkoutSummary, type CheckoutSummary } from "@shop/cart/machine";
 import { useCart, useShopWallet, type ShopWalletState } from "@dcl/one-ui/apps/shop/wallet-account";
-import { offerQuote, type CartLine, type PurchaseOffer, type PurchaseState } from "@shop/model/purchase";
+import { offerQuote, type CartLine, type GroupProgress, type PurchaseOffer, type PurchaseState } from "@shop/model/purchase";
 import { PAYMENT_METHODS, type Eligibility, type PaymentMethod, type Session } from "@shop/model/settlement";
 import { outageText } from "@shop/payment/copy";
 import { presentPayment, presentUnpriced, shownRule, type PaymentPresentation } from "@shop/payment/present";
@@ -196,7 +196,8 @@ const RUNNING = "Purchase in progress…";
 export function lineRule(line: CartLine, session: Session): Eligibility {
   const kind = line.listing.rentalId ? "rental" : assetKindOf(line.display.category ?? "");
   const sale = line.asset.token.kind === "item" ? "primaryMint" : kind === "name" && line.listing.name ? "primaryNameRegistration" : "secondary";
-  return ruleFor({ asset: line.asset, kind, sale, bundle: false, settlement: [] }, session);
+  // a trade or a store sale is relayed; a legacy order or a rental is the buyer's own wallet's
+  return ruleFor({ asset: line.asset, kind, sale, bundle: false, settlement: [] }, session, !line.listing.orderId && !line.listing.rentalId);
 }
 
 function inProgress(state: PurchaseState | null): boolean {
@@ -391,29 +392,44 @@ export function useCheckout(
   }, [lines, sentLineIds, partition, offers, session, balance?.balanceCents, shownMana]);
   // What a resume sends: each unfinished group of the interrupted checkout, built from its own stored lines on its stored
   // method and taken only while it prices to the same settlement key; a line added since stays out of it.
-  const resumeGroups = useMemo(() => {
-    const out: CartGroup[] = [];
-    for (const stored of checkout?.groups ?? []) {
-      if (stored.status === "confirmed" || stored.status === "submitted" || stored.status === "pending") continue;
-      const own = lines.filter((l) => stored.lineIds.includes(l.id));
-      if (own.length === 0) continue;
-      const priced = partitionCart(
-        own.map((line) => ({ line: { ...line, method: stored.key.method }, offer: offers[line.id] ?? null })),
-        session,
-        { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
-      );
-      const group = priced.groups.find((g) => g.keyId === stored.keyId);
-      if (group && priced.refused.length === 0 && priced.groups.length === 1) out.push(group);
-    }
-    return out;
-  }, [checkout, lines, offers, session, balance?.balanceCents, shownMana]);
+  const storedGroups = useCallback(
+    (taken: (status: GroupProgress["status"]) => boolean) => {
+      const out: CartGroup[] = [];
+      for (const stored of checkout?.groups ?? []) {
+        if (!taken(stored.status)) continue;
+        const own = lines.filter((l) => stored.lineIds.includes(l.id));
+        if (own.length === 0) continue;
+        const priced = partitionCart(
+          own.map((line) => ({ line: { ...line, method: stored.key.method }, offer: offers[line.id] ?? null })),
+          session,
+          { creditsBalance: balance?.balanceCents ?? null, manaBalance: shownMana, report: () => {} },
+        );
+        const group = priced.groups.find((g) => g.keyId === stored.keyId);
+        if (group && priced.refused.length === 0 && priced.groups.length === 1) out.push(group);
+      }
+      return out;
+    },
+    [checkout, lines, offers, session, balance?.balanceCents, shownMana],
+  );
+  const resumeGroups = useMemo(
+    () => storedGroups((status) => status !== "confirmed" && status !== "submitted" && status !== "pending"),
+    [storedGroups],
+  );
+  // The groups in flight, as their stored lines on their stored method: what a check follows, and what it receipts.
+  const inFlightGroups = useMemo(() => storedGroups((status) => status === "submitted" || status === "pending"), [storedGroups]);
+  // MANA a sale in flight is about to spend, which the balance read may not show yet.
+  const inFlightMana = useMemo(
+    () => inFlightGroups.reduce((sum, g) => sum + (g.total.method === "mana" ? g.total.amount : 0n), 0n),
+    [inFlightGroups],
+  );
   // Whether a web2 account's balance covers these MANA groups together (the relay on, the balance read).
   const manaCovers = useCallback(
     (groups: CartGroup[]) => {
       const total = groups.reduce((sum, g) => sum + (g.total.method === "mana" ? g.total.amount : 0n), 0n);
-      return relayed && shownMana !== null && groups.every((g) => g.total.method === "mana") && shownMana >= total;
+      if (groups.length === 0) return true;
+      return relayed && shownMana !== null && groups.every((g) => g.total.method === "mana") && shownMana - inFlightMana >= total;
     },
-    [relayed, shownMana],
+    [relayed, shownMana, inFlightMana],
   );
   const manaGroups = useMemo(() => (buyPartition?.groups ?? []).filter((g) => g.key.method === "mana" && !needsWallet(g)), [buyPartition, needsWallet]);
   // A fresh confirmation pays every MANA group not yet sent.
@@ -694,9 +710,9 @@ export function useCheckout(
       const out: Record<string, GroupResult> = {};
       for (const g of state.groups) if (g.status === "submitted" || g.status === "pending") out[g.keyId] = await watchGroup(d, g);
       setResults((prev) => ({ ...prev, ...out }));
-      finish(partition?.groups ?? [], out, new Map());
+      finish(inFlightGroups, out, new Map());
     },
-    [partition, finish],
+    [inFlightGroups, finish],
   );
 
   /**
@@ -734,7 +750,7 @@ export function useCheckout(
       narrowReview(reviewedCart.current, groups.filter((g) => g.lineIds.every((id) => resolved.has(id))));
       const out = await resumeCheckout(d, state, groups, resolved);
       setResults((prev) => ({ ...prev, ...out }));
-      finish(partition?.groups ?? [], out, resolved);
+      finish(groups, out, resolved);
     } finally {
       reviewedCart.current = null;
       setRunning(false);
