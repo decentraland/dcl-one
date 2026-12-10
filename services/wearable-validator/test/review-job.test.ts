@@ -4,10 +4,9 @@ import { createConfigComponent } from "@well-known-components/env-config-provide
 import { manifest } from "@dcl-regenesislabs/wearable-validator";
 import { createBuilderComponent, SIGNATURE_HEADER, signature, TIMESTAMP_HEADER } from "../src/adapters/builder.js";
 import { asComment, createSlackComponent, itemMessage, sizeText } from "../src/adapters/slack.js";
-import type { IWorkQueueComponent, QueueMessage } from "../src/adapters/work-queue.js";
 import { noModelReviewer } from "../src/adapters/reviewer.js";
 import { collectionResult, createReviewJob, mergeVisual, sizeOf, visualRetryDelays, type CollectionResultBody, type ItemResult } from "../src/logic/review-job.js";
-import { InvalidReviewRequest, parseReviewRequest, REVIEW_EVENT, summarizeRequest, type ReviewItem, type ValidationRequest } from "../src/logic/review-request.js";
+import { InvalidReviewRequest, parseReviewRequest, summarizeRequest, type ReviewItem, type ValidationRequest } from "../src/logic/review-request.js";
 import { fakeRenderer, fakeReviewer, flakyReviewer, silentLogs, type RenderCalls } from "./fakes.js";
 import type { CaptureRecord, CaptureRequest, Finding, Result, Reviewer } from "@dcl-regenesislabs/wearable-validator";
 import { dinoSkin, dinoSkinResult } from "./fixtures/curated-items.js";
@@ -30,10 +29,7 @@ const item = (entity: SyntheticEntity, itemId: string, overrides: Record<string,
   contents: Object.fromEntries(entity.content.map(({ file, hash }) => [file, hash])),
   ...overrides
 });
-const request = (items: unknown[], overrides: Record<string, unknown> = {}) => ({ ...REVIEW_EVENT, key: COLLECTION, timestamp: 1790000000000, metadata: { validationId: VALIDATION, collectionId: COLLECTION, items, ...overrides } });
-/** The SNS envelope a topic subscription wraps every message in. */
-const envelope = (value: unknown): string => JSON.stringify({ Type: "Notification", Message: JSON.stringify(value) });
-const message = (body: string, n = 0): QueueMessage => ({ id: `m${n}`, receiptHandle: `r${n}`, body });
+const request = (items: unknown[], overrides: Record<string, unknown> = {}) => ({ validationId: VALIDATION, collectionId: COLLECTION, items, ...overrides });
 
 interface Call {
   url: string;
@@ -60,23 +56,16 @@ function fakeBuilder(entities: SyntheticEntity[], statuses: number[] = []) {
   return { fetch, posts, downloads, body: (n = 0) => JSON.parse(posts[n].body) as CollectionResultBody };
 }
 
-function fakeQueue(bodies: string[]): IWorkQueueComponent & { deleted: string[] } {
-  const pending = bodies.map((body, n) => message(body, n));
-  const deleted: string[] = [];
-  return { deleted, visibilityTimeout: 1800, receive: async () => pending.shift(), delete: async (handle) => void deleted.push(handle), extend: async () => {} };
-}
-
 /** The job wired to fakes; Slack stays off unless a fake Slack is given. Waits before a retry return at once, recorded in `sleeps`, after `onSleep`. */
-async function job(builder: ReturnType<typeof fakeBuilder>, bodies: string[] = [], slackFetch?: typeof globalThis.fetch, secret = SECRET, reviewer: Reviewer = fakeReviewer(), onSleep?: (ms: number, signal: AbortSignal) => void) {
+async function job(builder: ReturnType<typeof fakeBuilder>, slackFetch?: typeof globalThis.fetch, secret = SECRET, reviewer: Reviewer = fakeReviewer(), onSleep?: (ms: number, signal: AbortSignal) => void) {
   const logs = silentLogs();
   const calls: RenderCalls = { started: 0 };
   const sleeps: number[] = [];
-  const queue = fakeQueue(bodies);
   const config = createConfigComponent({ BUILDER_API_URL: `${API}/`, ...(secret ? { BUILDER_CALLBACK_SECRET: secret } : {}), ...(slackFetch ? { SLACK_BOT_TOKEN: "xoxb-test", SLACK_CHANNEL: "curation-notifications" } : {}) });
   const slack = await createSlackComponent({ config, logs, fetch: slackFetch });
   const sleep = async (ms: number, signal: AbortSignal) => void (sleeps.push(ms), onSleep?.(ms, signal));
-  const reviewJob = createReviewJob({ logs, queue, builder: await createBuilderComponent({ config, logs, fetch: builder.fetch, sleep: async () => {} }), renderer: fakeRenderer(calls), reviewer, slack, sleep });
-  return { reviewJob, queue, calls, sleeps };
+  const reviewJob = createReviewJob({ logs, builder: await createBuilderComponent({ config, logs, fetch: builder.fetch, sleep: async () => {} }), renderer: fakeRenderer(calls), reviewer, slack, sleep });
+  return { reviewJob, calls, sleeps };
 }
 
 /** A smart wearable: a scene and the bundle it runs. */
@@ -103,26 +92,23 @@ before(async () => {
 });
 
 describe("parseReviewRequest", () => {
-  it("reads the Builder's request from the SNS envelope or bare", () => {
-    for (const body of [envelope(request([item(clean, ITEMS[0])])), JSON.stringify(request([item(clean, ITEMS[0])]))]) {
-      const parsed = parseReviewRequest(body);
-      assert.deepEqual([parsed.validationId, parsed.collectionId, parsed.items.length, parsed.items[0].itemType], [VALIDATION, COLLECTION, 1, "wearable"]);
-    }
-    const emote = parseReviewRequest(JSON.stringify(request([item(clean, ITEMS[0], { metadata: { ...clean.metadata, emoteDataADR74: {} } })])));
+  it("reads the Builder's request", () => {
+    const parsed = parseReviewRequest(request([item(clean, ITEMS[0])]));
+    assert.deepEqual([parsed.validationId, parsed.collectionId, parsed.items.length, parsed.items[0].itemType], [VALIDATION, COLLECTION, 1, "wearable"]);
+    const emote = parseReviewRequest(request([item(clean, ITEMS[0], { metadata: { ...clean.metadata, emoteDataADR74: {} } })]));
     assert.equal(emote.items[0].itemType, "emote", "an emote is told by its emoteDataADR74");
   });
 
   it("takes a smart wearable's many files, up to the rule book's entry cap", () => {
     const files = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, n) => [`male/images/key-${n}.png`, `bafkrei${n}`]));
     // DJ Cat, a published smart wearable, ships 137 files
-    assert.equal(Object.keys(parseReviewRequest(JSON.stringify(request([item(clean, ITEMS[0], { contents: files(137) })]))).items[0].contents).length, 137);
-    assert.throws(() => parseReviewRequest(JSON.stringify(request([item(clean, ITEMS[0], { contents: files(manifest.fileSize.maxEntries + 1) })]))), InvalidReviewRequest);
+    assert.equal(Object.keys(parseReviewRequest(request([item(clean, ITEMS[0], { contents: files(137) })])).items[0].contents).length, 137);
+    assert.throws(() => parseReviewRequest(request([item(clean, ITEMS[0], { contents: files(manifest.fileSize.maxEntries + 1) })])), InvalidReviewRequest);
   });
 
   it("refuses anything it could not act on safely", () => {
-    const refused = (value: unknown) => assert.throws(() => parseReviewRequest(typeof value === "string" ? value : JSON.stringify(value)), InvalidReviewRequest);
-    refused("not json");
-    refused({ ...request([item(clean, ITEMS[0])]), subType: "item-published" });
+    const refused = (value: unknown) => assert.throws(() => parseReviewRequest(value), InvalidReviewRequest);
+    refused("not an object");
     refused(request([item(clean, ITEMS[0])], { validationId: "1" }));
     refused(request([]));
     refused(request(Array.from({ length: 51 }, () => item(clean, ITEMS[0]))));
@@ -134,12 +120,12 @@ describe("parseReviewRequest", () => {
 
   it("keeps the collection's review thread when the request names one, and ignores a malformed one without refusing", () => {
     const thread = { channel: "C0123456789", threadTs: "1700000000.000100" };
-    const named = envelope(request([item(clean, ITEMS[0])], { slack: thread }));
+    const named = request([item(clean, ITEMS[0])], { slack: thread });
     assert.deepEqual(parseReviewRequest(named).slack, thread);
     assert.deepEqual(summarizeRequest(named).slack, thread, "a refused request is still told in the thread");
-    assert.equal(parseReviewRequest(envelope(request([item(clean, ITEMS[0])]))).slack, undefined);
+    assert.equal(parseReviewRequest(request([item(clean, ITEMS[0])])).slack, undefined);
     for (const slack of ["C0123456789", { channel: "general", threadTs: thread.threadTs }, { channel: thread.channel }, { channel: thread.channel, threadTs: 1700000000.0001 }, { channel: thread.channel, threadTs: "<!here>" }]) {
-      const parsed = parseReviewRequest(envelope(request([item(clean, ITEMS[0])], { slack })));
+      const parsed = parseReviewRequest(request([item(clean, ITEMS[0])], { slack }));
       assert.equal(parsed.slack, undefined, JSON.stringify(slack));
       assert.equal(parsed.items.length, 1);
     }
@@ -218,7 +204,7 @@ describe("the review job", () => {
   it("validates every item and posts one signed result in the Builder's shape", async () => {
     const builder = fakeBuilder([clean, heavy]);
     const { reviewJob, calls } = await job(builder);
-    assert.equal(await reviewJob.process(message(envelope(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])])))), "delete");
+    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])])), true);
     assert.equal(calls.started, 2, "one render per item, the item with code errors included");
     const [post] = builder.posts;
     assert.equal(post.url, `${API}/v1/collections/${COLLECTION}/validation-result`);
@@ -234,7 +220,7 @@ describe("the review job", () => {
     const nearLimit = await syntheticEntity(await syntheticZip({ glb: await syntheticGlb({ triangles: 1600 }) }), `urn:decentraland:amoy:collections-v2:0x${"ab".repeat(20)}:3`);
     const builder = fakeBuilder([nearLimit]);
     const { reviewJob } = await job(builder);
-    assert.equal(await reviewJob.process(message(envelope(request([item(nearLimit, ITEMS[0])])))), "delete");
+    assert.equal(await reviewJob.process(request([item(nearLimit, ITEMS[0])])), true);
     const body = builder.body();
     assert.deepEqual([body.verdict, body.items[0].passed], ["passed", true], "the curators' margin: a warning, not a rejection");
     const triangles = body.items[0].findings.find((finding) => finding.check === "triangle-count")!;
@@ -244,10 +230,10 @@ describe("the review job", () => {
   it("asks an unanswered model check again on the views it already drew, so the item still gets its verdict", async () => {
     const builder = fakeBuilder([clean]);
     const reviewer = flakyReviewer({ "visual-quality": 1 });
-    const { reviewJob, calls, sleeps } = await job(builder, [], undefined, SECRET, reviewer);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+    const { reviewJob, calls, sleeps } = await job(builder, undefined, SECRET, reviewer);
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
     const once = await job(fakeBuilder([clean]));
-    await once.reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+    await once.reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.equal(reviewer.calls["visual-quality"], 2, "asked once more");
     assert.equal(reviewer.calls["thumbnail-honesty"], 1, "an answered check is not asked again");
     assert.deepEqual(sleeps, [10_000]);
@@ -262,8 +248,8 @@ describe("the review job", () => {
   it("stops after two more tries, 10 s and 30 s apart, and leaves the item without a verdict, worth sending again", async () => {
     const builder = fakeBuilder([clean]);
     const reviewer = flakyReviewer({ "visual-quality": 99 });
-    const { reviewJob, sleeps } = await job(builder, [], undefined, SECRET, reviewer);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+    const { reviewJob, sleeps } = await job(builder, undefined, SECRET, reviewer);
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.equal(reviewer.calls["visual-quality"], 3, "the first call and two retries");
     assert.deepEqual(sleeps, [10_000, 30_000]);
     const body = builder.body();
@@ -280,8 +266,8 @@ describe("the review job", () => {
       findings: [{ kind: "malicious", message: "It posts the player's address to evil.example.", fileId: req.texts!.find((text) => text.id.endsWith("game.js"))!.id, excerpt: "fetch(\"https://evil.example\")" }]
     });
     const reviewer = flakyReviewer({ "smart-wearable-code": 1 }, { "smart-wearable-code": malicious });
-    const { reviewJob, sleeps } = await job(builder, [], undefined, SECRET, reviewer);
-    await reviewJob.process(message(envelope(request([item(smart, ITEMS[0])]))));
+    const { reviewJob, sleeps } = await job(builder, undefined, SECRET, reviewer);
+    await reviewJob.process(request([item(smart, ITEMS[0])]));
     assert.deepEqual([reviewer.calls["smart-wearable-code"], sleeps], [2, [10_000]]);
     const body = builder.body();
     assert.deepEqual([body.items[0].passed, body.verdict], [false, "rejected"]);
@@ -293,8 +279,8 @@ describe("the review job", () => {
   it("never asks again for an inconclusive answer: the model declined to judge, and a person decides", async () => {
     const builder = fakeBuilder([clean]);
     const reviewer = flakyReviewer({}, { "visual-quality": inconclusive });
-    const { reviewJob, sleeps } = await job(builder, [], undefined, SECRET, reviewer);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+    const { reviewJob, sleeps } = await job(builder, undefined, SECRET, reviewer);
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.deepEqual([reviewer.calls["visual-quality"], sleeps], [1, []]);
     assert.equal(builder.body().items[0].passed, null);
   });
@@ -304,26 +290,26 @@ describe("the review job", () => {
     const noModel = noModelReviewer();
     const asked: Record<string, number> = {};
     const reviewer: Reviewer = { review: async (req, signal) => ((asked[req.check] = (asked[req.check] ?? 0) + 1), noModel.review(req, signal)) };
-    const { reviewJob, sleeps } = await job(builder, [], undefined, SECRET, reviewer);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+    const { reviewJob, sleeps } = await job(builder, undefined, SECRET, reviewer);
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.deepEqual([asked, sleeps], [{ "thumbnail-honesty": 1, "visual-quality": 1 }, []]);
     assert.equal(builder.body().items[0].passed, null);
   });
 
   it("neither waits nor asks again once the job is stopping, and a stop during a wait ends it", async () => {
     const stoppedFirst = flakyReviewer({ "visual-quality": 1 });
-    const before = await job(fakeBuilder([clean]), [], undefined, SECRET, stoppedFirst);
+    const before = await job(fakeBuilder([clean]), undefined, SECRET, stoppedFirst);
     before.reviewJob.stop();
-    await before.reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+    await before.reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.deepEqual([stoppedFirst.calls["visual-quality"], before.sleeps], [1, []]);
 
     const stoppedWaiting = flakyReviewer({ "visual-quality": 1 });
     let aborted: boolean | undefined;
-    const during: Awaited<ReturnType<typeof job>> = await job(fakeBuilder([clean]), [], undefined, SECRET, stoppedWaiting, (_ms, signal) => {
+    const during: Awaited<ReturnType<typeof job>> = await job(fakeBuilder([clean]), undefined, SECRET, stoppedWaiting, (_ms, signal) => {
       during.reviewJob.stop();
       aborted = signal.aborted;
     });
-    await during.reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+    await during.reviewJob.process(request([item(clean, ITEMS[0])]));
     assert.equal(aborted, true, "stop() ends the wait at once");
     assert.deepEqual([stoppedWaiting.calls["visual-quality"], during.sleeps], [1, [10_000]], "and nothing is asked after it");
   });
@@ -331,9 +317,9 @@ describe("the review job", () => {
   it("does not ask again when the wait and one model timeout per check would outlast the runtime budget", async () => {
     const builder = fakeBuilder([clean]);
     const reviewer = flakyReviewer({ "visual-quality": 1 });
-    const { reviewJob, sleeps } = await job(builder, [envelope(request([item(clean, ITEMS[0])]))], undefined, SECRET, reviewer);
+    const { reviewJob, sleeps } = await job(builder, undefined, SECRET, reviewer);
     // a minute left: less than 10 s plus the adapter's 300 s timeout
-    assert.equal(await reviewJob.drain({ maxRuntimeMs: 60_000, emptyReceivesToExit: 1 }), 1);
+    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0])]), Date.now() + 60_000), true);
     assert.deepEqual([reviewer.calls["visual-quality"], sleeps], [1, []]);
     assert.equal(builder.body().items[0].passed, null);
   });
@@ -342,14 +328,14 @@ describe("the review job", () => {
     const builder = fakeBuilder([clean]);
     const { reviewJob } = await job(builder);
     const [model] = clean.content;
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0], { contents: { ...item(clean, ITEMS[0]).contents, [`female/${model.file}`]: model.hash } })]))));
+    await reviewJob.process(request([item(clean, ITEMS[0], { contents: { ...item(clean, ITEMS[0]).contents, [`female/${model.file}`]: model.hash } })]));
     assert.equal(builder.downloads.filter((hash) => hash === model.hash).length, 1);
   });
 
   it("reports an item it cannot fetch as undecided and still validates the others", async () => {
     const builder = fakeBuilder([clean]);
     const { reviewJob } = await job(builder);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0], { contents: { "model.glb": "bafkreinothere" } }), item(clean, ITEMS[1])]))));
+    await reviewJob.process(request([item(clean, ITEMS[0], { contents: { "model.glb": "bafkreinothere" } }), item(clean, ITEMS[1])]));
     const body = builder.body();
     assert.deepEqual(body.items.map((entry) => entry.passed), [null, true]);
     assert.match(body.items[0].error!, /Builder storage answered 404/);
@@ -359,7 +345,7 @@ describe("the review job", () => {
   it("gives a facial feature no verdict and calls it unsupported, so the collection goes to a person and is not retried", async () => {
     const builder = fakeBuilder([clean, eyebrows]);
     const { reviewJob } = await job(builder);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0]), item(eyebrows, ITEMS[1])]))));
+    await reviewJob.process(request([item(clean, ITEMS[0]), item(eyebrows, ITEMS[1])]));
     const body = builder.body();
     assert.deepEqual(body.items.map(({ passed, unsupported }) => [passed, unsupported]), [[true, undefined], [null, true]]);
     assert.deepEqual([body.verdict, body.reason, body.retryable], ["error", "unsupported", false]);
@@ -373,8 +359,8 @@ describe("the review job", () => {
     big.content = big.content.filter(({ file }) => file !== "model.glb");
     const slack = fakeSlack();
     const builder = fakeBuilder([clean, big]);
-    const { reviewJob } = await job(builder, [], slack.fetch);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0]), item(big, ITEMS[1])]))));
+    const { reviewJob } = await job(builder, slack.fetch);
+    await reviewJob.process(request([item(clean, ITEMS[0]), item(big, ITEMS[1])]));
     const body = builder.body();
     assert.deepEqual(body.items.map(({ passed, unsupported }) => [passed, unsupported]), [[true, undefined], [false, undefined]]);
     assert.deepEqual([body.verdict, body.retryable], ["rejected", undefined], "a decided rejection, not an error to send again");
@@ -386,31 +372,23 @@ describe("the review job", () => {
     assert.doesNotMatch(text, /a visual check was not answered/);
   });
 
-  it("retries the callback on 5xx, 408 and 429, stops at a 4xx it meant, and leaves the message for SQS after the last try", async () => {
+  it("retries the callback on 5xx, 408 and 429, stops at a 4xx it meant, and reports the result untaken after the last try", async () => {
     const flaky = fakeBuilder([clean], [503, 429, 408]);
-    assert.equal(await (await job(flaky)).reviewJob.process(message(envelope(request([item(clean, ITEMS[0])])))), "delete");
+    assert.equal(await (await job(flaky)).reviewJob.process(request([item(clean, ITEMS[0])])), true);
     assert.equal(flaky.posts.length, 4);
     const refused = fakeBuilder([clean], [400]);
-    assert.equal(await (await job(refused)).reviewJob.process(message(envelope(request([item(clean, ITEMS[0])])))), "retry");
+    assert.equal(await (await job(refused)).reviewJob.process(request([item(clean, ITEMS[0])])), false);
     assert.equal(refused.posts.length, 1, "a 400 is not retried");
     const down = fakeBuilder([clean], [500, 500, 500, 500, 500]);
-    assert.equal(await (await job(down)).reviewJob.process(message(envelope(request([item(clean, ITEMS[0])])))), "retry");
+    assert.equal(await (await job(down)).reviewJob.process(request([item(clean, ITEMS[0])])), false);
     assert.equal(down.posts.length, 5);
   });
 
-  it("drains the queue, deleting only what reached the Builder or can never be read, then exits on an empty queue", async () => {
-    const builder = fakeBuilder([clean], [204, 500, 500, 500, 500, 500]);
-    const { reviewJob, queue } = await job(builder, [envelope(request([item(clean, ITEMS[0])])), "{}", envelope(request([item(clean, ITEMS[1])]))]);
-    assert.equal(await reviewJob.drain({ maxRuntimeMs: 60_000, emptyReceivesToExit: 1 }), 3);
-    assert.deepEqual(queue.deleted, ["r0", "r1"], "the collection whose callback failed stays for SQS to redeliver");
-    assert.equal(builder.downloads.length > 0, true);
-  });
-
-  it("without a callback secret validates and deletes the message without calling the Builder back", async () => {
+  it("without a callback secret validates without calling the Builder back", async () => {
     const builder = fakeBuilder([clean], [500]);
-    const { reviewJob, queue } = await job(builder, [envelope(request([item(clean, ITEMS[0])]))], undefined, "");
-    assert.equal(await reviewJob.drain({ maxRuntimeMs: 60_000, emptyReceivesToExit: 1 }), 1);
-    assert.deepEqual([builder.posts.length, queue.deleted], [0, ["r0"]]);
+    const { reviewJob } = await job(builder, undefined, "");
+    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0])])), true);
+    assert.equal(builder.posts.length, 0);
   });
 });
 
@@ -456,8 +434,8 @@ describe("Slack", () => {
   it("posts the collection, then one message per item in its thread with its text above its pictures, in order, then the verdict", async () => {
     const slack = fakeSlack();
     const builder = fakeBuilder([clean, heavy]);
-    const { reviewJob } = await job(builder, [], slack.fetch);
-    assert.equal(await reviewJob.process(message(envelope(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])])))), "delete");
+    const { reviewJob } = await job(builder, slack.fetch);
+    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])])), true);
     const chat = slack.calls.filter((call) => call.method.startsWith("chat.") || call.method === "files.completeUploadExternal" || call.method === "files.info");
     assert.deepEqual(chat.map((call) => call.method), ["chat.postMessage", "files.completeUploadExternal", "files.info", "files.completeUploadExternal", "files.info", "chat.update"], "each item's message lands before the next one starts");
     const [collection, firstItem, , secondItem] = chat;
@@ -478,8 +456,8 @@ describe("Slack", () => {
   it("shows no size for an item whose files could not be downloaded, and the size for the one that could", async () => {
     const slack = fakeSlack();
     const builder = fakeBuilder([clean]);
-    const { reviewJob } = await job(builder, [], slack.fetch);
-    await reviewJob.process(message(envelope(request([item(clean, ITEMS[0], { contents: { "model.glb": "bafkreinothere" } }), item(clean, ITEMS[1])]))));
+    const { reviewJob } = await job(builder, slack.fetch);
+    await reviewJob.process(request([item(clean, ITEMS[0], { contents: { "model.glb": "bafkreinothere" } }), item(clean, ITEMS[1])]));
     const replies = slack.calls.filter((call) => (call.method === "chat.postMessage" && call.body.thread_ts) || call.method === "files.completeUploadExternal");
     assert.equal(replies.length, 2, "one reply per item");
     const text = (call: SlackCall): string => (call.method === "chat.postMessage" ? blocksText(call.body) : String(call.body.initial_comment));
@@ -491,9 +469,9 @@ describe("Slack", () => {
   it("tells the channel when a request cannot be validated, with the collection and why, and drops nothing unseen", async () => {
     const slack = fakeSlack();
     const builder = fakeBuilder([clean]);
-    const { reviewJob } = await job(builder, [], slack.fetch);
+    const { reviewJob } = await job(builder, slack.fetch);
     const tooMany = Array.from({ length: 51 }, () => item(clean, ITEMS[0]));
-    assert.equal(await reviewJob.process(message(envelope(request(tooMany)))), "delete");
+    assert.equal(await reviewJob.process(request(tooMany)), true);
     assert.deepEqual(slack.calls.map((call) => call.method), ["chat.postMessage"]);
     const text = blocksText(slack.calls[0].body);
     assert.ok(text.includes(`Collection ${COLLECTION}`));
@@ -505,8 +483,8 @@ describe("Slack", () => {
   it("reviews a smart wearable's code and tells the curators what it does", async () => {
     const smart = await smartWearable();
     const slack = fakeSlack();
-    const { reviewJob } = await job(fakeBuilder([smart]), [], slack.fetch);
-    assert.equal(await reviewJob.process(message(envelope(request([item(smart, ITEMS[0])])))), "delete");
+    const { reviewJob } = await job(fakeBuilder([smart]), slack.fetch);
+    assert.equal(await reviewJob.process(request([item(smart, ITEMS[0])])), true);
     const reply = slack.calls.find((call) => call.method === "files.completeUploadExternal")!;
     assert.match(String(reply.body.initial_comment), /\*What the code does\* Plays a beat when the wearer dances\./);
     assert.match(String(reply.body.initial_comment), /✅ Smart wearable code/);
@@ -515,16 +493,16 @@ describe("Slack", () => {
   it("never lets Slack decide the job: refused messages leave the callback and the delete as they were", async () => {
     const slack = fakeSlack(true);
     const builder = fakeBuilder([clean]);
-    const { reviewJob } = await job(builder, [], slack.fetch);
-    assert.equal(await reviewJob.process(message(envelope(request([item(clean, ITEMS[0])])))), "delete");
+    const { reviewJob } = await job(builder, slack.fetch);
+    assert.equal(await reviewJob.process(request([item(clean, ITEMS[0])])), true);
     assert.equal(builder.posts.length, 1);
     assert.deepEqual(slack.calls.map((call) => call.method), ["chat.postMessage"], "no thread to reply in, so nothing more is tried");
   });
 
   it("asks for the upload once more when Slack does not answer, and posts the item with its pictures", async () => {
     const slack = fakeSlack(false, 1);
-    const { reviewJob } = await job(fakeBuilder([heavy]), [], slack.fetch);
-    assert.equal(await reviewJob.process(message(envelope(request([item(heavy, ITEMS[0])])))), "delete");
+    const { reviewJob } = await job(fakeBuilder([heavy]), slack.fetch);
+    assert.equal(await reviewJob.process(request([item(heavy, ITEMS[0])])), true);
     const shares = slack.calls.filter((call) => call.method === "files.completeUploadExternal");
     assert.equal(shares.length, 1);
     assert.match(String(shares[0].body.initial_comment), /Triangle count/);
@@ -532,8 +510,8 @@ describe("Slack", () => {
 
   it("still posts an item's findings in the thread when its pictures cannot be uploaded", async () => {
     const slack = fakeSlack(false, Infinity);
-    const { reviewJob } = await job(fakeBuilder([heavy]), [], slack.fetch);
-    assert.equal(await reviewJob.process(message(envelope(request([item(heavy, ITEMS[0])])))), "delete");
+    const { reviewJob } = await job(fakeBuilder([heavy]), slack.fetch);
+    assert.equal(await reviewJob.process(request([item(heavy, ITEMS[0])])), true);
     const replies = slack.calls.filter((call) => call.method === "chat.postMessage" && call.body.thread_ts);
     assert.equal(replies.length, 1);
     assert.match(blocksText(replies[0].body), /Triangle count/);
@@ -545,14 +523,14 @@ describe("Slack", () => {
 
   describe("in the collection's review thread", () => {
     const ROOT = "1690000000.000100";
-    const inThread = (channel = "C0123456789") => envelope(request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])], { slack: { channel, threadTs: ROOT } }));
+    const inThread = (channel = "C0123456789") => request([item(clean, ITEMS[0]), item(heavy, ITEMS[1])], { slack: { channel, threadTs: ROOT } });
     const posted = (calls: SlackCall[]) => calls.filter((call) => call.method.startsWith("chat.") || call.method === "files.completeUploadExternal");
 
     it("posts the run as a reply in the review thread, the items under the same root, and edits the run's own message to the verdict", async () => {
       const slack = fakeSlack();
       const builder = fakeBuilder([clean, heavy]);
-      const { reviewJob } = await job(builder, [], slack.fetch);
-      assert.equal(await reviewJob.process(message(inThread())), "delete");
+      const { reviewJob } = await job(builder, slack.fetch);
+      assert.equal(await reviewJob.process(inThread()), true);
       const chat = posted(slack.calls);
       assert.deepEqual(chat.map((call) => call.method), ["chat.postMessage", "files.completeUploadExternal", "files.completeUploadExternal", "chat.update"]);
       const [run, firstItem, secondItem, update] = chat;
@@ -567,15 +545,15 @@ describe("Slack", () => {
       const slack = fakeSlack();
       const config = createConfigComponent({ SLACK_BOT_TOKEN: "xoxb-test", SLACK_CHANNEL: "C0123456789" });
       const component = await createSlackComponent({ config, logs: silentLogs(), fetch: slack.fetch });
-      const run = await component.collectionStarted(parseReviewRequest(envelope(request([item(clean, ITEMS[0])], { slack: { channel: "C999999999", threadTs: ROOT } }))));
+      const run = await component.collectionStarted(parseReviewRequest(request([item(clean, ITEMS[0])], { slack: { channel: "C999999999", threadTs: ROOT } })));
       assert.deepEqual(posted(slack.calls).map((call) => [call.method, call.body.thread_ts]), [["chat.postMessage", undefined]], "another channel's thread is never tried");
       assert.deepEqual(run, { message: "1700000000.000001", thread: "1700000000.000001" });
     });
 
     it("posts a message of its own when the thread is in another channel, removing the reply that went astray", async () => {
       const slack = fakeSlack();
-      const { reviewJob } = await job(fakeBuilder([clean, heavy]), [], slack.fetch);
-      assert.equal(await reviewJob.process(message(inThread("C999999999"))), "delete");
+      const { reviewJob } = await job(fakeBuilder([clean, heavy]), slack.fetch);
+      assert.equal(await reviewJob.process(inThread("C999999999")), true);
       const chat = posted(slack.calls);
       assert.deepEqual(chat.map((call) => [call.method, call.body.thread_ts ?? call.body.ts]), [
         ["chat.postMessage", ROOT],
@@ -589,10 +567,10 @@ describe("Slack", () => {
 
     it("posts a message of its own without trying once the channel's id is known not to match", async () => {
       const slack = fakeSlack();
-      const { reviewJob } = await job(fakeBuilder([clean, heavy]), [], slack.fetch);
-      await reviewJob.process(message(envelope(request([item(clean, ITEMS[0])]))));
+      const { reviewJob } = await job(fakeBuilder([clean, heavy]), slack.fetch);
+      await reviewJob.process(request([item(clean, ITEMS[0])]));
       slack.calls.length = 0;
-      assert.equal(await reviewJob.process(message(inThread("C999999999"))), "delete");
+      assert.equal(await reviewJob.process(inThread("C999999999")), true);
       const chat = posted(slack.calls);
       assert.deepEqual([chat[0].method, chat[0].body.thread_ts], ["chat.postMessage", undefined]);
       assert.ok(!chat.some((call) => call.method === "chat.delete"));
@@ -602,8 +580,8 @@ describe("Slack", () => {
       it(`falls back to a message of its own when Slack refuses the reply in the review thread (${error})`, async () => {
         const slack = fakeSlack(false, 0, { ts: ROOT, error });
         const builder = fakeBuilder([clean, heavy]);
-        const { reviewJob } = await job(builder, [], slack.fetch);
-        assert.equal(await reviewJob.process(message(inThread())), "delete");
+        const { reviewJob } = await job(builder, slack.fetch);
+        assert.equal(await reviewJob.process(inThread()), true);
         const chat = posted(slack.calls);
         assert.deepEqual(chat.slice(0, 2).map((call) => [call.method, call.body.thread_ts]), [
           ["chat.postMessage", ROOT],
@@ -623,8 +601,8 @@ describe("Slack", () => {
       it(`does not post the run again when ${answer.why} (${answer.error ?? `HTTP ${answer.status}`})`, async () => {
         const slack = fakeSlack(false, 0, { ts: ROOT, ...answer });
         const builder = fakeBuilder([clean, heavy]);
-        const { reviewJob } = await job(builder, [], slack.fetch);
-        assert.equal(await reviewJob.process(message(inThread())), "delete");
+        const { reviewJob } = await job(builder, slack.fetch);
+        assert.equal(await reviewJob.process(inThread()), true);
         assert.deepEqual(posted(slack.calls).filter((call) => call.method === "chat.postMessage").map((call) => call.body.thread_ts), [ROOT]);
         assert.equal(builder.posts.length, 1, "Slack never decides the job");
       });
@@ -634,15 +612,15 @@ describe("Slack", () => {
       const slack = fakeSlack();
       const config = createConfigComponent({ SLACK_BOT_TOKEN: "xoxb-test", SLACK_CHANNEL: "C0123456789" });
       const component = await createSlackComponent({ config, logs: silentLogs(), fetch: slack.fetch });
-      const run = await component.collectionStarted(parseReviewRequest(envelope(request([item(clean, ITEMS[0])], { slack: { channel: "C0123456789", threadTs: ROOT } }))));
+      const run = await component.collectionStarted(parseReviewRequest(request([item(clean, ITEMS[0])], { slack: { channel: "C0123456789", threadTs: ROOT } })));
       assert.deepEqual(posted(slack.calls).map((call) => [call.method, call.body.thread_ts]), [["chat.postMessage", ROOT]]);
       assert.deepEqual(run, { message: "1700000000.000001", thread: ROOT });
     });
 
     it("still posts a message of its own when the reply that went astray cannot be removed", async () => {
       const slack = fakeSlack(false, 0, undefined, true);
-      const { reviewJob } = await job(fakeBuilder([clean, heavy]), [], slack.fetch);
-      assert.equal(await reviewJob.process(message(inThread("C999999999"))), "delete");
+      const { reviewJob } = await job(fakeBuilder([clean, heavy]), slack.fetch);
+      assert.equal(await reviewJob.process(inThread("C999999999")), true);
       assert.deepEqual(posted(slack.calls).slice(0, 3).map((call) => [call.method, call.body.thread_ts ?? call.body.ts]), [
         ["chat.postMessage", ROOT],
         ["chat.delete", "1700000000.000001"],
@@ -652,17 +630,17 @@ describe("Slack", () => {
 
     it("tells a refused request in a message of its own when the review thread is gone", async () => {
       const slack = fakeSlack(false, 0, { ts: ROOT, error: "thread_not_found" });
-      const { reviewJob } = await job(fakeBuilder([clean]), [], slack.fetch);
+      const { reviewJob } = await job(fakeBuilder([clean]), slack.fetch);
       const tooMany = Array.from({ length: 51 }, () => item(clean, ITEMS[0]));
-      assert.equal(await reviewJob.process(message(envelope(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } })))), "delete");
+      assert.equal(await reviewJob.process(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } })), true);
       assert.deepEqual(slack.calls.map((call) => [call.method, call.body.thread_ts]), [["chat.postMessage", ROOT], ["chat.postMessage", undefined]]);
     });
 
     it("falls back to a message of its own when the review thread is gone", async () => {
       const slack = fakeSlack(false, 0, { ts: ROOT, error: "thread_not_found" });
       const builder = fakeBuilder([clean, heavy]);
-      const { reviewJob } = await job(builder, [], slack.fetch);
-      assert.equal(await reviewJob.process(message(inThread())), "delete");
+      const { reviewJob } = await job(builder, slack.fetch);
+      assert.equal(await reviewJob.process(inThread()), true);
       const chat = posted(slack.calls);
       assert.deepEqual(chat.map((call) => [call.method, call.body.thread_ts ?? call.body.ts]), [
         ["chat.postMessage", ROOT],
@@ -676,9 +654,9 @@ describe("Slack", () => {
 
     it("tells a refused request in the review thread", async () => {
       const slack = fakeSlack();
-      const { reviewJob } = await job(fakeBuilder([clean]), [], slack.fetch);
+      const { reviewJob } = await job(fakeBuilder([clean]), slack.fetch);
       const tooMany = Array.from({ length: 51 }, () => item(clean, ITEMS[0]));
-      assert.equal(await reviewJob.process(message(envelope(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } })))), "delete");
+      assert.equal(await reviewJob.process(request(tooMany, { slack: { channel: "C0123456789", threadTs: ROOT } })), true);
       assert.deepEqual(slack.calls.map((call) => [call.method, call.body.thread_ts]), [["chat.postMessage", ROOT]]);
       assert.match(blocksText(slack.calls[0].body), /Not validated/);
     });

@@ -11,7 +11,7 @@ const TIMEOUT_MS = 30_000;
 const CONCURRENCY = 6;
 // the same cap an upload to the run server has: one item's files together
 const DEFAULT_MAX_ITEM_BYTES = 32 * 1024 * 1024;
-// the callback's backoff; past the last try the message stays on the queue and SQS retries the whole collection
+// the callback's backoff
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 export const SIGNATURE_HEADER = "x-wearable-validator-signature";
 export const TIMESTAMP_HEADER = "x-wearable-validator-timestamp";
