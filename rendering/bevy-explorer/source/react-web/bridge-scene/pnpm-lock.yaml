@@ -184,12 +184,21 @@ importers:
 
   .:
     devDependencies:
+      '@dcl/ecs':
+        specifier: npm:@dcl-regenesislabs/ecs@7.35.3-48123900278.commit-7f53e72
+        version: '@dcl-regenesislabs/ecs@7.35.3-48123900278.commit-7f53e72'
       '@dcl/hashing':
         specifier: workspace:*
         version: link:../../../../../library/hashing
+      '@dcl/react-ecs':
+        specifier: npm:@dcl-regenesislabs/react-ecs@7.35.3-48123900278.commit-7f53e72
+        version: '@dcl-regenesislabs/react-ecs@7.35.3-48123900278.commit-7f53e72'
       '@dcl/sdk':
         specifier: npm:@dcl-regenesislabs/sdk@7.35.3-48123900278.commit-7f53e72
         version: '@dcl-regenesislabs/sdk@7.35.3-48123900278.commit-7f53e72(@well-known-components/interfaces@1.5.2)(react@18.3.1)'
+      '@dcl/sdk-commands':
+        specifier: npm:@dcl-regenesislabs/sdk-commands@7.35.3-48123900278.commit-7f53e72
+        version: '@dcl-regenesislabs/sdk-commands@7.35.3-48123900278.commit-7f53e72(@well-known-components/interfaces@1.5.2)(react@18.3.1)'
       oxlint:
         specifier: 1.92.0
         version: 1.92.0

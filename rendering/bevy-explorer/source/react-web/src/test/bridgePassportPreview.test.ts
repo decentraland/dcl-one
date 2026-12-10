@@ -44,8 +44,21 @@ const ecs = vi.hoisted(() => {
     Tonemapping: { TONEMAP_DEFAULT: 0, TONEMAP_NONE: 1, TONEMAP_ACES: 2 },
     Transform: component('Transform')
   }
-  const reset = (): void => stores.forEach((s) => s.clear())
-  return { stores, module, reset }
+  // what each camera carried as PostProcessing when its TextureCamera was created
+  const effectsAtCamera: unknown[] = []
+  const camera = module.TextureCamera
+  module.TextureCamera = {
+    ...camera,
+    create: (e: number, value?: Record_) => {
+      effectsAtCamera.push(stores.get('PostProcessing')!.get(e))
+      return camera.create(e, value)
+    }
+  }
+  const reset = (): void => {
+    stores.forEach((s) => s.clear())
+    effectsAtCamera.length = 0
+  }
+  return { stores, module, reset, effectsAtCamera }
 })
 
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/ecs.js', () => ecs.module)
@@ -143,10 +156,9 @@ describe('when the page opens the passport avatar', () => {
     expect([camera.width, camera.height]).toEqual([514, 960])
   })
 
-  it('should ask for no image effects on its camera, set with the camera', () => {
+  it('should ask for no image effects on its camera, set before the camera is', () => {
     s.open(1)
-    const [[camera]] = s.cameras()
-    expect(ecs.stores.get('PostProcessing')!.get(camera)).toEqual({ tonemapping: 1 })
+    expect(ecs.effectsAtCamera).toEqual([{ tonemapping: 1 }])
   })
 
   it('should tell the page it is ready once the engine has loaded it and its parts are drawn, and wave', () => {

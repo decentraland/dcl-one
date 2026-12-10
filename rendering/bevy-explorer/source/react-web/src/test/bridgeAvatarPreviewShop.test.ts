@@ -46,8 +46,21 @@ const ecs = vi.hoisted(() => {
     Tonemapping: { TONEMAP_DEFAULT: 0, TONEMAP_NONE: 1, TONEMAP_ACES: 2 },
     Transform: component('Transform')
   }
-  const reset = (): void => stores.forEach((s) => s.clear())
-  return { stores, module, reset }
+  // what each camera carried as PostProcessing when its TextureCamera was created
+  const effectsAtCamera: unknown[] = []
+  const camera = module.TextureCamera
+  module.TextureCamera = {
+    ...camera,
+    create: (e: number, value?: Record_) => {
+      effectsAtCamera.push(stores.get('PostProcessing')!.get(e))
+      return camera.create(e, value)
+    }
+  }
+  const reset = (): void => {
+    stores.forEach((s) => s.clear())
+    effectsAtCamera.length = 0
+  }
+  return { stores, module, reset, effectsAtCamera }
 })
 
 vi.mock('../../bridge-scene/node_modules/@dcl/sdk/ecs.js', () => ecs.module)
@@ -746,15 +759,14 @@ describe("the outfit pictures' queues", () => {
     expect(offScreen()).toHaveLength(2)
   })
 
-  it('asks for no image effects on the preview camera and on a picture camera, set with each camera', async () => {
+  it('asks for no image effects on the preview camera and on a picture camera, set before each camera is', async () => {
     const { captureAvatarThumbnail, frames } = await openBackpack()
-    const effects = (): unknown[] => [...ecs.stores.get('TextureCamera')!.keys()].map((camera) => ecs.stores.get('PostProcessing')!.get(camera))
-    const shown = effects().length
+    const shown = ecs.effectsAtCamera.length
     expect(shown).toBeGreaterThan(0)
-    expect(effects()).toEqual(Array(shown).fill({ tonemapping: 1 }))
+    expect(ecs.effectsAtCamera).toEqual(Array(shown).fill({ tonemapping: 1 }))
 
     void captureAvatarThumbnail()
     await frames(2)
-    expect(effects()).toEqual(Array(shown + 1).fill({ tonemapping: 1 }))
+    expect(ecs.effectsAtCamera).toEqual(Array(shown + 1).fill({ tonemapping: 1 }))
   })
 })
