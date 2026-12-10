@@ -5,7 +5,7 @@
 // read a page at a time (Announcements.tsx).
 
 import { useEffect, useState } from 'react'
-import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, Pencil, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type TabItem } from '../../design'
+import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Pencil, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -45,7 +45,7 @@ import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
 import { Mark } from '../../design/Glyphs'
-import { Button, EmptyState, MaskIcon, SwapLabel, Switch } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, SwapLabel } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -477,7 +477,6 @@ export function CommunityModal({
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('announcements')
   const [coverFailed, setCoverFailed] = useState(false)
-  const [menuOpen, setMenuOpen] = useState(false)
   // the places being deleted: their delete waits for the card's places (or an error) to come back
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set())
   // the members acted on: their menu waits for the card's members (or an error) to come back
@@ -578,7 +577,6 @@ export function CommunityModal({
   }
   // unity-explorer's confirmation, with the community's picture
   const confirmDelete = (): void => {
-    setMenuOpen(false)
     void showConfirm({
       title: `Are you sure you want to delete [${community.name}] Community?`,
       body: showCover ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
@@ -607,14 +605,37 @@ export function CommunityModal({
       () => showToast(LINK_COPIED),
       () => undefined
     )
-    setMenuOpen(false)
   }
   // leaving is asked first, from the Joined button and from the menu; the card stays
   const askLeave = (): void => {
-    setMenuOpen(false)
     void confirmLeave(community).then((yes) => {
       if (yes) onLeave(community.id)
     })
+  }
+  // The menu: the Notifications toggle for a member, Copy Link for everyone, Leave Community for a
+  // moderator (a member leaves from Joined) and Delete Community for the owner, who cannot leave.
+  const menuItems = (close: () => void): ContextMenuItem[] => {
+    const then = (run: () => void) => (): void => {
+      close()
+      run()
+    }
+    const items: ContextMenuItem[] = []
+    if (member && onNotifications != null) {
+      items.push(
+        {
+          kind: 'toggle',
+          label: 'Notifications',
+          checked: notifications?.subscribed !== false,
+          disabled: notifications == null || notifications.subscribed == null || notifications.busy,
+          onChange: onNotifications
+        },
+        { kind: 'separator' }
+      )
+    }
+    items.push({ label: 'Copy Link', onClick: then(copyLink) })
+    if (community.role === 'moderator') items.push({ kind: 'separator' }, { label: 'Leave Community', onClick: then(askLeave) })
+    if (community.role === 'owner' && onDelete != null) items.push({ kind: 'separator' }, { label: 'Delete Community', danger: true, onClick: then(confirmDelete) })
+    return items
   }
   // a private community shows its profile to members only
   const allowed = !isPrivate || member
@@ -644,7 +665,7 @@ export function CommunityModal({
                   <span className={styles.bar}>|</span>
                 </>
               )}
-              <button type="button" className={styles.membersCount} onClick={() => setTab('members')}><b>{compact(community.membersCount)}</b> Members</button>
+              <Button variant="inline" onClick={() => setTab('members')}><b>{compact(community.membersCount)}</b> Members</Button>
             </div>
             {community.description && <p className={styles.desc}>{community.description}</p>}
             {error && <p className={styles.error} role="alert">{error}</p>}
@@ -652,10 +673,10 @@ export function CommunityModal({
           <div className={styles.headActions}>
             {/* chat, edit, the membership button, the invite's answers, the menu */}
             {member && inWorld && (
-              <button type="button" className={styles.iconBtn} aria-label="Open chat" onClick={onOpenChat}><ChatIcon /></button>
+              <ControlButton variant="solid" size="lg" aria-label="Open chat" aria-pressed={undefined} onClick={onOpenChat}><ChatIcon /></ControlButton>
             )}
             {(community.role === 'owner' || community.role === 'moderator') && onEdit != null && (
-              <button type="button" className={styles.iconBtn} aria-label="Edit Community" onClick={onEdit}><Pencil size={16} /></button>
+              <ControlButton variant="solid" size="lg" aria-label="Edit Community" aria-pressed={undefined} onClick={onEdit}><Pencil size={16} /></ControlButton>
             )}
             {inviteId != null ? null : community.role === 'member' ? (
               <Button appearance="hud" size="sm" variant="ghost" aria-label="Joined, Leave" onClick={askLeave}>
@@ -690,45 +711,7 @@ export function CommunityModal({
                 <Button appearance="hud" size="sm" onClick={() => onAcceptInvite?.(community.id, inviteId)}>ACCEPT INVITE</Button>
               </>
             )}
-            <div className={styles.kebabWrap}>
-              <button type="button" className={styles.kebab} aria-label="More" data-ui-sound="menu" onClick={() => setMenuOpen((o) => !o)}><Mark name="kebab" /></button>
-              {menuOpen && (
-                <div className={styles.menu}>
-                  {member && onNotifications != null && (
-                    <>
-                      <div className={styles.menuToggle}>
-                        <Switch
-                          appearance="hud"
-                          size="sm"
-                          label="Notifications"
-                          checked={notifications?.subscribed !== false}
-                          disabled={notifications == null || notifications.subscribed == null || notifications.busy}
-                          onCheckedChange={onNotifications}
-                        />
-                      </div>
-                      <hr className={styles.menuRule} />
-                    </>
-                  )}
-                  <button type="button" className={styles.menuItem} onClick={copyLink}>Copy Link</button>
-                  {/* a member leaves from Joined, a moderator from here, and an owner
-                      cannot leave their community, only delete it */}
-                  {community.role === 'moderator' && (
-                    <>
-                      <hr className={styles.menuRule} />
-                      <button type="button" className={styles.menuItem} onClick={askLeave}>Leave Community</button>
-                    </>
-                  )}
-                  {community.role === 'owner' && onDelete != null && (
-                    <>
-                      <hr className={styles.menuRule} />
-                      <button type="button" className={`${styles.menuItem} ${styles.menuDanger}`} onClick={confirmDelete}>
-                        Delete Community
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+            <KebabMenu label="More" items={menuItems} />
           </div>
         </header>
 

@@ -469,7 +469,8 @@ export interface CommunitiesState {
   notifications: { id: string; subscribed: boolean | null; busy: boolean } | null
   /** Read it (a member's card opening). */
   loadNotifications: (id: string) => void
-  /** Receive a community's notifications or stop. A failure is toasted and the value stays. */
+  /** Receive a community's notifications or stop. The value shows at once; a failure is toasted
+   *  and puts the old one back. */
   setNotifications: (id: string, subscribed: boolean) => void
   /** Per-community detail (members/posts/places/events) for the open modal. */
   detail: CommunityDetailMessage | null
@@ -4810,7 +4811,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ kind: 'getCommunityNotifications', id })
   }, [])
   const setCommunityNotificationsFor = useCallback((id: string, subscribed: boolean) => {
-    setCommunityNotifications((prev) => (prev?.id === id ? { ...prev, busy: true } : { id, subscribed: null, busy: true }))
+    // shown at once: the answer carries the value that holds, the old one when the switch failed
+    setCommunityNotifications({ id, subscribed, busy: true })
     driverRef.current?.send({ kind: 'setCommunityNotifications', id, subscribed })
   }, [])
   const loadCommunityInvites = useCallback(() => {

@@ -114,7 +114,7 @@ describe('communities domain', () => {
     expect(h.session().communities.notifications).toEqual({ id: 'c1', subscribed: true, busy: false })
     act(() => h.session().communities.setNotifications('c1', false))
     expect(h.driver.sent).toContainEqual({ kind: 'setCommunityNotifications', id: 'c1', subscribed: false })
-    expect(h.session().communities.notifications).toEqual({ id: 'c1', subscribed: true, busy: true })
+    expect(h.session().communities.notifications).toEqual({ id: 'c1', subscribed: false, busy: true })
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'unsubscribeNotifications', message: 'HTTP 500' }))
     act(() => h.driver.emit({ kind: 'communityNotifications', id: 'c1', subscribed: true }))
     expect(await screen.findByText('There was an error unsubscribing notifications for this community. Please try again.')).toBeInTheDocument()

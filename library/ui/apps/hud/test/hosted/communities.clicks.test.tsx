@@ -328,10 +328,9 @@ describe('community modal clicks', () => {
   ] as const)('the menu of a community the user is %s in', async (role, items) => {
     renderModal(community({ role }), { onDelete: vi.fn(), onNotifications: vi.fn(), notifications: { subscribed: true, busy: false } })
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    const menu = within(screen.getByRole('button', { name: 'Copy Link' }).parentElement!)
-    const shown = [...menu.queryAllByRole('switch').map(() => 'Notifications'), ...menu.getAllByRole('button').map((b) => b.textContent ?? '')]
-    expect(menu.queryByRole('switch', { name: 'Notifications' }) != null).toBe(items[0] === 'Notifications')
-    expect(shown).toEqual(items)
+    const rows = [...screen.getByRole('menu', { name: 'More' }).querySelectorAll('[role^="menuitem"]')]
+    expect(rows.map((row) => row.getAttribute('aria-label') ?? row.textContent)).toEqual(items)
+    expect(rows[0].getAttribute('role')).toBe(items[0] === 'Notifications' ? 'menuitemcheckbox' : 'menuitem')
   })
 
   it('owners and moderators have no Joined button', () => {
@@ -345,7 +344,7 @@ describe('community modal clicks', () => {
   it('a moderator leaves from the menu, asked first', async () => {
     const s = renderModal(community({ role: 'moderator' }))
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Leave Community' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Leave Community' }))
     await userEvent.click(await screen.findByRole('button', { name: 'YES' }))
     expect(s.onLeave).toHaveBeenCalledWith('c1')
     expect(s.onClose).not.toHaveBeenCalled()
@@ -355,15 +354,18 @@ describe('community modal clicks', () => {
     const onNotifications = vi.fn()
     const s = renderModal(community({ role: 'member' }), { onNotifications, notifications: { subscribed: null, busy: false } })
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    expect(screen.getByRole('switch', { name: 'Notifications' })).toBeDisabled()
+    const toggle = (): HTMLElement => screen.getByRole('menuitemcheckbox', { name: 'Notifications' })
+    expect(toggle()).toHaveAttribute('aria-disabled', 'true')
     s.rerender({ notifications: { subscribed: false, busy: false } })
-    const toggle = screen.getByRole('switch', { name: 'Notifications' })
-    expect(toggle).toBeEnabled()
-    expect(toggle).not.toBeChecked()
-    await userEvent.click(toggle)
+    expect(toggle()).not.toHaveAttribute('aria-disabled')
+    expect(toggle()).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(toggle())
     expect(onNotifications).toHaveBeenCalledWith(true)
-    s.rerender({ notifications: { subscribed: false, busy: true } })
-    expect(screen.getByRole('switch', { name: 'Notifications' })).toBeDisabled()
+    s.rerender({ notifications: { subscribed: true, busy: true } })
+    expect(toggle()).toHaveAttribute('aria-disabled', 'true')
+    // the switch failed: the value it had comes back
+    s.rerender({ notifications: { subscribed: false, busy: false } })
+    expect(toggle()).toHaveAttribute('aria-checked', 'false')
   })
 
   it('Copy Link copies the community page with its utm fields and says so', async () => {
@@ -372,7 +374,7 @@ describe('community modal clicks', () => {
     render(<ToastHost />)
     renderModal(community({ id: 'c 1' }))
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Copy Link' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Copy Link' }))
     expect(writeText).toHaveBeenCalledTimes(1)
     const url = new URL(writeText.mock.calls[0][0] as string)
     expect(url.pathname).toBe('/social/communities/c%201')
@@ -1053,15 +1055,15 @@ describe('community delete', () => {
     const onDelete = vi.fn()
     const { rerender } = render(<CommunityModal community={community({ role: 'moderator' })} detail={null} onDelete={onDelete} {...spies()} />)
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    expect(screen.queryByRole('button', { name: 'Delete Community' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Delete Community' })).toBeNull()
     rerender(<CommunityModal community={community({ role: 'owner' })} detail={null} onDelete={onDelete} {...spies()} />)
-    expect(screen.getByRole('button', { name: 'Delete Community' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Delete Community' })).toBeInTheDocument()
   })
 
   it('does not offer the owner Leave community', async () => {
     render(<CommunityModal community={community({ role: 'owner' })} detail={null} {...spies()} />)
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    expect(screen.queryByRole('button', { name: 'Leave community' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Leave Community' })).toBeNull()
   })
 
   it('asks first, and deletes only on CONTINUE', async () => {
@@ -1073,13 +1075,13 @@ describe('community delete', () => {
       </>
     )
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Delete Community' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete Community' }))
     expect(screen.getByText('Are you sure you want to delete [Builders] Community?')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
     expect(onDelete).not.toHaveBeenCalled()
 
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Delete Community' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete Community' }))
     await userEvent.click(screen.getByRole('button', { name: 'CONTINUE' }))
     expect(onDelete).toHaveBeenCalledWith('c7')
   })

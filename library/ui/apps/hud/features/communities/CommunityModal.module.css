@@ -97,27 +97,8 @@
   gap: 10px;
   margin-top: 6px;
 }
-.iconBtn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 38px;
-  height: 38px;
-  border: none;
-  border-radius: 10px;
-  background: var(--white-10);
-  color: var(--text);
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) ease,
-    transform 0.16s var(--ease-spring, ease);
-}
-.iconBtn:hover {
-  background: var(--fill-5);
-  transform: scale(1.08);
-}
 /* the header's Join / Request to Join / Leave: an outlined button */
-.headActions > button:not(.iconBtn):not(.kebab) {
+.headActions > button[data-size='sm'] {
   min-width: 130px;
   height: 40px;
   padding: 0 16px;
@@ -128,23 +109,6 @@
   font-size: 14px;
   font-weight: 700;
   text-transform: uppercase;
-}
-.kebab {
-  width: 40px;
-  height: 40px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--text);
-  font-size: 22px;
-  cursor: pointer;
-  transition:
-    background-color var(--dur-fast) ease,
-    transform 0.16s var(--ease-spring, ease);
-}
-.kebab:hover {
-  background: var(--fill-5);
-  transform: scale(1.08);
 }
 
 .tabs {
@@ -238,74 +202,6 @@
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.04em;
-}
-
-/* ⋮ context menu (copy link / leave). */
-.kebabWrap {
-  position: relative;
-}
-.menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 5;
-  min-width: 170px;
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  border-radius: 12px;
-  background: #241338;
-  border: 1px solid var(--white-10);
-  box-shadow: var(--shadow-panel);
-  transform-origin: top right;
-  animation: menuPop 0.16s var(--ease-spring, ease);
-}
-@keyframes menuPop {
-  from {
-    opacity: 0;
-    transform: scale(0.9);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-.menuItem {
-  padding: 9px 12px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--dur-fast) ease;
-}
-.menuItem:hover {
-  background: var(--white-10);
-}
-.menuDanger {
-  color: #ff6b6b;
-}
-/* the Notifications toggle: its label, then the switch at the menu's right edge */
-.menuToggle {
-  padding: 9px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-.menuToggle label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.menuRule {
-  margin: 6px 0;
-  border: none;
-  border-top: 1px solid var(--white-10);
 }
 
 /* Places. */
@@ -477,18 +373,6 @@
   padding: 46px 20px 0;
   background: rgba(0, 0, 0, 0.18);
   border-left: 1px solid var(--white-10);
-}
-/* the members count: text that opens the Members tab */
-.membersCount {
-  padding: 0;
-  border: none;
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.membersCount:hover {
-  text-decoration: underline;
 }
 /* Voice Stream, above the events */
 .stream {

@@ -16539,11 +16539,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.module.css",
-      "sha256": "81a4cc3ac65e7ace54810c4465b95ade05f8e9f0a81cec0cd598b1a5bfd74c13"
+      "sha256": "aaccba947a22bb6f96d96cc225b29604e80c0f389aa8984e152f809ad04fdf77"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
-      "sha256": "b7d1b720c150fca6f1e8fd8d663abd6d671cca638cf53c7aa24bc721e7317caa"
+      "sha256": "ccc3a1bdad485b9b3a8e34b95faaa362541ab13fedf349fc2963e022aead81bc"
     },
     {
       "path": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
@@ -17491,7 +17491,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "52652f0d8040ae2033d086a2c304dc7bd8758d9bccec128e852d2439491af9a0"
+      "sha256": "b33ba7890ca2172744315cd40dbe84f4366624e6d7e4547e7dc93368fe6daaaf"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18091,7 +18091,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "2a5c1a8bf8b5c6139c6409ae6b35eb428f35b0787d15fd3b5edcd2dd308252de"
+      "sha256": "3cb103dac21ac50694e37dc655f32038e1bd35ed6e41a3efad76a6e8c5a229bb"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
@@ -18103,7 +18103,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.test.tsx",
-      "sha256": "91bbc81d2ba862ffd57cf3c6b5f2f019d2e317dc493767a295901c482e762012"
+      "sha256": "aeb26a94e2125c047242e43ace2fe1bab32ad16dcd458bd6d97aea699a0e0bdb"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.render.test.tsx",
