@@ -56,6 +56,7 @@ function WeeklyRituals({ title, cards, labels, onCardClick }: WeeklyRitualsProps
           getKey={(card) => card.id}
           labelledBy={titleId}
           labels={labels}
+          pagination="dots"
           slideClassName={styles.slide}
           renderSlide={(card, peek) => (
             // Every slide is a link, as source's card; the Carousel keeps the peeks inert.

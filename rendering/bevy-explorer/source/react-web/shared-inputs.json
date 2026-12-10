@@ -20538,7 +20538,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.tsx",
-      "sha256": "06c9821a184d8d3d03275e6d4b166eeb5e02ee80dfaff333fcf5a92c9cf10756"
+      "sha256": "fc55e014e94c10598d89aa87e7afc284fc300b0764673c81a5bd63f016c9da20"
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.module.css",
@@ -20794,11 +20794,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "490edf3beb9a1b029b536498c7942b655468c8d0f701ab721d08fc6f968e70ae"
+      "sha256": "58cca90bbcb883a29fec9381ce39459520fd61286a8e12d41a7bb7aad54ea583"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "83981b5b7f45f77a3314eda6d02e403689dda82a6db485db1c25e7c17e9ba722"
+      "sha256": "756648fb79b7f529f212f269feb147020cfbfc67bc99b6ef20fe3f468a0e29a8"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -78015,6 +78015,21 @@
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/components/PagedRail/PagedRail.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "test:runtime"
     },
     {
