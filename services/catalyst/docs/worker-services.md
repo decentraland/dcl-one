@@ -37,8 +37,8 @@ evidence the pull request states for it (the implementer gives it per rule), and
 only where a rule has none or the evidence does not show its Pass. Where a Pass names a test, open
 the test's body and confirm it asserts the claim (11.1). Each rule gets **pass**, **gap**,
 **unverified** (with the smallest observation that would settle it) or **not applicable**. A figure
-or proof that needs the running worker, a deployment or production-size data (1.2, 1.3, 2.4, 6.2,
-9.2, 9.3, 10.1, 10.2, 13.1) is unverified until observed, naming the run that will give it, and a gap
+or proof that needs the running worker, a deployment or production-size data (1.2, 2.4, 6.2, 9.2,
+9.3, 10.1, 10.2, 13.1) is unverified until observed, naming the run that will give it, and a gap
 only when no such run is planned. Report each
 gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
 rule with its observation; then one line of the rule numbers that pass and one of those not
@@ -62,7 +62,8 @@ to the user, who decides; an unresolved gap is not approval.
   time-bounded backfill command. **Pass:** tests: a sync into a database with no recent presence
   queues nothing, and a first sync with a worker present queues only work this node owns; under the
   mirror posture, the decision record gives the measured share of work syncing queues and what is
-  processed. *Example (the presence gate only):* the trigger function `social.profile_deployed`.
+  processed; when rows predate the worker, a test runs the backfill twice and finds no second job, and
+  it stops at its time bound. *Example (the presence gate only):* the trigger function `social.profile_deployed`.
 - **1.3 Register the structure in the same change.** Register and measure a trigger into another
   area's function as `DATABASE.md` *Triggers across areas* says, on the heaviest real writer too (a
   sync flush). Classify in `services/catalyst/storage/src/gc.rs` each new text, JSON or array column
