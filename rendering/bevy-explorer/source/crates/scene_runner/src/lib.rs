@@ -611,20 +611,34 @@ fn run_scene_loop(world: &mut World) {
             }
         }
     }
-    if common::latency_probe::is_enabled() {
+    let fence = common::latency_probe::is_enabled().then(|| {
         let frame = world
             .get_resource::<FrameCount>()
             .map_or(0, |frame| frame.0);
+        let moving_owner = world.resource::<SceneUpdates>().moving_controller;
         common::latency_probe::mark_detail(
             "ReadyStopLoopExit",
             frame,
             0,
             [0.0; 3],
-            serde_json::json!({"deadline_ms": common::latency_probe::stamp_at(target_end_time)}),
+            serde_json::json!({
+                "deadline_ms": common::latency_probe::stamp_at(target_end_time),
+                "movingOwner": moving_owner.map(|id| id.to_bits().to_string()),
+            }),
         );
-    }
+        (frame, Instant::now())
+    });
     late_movement_stop::run(world, &mut schedule);
     let loop_end_time = Instant::now();
+    if let Some((frame, started)) = fence {
+        common::latency_probe::mark_detail(
+            "ReadyStopFence",
+            frame,
+            0,
+            [0.0; 3],
+            serde_json::json!({"elapsed_ms": (loop_end_time - started).as_secs_f64() * 1000.0}),
+        );
+    }
     let eligible_scene_jobs_left_count = world.resource::<SceneUpdates>().eligible_jobs as u32;
 
     world.resource_mut::<SceneLoopSchedule>().schedule = schedule;
@@ -2311,6 +2325,9 @@ fn receive_scene_updates(
                                             "root": root.to_bits().to_string(), "generation": context.start_tick,
                                             "runtime": runtime.0, "timestamp": timestamp, "fresh": timestamp > previous,
                                             "late": late_stop.applying().is_some(),
+                                            "lwwComponents": crdt.lww.len(), "goComponents": crdt.go.len(),
+                                            "movementWrites": crdt.lww.get(&SceneComponentId::AVATAR_MOVEMENT).map_or(0, |writes| writes.last_write.len()),
+                                            "born": census.born.len(), "died": census.died.len(), "rpc": rpc_calls.len(),
                                         }),
                                     );
                                 }
