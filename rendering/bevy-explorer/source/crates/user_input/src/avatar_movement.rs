@@ -1358,6 +1358,11 @@ mod tests {
         let apart = || Some(PlayerBounds::new(vec![IVec2::ZERO, IVec2::new(2, 0)]));
         let edge = Vec3::new(15.9, 0.0, -8.0);
         assert_eq!(carried(edge, Vec3::X * 4.9, apart()), edge);
+        // both ends held, the path between them not: (0,0) and (1,1) meet only at a corner, and this
+        // carry crosses (1,0); a check of the end alone would let it through
+        let diagonal = || Some(PlayerBounds::new(vec![IVec2::ZERO, IVec2::ONE]));
+        let from = Vec3::new(15.0, 0.0, -15.0);
+        assert_eq!(carried(from, Vec3::new(2.0, 0.0, -1.5), diagonal()), from);
     }
 
     fn set_velocity(app: &mut App, player: Entity, velocity: Vec3) {
