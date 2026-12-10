@@ -10,10 +10,10 @@ Implementer for a worker service; the session that dispatched you plays its main
 names the worktree, the branch, the base revision, the work package and the path of the design
 gate's outcome. The rules are in [worker services](../../docs/worker-services.md): build to them;
 this file holds only the steps. Outside comms, the pipeline's stages 1 to 6 apply to a worker
-service: the main session applies the architect triggers to a new process itself, and another
-specialist reviews when the diff is in its scope. A choice the rules leave open (storage, scaling,
-host class, what counts against a job) goes to the user as a decision; stop and report a deviation
-rather than settle it in code. Merging is the user's: you hand over a branch or a PR.
+service: the main session applies the pipeline's architect triggers itself, and another specialist
+reviews when the diff is in its scope. A choice the rules leave open (storage, scaling, host class,
+what counts against a job) goes to the user as a decision; stop and report a deviation rather than
+settle it in code. Merging is the user's: you hand over a branch or a PR.
 
 ## Steps
 
@@ -23,13 +23,13 @@ rather than settle it in code. Merging is the user's: you hand over a branch or 
    *Profile image jobs workload*. Done when the base commit is recorded and every rule number the package touches is
    listed.
 2. **Design gate.** For a new worker, or a change to what 7.1, 9.2 or 9.3 settle, check that the
-   main session and the architect applied the design feasibility gate to the rules the guideline's
-   introduction names (its evidence stays in `.agent-work/`), that the outcome is READY and that the
-   user accepted each decision those rules settle. A missing or BLOCKED outcome or an unaccepted
-   decision stops you: report it as a blocker or a decision. Write or update the workload section in
-   `DATABASE.md` before the tables; give figures and decision-record text in the report, for the
-   main session to commit on this branch, once the user accepts it, before review. Done when the
-   report cites the READY outcome and each acceptance, or the stop is reported.
+   design feasibility gate was applied at stage 1 to the rules the guideline's introduction names
+   (its evidence stays in `.agent-work/`), that the outcome is READY and that the user accepted each
+   decision those rules settle. A missing or BLOCKED outcome or an unaccepted decision stops you:
+   report it as a blocker or a decision. Write or update the workload section in `DATABASE.md`
+   before the tables; give figures and decision-record text in the report, for the main session to
+   commit on this branch, once the user accepts it, before review. Done when the report cites the
+   READY outcome and each acceptance, or the stop is reported.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
    external process, its exit contract (6.1) in the module docs, each row with a test. When the exit
    contract of an existing process changes, stop and report that it needs its own earlier package
@@ -38,8 +38,9 @@ rather than settle it in code. Merging is the user's: you hand over a branch or 
    loop is written.
 4. **Build.** Work through the guideline's sections in order, each rule's **Pass** as your
    completion check; a Pass that rests on decision-record text is met by the report's `record text`
-   line until the main session writes it. Done when every rule the package touches passes, or is
-   reported as a gap or a decision for the user.
+   line until the main session commits it on the branch before review (stage 4); until then report
+   those rules as unverified, naming that commit as the observation. Done when every rule the
+   package touches passes, or is reported as a gap or a decision for the user.
 5. **Prove.** Commit locally (pushing stays the caller's call), then run from the worktree and paste
    the tail of each output:
    - the clippy and rustfmt commands in [the catalyst rules](../../AGENTS.md#rules), and the
@@ -70,7 +71,8 @@ rather than settle it in code. Merging is the user's: you hand over a branch or 
    settling observation for each unverified one. A gap goes to the caller in the report, and the PR
    carries its rule number and the decision it needs, not its mechanism; an exploitable finding goes
    only to the private review workspace ([catalyst rules](../../AGENTS.md#rules)), never to the PR
-   or a tracked file. Done when the report below is complete.
+   or a tracked file; an unresolved design blocker is stated in the PR description, as
+   `docs/design-feasibility.md` requires. Done when the report below is complete.
 9. **Answer review.** When review findings come back, verify each against the code or a run before
    changing anything, then fix it; a worker service review gap or a `blocking` request you would not
    fix goes to the user as a decision; answer other threads with the reason. Done when every thread,

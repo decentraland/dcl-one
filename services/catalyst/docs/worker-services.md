@@ -46,7 +46,7 @@ then one line of the rule numbers that pass and one of those not applicable. Kee
 findings in the private review workspace, never in tracked files
 ([catalyst rules](../AGENTS.md#rules)).
 The review passes when no rule is a gap and every unverified rule is reported to the user. A gap goes
-to the user, who decides; an unresolved gap is not approval.
+to the user, who decides; an unresolved gap is open, not accepted.
 
 ## 1. Feed and job table
 
@@ -103,13 +103,14 @@ to the user, who decides; an unresolved gap is not approval.
 - **3.1 Charge attempts to the job alone.** List every way a claimed job can end and classify each
   failure by its cause. A failure the input causes (refused, too large, wrong format) counts. A crash
   or panic counts when the job ran alone, since it cannot be told from its input (so a host too small
-  for one job fails its jobs; a shared run is 3.2's). A process that cannot start is uncounted, and the
-  worker claims nothing for a while and reports not ready: the next jobs would meet the same host. An
-  outage of a shared dependency (network, store, database, peers) is uncounted, waits on its own
-  capped backoff and counts only after a bounded run of them in a row. A stop is uncounted and due at
-  once; a lost lease writes nothing and is logged as lost. So a short outage fails no job, and a job
-  that can never pass still ends. **Pass:** the table is in the module doc with a row for each ending
-  named here, one test per row at the production attempt limit.
+  for one job fails its jobs; a shared run is 3.2's). A process that cannot start is uncounted, and
+  the worker claims nothing for a while and reports not ready: the next jobs would meet the same
+  host. An outage of a shared dependency (network, store, peers) is uncounted, waits on its own
+  capped backoff and counts only after a bounded run of them in a row; a database that is down is
+  uncounted too and reports not ready, since the count is written there. A stop is uncounted and due
+  at once; a lost lease writes nothing and is logged as lost. So a short outage fails no job, and a
+  job that can never pass still ends. **Pass:** the table is in the module doc with a row for each
+  ending named here, one test per row at the production attempt limit.
 - **3.2 Fail one job, not its batch.** Each claimed job ends closed, failed or returned by its own
   statement. Retry each entry of a failed shared run alone, uncounted, and count failures only on a job
   run alone, so a bad input blames no neighbour and one that keeps crashing still ends `failed`.
@@ -138,11 +139,11 @@ to the user, who decides; an unresolved gap is not approval.
 
 ## 5. Worker loop, stop and health
 
-- **5.1 Stop within the platform's grace.** On the stop signal claim nothing more (the wait prefers the
-  stop; every database wait before the give-back races cancellation), let the run finish for a grace,
-  then end it and give its jobs back by token, uncounted and due at once, in one step with a bound of
-  its own that cancellation does not cut. **Pass:** the total from the
-  signal, database waits included, fits the termination grace the deployment docs state; a test stops a
+- **5.1 Stop within the platform's grace.** On the stop signal claim nothing more (the wait prefers
+  the stop; every database wait before the give-back is bounded or races cancellation), let the run
+  finish for a grace, then end it and give its jobs back by token, uncounted and due at once, in one
+  step with a bound of its own that cancellation does not cut. **Pass:** the total from the signal,
+  database waits included, fits the termination grace the deployment docs state; a test stops a
   worker mid-run, with the database slow, and finds its jobs queued uncounted.
 - **5.2 One health endpoint, set where the dependency is reached.** Answer one `/health` on the worker's
   listener ([one health endpoint per process](../../../docs/adr/2026-11-24-serve-readiness.md#one-health-endpoint-per-process)),
@@ -322,8 +323,8 @@ to the user, who decides; an unresolved gap is not approval.
   and every place that states a behaviour changes in the same commit. **Pass:** each such sentence maps
   to a code path or a measurement at the shipped defaults.
 - **14.2 Two gates.** Approval and the exact head's required checks are separate gates
-  ([PR merge verification](../../../docs/pr-merge-verification.md)). Keep stacked branches short. Ask
-  for a whole-diff review once code, image and workflows are in, and after a large base merge: a review
-  of the newest commit misses older defects. **Pass:** the whole-diff review names its head and
-  stacked branches are short; the merge candidate's verification (checks added on the target since the
-  branch was cut included) is the merge step's, not the review's.
+  ([PR merge verification](../../../docs/pr-merge-verification.md)). Keep stacked branches short.
+  Ask for a whole-diff review once code, image and workflows are in, and after a large base merge: a
+  review of the newest commit misses older defects. **Pass:** the whole-diff review names its head; the merge
+  candidate's verification (checks added on the target since the branch was cut included) is the
+  merge step's, not the review's.
