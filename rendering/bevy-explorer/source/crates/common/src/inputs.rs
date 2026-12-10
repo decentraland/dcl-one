@@ -602,7 +602,8 @@ impl Default for InputMap {
                     )],
                 ),
                 // the digits 1 to 4 are shared with IaAction3 to IaAction6: a quick emote plays
-                // only while the emotes wheel is open, and scene actions are muted while it is
+                // only while the emotes wheel is open, and scenes get neither the press nor the
+                // release of a key pressed while it is (`InputManager::scene_edges`)
                 (
                     Action::System(SystemAction::QuickEmote0),
                     vec![

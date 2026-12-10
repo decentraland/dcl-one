@@ -14,6 +14,7 @@ import styles from './EmotesWheel.module.css'
 import { MaskIcon } from '@dcl/one-ui'
 
 const CENTER = 257 // wheel viewport is 514×514 (then HUD-scaled)
+// The centre button's size (`.center` in the stylesheet) follows these two.
 const RADIUS = 182 // centre → slot centre
 const CARD_W = 134
 

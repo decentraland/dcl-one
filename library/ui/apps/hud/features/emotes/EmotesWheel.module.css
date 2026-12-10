@@ -46,12 +46,16 @@
 /* The centre is one button over the whole hole, up to the cards' inner edge, and above a grown
    card's box. Its label keeps the place it has on the plate: EMOTES sits just above the wheel's
    centre, Customise just below it and the hint under that; the hovered emote's name goes above
-   the title. */
+   the title. The label's box is wider than the circle at its top and bottom, and a long name
+   grows it upward over the cards, so the label takes no pointer: the circle is the button, and
+   a click beyond it is the card's. */
 .center {
   position: absolute;
   left: 50%;
   top: 50%;
   z-index: 3;
+  /* 8px inside the cards' inner edge, which is RADIUS less half a card's height from the centre
+     (182 - 62 = 120px, EmotesWheel.tsx; 117.7px for a grown card): it changes with them. */
   width: 224px;
   height: 224px;
   padding: 0;
@@ -79,6 +83,7 @@
   display: block;
   width: 200px;
   text-align: center;
+  pointer-events: none;
 }
 .hoverName {
   position: absolute;

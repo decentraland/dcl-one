@@ -1691,7 +1691,8 @@ impl AppConfig {
                 // a quick emote still on its numpad default takes the digit too, unless an
                 // action that does not share the digit by default holds it; otherwise one
                 // press would fire both. The scene actions on the digits 1 to 4 share them:
-                // a quick emote plays only while the emotes wheel mutes scene actions
+                // a quick emote plays only while the emotes wheel is open, and scenes get
+                // neither edge of a key pressed while it is
                 let digit_taken = self.inputs.0.iter().any(|(action, bindings)| {
                     *action != emote
                         && bindings.contains(&digit)

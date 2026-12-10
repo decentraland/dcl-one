@@ -1119,8 +1119,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the wheel shows for that moment. A slot's number is the engine's quick emote, bound by default
   to the numpad key and the top-row digit and rebindable like any action, where unity-explorer
   fixes the digits. The digits 1 to 4 are also scene actions 3 to 6: a quick emote plays only
-  while the wheel is open, and the open wheel mutes scene actions, so Settings shows no conflict
-  for that pair. The wheel's centre button covers the whole hole and lightens under the pointer,
+  while the wheel is open, and a scene gets neither the press nor the release of a key pressed
+  on the open wheel, so Settings shows no conflict for those four default pairs. A quick emote
+  on any other scene action's input is marked as a conflict, and a saved table whose digit the
+  player gave to another action keeps it. The wheel's centre button covers the whole hole and lightens under the pointer,
   with no highlight sound, where unity-explorer's is smaller and shows nothing, and a slot that
   holds no emote neither highlights nor sounds, where unity-explorer's does.
 - **The gift tile's corner glyph is the generic one.** The shell's "Preparing Gift for" tile shows

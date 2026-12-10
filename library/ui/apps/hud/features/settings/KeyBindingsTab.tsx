@@ -215,12 +215,18 @@ export function applyCapture(
 // other actions is intentional — e.g. the wheel defaults deliberately overlap camera zoom.
 const isScrollAction = (a: ActionWire): boolean => 'System' in a && a.System.startsWith('Scroll')
 
-// A quick emote is a context action too: it plays only while the emotes wheel is open, and the
-// open wheel mutes scene actions, so a quick emote and a scene action on one input never both
-// act (the defaults share the digits 1 to 4 with Action 3 to 6). Two system actions still do.
-const isQuickEmote = (a: ActionWire): boolean => 'System' in a && /^QuickEmote\d$/.test(a.System)
-const sharedOnPurpose = (a: ActionWire, b: ActionWire): boolean =>
-  (isQuickEmote(a) && 'Scene' in b) || (isQuickEmote(b) && 'Scene' in a)
+// The defaults put Quick Emote 1 to 4 on the digits that Action 3 to 6 hold. A quick emote plays
+// only while the emotes wheel is open, and scenes get neither the press nor the release of a key
+// pressed there, so that pair never both act and raises no warning. Only the default pairs are
+// let through, the line the engine draws when it gives a saved table the digits
+// (`AppConfig::migrate_inputs`): a quick emote on any other scene action's input is marked.
+const sharesByDefault = (emote: ActionWire, scene: ActionWire, input: InputIdentifierWire): boolean => {
+  if (!('System' in emote) || !('Scene' in scene)) return false
+  const slot = /^QuickEmote([1-4])$/.exec(emote.System)?.[1]
+  return slot != null && input === `Digit${slot}` && scene.Scene === `IaAction${Number(slot) + 2}`
+}
+const sharedOnPurpose = (a: ActionWire, b: ActionWire, input: InputIdentifierWire): boolean =>
+  sharesByDefault(a, b, input) || sharesByDefault(b, a, input)
 
 /** The wheel's scroll role is FIXED (engine-enforced): HUD and scene scrollables use native
  *  wheel scrolling, which can't follow rebinds, so MouseWheel entries on Scroll rows can be
@@ -264,7 +270,7 @@ export function conflictsFor(table: BindingEntry[], action: ActionWire, input: I
   if (!entries) return []
   const result: string[] = []
   for (const entry of entries) {
-    if (!sameAction(entry.action, action) && !sharedOnPurpose(entry.action, action)) result.push(entry.label)
+    if (!sameAction(entry.action, action) && !sharedOnPurpose(entry.action, action, input)) result.push(entry.label)
   }
   return result
 }
