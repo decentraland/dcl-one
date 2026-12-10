@@ -1,6 +1,7 @@
 /**
  * The Builder side of a validation: a claim on the oldest open request, its lease extended while the job works, each
- * item's files from the Builder's storage, and the verdict posted under the claim. Every call but the file reads is
+ * item's files from the Builder's storage, the pictures it draws stored under the claim, and the verdict posted under
+ * the claim. Every call but the file reads is
  * signed with WEARABLE_VALIDATOR_CALLBACK_SECRET. The Builder's address comes from config, never from a request, so a
  * claim cannot point the job at another host.
  */
@@ -22,6 +23,8 @@ export interface IBuilderComponent {
   claim(): Promise<unknown>;
   /** "lost" when the claim is no longer the request's current one (409); rejects on any other failure. */
   extend(validationId: string, claimId: string): Promise<"extended" | "lost">;
+  /** Stores a PNG of the claim's item: its hash, or "lost" when the claim is no longer current (409); rejects on any other answer. */
+  uploadPicture(validationId: string, claimId: string, itemId: string, png: Uint8Array): Promise<string | "lost">;
   /** The item's files by path; rejects past the per-item cap or when storage does not answer. */
   fetchFiles(item: ReviewItem): Promise<Map<string, Uint8Array>>;
   /** Rejects unless the verdict route answered 2xx within its retries. */
@@ -85,6 +88,16 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
       if (res.status === 409) return "lost";
       if (!res.ok) throw new Error(`The Builder answered ${res.status} to a lease extension.`);
       return "extended";
+    },
+
+    async uploadPicture(validationId, claimId, itemId, png) {
+      const picture = Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
+      const res = await signedPost(`${api}/v1/validator/claims/${encodeURIComponent(validationId)}/pictures`, { claimId, itemId, picture });
+      if (res.status === 409) return "lost";
+      if (!res.ok) throw new Error(`The Builder answered ${res.status} to a picture.`);
+      const answer = (await res.json()) as { data?: { hash?: unknown } };
+      if (typeof answer.data?.hash !== "string") throw new Error("The Builder answered a picture with no hash.");
+      return answer.data.hash;
     },
 
     async fetchFiles(item) {

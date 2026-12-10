@@ -1,14 +1,13 @@
 /**
  * The validation job: it claims the oldest open request of a collection published in the Builder, holds the claim's
- * lease while it fetches, checks, renders and reviews each item, and posts one verdict for the collection under the
- * claim. With nothing to claim it waits and asks again.
+ * lease while it fetches, checks, renders and reviews each item, stores each item's pictures under the claim, and posts
+ * one verdict for the collection that names them. With nothing to claim it waits and asks again.
  */
 import { setTimeout as delay } from "node:timers/promises";
 import type { ILoggerComponent } from "@well-known-components/interfaces";
-import { fileSizeLimit, fixes, manifest, registry, uniqueBytesTotal, validate, type CaptureRecord, type Finding, type Input, type Result, type Reviewer } from "@dcl-regenesislabs/wearable-validator";
+import { fixes, manifest, registry, validate, type CaptureRecord, type Finding, type Input, type Result, type Reviewer } from "@dcl-regenesislabs/wearable-validator";
 import type { IBuilderComponent } from "../adapters/builder.js";
 import type { IRendererComponent } from "../adapters/renderer.js";
-import type { ISlackComponent, ItemSize } from "../adapters/slack.js";
 import { runCodeChecks } from "./code-checks.js";
 import { InvalidReviewRequest, parseReviewRequest, summarizeRequest, type RequestSummary, type ReviewItem, type ValidationRequest } from "./review-request.js";
 
@@ -31,6 +30,10 @@ const MODEL_CHECKS = registry.filter((check) => check.group === "rendering" || c
 // question would end the same way. Configurable as VISUAL_RETRY_DELAYS_MS; the library adapter's ai.maxRetries (0) is
 // the SDK's own retry inside one call and stays off, so this is the only retry policy.
 export const VISUAL_RETRY_DELAYS_MS = [10_000, 30_000];
+// builder::validator::pictures: what one picture and one item's pictures may be
+const PICTURE_MAX_BYTES = 2 * 1024 * 1024;
+const PICTURE_MAX_SIDE = 2048;
+export const PICTURES_PER_ITEM = 8;
 // the file an item's finding points at starts with its body shape's folder: `male/shirt.glb` or `"male/shirt.glb" › Albedo`
 const BODY_SHAPE = /^"?(male|female)\//i;
 
@@ -61,6 +64,14 @@ export interface ItemResult {
   unsupported?: boolean;
   /** Why the item could not be validated. */
   error?: string;
+  /** The views of the item stored under the claim, by hash: what curators look at beside the findings. */
+  pictures?: ItemPicture[];
+}
+
+export interface ItemPicture {
+  hash: string;
+  /** Which view: worn-<body shape> or alone-<body shape>. */
+  view: string;
 }
 
 /** What the Builder receives: the collection's verdict and one result per item. */
@@ -84,7 +95,6 @@ export interface ReviewJobComponents {
   builder: IBuilderComponent;
   renderer: IRendererComponent;
   reviewer: Reviewer;
-  slack: ISlackComponent;
   /** Waits before asking unanswered model checks again, one retry each (default VISUAL_RETRY_DELAYS_MS); [] turns retries off. */
   visualRetryDelaysMs?: number[];
   /** Waits `ms`, or less once `signal` aborts (stop() was called). Tests pass one that returns at once. */
@@ -137,21 +147,26 @@ function visualVerdict(visual: Result): boolean | null {
   return visual.checks.some((row) => row.status === "failed") ? false : null;
 }
 
-/**
- * The item's size as the catalyst counts it — every file once, thumbnail and rarity image included — against its
- * ceiling, so Slack shows the same total the size check measures even when nothing fails. Not part of the Builder's
- * callback: its schema is strict.
- */
-export function sizeOf(item: ReviewItem, files: Map<string, Uint8Array>): ItemSize {
-  const data = item.metadata.data as { category?: unknown } | undefined;
-  const category = typeof data?.category === "string" ? data.category : undefined;
-  return { bytes: uniqueBytesTotal(files.values()), limit: fileSizeLimit(item.itemType, category) };
-}
+/** The view a picture names, in the characters the Builder takes for it. */
+const viewName = (kind: "worn" | "alone", bodyShape: string): string => `${kind}-${bodyShape.split(":").pop() ?? bodyShape}`.replace(/[^A-Za-z0-9.:_+-]/g, "-").slice(0, 64);
 
-/** The item's thumbnail, as its metadata names it. */
-function thumbnailOf(item: ReviewItem, files: Map<string, Uint8Array>): Uint8Array | undefined {
-  const path = typeof item.metadata.thumbnail === "string" ? item.metadata.thumbnail : "thumbnail.png";
-  return files.get(path);
+/**
+ * The views worth keeping of an item: per body shape, the front view worn (the plain pose for a wearable, the middle of
+ * the clip for an emote; never a green-skin stress frame) and the front view of the item alone, within the Builder's
+ * bounds for a picture.
+ */
+export function picturesOf(captures: CaptureRecord[]): { view: string; capture: CaptureRecord }[] {
+  const distance = (capture: CaptureRecord): number => (capture.request.timeFraction === undefined ? 0 : Math.abs(capture.request.timeFraction - 0.5));
+  const best = new Map<string, { view: string; capture: CaptureRecord }>();
+  for (const capture of captures) {
+    const { request } = capture;
+    if (request.azimuthDegrees !== 0 || request.skin) continue;
+    if (capture.bytes.byteLength > PICTURE_MAX_BYTES || capture.width > PICTURE_MAX_SIDE || capture.height > PICTURE_MAX_SIDE) continue;
+    const view = viewName(request.view === "avatar" ? "worn" : "alone", request.bodyShape);
+    const current = best.get(view);
+    if (!current || distance(capture) < distance(current.capture)) best.set(view, { view, capture });
+  }
+  return [...best.values()].sort((a, b) => a.view.localeCompare(b.view)).slice(0, PICTURES_PER_ITEM);
 }
 
 export function itemResult(item: ReviewItem, gate: Result, visual: Result): ItemResult {
@@ -209,7 +224,7 @@ export function collectionResult(request: ValidationRequest, items: ItemResult[]
 }
 
 export function createReviewJob(components: ReviewJobComponents) {
-  const { logs, builder, renderer, reviewer, slack } = components;
+  const { logs, builder, renderer, reviewer } = components;
   const retryDelaysMs = components.visualRetryDelaysMs ?? VISUAL_RETRY_DELAYS_MS;
   const sleep = components.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }).catch(() => {}));
   const leaseEveryMs = components.leaseEveryMs ?? LEASE_EVERY_MS;
@@ -263,32 +278,52 @@ export function createReviewJob(components: ReviewJobComponents) {
     }
   }
 
-  /** One item's result, with what Slack shows of it: the thumbnail and the rendered views. */
-  async function validateItem(item: ReviewItem): Promise<{ result: ItemResult; thumbnail?: Uint8Array; captures: CaptureRecord[]; size?: ItemSize }> {
+  /**
+   * Stores the item's pictures under the claim and names the ones the Builder took. A picture refused is left out,
+   * not a reason to fail the item; a claim the Builder no longer holds stops the work.
+   */
+  async function storePictures(request: ValidationRequest, item: ReviewItem, captures: CaptureRecord[], lost: AbortController): Promise<ItemPicture[]> {
+    const stored: ItemPicture[] = [];
+    for (const { view, capture } of picturesOf(captures)) {
+      if (lost.signal.aborted) break;
+      try {
+        const hash = await builder.uploadPicture(request.validationId, request.claimId, item.itemId, capture.bytes);
+        if (hash === "lost") {
+          log.warn("claim lost: the work stops", { validation: request.validationId, claim: request.claimId });
+          lost.abort();
+          break;
+        }
+        if (!stored.some((picture) => picture.hash === hash)) stored.push({ hash, view });
+      } catch (error) {
+        log.warn("could not store a picture", { item: item.itemId, view, reason: reasonOf(error) });
+      }
+    }
+    return stored;
+  }
+
+  /** One item's result, naming the pictures stored of it. */
+  async function validateItem(request: ValidationRequest, item: ReviewItem, lost: AbortController): Promise<ItemResult> {
     const started = Date.now();
-    let files: Map<string, Uint8Array> | undefined;
-    let size: ItemSize | undefined;
     try {
-      files = await builder.fetchFiles(item);
-      size = sizeOf(item, files);
+      const files = await builder.fetchFiles(item);
       // the entity mode: metadata, the files, and the hash each file was published under, so content integrity is checked too
       const input: Input = { files, metadata: item.metadata, content: Object.entries(item.contents).map(([file, hash]) => ({ file, hash })) };
       const gate = await runCodeChecks(input, { signal: new AbortController().signal, onProgress: () => {}, timeoutMs: CODE_CHECKS_TIMEOUT_MS });
       // curators look at the views whatever the code checks said, as a standalone run on the site does
       const visual = await renderAndReview(item, input);
       const result = itemResult(item, gate, visual);
-      log.info("item validated", { item: item.itemId, passed: String(result.passed), ms: Date.now() - started });
-      return { result, thumbnail: thumbnailOf(item, files), captures: visual.captures, size };
+      const pictures = await storePictures(request, item, visual.captures, lost);
+      log.info("item validated", { item: item.itemId, passed: String(result.passed), pictures: pictures.length, ms: Date.now() - started });
+      return pictures.length ? { ...result, pictures } : result;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       log.warn("item could not be validated", { item: item.itemId, reason });
-      return { result: { itemId: item.itemId, contentHash: item.contentHash, passed: null, findings: [], error: reason }, thumbnail: files && thumbnailOf(item, files), captures: [], size };
+      return { itemId: item.itemId, contentHash: item.contentHash, passed: null, findings: [], error: reason };
     }
   }
 
   /** A request it cannot act on settles as an error a curator takes, when it names enough to post one. */
-  async function refuse(summary: RequestSummary, reason: string): Promise<void> {
-    await slack.requestRefused(summary, reason);
+  async function refuse(summary: RequestSummary): Promise<void> {
     const { validationId, claimId, collectionId } = summary;
     if (!validationId || !claimId || !collectionId) return;
     const body: CollectionResultBody = { validationId, claimId, collectionId, verdict: "error", retryable: false, rulesVersion: manifest.version, items: [] };
@@ -310,9 +345,9 @@ export function createReviewJob(components: ReviewJobComponents) {
       request = parseReviewRequest(value);
     } catch (error) {
       if (!(error instanceof InvalidReviewRequest)) throw error;
-      // never dropped unseen: the curators are told this collection gets no automatic review, and why
+      // never dropped unseen: the error verdict hands the collection to a curator
       log.error("request refused: not validated", { ...named, reason: error.message });
-      await refuse(summary, error.message);
+      await refuse(summary);
       return;
     }
     const lost = new AbortController();
@@ -330,8 +365,6 @@ export function createReviewJob(components: ReviewJobComponents) {
     const lease = setInterval(() => void extend(), leaseEveryMs);
     try {
       const started = Date.now();
-      // nothing is kept after the job exits: the channel is where a curator sees each item, as it is validated
-      const run = await slack.collectionStarted(request);
       const items: ItemResult[] = [];
       for (const item of request.items) {
         if (lost.signal.aborted) break;
@@ -339,13 +372,10 @@ export function createReviewJob(components: ReviewJobComponents) {
           items.push({ itemId: item.itemId, contentHash: item.contentHash, passed: null, findings: [], error: STOPPED_BEFORE_ITEM });
           continue;
         }
-        const { result, thumbnail, captures, size } = await validateItem(item);
-        items.push(result);
-        if (run) await slack.itemValidated(run.thread, { item, result, thumbnail, captures, size });
+        items.push(await validateItem(request, item, lost));
       }
       if (lost.signal.aborted) return;
       const body = collectionResult(request, items);
-      if (run) await slack.collectionFinished(run.message, request, body, Date.now() - started);
       await builder.postResult(request.collectionId, body);
       log.info("collection validated", { validation: request.validationId, collection: request.collectionId, items: items.length, verdict: body.verdict, ms: Date.now() - started });
     } catch (error) {
