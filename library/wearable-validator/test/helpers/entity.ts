@@ -1,7 +1,7 @@
 import { unpackZip } from "../../src/loader.js";
 import { contentHash } from "../../src/logic/content-hash.js";
 
-/** What a catalyst answers for a pointer: the entity the run server and the site fetch, plus the bytes behind each hash. */
+/** What a catalyst answers for a pointer: the entity the site fetches, plus the bytes behind each hash. */
 export interface SyntheticEntity {
   id: string;
   pointers: string[];

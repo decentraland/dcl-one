@@ -15,7 +15,8 @@ const [MALE, FEMALE] = manifest.rendering.bodyShapes;
 const OPTIONS = { build: "test", realm: "https://node.example" };
 
 // A stand-in for item_render --serve: the same stdin/stdout protocol, a PNG per picture, a log line that is not a result.
-// The item's category picks a failure: "broken" (the item's fault), "flaky" (worth another run), "silent" (no answer).
+// The item's category picks a failure: "broken" (the item's fault), "flaky" (worth another run), "silent" (no answer),
+// "crash" (the process exits).
 const FAKE_RENDERER = `#!/usr/bin/env node
 const { mkdirSync, writeFileSync, readFileSync, appendFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -39,6 +40,7 @@ process.stdin.on("data", (chunk) => {
     }
     const data = job.entity.data ?? job.entity.emoteDataADR74;
     if (data.category === "silent") continue;
+    if (data.category === "crash") process.exit(3);
     if (data.category === "broken" || data.category === "flaky") {
       console.log(JSON.stringify({ id: job.id, ok: false, error: data.category, retryable: data.category === "flaky", ms: 1, frames: 0 }));
       continue;
@@ -176,6 +178,25 @@ describe("createNativeRenderer", () => {
       await renderer.stop();
       const [silent, drawn] = (await jobsIn(log)).map((job) => job.pid);
       assert.notEqual(silent, drawn);
+    });
+  });
+
+  it("signals no process group once the renderer has exited, since its id may be another process's", async () => {
+    await withFakeRenderer(async (command) => {
+      const renderer = await createNativeRenderer({ command, ...OPTIONS });
+      const kill = process.kill;
+      const groups: number[] = [];
+      process.kill = ((pid: number, signal?: string | number) => {
+        if (pid < 0) groups.push(pid);
+        return kill.call(process, pid, signal);
+      }) as typeof process.kill;
+      try {
+        await assert.rejects(renderer.capture(withCategory("crash"), [request(renderer.buildId, { view: "avatar" })]), /exited/);
+        await renderer.stop();
+      } finally {
+        process.kill = kill;
+      }
+      assert.deepEqual(groups, []);
     });
   });
 
