@@ -248,7 +248,6 @@ pub struct InputManager<'w, 's> {
     axis_data: ResMut<'w, CumulativeAxisData>,
     gamepads: Query<'w, 's, &'static Gamepad>,
     priorities: ResMut<'w, InputPriorities>,
-    walk: Res<'w, WalkToggle>,
 }
 
 impl InputManager<'_, '_> {
@@ -475,18 +474,6 @@ impl InputManager<'_, '_> {
                 amts.next().unwrap() - amts.next().unwrap(),
             ))
             * self.map.sensitivities.get(&set.label).unwrap_or(&1.0)
-    }
-
-    /// Walking started this frame ([`WalkToggle`]: a tap keeps it on until the next one). A
-    /// scene's root hears `IaWalk` go down then, not as the key goes down; [`Self::scene_edges`]
-    /// reports the key itself, for entities.
-    pub fn walk_started(&self) -> bool {
-        self.walk.started()
-    }
-
-    /// Walking stopped this frame: a scene's root hears `IaWalk` go up.
-    pub fn walk_stopped(&self) -> bool {
-        self.walk.stopped()
     }
 
     fn input_just_down(&self, input: &InputIdentifier) -> bool {
@@ -1135,7 +1122,6 @@ mod tests {
         world.init_resource::<ButtonInput<KeyCode>>();
         world.init_resource::<CumulativeAxisData>();
         world.init_resource::<InputPriorities>();
-        world.init_resource::<WalkToggle>();
         world.init_resource::<SystemActionStreams>();
         world.init_resource::<Events<SystemApi>>();
         let (sender, receiver) = RpcStreamSender::channel();

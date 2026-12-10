@@ -57,7 +57,7 @@ use dcl_component::{
 };
 use dcl_types::interface::CrdtType;
 use input_manager::{
-    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses,
+    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses, WalkToggle,
 };
 
 pub trait IaToDcl {
@@ -1790,6 +1790,7 @@ fn send_action_events(
     pointer_requests: Query<(Option<&SceneEntity>, Option<&ForeignPlayer>, &PointerEvents)>,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &GlobalTransform)>,
     input_mgr: InputManager,
+    walk: Res<WalkToggle>,
     timestamp: Res<MonotonicTimestamp<PbPointerEventsResult>>,
     time: Res<Time>,
     mut action_target: ResMut<PointerActionTarget>,
@@ -1888,7 +1889,7 @@ fn send_action_events(
             events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
         }
     }
-    if input_mgr.walk_started() {
+    if walk.started() {
         events_and_consumers.push((PointerEventType::PetDown, InputAction::IaWalk, None));
     }
 
@@ -1923,7 +1924,7 @@ fn send_action_events(
             events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
         }
     }
-    if input_mgr.walk_stopped() {
+    if walk.stopped() {
         events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
     }
 

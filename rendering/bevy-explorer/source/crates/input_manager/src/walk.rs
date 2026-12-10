@@ -2,10 +2,10 @@
 //! as a right-button tap toggles the camera lock. A player can then tap the key and press forward
 //! without forming the chord the key makes with it (Ctrl+W closes the browser tab).
 //!
-//! Scenes see the result as the key: [`InputManager::walk_started`] and
-//! [`InputManager::walk_stopped`] report `IaWalk` down when walking starts and up when it
-//! stops, so a scene's root events show it held while walking is toggled on. They are the scene's
-//! root events: an entity's pointer events hear the key itself go down and up, as any button's,
+//! Scenes see the result as the key: [`WalkToggle::started`] and [`WalkToggle::stopped`] are
+//! `IaWalk` going down and up in a scene's root events (scene_runner's `send_action_events`), so
+//! they show it held while walking is toggled on. [`InputManager::scene_edges`] reports the key
+//! itself: an entity's pointer events hear the key go down and up, as any button's,
 //! so a press an entity captures ends with the key. The SDK's `isPressed` takes the latest down or
 //! up from the root and the entities together, so in a scene with an entity that listens for the
 //! key's up, a tap's up reads it let go while walking stays on, and a hold's down and up reach the
@@ -42,13 +42,13 @@ impl WalkToggle {
         self.toggled
     }
 
-    /// Walking started this frame.
-    pub(crate) fn started(&self) -> bool {
+    /// Walking started this frame: a scene's root hears `IaWalk` go down.
+    pub fn started(&self) -> bool {
         self.active && !self.was_active
     }
 
-    /// Walking stopped this frame.
-    pub(crate) fn stopped(&self) -> bool {
+    /// Walking stopped this frame: a scene's root hears `IaWalk` go up.
+    pub fn stopped(&self) -> bool {
         !self.active && self.was_active
     }
 
@@ -72,17 +72,13 @@ impl WalkToggle {
 
 /// Steps [`WalkToggle`] on the frame's walk key. `InputManagerPlugin` runs it; a rig that reads the
 /// walk edges without the plugin adds it.
-pub fn update_walk_toggle(
-    mut params: ParamSet<(InputManager, ResMut<WalkToggle>)>,
-    time: Res<Time>,
-) {
-    let input = params.p0();
+pub fn update_walk_toggle(input: InputManager, mut walk: ResMut<WalkToggle>, time: Res<Time>) {
     let edges = input.press_edges(CommonInputAction::IaWalk, WALK_PRIORITY);
     let bound = input
         .inputs(CommonInputAction::IaWalk.into())
         .next()
         .is_some();
-    params.p1().step(time.elapsed_secs_f64(), edges, bound);
+    walk.step(time.elapsed_secs_f64(), edges, bound);
 }
 
 #[cfg(test)]
@@ -105,8 +101,8 @@ mod tests {
 
     fn read(input: InputManager, toggle: Res<WalkToggle>, mut seen: ResMut<Seen>) {
         let walk = CommonInputAction::IaWalk;
-        seen.downs += usize::from(input.walk_started());
-        seen.ups += usize::from(input.walk_stopped());
+        seen.downs += usize::from(toggle.started());
+        seen.ups += usize::from(toggle.stopped());
         seen.walking = toggle.active;
         // as photo mode reads it (camera_reel's move_photo_camera)
         seen.photo_slow = input.is_down(walk, InputPriority::Ui);
