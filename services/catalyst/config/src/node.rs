@@ -2,6 +2,8 @@
 
 use clap::Args;
 
+use crate::storage::StorageConfig;
+
 /// The process: its database pool, HTTP listener and public URLs, and which jobs it runs.
 #[derive(Args, Clone, Debug)]
 pub struct NodeConfig {
@@ -72,12 +74,12 @@ pub struct NodeConfig {
     )]
     pub profile_images_metrics_bind: String,
 
-    #[arg(
-        long,
-        env = "STORAGE_ROOT_FOLDER",
-        default_value = "/var/lib/catalyst/content"
-    )]
-    pub storage_root_folder: String,
+    #[command(flatten)]
+    pub storage: StorageConfig,
+
+    /// Require Linux Landlock and separate block work volumes for enabled generators.
+    #[arg(long, env = "GENERATOR_CONFINEMENT", default_value = "off", value_parser = ["off", "strict"])]
+    pub generator_confinement: String,
 
     #[arg(long, env = "RUST_LOG", default_value = "info")]
     pub rust_log: String,
@@ -392,10 +394,22 @@ pub struct WritesConfig {
     #[arg(long, env = "CATALYRST_CONTENT_ADMIN_TOKEN", hide_env_values = true)]
     pub catalyrst_content_admin_token: Option<String>,
 
-    // data plane, market half: the economy relay and broker ledgers, the
-    // signatures (rentals) store, the presence archive and the marketplace's
-    // local lists, cancellations and moderation are local authority too, so
-    // they sit behind the social switch's twin (`marketplace::DataWrites`).
+    /// The data plane's write switch, the one list of what it gates. Off by
+    /// default: each write route below answers 503 with `Retry-After` and
+    /// each job below does not run, while the reads keep answering. Places:
+    /// favorites, likes and reports. Events: creating, editing and deleting
+    /// events, RSVPs, poster uploads, event profile settings and
+    /// subscriptions. Marketplace: signed trades, local lists and picks,
+    /// cancellations, federated bids, orders and trades, moderation and
+    /// disputes, coupons and the coupon-sync job, campaign images. Shop: MANA
+    /// actions and executions, NAME custody, outfits and notify
+    /// subscriptions. Also the economy relay's transactions
+    /// (OPS_WRITES_ENABLED decides them in trial mode), the price override
+    /// console, rentals, and the presence archive unless
+    /// PRESENCE_COLLECTOR_ENABLED is set. Open while off: the MANA quote,
+    /// `POST /v1/payments/verify`, the relayer controls, the Wert and Transak
+    /// on-ramp routes, the historical holdings reads and the profile faces
+    /// read.
     #[arg(long, env = "DATA_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub data_writes_enabled: bool,
 }
@@ -442,7 +456,10 @@ mod tests {
         assert_eq!(cli.node.http_server_port, 5210);
         assert_eq!(cli.node.bind_addr(), "127.0.0.1:5210");
         assert_eq!(cli.node.serve_metrics_bind, "127.0.0.1:5006");
-        assert_eq!(cli.node.storage_root_folder, "/var/lib/catalyst/content");
+        assert_eq!(
+            cli.node.storage.storage_root_folder,
+            "/var/lib/catalyst/content"
+        );
         assert_eq!(cli.node.rust_log, "info");
         assert_eq!(cli.node.pg_pool_size, 60);
         assert_eq!(cli.node.sync_pool_size(), 16);
@@ -611,5 +628,30 @@ mod tests {
             .is_err(),
             "only true or false"
         );
+    }
+
+    /// Refusals name `DATA_WRITES_ENABLED` in `--help` as the list of what
+    /// the switch gates, so the list has to be there.
+    #[test]
+    fn help_lists_what_data_writes_gate() {
+        let help = match parse(&["x", "--help"]) {
+            Err(e) => e.to_string(),
+            Ok(_) => panic!("--help must not parse"),
+        };
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        let start = help
+            .find("--data-writes-enabled")
+            .expect("--data-writes-enabled in --help");
+        let rest = &help[start + 2..];
+        let entry = &rest[..rest.find(" --").unwrap_or(rest.len())];
+        for gated in [
+            "Places: favorites",
+            "RSVPs",
+            "signed trades",
+            "rentals",
+            "Open while off",
+        ] {
+            assert!(entry.contains(gated), "--help lacks {gated:?}: {entry}");
+        }
     }
 }
