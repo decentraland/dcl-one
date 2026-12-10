@@ -971,6 +971,7 @@ pub fn process_transport_updates(
             Address,
             (Entity, SceneEntityId, mpsc::Sender<ForeignAudioData>),
         > = HashMap::new();
+        let mut spawned_newest: HashMap<Entity, f64> = HashMap::new();
 
         while let Ok(network_update) = state.ext_receiver.try_recv() {
             match network_update {
@@ -1157,17 +1158,31 @@ pub fn process_transport_updates(
                         } => {
                             // A teleport starts the player's stamps anew: a join, or a new
                             // connection whose server counts from elsewhere.
-                            // A player spawned in this batch is not readable yet, and has
-                            // no earlier movement to be older than.
-                            let stale = players.get_mut(entity).is_ok_and(|mut player| {
-                                // Not a change of the player its watchers act on.
-                                let player = player.bypass_change_detection();
-                                let stale = !teleport && timestamp < player.newest_movement;
+                            let is_stale = |newest: &mut f64| {
+                                let stale = !teleport && timestamp < *newest;
                                 if !stale {
-                                    player.newest_movement = timestamp;
+                                    *newest = timestamp;
                                 }
                                 stale
-                            });
+                            };
+                            let stale = if let Ok(mut player) = players.get_mut(entity) {
+                                // Not a change of the player its watchers act on.
+                                is_stale(&mut player.bypass_change_detection().newest_movement)
+                            } else {
+                                // Spawned in this batch and not readable yet: its stamp is
+                                // kept here, and put on the player once it exists.
+                                let newest =
+                                    spawned_newest.entry(entity).or_insert(f64::NEG_INFINITY);
+                                let stale = is_stale(newest);
+                                if !stale {
+                                    commands.entity(entity).modify_component(
+                                        move |player: &mut ForeignPlayer| {
+                                            player.newest_movement = timestamp;
+                                        },
+                                    );
+                                }
+                                stale
+                            };
                             apply_foreign_movement(
                                 &movement,
                                 entity,
@@ -2752,21 +2767,38 @@ mod tests {
                 )
                 .unwrap();
         };
+        let stamps = |app: &mut App| -> Vec<f64> {
+            app.world_mut()
+                .resource_mut::<Events<PlayerPositionEvent>>()
+                .drain()
+                .map(|event| event.timestamp)
+                .collect()
+        };
+        let head_yaw = |app: &mut App| {
+            let head = app.world_mut().query::<&HeadSync>().single(app.world());
+            head.unwrap().yaw_deg
+        };
+
+        // in the batch the player is spawned in
         queue_joined(&mut app, context, transport, peer);
-        app.update();
         queue(&mut app, 2.0, 20.0);
         queue(&mut app, 1.0, 10.0);
         app.update();
+        assert_eq!(stamps(&mut app), [2.0, 1.0]);
+        assert_eq!(head_yaw(&mut app), 20.0);
 
-        let stamps: Vec<f64> = app
-            .world_mut()
-            .resource_mut::<Events<PlayerPositionEvent>>()
-            .drain()
-            .map(|event| event.timestamp)
-            .collect();
-        assert_eq!(stamps, [2.0, 1.0]);
-        let head = app.world_mut().query::<&HeadSync>().single(app.world());
-        assert_eq!(head.unwrap().yaw_deg, 20.0);
+        // in the next one, against the stamp that batch left
+        queue(&mut app, 1.5, 15.0);
+        app.update();
+        assert_eq!(stamps(&mut app), [1.5]);
+        assert_eq!(head_yaw(&mut app), 20.0);
+
+        // and for the player once known
+        queue(&mut app, 4.0, 40.0);
+        queue(&mut app, 3.0, 30.0);
+        app.update();
+        assert_eq!(stamps(&mut app), [4.0, 3.0]);
+        assert_eq!(head_yaw(&mut app), 40.0);
     }
 
     #[test]
