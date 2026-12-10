@@ -24,8 +24,9 @@ hand over a branch or a PR.
    and write the workload section in `DATABASE.md` before the tables. Done when the verdict is READY;
    on BLOCKED, stop and report each blocker as a decision.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
-   external process, its exit contract (6.1) in the module docs, each row with a test. Done when every
-   new or changed row's test exists and fails, before the loop is written.
+   external process, its exit contract (6.1) in the module docs, each row with a test. When the exit
+   contract of an existing process changes, stop and report that it needs its own earlier package
+   (6.1). Done when every new or changed row's test exists and fails, before the loop is written.
 4. **Build.** Work through the guideline's sections in order, each rule's **Pass** as your completion
    check. Done when every rule the package touches passes, or is reported as a gap or a decision for
    the user.
@@ -33,8 +34,8 @@ hand over a branch or a PR.
    the tail of each output:
    - the clippy and rustfmt commands in [the catalyst rules](../../AGENTS.md#rules), and the
      commands at the top of `services/catalyst/deny.toml` when the diff adds or changes a dependency;
-   - `cargo test` for each changed crate with `CATALYST_TEST_DATABASE_URL` set, the output showing the
-     database tests ran;
+   - `cargo test -- --nocapture` for each changed crate with `CATALYST_TEST_DATABASE_URL` set, its
+     scratch-database lines showing the database tests ran (11.1);
    - `python3 tooling/ci-local.py run` and `python3 tooling/table-edge-check.py` (rule 12.3);
    - the end-to-end check (11.2).
 
@@ -42,7 +43,8 @@ hand over a branch or a PR.
    each check passes, or fails on the base too, or is reported as not run with where it will run; a
    check that did not run is never reported as passed.
 6. **Document.** Apply 14.1 and write the deployment list (13.1). Done when 14.1 passes and every item
-   of the list has a state and an owner; the deployment proof is recorded after deploy.
+   of the list has a state and an owner; the deployment proof is a list item, recorded by its owner
+   after deploy.
 7. **Self-check.** Walk the [worker service review](../../docs/worker-services.md#worker-service-review)
    over the whole diff against its merge base, in fresh context when you can start a subagent (give it
    the diff and the guideline, not this transcript). Fix each gap and walk again. Done when every gap
@@ -53,7 +55,9 @@ hand over a branch or a PR.
    `.github/PULL_REQUEST_TEMPLATE.md` with the deployment list, each label-only job with its head, and
    the evidence for each rule walked. Done when the report below is complete.
 9. **Answer review.** When review findings come back, verify each against the code or a run before
-   changing anything, then fix it or answer why not. Done when every thread, deferred ones included,
+   changing anything, then fix it; a worker service review gap or a `blocking` request you would not
+   fix goes to the user as a decision; answer other threads with the reason. Done when every thread,
+   deferred ones included,
    has an answer, and each fix that shipped without being observed is named.
 
 ## Report format

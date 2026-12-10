@@ -11,9 +11,10 @@ A builder reads every rule; a reviewer reads the review section and the sections
 with the headings as the index. Each rule carries its reason, so it holds for a worker that does other
 work. **Pass** is what a reviewer checks; *Example* cites existing code or a section that shows the
 rule, in the first worker where it can. The **host class** is the kind of machine the pods run on:
-processor architecture, cores, and whether it has a GPU. Settle 7.1, 9.2 and the placement half of
-9.3 through the
-[design feasibility gate](../../../docs/design-feasibility.md) before building.
+processor architecture, cores, and whether it has a GPU. Settle 7.1, the scaling model of 9.2 and the
+placement half of 9.3 through the
+[design feasibility gate](../../../docs/design-feasibility.md) before building; their measurements
+are taken once the worker runs.
 
 ## Worker service review
 
@@ -22,8 +23,8 @@ against its merge base and the final head's CI results, never the implementer's 
 the diff's file list:
 
 - a numbered section from 1 to 10, when the diff adds or changes its subject;
-- section 11, when code or tests change;
-- section 12, when a workflow or a build input changes;
+- section 11 and rule 12.3, when code or tests change;
+- rules 12.1 and 12.2, when a workflow or a build input changes;
 - section 13, when what ships changes: the image, the schema, settings or endpoints;
 - rule 14.1, when the diff adds or changes a sentence that states behaviour;
 - rule 14.2, at the first review and after a base merge;
@@ -245,9 +246,10 @@ to the user, who decides; an unresolved gap is not approval.
 
 - **11.1 Tests that fail without the change.** Break what each new test names and see it fail. Expected
   values come from outside the code under test, limits are production limits, a test without its
-  database (`CATALYST_TEST_DATABASE_URL`) reports itself skipped, and shell assertions are separate
+  database (`CATALYST_TEST_DATABASE_URL`) says it was skipped, and shell assertions are separate
   commands: under `bash -e` a failure left of `&&` does not stop a step. **Pass:** the PR names, per new
-  test, the change that made it fail; the test output shows the database tests ran.
+  test, the change that made it fail, and shows the database was there: the scratch-database lines of
+  a `cargo test -- --nocapture` run, since a test that returns early without it still reads `ok`.
 - **11.2 An end-to-end check of the image it ships in.** Run the worker's image beside `serve` on one
   database and the shared storage, drive every feed path, and assert the served result, the process
   tree and the files on shared volumes. Evidence lines are assertions, diagnostics never hide the first
@@ -295,8 +297,9 @@ to the user, who decides; an unresolved gap is not approval.
   any database client. A slower image joins the live release once published; every wait for it is
   bounded, visible outside the run summary and names what to re-run. **Pass:** the deployment docs state
   the pairing, the migration step and each wait's bound.
-- **13.3 Amend what it changes.** Amend each accepted decision the new process contradicts, and label
-  working assumptions. **Pass:** the worker's decision record links each amended one.
+- **13.3 Raise what it changes.** List each accepted decision the new process contradicts and raise its
+  amendment as a decision for the user; label working assumptions. **Pass:** the worker's decision
+  record links each one, and each amendment records the user's verdict.
 
 ## 14. Documentation and merge
 
