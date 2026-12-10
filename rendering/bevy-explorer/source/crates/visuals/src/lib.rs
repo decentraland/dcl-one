@@ -64,6 +64,44 @@ use crate::{
     terrain::TerrainPlugin,
 };
 
+/// Genesis terrain, vegetation and coast for an offscreen camera with fixed lighting.
+pub struct CaptureLandscapePlugin;
+
+impl Plugin for CaptureLandscapePlugin {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(landscape_trees::TreeWind(false))
+            .add_plugins(landscape)
+            .add_systems(Last, landscape_textures::abort_failed_capture);
+    }
+}
+
+fn landscape(app: &mut App) {
+    app.add_plugins((
+        LandscapeTexturesPlugin,
+        TerrainPlugin,
+        GrassPlugin,
+        CoastPlugin,
+        LandscapeTreesPlugin,
+    ));
+}
+
+/// The source textures have replaced the flat placeholders and the Genesis tree models and
+/// placement data can be instantiated.
+pub fn capture_landscape_ready(world: &World) -> bool {
+    let Some(trees) = world.get_resource::<landscape_trees::LandscapeTreeAssets>() else {
+        return false;
+    };
+    let textures = world.resource::<landscape_textures::LandscapeTextures>();
+    let server = world.resource::<AssetServer>();
+    landscape_textures::all_ready(textures)
+        && server.is_loaded_with_dependencies(trees.genesis.id())
+        && trees
+            .scenes
+            .iter()
+            .all(|scene| server.is_loaded_with_dependencies(scene.id()))
+        && landscape_trees::capture_textures_ready(world, server)
+}
+
 pub struct VisualsPlugin;
 
 impl Plugin for VisualsPlugin {
@@ -77,11 +115,7 @@ impl Plugin for VisualsPlugin {
             .init_resource::<CloudCover>()
             .add_plugins(WireframePlugin::default())
             .add_plugins(DayNightPlugin)
-            .add_plugins(LandscapeTexturesPlugin)
-            .add_plugins(TerrainPlugin)
-            .add_plugins(GrassPlugin)
-            .add_plugins(CoastPlugin)
-            .add_plugins((LandscapeTreesPlugin, SolidsPlugin))
+            .add_plugins((landscape, SolidsPlugin))
             .add_systems(
                 Update,
                 apply_global_light

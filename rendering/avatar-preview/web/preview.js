@@ -26,7 +26,18 @@ async function loadModule() {
   const cache = await import(new URL('content_cache.js', dir).href);
   cache.installContentCachePageFunctions();
   const module = await import(new URL('dcl_avatar_preview.js', dir).href);
-  await module.default(new URL('dcl_avatar_preview_bg.wasm', dir));
+  const wasm = new URL('dcl_avatar_preview_bg.wasm', dir);
+  try {
+    await module.default(wasm);
+  } catch (first) {
+    // any failure is retried once: an aborted download can also surface as a compile error
+    console.warn('avatar preview: module failed to load, retrying once without the cache', first);
+    // Two frames downloading the same module at once can make the browser fail one of them
+    // (net::ERR_CACHE_WRITE_FAILURE with an in-memory cache). A failure before instantiation leaves
+    // the glue without an instance, so a second call starts clean; bypassing the cache avoids the
+    // failed write.
+    await module.default(fetch(wasm, { cache: 'no-store' }));
+  }
   ({ start, preview_command } = module);
 }
 

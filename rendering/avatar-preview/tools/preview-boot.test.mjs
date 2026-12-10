@@ -10,10 +10,11 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
-async function preview(backend, missingCache = false, files = null) {
+async function preview(backend, missingCache = false, files = null, initialise = async () => {}) {
   const messages = [];
   const imports = [];
   const trims = [];
+  const fetches = [];
   let started = false;
   const window = {
     innerWidth: 700, innerHeight: 700,
@@ -24,6 +25,7 @@ async function preview(backend, missingCache = false, files = null) {
   const location = new URL(`https://preview.invalid/?backend=${backend}&disableDefaultEmotes=true`);
   const context = createContext({
     window, location, navigator: {}, URL, URLSearchParams, setTimeout, performance,
+    fetch: async (...args) => { fetches.push(args); return { fetched: args }; },
     document: {
       body: { classList: { toggle() {} } },
       documentElement: { style: { setProperty() {} } },
@@ -45,7 +47,7 @@ async function preview(backend, missingCache = false, files = null) {
       } else {
         assert.match(url, /\/dcl_avatar_preview\.js$/);
         dependency = new SyntheticModule(['default', 'start', 'preview_command'], function () {
-          this.setExport('default', async () => {});
+          this.setExport('default', initialise);
           this.setExport('start', () => {
             assert.equal(typeof window.__contentCacheTrim, 'function');
             assert.equal(typeof window.__contentCacheTouch, 'function');
@@ -62,7 +64,7 @@ async function preview(backend, missingCache = false, files = null) {
   });
   await module.link(() => assert.fail('unexpected static import'));
   await module.evaluate();
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, imports, trims, started: () => started };
+  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, imports, trims, fetches, started: () => started };
 }
 
 for (const backend of ['webgpu', 'webgl2']) {
@@ -95,4 +97,33 @@ test('a missing cache helper reports a host error before starting the engine', a
   await assert.rejects(page.boot(), /cache helper unavailable/);
   assert.equal(page.started(), false);
   assert.ok(page.messages.some(message => message.type === 'error'));
+});
+
+test('a failed module download is tried once more without the cache', async () => {
+  const calls = [];
+  const page = await preview('webgpu', false, null, async (source) => {
+    calls.push(source);
+    if (calls.length === 1) throw new TypeError('WebAssembly compilation aborted');
+  });
+  await page.boot();
+  assert.equal(calls.length, 2);
+  assert.equal(page.fetches.length, 1);
+  const [url, options] = page.fetches[0];
+  assert.equal(String(url), 'https://preview.invalid/pkg/dcl_avatar_preview_bg.wasm');
+  assert.equal(options.cache, 'no-store');
+  assert.deepEqual(Object.keys(options), ['cache']);
+  assert.equal((await calls[1]).fetched, page.fetches[0]);
+  assert.equal(page.started(), true);
+  assert.equal(page.messages.some(message => message.type === 'error'), false);
+});
+
+test('the second failure is reported', async () => {
+  let attempts = 0;
+  const page = await preview('webgpu', false, null, async () => { attempts += 1; throw new TypeError('WebAssembly compilation aborted'); });
+  await assert.rejects(page.boot(), /WebAssembly compilation aborted/);
+  assert.equal(attempts, 2);
+  assert.equal(page.started(), false);
+  const errors = page.messages.filter(message => message.type === 'error');
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].payload.message, /^renderer failed to start/);
 });

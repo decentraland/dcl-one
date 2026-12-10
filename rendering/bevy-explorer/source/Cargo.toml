@@ -26,6 +26,11 @@ name = "avatar_render"
 path = "src/bin/avatar_render.rs"
 required-features = ["avatar_render"]
 
+[[bin]]
+name = "satellite_capture"
+path = "src/bin/satellite_capture.rs"
+required-features = ["satellite_capture"]
+
 # to build wasm lib:
 # - copy ./assets to deploy/web/assets
 # - copy ./crates/dcl_js/src/modules to deploy/web/modules
@@ -63,6 +68,7 @@ headless = ["bevy/configurable_error_handler", "remote"]
 # The avatar renderer's bin and what it needs: media decoding, the scene inspector and the social
 # service client, no HUD.
 avatar_render = ["ffmpeg", "inspect", "social"]
+satellite_capture = []
 # POC: render the react-web HUD via CEF offscreen rendering into an in-engine texture (desktop).
 # The CEF framework loads bundle-relative (Contents/Frameworks) with a dev fallback at
 # ~/.local/share/cef; the render-process helper builds as the sibling binary `decentra-bevy-cef`
