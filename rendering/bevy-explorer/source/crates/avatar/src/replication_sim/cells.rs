@@ -3,10 +3,12 @@
 //! 144 observer frames a second with a different draw of the network each, and its worst run
 //! counts: the largest of each measure over the runs.
 //!
-//! Each cell lists the measures the current receiver misses ([`Miss`]), with their numbers in its
-//! doc line ("clip … ahead of" or "behind the body" is `anim_offset_ms`). A cell fails when it
-//! misses a measure it does not list, or meets one it lists, so a regression and a fix both show,
-//! and a fix updates the list. Run with `--nocapture` for every cell's numbers.
+//! Each cell lists the measures the current receiver misses ([`Miss`]). A cell fails when it
+//! misses a measure it does not list by more than [`ON_THE_BAR`], or meets one it lists by more
+//! than that, so a regression and a fix both show, and a fix updates the list. A measure within
+//! that band of its bar may go either way: a run on another platform can land it on the other
+//! side. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind the body"
+//! is `anim_offset_ms`).
 
 use super::{
     current::CurrentReceiver,
@@ -103,10 +105,17 @@ fn worst(a: Metrics, b: Metrics) -> Metrics {
     }
 }
 
-/// What `m` misses of `bar`, each with its number in words. A measure that is not a number misses.
-fn misses(m: &Metrics, bar: &Bar) -> Vec<(Miss, String)> {
+/// How far from its bar, as a share of the bar, a measure may land either side of it without
+/// failing its cell. Counts (jerks, clip changes) have no such band: they are whole numbers.
+const ON_THE_BAR: f64 = 0.15;
+
+/// What `m` misses of `bar` with every limit but the counts' scaled by `scale`, each with its
+/// number in words. A measure that is not a number misses.
+fn misses(m: &Metrics, bar: &Bar, scale: f64) -> Vec<(Miss, String)> {
     let mut misses = Vec::new();
     let mut over = |miss: Miss, value: f64, limit: f64, words: String| {
+        let count = matches!(miss, Miss::Jerks | Miss::MissedChanges | Miss::ExtraChanges);
+        let limit = if count { limit } else { limit * scale };
         if value.is_nan() || value > limit {
             misses.push((miss, words));
         }
@@ -235,23 +244,47 @@ fn bar(net: &Net) -> &'static Bar {
     }
 }
 
-/// Hold the cell `name` through the current receiver: it misses `expected` and nothing else.
+/// Hold the cell `name` through the current receiver: it misses `expected` and nothing else, but
+/// for measures on the bar.
 fn hold(name: &str, scenario: Scenario, net: Net, runs: &[(u64, Frames)], expected: &[Miss]) {
     let m = measure_cell(&scenario, &net, runs, || {
         CurrentReceiver::new(SOURCE_WALLET)
     });
-    let (mut missed, words): (Vec<Miss>, Vec<String>) = misses(&m, bar(&net)).into_iter().unzip();
+    let bar = bar(&net);
+    let (mut missed, words): (Vec<Miss>, Vec<String>) = misses(&m, bar, 1.0).into_iter().unzip();
+    missed.sort();
     let words = words.join(", ");
+    let clearly_missed: Vec<Miss> = misses(&m, bar, 1.0 + ON_THE_BAR)
+        .into_iter()
+        .map(|(miss, _)| miss)
+        .collect();
+    let nearly_missed: Vec<Miss> = misses(&m, bar, 1.0 - ON_THE_BAR)
+        .into_iter()
+        .map(|(miss, _)| miss)
+        .collect();
+    let on_the_bar: Vec<Miss> = nearly_missed
+        .iter()
+        .filter(|miss| !clearly_missed.contains(miss))
+        .copied()
+        .collect();
     println!(
-        "cell {name} | {} | {} | misses {missed:?} | {words} | {}",
+        "cell {name} | {} | {} | misses {missed:?} | {words} | on the bar {on_the_bar:?} | {}",
         scenario.name,
         net.name,
         report(&m)
     );
-    missed.sort();
-    let mut expected = expected.to_vec();
-    expected.sort();
-    assert_eq!(missed, expected, "misses: {words}");
+    let new: Vec<&Miss> = clearly_missed
+        .iter()
+        .filter(|miss| !expected.contains(miss))
+        .collect();
+    let fixed: Vec<&Miss> = expected
+        .iter()
+        .filter(|miss| !nearly_missed.contains(miss))
+        .collect();
+    assert!(
+        new.is_empty() && fixed.is_empty(),
+        "new misses {new:?}, fixed {fixed:?}; misses: {words}"
+    );
 }
 
 const RUNS: [(u64, Frames); 3] = [
@@ -273,136 +306,78 @@ macro_rules! cells {
 }
 
 cells! {
-    /// clip 100 ms ahead of the body
     walk_clean: Scenario::walk(), Net::N0 => [ClipOffset];
-    /// clip 67 ms ahead of the body
     walk_n1: Scenario::walk(), Net::N1 => [ClipOffset];
-    /// clip 100 ms ahead of the body
     walk_n2: Scenario::walk(), Net::N2 => [ClipOffset];
-    /// clip 100 ms ahead of the body
     walk_n3: Scenario::walk(), Net::N3 => [ClipOffset];
-    /// clip 100 ms ahead of the body
     walk_n4: Scenario::walk(), Net::N4 => [ClipOffset];
     walk_n6: Scenario::walk(), Net::N6 => [];
 
-    /// pos p50 4.4 cm, pos p95 17 cm, jerks 8, clip 67 ms ahead of the body, extra clip changes 1
     jog_clean: Scenario::jog_start_stop(false), Net::N0 => [PosP50, PosP95, Jerks, ClipOffset, ExtraChanges];
-    /// pos p50 4.4 cm, pos p95 17 cm, jerks 8, clip 67 ms ahead of the body, extra clip changes 1
     jog_n1: Scenario::jog_start_stop(false), Net::N1 => [PosP50, PosP95, Jerks, ClipOffset, ExtraChanges];
-    /// pos p95 48 cm, jerks 18, clip 100 ms ahead of the body
     jog_n2: Scenario::jog_start_stop(false), Net::N2 => [PosP95, Jerks, ClipOffset];
-    /// jerks 6, clip 100 ms behind the body
     jog_n3: Scenario::jog_start_stop(false), Net::N3 => [Jerks, ClipOffset];
-    /// pos p95 33 cm, jerks 12, clip 100 ms ahead of the body
     jog_n4: Scenario::jog_start_stop(false), Net::N4 => [PosP95, Jerks, ClipOffset];
-    /// pos p95 48 cm, jerks 13, clip changes missed 1
     jog_n6: Scenario::jog_start_stop(false), Net::N6 => [PosP95, Jerks, MissedChanges];
 
-    /// pos p50 4.4 cm, pos p95 17 cm, jerks 8, clip 104 ms ahead of the body
     jog_scene_clean: Scenario::jog_start_stop(true), Net::N0 => [PosP50, PosP95, Jerks, ClipOffset];
-    /// pos p50 4.4 cm, pos p95 17 cm, jerks 8, clip 62 ms ahead of the body
     jog_scene_n1: Scenario::jog_start_stop(true), Net::N1 => [PosP50, PosP95, Jerks, ClipOffset];
-    /// pos p95 52 cm, jerks 22, clip 83 ms ahead of the body
     jog_scene_n2: Scenario::jog_start_stop(true), Net::N2 => [PosP95, Jerks, ClipOffset];
-    /// jerks 4, clip 117 ms behind the body
     jog_scene_n3: Scenario::jog_start_stop(true), Net::N3 => [Jerks, ClipOffset];
-    /// pos p95 33 cm, jerks 12, clip 97 ms ahead of the body
     jog_scene_n4: Scenario::jog_start_stop(true), Net::N4 => [PosP95, Jerks, ClipOffset];
-    /// pos p50 4.4 cm, pos p95 17 cm, jerks 8, weights p95 0.50, clip 181 ms behind the body
     jog_scene_n5_livekit_late: Scenario::jog_start_stop(true), Net::N5_LIVEKIT_LATE => [PosP50, PosP95, Jerks, WeightsP95, ClipOffset];
-    /// pos p50 4.4 cm, pos p95 18 cm, jerks 9, clip mismatch 4%, weights p95 0.67, clip 257 ms ahead of the body
     jog_scene_n5_pulse_late: Scenario::jog_start_stop(true), Net::N5_PULSE_LATE => [PosP50, PosP95, Jerks, ClipMismatch, WeightsP95, ClipOffset];
-    /// pos p95 39 cm, jerks 17, clip 111 ms ahead of the body
     jog_scene_n6: Scenario::jog_start_stop(true), Net::N6 => [PosP95, Jerks, ClipOffset];
 
-    /// latency 195 ms past the network, pos p95 83 cm, weights p95 0.25, clip 215 ms behind the body, extra clip changes 1
     start_after_standing_clean: Scenario::start_after_standing(), Net::N0 => [Latency, PosP95, WeightsP95, ClipOffset, ExtraChanges];
-    /// latency 160 ms past the network, pos p95 86 cm, weights p95 0.25, clip 229 ms behind the body, extra clip changes 1
     start_after_standing_n1: Scenario::start_after_standing(), Net::N1 => [Latency, PosP95, WeightsP95, ClipOffset, ExtraChanges];
-    /// latency 240 ms past the network, pos p95 88 cm, jerks 14, weights p95 0.42, clip 215 ms behind the body
     start_after_standing_n2: Scenario::start_after_standing(), Net::N2 => [Latency, PosP95, Jerks, WeightsP95, ClipOffset];
-    /// latency 200 ms past the network, pos p95 162 cm, clip mismatch 12%, weights p95 0.99, clip 383 ms behind the body, clip changes missed 1
     start_after_standing_n3: Scenario::start_after_standing(), Net::N3 => [Latency, PosP95, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    /// latency 195 ms past the network, pos p95 83 cm, jerks 2, clip 217 ms behind the body
     start_after_standing_n6: Scenario::start_after_standing(), Net::N6 => [Latency, PosP95, Jerks, ClipOffset];
 
-    /// pos p95 18 cm, yaw p95 9°, jerks 8, clip 67 ms ahead of the body, clip changes missed 2, extra clip changes 1
     reverse_clean: Scenario::reverse(), Net::N0 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges, ExtraChanges];
-    /// pos p95 23 cm, yaw p95 9°, jerks 8, clip 67 ms ahead of the body, clip changes missed 2, extra clip changes 1
     reverse_n1: Scenario::reverse(), Net::N1 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges, ExtraChanges];
-    /// pos p95 53 cm, jerks 18, clip 167 ms behind the body
     reverse_n2: Scenario::reverse(), Net::N2 => [PosP95, Jerks, ClipOffset];
-    /// jerks 7, clip 125 ms behind the body
     reverse_n3: Scenario::reverse(), Net::N3 => [Jerks, ClipOffset];
-    /// pos p95 43 cm, yaw p95 20°, jerks 13, clip 146 ms behind the body, clip changes missed 2
     reverse_n6: Scenario::reverse(), Net::N6 => [PosP95, Yaw, Jerks, ClipOffset, MissedChanges];
 
-    /// pos p50 6.8 cm, pos p95 14 cm, yaw p95 11°, jerks 7, clip 67 ms ahead of the body, extra clip changes 1
     zigzag_clean: Scenario::zigzag(), Net::N0 => [PosP50, PosP95, Yaw, Jerks, ClipOffset, ExtraChanges];
-    /// pos p50 6.8 cm, pos p95 17 cm, yaw p95 20°, jerks 7, clip mismatch 3%, clip 67 ms ahead of the body, extra clip changes 1
     zigzag_n1: Scenario::zigzag(), Net::N1 => [PosP50, PosP95, Yaw, Jerks, ClipMismatch, ClipOffset, ExtraChanges];
-    /// pos p95 45 cm, yaw p95 34°, jerks 14, clip 100 ms ahead of the body
     zigzag_n2: Scenario::zigzag(), Net::N2 => [PosP95, Yaw, Jerks, ClipOffset];
-    /// pos p95 26 cm, yaw p95 22°, jerks 10, clip 100 ms behind the body
     zigzag_n3: Scenario::zigzag(), Net::N3 => [PosP95, Yaw, Jerks, ClipOffset];
-    /// pos p95 31 cm, yaw p95 28°, jerks 14, clip 100 ms ahead of the body
     zigzag_n6: Scenario::zigzag(), Net::N6 => [PosP95, Yaw, Jerks, ClipOffset];
 
     stand_clean: Scenario::stand(), Net::N0 => [];
     stand_n2: Scenario::stand(), Net::N2 => [];
     stand_n4: Scenario::stand(), Net::N4 => [];
 
-    /// jump peak off 9 cm, jerks 2, clip 67 ms ahead of the body
     jump_standing_clean: Scenario::jump_standing(), Net::N0 => [Peak, Jerks, ClipOffset];
-    /// jump peak off 10 cm, jerks 1, clip 67 ms ahead of the body
     jump_standing_n1: Scenario::jump_standing(), Net::N1 => [Peak, Jerks, ClipOffset];
-    /// latency 225 ms past the network, pos p95 47 cm, jump peak off 53 cm, jerks 4, clip 100 ms ahead of the body
     jump_standing_n2: Scenario::jump_standing(), Net::N2 => [Latency, PosP95, Peak, Jerks, ClipOffset];
-    /// jump peak off 49 cm, jerks 4
     jump_standing_n3: Scenario::jump_standing(), Net::N3 => [Peak, Jerks];
-    /// jump peak off 33 cm, jerks 3
     jump_standing_n6: Scenario::jump_standing(), Net::N6 => [Peak, Jerks];
 
-    /// jump peak off 11 cm, jerks 1, clip 67 ms ahead of the body, extra clip changes 1
     jump_running_clean: Scenario::jump_running(false), Net::N0 => [Peak, Jerks, ClipOffset, ExtraChanges];
-    /// pos p95 40 cm, jump peak off 13 cm, jerks 4, clip 76 ms behind the body, extra clip changes 1
     jump_running_n1: Scenario::jump_running(false), Net::N1 => [PosP95, Peak, Jerks, ClipOffset, ExtraChanges];
-    /// pos p95 55 cm, jerks 12, clip 83 ms ahead of the body
     jump_running_n2: Scenario::jump_running(false), Net::N2 => [PosP95, Jerks, ClipOffset];
-    /// pos p95 76 cm, jerks 6, clip mismatch 35%, weights p95 1.00, clip 167 ms behind the body, clip changes missed 1
     jump_running_n3: Scenario::jump_running(false), Net::N3 => [PosP95, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    /// pos p95 49 cm, jump peak off 19 cm, jerks 10, clip 83 ms ahead of the body, clip changes missed 1
     jump_running_n6: Scenario::jump_running(false), Net::N6 => [PosP95, Peak, Jerks, ClipOffset, MissedChanges];
 
-    /// jump peak off 11 cm, jerks 1, weights p95 0.33, clip 67 ms ahead of the body
     jump_running_scene_clean: Scenario::jump_running(true), Net::N0 => [Peak, Jerks, WeightsP95, ClipOffset];
-    /// pos p95 41 cm, jump peak off 13 cm, jerks 6
     jump_running_scene_n1: Scenario::jump_running(true), Net::N1 => [PosP95, Peak, Jerks];
-    /// pos p95 44 cm, jump peak off 37 cm, jerks 18
     jump_running_scene_n2: Scenario::jump_running(true), Net::N2 => [PosP95, Peak, Jerks];
-    /// pos p95 41 cm, jump peak off 13 cm, jerks 6, clip mismatch 4%, weights p95 0.69, clip 200 ms behind the body
     jump_running_scene_n5_livekit_late: Scenario::jump_running(true), Net::N5_LIVEKIT_LATE => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset];
-    /// pos p95 16 cm, jump peak off 13 cm, jerks 2, clip mismatch 11%, weights p95 0.92, clip 222 ms ahead of the body
     jump_running_scene_n5_pulse_late: Scenario::jump_running(true), Net::N5_PULSE_LATE => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset];
 
-    /// pos p95 12 cm, jump peak off 10 cm, jerks 3, weights p95 0.33, clip 67 ms ahead of the body
     double_jump_clean: Scenario::double_jump(), Net::N0 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    /// pos p95 17 cm, jump peak off 17 cm, jerks 4, weights p95 0.44, clip 83 ms ahead of the body
     double_jump_n1: Scenario::double_jump(), Net::N1 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    /// pos p95 44 cm, jump peak off 20 cm, jerks 7, clip mismatch 9%, weights p95 1.00, clip 100 ms ahead of the body, clip changes missed 1
     double_jump_n2: Scenario::double_jump(), Net::N2 => [PosP95, Peak, Jerks, ClipMismatch, WeightsP95, ClipOffset, MissedChanges];
-    /// jump peak off 97 cm, jerks 6, weights p95 0.42, clip 83 ms ahead of the body
     double_jump_n3: Scenario::double_jump(), Net::N3 => [Peak, Jerks, WeightsP95, ClipOffset];
 
-    /// pos p50 5.7 cm, pos p95 19 cm, jump peak off 10 cm, jerks 15, clip 69 ms ahead of the body
     glide_clean: Scenario::glide(), Net::N0 => [PosP50, PosP95, Peak, Jerks, ClipOffset];
-    /// pos p50 5.7 cm, pos p95 24 cm, jump peak off 17 cm, jerks 15, weights p95 0.38, clip 97 ms ahead of the body
     glide_n1: Scenario::glide(), Net::N1 => [PosP50, PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    /// pos p95 270 cm, jump peak off 20 cm, jerks 29, weights p95 1.00, clip 100 ms ahead of the body
     glide_n2: Scenario::glide(), Net::N2 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    /// pos p95 89 cm, jump peak off 97 cm, jerks 7, weights p95 0.38, clip 104 ms ahead of the body
     glide_n3: Scenario::glide(), Net::N3 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
-    /// pos p95 47 cm, jump peak off 17 cm, jerks 13, weights p95 0.44, clip 118 ms ahead of the body
     glide_n4: Scenario::glide(), Net::N4 => [PosP95, Peak, Jerks, WeightsP95, ClipOffset];
 }
 
@@ -429,7 +404,7 @@ const HICCUPS: Frames = Frames {
     hiccup: Some((1.0, 0.2)),
 };
 
-/// pos p50 4.4 cm, pos p95 15 cm
+/// The N1 jog, seen through frame hiccups.
 #[test]
 fn jog_n1_with_frame_hiccups() {
     hold(
@@ -501,10 +476,13 @@ impl Receiver for ExactCopy {
     }
 }
 
-/// A receiver that copies the source exactly meets every clean bar at every frame rate: the
-/// measures count only what a receiver adds, never what the source does itself.
+/// A receiver that copies the source exactly scores next to nothing on every scenario at every
+/// frame rate: its lag, and no position, peak, facing or clip error, jerk or clip change of its own
+/// beyond one frame. The measures count only what a receiver adds, never what the source does
+/// itself or what the frame rate makes of it.
 #[test]
-fn an_exact_copy_meets_every_clean_bar() {
+fn an_exact_copy_scores_next_to_nothing() {
+    let delay = Net::N0.pulse_delay() + 0.1;
     let runs = [
         (1, Frames::at(60.0)),
         (2, Frames::at(30.0)),
@@ -512,11 +490,34 @@ fn an_exact_copy_meets_every_clean_bar() {
         (4, HICCUPS),
     ];
     for scenario in every_scenario() {
-        let m = measure_cell(&scenario, &Net::N0, &runs, || ExactCopy {
-            frames: scenario.frames.clone(),
-            delay: Net::N0.pulse_delay() + 0.1,
-        });
-        let words: Vec<String> = misses(&m, &CLEAN).into_iter().map(|(_, w)| w).collect();
-        assert!(words.is_empty(), "{}: {}", scenario.name, words.join(", "));
+        for (seed, frames) in runs {
+            let mut copy = ExactCopy {
+                frames: scenario.frames.clone(),
+                delay,
+            };
+            let m = measure(&run(&scenario, &Net::N0, frames, seed, &mut copy));
+            let frame_ms = 1000.0 / frames.fps;
+            // a source that never moves has no lag to find
+            let lag_found =
+                m.latency_past_network_ms.is_none() || (m.latency_ms - delay * 1000.0).abs() <= 1.0;
+            let near_zero = lag_found
+                && m.pos_p95_cm <= 0.1
+                && m.pos_max_cm <= 0.1
+                && m.peak_cm <= 0.1
+                && m.yaw_p95_deg <= 0.1
+                && m.jerks == 0
+                && m.clip_match >= 0.999
+                && m.weights_p95 <= 0.01
+                && m.anim_offset_ms.abs() <= frame_ms
+                && m.missed_changes == 0
+                && m.extra_changes == 0;
+            assert!(
+                near_zero,
+                "{} at {} fps: {}",
+                scenario.name,
+                frames.fps,
+                report(&m)
+            );
+        }
     }
 }

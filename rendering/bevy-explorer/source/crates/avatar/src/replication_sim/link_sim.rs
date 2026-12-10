@@ -8,15 +8,19 @@
 //! resyncs go reliable and ordered, and LiveKit data goes unreliable. The channels of a link share
 //! its path: one chain of losses, one generator of delays and one stall, so a burst that loses a
 //! delta also holds back the reliable send beside it. The loss chain steps once a transmission, in
-//! the order the link is given them. A reliable channel loses nothing: a lost send is sent again
-//! after a retransmission timeout that doubles on each retry, and what follows it on that channel
-//! waits for it, as ENet's reliable channel does.
+//! time order. A reliable channel loses nothing: a lost send is sent again after a retransmission
+//! timeout that doubles on each retry, and what follows it on that channel waits for it, as ENet's
+//! reliable channel does. A retry is a transmission of its own when its timeout runs out, so it
+//! meets the chain as the transmissions made meanwhile left it, not still inside the burst that
+//! lost the first try.
 //!
 //! It models each channel's delivery rather than running ENet's own wire, as the Pulse transport's
 //! seeded tests in `comms` do: a model is fast enough to replay many runs in a unit test, and it
 //! delivers the same in every build.
 //!
 //! Times are milliseconds on the caller's clock, as `f64`.
+
+use std::collections::VecDeque;
 
 /// The conditions of one direction of a path.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,7 +37,8 @@ pub struct LinkSpec {
     /// The share of sends held back by an extra [`Self::reorder_delay_ms`], so that later sends
     /// overtake them.
     pub reorder: f64,
-    /// Sends from the first time to the second wait in the path and leave together at its end.
+    /// The path is blocked from the first time to the second: sends made then, and sends on their
+    /// way that would arrive then, wait in it and leave together at its end.
     pub stall: Option<(f64, f64)>,
 }
 
@@ -96,6 +101,17 @@ struct InFlight<T> {
     payload: T,
 }
 
+/// A reliable send the path has not yet got through, or one waiting for an earlier one to.
+struct Reliable<T> {
+    index: u64,
+    payload: T,
+    /// When its next transmission goes, and the timeout after that one; `None` once one got
+    /// through.
+    next_attempt: Option<(f64, f64)>,
+    /// When the transmission that got through arrives, before it waits for the sends ahead.
+    arrival_ms: f64,
+}
+
 /// One direction of one connection, with its channels.
 pub struct Link<T> {
     spec: LinkSpec,
@@ -105,6 +121,8 @@ pub struct Link<T> {
     next_index: u64,
     /// The arrival of the last reliable send, which every later one waits for.
     last_reliable_arrival_ms: f64,
+    /// Reliable sends, in order, from the oldest one not yet through.
+    reliable: VecDeque<Reliable<T>>,
     /// The newest send the sequenced channel delivered.
     newest_sequenced: Option<u64>,
     in_flight: Vec<InFlight<T>>,
@@ -120,6 +138,7 @@ impl<T> Link<T> {
             losing: false,
             next_index: 0,
             last_reliable_arrival_ms: f64::NEG_INFINITY,
+            reliable: VecDeque::new(),
             newest_sequenced: None,
             in_flight: Vec::new(),
             stats: LinkStats::default(),
@@ -132,7 +151,7 @@ impl<T> Link<T> {
 
     /// Sends still in the path.
     pub fn in_flight(&self) -> usize {
-        self.in_flight.len()
+        self.in_flight.len() + self.reliable.len()
     }
 
     /// A uniform draw in `[0, 1)`.
@@ -172,49 +191,95 @@ impl<T> Link<T> {
         if self.spec.reorder > 0.0 && self.draw() < self.spec.reorder {
             delay += self.spec.reorder_delay_ms();
         }
-        let leaves = match self.spec.stall {
-            Some((start, end)) if (start..end).contains(&sent_ms) => end,
-            _ => sent_ms,
-        };
-        leaves + delay
+        match self.spec.stall {
+            Some((start, end))
+                if (start..end).contains(&sent_ms) || (start..end).contains(&(sent_ms + delay)) =>
+            {
+                end + delay
+            }
+            _ => sent_ms + delay,
+        }
     }
 
-    /// Put `payload` in the path at `now_ms`, on the channel that delivers as `delivery`.
+    /// Make every reliable transmission due by `now_ms`, earliest first, and hand the reliable
+    /// sends that got through, and every one before them, to the path.
+    fn advance(&mut self, now_ms: f64) {
+        loop {
+            // the earliest due transmission; on a tie, the older send's
+            let due = self
+                .reliable
+                .iter()
+                .enumerate()
+                .filter_map(|(i, sent)| sent.next_attempt.map(|attempt| (i, attempt)))
+                .filter(|(_, (at, _))| *at <= now_ms)
+                .min_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
+            let Some((i, (at, timeout))) = due else {
+                break;
+            };
+            if self.lose() {
+                self.stats.retransmits += 1;
+                self.reliable[i].next_attempt = Some((at + timeout, timeout * 2.0));
+            } else {
+                let arrival_ms = self.arrival(at);
+                let sent = &mut self.reliable[i];
+                sent.next_attempt = None;
+                sent.arrival_ms = arrival_ms;
+            }
+        }
+        while self
+            .reliable
+            .front()
+            .is_some_and(|sent| sent.next_attempt.is_none())
+        {
+            let sent = self.reliable.pop_front().expect("a front send");
+            let arrival_ms = sent.arrival_ms.max(self.last_reliable_arrival_ms);
+            self.last_reliable_arrival_ms = arrival_ms;
+            self.in_flight.push(InFlight {
+                arrival_ms,
+                index: sent.index,
+                delivery: Delivery::ReliableOrdered,
+                payload: sent.payload,
+            });
+        }
+    }
+
+    /// Put `payload` in the path at `now_ms`, on the channel that delivers as `delivery`. Sends
+    /// come in time order.
     pub fn send(&mut self, now_ms: f64, delivery: Delivery, payload: T) {
+        // the retries due by now go first
+        self.advance(now_ms);
         self.stats.sent += 1;
         let index = self.next_index;
         self.next_index += 1;
-        let arrival_ms = match delivery {
+        match delivery {
             Delivery::Unreliable | Delivery::UnreliableSequenced => {
                 if self.lose() {
                     self.stats.lost += 1;
                     return;
                 }
-                self.arrival(now_ms)
+                let arrival_ms = self.arrival(now_ms);
+                self.in_flight.push(InFlight {
+                    arrival_ms,
+                    index,
+                    delivery,
+                    payload,
+                });
             }
             Delivery::ReliableOrdered => {
-                let mut timeout = self.spec.retransmit_timeout_ms();
-                let mut attempt_ms = now_ms;
-                while self.lose() {
-                    self.stats.retransmits += 1;
-                    attempt_ms += timeout;
-                    timeout *= 2.0;
-                }
-                let arrival = self.arrival(attempt_ms).max(self.last_reliable_arrival_ms);
-                self.last_reliable_arrival_ms = arrival;
-                arrival
+                self.reliable.push_back(Reliable {
+                    index,
+                    payload,
+                    next_attempt: Some((now_ms, self.spec.retransmit_timeout_ms())),
+                    arrival_ms: f64::NAN,
+                });
+                self.advance(now_ms);
             }
-        };
-        self.in_flight.push(InFlight {
-            arrival_ms,
-            index,
-            delivery,
-            payload,
-        });
+        }
     }
 
     /// Everything that has arrived by `now_ms`, with its arrival time, in arrival order.
     pub fn deliver(&mut self, now_ms: f64) -> Vec<(f64, T)> {
+        self.advance(now_ms);
         let mut due = Vec::new();
         let mut remaining = Vec::with_capacity(self.in_flight.len());
         for sent in self.in_flight.drain(..) {
@@ -405,6 +470,23 @@ mod tests {
         }
     }
 
+    /// a send on its way when the stall starts, due to arrive inside it, waits with the rest
+    #[test]
+    fn a_stall_also_holds_what_is_on_its_way() {
+        let spec = LinkSpec {
+            stall: Some((100.0, 600.0)),
+            ..LinkSpec::delay(20.0)
+        };
+        let mut link = Link::new(spec, 2);
+        for (sent, n) in [(70.0, 0), (85.0, 1), (590.0, 2), (600.0, 3)] {
+            link.send(sent, Delivery::Unreliable, n);
+        }
+        assert_eq!(
+            link.deliver(f64::INFINITY),
+            vec![(90.0, 0), (620.0, 1), (620.0, 2), (620.0, 3)]
+        );
+    }
+
     #[test]
     fn the_same_seed_gives_the_same_deliveries() {
         let spec = LinkSpec {
@@ -458,6 +540,59 @@ mod tests {
         assert!(
             share > 0.6,
             "{share} of the reliable sends beside a loss went again"
+        );
+    }
+
+    /// a retry goes when its timeout runs out, after the transmissions made meanwhile, so it is
+    /// lost about as often as any send is once the chain has moved on (the chain's stationary
+    /// share and what is left of the burst), not as often as the next send inside a burst is
+    /// (`1 - 1 / burst_len`)
+    #[test]
+    fn a_retry_meets_the_chain_as_its_timeout_left_it() {
+        let burst_len = 3.0;
+        let loss = 0.1;
+        let spec = LinkSpec {
+            loss,
+            burst_len,
+            ..LinkSpec::delay(100.0)
+        };
+        let mut link = Link::new(spec, 17);
+        // a reliable send every second, beside an unreliable one every 25 ms: the first retry,
+        // 200 ms on, is the eighth transmission after the try it repeats
+        let (every, reliable_every) = (25.0, 40);
+        let sends = 10_000;
+        let mut delayed = 0u64;
+        for i in 0..sends * reliable_every {
+            let t = f64::from(i) * every;
+            link.send(t, Delivery::Unreliable, None);
+            if i % reliable_every == 0 {
+                link.send(t, Delivery::ReliableOrdered, Some(t));
+            }
+            if i % reliable_every == reliable_every - 1 {
+                delayed += link
+                    .deliver(t)
+                    .into_iter()
+                    .filter(|(at, sent)| sent.is_some_and(|sent| *at > sent + 100.0))
+                    .count() as u64;
+            }
+        }
+        delayed += link
+            .deliver(f64::INFINITY)
+            .into_iter()
+            .filter(|(at, sent)| sent.is_some_and(|sent| *at > sent + 100.0))
+            .count() as u64;
+        // each delayed send lost its first try; every retransmission past those lost a retry
+        let retransmits = link.stats().retransmits;
+        let retry_loss = (retransmits - delayed) as f64 / retransmits as f64;
+        // eight steps from the losing state: the stationary share plus what the burst has left
+        let leave = 1.0 / burst_len;
+        let enter = loss * leave / (1.0 - loss);
+        let expected = loss + (1.0 - loss) * (1.0 - leave - enter).powi(8);
+        assert!(delayed > 500, "{delayed} sends lost their first try");
+        assert!(
+            (retry_loss - expected).abs() < 0.05,
+            "retries lost {retry_loss}, the chain's {expected}, inside a burst {}",
+            1.0 - 1.0 / burst_len
         );
     }
 }

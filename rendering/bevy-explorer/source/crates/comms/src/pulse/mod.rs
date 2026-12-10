@@ -34,9 +34,6 @@ pub mod plugin;
 pub mod reconnect;
 pub mod transport;
 
-// for the avatar crate's replication tests, which pace their sends as `broadcast_position` does
-pub use movement_pacing::{Change, MovementPacer};
-
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(target_arch = "wasm32")]

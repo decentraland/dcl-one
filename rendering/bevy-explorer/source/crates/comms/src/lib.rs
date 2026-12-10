@@ -39,10 +39,6 @@ mod transport_debug;
 pub mod voice_chat;
 pub mod websocket_room;
 
-// for the avatar crate's replication tests, which send as `broadcast_position` does
-pub use anim_announce::{Announcement, ClipAnnouncer};
-pub use movement_animation::{wire_animation, JumpCount};
-
 use std::marker::PhantomData;
 
 use alloy_core::primitives::Address;

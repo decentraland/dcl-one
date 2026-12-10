@@ -45,6 +45,10 @@ const JERK_STEP: f32 = 0.3;
 const JERK_DEVIATION: f32 = 0.125;
 /// A frame's turn off the source's own turn by more than this, degrees.
 const JERK_TURN: f32 = 45.0;
+/// A take-off of the source, a jump or an air jump: its vertical speed grows upward by more than
+/// this from one frame to the next, m/s. Gravity only slows a climb, and the glider's brake and a
+/// landing leave it at zero or below.
+const TAKE_OFF: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Metrics {
@@ -61,7 +65,8 @@ pub struct Metrics {
     /// Difference of facing, degrees.
     pub yaw_p95_deg: f32,
     /// Difference of the highest point reached, cm, from the shifted source's at the observer's
-    /// frames.
+    /// frames: the worst of the source's rises, each from its start to the next one's, so an air
+    /// jump's first apex counts as well as its second.
     pub peak_cm: f32,
     /// Frames whose step, velocity change or turn no smooth motion makes.
     pub jerks: usize,
@@ -278,15 +283,30 @@ pub fn measure(recording: &Recording) -> Metrics {
         jerks += usize::from(jumped || lurched || turned);
     }
 
-    let observer_peak = observer
-        .iter()
-        .map(|s| s.pos.y)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let source_peak = observer
-        .iter()
-        .map(|o| shifted(o.t).y)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let peak_cm = (observer_peak - source_peak).abs() * 100.0;
+    // each rise of the source, from its take-off to the next one's, and the observer's frames over
+    // the same stretch, shifted: the highest points of the two compared, worst first
+    let climb = |a: &Sample, b: &Sample| (b.pos.y - a.pos.y) / (b.t - a.t) as f32;
+    let rises: Vec<f64> = source
+        .windows(3)
+        .filter(|w| {
+            let (before, after) = (climb(&w[0], &w[1]), climb(&w[1], &w[2]));
+            after > 0.0 && after - before > TAKE_OFF
+        })
+        .map(|w| w[1].t)
+        .collect();
+    let stretch = |o: &Sample| rises.partition_point(|start| *start <= o.t - latency);
+    let mut peaks: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
+    for o in observer {
+        let (observed, own) = peaks
+            .entry(stretch(o))
+            .or_insert((f32::NEG_INFINITY, f32::NEG_INFINITY));
+        *observed = observed.max(o.pos.y);
+        *own = own.max(shifted(o.t).y);
+    }
+    let peak_cm = peaks
+        .values()
+        .map(|(observed, own)| (observed - own).abs() * 100.0)
+        .fold(0.0, f32::max);
 
     Metrics {
         latency_ms: latency * 1000.0,
@@ -400,6 +420,40 @@ mod tests {
             });
             assert!(m.jerks > 0, "{fps} fps: {m:?}");
         }
+    }
+
+    /// The run with a jump at 1 s, 4 m/s up, and an air jump at its apex, 0.8 m up at 1.4 s, 6 m/s
+    /// up.
+    fn double_jump_at(t: f64) -> Sample {
+        let mut s = run_at(t);
+        let (first, second) = ((t - 1.0) as f32, (t - 1.4) as f32);
+        s.pos.y = if t < 1.4 {
+            (4.0 * first - 5.0 * first * first).max(0.0)
+        } else {
+            (0.8 + 6.0 * second - 5.0 * second * second).max(0.0)
+        };
+        s
+    }
+
+    /// an observer that cuts an air jump's first apex 20 cm short and reaches its second shows the
+    /// first
+    #[test]
+    fn a_short_first_apex_counts() {
+        let recording = Recording {
+            source: samples(60.0, 0.0, 3.5, double_jump_at),
+            observer: samples(60.0, 0.2, 3.5, |t| {
+                let mut s = double_jump_at(t - 0.12);
+                s.t = t;
+                if t - 0.12 < 1.4 {
+                    s.pos.y = s.pos.y.min(0.6);
+                }
+                s
+            }),
+            path_delay: 0.0,
+        };
+        let m = measure(&recording);
+        assert!((m.latency_ms - 120.0).abs() <= 5.0, "{m:?}");
+        assert!((m.peak_cm - 20.0).abs() <= 2.0, "{m:?}");
     }
 
     /// an observer that stops 0.5 m short and plays the clip late shows both

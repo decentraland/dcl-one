@@ -53,8 +53,9 @@ pub struct SourceFrame {
     pub yaw: f32,
     pub vel: Vec3,
     pub grounded: bool,
-    /// What the movement scene's clip says of the motion (jumps and the glider), for the wire's
-    /// animation fields while [`Self::scene_clip`] is set.
+    /// What the movement scene's clip says of the motion (jumps and the glider): while
+    /// [`Self::scene_clip`] is set, the sender reads it from the clip's file for the wire's
+    /// animation fields.
     pub motion: ClipMotion,
     /// What `animate` makes of the player's own motion when no scene drives the avatar: the wire's
     /// animation fields come from it then. The engine has no air jump or glider of its own.
@@ -69,14 +70,13 @@ pub struct SourceFrame {
     pub scene_clip: Option<(Clip, bool)>,
 }
 
-/// The fallback's own choice of clip from the damped velocity, and its transition.
-fn fallback_clip(damped: Vec3) -> (Clip, f32) {
-    let clip = match fallback_gait(damped.xz().length()) {
+/// The gait clip for a horizontal speed, at the velocity fallback's thresholds.
+fn gait_clip(speed: f32) -> Clip {
+    match fallback_gait(speed) {
         MoveKind::Walk => Clip::Walk,
         MoveKind::Jog => Clip::Run,
         _ => Clip::Idle,
-    };
-    (clip, FALLBACK_TRANSITION)
+    }
 }
 
 /// The movement scene's transition between its clips.
@@ -217,20 +217,12 @@ impl Body {
             Air::DoubleJump { .. } => (Clip::DoubleJump, 0.1),
             Air::GlideOpen { .. } | Air::Gliding | Air::GlideClose { .. } => (Clip::Glide, 0.1),
             Air::Rise | Air::Fall => (Clip::Air, 0.1),
-            // the scene plays the gait the input asks, from the moment it asks
-            Air::Ground if input.scene => {
-                let speed = want.length();
-                let clip = if speed <= 0.1 {
-                    Clip::Idle
-                } else if speed <= 2.6 {
-                    Clip::Walk
-                } else {
-                    Clip::Run
-                };
-                (clip, SCENE_TRANSITION)
-            }
+            // the scene plays the gait the input asks, from the moment it asks; the rig gives it
+            // the fallback's thresholds
+            Air::Ground if input.scene => (gait_clip(want.length()), SCENE_TRANSITION),
             Air::Ground if landing => (Clip::Air, 0.1),
-            Air::Ground => fallback_clip(self.damped),
+            // the fallback's own choice from the damped velocity
+            Air::Ground => (gait_clip(self.damped.xz().length()), FALLBACK_TRANSITION),
         };
         // `animate`'s jump: the first half of the rise to a jump's peak under the engine's gravity
         let just_jumped = self.took_off.is_some_and(|at| {

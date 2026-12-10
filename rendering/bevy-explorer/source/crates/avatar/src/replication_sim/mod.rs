@@ -1,5 +1,5 @@
 //! How another player's movement and locomotion animation reach this client, replayed on a virtual
-//! clock: a scripted source player ([`source`]), its sender's pacing and wire fields ([`sender`]),
+//! clock: a scripted source player ([`source`]), the client's own sender ([`sender`]),
 //! a model of the Pulse server's ticks ([`server`]), the network paths ([`link_sim`]) and
 //! the Pulse decoder, then a [`Receiver`] that turns what arrives into the remote avatar's pose and
 //! clip, frame by frame ([`rig`]). [`metrics`] compares the observer's recording with the source's.
@@ -207,7 +207,8 @@ pub struct Net {
     pub pulse: LinkSpec,
     pub livekit: LinkSpec,
     /// Only the observer's hop stalls: everything sent to it from the first time to the second, in
-    /// milliseconds of the run, arrives together at its end.
+    /// milliseconds of the run, and everything on its way that would arrive then, leaves together
+    /// at its end (see [`LinkSpec::stall`]).
     pub observer_stall: Option<(f64, f64)>,
 }
 
