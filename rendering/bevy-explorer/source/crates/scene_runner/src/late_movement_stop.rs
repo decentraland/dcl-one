@@ -202,8 +202,7 @@ pub(crate) fn run(world: &mut World, schedule: &mut Schedule) {
         .get(&SceneComponentId::AVATAR_MOVEMENT)
         .and_then(|component| component.last_write.get(&SceneEntityId::PLAYER))
         .map_or(SceneCrdtTimestamp(0), |entry| entry.timestamp);
-    let mut late = world.resource_mut::<LateMovementStop>();
-    if late.front.is_some() {
+    if world.resource::<LateMovementStop>().front.is_some() {
         return;
     }
     let Ok(reply) = world.resource_mut::<SceneUpdates>().receiver().try_recv() else {
