@@ -40,13 +40,13 @@ vi.mock("@/data/lib/catalyst/places/destinations", async (original) => ({
 const DESKTOP = { kind: "desktop", os: "macos", arch: "unknown" } as const;
 const MEMBER = "0x00000000000000000000000000000000000000cc";
 
-type Feeds = { browse?: Destination[] | Error; live?: Destination[]; member?: Destination[] | Error; total?: number };
+type Feeds = { browse?: Destination[] | Error; live?: Destination[] | Promise<Destination[]>; member?: Destination[] | Error; total?: number };
 
 function serve(feeds: Feeds) {
   vi.mocked(fetchDestinations).mockImplementation(async (params: DestinationParams = {}) => {
     const pick = params.only_favorites || params.owner ? feeds.member : params.limit === 40 ? feeds.live : feeds.browse;
     if (pick instanceof Error) throw pick;
-    const data = pick ?? [];
+    const data = await (pick ?? []);
     return { data, total: feeds.total ?? data.length, received: data.length, copy: null };
   });
 }
@@ -437,6 +437,37 @@ describe("Places page", () => {
         expect(screen.queryByRole("menu")).toBeNull();
         expect(writeText).not.toHaveBeenCalled();
       });
+    });
+  });
+
+  describe("while the initial Live Now read is pending", () => {
+    let resolveLive: (rows: Destination[]) => void;
+    let rejectLive: (reason: Error) => void;
+
+    beforeEach(() => {
+      serve({ live: new Promise<Destination[]>((resolve, reject) => {
+        resolveLive = resolve;
+        rejectLive = reject;
+      }) });
+      renderPage();
+    });
+
+    it("replaces the four noninteractive skeletons with the matching live cards", async () => {
+      const section = await screen.findByRole("region", { name: "Live Now", busy: true });
+      expect(section.querySelectorAll('[role="progressbar"]')).toHaveLength(4);
+      expect(within(section).queryByRole("button")).toBeNull();
+      await act(async () => resolveLive([destination({ id: "live", title: "Live place", user_count: 8 })]));
+      expect(await within(section).findByRole("link", { name: "Live place" })).toBeTruthy();
+      expect(section.querySelector('[role="progressbar"]')).toBeNull();
+    });
+
+    it.each(["empty", "failed"])("hides Live Now after a %s response", async (outcome) => {
+      await screen.findByRole("region", { name: "Live Now", busy: true });
+      await act(async () => {
+        if (outcome === "empty") resolveLive([]);
+        else rejectLive(new Error("Live places unavailable"));
+      });
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Live Now" })).toBeNull());
     });
   });
 

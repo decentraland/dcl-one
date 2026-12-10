@@ -32,6 +32,7 @@ import {
   CATEGORY_OPTIONS,
   effectiveSearch,
   liveFeedQuery,
+  LIVE_NOW_LIMIT,
   liveMinUsersFrom,
   parseCategory,
   parseSection,
@@ -266,6 +267,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   const member = useMemberPlaces(view.section, hydrated ? identity : null);
 
   const liveRail = showsLive(view) ? live.rail : [];
+  const liveLoading = showsLive(view) && live.isPending;
   // Under a category the grid is the complete filtered result, so Live Now takes nothing out of it.
   const exploreRows = useMemo(() => {
     if (view.category !== "all") return browse.rows;
@@ -391,10 +393,11 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
         title="Places"
         status={status}
         live={
-          liveCards.length ? (
+          liveLoading || liveCards.length ? (
             <LiveNow
               title={COPY.live}
               cards={liveCards}
+              skeletons={liveLoading ? LIVE_NOW_LIMIT : 0}
               cardLabels={CARD_LABELS}
               labels={{ previous: "Previous live places", next: "More live places", goTo: (n, title) => `Show ${title} (${n})` }}
               renderActions={renderActions}
