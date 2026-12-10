@@ -97,7 +97,7 @@ describe("an eligible primary wearable (a store mint)", () => {
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(onBuy).toHaveBeenLastCalledWith("mana", expect.anything(), undefined);
     fireEvent.click(screen.getByTestId("pay-mixed"));
-    expect(screen.getByTestId("cta-buy").querySelector("span")!.textContent).toBe("Buy with Credits and MANA");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with Credits and MANA");
     fireEvent.click(screen.getByTestId("cta-buy"));
     expect(onBuy).toHaveBeenLastCalledWith("mana", expect.anything(), expect.objectContaining({ credits: 5, creditsCents: 50 }));
   });
@@ -140,7 +140,7 @@ describe("an eligible primary wearable (a store mint)", () => {
     show(storeMint(web2()), web2());
     expect(screen.queryByTestId("pay-mana")).toBeNull();
     expect(screen.getByTestId("price-credits").textContent).toContain("12");
-    expect(screen.getByTestId("cta-buy").querySelector("span")!.textContent).toBe("Buy with Credits");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with Credits");
   });
 
   it("signed out: credits, and the action is to sign in", () => {
@@ -191,7 +191,7 @@ describe("a MANA-only purchase", () => {
     expect(screen.queryByTestId("pay-credits")).toBeNull();
     expect(panel.textContent).not.toMatch(/Credit/);
     expect(screen.getByTestId("mana-only-reasons").textContent).toContain("This is a resale");
-    expect(screen.getByTestId("cta-buy").querySelector("span")!.textContent).toBe("Buy with MANA");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with MANA");
   });
 
   it("web2 resale: the network, exact MANA and wallet guidance, never credits", () => {
