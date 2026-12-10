@@ -9,7 +9,7 @@
   height: min(928px, 92%);
   border-radius: 24px;
   font-family: var(--font-family);
-  background: linear-gradient(160deg, #4a2088 0%, #371561 100%);
+  background: var(--community-card-bg);
   box-shadow: var(--shadow-modal);
   overflow: hidden;
 }
@@ -215,6 +215,35 @@
   text-align: center;
 }
 
+/* While a tab or the events column loads: placeholders in the shape of what comes. */
+.loadingList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.loadingRow {
+  width: 100%;
+  height: 80px;
+  border-radius: var(--r-card);
+}
+.loadingMember {
+  height: 80px;
+  border-radius: var(--r-card);
+}
+.loadingPlace {
+  aspect-ratio: 16 / 14;
+  border-radius: var(--r-card);
+}
+.loadingPhoto {
+  aspect-ratio: 1;
+  border-radius: var(--r-card);
+}
+.loadingEvent {
+  width: 100%;
+  height: 122px;
+  border-radius: var(--r-sm);
+}
+
 /* Members — two columns. */
 .memberGrid {
   display: grid;
@@ -225,9 +254,10 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  min-height: 80px;
   padding: 10px 12px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
+  border-radius: var(--r-card);
+  background: var(--scrim-40);
 }
 .memberInfo {
   flex: 1;
@@ -294,17 +324,19 @@
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 16px;
 }
+/* The cover runs to the tile's edges; the name, the counts and the actions keep its padding. */
 .place {
+  --place-pad: 12px;
   display: flex;
   flex-direction: column;
-  padding: 12px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.05);
+  padding-bottom: var(--place-pad);
+  border-radius: var(--r-card);
+  background: var(--scrim-40);
+  overflow: hidden;
 }
 .placeCover {
   position: relative;
   aspect-ratio: 16 / 10;
-  border-radius: 10px;
   overflow: hidden;
 }
 /* A card with the places service's row: as unity-explorer's, hovering or focusing it shows its
@@ -333,7 +365,7 @@
   display: none;
   flex-direction: column;
   gap: 8px;
-  margin-top: 10px;
+  margin: 10px var(--place-pad) 0;
   cursor: default;
 }
 .placeActionable:hover .placeActions,
@@ -402,7 +434,7 @@
   object-fit: cover;
 }
 .placeName {
-  margin-top: 10px;
+  margin: 10px var(--place-pad) 0;
   font-size: 15px;
   font-weight: 800;
   color: var(--text);
@@ -411,7 +443,7 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  margin-top: 8px;
+  margin: 8px var(--place-pad) 0;
   font-size: 12px;
   color: var(--ink-6);
 }
@@ -419,6 +451,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  color: var(--text);
 }
 .placePos {
   display: inline-flex;
@@ -525,8 +558,8 @@
   color: var(--ink-6);
 }
 .eventName {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: var(--type-18);
+  font-weight: var(--fw-semibold);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -586,6 +619,8 @@
   cursor: pointer;
 }
 .memberTag {
+  /* directly after the name: takes back the name row's gap */
+  margin-left: -5px;
   font-weight: 600;
   color: var(--text-dim);
 }
