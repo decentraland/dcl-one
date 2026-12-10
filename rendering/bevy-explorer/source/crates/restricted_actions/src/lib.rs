@@ -32,9 +32,7 @@ use bevy_console::{ConsoleCommand, ConsoleResponder, PrintConsoleLine};
 use bevy_dui::{DuiEntityCommandsExt, DuiProps, DuiRegistry};
 use collectibles::wearables::WearableUrn;
 use common::{
-    dynamics::PLAYER_COLLIDER_RADIUS,
     feature_flags::{FeatureFlags, FlagsSource},
-    partition::vec3_to_parcel,
     profile::SerializedProfile,
     rpc::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
@@ -270,29 +268,13 @@ fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
     target.with_y(target.y.max(0.0))
 }
 
-/// Whether a run held to its parcels (`--bounds`) lets a scene's move or walk from `from` to
-/// `target`, so a scene larger than them cannot move the player off them: a move lands clear of
-/// the walls, a timed one (avatar physics off) never closes in on a wall on the way (it may leave
-/// the one the player stands against), and a walk heads for a point clear of them that the player
-/// can walk to.
-fn bounds_allow(
-    bounds: &PlayerBounds,
-    pending: &PendingPlayerMove,
-    from: Vec3,
-    target: Vec3,
-) -> bool {
-    match pending {
-        PendingPlayerMove::Move { duration: None, .. } => {
-            bounds.holds_path(target, target, PLAYER_COLLIDER_RADIUS)
-        }
-        PendingPlayerMove::Move { .. } => bounds.holds_sweep(from, target, PLAYER_COLLIDER_RADIUS),
-        // a target the body cannot stand at (in the wall band), or in parcels walled apart from the
-        // player's, would never be reached, and the walk would never end
-        PendingPlayerMove::Walk { .. } => {
-            bounds.holds_path(target, target, PLAYER_COLLIDER_RADIUS)
-                && bounds.connected(vec3_to_parcel(from), vec3_to_parcel(target))
-        }
-    }
+/// Whether a run held to its parcels (`--bounds`) lets a scene's move or walk end at `target`, so
+/// a scene larger than them cannot move the player off them: its parcel is one of them. The walls
+/// stand outside them, so a move there, instant or timed (it ends on the set, as a teleport to one of
+/// its parcels does), touches none; a walk to a part of an estate walled off from the player's
+/// stalls at the wall, as any walk into a wall does.
+fn bounds_allow(bounds: &PlayerBounds, target: Vec3) -> bool {
+    bounds.holds_point(target)
 }
 
 pub fn handle_player_move_requests(
@@ -388,12 +370,7 @@ pub fn handle_player_move_requests(
                 // teleport or a realm change is; the check runs again once allowed (below), since
                 // the player may have moved while the question was open
                 if let (Some(bounds), Ok(scene)) = (bounds.as_deref(), scenes.get(scene_ent)) {
-                    let target = scene_move_target(&pending, scene.base);
-                    let from = player
-                        .get(player_entity)
-                        .map(|(_, transform, _, _)| transform.translation)
-                        .unwrap_or(target);
-                    if !bounds_allow(bounds, &pending, from, target) {
+                    if !bounds_allow(bounds, scene_move_target(&pending, scene.base)) {
                         warn!(
                             "player move request from {scene_ent:?}: {}",
                             PlayerBounds::HELD
@@ -430,11 +407,7 @@ pub fn handle_player_move_requests(
         }
 
         if let Some(bounds) = bounds.as_deref() {
-            let from = player
-                .get(player_entity)
-                .map(|(_, transform, _, _)| transform.translation)
-                .unwrap_or(world_target);
-            if !bounds_allow(bounds, &pending, from, world_target) {
+            if !bounds_allow(bounds, world_target) {
                 warn!(
                     "player move request from {scene_entity:?}: {}",
                     PlayerBounds::HELD
@@ -817,8 +790,9 @@ fn change_realm(
             _ => None,
         })
     {
-        // a run held to its parcels (`--bounds`) stays in its realm, the HUD's own bridge scene aside
-        if bounds.is_some() && !super_user.contains(*scene) {
+        // a run held to its parcels (`--bounds`) stays in its realm, whoever asks (the HUD's bridge
+        // scene too); the realm change itself refuses any other origin (ipfs)
+        if bounds.is_some() {
             response.send(Err(PlayerBounds::HELD.to_owned()));
             continue;
         }
@@ -4029,24 +4003,25 @@ mod player_move_tests {
             scene_move(&mut app, scene, [24.0, 0.0, 8.0], Some(1.0)),
             Some(false)
         );
-        // into 0,0's south wall, which reaches 0.25 m in
+        // just past 0,0's south edge, at once or walking: off the set, whatever the scene covers
         assert_eq!(
-            scene_move(&mut app, scene, [8.0, 0.0, 0.2], None),
+            scene_move(&mut app, scene, [8.0, 0.0, -0.2], None),
             Some(false)
         );
-        // over 1,0 to 2,0, with avatar physics off on the way
-        assert_eq!(
-            scene_move(&mut app, scene, [40.0, 0.0, 8.0], Some(1.0)),
-            Some(false)
-        );
+        assert_eq!(scene_walk(&mut app, scene, [8.0, 0.0, -0.2]), Some(false));
         // walking to 1,0
         assert_eq!(scene_walk(&mut app, scene, [24.0, 0.0, 8.0]), Some(false));
         assert_eq!(position(&app), start);
         assert!(app.world().get::<ActivePlayerMove>(player).is_none());
 
-        // walking to a point in the south wall's band, which the body would never reach
-        assert_eq!(scene_walk(&mut app, scene, [8.0, 0.0, 0.2]), Some(false));
-        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
+        // right by the south edge, on 0,0: the walls stand outside it, so a move there goes
+        assert_eq!(
+            scene_move(&mut app, scene, [8.0, 0.0, 0.2], None),
+            Some(true)
+        );
+        *app.world_mut().get_mut::<Transform>(player).unwrap() = Transform::from_translation(start);
+        *app.world_mut().get_mut::<GlobalTransform>(player).unwrap() =
+            GlobalTransform::from_translation(start);
 
         // walking within 0,0 heads off, and a move at once to 2,0 lands there
         assert_eq!(scene_walk(&mut app, scene, [4.0, 0.0, 4.0]), None);
@@ -4059,27 +4034,17 @@ mod player_move_tests {
     }
 
     #[test]
-    fn a_timed_move_from_against_a_wall_may_go_back_in_and_a_walk_to_parcels_walled_apart_is_refused(
-    ) {
+    fn a_timed_move_or_a_walk_to_a_held_parcel_goes_even_walled_apart_from_the_players() {
+        // held to 0,0 and 2,0, walled apart: a timed move ends on the set, as a teleport to one of its
+        // parcels does, and a walk heads off and stalls at the wall, as any walk into a wall does
         let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
-        // against 0,0's west wall, as the collisions leave the body
-        let beside = Vec3::new(
-            PlayerBounds::WALL_HALF_THICKNESS + PLAYER_COLLIDER_RADIUS
-                - common::dynamics::PLAYER_COLLIDER_OVERLAP,
-            0.0,
-            -8.0,
-        );
-        *app.world_mut().get_mut::<Transform>(player).unwrap() =
-            Transform::from_translation(beside);
-        *app.world_mut().get_mut::<GlobalTransform>(player).unwrap() =
-            GlobalTransform::from_translation(beside);
-        // a walk to 2,0, held but walled apart from 0,0, would never get there
-        assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), Some(false));
-        // over time, back to 0,0's middle: under way, not refused
         assert_ne!(
-            scene_move(&mut app, scene, [8.0, 0.0, 8.0], Some(1.0)),
+            scene_move(&mut app, scene, [40.0, 0.0, 8.0], Some(1.0)),
             Some(false)
         );
+        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), None);
         assert!(app.world().get::<ActivePlayerMove>(player).is_some());
     }
 

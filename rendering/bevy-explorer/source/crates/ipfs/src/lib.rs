@@ -82,7 +82,7 @@ use common::{
     runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult},
     sets::RealmLifecycle,
     structs::{
-        server_mode, AppConfig, CommsConfig, CurrentRealm, PreviewMode, PrimaryUser,
+        server_mode, AppConfig, CommsConfig, CurrentRealm, PlayerBounds, PreviewMode, PrimaryUser,
         ServerConfiguration, WorldHold,
     },
     util::TaskCompat,
@@ -893,7 +893,7 @@ pub fn change_realm(
     wallet: Option<Res<Wallet>>,
     prompter: Option<Res<WorldPasswordPrompter>>,
     mut world_secret: ResMut<WorldCommsSecret>,
-    platform_ban: Option<Res<PlatformBanStatus>>,
+    (platform_ban, bounds): (Option<Res<PlatformBanStatus>>, Option<Res<PlayerBounds>>),
     (mut commands, players, mut loading, held_content_server): (
         Commands,
         Query<(Entity, &Transform), With<PrimaryUser>>,
@@ -1020,13 +1020,22 @@ pub fn change_realm(
     }
 
     if !change_realm_requests.is_empty() {
-        if preview_mode.is_preview {
-            const DISABLED: &str = "Changing realm is disabled in preview mode.";
+        // a run held to its parcels (`--bounds`) stays in the realm it started in, whatever asks
+        // (a scene, the HUD's bridge scene, the console, a deep link): its parcels are that realm's,
+        // and its walls stand there. The realm it starts in comes with the app, not as a request.
+        let refused = if preview_mode.is_preview {
+            Some("Changing realm is disabled in preview mode.")
+        } else if bounds.is_some() {
+            Some(PlayerBounds::HELD)
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
             print.write(PrintConsoleLine {
-                line: DISABLED.to_owned(),
+                line: refused.to_owned(),
             });
             for request in change_realm_requests.read() {
-                request.response.send(Err(DISABLED.to_owned()));
+                request.response.send(Err(refused.to_owned()));
             }
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;

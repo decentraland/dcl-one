@@ -5,7 +5,6 @@ use bevy::{
     prelude::*,
 };
 use common::{
-    dynamics::PLAYER_COLLIDER_RADIUS,
     partition::vec3_to_parcel,
     rpc::{RpcCall, RpcCallEvent, RpcResultSender},
     runtime_analytics::{LoadingEvent, LoadingOrigin},
@@ -48,8 +47,8 @@ fn spawn_point_name_too_long() -> String {
 
 /// On the player: the last landing of theirs that looked for a spawn point by name, and whether
 /// it landed there: false when its scene had none of that name, and when a run held to its parcels
-/// (`--bounds`) gave the spawn point way because the avatar would stand in a wall there. The debug
-/// panel's Teleport section shows it.
+/// (`--bounds`) gave the spawn point way because it lies off them. The debug panel's Teleport
+/// section shows it.
 #[derive(Component, Debug, PartialEq)]
 pub(crate) struct LastNamedLanding {
     name: String,
@@ -104,11 +103,11 @@ pub fn teleport_player(
             response.send(Err(spawn_point_name_too_long()));
             continue;
         }
-        // a run held to its parcels (`--bounds`) teleports to none outside them, and no scene but
-        // the HUD's own bridge scene takes it to another realm
+        // a run held to its parcels (`--bounds`) teleports to none outside them, and to no other
+        // realm, whoever asks (the HUD's bridge scene too): its parcels are this realm's
         if let Some(bounds) = bounds.as_deref() {
             let leaves = match (&realm, to) {
-                (Some(_), _) => scene.is_some_and(|scene| !super_user.contains(scene)),
+                (Some(_), _) => true,
                 (None, Some(parcel)) => !bounds.holds(parcel),
                 (None, None) => false,
             };
@@ -245,9 +244,6 @@ fn end_landing(commands: &mut Commands, player: Entity, out_of_world: &OutOfWorl
         });
     }
 }
-
-/// The room a bounded landing leaves between the avatar and a wall, past the avatar's radius.
-const LANDING_ROOM: f32 = 0.1;
 
 /// The height of the scene's ground under `position`, looking down from 1000 m; 0 without ground.
 fn ground_height(colliders: Option<&mut SceneColliderData>, position: Vec3) -> f32 {
@@ -409,26 +405,14 @@ pub(crate) fn handle_out_of_world(
                 Some(named) => vec![named],
                 None => default_spawn_points(&context.spawn_points),
             };
-            // a run held to its parcels (`--bounds`) never draws a fixed spawn point that lies outside them, or
-            // in a wall, so a single one that fits is found however many do not; a spawn area is drawn from
-            // and each spot checked (below)
+            // a run held to its parcels (`--bounds`) never draws a fixed spawn point off them (a scene
+            // larger than the LAND has spawn points elsewhere), so one on them is found however many
+            // are not; a spawn area is drawn from and each spot checked (below)
             let had_spawn_points = !spawn_points.is_empty();
-            // the first fixed point that fits, landed on if the draw takes no spot: spawn areas that lie
-            // outside the bounds can use up the draws however many fixed points fit
-            let mut reserve = None;
             if let Some(bounds) = bounds.as_deref() {
                 spawn_points.retain(|spawn_point| {
                     let (lo, hi) = spawn_point.position.bounding_box();
-                    if lo != hi {
-                        return true;
-                    }
-                    let point = base_position + Vec3::new(lo.x, lo.y, -lo.z);
-                    let fits =
-                        bounds.holds_path(point, point, PLAYER_COLLIDER_RADIUS + LANDING_ROOM);
-                    if fits && reserve.is_none() {
-                        reserve = Some(point);
-                    }
-                    fits
+                    lo != hi || bounds.holds_point(base_position + Vec3::new(lo.x, lo.y, -lo.z))
                 });
             }
 
@@ -445,15 +429,11 @@ pub(crate) fn handle_out_of_world(
                             -rng.gen_range(aabb.0.z..=aabb.1.z),
                         );
                     count -= 1;
-                    // a run held to its parcels (`--bounds`) takes only a spot inside them, clear
-                    // of their walls: a scene's other spawn points are not its to land on
-                    if bounds.as_deref().is_some_and(|bounds| {
-                        !bounds.holds_path(
-                            position,
-                            position,
-                            PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
-                        )
-                    }) {
+                    // a run held to its parcels (`--bounds`) takes only a spot on them
+                    if bounds
+                        .as_deref()
+                        .is_some_and(|bounds| !bounds.holds_point(position))
+                    {
                         continue;
                     }
                     let distance = other_positions
@@ -466,25 +446,14 @@ pub(crate) fn handle_out_of_world(
                     }
                 }
             }
-            if let (false, Some(point)) = (took_spawn, reserve) {
-                best_position = point;
-                took_spawn = true;
-            }
-
-            // a run held to its parcels (`--bounds`) lands inside them, clear of their walls: when no
-            // spawn spot fits (they all lie outside them, in a scene larger than the bounded LAND, or
-            // so near an edge that the avatar would stand in a wall and, inside it, walk out through
-            // it), the landing gives way to the middle of the parcel landed on, which is one of them
-            // (above); a named spawn point given way is not reported as used
+            // a run held to its parcels (`--bounds`) lands on them: when no spawn spot is on them (they
+            // all lie off them, in a scene larger than the bounded LAND), the landing gives way to the
+            // middle of the parcel landed on, which is one of them (above); a named spawn point given
+            // way is not reported as used. A body whose centre is on them touches no wall.
             let mut named_used = named.is_some();
             if let Some(bounds) = bounds.as_deref() {
                 // the scene's spawn points all lay outside: not the random spot drawn before them
-                let fits = (!had_spawn_points || took_spawn)
-                    && bounds.holds_path(
-                        best_position,
-                        best_position,
-                        PLAYER_COLLIDER_RADIUS + LANDING_ROOM,
-                    );
+                let fits = (!had_spawn_points || took_spawn) && bounds.holds_point(best_position);
                 if !fits {
                     let mut inside = parcel_to_vec3(parcel);
                     inside.y = ground_height(maybe_collider_data.as_deref_mut(), inside);
@@ -918,10 +887,10 @@ mod tests {
     }
 
     #[test]
-    fn a_bounded_run_lands_on_the_fixed_spawn_point_that_fits_when_spawn_areas_outside_use_up_the_draws(
-    ) {
+    fn a_bounded_run_lands_on_its_parcels_when_spawn_areas_off_them_use_up_the_draws() {
         // 999 default spawn areas over 0,0 (a metre of height each) and one fixed point on 1,0, in a run held to
-        // 1,0: the 100 draws pick an area about nine times in ten, and every spot in one lies outside
+        // 1,0: the 100 draws pick an area about nine times in ten, and every spot in one lies off the set, so the
+        // landing takes the fixed point or, when the draws never pick it, the parcel's middle: on the set either way
         let mut points: Vec<serde_json::Value> = (0..999)
             .map(|n| serde_json::json!({ "name": format!("West{n}"), "default": true, "position": { "x": 8, "y": [0, 1], "z": 8 } }))
             .collect();
@@ -936,12 +905,13 @@ mod tests {
             );
             world.insert_resource(PlayerBounds::new(vec![IVec2::X]));
             world.run_system_once(handle_out_of_world).unwrap();
-            assert_eq!(
-                world.entity(player).get::<Transform>().unwrap().translation,
-                Vec3::new(20.0, 0.0, -4.0)
+            let landed = world.entity(player).get::<Transform>().unwrap().translation;
+            assert!(
+                [Vec3::new(20.0, 0.0, -4.0), Vec3::new(24.0, 0.0, -8.0)].contains(&landed),
+                "{landed}"
             );
         }
-        // with no spawn spot that fits at all, areas included, the landing still takes the parcel's middle
+        // with no spawn spot on the set at all, areas included, the landing takes the parcel's middle
         let outside = spawn_points(serde_json::json!([
             { "name": "West", "default": true, "position": { "x": 8, "y": [0, 1], "z": 8 } },
         ]));
@@ -961,10 +931,10 @@ mod tests {
 
     #[test]
     fn a_named_spawn_point_the_bounds_give_way_is_not_reported_as_used() {
-        // "Edge" stands 0.125 m in from parcel 0,0's west edge, in the west wall
+        // "Edge" stands 0.125 m past parcel 0,0's west edge, off the set
         let spawn = spawn_points(serde_json::json!([
             { "name": "Lobby", "default": true, "position": { "x": 8, "y": 0, "z": 8 } },
-            { "name": "Edge", "position": { "x": 0.125, "y": 0, "z": 8 } },
+            { "name": "Edge", "position": { "x": -0.125, "y": 0, "z": 8 } },
         ]));
         let (mut world, player) = landing_on(
             IVec2::ZERO,
@@ -980,7 +950,7 @@ mod tests {
         );
         assert_eq!(last_named(&world, player), Some(("Edge", false)));
 
-        // one clear of the walls is used, and reported so
+        // one on the set is used, and reported so
         let (mut world, player) = landing_on(
             IVec2::ZERO,
             &[IVec2::ZERO],
@@ -993,15 +963,13 @@ mod tests {
     }
 
     #[test]
-    fn a_bounded_run_does_not_land_the_avatar_in_a_wall() {
-        // a spawn point 0.125 m in from parcel 0,0's west edge: the avatar would stand in the
-        // west wall, which reaches x = 0.25, and walk out through it
+    fn a_bounded_run_lands_on_a_spawn_point_by_an_edge_clear_of_the_wall_outside_it() {
+        // a spawn point 0.125 m in from parcel 0,0's west edge is on the parcel, so it is used: the
+        // west wall stands outside the edge, its inner face the avatar's radius out
         let bounds = PlayerBounds::new(vec![IVec2::ZERO]);
-        let spot = Vec3::new(0.125, 0.0, -8.0);
-        assert!(!bounds.holds_path(spot, spot, PLAYER_COLLIDER_RADIUS));
         let landed = bounded_landing(IVec2::ZERO, bounds.parcels(), 0.125, 8.0);
-        assert_eq!(landed, Vec3::new(8.0, 0.0, -8.0));
-        // and its first step out, west, meets the wall before the edge
+        assert_eq!(landed, Vec3::new(0.125, 0.0, -8.0));
+        // standing there the avatar touches no wall, and a step west stops with its centre on the edge
         let mut walls = SceneColliderData::default();
         for (index, (centre, half_extents)) in bounds.walls().iter().copied().enumerate() {
             let id = ColliderId::new(SceneEntityId::ROOT, None, index as u32);
@@ -1019,8 +987,9 @@ mod tests {
                 0.0,
             )
             .expect("the west wall");
+        assert!(hit.toi > 0.0, "the avatar starts in the wall");
         assert!(
-            landed.x - hit.toi > 0.0,
+            (landed.x - hit.toi).abs() < 1e-3,
             "stopped at x = {}",
             landed.x - hit.toi
         );
@@ -1034,12 +1003,12 @@ mod tests {
     }
 
     #[test]
-    fn a_bounded_run_keeps_clear_of_the_wall_ends_at_an_inner_corner() {
-        // an L of 0,0, 1,0 and 0,1: by the corner at (16, -16), where 1,1 is missing, the walls
-        // of 1,0's north edge and 0,1's east edge end 0.2 m from this spawn point
+    fn a_bounded_run_keeps_a_spawn_point_by_an_inner_corner() {
+        // an L of 0,0, 1,0 and 0,1: by the corner at (16, -16), where 1,1 is missing, the walls of
+        // 1,0's north edge and 0,1's east edge cross inside 1,1, clear of this spawn point on 0,0
         let ell = [IVec2::ZERO, IVec2::X, IVec2::Y];
         let landed = bounded_landing(IVec2::ZERO, &ell, 15.8, 15.8);
-        assert_eq!(landed, Vec3::new(8.0, 0.0, -8.0));
+        assert_eq!(landed, Vec3::new(15.8, 0.0, -15.8));
     }
 
     #[test]
@@ -1472,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bounded_run_refuses_a_scenes_realm_change_but_not_the_huds_or_the_engines() {
+    fn a_bounded_run_refuses_every_realm_change_a_teleport_asks_for_whoever_asks() {
         let (mut app, _) = teleports();
         app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
 
@@ -1486,16 +1455,16 @@ mod tests {
             .is_empty());
         assert_eq!(realm_changes(&app), 0);
 
-        // the HUD's bridge scene, and the engine (a console teleport): their landing in the other
-        // realm moves to the bounds' first parcel
-        scene_teleport_to(&mut app, true, IVec2::new(9, 9), Some("mana.dcl.eth"), None);
-        assert_eq!(realm_changes(&app), 1);
-        engine_teleport(&mut app, IVec2::new(9, 9), Some("mana.dcl.eth"));
-        assert_eq!(realm_changes(&app), 2);
+        // the HUD's bridge scene, and the engine (a console teleport), too: the bounds' parcels are
+        // this realm's
+        let mut answer = scene_teleport_to(&mut app, true, IVec2::ZERO, Some("mana.dcl.eth"), None);
+        assert!(matches!(answer.try_recv(), Ok(Err(reason)) if reason == PlayerBounds::HELD));
+        engine_teleport(&mut app, IVec2::ZERO, Some("mana.dcl.eth"));
+        assert_eq!(realm_changes(&app), 0);
     }
 
     #[test]
-    fn a_bounded_run_refuses_a_scenes_change_realm_but_not_the_huds() {
+    fn a_bounded_run_refuses_every_scenes_change_realm_the_huds_too() {
         let (mut app, _) = teleports();
         app.add_systems(Update, crate::change_realm);
         app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
@@ -1526,8 +1495,9 @@ mod tests {
             .is_empty());
         assert_eq!(realm_changes(&app), 0);
 
-        change_realm(&mut app, true);
-        assert_eq!(realm_changes(&app), 1);
+        let mut answer = change_realm(&mut app, true);
+        assert!(matches!(answer.try_recv(), Ok(Err(reason)) if reason == PlayerBounds::HELD));
+        assert_eq!(realm_changes(&app), 0);
     }
 
     // The HUD's bridge scene asks through the scene API: its permission is granted without

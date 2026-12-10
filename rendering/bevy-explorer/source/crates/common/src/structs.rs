@@ -2811,19 +2811,18 @@ pub enum ReturnedToWorld {
 #[derive(Resource)]
 pub struct WorldHold;
 
-/// The parcels the player is kept on (`--bounds` / `?bounds=`): invisible walls stand along the
-/// edges of the set (visuals::bounds), a landing keeps clear of them, a landing outside the set
-/// moves to its first parcel, and a teleport to another parcel, a scene's realm change and a
-/// scene's move or walk that would leave the set are refused (restricted_actions). Absent = no
-/// walls. The set and its walls are worked out once, when it is made: a moving platform asks
-/// every frame whether it may carry the player.
+/// The parcels the player is kept on (`--bounds` / `?bounds=`). Invisible walls stand outside the
+/// set's outline, each one's inner face the avatar's radius out of its edge (visuals::bounds), so a
+/// body whose centre is on a parcel of the set never touches one, and every check is a parcel
+/// lookup (restricted_actions): a landing outside the set moves to its first parcel, a scene's
+/// spawn point off the set is not used, and a teleport, a scene's move or a scene's walk to a
+/// parcel off the set is refused. While the set stands, no realm change goes through (ipfs).
+/// Absent = no walls.
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct PlayerBounds {
     parcels: Vec<IVec2>,
     set: HashSet<IVec2>,
     walls: Vec<(Vec3, Vec3)>,
-    /// Each parcel's group of parcels joined edge to edge: the walls close each group apart.
-    groups: HashMap<IVec2, usize>,
 }
 
 impl PlayerBounds {
@@ -2832,43 +2831,21 @@ impl PlayerBounds {
     /// the bounded parcels may sit in a larger scene than the LAND, so the top leaves room for any.
     pub const WALL_BOTTOM: f32 = -20.0;
     pub const WALL_TOP: f32 = 10_000.0;
-    /// Thin, so the walls of an estate's inner corner don't stand out of its outline.
     pub const WALL_HALF_THICKNESS: f32 = 0.25;
-    /// The answer to a request that would take the player off the set.
+    /// How far out of the set's edge each wall's inner face stands: the avatar's radius, so a body
+    /// whose centre is on a parcel of the set never reaches a wall.
+    pub const WALL_OFFSET: f32 = crate::dynamics::PLAYER_COLLIDER_RADIUS;
+    /// The answer to a request that would take the player off the set, or out of its realm.
     pub const HELD: &'static str = "the player is held to its parcels";
 
     pub fn new(parcels: Vec<IVec2>) -> Self {
         let set: HashSet<IVec2> = parcels.iter().copied().collect();
         let walls = Self::walls_of(&parcels, &set);
-        let mut groups = HashMap::new();
-        for &start in &parcels {
-            if groups.contains_key(&start) {
-                continue;
-            }
-            let group = groups.len();
-            let mut todo = vec![start];
-            groups.insert(start, group);
-            while let Some(p) = todo.pop() {
-                for next in [p + IVec2::X, p - IVec2::X, p + IVec2::Y, p - IVec2::Y] {
-                    if set.contains(&next) && !groups.contains_key(&next) {
-                        groups.insert(next, group);
-                        todo.push(next);
-                    }
-                }
-            }
-        }
         Self {
             parcels,
             set,
             walls,
-            groups,
         }
-    }
-
-    /// Whether the two parcels are of the set and joined through it edge to edge, so the player can walk from one to
-    /// the other: parcels of the set that touch only at a corner, or not at all, are walled apart.
-    pub fn connected(&self, a: IVec2, b: IVec2) -> bool {
-        matches!((self.groups.get(&a), self.groups.get(&b)), (Some(x), Some(y)) if x == y)
     }
 
     /// The parcels, in the order given.
@@ -2881,128 +2858,88 @@ impl PlayerBounds {
         self.set.contains(&parcel)
     }
 
-    /// Whether a body `radius` wide moving straight from `from` to `to`, on the ground plane, starts
-    /// on the set and touches no wall, ends and thickness included, at any point of the way: a
-    /// timed move carries the player with avatar physics off, so the walls would not stop it. The
-    /// walls close the set's outline, so a sweep that starts on the set and meets none of them
-    /// stays on it. With `from` = `to`, whether the body may stand at `to`.
-    pub fn holds_path(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
-        use crate::partition::vec3_to_parcel;
-        self.holds(vec3_to_parcel(from))
-            && self.holds(vec3_to_parcel(to))
-            && self.walls().iter().all(|(centre, half)| {
-                segment_box_distance(from.xz(), to.xz(), centre.xz(), half.xz()) > radius
-            })
-    }
-
-    /// Whether a body `radius` wide may be carried straight from `from` to `to` with avatar physics off (a timed move):
-    /// it starts on the set, ends clear of every wall, and on the way comes no nearer than `radius` to any wall, or,
-    /// to a wall it already stands against at `from` (the collisions leave a body touching one, a hair inside
-    /// `radius`), no nearer than it starts: a body at a wall may move away from it or along it, never into it. The
-    /// distance to a box along a line only falls and then rises, so a way that is nearest at its start never closes in.
-    /// A way that meets a wall's box, its centre inside it from the start included, is refused whatever its start: at
-    /// an estate's inner corner a centre can start inside one wall's end and cross out of the set through it.
-    pub fn holds_sweep(&self, from: Vec3, to: Vec3, radius: f32) -> bool {
-        use crate::partition::vec3_to_parcel;
-        /// The rounding a distance measured along the way may show against the one at its start.
-        const SAME: f32 = 1e-4;
-        self.holds(vec3_to_parcel(from))
-            && self.holds_path(to, to, radius)
-            && self.walls.iter().all(|(centre, half)| {
-                let along = segment_box_distance(from.xz(), to.xz(), centre.xz(), half.xz());
-                along > radius
-                    || (along > SAME
-                        && along + SAME
-                            >= segment_box_distance(from.xz(), from.xz(), centre.xz(), half.xz()))
-            })
+    /// Whether the world point is over a parcel of the set.
+    pub fn holds_point(&self, point: Vec3) -> bool {
+        self.holds(crate::partition::vec3_to_parcel(point))
     }
 
     /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that
-    /// no other parcel of the set shares. Parcel (x, y) spans x from 16x to 16(x + 1) and z from
-    /// -16(y + 1) to -16y.
+    /// no other parcel of the set shares, each standing `WALL_OFFSET` out of its edge. Parcel
+    /// (x, y) spans x from 16x to 16(x + 1) and z from -16(y + 1) to -16y.
     pub fn walls(&self) -> &[(Vec3, Vec3)] {
         &self.walls
     }
 
+    /// Each wall runs along its edge, out by `WALL_OFFSET` plus its half thickness. At an outer
+    /// corner (the edge's next parcel along it is off the set) it runs on by `WALL_OFFSET` plus its
+    /// thickness, so it meets the pushed-out wall of the other edge there. Along a straight run (the
+    /// next parcel is on the set, the one beyond it off) it stops where the next parcel's wall
+    /// starts. At an inner corner (both on the set: the outline turns) it stops `WALL_OFFSET` short,
+    /// out of reach of a body on the parcel beyond, and still crosses that parcel's wall, which stops
+    /// as short: a centre may reach a few centimetres past the corner, never further.
     fn walls_of(parcels: &[IVec2], set: &HashSet<IVec2>) -> Vec<(Vec3, Vec3)> {
         let has = |p: IVec2| set.contains(&p);
         let mid_y = (Self::WALL_BOTTOM + Self::WALL_TOP) / 2.0;
         let half_y = (Self::WALL_TOP - Self::WALL_BOTTOM) / 2.0;
         let size = crate::partition::PARCEL_SIZE;
-        let half = size / 2.0;
         let thick = Self::WALL_HALF_THICKNESS;
+        let out_by = Self::WALL_OFFSET + thick;
+        let run_on = Self::WALL_OFFSET + 2.0 * thick;
+        // a wall along x from `from` to `to` at z, or along z from `from` to `to` at x
+        let along_x = |from: f32, to: f32, z: f32| {
+            (
+                Vec3::new((from + to) / 2.0, mid_y, z),
+                Vec3::new((to - from) / 2.0, half_y, thick),
+            )
+        };
+        let along_z = |from: f32, to: f32, x: f32| {
+            (
+                Vec3::new(x, mid_y, (from + to) / 2.0),
+                Vec3::new(thick, half_y, (to - from) / 2.0),
+            )
+        };
+        // how far a wall runs past its edge's end: `next`, the parcel on along the edge, and
+        // `outward`, the side the wall stands on, tell an outer corner, a straight run or an inner one
+        let end = |next: IVec2, outward: IVec2| match (has(next), has(next + outward)) {
+            (false, _) => run_on,
+            (true, false) => 0.0,
+            (true, true) => -Self::WALL_OFFSET,
+        };
+        let (x, y) = (IVec2::X, IVec2::Y);
         let mut out = Vec::new();
         for &p in parcels {
             let (west, east) = (p.x as f32 * size, (p.x + 1) as f32 * size);
             let (north, south) = (-(p.y + 1) as f32 * size, -p.y as f32 * size);
-            if !has(p + IVec2::Y) {
-                out.push((
-                    Vec3::new(west + half, mid_y, north),
-                    Vec3::new(half, half_y, thick),
+            if !has(p + y) {
+                out.push(along_x(
+                    west - end(p - x, y),
+                    east + end(p + x, y),
+                    north - out_by,
                 ));
             }
-            if !has(p - IVec2::Y) {
-                out.push((
-                    Vec3::new(west + half, mid_y, south),
-                    Vec3::new(half, half_y, thick),
+            if !has(p - y) {
+                out.push(along_x(
+                    west - end(p - x, -y),
+                    east + end(p + x, -y),
+                    south + out_by,
                 ));
             }
-            if !has(p - IVec2::X) {
-                out.push((
-                    Vec3::new(west, mid_y, north + half),
-                    Vec3::new(thick, half_y, half),
+            if !has(p - x) {
+                out.push(along_z(
+                    north - end(p + y, -x),
+                    south + end(p - y, -x),
+                    west - out_by,
                 ));
             }
-            if !has(p + IVec2::X) {
-                out.push((
-                    Vec3::new(east, mid_y, north + half),
-                    Vec3::new(thick, half_y, half),
+            if !has(p + x) {
+                out.push(along_z(
+                    north - end(p + y, x),
+                    south + end(p - y, x),
+                    east + out_by,
                 ));
             }
         }
         out
-    }
-}
-
-/// The distance between the segment `a`–`b` and the box `centre` ± `half`, in the plane: 0 when
-/// they meet (and when a coordinate is not a number, so a bad position never passes for clear).
-/// Apart, the nearest points are an end of the segment and the box, or a corner of the box and the
-/// segment.
-fn segment_box_distance(a: Vec2, b: Vec2, centre: Vec2, half: Vec2) -> f32 {
-    // measured from `a`, so far from the origin the 30 cm a body keeps is not lost to rounding
-    let (travel, centre) = (b - a, centre - a);
-    let (min, max) = (centre - half, centre + half);
-    // where the segment is inside both slabs of the box (Liang–Barsky)
-    let (mut enter, mut leave) = (0.0f32, 1.0f32);
-    let mut meets = true;
-    for axis in 0..2 {
-        if travel[axis] == 0.0 {
-            meets &= min[axis] <= 0.0 && max[axis] >= 0.0;
-        } else {
-            let (t0, t1) = (min[axis] / travel[axis], max[axis] / travel[axis]);
-            enter = enter.max(t0.min(t1));
-            leave = leave.min(t0.max(t1));
-        }
-    }
-    let gap = |p: Vec2| ((p - centre).abs() - half).max(Vec2::ZERO).length();
-    let to_segment = |p: Vec2| {
-        let along = travel.length_squared();
-        let t = if along > 0.0 {
-            (p.dot(travel) / along).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (travel * t - p).length()
-    };
-    let corners = [min, max, Vec2::new(min.x, max.y), Vec2::new(max.x, min.y)];
-    let distance = corners
-        .into_iter()
-        .map(to_segment)
-        .fold(gap(Vec2::ZERO).min(gap(travel)), f32::min);
-    if (meets && enter <= leave) || distance.is_nan() {
-        0.0
-    } else {
-        distance
     }
 }
 
