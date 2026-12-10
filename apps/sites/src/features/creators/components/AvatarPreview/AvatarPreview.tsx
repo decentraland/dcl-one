@@ -34,7 +34,8 @@ type Props = {
   emote?: PreviewEmote
   onLoad?: (renderer?: string) => void
   onError?: (error: Error) => void
-  onController?: (controller: WearablePreviewController) => void
+  /** Called with the frame's controller once it mounts, and with null when that frame goes away. */
+  onController?: (controller: WearablePreviewController | null) => void
   /** Keeps the loader up while the subject's files are still being read. */
   isPending?: boolean
   /** Shown over the preview when the subject can't be drawn. */
@@ -145,6 +146,8 @@ function MountedPreview({
       controller.emote.events.off(PreviewEmoteEventType.ANIMATION_PAUSE, onPause)
       controller.emote.events.off(PreviewEmoteEventType.ANIMATION_END, onEnd)
       setPlaying(false)
+      // Controls bound to this frame must not outlive it (a switch to another renderer, or to none).
+      onControllerRef.current?.(null)
     }
   }, [id])
 

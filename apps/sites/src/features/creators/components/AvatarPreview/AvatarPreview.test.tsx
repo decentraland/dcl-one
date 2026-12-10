@@ -146,6 +146,17 @@ describe('AvatarPreview', () => {
     expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
   })
 
+  it('takes back the controller it handed out when the page has no renderer left', () => {
+    const onController = vi.fn()
+    const { rerender } = render(<AvatarPreview id="preview" source={source} avatar={avatar} onController={onController} />)
+    expect(onController).toHaveBeenLastCalledWith(controller)
+
+    // Another frame on the page failed to start and nothing is left: controls bound to the old frame must go.
+    renderer = 'none'
+    rerender(<AvatarPreview id="preview" source={source} avatar={avatar} onController={onController} />)
+    expect(onController).toHaveBeenLastCalledWith(null)
+  })
+
   it('says the preview cannot be shown, and mounts no frame, when no renderer can draw', () => {
     renderer = 'none'
     const onError = vi.fn()
