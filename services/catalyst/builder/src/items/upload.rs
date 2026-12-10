@@ -51,7 +51,7 @@ pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 /// The store lock's shared side for a blob writer (`gc::lock_store_shared`), waited for at most
 /// `gc::SHARED_LOCK_WAIT`: past it the request answers 503 instead of holding its connection and
 /// row locks while unlink batches run.
-pub(super) async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+pub(crate) async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(), ApiError> {
     gc::lock_store_shared_within(conn, gc::SHARED_LOCK_WAIT)
         .await
         .map_err(|e| match e {
@@ -63,14 +63,14 @@ pub(super) async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(
 
 /// A failed store of `hash`: a stored blob that could not be kept is retried later
 /// ([`ApiError::from`]), any other failure is a 500.
-pub(super) fn stored_failed(hash: &str, error: crate::storage::StorageError) -> ApiError {
+pub(crate) fn stored_failed(hash: &str, error: crate::storage::StorageError) -> ApiError {
     match error {
         crate::storage::StorageError::NotRefreshed(_) => ApiError::from(error),
         other => ApiError::internal(format!("storing {hash}: {other}")),
     }
 }
 
-pub(super) fn store_collected() -> ApiError {
+pub(crate) fn store_collected() -> ApiError {
     ApiError::service_unavailable("The content store is being collected; retry shortly")
 }
 

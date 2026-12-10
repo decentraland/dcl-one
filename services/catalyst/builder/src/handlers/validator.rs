@@ -1,9 +1,10 @@
 //! The wearable validator's routes: `POST /v1/validator/claims`,
-//! `POST /v1/validator/claims/:validationId/lease` and builder-server's
+//! `POST /v1/validator/claims/:validationId/lease`,
+//! `POST /v1/validator/claims/:validationId/pictures` and builder-server's
 //! `POST /v1/collections/:id/validation-result`.
 //!
 //! Each call passes, in order: the per-source limit (60 a minute across the
-//! three, 429; a call that names no single client, which is every call
+//! four, 429; a call that names no single client, which is every call
 //! behind a gateway `HTTP_TRUSTED_PROXY_CIDRS` doesn't list, spends no
 //! budget, as every other budget here treats one — and such a gateway also
 //! loses `x-original-path`, so a call it rewrote no longer matches the path
@@ -42,12 +43,15 @@ use crate::shared::signed_fetch::{candidate_paths, header_str};
 use crate::shared::validator_signature::{
     SIGNATURE_HEADER, TIMESTAMP_HEADER, WINDOW_MS, timestamp_ms, verify,
 };
-use crate::validator::{self, claims};
+use crate::validator::{self, claims, pictures};
 
 /// The claim and lease bodies' cap.
 pub const SMALL_BODY: usize = 4 << 10;
 /// The verdict body's cap.
 pub const VERDICT_BODY: usize = 5 << 20;
+/// The picture body's cap: a picture of [`pictures::MAX_BYTES`] in base64,
+/// with its ids.
+pub const PICTURE_BODY: usize = 3 << 20;
 
 /// A validator call within its source's limit: its headers, method and the
 /// path it was requested at.
@@ -176,6 +180,34 @@ struct LeaseBody {
     claim_id: Uuid,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PictureBody {
+    claim_id: Uuid,
+    item_id: Uuid,
+    picture: String,
+}
+
+/// `body` as a picture of an item for a claim; the bytes are stored before
+/// the call's transaction so no connection waits on the store.
+async fn stored_picture(
+    state: &crate::State,
+    body: &[u8],
+) -> Result<(Uuid, Uuid, pictures::Picture), ApiError> {
+    use base64::Engine;
+    let PictureBody {
+        claim_id,
+        item_id,
+        picture,
+    } = serde_json::from_slice(body).map_err(|_| invalid_body())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(picture)
+        .map_err(|_| ApiError::bad_request("The picture is not base64"))?;
+    let picture = pictures::Picture::parse(bytes)?;
+    pictures::store(state, &picture).await?;
+    Ok((claim_id, item_id, picture))
+}
+
 /// `POST /v1/validator/claims` (body `{}`): the oldest claimable request's
 /// manifest, or 204 when there is none.
 pub async fn claim(
@@ -254,6 +286,49 @@ pub async fn lease(
     };
     tx.commit().await?;
     Ok(Json(ApiData::ok(json!({ "leaseUntil": iso(&until) }))))
+}
+
+/// `POST /v1/validator/claims/:validationId/pictures` (body `{"claimId",
+/// "itemId", "picture"}`, the picture a base64 PNG): the picture's hash once
+/// recorded for the claim's item, 409 when the claim is not current.
+pub async fn picture(
+    State(state): State<SharedState>,
+    called: Called,
+    Path(validation): Path<String>,
+    body: Bytes,
+) -> Result<Json<ApiData<serde_json::Value>>, ApiError> {
+    let signature = signed(&state, &called, &body)?;
+    let stored = stored_picture(&state, &body).await;
+    let mut tx = state.items.pool().begin().await?;
+    match authenticate(&mut tx, &state, signature, &called.path.request).await {
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+        Ok(Admission::Spent(refusal)) => {
+            tx.commit().await?;
+            return Err(refusal);
+        }
+        Ok(Admission::Verified(_)) => {}
+    }
+    let answer = match (stored, Uuid::parse_str(&validation)) {
+        (Err(refusal), _) => Err(refusal),
+        (Ok(_), Err(_)) => Err(ApiError::conflict("The claim is not current")),
+        (Ok((claim_id, item_id, picture)), Ok(validation)) => {
+            pictures::record(&mut tx, &state, validation, claim_id, item_id, &picture)
+                .await
+                .map(|()| picture.hash)
+        }
+    };
+    let hash = match answer {
+        Ok(hash) => hash,
+        Err(refusal) => {
+            let _ = tx.rollback().await;
+            return Err(refusal);
+        }
+    };
+    tx.commit().await?;
+    Ok(Json(ApiData::ok(json!({ "hash": hash }))))
 }
 
 /// `POST /v1/collections/:id/validation-result`: 204 once the verdict is
