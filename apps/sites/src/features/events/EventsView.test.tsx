@@ -545,6 +545,18 @@ describe("EventsView", () => {
       });
     });
 
+    it("should let a visitor return from the Live Now place to the Events list", async () => {
+      vi.mocked(fetchEvents).mockResolvedValue({ data: [], total: 0 });
+      const { router, user } = setup("/events?day=2");
+      await user.click(await screen.findByRole("link", { name: "Genesis Plaza" }));
+      const dialog = await screen.findByRole("dialog", { name: "Genesis Plaza" });
+      expect(router.state.location.search).toContain("position=0%2C0");
+      await user.click(within(dialog).getByRole("button", { name: "Back to Events" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(router.state.location.search).toBe("?day=2");
+      expect(router.state.historyAction).toBe("POP");
+    });
+
     it("should open it at the parcel it names", async () => {
       setup("/events?position=0,0");
       const dialog = await screen.findByRole("dialog", { name: "Genesis Plaza" });

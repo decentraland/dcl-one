@@ -304,6 +304,8 @@ function PlaceDetailModal(props: PlaceDetailModalProps) {
       layout="detail"
       title={props.title}
       closeLabel={text('Close')}
+      mobileBackLabel={text('Back to Events')}
+      className={styles.page}
       onClose={props.onClose}
       image={
         <Hero title={props.title} image={props.image}>

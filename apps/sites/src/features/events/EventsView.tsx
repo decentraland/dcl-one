@@ -168,19 +168,19 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         track("lp_event_card_clicked", { event_id: eventIdForTelemetry }, { sid, story: STORY });
       void navigate(href, {
         preventScrollReset: true,
-        state: eventIdForTelemetry ? { eventDetailFromList: true } : undefined,
+        state: { eventsDetailFromList: true },
       });
     },
     [navigate, sid],
   );
 
   const close = useCallback(() => {
-    if (eventId && location.state?.eventDetailFromList === true) {
+    if (location.state?.eventsDetailFromList === true) {
       void navigate(-1);
       return;
     }
     void navigate(closedHref(search), { replace: true, preventScrollReset: true });
-  }, [eventId, location.state, navigate, search]);
+  }, [location.state, navigate, search]);
 
   // A link to an event or place the catalogue does not know closes, as source; an outage keeps the URL.
   const missing =
