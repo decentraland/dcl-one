@@ -99,6 +99,10 @@ jobs:
     runs-on: ${{ vars.RUNNER_LINUX_ARM || 'ubuntu-26.04-arm' }}
     # A cold catalyst and its dependencies.
     timeout-minutes: 60
+    # An accelerator only: when it fails, `build` compiles the `catalyst` itself, and a real compile
+    # error fails `build` there. So its failure leaves the run's conclusion, which the APIs pairing
+    # reads, to `build` and `publish`.
+    continue-on-error: true
     steps:
       - name: Preserve disk headroom on small runners
         run: |
@@ -278,7 +282,8 @@ jobs:
               echo '::warning::The catalyst job is still running after 25 minutes: compiling the catalyst here'
               break
             fi
-            sleep 20
+            # Once a minute, at most 26 reads: the token shares the repository's hourly API budget.
+            sleep 60
           done
       # Keyed by the derivation this job evaluated as well, so it holds this `catalyst` or nothing.
       - name: Restore the catalyst the catalyst job compiled

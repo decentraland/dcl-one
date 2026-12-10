@@ -707,6 +707,16 @@ class ImageRetentionTest(unittest.TestCase):
         self.assertEqual(self.sweep(rows[2:] + [self.entry(5)]), {3})
 
 
+class CatalystJobTest(unittest.TestCase):
+    """The profile-images `catalyst` job, an accelerator `build` does not need."""
+
+    def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
+        workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
+        job = re.search(r'(?ms)^  catalyst:\n(.*?)(?=^  [a-z][a-z-]*:\n)', workflow)
+        self.assertIsNotNone(job)
+        self.assertIn('\n    continue-on-error: true\n', job[1])
+
+
 @unittest.skipUnless(shutil.which('jq'), 'the stubbed API answers through jq, as `gh --jq` does')
 class CatalystWaitTest(unittest.TestCase):
     """`build`'s wait for the catalyst job (profile-images-images.yml), against a stubbed API and clock."""
@@ -766,7 +776,7 @@ class CatalystWaitTest(unittest.TestCase):
     def test_a_running_job_is_waited_for_until_it_succeeds(self):
         running = self.jobs('in_progress')
         calls, clock, out = self.wait(running, running, self.jobs('completed', 'success'))
-        self.assertEqual((calls, clock), (3, 40))
+        self.assertEqual((calls, clock), (3, 120))
         self.assertIn('The catalyst job has ended', out)
         self.assertNotIn('::warning::', out)
 
@@ -791,7 +801,7 @@ class CatalystWaitTest(unittest.TestCase):
 
     def test_the_wait_ends_after_25_minutes(self):
         calls, clock, out = self.wait(self.jobs('in_progress'))
-        self.assertEqual((calls, clock), (76, 25 * 60))
+        self.assertEqual((calls, clock), (26, 25 * 60))
         self.assertIn('::warning::The catalyst job is still running after 25 minutes', out)
 
 
