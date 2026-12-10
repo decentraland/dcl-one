@@ -1,4 +1,4 @@
-use std::{cell::OnceCell, marker::PhantomData};
+use std::marker::PhantomData;
 
 use alloy_core::primitives::Address;
 use bevy::{
@@ -14,7 +14,7 @@ use common::{
     structs::{AttachPoints, PrimaryUser},
     util::TryPushChildrenEx,
 };
-use comms::global_crdt::ForeignPlayer;
+use comms::global_crdt::{ForeignPlayer, GlobalCrdtState};
 use dcl_component::{
     proto_components::sdk::components::{AvatarAnchorPointType, PbAvatarAttach},
     SceneComponentId,
@@ -125,6 +125,7 @@ struct Targets<'w, 's> {
         ),
     >,
     scene_contexts: SceneCrdtContexts<'w, 's>,
+    contexts: Query<'w, 's, &'static GlobalCrdtState>,
     changed_avatars: Query<'w, 's, (), Or<(Added<AttachPoints>, Changed<AvatarShape>)>>,
     new_players: Query<'w, 's, &'static ForeignPlayer, Added<ForeignPlayer>>,
 }
@@ -137,9 +138,6 @@ enum Arrivals {
     /// Players joined these crdt contexts.
     Players(HashSet<Entity>),
 }
-
-/// Players by crdt context and address, built at most once per run.
-type PlayerIndex = OnceCell<HashMap<(Entity, Address), Entity>>;
 
 impl Targets<'_, '_> {
     fn arrivals(&self) -> Arrivals {
@@ -172,7 +170,6 @@ impl Targets<'_, '_> {
         attach: &PbAvatarAttach,
         scene: Option<&SceneEntity>,
         report: bool,
-        index: &PlayerIndex,
     ) -> Option<Target<'_>> {
         match (*self.mode, attach.avatar_id.as_deref()) {
             (AttachTargets::Avatars, None) => {
@@ -215,17 +212,8 @@ impl Targets<'_, '_> {
                     .ok()
                     .zip(scene.and_then(|scene| self.scene_contexts.of(scene.root)));
                 let found = found.and_then(|(address, context)| {
-                    let index = index.get_or_init(|| {
-                        let mut index = HashMap::default();
-                        for (entity, player, _) in self.players.iter() {
-                            index
-                                .entry((player.context, player.address))
-                                .and_modify(|first: &mut Entity| *first = (*first).min(entity))
-                                .or_insert(entity);
-                        }
-                        index
-                    });
-                    self.players.get(*index.get(&(context, address))?).ok()
+                    let player = self.contexts.get(context).ok()?.player(&address)?;
+                    self.players.get(player).ok()
                 });
                 if found.is_none() && report {
                     debug!("AvatarAttach target {id:?} not found");
@@ -258,7 +246,6 @@ fn update_attached(
     }
 
     let arrivals = targets.arrivals();
-    let index = PlayerIndex::new();
     // stand-in anchors, made for a player only once something attaches to them
     let mut new_points = HashMap::<Entity, AttachPoints>::default();
     for (ent, attach, scene, current_sync) in attachments.iter() {
@@ -270,7 +257,7 @@ fn update_attached(
         {
             continue;
         }
-        let Some(target) = targets.find(&attach.0, scene, attach.is_changed(), &index) else {
+        let Some(target) = targets.find(&attach.0, scene, attach.is_changed()) else {
             if current_sync.is_some() {
                 unsync(&mut commands, ent, &visibility_component);
             }

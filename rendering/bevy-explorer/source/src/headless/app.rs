@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_server_follows_avatar_attach_from_the_players_root() {
+    fn the_scene_server_attaches_to_comms_players() {
         let app = assembled(false, "https://realm.example.test/main");
         assert_eq!(
             *app.world().resource::<avatar::attach::AttachTargets>(),

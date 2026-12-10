@@ -332,6 +332,11 @@ impl GlobalCrdtState {
             localizers: Default::default(),
         }
     }
+
+    /// The entity of the player with `address` in this context.
+    pub fn player(&self, address: &Address) -> Option<Entity> {
+        self.lookup.get_by_left(address).copied()
+    }
 }
 
 /// Resolves the network-update sender of the crdt context a given transport feeds —
