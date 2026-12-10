@@ -540,7 +540,7 @@
   height: 50px;
   padding: 0;
   border: none;
-  border-radius: 12px;
+  border-radius: var(--r-md);
   background: var(--passport-card-light);
   cursor: pointer;
   display: flex;

@@ -554,7 +554,7 @@
   --passport-film-hover: rgba(255, 255, 255, 0.26); /* a badge filter under the pointer: white at 10% */
   --passport-rule: rgba(255, 255, 255, 0.4); /* the line under a badge category: white at 20% */
   --passport-link-icon: #57c2ff; /* the mark on a passport link */
-  --passport-achieved: #22a50e; /* a badge's achieved marks */
+  --passport-achieved: #1a7f0b; /* a badge's achieved marks: a green its white capitals reach 5:1 on */
 }
 
 /* ---- item rarity ----

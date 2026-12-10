@@ -163,7 +163,10 @@ function BadgeTile({ badge }: { badge: Badge }): React.JSX.Element {
 }
 
 // Steps toward the next tier or toward a multi-step badge: the card's bar alone, the detail's with its count.
-function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element {
+// A badge can come with a target of 0: there is nothing to count toward, so no bar is drawn (the shared bar
+// would read a max of 0 as its default 100).
+function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element | null {
+  if (target <= 0) return null
   return (
     <ProgressBar
       className={bare ? styles.badgeBarCard : styles.badgeBarDetail}
@@ -182,11 +185,12 @@ const topTierReached = (badge: Badge, isSelf: boolean): boolean => isSelf && bad
 // The Badges tab's grid card, after unity-explorer's: icon, name, then the unlock month — or,
 // on your own passport, how far you are from the next tier (or from a multi-step badge).
 function BadgeCard({ badge, isSelf, selected, onSelect }: { badge: Badge; isSelf: boolean; selected: boolean; onSelect: (id: string) => void }): React.JSX.Element {
+  const steps = isSelf && badge.progress != null && badge.progress.target > 0 ? badge.progress : null
   const foot =
-    isSelf && badge.progress != null ? (
+    steps != null ? (
       <>
-        {badge.tiers != null && badge.progress.done > 0 && <span className={styles.badgeNextTier}>NEXT TIER</span>}
-        <BadgeProgress {...badge.progress} bare />
+        {badge.tiers != null && steps.done > 0 && <span className={styles.badgeNextTier}>NEXT TIER</span>}
+        <BadgeProgress {...steps} bare />
       </>
     ) : badge.unlockedAt != null ? (
       <>
