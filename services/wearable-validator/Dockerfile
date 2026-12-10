@@ -3,7 +3,7 @@
 #
 #   docker build --platform linux/amd64 -t wearable-validator .
 #   docker run --rm --memory=4g -e BUILDER_API_URL=... \
-#     -e BUILDER_CALLBACK_SECRET=... -e ANTHROPIC_OAUTH_SETUP_TOKEN=... wearable-validator
+#     -e WEARABLE_VALIDATOR_CALLBACK_SECRET=... -e ANTHROPIC_OAUTH_SETUP_TOKEN=... wearable-validator
 #
 # Stages: 1. render server download  2. the image (system, app, users, runtime)
 

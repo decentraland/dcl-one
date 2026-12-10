@@ -1,4 +1,4 @@
-/** The validation job: validates every item of a collection published in the Builder and posts one result back. */
+/** The validation job: one always-on process that claims the Builder's validation requests and posts their verdicts. */
 import { resolve } from "node:path";
 import { composeConfigProviders, createConfigComponent, createDotEnvConfigComponent } from "@well-known-components/env-config-provider";
 import { createJsonLogComponent, createLogComponent } from "@well-known-components/logger";
@@ -19,6 +19,9 @@ const job = createReviewJob({
   slack: await createSlackComponent({ config, logs }),
   visualRetryDelaysMs: visualRetryDelays(await config.getString("VISUAL_RETRY_DELAYS_MS"))
 });
+// a stop finishes the item in hand and posts the verdict with the rest undecided, so the Builder frees the request
+// after its backoff instead of waiting for the lease to lapse
 process.once("SIGTERM", () => job.stop());
-// no source of requests: the builder's claims client takes the place of the work queue
-throw new Error("The job has no source of validation requests.");
+process.once("SIGINT", () => job.stop());
+await job.run({ pollIntervalMs: ((await config.getNumber("POLL_INTERVAL_SECONDS")) ?? 60) * 1000 });
+process.exit(0);
