@@ -404,7 +404,7 @@ mod tests {
         global_crdt::{CrdtContexts, ForeignPlayer, GlobalCrdtState, PlayerMessage, PlayerUpdate},
         Transport, TransportType,
     };
-    use scene_runner::update_scene::pointer_results::AvatarColliders;
+    use scene_runner::update_scene::pointer_results::AvatarColliderSet;
 
     use super::*;
 
@@ -489,10 +489,9 @@ mod tests {
             .query_filtered::<Entity, With<ForeignPlayer>>()
             .single(app.world())
             .unwrap();
-        let colliders = app.world().resource::<AvatarColliders>();
         assert!(
-            colliders
-                .get(&context)
+            app.world()
+                .get::<AvatarColliderSet>(context)
                 .is_some_and(|avatars| avatars.lookup.values().any(|e| *e == player)),
             "trigger areas would see no players"
         );

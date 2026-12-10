@@ -15,7 +15,7 @@ use scene_material::SceneBounds;
 
 use super::{bounds_tests::regions, *};
 use crate::{
-    update_scene::pointer_results::{AvatarColliders, PointerRay},
+    update_scene::pointer_results::{AvatarColliderSet, PointerRay},
     update_world::trigger_area::{update_triggers, CtTrigger},
 };
 
@@ -43,10 +43,9 @@ fn parcel_origin((x, y): (i32, i32)) -> Vec3 {
 /// `mask`, and only the shared crdt context, as on a client.
 fn world_with_trigger_area(mask: u32, parcel: (i32, i32)) -> (World, Entity) {
     let mut world = World::new();
-    world.init_resource::<AvatarColliders>();
     world.init_resource::<PointerRay>();
     world.init_resource::<MonotonicTimestamp<PbTriggerAreaResult>>();
-    let shared = world.spawn_empty().id();
+    let shared = world.spawn(AvatarColliderSet::default()).id();
     world.insert_resource(CrdtContexts(
         [(String::new(), shared)].into_iter().collect(),
     ));
@@ -193,8 +192,7 @@ fn add_avatar(
         .spawn(GlobalTransform::from_translation(position))
         .id();
     let id = ColliderId::new(entity, None, 0);
-    let mut avatar_colliders = world.resource_mut::<AvatarColliders>();
-    let avatars = avatar_colliders.entry(context).or_default();
+    let mut avatars = world.get_mut::<AvatarColliderSet>(context).unwrap();
     avatars.collider_data.set_collider(
         &id,
         ColliderBuilder::capsule_y(0.5, 0.25)
@@ -355,8 +353,7 @@ fn an_avatar_whose_collider_is_gone_exits_with_no_layers_and_no_transform() {
     results(&mut world, scene);
     let shared = world.resource::<CrdtContexts>().shared();
     world
-        .resource_mut::<AvatarColliders>()
-        .get_mut(&shared)
+        .get_mut::<AvatarColliderSet>(shared)
         .unwrap()
         .collider_data
         .remove_collider(&avatar);
@@ -425,8 +422,8 @@ fn a_trigger_area_sees_only_the_players_of_its_scenes_crdt_context() {
     // two scene rooms of one server, each allocating its first player the same id
     let (mut world, scene_a) = world_with_trigger_area(PLAYER, (0, 0));
     let scene_b = add_scene_with_trigger_area(&mut world, "scene-b", PLAYER, (1, 0));
-    let room_a = world.spawn_empty().id();
-    let room_b = world.spawn_empty().id();
+    let room_a = world.spawn(AvatarColliderSet::default()).id();
+    let room_b = world.spawn(AvatarColliderSet::default()).id();
     let mut contexts = world.resource_mut::<CrdtContexts>();
     contexts.0.insert("scene".to_owned(), room_a);
     contexts.0.insert("scene-b".to_owned(), room_b);

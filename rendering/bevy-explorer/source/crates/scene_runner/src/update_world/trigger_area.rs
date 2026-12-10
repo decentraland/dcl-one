@@ -15,7 +15,7 @@ use dcl_types::interface::{ComponentPosition, CrdtType};
 
 use crate::{
     renderer_context::RendererSceneContext,
-    update_scene::pointer_results::{AvatarColliderSet, AvatarColliders, PointerRay},
+    update_scene::pointer_results::{AvatarColliderSet, PointerRay},
     update_world::{
         mesh_collider::{
             add_collider_systems, ColliderId, ColliderType, HasCollider, MeshCollider,
@@ -286,9 +286,8 @@ pub(super) fn update_triggers(
         &mut SceneColliderData,
         &GlobalTransform,
     )>,
-    mut avatar_colliders: ResMut<AvatarColliders>,
+    mut avatar_sets: Query<&mut AvatarColliderSet>,
     crdt_contexts: Res<CrdtContexts>,
-    mut no_avatars: Local<AvatarColliderSet>,
     transforms: Query<&'static GlobalTransform>,
     pointer_ray: Res<PointerRay>,
     timestamp: Res<MonotonicTimestamp<PbTriggerAreaResult>>,
@@ -303,11 +302,13 @@ pub(super) fn update_triggers(
             continue;
         };
 
-        // no set: no players, and the ones it reported last exit
-        let avatar_colliders = crdt_contexts
+        // a scene's context outlives it, so a miss is a scene not routed yet
+        let Some(mut avatar_colliders) = crdt_contexts
             .try_for_scene_hash(&scene.hash)
-            .and_then(|context| avatar_colliders.get_mut(&context))
-            .unwrap_or(&mut *no_avatars);
+            .and_then(|context| avatar_sets.get_mut(context).ok())
+        else {
+            continue;
+        };
 
         let mask = trigger_def.collision_mask;
         let inputs = OverlapInputs {

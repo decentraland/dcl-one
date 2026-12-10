@@ -12,7 +12,7 @@ use bevy::{
     ui::{CameraCursorPosition, RelativeCursorPosition, UiSystem},
 };
 use bevy_console::ConsoleCommand;
-use comms::global_crdt::{CrdtContexts, ForeignPlayer};
+use comms::global_crdt::{CrdtContexts, ForeignPlayer, GlobalCrdtState};
 use console::{reply, DoAddConsoleCommand};
 use serde::Serialize;
 use system_bridge::{HoverAction, HoverEvent, ProximityEvent, SystemApi};
@@ -114,7 +114,7 @@ pub struct PointerResultPlugin;
 
 impl Plugin for PointerResultPlugin {
     fn build(&self, app: &mut App) {
-        // AvatarColliders and PointerRay are owned by SceneRunnerPlugin: they are also read
+        // AvatarColliderSet and PointerRay are owned by SceneRunnerPlugin: they are also read
         // by trigger areas and the avatar crate, which must work without this plugin.
         app.init_resource::<PointerTarget>()
             .init_resource::<PointerActionTarget>()
@@ -328,15 +328,35 @@ impl UiPointerTargetValue {
     }
 }
 
-/// Player colliders, one set per crdt context: a context allocates its players' scene entity ids,
-/// so a scene's trigger areas test only its own context's set. A client has the shared one alone.
-#[derive(Resource, Default, Deref, DerefMut)]
-pub struct AvatarColliders(pub HashMap<Entity, AvatarColliderSet>);
-
-#[derive(Default)]
+/// The player colliders of a crdt context, on the context's entity: a context allocates its players'
+/// scene entity ids, so a scene's trigger areas test only its own context's set. A client has the
+/// shared one alone.
+#[derive(Component, Default)]
 pub struct AvatarColliderSet {
     pub collider_data: SceneColliderData,
     pub lookup: HashMap<ColliderId, Entity>,
+}
+
+/// Gives every crdt context, spawned already or later, its [`AvatarColliderSet`]. An observer
+/// rather than a required component: the shared context may exist before this runs.
+pub fn add_avatar_collider_sets(app: &mut App) {
+    app.add_observer(
+        |trigger: Trigger<OnAdd, GlobalCrdtState>, mut commands: Commands| {
+            commands
+                .entity(trigger.target())
+                .insert_if_new(AvatarColliderSet::default());
+        },
+    );
+    let world = app.world_mut();
+    let contexts = world
+        .query_filtered::<Entity, With<GlobalCrdtState>>()
+        .iter(world)
+        .collect::<Vec<_>>();
+    for context in contexts {
+        world
+            .entity_mut(context)
+            .insert_if_new(AvatarColliderSet::default());
+    }
 }
 
 #[derive(Default, Debug, Resource, Clone, PartialEq)]
@@ -384,7 +404,7 @@ fn update_pointer_target(
     windows: Query<&Window>,
     containing_scenes: ContainingScene,
     mut scenes: Query<(Entity, &mut RendererSceneContext, &mut SceneColliderData)>,
-    mut avatar_colliders: ResMut<AvatarColliders>,
+    mut avatar_colliders: Query<&mut AvatarColliderSet>,
     crdt_contexts: Res<CrdtContexts>,
     mut world_target: ResMut<WorldPointerTarget>,
     mut pointer_ray: ResMut<PointerRay>,
@@ -487,29 +507,29 @@ fn update_pointer_target(
         );
 
     // only a client picks players, and all of them are in its shared context
-    let maybe_nearest_avatar =
-        avatar_colliders
-            .get_mut(&crdt_contexts.shared())
-            .and_then(|avatars| {
-                let avatar_hit = avatars.collider_data.cast_ray_nearest(
-                    ray.origin,
-                    ray.direction.into(),
-                    maybe_nearest_hit
-                        .as_ref()
-                        .map(|(_, hit)| hit.toi)
-                        .unwrap_or(f32::MAX),
-                    u32::MAX,
-                    true,
-                    false,
-                    None,
-                )?;
-                let nearest_point = avatars
-                    .collider_data
-                    .closest_point_to(player_translation, &avatar_hit.id)
-                    .unwrap_or(player_translation);
-                let avatar = *avatars.lookup.get(&avatar_hit.id).unwrap();
-                Some((avatar_hit, nearest_point, avatar))
-            });
+    let maybe_nearest_avatar = avatar_colliders
+        .get_mut(crdt_contexts.shared())
+        .ok()
+        .and_then(|mut avatars| {
+            let avatar_hit = avatars.collider_data.cast_ray_nearest(
+                ray.origin,
+                ray.direction.into(),
+                maybe_nearest_hit
+                    .as_ref()
+                    .map(|(_, hit)| hit.toi)
+                    .unwrap_or(f32::MAX),
+                u32::MAX,
+                true,
+                false,
+                None,
+            )?;
+            let nearest_point = avatars
+                .collider_data
+                .closest_point_to(player_translation, &avatar_hit.id)
+                .unwrap_or(player_translation);
+            let avatar = *avatars.lookup.get(&avatar_hit.id).unwrap();
+            Some((avatar_hit, nearest_point, avatar))
+        });
 
     world_target.0 = None;
     if let Some((avatar_hit, nearest_point, avatar)) = maybe_nearest_avatar {
@@ -2515,8 +2535,7 @@ mod pointer_target_tests {
         world.insert_resource(pointers);
         world.insert_resource(live);
         world.init_resource::<PortableScenes>();
-        world.init_resource::<AvatarColliders>();
-        let shared = world.spawn_empty().id();
+        let shared = world.spawn(AvatarColliderSet::default()).id();
         world.insert_resource(CrdtContexts(
             [(String::new(), shared)].into_iter().collect(),
         ));
