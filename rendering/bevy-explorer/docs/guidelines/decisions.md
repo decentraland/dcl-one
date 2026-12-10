@@ -1298,8 +1298,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   world names are taken from the payload, never a url. They join a session that names no portables
   of its own (`--portables` / `?portables=` keep to their list), and not the scene editor or a
   preview, so no quest runs or pins the map while building a scene, nor tests or the autopilot.
-  Unlike the other startup portables they load beside the world rather than ahead of it, as
-  unity-explorer starts them without waiting, and they are left out of the page's `?portables=`,
+  Startup portables spawn in parallel with the player's current parcel scene while
+  `StartupScenesLoading` defers neighbour scenes, imposters, and the out-of-world release until
+  startup portables settle; these flag-driven global portables load beside the world without
+  delaying any of them, as unity-explorer starts them without waiting, and they are left out of
+  the page's `?portables=`,
   so a reload follows the flag again. A flag that is off or unreadable runs none;
   `?ff=-alfa-global-portable-experiences` turns them off for one session.
 - **Arrival is checked on every position report.** unity-explorer checks the route only after
@@ -2469,3 +2472,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   the rest of the write and sends the scene the result before its next tick, so the scene
   always reads the end. To play the clip again, the scene writes `playing` after it has read
   the end. A model is watched for an end only while its Animator plays a clip once.
+- **Web page loading-UI and player-ready hooks run beside the bridge-scene stream.** On
+  `wasm32`, `src/web.rs` pushes `CurrentSceneLoadingUi` (`__onSceneLoading`) and
+  `CurrentPlayerReady` (`__onPlayerReady`) straight from `PostUpdateSets::LoadingUi` to the
+  page, while `GetSceneLoadingUiStream` and `bridge-scene`'s `playerReady` route stay in
+  place. Native Explorer and `bridge-scene` consumers rely on the bridge stream and session
+  domain, whereas on a cold web boot `bridge-scene` takes seconds to boot inside the JS
+  sandbox. The direct page hooks exist strictly as a `wasm32`-only early reveal feed before
+  `bridge-scene` is ready, reading the same ECS resources with identical state and
+  logout/account-switch reset semantics.

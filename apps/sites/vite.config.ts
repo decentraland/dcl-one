@@ -242,6 +242,12 @@ function servePlayWeb(): Plugin {
           // with the same policy script it; the service worker sets the same once it controls /play/.
           res.setHeader("cross-origin-opener-policy", "same-origin");
           res.setHeader("document-isolation-policy", "isolate-and-credentialless");
+        } else if (rel === "sandbox_worker.bundle.js" || rel.endsWith("/sandbox_worker.bundle.js")) {
+          // Match service_worker.js SANDBOX_POLICY so cold first visits enforce the policy before SW control.
+          res.setHeader(
+            "content-security-policy",
+            "default-src 'none'; script-src 'unsafe-eval' 'wasm-unsafe-eval'; connect-src http: https: ws: wss: data: blob:",
+          );
         }
         res.setHeader("cache-control", "no-cache");
         createReadStream(file).pipe(res);

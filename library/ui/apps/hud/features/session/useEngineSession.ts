@@ -26,7 +26,7 @@ import { useConnectivity } from './useConnectivity'
 import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './loadingTips'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
-import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
+import { checkRealm, realmCheckMessage, type RealmCheck } from '@explorer-core/lib/realmCheck'
 import { REALM_HELD_PARAM } from '@explorer-core/lib/trustedRealm'
 import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
@@ -1058,16 +1058,19 @@ function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
   return true
 }
 
-// Render-settle: after a scene first reports loaded, hold the loader at least this long for the
-// engine to render the first frame (so the world isn't revealed as black models), and at most this
-// long so a stuck/absent render probe never traps the loader. The cap is deliberately short: the
-// `renderBusy` probe is best-effort (the engine build may not even expose `#shader-compiling`), so a
-// long cap turned a missed probe into a multi-second frozen-looking hold with the engine idle.
+// Render-settle: after a scene first reports loaded, hold the loader briefly for the engine to
+// finish compiling shaders and present a rendered frame (so the world isn't revealed as black
+// models), and cap the hold so a stuck/absent render probe never traps the loader.
+// Initial arrival uses a short floor + immediate reveal once shaders are idle (no stacked
+// REVEAL_DEBOUNCE_MS); subsequent mid-session parcel crossings keep MIN_REVEAL_MS + REVEAL_DEBOUNCE_MS
+// so brief scene gaps never flash the HUD.
+const INITIAL_REVEAL_MIN_MS = 50
+const INITIAL_REVEAL_POLL_MS = 50
 const MIN_REVEAL_MS = 300
 const MAX_REVEAL_MS = 1500
-// While loading, the engine streams scenes and `visible` can briefly drop between one finishing
-// and the next starting. Revealing the world in that gap flashes the HUD (chat + sidebar) in and
-// out, so we only drop the loader once loading has been stably clear for this long.
+// While loading mid-session, the engine streams scenes and `visible` can briefly drop between one
+// finishing and the next starting. Revealing the world in that gap flashes the HUD (chat + sidebar)
+// in and out, so we only drop the loader once loading has been stably clear for this long.
 const REVEAL_DEBOUNCE_MS = 600
 // The longest the Backpack's preview stays shut waiting for the engine's avatarPreviewReady: a bridge
 // that never sends it must not hide the preview for good.
@@ -3175,8 +3178,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Watch engine boot: the engine autostarts on mount, so poll until it can take commands, then stop.
-  // Drivers without an engine (mock/tests) report ready immediately.
+  // Watch engine boot: prefer event-driven boot updates from boot.js (zero polling latency);
+  // keep a fallback interval only for mock/test drivers without onBootUpdate.
   useEffect(() => {
     const driver = driverRef.current
     if (driver == null || typeof driver.engineReady !== 'function') {
@@ -3189,6 +3192,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       setEngineReady(true)
       setLoadProgress(100)
       return
+    }
+    if (typeof driver.onBootUpdate === 'function') {
+      return driver.onBootUpdate(({ ready, progress, step }) => {
+        setLoadProgress(progress)
+        setLoadStep(step)
+        if (ready) {
+          setEngineReady(true)
+          setLoadProgress(100)
+          setLoadStep(null)
+        }
+      })
     }
     const id = setInterval(() => {
       const d = driverRef.current
@@ -3228,8 +3242,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
 
   // On world-entry, pull the profile (top-bar chip) and notifications (so the unread badge
   // shows immediately, not only after the panel is first opened). Marked fetched once.
+  // Gated on bridgeAnswered alongside playerReady: direct engine telemetry can deliver playerReady
+  // before bridge-scene finishes booting, so wait until the bridge is ready before issuing these
+  // bridge-backed requests (never drop them).
   useEffect(() => {
-    if (!playerReady) return
+    if (!playerReady || !bridgeAnswered) return
     if (!fetchedRef.current.has('getProfile')) {
       fetchedRef.current.add('getProfile')
       driverRef.current?.send({ kind: 'getProfile' })
@@ -3238,7 +3255,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       fetchedRef.current.add('getNotifications')
       driverRef.current?.send({ kind: 'getNotifications' })
     }
-  }, [playerReady])
+  }, [playerReady, bridgeAnswered])
 
   // The host can open commerce in the startup lobby before the usual world-entry profile read.
   // Use the accepted address when the login supplied it, with the engine's own profile as a fallback.
@@ -3260,12 +3277,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for once the account is known, so its closed chats are closed from the first list (the engine
   // never listens to them) and a close made before the profile is not lost.
   useEffect(() => {
-    if (!playerReady || chatAccount == null) return
+    if (!playerReady || !bridgeAnswered || chatAccount == null) return
     if (!fetchedRef.current.has('getCommunityChannels')) {
       fetchedRef.current.add('getCommunityChannels')
       driverRef.current?.send({ kind: 'getCommunityChannels' })
     }
-  }, [playerReady, chatAccount])
+  }, [playerReady, bridgeAnswered, chatAccount])
   const setCommunityClosed = useCallback((id: string, closed: boolean) => {
     setClosedCommunities((prev) => {
       if (prev.has(id) === closed) return prev
@@ -3279,9 +3296,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // What the engine listens to: the open community chats. Sent whenever that set changes.
   const openCommunityIds = useMemo(() => communityConvos.filter((c) => !closedCommunities.has(c.id)).map((c) => c.id).sort().join(','), [communityConvos, closedCommunities])
   useEffect(() => {
-    if (!playerReady) return
+    if (!playerReady || !bridgeAnswered) return
     driverRef.current?.send({ kind: 'setCommunityChannels', ids: openCommunityIds === '' ? [] : openCommunityIds.split(',') })
-  }, [openCommunityIds, playerReady])
+  }, [openCommunityIds, playerReady, bridgeAnswered])
   // The shown community tab follows community chat's state (the private chat room, the server's
   // message router in it), as a DM tab follows its partner's: one watch, while it is shown.
   useEffect(() => {
@@ -4363,6 +4380,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // names its realm (Skip goes home).
   const travelFromLobby = useCallback(
     (dest: Destination): void => {
+      // Clear any stale `visible: false` snapshot emitted while `WorldHold` was active so
+      // `travelResult { ok: true }` cannot prematurely flip `worldReady` before the newly
+      // spawned world scene reports its own loading state.
+      setSceneLoading(null)
       if (dest == null) {
         const home = homeScene()
         const [x, y] = (home?.parcel ?? '0,0').split(',').map(Number)
@@ -4492,6 +4513,22 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return null
     })()
   )
+  // Hoist checkRealm(dest.realm) at session mount (only reached after App.tsx passes
+  // UntrustedLaunchGate) so the /about probe overlaps WASM boot instead of waiting for
+  // submitted && engineReady. Consumed once on the first sign-in; after sign-out a fresh check runs.
+  const prefetchedRealmCheck = useRef<{ realm: string; promise: Promise<RealmCheck> } | null>(null)
+  useEffect(() => {
+    const dest = urlDestination.current
+    if (
+      dest == null ||
+      dest.kind !== 'world' ||
+      driverRef.current?.launch == null ||
+      boot.current.autoLogin === 'unattended'
+    ) {
+      return
+    }
+    prefetchedRealmCheck.current = { realm: dest.realm, promise: checkRealm(dest.realm) }
+  }, [])
   // The sign-out count the realm check in flight started under (null = none): a sign-in after a
   // sign-out starts its own check rather than wait for one whose answer is dropped.
   const validatingRealm = useRef<number | null>(null)
@@ -4521,7 +4558,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       validatingRealm.current = signOut
       // Launching against an unreachable realm strands the engine in a cryptic login failure, so
       // block up front: 404 → not found, no/failed answer (incl. timeout) → unreachable.
-      checkRealm(dest.realm)
+      const prefetched =
+        signOut === 0 && prefetchedRealmCheck.current?.realm === dest.realm
+          ? prefetchedRealmCheck.current
+          : null
+      if (prefetched) prefetchedRealmCheck.current = null
+      // Only reuse a prefetched `'ok'` result: a mount-time check competes with the WASM download
+      // and can transiently time out while the user is still on the sign-in screen, so re-probe
+      // freshly at sign-in if the prefetch did not confirm `'ok'`.
+      const resolvedCheck = prefetched
+        ? prefetched.promise.then((res) => (res === 'ok' ? res : checkRealm(dest.realm)))
+        : checkRealm(dest.realm)
+      resolvedCheck
         .then((result) => {
           // signed out meanwhile: the next sign-in checks the realm again
           if (signOuts.current !== signOut) return
@@ -5050,6 +5098,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setStatus('sign-in-or-guest')
     closeAllPanels()
     setPlayerReady(false)
+    setSceneLoading(null)
+    setRevealing(false)
+    setLoaderActive(true)
+    hasEnteredWorldOnce.current = false
+    prevWorldReady.current = false
     setSubmitted(false) // back to the login screen
     submittedRef.current = false
     setDestinationPicked(false) // re-show the picker on the next jump-in
@@ -5526,45 +5579,64 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     else unattendedLogin()
   }, [engineReady, submitted, autoGuest, unattendedLogin, submitLogin])
 
-  // Render-settle. When the scene flips from loading → loaded (visible true→false), hold the loader
-  // a beat longer while the engine actually renders the world (compiling shaders / uploading
-  // textures) — otherwise it's revealed as black models. Gated on the engine's `renderBusy` probe
-  // and capped by MAX_REVEAL_MS so it never hangs. Mock has no engine to wait for (no renderBusy) →
-  // no delay. Applies to every scene stream, not just the first, so crossings don't flash black.
+  // Render-settle. Whenever the session transitions into a revealable world state
+  // (`worldReady`: past login/welcome/lobby, not travelling, playerReady, and sceneLoading.visible === false),
+  // hold the loader while the engine finishes compiling shaders (`renderBusy`) and presents a rendered
+  // frame — otherwise the world reveals as black models. Gating on `inWorldFlow` prevents Lobby or
+  // Terms Welcome `WorldHold` (`sceneLoading.visible === false` + `playerReady === true`) from ever
+  // dropping `loaderActive` or marking `hasEnteredWorldOnce` before entering the world. Capped by
+  // MAX_REVEAL_MS so it never hangs. Mock has no engine to wait for (no renderBusy) → no delay.
+  // Initial arrival uses a short floor and drops the loader immediately once shaders are idle
+  // (collapsing the former MIN_REVEAL_MS + REVEAL_DEBOUNCE_MS serial hold); subsequent mid-session
+  // parcel crossings retain MIN_REVEAL_MS + REVEAL_DEBOUNCE_MS so brief gaps don't flash the HUD.
+  const inWorldFlow = submitted && destinationPicked && welcome == null && !welcomePending
+  const worldReady =
+    inWorldFlow && travellingTo == null && sceneLoading?.visible === false && playerReady
+  const hasEnteredWorldOnce = useRef(false)
   const [revealing, setRevealing] = useState(false)
-  const prevSceneVisible = useRef<boolean | undefined>(undefined)
+  const prevWorldReady = useRef(false)
+  // Computed synchronously on render so `loadingNow` stays true on the commit where
+  // `worldReady` flips false→true, preventing `loaderActive` from dropping before
+  // `setRevealing(true)` takes effect on the next render.
+  const justReadyThisRender =
+    !prevWorldReady.current && worldReady && typeof driverRef.current?.renderBusy === 'function'
   useEffect(() => {
-    const visible = sceneLoading?.visible
-    const justLoaded = prevSceneVisible.current === true && visible === false
-    prevSceneVisible.current = visible
-    if (!justLoaded || typeof driverRef.current?.renderBusy !== 'function') return
+    const justBecameReady = !prevWorldReady.current && worldReady
+    prevWorldReady.current = worldReady
+    if (!worldReady) {
+      setRevealing(false)
+      return
+    }
+    if (!justBecameReady || typeof driverRef.current?.renderBusy !== 'function') return
     setRevealing(true)
+    const initialArrival = !hasEnteredWorldOnce.current
+    const minMs = initialArrival ? INITIAL_REVEAL_MIN_MS : MIN_REVEAL_MS
+    const pollMs = initialArrival ? INITIAL_REVEAL_POLL_MS : 120
     const startedAt = performance.now()
     let timer: ReturnType<typeof setTimeout>
     const tick = (): void => {
       const elapsed = performance.now() - startedAt
       const stillRendering = driverRef.current?.renderBusy?.() === true
-      if ((elapsed >= MIN_REVEAL_MS && !stillRendering) || elapsed >= MAX_REVEAL_MS) {
+      if ((elapsed >= minMs && !stillRendering) || elapsed >= MAX_REVEAL_MS) {
         setRevealing(false)
         return
       }
-      timer = setTimeout(tick, 120)
+      timer = setTimeout(tick, pollMs)
     }
-    timer = setTimeout(tick, MIN_REVEAL_MS)
+    timer = setTimeout(tick, minMs)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sceneLoading?.visible])
+  }, [worldReady])
 
   // Mirror the engine's native loading screen (SDK7 SceneLoadingWindow: `if (!visible) return null`).
   // The engine keeps its loader visible until the player's scene is rendered, and flips it back on
-  // for each scene streamed into Genesis Plaza. We debounce the *reveal* (loading→world) so a brief
-  // `visible` gap between scenes doesn't flash the HUD; the loader still appears INSTANTLY whenever
-  // loading re-asserts. Loading = a HUD travel pending, or scene visible, or not spawned, or the
-  // render-settle still holding.
-  // No state received yet (sceneLoading == null) counts as loading: the loading stream is the
-  // bridge-scene's domain, and until it's running and reports otherwise the world isn't ready
-  // (on native the engine relay itself sends no loading state at all).
-  const loadingNow = travellingTo != null || sceneLoading?.visible !== false || !playerReady || revealing
+  // for each scene streamed into Genesis Plaza. For mid-session crossings we debounce the *reveal*
+  // (loading→world) so a brief `visible` gap between scenes doesn't flash the HUD; on the initial
+  // arrival we already waited for playerReady + sceneLoading.visible === false + shaders idle, so
+  // drop the loader immediately instead of stacking another REVEAL_DEBOUNCE_MS.
+  // No state received yet (sceneLoading == null) counts as loading: until the engine reports
+  // `visible: false` while in `inWorldFlow`, the world isn't ready.
+  const loadingNow = !worldReady || revealing || justReadyThisRender
   const [loaderActive, setLoaderActive] = useState(true)
   useEffect(() => {
     if (loadingNow) {
@@ -5573,6 +5645,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     }
     // No engine to stream scenes (mock / tests) → nothing to bridge, reveal immediately.
     if (typeof driverRef.current?.renderBusy !== 'function') {
+      hasEnteredWorldOnce.current = true
+      setLoaderActive(false)
+      return
+    }
+    // Initial world arrival: shaders and scene load are already settled, so reveal immediately.
+    if (!hasEnteredWorldOnce.current) {
+      hasEnteredWorldOnce.current = true
       setLoaderActive(false)
       return
     }

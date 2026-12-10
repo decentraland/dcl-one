@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, describe, test } from 'node:test'
-import { BRIDGE_ABOUT_PATH, COMMON_HEADERS, bridgeAbout, headersFor, resolveFile, serveWebApp, type StaticServer } from '../driver/serve.ts'
+import { BRIDGE_ABOUT_PATH, COMMON_HEADERS, SANDBOX_POLICY, bridgeAbout, headersFor, resolveFile, serveWebApp, type StaticServer } from '../driver/serve.ts'
 
 const BRIDGE_HASH = 'bafkreiexample'
 const BRIDGE_ABOUT = {
@@ -174,6 +174,7 @@ describe('headersFor', () => {
     assert.equal(headersFor('/')['cache-control'], 'no-store')
     assert.equal(headersFor('/engine/headless.html')['document-isolation-policy'], 'isolate-and-credentialless')
     assert.equal(headersFor('/service_worker.js')['cross-origin-embedder-policy'], 'credentialless')
+    assert.equal(headersFor('/engine/sandbox_worker.bundle.js')['content-security-policy'], SANDBOX_POLICY)
   })
 })
 

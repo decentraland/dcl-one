@@ -52,6 +52,9 @@ describe('lobby session regressions', () => {
     const second = h.driver.last('changeRealm')!
     expect(second.travelId).not.toBe(first.travelId)
     h.driver.emit({ kind: 'travelResult', travelId: second.travelId!, realm: second.realm, ok: true })
+    // Stale WorldHold sceneLoading was cleared on travelFromLobby; world reveals once the new realm settles.
+    expect(h.session().phase).toBe('entering')
+    h.driver.emit({ kind: 'sceneLoading', state: { visible: false, realmConnected: true, title: '', pendingAssets: null } })
     await waitFor(() => expect(h.session().phase).toBe('world'))
   })
 

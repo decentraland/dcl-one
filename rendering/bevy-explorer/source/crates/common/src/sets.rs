@@ -65,4 +65,9 @@ pub enum PostUpdateSets {
     /// `CameraLook` with scenes' settings over it: after every writer of a look, and after
     /// `CameraUpdate`, which starts the camera's moves.
     PostProcessing,
+    /// Scene-loading UI and player-ready snapshots published at the end of the `PostUpdateSets`
+    /// chain (after `PlayerUpdate` and its command flushes, before `TransformPropagate` and
+    /// `process_scene_lifecycle`), so page hooks and streams observe `OutOfWorld` and
+    /// `PrimaryUser` transitions in the same frame.
+    LoadingUi,
 }

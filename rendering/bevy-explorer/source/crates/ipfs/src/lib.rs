@@ -861,6 +861,7 @@ pub struct InFlightRealmChange {
     realm: String,
     report: bool,
     result: RpcResultReceiver<Result<(), RealmChangeError>>,
+    response: RpcResultSender<Result<(), String>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -875,6 +876,70 @@ impl RealmChangeError {
             Self::Refused(message) | Self::Load(message) => message,
         }
     }
+}
+
+fn poll_in_flight_realm_changes(
+    in_flight: &mut Vec<InFlightRealmChange>,
+    latest: u64,
+    target: &mut RealmInitialLocation,
+    held_content_server: Option<&HeldRealmContentServer>,
+    mut on_loading: impl FnMut(LoadingEvent),
+    mut on_console: impl FnMut(PrintConsoleLine),
+) -> (
+    bool,
+    bool,
+    Vec<(RpcResultSender<Result<(), String>>, Result<(), String>)>,
+) {
+    let mut released = false;
+    let mut held_realm_entered = false;
+    let mut pending_responses = Vec::new();
+    in_flight.retain_mut(|change| {
+        let result = match change.result.poll_once() {
+            Ok(None) => return true,
+            Ok(Some(result)) => result,
+            Err(()) => {
+                if change.id == latest {
+                    on_loading(LoadingEvent::RealmResolved {
+                        id: change.id,
+                        result: RealmLoadResult::Refused,
+                    });
+                }
+                pending_responses.push((
+                    change.response.clone(),
+                    Err("realm change cancelled".to_owned()),
+                ));
+                return false;
+            }
+        };
+        // A failed change leaves the player in the current realm, so the landing target it set up
+        // for the new one must not carry over to a later change. Only the latest request owns it.
+        if change.id == latest {
+            if result.is_err() {
+                *target = RealmInitialLocation::None;
+            }
+            on_loading(LoadingEvent::RealmResolved {
+                id: change.id,
+                result: match &result {
+                    Ok(()) => RealmLoadResult::Applied,
+                    Err(RealmChangeError::Refused(_)) => RealmLoadResult::Refused,
+                    Err(RealmChangeError::Load(_)) => RealmLoadResult::Failed,
+                },
+            });
+        }
+        released |= result.is_ok();
+        held_realm_entered |=
+            result.is_ok() && held_content_server.is_some_and(|held| held.is_for(&change.realm));
+        let response_result = result.clone().map_err(RealmChangeError::into_message);
+        if change.report {
+            on_console(PrintConsoleLine::new(match &response_result {
+                Ok(_) => format!("Realm set to `{}`", change.realm),
+                Err(message) => format!("Failed to set realm `{}`: {message}", change.realm),
+            }));
+        }
+        pending_responses.push((change.response.clone(), response_result));
+        false
+    });
+    (released, held_realm_entered, pending_responses)
 }
 
 pub fn change_realm(
@@ -902,56 +967,22 @@ pub fn change_realm(
     ),
 ) {
     // Polled before the realm watch: a change's result is sent after its realm config, so a
-    // success seen here is applied below in this same run.
-    let mut released = false;
-    let mut held_realm_entered = false;
-    let latest = ids.latest_request;
-    in_flight.retain_mut(|change| {
-        let result = match change.result.poll_once() {
-            Ok(None) => return true,
-            Ok(Some(result)) => result,
-            Err(()) => {
-                if change.id == latest {
-                    loading.write(LoadingEvent::RealmResolved {
-                        id: change.id,
-                        result: RealmLoadResult::Refused,
-                    });
-                }
-                return false;
-            }
-        };
-        // A failed change leaves the player in the current realm, so the landing target it set up
-        // for the new one must not carry over to a later change. Only the latest request owns it.
-        if change.id == latest {
-            if result.is_err() {
-                *target = RealmInitialLocation::None;
-            }
-            loading.write(LoadingEvent::RealmResolved {
-                id: change.id,
-                result: match &result {
-                    Ok(()) => RealmLoadResult::Applied,
-                    Err(RealmChangeError::Refused(_)) => RealmLoadResult::Refused,
-                    Err(RealmChangeError::Load(_)) => RealmLoadResult::Failed,
-                },
-            });
-        }
-        released |= result.is_ok();
-        held_realm_entered |= result.is_ok()
-            && held_content_server
-                .as_deref()
-                .is_some_and(|held| held.is_for(&change.realm));
-        if change.report {
-            print.write(PrintConsoleLine::new(match result {
-                Ok(_) => format!("Realm set to `{}`", change.realm),
-                Err(error) => format!(
-                    "Failed to set realm `{}`: {}",
-                    change.realm,
-                    error.into_message()
-                ),
-            }));
-        }
-        false
-    });
+    // success seen here is applied below in this same run. Caller responses are sent from this
+    // system (after `CurrentRealm` is updated and `commands.remove_resource::<WorldHold>()` is
+    // queued for this frame's flush) rather than from the IO task, so a caller cannot wake on
+    // `Ok(())` on an earlier frame before the realm update and hold release have been scheduled.
+    let (released, held_realm_entered, pending_responses) = poll_in_flight_realm_changes(
+        &mut in_flight,
+        ids.latest_request,
+        &mut target,
+        held_content_server.as_deref(),
+        |event| {
+            loading.write(event);
+        },
+        |line| {
+            print.write(line);
+        },
+    );
 
     match *realm_change {
         None => *realm_change = Some(ipfs.realm_config_receiver.clone()),
@@ -1003,6 +1034,9 @@ pub fn change_realm(
     let held_content_server = held_content_server.filter(|_| !held_realm_entered);
     if held_realm_entered {
         commands.remove_resource::<HeldRealmContentServer>();
+    }
+    for (response, outcome) in pending_responses {
+        response.send(outcome);
     }
 
     let platform_ban = platform_ban.filter(|status| status.ban().is_some());
@@ -1076,6 +1110,7 @@ pub fn change_realm(
                 realm: request.new_realm.clone(),
                 report: request.report,
                 result: rx,
+                response,
             });
             loading.write(LoadingEvent::RealmRequested {
                 id: ids.issued,
@@ -1132,7 +1167,6 @@ pub fn change_realm(
                             .map_err(|e| RealmChangeError::Load(e.to_string()))
                     }
                     .await;
-                    response.send(result.clone().map_err(RealmChangeError::into_message));
                     sx.send(result);
                 })
                 .detach();
@@ -1592,12 +1626,24 @@ impl IpfsIo {
         let mut watcher = self.realm_config_receiver.clone();
 
         loop {
-            if self.realm_config_receiver.borrow().is_some() {
+            if watcher.borrow_and_update().is_some() {
                 return Ok(());
             }
 
             watcher.changed().await?;
         }
+    }
+
+    /// Waits on the realm-config watch channel until the realm configuration (and its endpoints)
+    /// has been resolved, or until `timeout` elapses. Returns `true` if the realm configuration is
+    /// present, `false` if the timeout expired or the channel closed.
+    pub async fn wait_for_realm_config(&self, timeout: Duration) -> bool {
+        if self.realm_config_receiver.borrow().is_some() {
+            return true;
+        }
+        async_std::future::timeout(timeout, self.connected())
+            .await
+            .is_ok_and(|res| res.is_ok())
     }
 
     pub fn add_collection(
@@ -3123,6 +3169,54 @@ mod tests {
             }
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn cancelled_in_flight_realm_change_replies_with_cancelled_error() {
+        use super::*;
+
+        let (result_tx, result_rx) = RpcResultSender::<Result<(), RealmChangeError>>::channel();
+        let (response_tx, mut response_rx) = RpcResultSender::<Result<(), String>>::channel();
+        drop(result_tx);
+
+        let mut in_flight = vec![InFlightRealmChange {
+            id: 7,
+            realm: "example.dcl.eth".to_owned(),
+            report: false,
+            result: result_rx,
+            response: response_tx,
+        }];
+        let mut target = RealmInitialLocation::None;
+        let mut loading_events = Vec::new();
+        let mut console_lines = Vec::new();
+
+        let (released, held_realm_entered, pending_responses) = poll_in_flight_realm_changes(
+            &mut in_flight,
+            7,
+            &mut target,
+            None,
+            |event| loading_events.push(event),
+            |line| console_lines.push(line),
+        );
+        for (response, outcome) in pending_responses {
+            response.send(outcome);
+        }
+
+        assert!(in_flight.is_empty());
+        assert!(!released);
+        assert!(!held_realm_entered);
+        assert!(console_lines.is_empty());
+        assert!(matches!(
+            loading_events.as_slice(),
+            [LoadingEvent::RealmResolved {
+                id: 7,
+                result: RealmLoadResult::Refused,
+            }]
+        ));
+        assert_eq!(
+            response_rx.poll_once(),
+            Ok(Some(Err("realm change cancelled".to_owned())))
+        );
     }
 
     /// An `IpfsIo` caching under a fresh folder, and that folder.

@@ -1,5 +1,6 @@
 use std::f32::consts::TAU;
 
+use alloy_core::primitives::Address;
 use bevy::{image::ImageLoaderSettings, prelude::*};
 use bevy_dui::{DuiEntities, DuiEntityCommandsExt, DuiProps};
 use common::{
@@ -57,10 +58,23 @@ fn get_scene_loading_info(
     (title, pending_assets)
 }
 
+/// Latest `SceneLoadingUi` snapshot computed from engine state. Both the `GetSceneLoadingUiStream`
+/// RPC (consumed by `bridge-scene`) and direct web page telemetry (`src/web.rs`) read this resource
+/// so they always report the exact same transitions.
+#[derive(Resource, Default, Clone, Debug, PartialEq)]
+pub struct CurrentSceneLoadingUi(pub Option<SceneLoadingUi>);
+
+/// Whether the local player is ready (`wallet.address().is_some()` with a live `PrimaryUser`),
+/// storing the active address so logout resets and in-place account switches are distinguishable.
+#[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
+pub struct CurrentPlayerReady(pub Option<Address>);
+
 pub struct OowUiPlugin;
 
 impl Plugin for OowUiPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<CurrentSceneLoadingUi>();
+        app.init_resource::<CurrentPlayerReady>();
         if app.world().resource::<NativeUi>().loading_scene {
             app.add_systems(
                 Update,
@@ -72,7 +86,16 @@ impl Plugin for OowUiPlugin {
                 update_loading_backdrop.run_if(not(resource_exists::<WorldHold>)),
             );
         }
-        app.add_systems(Update, (pipe_scene_loading_ui_stream, animate_logo_pulse));
+        app.add_systems(Update, animate_logo_pulse).add_systems(
+            PostUpdate,
+            (
+                update_scene_loading_ui,
+                update_player_ready,
+                pipe_scene_loading_ui_stream,
+            )
+                .chain()
+                .in_set(common::sets::PostUpdateSets::LoadingUi),
+        );
     }
 }
 
@@ -234,37 +257,17 @@ fn update_loading_backdrop(
     }
 }
 
-fn pipe_scene_loading_ui_stream(
-    mut requests: EventReader<SystemApi>,
+fn update_scene_loading_ui(
     time: Res<Time>,
     wallet: Res<Wallet>,
     oow: Query<&OutOfWorld>,
     player: Query<Entity, With<PrimaryUser>>,
     containing_scene: ContainingScene,
     scenes: Query<(&RendererSceneContext, Option<&GltfLoadingCount>)>,
-    mut senders: Local<Vec<RpcStreamSender<SceneLoadingUi>>>,
-    mut last_state: Local<Option<SceneLoadingUi>>,
     current_realm: Res<CurrentRealm>,
     world_hold: Option<Res<WorldHold>>,
+    mut state: ResMut<CurrentSceneLoadingUi>,
 ) {
-    // Collect new stream subscribers
-    senders.extend(requests.read().filter_map(|ev| {
-        if let SystemApi::GetSceneLoadingUiStream(sender) = ev {
-            Some(sender.clone())
-        } else {
-            None
-        }
-    }));
-
-    // Remove closed senders
-    senders.retain(|s| !s.is_closed());
-
-    // If no subscribers, nothing to do
-    if senders.is_empty() {
-        return;
-    }
-
-    // Compute current state
     // held for a lobby, the player waits out-of-world but nothing is loading
     let visible = wallet.address().is_some() && !oow.is_empty() && world_hold.is_none();
 
@@ -286,11 +289,260 @@ fn pipe_scene_loading_ui_stream(
         }
     };
 
-    // Only send if state changed
-    if last_state.as_ref() != Some(&current_state) {
+    state.set_if_neq(CurrentSceneLoadingUi(Some(current_state)));
+}
+
+fn update_player_ready(
+    wallet: Res<Wallet>,
+    player: Query<Entity, With<PrimaryUser>>,
+    mut ready: ResMut<CurrentPlayerReady>,
+) {
+    let current = (!player.is_empty()).then(|| wallet.address()).flatten();
+    ready.set_if_neq(CurrentPlayerReady(current));
+}
+
+fn pipe_scene_loading_ui_stream(
+    mut requests: EventReader<SystemApi>,
+    state: Res<CurrentSceneLoadingUi>,
+    world_hold: Option<Res<WorldHold>>,
+    mut was_held: Local<bool>,
+    mut senders: Local<Vec<RpcStreamSender<SceneLoadingUi>>>,
+    mut last_state: Local<Option<SceneLoadingUi>>,
+) {
+    let held = world_hold.is_some();
+    if *was_held && !held {
+        *last_state = None;
+    }
+    *was_held = held;
+    let mut new_senders = Vec::new();
+    for ev in requests.read() {
+        if let SystemApi::GetSceneLoadingUiStream(sender) = ev {
+            new_senders.push(sender.clone());
+        }
+    }
+
+    // Remove closed senders
+    senders.retain(|s| !s.is_closed());
+
+    let Some(current_state) = state.0.as_ref() else {
+        senders.extend(new_senders);
+        return;
+    };
+
+    if senders.is_empty() && new_senders.is_empty() {
+        *last_state = None;
+        return;
+    }
+
+    if last_state.as_ref() != Some(current_state) {
+        senders.extend(new_senders);
         for sender in senders.iter() {
             let _ = sender.send(current_state.clone());
         }
-        *last_state = Some(current_state);
+        *last_state = Some(current_state.clone());
+    } else {
+        for sender in new_senders {
+            let _ = sender.send(current_state.clone());
+            senders.push(sender);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::rpc::RpcStreamSender;
+    use dcl_types::SceneId;
+    use scene_material::SceneBounds;
+    use scene_runner::initialize_scene::{
+        LiveScenes, PointerResult, PortableScenes, ScenePointers,
+    };
+
+    fn oow_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Wallet>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<CurrentSceneLoadingUi>()
+            .init_resource::<CurrentPlayerReady>()
+            .add_event::<SystemApi>()
+            .add_systems(
+                Update,
+                (
+                    (update_scene_loading_ui, pipe_scene_loading_ui_stream).chain(),
+                    update_player_ready,
+                ),
+            );
+        app
+    }
+
+    fn spawn_player(app: &mut App, out_of_world: bool) -> Entity {
+        let mut ent = app.world_mut().spawn((
+            PrimaryUser::default(),
+            GlobalTransform::from_translation(Vec3::new(8.0, 0.0, -8.0)),
+        ));
+        if out_of_world {
+            ent.insert(OutOfWorld::default());
+        }
+        ent.id()
+    }
+
+    fn spawn_scene(app: &mut App, title: &str, pending_assets: Option<usize>) -> Entity {
+        let root = app.world_mut().spawn_empty().id();
+        let ctx = RendererSceneContext::new(
+            SceneId(root),
+            "scene-hash".to_owned(),
+            String::new(),
+            false,
+            0,
+            title.to_owned(),
+            IVec2::ZERO,
+            [IVec2::ZERO].into_iter().collect(),
+            Vec::new(),
+            SceneBounds::default(),
+            Vec::new(),
+            root,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        );
+        app.world_mut().entity_mut(root).insert(ctx);
+        if let Some(count) = pending_assets {
+            app.world_mut()
+                .entity_mut(root)
+                .insert(GltfLoadingCount(count));
+        }
+        app.world_mut().resource_mut::<ScenePointers>().insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene-hash".to_owned(),
+                urn: None,
+            },
+        );
+        app.world_mut()
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert("scene-hash".to_owned(), root);
+        root
+    }
+
+    #[test]
+    fn scene_loading_resource_and_stream_stay_in_sync_across_lifecycle() {
+        let mut app = oow_app();
+        let player = spawn_player(&mut app, true);
+        spawn_scene(&mut app, "Genesis Plaza", Some(4));
+        app.world_mut().resource_mut::<CurrentRealm>().connected = true;
+
+        // Subscribe to the stream (as bridge-scene does).
+        let (tx, mut rx) = RpcStreamSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetSceneLoadingUiStream(tx));
+
+        // Before login: visible is false.
+        app.update();
+        let expected_before = SceneLoadingUi {
+            visible: false,
+            realm_connected: true,
+            title: String::new(),
+            pending_assets: None,
+        };
+        assert_eq!(
+            app.world().resource::<CurrentSceneLoadingUi>().0,
+            Some(expected_before.clone())
+        );
+        assert_eq!(rx.try_recv().ok(), Some(expected_before));
+
+        // Login while held in Lobby (WorldHold): still not visible.
+        app.world_mut().insert_resource(WorldHold);
+        app.world_mut()
+            .resource_mut::<Wallet>()
+            .finalize_as_guest_with_seed([1; 32]);
+        app.update();
+        assert_eq!(
+            app.world().resource::<CurrentSceneLoadingUi>().0,
+            Some(SceneLoadingUi {
+                visible: false,
+                realm_connected: true,
+                title: String::new(),
+                pending_assets: None,
+            })
+        );
+        assert!(rx.try_recv().is_err(), "unchanged state must not re-send");
+
+        // Release WorldHold: visible flips true with title + pending assets.
+        app.world_mut().remove_resource::<WorldHold>();
+        app.update();
+        let expected_loading = SceneLoadingUi {
+            visible: true,
+            realm_connected: true,
+            title: "Genesis Plaza".to_owned(),
+            pending_assets: Some(4),
+        };
+        assert_eq!(
+            app.world().resource::<CurrentSceneLoadingUi>().0,
+            Some(expected_loading.clone())
+        );
+        assert_eq!(rx.try_recv().ok(), Some(expected_loading.clone()));
+
+        // A late stream subscriber immediately receives the current snapshot even with no change.
+        let (tx2, mut rx2) = RpcStreamSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetSceneLoadingUiStream(tx2));
+        app.update();
+        assert_eq!(rx2.try_recv().ok(), Some(expected_loading));
+        assert!(rx.try_recv().is_err());
+
+        // OutOfWorld removed: visible flips false for both resource and subscribers.
+        app.world_mut().entity_mut(player).remove::<OutOfWorld>();
+        app.update();
+        let expected_done = SceneLoadingUi {
+            visible: false,
+            realm_connected: true,
+            title: String::new(),
+            pending_assets: None,
+        };
+        assert_eq!(
+            app.world().resource::<CurrentSceneLoadingUi>().0,
+            Some(expected_done.clone())
+        );
+        assert_eq!(rx.try_recv().ok(), Some(expected_done.clone()));
+        assert_eq!(rx2.try_recv().ok(), Some(expected_done));
+    }
+
+    #[test]
+    fn player_ready_tracks_login_logout_and_account_switch() {
+        let mut app = oow_app();
+
+        // No PrimaryUser yet, even if wallet exists -> not ready.
+        app.world_mut()
+            .resource_mut::<Wallet>()
+            .finalize_as_guest_with_seed([1; 32]);
+        let addr_a = app.world().resource::<Wallet>().address().unwrap();
+        app.update();
+        assert_eq!(app.world().resource::<CurrentPlayerReady>().0, None);
+
+        // Spawn PrimaryUser -> ready with addr_a.
+        spawn_player(&mut app, true);
+        app.update();
+        assert_eq!(app.world().resource::<CurrentPlayerReady>().0, Some(addr_a));
+
+        // Logout -> resets to None.
+        app.world_mut().resource_mut::<Wallet>().disconnect();
+        app.update();
+        assert_eq!(app.world().resource::<CurrentPlayerReady>().0, None);
+
+        // Re-login with a second account -> ready with addr_b.
+        app.world_mut()
+            .resource_mut::<Wallet>()
+            .finalize_as_guest_with_seed([2; 32]);
+        let addr_b = app.world().resource::<Wallet>().address().unwrap();
+        assert_ne!(addr_a, addr_b);
+        app.update();
+        assert_eq!(app.world().resource::<CurrentPlayerReady>().0, Some(addr_b));
     }
 }

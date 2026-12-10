@@ -698,6 +698,152 @@ fn a_wearable_the_player_shares_with_another_avatar_ranks_as_the_players_own() {
     );
 }
 
+#[test]
+fn startup_scenes_rank_strictly_ahead_of_current_scene_neighbors_and_imposters() {
+    use common::structs::{StartupScene, StartupScenes};
+
+    let mut world = world_with_player(Some(Vec3::X));
+    insert_ipfs(&mut world, 1);
+    world.init_resource::<ScenePointers>();
+    world.init_resource::<PortableScenes>();
+    world.init_resource::<LiveScenes>();
+    world.insert_resource(StartupScenesLoading(true));
+    world.insert_resource(StartupScenes {
+        scenes: vec![
+            StartupScene {
+                source: "bridge".to_owned(),
+                super_user: true,
+                preview: false,
+                hot_reload: None,
+                hash: Some("bridge-hash".to_owned()),
+                failed: false,
+                flagged: false,
+            },
+            StartupScene {
+                source: "movement".to_owned(),
+                super_user: false,
+                preview: false,
+                hot_reload: None,
+                hash: Some("movement-hash".to_owned()),
+                failed: false,
+                flagged: false,
+            },
+            StartupScene {
+                source: "flagged-portable".to_owned(),
+                super_user: false,
+                preview: false,
+                hot_reload: None,
+                hash: Some("flagged-hash".to_owned()),
+                failed: false,
+                flagged: true,
+            },
+        ],
+    });
+    for (hash, super_user) in [
+        ("bridge-hash", true),
+        ("movement-hash", false),
+        ("flagged-hash", false),
+    ] {
+        world.resource_mut::<PortableScenes>().insert(
+            hash.to_owned(),
+            crate::initialize_scene::PortableSource::new(hash.to_owned(), None, None, super_user),
+        );
+    }
+
+    // Spawn startup scenes, flagged portable, current scene, and a neighbor scene.
+    let bridge = world.spawn(SceneHash("bridge-hash".to_owned())).id();
+    let movement = world.spawn(SceneHash("movement-hash".to_owned())).id();
+    let flagged = world.spawn(SceneHash("flagged-hash".to_owned())).id();
+    let current = world.spawn(SceneHash("current-hash".to_owned())).id();
+    world.spawn((
+        SceneHash("neighbor-hash".to_owned()),
+        Partition(PartitionData {
+            sqr_distance: 100.0,
+            parcel_distance: 1,
+            is_behind: false,
+        }),
+    ));
+    for (hash, entity) in [
+        ("bridge-hash", bridge),
+        ("movement-hash", movement),
+        ("flagged-hash", flagged),
+    ] {
+        world
+            .resource_mut::<LiveScenes>()
+            .scenes
+            .insert(hash.to_owned(), entity);
+    }
+    player_stands_on(&mut world, "current-hash", current);
+
+    // At spawn time (before publish), startup scenes already register at STARTUP!
+    let ipfs = world.resource::<IpfsResource>();
+    assert_eq!(
+        ipfs.scene_priority("bridge-hash"),
+        Some(LoadPriority::STARTUP)
+    );
+    assert_eq!(
+        ipfs.scene_priority("movement-hash"),
+        Some(LoadPriority::STARTUP)
+    );
+    assert_eq!(
+        ipfs.scene_priority("flagged-hash"),
+        Some(LoadPriority::SCENE_PENDING)
+    );
+
+    // After publish: STARTUP < TOP (current_scene & flagged portable) < neighbor < OTHER (imposters).
+    let _waiting = hold_a_waiting_download(world.resource::<IpfsResource>(), 1);
+    world.run_system_once(publish_download_priorities).unwrap();
+
+    let ipfs = world.resource::<IpfsResource>();
+    let bridge_prio = ipfs.scene_priority("bridge-hash").unwrap();
+    let movement_prio = ipfs.scene_priority("movement-hash").unwrap();
+    let flagged_prio = ipfs.scene_priority("flagged-hash").unwrap();
+    let current_prio = ipfs.scene_priority("current-hash").unwrap();
+    let neighbor_prio = ipfs.scene_priority("neighbor-hash").unwrap();
+
+    assert_eq!(bridge_prio, LoadPriority::STARTUP);
+    assert_eq!(movement_prio, LoadPriority::STARTUP);
+    assert_eq!(flagged_prio, LoadPriority::TOP);
+    assert_eq!(current_prio, LoadPriority::TOP);
+    assert!(bridge_prio < current_prio);
+    assert!(movement_prio < current_prio);
+    assert!(current_prio < neighbor_prio);
+    assert!(neighbor_prio < LoadPriority::OTHER);
+
+    // Once startup scenes settle (`StartupScenesLoading(false)`), startup scenes fall back to
+    // `TOP` equal to the player's own scene so they never outrank later mid-session teleports.
+    world.resource_mut::<StartupScenesLoading>().0 = false;
+    world.run_system_once(publish_download_priorities).unwrap();
+
+    let ipfs = world.resource::<IpfsResource>();
+    assert_eq!(ipfs.scene_priority("bridge-hash"), Some(LoadPriority::TOP));
+    assert_eq!(
+        ipfs.scene_priority("movement-hash"),
+        Some(LoadPriority::TOP)
+    );
+    assert_eq!(ipfs.scene_priority("flagged-hash"), Some(LoadPriority::TOP));
+    assert_eq!(ipfs.scene_priority("current-hash"), Some(LoadPriority::TOP));
+    assert!(LoadPriority::TOP < ipfs.scene_priority("neighbor-hash").unwrap());
+
+    // Spawning a new super-user portable after startup settles registers at `SCENE_PENDING`, not `STARTUP`.
+    world.resource_mut::<PortableScenes>().insert(
+        "late-super-hash".to_owned(),
+        crate::initialize_scene::PortableSource::new(
+            "late-super-hash".to_owned(),
+            None,
+            None,
+            true,
+        ),
+    );
+    world.spawn(SceneHash("late-super-hash".to_owned()));
+    assert_eq!(
+        world
+            .resource::<IpfsResource>()
+            .scene_priority("late-super-hash"),
+        Some(LoadPriority::SCENE_PENDING)
+    );
+}
+
 /// The publisher's per-frame work at a busy plaza: 20 scenes in range, 50 avatars with 10
 /// wearables each (353 distinct, neighbours sharing a few), with a download waiting and with
 /// none. Run with `--ignored --nocapture`.

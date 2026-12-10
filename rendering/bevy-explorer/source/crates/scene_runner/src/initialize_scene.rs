@@ -98,6 +98,7 @@ impl Plugin for SceneLifecyclePlugin {
         app.add_event::<RuntimeAnalytics>();
         app.init_resource::<CurrentImposterScene>();
         app.init_resource::<CurrentSceneLoading>();
+        app.init_resource::<StartupScenesLoading>();
         app.init_resource::<LiveScenes>();
         app.init_resource::<RequiredScenes>();
         app.init_resource::<ScenePointers>();
@@ -151,6 +152,9 @@ pub enum SceneLoading {
     SceneEntity,
     MainCrdt {
         crdt: Option<Handle<SerializedCrdtStore>>,
+        /// Pre-started SDK7 `meta.main` (`bin/game.js`) handle so it loads in parallel with
+        /// `main.crdt` instead of waiting a full RTT for `main.crdt` first.
+        code: Option<Handle<SceneJsFile>>,
     },
     Javascript {
         global_updates: Option<tokio::sync::broadcast::Receiver<GlobalCrdtStateUpdate>>,
@@ -293,7 +297,26 @@ pub(crate) fn load_scene_json(
                 .load_content_file("main.crdt", &definition.id)
                 .unwrap()
         });
-        *state = SceneLoading::MainCrdt { crdt };
+        // Start loading SDK7 `meta.main` (`bin/game.js`) alongside `main.crdt` in the same frame
+        // so both fetch in parallel. Read the raw JSON fields directly to avoid cloning and
+        // parsing `SceneMeta` twice; full validation remains in `load_scene_javascript` so all
+        // existing failure paths and error messages remain unchanged.
+        let code = definition
+            .metadata
+            .as_ref()
+            .filter(|raw_meta| {
+                raw_meta
+                    .get("runtimeVersion")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("7")
+            })
+            .and_then(|raw_meta| raw_meta.get("main").and_then(serde_json::Value::as_str))
+            .and_then(|main| {
+                ipfas
+                    .load_content_file::<SceneJsFile>(main, &definition.id)
+                    .ok()
+            });
+        *state = SceneLoading::MainCrdt { crdt, code };
     }
 }
 
@@ -331,7 +354,7 @@ pub(crate) fn load_scene_javascript(
             commands.entity(root).try_insert(SceneLoading::Failed);
         };
 
-        let SceneLoading::MainCrdt { ref crdt } = state else {
+        let SceneLoading::MainCrdt { ref crdt, ref code } = state else {
             panic!("wrong load state in load_scene_javascript")
         };
         if let Some(ref h_crdt) = crdt {
@@ -428,11 +451,15 @@ pub(crate) fn load_scene_javascript(
         };
 
         let h_code = if is_sdk7 {
-            match ipfas.load_content_file::<SceneJsFile>(&meta.main, &definition.id) {
-                Ok(h_code) => h_code,
-                Err(e) => {
-                    fail(&format!("couldn't load javascript: {e}"));
-                    continue;
+            if let Some(h_code) = code.clone() {
+                h_code
+            } else {
+                match ipfas.load_content_file::<SceneJsFile>(&meta.main, &definition.id) {
+                    Ok(h_code) => h_code,
+                    Err(e) => {
+                        fail(&format!("couldn't load javascript: {e}"));
+                        continue;
+                    }
                 }
             }
         } else {
@@ -2104,6 +2131,13 @@ pub struct CurrentImposterScene(pub Option<(PointerResult, bool)>);
 #[derive(Resource, Default)]
 pub struct CurrentSceneLoading(pub bool);
 
+/// Whether any required startup scene (`bridge-scene`, `movement-scene`) is still resolving or
+/// loading. `handle_out_of_world` waits for this to clear so fast/cached parcels never reveal the
+/// player before locomotion and HUD bridge scenes are ready, while `current_scene` still spawns
+/// and loads concurrently with startup scenes.
+#[derive(Resource, Default)]
+pub struct StartupScenesLoading(pub bool);
+
 /// How many scenes beyond the player's own, portables, system scenes and the imposter-bake scene
 /// may be loading at once.
 /// The next one spawns when one of them is ready, so the scenes in range come in waves, nearest
@@ -2145,8 +2179,11 @@ pub fn process_scene_lifecycle(
     pointers: Res<ScenePointers>,
     imposter_scene: Res<CurrentImposterScene>,
     preview_mode: Res<PreviewMode>,
-    mut current_scene_loading_res: ResMut<CurrentSceneLoading>,
-    startup_scenes: Option<Res<StartupScenes>>,
+    (mut current_scene_loading_res, mut startup_scenes_loading_res): (
+        ResMut<CurrentSceneLoading>,
+        ResMut<StartupScenesLoading>,
+    ),
+    (startup_scenes, world_hold): (Option<Res<StartupScenes>>, Option<Res<WorldHold>>),
     bans: SceneBanGate,
     time: Res<Time>,
     config: Res<AppConfig>,
@@ -2357,11 +2394,20 @@ pub fn process_scene_lifecycle(
                 Some(hash) => portables.contains_key(hash) && !existing_ids.contains(hash),
             })
     });
-    // hold the world until the startup set has come up: its requests (a movement
-    // controller's animation preloads above all) must be queued ahead of the world's, which
-    // would otherwise swamp them for the whole of the load
-    if startup_loading {
+    // While `WorldHold` is active (lobby / terms gate), never spawn any parcel/world scene —
+    // only super-user scenes and portables run.
+    if world_hold.is_some() {
         required_scene_ids.retain(|scene, super_user| *super_user || portable_ids.contains(scene));
+    } else if startup_loading {
+        // Allow `current_scene` (the player's target parcel/world scene) to spawn and load
+        // concurrently with startup scenes (`bridge-scene`, `movement-scene`), while still
+        // deferring neighbor rings and imposters until both startup and target loads finish.
+        // `PriorityGate` (`Tier::Startup` < `Tier::Active`) ensures startup animation preloads
+        // still win every download slot ahead of `current_scene`'s glTFs without serially
+        // blocking `current_scene`'s EntityDefinition -> JS -> worker pipeline.
+        required_scene_ids.retain(|scene, super_user| {
+            *super_user || current_scene.as_ref() == Some(scene) || portable_ids.contains(scene)
+        });
     }
 
     let mut defer_to_current_scene = false;
@@ -2380,6 +2426,7 @@ pub fn process_scene_lifecycle(
     // publish for imposter loading: defer while the current scene is loading
     // (same condition the lifecycle uses above) or while the startup set is
     current_scene_loading_res.0 = defer_to_current_scene || startup_loading;
+    startup_scenes_loading_res.0 = startup_loading;
 
     if live_scenes.block_new_scenes {
         return;

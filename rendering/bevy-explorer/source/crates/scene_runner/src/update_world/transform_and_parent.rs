@@ -49,6 +49,7 @@ impl Plugin for TransformAndParentPlugin {
                 PostUpdateSets::Billboard,
                 PostUpdateSets::CameraFit,
                 PostUpdateSets::PostProcessing,
+                PostUpdateSets::LoadingUi,
             )
                 .chain()
                 .after(GltfLinkSet)

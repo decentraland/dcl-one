@@ -590,3 +590,57 @@ describe('autopilot boot (?autopilot)', () => {
     expect(h.driver.autopilotFailures).toEqual([])
   })
 })
+
+describe('direct engine reveal telemetry before bridgeReady', () => {
+  afterEach(() => window.history.replaceState(null, '', '/'))
+
+  it('reveals the world before bridgeReady and still fires getProfile, getNotifications, and getCommunityChannels once bridgeReady arrives', async () => {
+    window.history.replaceState(null, '', '/?guest=1&position=0,0')
+    let ready = false
+    const driver = new FakeDriver()
+    driver.bridgeReady = () => ready
+    const h = renderSession({ userId: null }, driver)
+
+    await waitFor(() => expect(h.session().phase).toBe('entering'))
+    await waitFor(() => expect(driver.calls).toContain('loginGuest'))
+
+    // Direct engine callbacks arrive BEFORE bridge-scene answers bridgeReady.
+    act(() => {
+      driver.emit({ kind: 'event', name: 'playerReady' })
+      driver.emit({
+        kind: 'sceneLoading',
+        state: { visible: false, realmConnected: true, title: '', pendingAssets: null }
+      })
+    })
+
+    // World reveals immediately without waiting on bridge-scene.
+    await waitFor(() => expect(h.session().phase).toBe('world'))
+    expect(driver.sent.filter((m) => m.kind === 'getProfile')).toHaveLength(0)
+    expect(driver.sent.filter((m) => m.kind === 'getNotifications')).toHaveLength(0)
+
+    // Once bridge-scene comes up and sends bridgeReady, all bridge-backed startup fetches fire cleanly.
+    ready = true
+    act(() => driver.emit({ kind: 'bridgeReady' }))
+
+    await waitFor(() => {
+      expect(driver.sent.filter((m) => m.kind === 'getProfile')).toHaveLength(1)
+      expect(driver.sent.filter((m) => m.kind === 'getNotifications')).toHaveLength(1)
+    })
+
+    // Once the profile arrives, getCommunityChannels fires too.
+    act(() =>
+      driver.emit({
+        kind: 'profile',
+        profile: {
+          address: '0x1111111111111111111111111111111111111111',
+          name: 'Tester',
+          hasClaimedName: false,
+          isGuest: false
+        }
+      })
+    )
+    await waitFor(() => {
+      expect(driver.sent.filter((m) => m.kind === 'getCommunityChannels')).toHaveLength(1)
+    })
+  })
+})

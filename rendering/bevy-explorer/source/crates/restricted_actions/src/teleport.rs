@@ -15,8 +15,8 @@ use ipfs::{ChangeRealmEvent, RealmInitialLocation};
 use rand::{seq::SliceRandom, Rng};
 use scene_runner::{
     initialize_scene::{
-        LiveScenes, NoParcelScene, SceneHash, SceneLoading, ScenePointers, SuperUserScene,
-        PARCEL_SIZE,
+        LiveScenes, NoParcelScene, SceneHash, SceneLoading, ScenePointers, StartupScenesLoading,
+        SuperUserScene, PARCEL_SIZE,
     },
     load_timing::scene_has_loaded,
     permissions::Permission,
@@ -241,6 +241,7 @@ pub(crate) fn handle_out_of_world(
     live_scenes: Res<LiveScenes>,
     foreign_players: Query<&GlobalTransform, With<ForeignPlayer>>,
     wallet: Res<Wallet>,
+    startup_loading: Res<StartupScenesLoading>,
     bans: comms::SceneBanGate,
     mut returned: EventWriter<LoadingEvent>,
 ) {
@@ -252,6 +253,11 @@ pub(crate) fn handle_out_of_world(
 
     if wallet.address().is_none() {
         debug!("waiting for connection");
+        return;
+    }
+
+    if startup_loading.0 {
+        debug!("waiting for startup scenes");
         return;
     }
 
@@ -500,6 +506,7 @@ mod tests {
             );
             world.insert_resource(pointers);
             world.init_resource::<LiveScenes>();
+            world.init_resource::<StartupScenesLoading>();
             world.init_resource::<Events<LoadingEvent>>();
             let player = world
                 .spawn((
@@ -595,6 +602,7 @@ mod tests {
         world.init_resource::<comms::SceneAdmission>();
         world.init_resource::<common::structs::CurrentRealm>();
         world.init_resource::<common::structs::PreviewMode>();
+        world.init_resource::<StartupScenesLoading>();
         world.init_resource::<Events<LoadingEvent>>();
         let player = world
             .spawn((
@@ -787,6 +795,21 @@ mod tests {
             Vec3::new(8.0, 0.0, -8.0)
         );
         assert_eq!(last_named(&world, player), Some(("roof", false)));
+    }
+
+    #[test]
+    fn startup_scenes_loading_holds_out_of_world_until_cleared() {
+        let (mut world, player) = landing(None, Some((None, two_spawn_points())));
+        world.resource_mut::<StartupScenesLoading>().0 = true;
+
+        world.run_system_once(handle_out_of_world).unwrap();
+        assert!(world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(returned(&world), vec![]);
+
+        world.resource_mut::<StartupScenesLoading>().0 = false;
+        world.run_system_once(handle_out_of_world).unwrap();
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
     }
 
     /// An app running `teleport_player`, with a player in the world.
@@ -1089,6 +1112,7 @@ mod tests {
             .init_resource::<comms::SceneAdmission>()
             .init_resource::<common::structs::PreviewMode>()
             .init_resource::<PortableScenes>()
+            .init_resource::<StartupScenesLoading>()
             .insert_resource(RealmInitialLocation::None)
             .insert_resource(wallet)
             .add_systems(Update, landing_systems());

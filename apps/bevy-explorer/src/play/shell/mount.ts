@@ -351,9 +351,12 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
   })
 
   // The service worker gives app.html its isolation header and strips the host's COEP from this
-  // page (deploy/web/service_worker.js). A first visit or a hard reload bypasses it, and an earlier
-  // version's worker isolates this page, so reload ONCE when the current one is active; the flag
-  // stops a broken worker from reload-looping. Until then the app is not mounted.
+  // page (deploy/web/service_worker.js). When the server already delivered this page unisolated
+  // (no COEP on the shell, Document-Isolation-Policy on app.html, and CSP on sandbox_worker.bundle.js),
+  // mount app.html immediately and register the worker in the background without a cold reload.
+  // When this page IS cross-origin isolated (a legacy host's COEP or an earlier version's worker),
+  // reload ONCE when the current worker is active; the flag stops a broken worker from
+  // reload-looping. Until then the app is not mounted.
   const FLAG = 'coi_sw_reloaded'
   if (outOfScope) {
     // leaving for the in-scope url
@@ -363,17 +366,34 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
   } else if (!('serviceWorker' in navigator)) {
     start()
   } else {
-    // whether THIS load went through the current worker: one that claims the page mid-load
-    // (clients.claim on a first visit) didn't rewrite its headers, so it still needs the reload
-    const ready = navigator.serviceWorker.controller != null && !crossOriginIsolated
-    if (ready) {
+    const swControls = navigator.serviceWorker.controller != null
+    const immediateReady = swControls && !crossOriginIsolated
+    if (immediateReady) {
       sessionStorage.removeItem(FLAG)
       mount()
     }
+    const appHtmlUrl = new URL('app.html', PAGE_DIR)
+    const serverIsolatesApp: Promise<boolean> =
+      !immediateReady && !crossOriginIsolated
+        ? fetch(appHtmlUrl, { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(3000) })
+            .then((res) =>
+              (res.headers.get('document-isolation-policy') ?? '')
+                .toLowerCase()
+                .includes('isolate-and-credentialless')
+            )
+            .catch(() => false)
+        : Promise.resolve(false)
+    let mounted = immediateReady
+    void serverIsolatesApp.then((isolated) => {
+      if (!isolated || mounted) return
+      mounted = true
+      sessionStorage.removeItem(FLAG)
+      mount()
+    })
     navigator.serviceWorker
       .register(new URL('service_worker.js', PAGE_DIR))
       .then(async (reg) => {
-        if (ready) return
+        if (mounted || (await serverIsolatesApp)) return
         // registering again doesn't check for a newer worker than an earlier version's
         await reg.update().catch(() => {})
         const reloadOnce = (): void => {
@@ -383,7 +403,7 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
             start()
           } else {
             sessionStorage.setItem(FLAG, 'true')
-            location.reload()
+            reloadPage()
           }
         }
         // a new worker (a first visit, or an update to an earlier version's) takes over once active

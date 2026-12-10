@@ -2,7 +2,7 @@
 // Handles WASM/WebGPU initialization and game execution
 
 import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_active, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
-import { createSandboxHost } from "./sandbox_host.js";
+import { createSandboxHost, warmupSandboxRuntime } from "./sandbox_host.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";
 
 // Re-export for main.js
@@ -10,16 +10,28 @@ export { engine_home_scene, engine_terms_accepted, engine_crash_event, engine_se
 
 // Spawns the render worker ahead of start(), so gpu_cache.js warms its device there (src/web.rs
 // engine_render_setup) while the user is still on the login screen; resolves once it has.
-// start() attaches the engine to that worker.
+// Idempotent: initEngine() kicks this off in parallel with asset workers and boot.js awaits the
+// same promise before marking __bevyReadyToLaunch.
+let renderPreparePromise = null;
 export function prepareRender() {
-  return new Promise((resolve, reject) => {
-    window.__gpuCacheReady = resolve;
+  if (renderPreparePromise) return renderPreparePromise;
+  window.setLoadingStepActive?.("gpu");
+  const promise = new Promise((resolve, reject) => {
+    window.__gpuCacheReady = () => {
+      window.setLoadingStepCompleted?.("gpu");
+      resolve();
+    };
     try {
       engine_prepare_render(document.getElementById("mygame-canvas"), glueUrl);
     } catch (e) {
       reject(e);
     }
   });
+  renderPreparePromise = promise;
+  promise.catch(() => {
+    if (renderPreparePromise === promise) renderPreparePromise = null;
+  });
+  return renderPreparePromise;
 }
 
 // The compiled engine module and its shared memory: every worker (asset loader/processor, scene
@@ -166,36 +178,38 @@ async function fetchWithProgress(url, onProgress, expectedSize) {
  * instead would discard the URL identity and with it the code cache.
  *
  * @param {string} url - WASM URL
- * @param {number|null} expectedSize - Expected decoded size in bytes (from the manifest)
+ * @param {Promise<number|null>|number|null} expectedSizePromise - Expected decoded size in bytes (from manifest.json, fetched in parallel)
  * @param {function} onProgress - Callback with percentage (0-100)
  * @param {function} onDownloaded - Called once the last byte has arrived, before the compile tail
  * @returns {Promise<WebAssembly.Module>}
  */
-async function compileWasmWithProgress(url, expectedSize, onProgress, onDownloaded) {
+async function compileWasmWithProgress(url, expectedSizePromise, onProgress, onDownloaded) {
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`WASM fetch failed: ${response.status} ${response.statusText}`);
   }
 
   const contentLength = response.headers.get('Content-Length');
-  const total = expectedSize || (contentLength ? parseInt(contentLength, 10) : null);
+  const fallbackTotal = contentLength ? parseInt(contentLength, 10) : null;
+  let total = typeof expectedSizePromise === 'number' ? expectedSizePromise : fallbackTotal;
+  Promise.resolve(expectedSizePromise).then((size) => {
+    if (typeof size === 'number' && size > 0) total = size;
+  });
 
   if (typeof WebAssembly.compileStreaming === 'function' && response.body) {
     let cancelProgress = () => {};
     let progressTask = Promise.resolve();
-    if (total) {
-      const reader = response.clone().body.getReader();
-      cancelProgress = () => reader.cancel().catch(() => {});
-      progressTask = (async () => {
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          received += value.length;
-          onProgress(Math.min((received / total) * 100, 100));
-        }
-      })().catch(() => {});
-    }
+    const reader = response.clone().body.getReader();
+    cancelProgress = () => reader.cancel().catch(() => {});
+    progressTask = (async () => {
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.length;
+        if (total) onProgress(Math.min((received / total) * 100, 100));
+      }
+    })().catch(() => {});
 
     try {
       const module = await WebAssembly.compileStreaming(response);
@@ -207,6 +221,9 @@ async function compileWasmWithProgress(url, expectedSize, onProgress, onDownload
       // typically a server not sending Content-Type: application/wasm — refetch
       // (usually straight from the HTTP cache) and compile from a buffer instead
       cancelProgress();
+      try {
+        await response.body?.cancel();
+      } catch { /* body already consumed or locked */ }
       console.warn('[Main JS] compileStreaming failed, falling back to buffered compile', e);
     }
   } else {
@@ -215,7 +232,8 @@ async function compileWasmWithProgress(url, expectedSize, onProgress, onDownload
     } catch (e) { /* body already consumed or locked */ }
   }
 
-  const buffer = await fetchWithProgress(url, onProgress, total);
+  const expectedSize = await expectedSizePromise;
+  const buffer = await fetchWithProgress(url, onProgress, expectedSize || fallbackTotal);
   onDownloaded();
   return WebAssembly.compile(buffer);
 }
@@ -231,14 +249,15 @@ export async function initEngine() {
   const publicUrl = window.PUBLIC_URL || new URL(".", import.meta.url).href.replace(/\/$/, "");
   const wasmUrl = `${publicUrl}/pkg/webgpu_build_bg.wasm`;
 
-  // Fetch manifest for expected WASM size (used when Content-Length is missing due to CDN compression)
-  let expectedWasmSize = null;
-  try {
-    const manifest = await fetch(`${publicUrl}/pkg/manifest.json`).then(r => r.json());
-    expectedWasmSize = manifest.wasmSize;
-  } catch (e) {
-    console.warn("Could not load manifest.json, progress may not be accurate", e);
-  }
+  // Start manifest.json in parallel with webgpu_build_bg.wasm so WASM download starts immediately
+  // without stalling a full RTT behind manifest.json.
+  const expectedWasmSizePromise = fetch(`${publicUrl}/pkg/manifest.json`)
+    .then((r) => (r.ok ? r.json() : (r.body?.cancel().then(() => null, () => null) ?? null)))
+    .then((manifest) => (typeof manifest?.wasmSize === "number" ? manifest.wasmSize : null))
+    .catch((e) => {
+      console.warn("Could not load manifest.json, progress may not be accurate", e);
+      return null;
+    });
 
   // Steps 1+2: Download and compile WASM. Compilation streams alongside the download,
   // so the 'compile' step only covers the tail left after the last byte arrives.
@@ -246,7 +265,7 @@ export async function initEngine() {
   console.time("compileTime")
   compiledModule = await compileWasmWithProgress(
     wasmUrl,
-    expectedWasmSize,
+    expectedWasmSizePromise,
     (percent) => setLoadingStepProgress('download', percent),
     () => {
       setLoadingStepCompleted('download');
@@ -255,6 +274,10 @@ export async function initEngine() {
   );
   console.timeEnd("compileTime")
   setLoadingStepCompleted('compile');
+
+  // Hoist sandbox runtime fetches (dcl_scene_wasm, js_guest, scene_rewrite, /_scene) right after
+  // the main WASM finishes downloading/compiling so they overlap init, worker spawns, and GPU warmup.
+  warmupSandboxRuntime({ sceneJs: window.__bevySceneJs === true });
 
   // Step 3: Initialize engine. Given no memory, the glue creates the shared one at the minimum
   // the module declares, which follows the build: a smaller memory fails to instantiate, and
@@ -301,28 +324,44 @@ export async function initEngine() {
   window.terminate_sandbox = sandboxes.terminate;
   window.spawn_and_init_sandbox = sandboxes.spawn;
 
-  let res = await engine_init();
-  console.log(
-    "[Main JS] Main application WebAssembly module custom initialized: ",
-    res
-  );
-  setLoadingStepCompleted('init');
+  // Steps 3b + 4 + 5: engine_init() (OPFS config.json), the asset loader/processor workers, and
+  // the render worker's GPU cache warmup are mutually independent (src/web.rs), so run them in parallel.
+  const initTask = engine_init().then((res) => {
+    console.log(
+      "[Main JS] Main application WebAssembly module custom initialized: ",
+      res
+    );
+    setLoadingStepCompleted('init');
+  });
+  // Guard against unhandled rejection if a synchronous worker spawn below throws before Promise.all.
+  initTask.catch(() => {});
 
-  // Step 4: Start workers
   setLoadingStepActive('workers');
   setLoadingStepProgress('workers', 0);
+  let workersDone = 0;
+  const onWorkerDone = () => {
+    workersDone += 1;
+    setLoadingStepProgress('workers', Math.round((workersDone / 2) * 100));
+  };
 
   // The asset loader and processor threads: workers of ours, spawned on bevy's terms
   // (src/web.rs init_asset_load_thread / image_processor_main).
   const assetLoader = engine_spawn_worker(glueUrl, "init_asset_load_thread", "asset loader");
   assetLoader.onerror = workerCrashHandler("asset loader");
-  await workerReady(assetLoader);
-  setLoadingStepProgress('workers', 50);
 
   const assetProcessor = engine_spawn_worker(glueUrl, "image_processor_main", "asset processor");
   assetProcessor.onerror = workerCrashHandler("asset processor");
-  await workerReady(assetProcessor);
-  setLoadingStepCompleted('workers');
+
+  const workersTask = Promise.all([
+    workerReady(assetLoader).then(onWorkerDone),
+    workerReady(assetProcessor).then(onWorkerDone),
+  ]).then(() => {
+    setLoadingStepCompleted('workers');
+  });
+
+  const renderTask = document.getElementById("mygame-canvas") ? prepareRender() : Promise.resolve();
+
+  await Promise.all([initTask, workersTask, renderTask]);
 }
 
 /**
@@ -467,8 +506,9 @@ export function start(options = {}) {
   engineWorker.addEventListener("message", workerMessageHandler("engine"));
   // The console RPC is the host's "engine is up" signal (engineRpc.ts ready()); the engine
   // worker is ready once engine_run has returned, having wired the command channel.
-  workerReady(engineWorker).then(() => {
+  window.__bevyConsoleReadyPromise = workerReady(engineWorker).then(() => {
     window.engine_console_command = runConsoleCommand;
+    window.dispatchEvent(new CustomEvent("bevy:console-ready"));
   });
 
   let viewportActive = true;

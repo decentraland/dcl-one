@@ -36,11 +36,17 @@ export const ISOLATION_HEADERS: Record<string, string> = {
 const SHELL_PAGES = new Set(['/', '/index.html'])
 const APP_PAGES = new Set(['/app.html', '/engine/headless.html'])
 
+export const SANDBOX_POLICY =
+  "default-src 'none'; script-src 'unsafe-eval' 'wasm-unsafe-eval'; connect-src http: https: ws: wss: data: blob:"
+
 /** The headers a request path gets, by the dev server's rule. */
 export function headersFor(requestPath: string): Record<string, string> {
   const requested = requestPath.split('?')[0] ?? ''
   if (SHELL_PAGES.has(requested)) return COMMON_HEADERS
   if (APP_PAGES.has(requested)) return { ...COMMON_HEADERS, ...APP_ISOLATION_HEADERS }
+  if (requested.endsWith('/sandbox_worker.bundle.js')) {
+    return { ...COMMON_HEADERS, ...ISOLATION_HEADERS, 'content-security-policy': SANDBOX_POLICY }
+  }
   return { ...COMMON_HEADERS, ...ISOLATION_HEADERS }
 }
 

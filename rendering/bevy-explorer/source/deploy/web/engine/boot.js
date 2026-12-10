@@ -73,26 +73,57 @@ import { createPerfStream } from './perf_stream.js'
 
 // ---- boot progress (replaces ui.js's DOM loading steps) -----------------------------------------
 // Weight of each step in the overall bar (sums to 100). Step ids are read by the React login bar
-// (LoadingAndLogin STEP_LABEL) — keep in sync.
+// (LoadingAndLogin STEP_LABEL) — keep in sync. Supports concurrent steps (init + workers + gpu).
 const STEP_WEIGHTS = { download: 80, compile: 5, init: 5, workers: 5, gpu: 5 }
+const STEP_ORDER = ['download', 'compile', 'init', 'workers', 'gpu']
 const completed = new Set()
-let currentStep = null
-let currentProgress = 0
+const activeProgress = new Map()
 
 function publish() {
   let total = 0
   for (const s of completed) total += STEP_WEIGHTS[s] ?? 0
-  if (currentStep != null) total += ((STEP_WEIGHTS[currentStep] ?? 0) * currentProgress) / 100
+  for (const [s, pct] of activeProgress) {
+    if (!completed.has(s)) total += ((STEP_WEIGHTS[s] ?? 0) * pct) / 100
+  }
+  let displayStep = null
+  for (const s of STEP_ORDER) {
+    if (activeProgress.has(s)) {
+      displayStep = s
+      break
+    }
+  }
   window.__bevyLoadProgress = Math.min(100, Math.round(total))
-  window.__bevyLoadStep = currentStep
+  window.__bevyLoadStep = displayStep
+  window.dispatchEvent(
+    new CustomEvent('bevy:load-progress', {
+      detail: { progress: window.__bevyLoadProgress, step: window.__bevyLoadStep }
+    })
+  )
 }
 // engine.js calls these as bare globals.
-window.setLoadingStepActive = (step) => { currentStep = step; currentProgress = 0; publish() }
-window.setLoadingStepProgress = (step, pct) => { currentStep = step; currentProgress = pct; publish() }
-window.setLoadingStepCompleted = (step) => { completed.add(step); currentStep = null; currentProgress = 0; publish() }
+window.setLoadingStepActive = (step) => {
+  if (!completed.has(step)) activeProgress.set(step, 0)
+  publish()
+}
+window.setLoadingStepProgress = (step, pct) => {
+  if (!completed.has(step)) {
+    const prev = activeProgress.get(step) ?? 0
+    activeProgress.set(step, Math.max(prev, pct))
+  }
+  publish()
+}
+window.setLoadingStepCompleted = (step) => {
+  completed.add(step)
+  activeProgress.delete(step)
+  publish()
+}
 // Old-page helpers engine.js still references — the canvas is always visible under React.
 window.showCanvas = () => {}
 window.hideHeader = () => {}
+let resolveReadyToLaunch
+window.__bevyReadyPromise = new Promise((resolve) => {
+  resolveReadyToLaunch = resolve
+})
 publish()
 
 // ---- crash watchdog + panic capture (ported from the old page, UI-less) -------------------------
@@ -340,6 +371,34 @@ window.__setShaderCompiling = (on) => {
   if (el) el.style.display = on ? 'flex' : 'none'
 }
 
+// ---- direct engine→page reveal telemetry (CALLED BY THE WASM — src/web.rs) -----------------------
+// Mirrors the engine's SceneLoadingUi state and player-ready state straight to the page so world
+// reveal never stalls behind bridge-scene startup. Latest values are stashed on window in case
+// EngineRpc attaches after the first push; EngineRpc installs window.__bevyTelemetry for live updates.
+window.__bevySceneLoading = window.__bevySceneLoading ?? null
+window.__bevyPlayerReady = window.__bevyPlayerReady ?? null
+window.__onSceneLoading = (json) => {
+  try {
+    const raw = typeof json === 'string' ? JSON.parse(json) : json
+    if (raw == null || typeof raw !== 'object') return
+    const state = {
+      visible: Boolean(raw.visible),
+      realmConnected: Boolean(raw.realmConnected),
+      title: typeof raw.title === 'string' ? raw.title : '',
+      pendingAssets: typeof raw.pendingAssets === 'number' ? raw.pendingAssets : null
+    }
+    window.__bevySceneLoading = state
+    window.__bevyTelemetry?.onSceneLoading?.(state)
+  } catch (e) {
+    console.warn('[boot] invalid sceneLoading json', e)
+  }
+}
+window.__onPlayerReady = (ready) => {
+  const value = Boolean(ready)
+  window.__bevyPlayerReady = value
+  window.__bevyTelemetry?.onPlayerReady?.(value)
+}
+
 // ---- keyboard forwarding to the engine -----------------------------------------------------------
 // winit attaches its keyboard listeners to the CANVAS element, so the engine only hears keys while
 // the canvas holds DOM focus — click any HUD control and movement + every engine binding (which
@@ -529,8 +588,7 @@ initEngine()
       }
       engine_set_perf_stream(perf.path, perf.csv)
     }
-    window.setLoadingStepActive('gpu')
-    // spawns the render worker; gpu_cache.js warms its device there before the launch
+    // spawns the render worker (or awaits the one already started in parallel by initEngine)
     return prepareRender()
   })
   .then(() => {
@@ -546,6 +604,8 @@ initEngine()
     // the world for the welcome page.
     window.__bevyTermsAccepted = () => { try { return engine_terms_accepted() } catch { return null } }
     window.__bevyReadyToLaunch = true
+    resolveReadyToLaunch()
+    window.dispatchEvent(new CustomEvent('bevy:ready-to-launch'))
   })
   .catch((e) => {
     console.error('[boot] engine init failed', e)

@@ -55,6 +55,24 @@ const loadRewriter = () => {
     }));
 };
 
+const loadRuntimeAssets = (sceneJs) =>
+  Promise.all([
+    compileSceneRuntime(),
+    sceneJs ? Promise.resolve(undefined) : compileInterpreter(),
+    sceneJs ? Promise.resolve(undefined) : loadRewriter(),
+    sceneRoutes(),
+  ]);
+
+/**
+ * Starts fetching and compiling the sandbox runtime artifacts in parallel ahead of the first scene
+ * spawn. Failures are swallowed here (each memoized loader clears its cached promise on error) so
+ * the first `spawn()` retries cleanly.
+ * @param {{ sceneJs?: boolean }} [options]
+ */
+export function warmupSandboxRuntime({ sceneJs = false } = {}) {
+  void loadRuntimeAssets(sceneJs).catch(() => {});
+}
+
 /**
  * @param {{ compiledModule: WebAssembly.Module, sharedMemory: WebAssembly.Memory,
  *           bridgeSession?: string, onWorkerCrash: (e: ErrorEvent) => void,
@@ -158,20 +176,16 @@ export function createSandboxHost({
     let sceneModule;
     let interpreter;
     let rewriter;
+    let routes;
     // the engine waits on this for its queued scene, so keep trying rather than fail it
     while (!sceneModule) {
       try {
-        if (!sceneJs) {
-          interpreter = await compileInterpreter();
-          rewriter = await loadRewriter();
-        }
-        sceneModule = await compileSceneRuntime();
+        [sceneModule, interpreter, rewriter, routes] = await loadRuntimeAssets(sceneJs);
       } catch (e) {
         console.error("[Main JS] scene runtime failed to load; retrying", e);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
-    const routes = await sceneRoutes();
     var timeoutId;
     return new Promise((resolve, _reject) => {
       // The BUNDLE, not sandbox_worker.js. Scene code shares this worker's realm, and any
