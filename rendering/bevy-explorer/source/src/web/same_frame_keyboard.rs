@@ -11,14 +11,16 @@ use common::{
         Action, AxisIdentifier, CommonInputAction, InputDirection, InputIdentifier, InputMap,
     },
     latency_probe,
-    same_frame_key::{WebKeyEdge, WebKeyFrame},
+    same_frame_key::{WebKeyEdge, WebKeyFrame, WebKeyPhase},
     sets::SceneSets,
     structs::PreviewMode,
 };
 use input_manager::CumulativeAxisData;
+use web_time::Instant;
 use winit::{
     event::{ElementState, WindowEvent},
     keyboard::{KeyCode as NativeKey, PhysicalKey},
+    window::WindowId,
 };
 
 pub(super) fn install(app: &mut App) {
@@ -28,6 +30,56 @@ pub(super) fn install(app: &mut App) {
             .after(SceneSets::PostInit)
             .before(SceneSets::Input),
     );
+}
+
+type StampedKey = (u32, Instant, Instant);
+
+struct LatePulse {
+    frame: u32,
+    window: WindowId,
+    cutoff: Instant,
+    down: StampedKey,
+    up: StampedKey,
+}
+
+#[derive(Default)]
+struct KeyHistory {
+    held: bool,
+    late: Option<LatePulse>,
+}
+
+fn timed_edge(key: StampedKey, start: Instant, step: f64, held_after: bool) -> Option<WebKeyEdge> {
+    let (source_seq, lower, upper) = key;
+    let offset_lo_secs = lower.checked_duration_since(start)?.as_secs_f64();
+    let offset_hi_secs = upper.checked_duration_since(start)?.as_secs_f64();
+    (offset_lo_secs <= offset_hi_secs
+        && offset_hi_secs <= step
+        && offset_hi_secs - offset_lo_secs <= 0.002)
+        .then_some(WebKeyEdge {
+            source_seq,
+            held_after,
+            offset_lo_secs,
+            offset_hi_secs,
+        })
+}
+
+fn mark_witness(witness: &WebKeyFrame) {
+    for edge in witness.pulse_start.iter().chain(witness.edge.iter()) {
+        latency_probe::mark(
+            if edge.held_after {
+                "WebWKeyboardDown"
+            } else {
+                "WebWKeyboardUp"
+            },
+            witness.frame,
+            edge.source_seq,
+            [
+                witness.step_secs as f32,
+                edge.offset_lo_secs as f32,
+                edge.offset_hi_secs as f32,
+            ],
+        );
+    }
 }
 
 fn sample_keyboard(
@@ -43,19 +95,21 @@ fn sample_keyboard(
     mut raw: EventReader<RawWinitWindowEvent>,
     mut converted: EventReader<KeyboardInput>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut last_held: Local<bool>,
+    mut history: Local<KeyHistory>,
     input_map: Res<InputMap>,
     axes: Res<CumulativeAxisData>,
     gamepads: Query<(), With<Gamepad>>,
 ) {
     let held = keys.pressed(KeyCode::KeyW);
-    let prior = std::mem::replace(&mut *last_held, held);
+    let prior = std::mem::replace(&mut history.held, held);
+    let late = history.late.take();
     let step = time.delta_secs_f64();
     *witness = WebKeyFrame {
         frame: frame.0,
         step_secs: step,
         edge: None,
         pulse_start: None,
+        phase: WebKeyPhase::Current,
         reason: "no-edge",
     };
 
@@ -95,13 +149,68 @@ fn sample_keyboard(
     let first_converted = converted_keys.next();
     let second_converted = converted_keys.next();
     let extra_converted = converted_keys.count() != 0;
-    if first_raw.is_none() && first_converted.is_none() {
+    let no_new_w = first_raw.is_none() && first_converted.is_none();
+    if no_new_w && late.is_none() {
         return;
     }
     let reject = |witness: &mut WebKeyFrame, reason, id| {
         witness.reason = reason;
         latency_probe::mark(reason, frame.0, id, [step as f32, 0.0, 0.0]);
     };
+    let active_preview = preview.is_preview && super::page_has_focus() && super::viewport_active();
+    let default_forward = [
+        InputIdentifier::Key(KeyCode::KeyW),
+        InputIdentifier::Analog(AxisIdentifier::GamepadLeft, InputDirection::Up),
+    ];
+    let forward = Action::Scene(CommonInputAction::IaForward);
+    let axis = AxisIdentifier::GamepadLeft;
+    let up = InputDirection::Up;
+    let exclusive_forward = input_map.inputs.get(&forward).map(Vec::as_slice)
+        == Some(default_forward.as_slice())
+        && gamepads.is_empty()
+        && !axes.down(axis, up)
+        && !axes.just_down(axis, up)
+        && !axes.just_up(axis, up);
+    let compatible_clock = matches!(*strategy, TimeUpdateStrategy::Automatic)
+        && virtual_time.effective_speed_f64() == 1.0
+        && time.delta() == virtual_time.delta()
+        && time.delta() == real.delta()
+        && step > 0.0
+        && step <= 0.25;
+    let start = real
+        .last_update()
+        .and_then(|end| end.checked_sub(real.delta()));
+    if no_new_w {
+        if let Some(late) = late {
+            if compatible_clock
+                && active_preview
+                && exclusive_forward
+                && !focus_lost
+                && !other_keyboard
+                && !prior
+                && !held
+                && !keys.just_pressed(KeyCode::KeyW)
+                && !keys.just_released(KeyCode::KeyW)
+                && late.frame.checked_add(1) == Some(frame.0)
+                && Some(late.window) == raw_id
+                && Some(late.cutoff) == start
+            {
+                if let (Some(first), Some(last)) = (
+                    timed_edge(late.down, late.cutoff, step, true),
+                    timed_edge(late.up, late.cutoff, step, false),
+                ) {
+                    witness.pulse_start = Some(first);
+                    witness.edge = Some(last);
+                    witness.phase = WebKeyPhase::Following;
+                    witness.reason = "paired-keyboard-pulse-following";
+                    mark_witness(&witness);
+                    return;
+                }
+            }
+            reject(&mut witness, "WebWFollowingIntervalRejected", late.up.0);
+        }
+        return;
+    }
     let (Some((raw, false)), Some(converted), false, false) =
         (first_raw, first_converted, extra_raw, extra_converted)
     else {
@@ -121,23 +230,11 @@ fn sample_keyboard(
         return;
     };
     let down = raw.state == ElementState::Pressed;
-    if !preview.is_preview || !super::page_has_focus() || !super::viewport_active() {
+    if !active_preview {
         reject(&mut witness, "WebWNotActivePreview", source_seq);
         return;
     }
-    let default_forward = [
-        InputIdentifier::Key(KeyCode::KeyW),
-        InputIdentifier::Analog(AxisIdentifier::GamepadLeft, InputDirection::Up),
-    ];
-    let forward = Action::Scene(CommonInputAction::IaForward);
-    let axis = AxisIdentifier::GamepadLeft;
-    let up = InputDirection::Up;
-    if input_map.inputs.get(&forward).map(Vec::as_slice) != Some(default_forward.as_slice())
-        || !gamepads.is_empty()
-        || axes.down(axis, up)
-        || axes.just_down(axis, up)
-        || axes.just_up(axis, up)
-    {
+    if !exclusive_forward {
         reject(&mut witness, "WebWOtherForwardBinding", source_seq);
         return;
     }
@@ -175,9 +272,6 @@ fn sample_keyboard(
     } else {
         None
     };
-    let start = real
-        .last_update()
-        .and_then(|end| end.checked_sub(real.delta()));
     if let Some((up_seq, up_lo, up_hi)) = pulse_end {
         let signed_offset = |at: web_time::Instant| {
             start.map(|start| {
@@ -201,36 +295,37 @@ fn sample_keyboard(
             }),
         );
     }
-    if !matches!(*strategy, TimeUpdateStrategy::Automatic)
-        || virtual_time.effective_speed_f64() != 1.0
-        || time.delta() != virtual_time.delta()
-        || time.delta() != real.delta()
-        || !(0.0..=0.25).contains(&step)
-        || step == 0.0
-    {
+    if !compatible_clock {
         reject(&mut witness, "WebWIncompatibleClock", source_seq);
         return;
     }
-    let offsets = |source_seq, held_after, lower: web_time::Instant, upper: web_time::Instant| {
-        let start = start?;
-        let offset_lo_secs = lower.checked_duration_since(start)?.as_secs_f64();
-        let offset_hi_secs = upper.checked_duration_since(start)?.as_secs_f64();
-        (offset_lo_secs <= offset_hi_secs
-            && offset_hi_secs <= step
-            && offset_hi_secs - offset_lo_secs <= 0.002)
-            .then_some(WebKeyEdge {
-                source_seq,
-                held_after,
-                offset_lo_secs,
-                offset_hi_secs,
-            })
-    };
-    let Some(first) = offsets(source_seq, down, lower, upper) else {
+    let Some(start) = start else { return };
+    let key = (source_seq, lower, upper);
+    let Some(first) = timed_edge(key, start, step, down) else {
         reject(&mut witness, "WebWOutsideAppliedInterval", source_seq);
+        if let (Some(up), Some(cutoff), Some(window)) = (pulse_end, real.last_update(), raw_id) {
+            if lower > cutoff && upper < up.1 && source_seq < up.0 {
+                if let (Some(first), Some(last)) = (
+                    timed_edge(key, cutoff, 0.25, true),
+                    timed_edge(up, cutoff, 0.25, false),
+                ) {
+                    history.late = Some(LatePulse {
+                        frame: frame.0,
+                        window,
+                        cutoff,
+                        down: key,
+                        up,
+                    });
+                    witness.pulse_start = Some(first);
+                    witness.edge = Some(last);
+                    witness.phase = WebKeyPhase::AfterCutoff;
+                }
+            }
+        }
         return;
     };
     if let Some((up_seq, lower, upper)) = pulse_end {
-        let Some(last) = offsets(up_seq, false, lower, upper) else {
+        let Some(last) = timed_edge((up_seq, lower, upper), start, step, false) else {
             reject(&mut witness, "WebWOutsideAppliedInterval", up_seq);
             return;
         };
@@ -245,20 +340,5 @@ fn sample_keyboard(
         witness.edge = Some(first);
         witness.reason = "paired-keyboard";
     }
-    for edge in witness.pulse_start.iter().chain(witness.edge.iter()) {
-        latency_probe::mark(
-            if edge.held_after {
-                "WebWKeyboardDown"
-            } else {
-                "WebWKeyboardUp"
-            },
-            frame.0,
-            edge.source_seq,
-            [
-                step as f32,
-                edge.offset_lo_secs as f32,
-                edge.offset_hi_secs as f32,
-            ],
-        );
-    }
+    mark_witness(&witness);
 }

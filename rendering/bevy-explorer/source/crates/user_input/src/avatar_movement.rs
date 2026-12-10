@@ -710,7 +710,7 @@ pub(crate) fn apply_movement(
     // here we only apply velocity. The same suppression gate still governs velocity.
     let suppress = movement_suppressed(&movement_control, movement);
     let before = transform.translation;
-    let phase_choice = phase_probe.as_deref_mut().filter(|probe| probe.has_candidate()).and_then(|probe| {
+    let phase_choice = phase_probe.as_deref_mut().filter(|probe| probe.has_candidate() || probe.needs_late_pulse_owner(frame.0)).and_then(|probe| {
         let PenetrationBounds(unbounded_min, unbounded_max) = PenetrationBounds::default();
         let flat_scope_failures = [
             suppress, // bit 0: movement suppressed
@@ -731,6 +731,8 @@ pub(crate) fn apply_movement(
         ].into_iter().enumerate().fold(0_u16, |mask, (bit, failed)| {
             mask | (u16::from(failed) << bit)
         });
+        probe.confirm_late_pulse_owner(frame.0, movement.scene, movement.scene_start_tick,
+            movement.scene_last_update, requested, flat_scope_failures);
         probe.choose(frame.0, movement.scene, movement.scene_start_tick, movement.scene_last_update,
             movement.initiated_at, requested, flat_scope_failures)
     });

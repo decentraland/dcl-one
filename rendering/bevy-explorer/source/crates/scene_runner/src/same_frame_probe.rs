@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use common::latency_probe;
+use common::{latency_probe, same_frame_key::WebKeyEdge};
 use dcl_component::{
     proto_components::sdk::components::PbAvatarMovement, DclReader, SceneComponentId, SceneEntityId,
 };
@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::renderer_context::RendererSceneContext;
 
 // SDK custom-component number for the two named diagnostic schemas. No public component changes.
-const TICK: SceneComponentId = SceneComponentId(236634495);
-pub(crate) const CANDIDATE: SceneComponentId = SceneComponentId(1797198102);
+const TICK: SceneComponentId = SceneComponentId(1780541349);
+pub(crate) const CANDIDATE: SceneComponentId = SceneComponentId(253979806);
 const EXACT_CONTROLLER: Option<&str> = option_env!("DCL_PRIVATE_SAME_FRAME_CONTROLLER");
 const MAX_INTERVAL: f64 = 0.25;
 const MAX_UNCERTAINTY: f64 = 0.002;
@@ -45,6 +45,7 @@ pub(crate) struct RoutedPulseStart {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RoutedEdge {
     pub root: Entity,
+    pub generation: u32,
     pub frame: u32,
     pub edge: u32,
     pub action_timestamp: u32,
@@ -53,6 +54,12 @@ pub(crate) struct RoutedEdge {
     pub offset_lo: f64,
     pub offset_hi: f64,
     pub pulse_start: Option<RoutedPulseStart>,
+    pub deferred: bool,
+}
+
+struct PendingPulse {
+    edge: RoutedEdge,
+    confirmed_owner: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,11 +92,12 @@ struct Candidate {
     stock_z: f64,
     pulse_start_edge: u32,
     pulse_start_action_timestamp: u32,
+    deferred: u32,
 }
 
 impl Candidate {
     fn decode(raw: &[u8]) -> Option<Self> {
-        if raw.len() != 44 {
+        if raw.len() != 48 {
             return None;
         }
         let u32_at = |offset| {
@@ -112,6 +120,7 @@ impl Candidate {
             stock_z: f64_at(28)?,
             pulse_start_edge: u32_at(36)?,
             pulse_start_action_timestamp: u32_at(40)?,
+            deferred: u32_at(44)?,
         })
     }
 }
@@ -139,6 +148,7 @@ pub struct PhaseProbe {
     root: Option<Entity>,
     seq: u32,
     routed: Option<RoutedEdge>,
+    pending_pulse: Option<PendingPulse>,
     last_dispatch: Option<u32>,
     in_flight: Option<Sent>,
     accepted: Option<Accepted>,
@@ -178,6 +188,78 @@ impl PhaseProbe {
         }
     }
 
+    pub(crate) fn route_late_pulse(&mut self, edge: RoutedEdge) {
+        if self.split.is_some()
+            && self.root.is_none_or(|root| root == edge.root)
+            && edge.pulse_start.is_some()
+        {
+            self.pending_pulse = Some(PendingPulse {
+                edge,
+                confirmed_owner: false,
+            });
+        }
+    }
+
+    pub fn needs_late_pulse_owner(&self, frame: u32) -> bool {
+        self.pending_pulse
+            .as_ref()
+            .is_some_and(|pulse| pulse.edge.frame == frame)
+    }
+
+    pub fn confirm_late_pulse_owner(
+        &mut self,
+        frame: u32,
+        root: Entity,
+        generation: u32,
+        reply_frame: u32,
+        requested: Vec3,
+        flat_scope_failures: u16,
+    ) {
+        if let Some(pulse) = self
+            .pending_pulse
+            .as_mut()
+            .filter(|pulse| pulse.edge.frame == frame)
+        {
+            pulse.confirmed_owner = pulse.edge.root == root
+                && pulse.edge.generation == generation
+                && reply_frame == frame
+                && flat_scope_failures == 0
+                && requested.z.abs() <= 1e-5;
+        }
+    }
+
+    pub(crate) fn promote_pulse(
+        &mut self,
+        frame: u32,
+        step: f64,
+        first: WebKeyEdge,
+        last: WebKeyEdge,
+    ) {
+        let Some(pending) = self.pending_pulse.take() else {
+            return;
+        };
+        let mut edge = pending.edge;
+        let Some(start) = edge.pulse_start else {
+            return;
+        };
+        if !pending.confirmed_owner
+            || edge.frame.checked_add(1) != Some(frame)
+            || self.last_dispatch != Some(edge.frame)
+            || first.source_seq != start.edge
+            || last.source_seq != edge.edge
+            || !first.held_after
+            || last.held_after
+            || (first.offset_lo_secs, first.offset_hi_secs) != (start.offset_lo, start.offset_hi)
+            || (last.offset_lo_secs, last.offset_hi_secs) != (edge.offset_lo, edge.offset_hi)
+        {
+            return;
+        }
+        edge.frame = frame;
+        edge.step = step;
+        edge.deferred = true;
+        self.route(edge);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
         &mut self,
@@ -205,6 +287,7 @@ impl PhaseProbe {
             .filter(|seq| *seq <= i32::MAX as u32)?;
         let edge = self.routed.take().filter(|edge| {
             edge.root == root
+                && edge.generation == context.start_tick
                 && edge.frame == frame
                 && edge.edge > 0
                 && edge.edge <= i32::MAX as u32
@@ -242,7 +325,7 @@ impl PhaseProbe {
             initiated_at,
             edge,
         };
-        let mut bytes = Vec::with_capacity(96);
+        let mut bytes = Vec::with_capacity(100);
         for value in [
             sent.generation,
             frame,
@@ -278,6 +361,7 @@ impl PhaseProbe {
         );
         bytes.extend(pulse.map_or(0.0, |start| start.offset_lo).to_le_bytes());
         bytes.extend(pulse.map_or(0.0, |start| start.offset_hi).to_le_bytes());
+        bytes.extend(u32::from(edge.is_some_and(|edge| edge.deferred)).to_le_bytes());
         context.crdt_store.force_update(
             TICK,
             CrdtType::LWW_ROOT,
@@ -300,6 +384,7 @@ impl PhaseProbe {
                     "edge": edge.edge, "actionTimestamp": edge.action_timestamp, "down": edge.down,
                     "generation": sent.generation, "offsetSeconds": [edge.offset_lo, edge.offset_hi],
                     "stepSeconds": edge.step, "mode": self.mode(), "pulseStart": edge.pulse_start,
+                    "deferred": edge.deferred, "sourceFrame": sent.frame - u32::from(edge.deferred),
                 }),
             );
         }
@@ -363,6 +448,7 @@ impl PhaseProbe {
             || candidate.pulse_start_edge != edge.pulse_start.map_or(0, |start| start.edge)
             || candidate.pulse_start_action_timestamp
                 != edge.pulse_start.map_or(0, |start| start.action_timestamp)
+            || candidate.deferred != u32::from(edge.deferred)
             || !candidate.mean_z.is_finite()
             || !(0.0..=SPEED_LIMIT).contains(&candidate.mean_z)
         {

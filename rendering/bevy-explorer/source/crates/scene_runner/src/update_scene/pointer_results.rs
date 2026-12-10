@@ -1978,7 +1978,17 @@ fn send_action_events(
         return;
     };
     let containing_scenes = containing_scenes.get_area(player, PARCEL_SIZE);
-    let accepted_key = key.as_deref().filter(|key| key.frame == frame.0)
+    use common::same_frame_key::WebKeyPhase;
+    let keyboard = key.as_deref().filter(|key| key.frame == frame.0);
+    if let Some((probe, keys)) = phase_probe.as_deref_mut().zip(keyboard) {
+        if let (WebKeyPhase::Following, Some(first), Some(last)) = (keys.phase, keys.pulse_start, keys.edge) {
+            if events_and_consumers.is_empty() {
+                probe.promote_pulse(frame.0, keys.step_secs, first, last);
+            }
+        }
+    }
+    let accepted_key = keyboard
+        .filter(|key| key.phase != WebKeyPhase::Following)
         .filter(|key| key.edge.is_some())
         .filter(|key| {
             let forward_count = events_and_consumers
@@ -2039,8 +2049,9 @@ fn send_action_events(
                     continue;
                 }
                 if last.held_after == down && pulse_start.is_some() == keys.pulse_start.is_some() {
-                    probe.route(crate::same_frame_probe::RoutedEdge {
+                    let routed = crate::same_frame_probe::RoutedEdge {
                         root: entity,
+                        generation: context.start_tick,
                         frame: frame.0,
                         edge: last.source_seq,
                         action_timestamp,
@@ -2049,7 +2060,13 @@ fn send_action_events(
                         offset_lo: last.offset_lo_secs,
                         offset_hi: last.offset_hi_secs,
                         pulse_start,
-                    });
+                        deferred: false,
+                    };
+                    if keys.phase == WebKeyPhase::AfterCutoff {
+                        probe.route_late_pulse(routed);
+                    } else {
+                        probe.route(routed);
+                    }
                 }
             }
         }
