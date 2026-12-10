@@ -56,6 +56,27 @@ pub fn engine_set_viewport_active(active: bool) {
     VIEWPORT_ACTIVE.store(active, Ordering::Relaxed);
 }
 
+#[wasm_bindgen]
+pub fn engine_latency_probe_start() {
+    common::latency_probe::start();
+}
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_stamp() -> f64 {
+    common::latency_probe::stamp()
+}
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_stop() -> String {
+    common::latency_probe::stop()
+}
+
+#[wasm_bindgen]
+pub fn engine_latency_probe_ready_stop(enabled: bool) -> bool {
+    common::latency_probe::set_ready_stop_enabled(enabled);
+    common::latency_probe::ready_stop_enabled()
+}
+
 static PAGE_HAS_FOCUS: AtomicBool = AtomicBool::new(true);
 
 /// Stores the page's `document.hasFocus()`.

@@ -142,7 +142,51 @@ impl Relay {
             return false;
         }
         self.tick_credits -= 1;
-        self.forward(response);
+        let observed = if common::latency_probe::is_enabled() {
+            use dcl_component::{
+                proto_components::sdk::components::PbAvatarMovement, DclReader, FromDclReader,
+                SceneComponentId, SceneEntityId,
+            };
+            (|| {
+                let SceneResponse::Ok(_, crdt, runtime, ..) = &response else {
+                    return None;
+                };
+                let entry = crdt
+                    .lww
+                    .get(&SceneComponentId::AVATAR_MOVEMENT)?
+                    .last_write
+                    .get(&SceneEntityId::PLAYER)?;
+                if !entry.is_some || entry.data.len() > 4096 {
+                    return None;
+                }
+                let velocity = PbAvatarMovement::from_reader(&mut DclReader::new(&entry.data))
+                    .ok()?
+                    .velocity
+                    .unwrap_or_default();
+                Some((
+                    runtime.0,
+                    entry.timestamp.0,
+                    [velocity.x, velocity.y, velocity.z],
+                    common::latency_probe::stamp(),
+                ))
+            })()
+        } else {
+            None
+        };
+        let sent = self.forward(response);
+        if let Some((runtime, timestamp, velocity, started)) = observed.filter(|_| sent) {
+            let ended = common::latency_probe::stamp();
+            common::latency_probe::mark_detail(
+                "ReadyStopPublish",
+                0,
+                0,
+                velocity,
+                serde_json::json!({
+                    "root": self.scene_id.0.to_bits().to_string(), "runtime": runtime, "timestamp": timestamp,
+                    "lower_ms": started, "upper_ms": ended, "credits_after": self.tick_credits,
+                }),
+            );
+        }
         true
     }
 }

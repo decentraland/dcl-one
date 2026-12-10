@@ -611,6 +611,18 @@ fn run_scene_loop(world: &mut World) {
             }
         }
     }
+    if common::latency_probe::is_enabled() {
+        let frame = world
+            .get_resource::<FrameCount>()
+            .map_or(0, |frame| frame.0);
+        common::latency_probe::mark_detail(
+            "ReadyStopLoopExit",
+            frame,
+            0,
+            [0.0; 3],
+            serde_json::json!({"deadline_ms": common::latency_probe::stamp_at(target_end_time)}),
+        );
+    }
     late_movement_stop::run(world, &mut schedule);
     let loop_end_time = Instant::now();
     let eligible_scene_jobs_left_count = world.resource::<SceneUpdates>().eligible_jobs as u32;
@@ -2116,6 +2128,21 @@ fn send_scene_updates(
         dcl_assert!(!updates.jobs_in_flight.contains(&ent));
         updates.jobs_in_flight.insert(ent);
         if cfg!(target_arch = "wasm32") {
+            if common::latency_probe::is_enabled()
+                && updates.priority_scenes.get("movement_controller") == Some(&ent)
+            {
+                common::latency_probe::mark_detail(
+                    "ReadyStopDispatch",
+                    engine_info.frame.0,
+                    context.tick_number,
+                    [0.0; 3],
+                    serde_json::json!({
+                        "dispatch_frame": engine_info.frame.0, "root": ent.to_bits().to_string(),
+                        "generation": context.start_tick, "runtime": context.total_runtime + dt.clamp(0.0, dcl_types::MAX_SCENE_DT),
+                        "previous_runtime": context.total_runtime, "dt": dt,
+                    }),
+                );
+            }
             late_stop.track_dispatch(ent, &context, updates, dt);
         }
     }
@@ -2139,9 +2166,24 @@ fn receive_scene_updates(
     mut late_stop: ResMut<late_movement_stop::LateMovementStop>,
 ) {
     loop {
+        let trace_poll = common::latency_probe::is_enabled() && late_stop.applying().is_none();
+        let poll_started = trace_poll.then(common::latency_probe::stamp);
         let reply = late_stop
             .take_front()
             .map_or_else(|| updates.receiver().try_recv(), Ok);
+        if let Some(started) = poll_started {
+            let ended = common::latency_probe::stamp();
+            common::latency_probe::mark_detail(
+                "ReadyStopPoll",
+                frame.0,
+                0,
+                [0.0; 3],
+                serde_json::json!({
+                    "lower_ms": started, "upper_ms": ended, "late": false,
+                    "reply": reply.as_ref().ok().map(|(id, _)| id.0.to_bits().to_string()),
+                }),
+            );
+        }
         let maybe_completed_job = match reply {
             Ok((scene_id, response)) => match response {
                 SceneResponse::CrdtSnapshot(crdt) => {
@@ -2247,6 +2289,31 @@ fn receive_scene_updates(
                             context.last_update_dt = runtime.0 - context.total_runtime;
                             if let Ok(mut history) = traffic.get_mut(root) {
                                 history.record_received(&crdt, context.last_update_dt);
+                            }
+                            if common::latency_probe::is_enabled() {
+                                if let Some((timestamp, velocity)) =
+                                    late_movement_stop::trace_movement(&crdt)
+                                {
+                                    let previous = context
+                                        .crdt_store
+                                        .lww
+                                        .get(&SceneComponentId::AVATAR_MOVEMENT)
+                                        .and_then(|component| {
+                                            component.last_write.get(&SceneEntityId::PLAYER)
+                                        })
+                                        .map_or(0, |entry| entry.timestamp.0);
+                                    common::latency_probe::mark_detail(
+                                        "ReadyStopReceived",
+                                        frame.0,
+                                        context.tick_number.wrapping_sub(1),
+                                        velocity,
+                                        serde_json::json!({
+                                            "root": root.to_bits().to_string(), "generation": context.start_tick,
+                                            "runtime": runtime.0, "timestamp": timestamp, "fresh": timestamp > previous,
+                                            "late": late_stop.applying().is_some(),
+                                        }),
+                                    );
+                                }
                             }
                             context.total_runtime = runtime.0;
                             context.last_update_frame = frame.0;
