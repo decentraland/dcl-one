@@ -44,7 +44,7 @@ job starts another. An item the renderer cannot load, or that draws nothing on i
 
 ## Commands
 
-From this folder, after `pnpm install` here and in `library/wearable-validator`:
+From this folder, after `pnpm install`:
 
 ```sh
 pnpm run job                              # the job, against the BUILDER_API_URL the environment names
@@ -54,8 +54,9 @@ pnpm test
 ```
 
 `self-test` prints one JSON line per part: a signed claim, the fixture in `fixtures/` (a hat) rendered for both body
-shapes, and one model call on the fixture's pictures. A part whose settings are missing is skipped; it exits 1 when a
-part that ran failed. A claim it takes is not worked on: the builder offers the request again once its lease lapses.
+shapes, and one model call on the fixture's pictures. With no part named it runs `render` and `model`; `claim` runs
+only when named, since it claims a real request when one is open and spends that request's lease: the builder offers
+it again once the lease lapses. A part whose settings are missing is skipped; it exits 1 when a part that ran failed.
 
 ## Configuration
 

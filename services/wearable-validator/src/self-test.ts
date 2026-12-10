@@ -1,7 +1,8 @@
 /**
  * What the deployed container can do, one JSON line per part: a signed claim (the secret, the route, the flag and the
  * clock), a fixture item rendered, one model call. `self-test [claim] [render] [model] [--out <dir>]`; no part named
- * runs all three. A part whose settings are missing is skipped, not failed, so the image's smoke test runs `render`
+ * runs `render` and `model`. `claim` runs only when named: it claims a real request when one is open and holds it until
+ * its lease lapses. A part whose settings are missing is skipped, not failed, so the image's smoke test runs `render`
  * with no secrets. Exits 1 when a part that ran failed.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -15,6 +16,7 @@ import { createReviewer, NO_MODEL_REASON } from "./adapters/reviewer.js";
 
 type Part = "claim" | "render" | "model";
 const PARTS: Part[] = ["claim", "render", "model"];
+const DEFAULT_PARTS: Part[] = ["render", "model"];
 const FIXTURES = resolve(import.meta.dirname, "../fixtures");
 
 const args = process.argv.slice(2);
@@ -27,7 +29,7 @@ if (unknown.length || (outAt >= 0 && !out)) {
   console.error(`usage: self-test [claim] [render] [model] [--out <dir>]; unknown: ${unknown.join(" ") || "--out needs a folder"}`);
   process.exit(2);
 }
-const parts = new Set(named.length ? named : PARTS);
+const parts = new Set(named.length ? named : DEFAULT_PARTS);
 
 const config = composeConfigProviders(createConfigComponent(process.env), await createDotEnvConfigComponent({ path: [resolve(import.meta.dirname, "../.env.default")] }));
 // the parts' own lines are the output: the components' logs go to stderr

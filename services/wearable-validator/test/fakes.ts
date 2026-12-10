@@ -1,7 +1,7 @@
-/** Stand-ins for the renderer, the model and the logger, so the job runs in tests with no Docker and no network. */
+/** Stand-ins for the renderer, the model and the logger, so the job runs in tests with no renderer process and no network. */
 import type { ILoggerComponent } from "@well-known-components/interfaces";
 import { digest, manifest, type CaptureRecord, type Renderer, type ReviewRequest, type Reviewer } from "@dcl-regenesislabs/wearable-validator";
-import { renderedFrame } from "../../../library/wearable-validator/test/helpers/frames.js";
+import { renderedFrame } from "@dcl-regenesislabs/wearable-validator/test/frames";
 import type { IRendererComponent } from "../src/adapters/renderer.js";
 
 /** Nothing is printed. */

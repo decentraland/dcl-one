@@ -9,8 +9,8 @@ import { collectionResult, createReviewJob, mergeVisual, picturesOf, PICTURES_PE
 import { InvalidReviewRequest, parseReviewRequest, type ValidationRequest } from "../src/logic/review-request.js";
 import { fakeRenderer, fakeReviewer, flakyReviewer, silentLogs, type RenderCalls } from "./fakes.js";
 import type { CaptureRecord, CaptureRequest, Finding, Result, Reviewer } from "@dcl-regenesislabs/wearable-validator";
-import { syntheticEntity, type SyntheticEntity } from "../../../library/wearable-validator/test/helpers/entity.js";
-import { pngBytes, syntheticGlb, syntheticZip } from "../../../library/wearable-validator/test/helpers/synthetic.js";
+import { syntheticEntity, type SyntheticEntity } from "@dcl-regenesislabs/wearable-validator/test/entity";
+import { pngBytes, syntheticGlb, syntheticZip } from "@dcl-regenesislabs/wearable-validator/test/synthetic";
 
 // one pixel over the facial texture limit: stays an error if the limit moves
 const FACIAL_TOO_BIG = manifest.textures.facialMaxSize + 1;
@@ -481,7 +481,7 @@ describe("the review job", () => {
   });
 
   it("leaves a picture the Builder refused out of the verdict, and stops on a claim it no longer holds", async () => {
-    const refused = fakeBuilder([clean], [], [], [], [500]);
+    const refused = fakeBuilder([clean], [], [], [], [400]);
     await (await job(refused)).reviewJob.process(request([item(clean, ITEMS[0])]));
     const named = refused.body().items[0].pictures ?? [];
     assert.deepEqual(named.map((picture) => picture.hash), refused.pictures.map((picture) => picture.hash), "the refused one is not named");
@@ -490,6 +490,56 @@ describe("the review job", () => {
     const { calls, reviewJob } = await job(lost);
     await reviewJob.process(request([item(clean, ITEMS[0]), item(clean, ITEMS[1])]));
     assert.deepEqual([lost.pictures.length, lost.posts.length, calls.started], [0, 0, 1], "nothing more is stored, reviewed or posted");
+  });
+  it("asks again for a picture the Builder did not take for a passing reason, as for a verdict", async () => {
+    const builder = fakeBuilder([clean], [], [], [], [503, 429]);
+    const timedOut = { done: false };
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (String(input).endsWith("/pictures") && !timedOut.done) {
+        timedOut.done = true;
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      }
+      return builder.fetch(input, init);
+    };
+    const { reviewJob } = await job({ ...builder, fetch });
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
+    const tries = builder.signed.filter((call) => call.url.endsWith("/pictures"));
+    const named = builder.body().items[0].pictures ?? [];
+    assert.ok(named.length > 0 && named.length === builder.pictures.length, "every view is stored once the Builder takes it");
+    assert.ok(timedOut.done);
+    assert.equal(tries.length, builder.pictures.length + 2, "the 503 and the 429 are asked again");
+  });
+
+  it("draws nothing and asks the model nothing once the claim is lost while the item's files arrive", async () => {
+    const builder = fakeBuilder([clean], [], [], [409]);
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      if (String(input).includes("/storage/")) await new Promise((resolve) => setTimeout(resolve, 30));
+      return builder.fetch(input, init);
+    };
+    const reviewer = flakyReviewer({});
+    const { calls, reviewJob } = await job({ ...builder, fetch }, SECRET, reviewer, undefined, { leaseEveryMs: 1 });
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
+    assert.deepEqual([calls.started, Object.keys(reviewer.calls).length, builder.posts.length], [0, 0, 0]);
+  });
+
+  it("asks the model nothing once the claim is lost while the item is drawn", async () => {
+    // the lease is refused only once drawing starts
+    const leases: number[] = [];
+    const builder = fakeBuilder([clean], [], [], leases);
+    const calls: RenderCalls = { started: 0 };
+    const drawing = fakeRenderer(calls);
+    const slow: typeof drawing = {
+      ...drawing,
+      forItem: async (itemId) => {
+        const drawer = await drawing.forItem(itemId);
+        return { ...drawer, capture: async (input, requests, signal) => (leases.push(409), await new Promise((resolve) => setTimeout(resolve, 30)), drawer.capture(input, requests, signal)) };
+      }
+    };
+    const reviewer = flakyReviewer({});
+    const { reviewJob } = await job(builder, SECRET, reviewer, undefined, { leaseEveryMs: 1, renderer: slow });
+    await reviewJob.process(request([item(clean, ITEMS[0])]));
+    assert.equal(calls.started, 1, "the item reached the renderer");
+    assert.deepEqual([Object.keys(reviewer.calls).length, builder.pictures.length, builder.posts.length], [0, 0, 0]);
   });
 });
 
