@@ -17394,11 +17394,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.module.css",
-      "sha256": "f59391dd1d370988fcb2e2d5dcc70d889e1a2bd8970800cc659bc0670fd11700"
+      "sha256": "f40d4e674dd238720a9ea317018c5de764c6b9945c9e46e322d247d59808f572"
     },
     {
       "path": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
-      "sha256": "933b28d469efd714cec64ad24ec3910353170a04e8916cd511638c6ffbcd2d0d"
+      "sha256": "a9659adc12ceb3c37aa27f22a7ab82b95b8bde814f17d1a69054c1cb66b62bba"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceActions.tsx",
@@ -17514,11 +17514,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "1403136a4e62873258ec1ab7841c1a4e53634168f732490ea3029b99dd9b4b5c"
+      "sha256": "22514d3e7d7c424e5b38856fa15b56cc31342621eaf955af58044b647556cc38"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "5e47bacc903cfe38806e72815508e71bccabf98ec4450eae568105a3eafbbd39"
+      "sha256": "9dd0a58f4f6917d23344c948f69b097c7b84b7eff20f9ce476a1b6fb945f09bb"
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
@@ -17566,7 +17566,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "e3f52a80cf23df46af9df02f2aecc96b3ddd4c8ed5626affb59feca397269f13"
+      "sha256": "e39c7cd099815956b63076455bf15629cc9508fc6c9b3f582575c5d0e03f1141"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -17838,7 +17838,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/bindingLabels.ts",
-      "sha256": "3fb7a4688d109dbf4b0fb2c2155ec6f1f5fa588f71280fa71e39ce26b6b7eca6"
+      "sha256": "92e70fb2cd60e1c90ea0069015c9fa85d222f4be280b3ce5c0df35b2b977dde0"
     },
     {
       "path": "library/ui/apps/hud/lib/engineWindow.ts",
@@ -17870,7 +17870,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "e8b715f9b423c5492375ceee737f939c3e1913a59626c14c44a0aa91a5119583"
+      "sha256": "39c856ac8a13db403878cc889a0830166201850531c8bb8e196f4cef4683a250"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18454,7 +18454,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/photoModeOverlay.test.tsx",
-      "sha256": "fcc631d81926ff079e0131386f86aa18ac4c197e8683ba5fbc755acf196f3955"
+      "sha256": "078c4cec4fb76d97278fc56c6936009544302943f83c87d7942d07e18e6b7785"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeCardActions.test.tsx",
@@ -18538,7 +18538,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/skybox.test.tsx",
-      "sha256": "8ff9ee1e03eb28f743a82fdbff0a67c650818abc0ff60e54b294a5aca7907242"
+      "sha256": "2d622bc7639154d6e160386f95945c9f167f46414808b3325b8675fcb4a669a1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sliderCancel.test.tsx",
@@ -18658,7 +18658,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "cf465a27c93cf87b8fbbf00b029d26c5261f08f30e36a7e7a3af4f4495a5783d"
+      "sha256": "2e8a96c122347e2e6460e9028cca3f0ae8cbe7d3ecf482227bcfc417ae513244"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -21314,11 +21314,11 @@
     },
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.module.css",
-      "sha256": "0948ef69c581ee0d1b87f1221c551de975a1ee27c7dda28e839c3b738a4f5f86"
+      "sha256": "b3841dcbd892fe24665e5ca1448fca8ebcd1f21a5de3d3b4302fc71c83edc88a"
     },
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.tsx",
-      "sha256": "3d2c544bd8fc90b34bbac62646194d174fedcee8402597b1bc6332a14770b0d8"
+      "sha256": "94ab351c7eec5f21fbde143aa6289dc0c3520769c0cf0daf1b4935b5511a2327"
     },
     {
       "path": "library/ui/components/FriendEntry/FriendEntry.module.css",
@@ -44566,6 +44566,21 @@
     {
       "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/photoMode/PhotoModeOverlay.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
       "kind": "test:runtime"
     },
     {

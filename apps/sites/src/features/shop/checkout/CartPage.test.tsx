@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 import "../test-setup";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { newCheckout } from "@shop/cart/machine";
 import { partitionCart } from "@shop/cart/partition";
 import type { CartLine } from "@shop/model/purchase";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
-import { creatorOrder, storeMint, wearableResale, parcelResale, BOOK } from "@shop/payment/fixtures";
+import { bundleOrder, creatorOrder, storeMint, wearableResale, parcelResale, BOOK } from "@shop/payment/fixtures";
 import { marketplaceOn } from "../market/testing-flags";
 import CartPage from "./CartPage";
+import { useCheckout } from "./useCheckout";
 import { batchAuthorization, creatorTrade, resaleTrade } from "@dcl/one-ui/apps/shop/checkout/fakes";
 import { createDemo, DemoShell, type DemoLine, type DemoScenario } from "./demo";
 import { cartPicturesScript } from "@web-core/cartPictures";
@@ -668,6 +669,118 @@ describe("the cart page", () => {
     await clickWhenEnabled(() => screen.getByTestId("pay-with-credits-topup"));
     expect(within(await screen.findByTestId("cart-checkout")).getByRole("heading", { name: "Buy Credits and Items" })).toBeTruthy();
     expect(demo.cart.getSnapshot().lines[0]!.method).toBeNull();
+  });
+
+  // A web2 (managed) account holding MANA pays it on a credits-eligible Polygon line, relayed (its in-app signer signs
+  // EIP-712 data and holds no gas). A MANA-only line still asks for a web3 wallet whatever it holds.
+  const HELD = (d: ReturnType<typeof createDemo>) => d.chain.manaBalances.set(`137:${BOOK.buyer.toLowerCase()}`, 10n ** 21n);
+  const METHOD_NOT_ALLOWED = "Some items can't be paid the way they're set. Choose how to pay for them.";
+  const signedOrSent = (d: ReturnType<typeof createDemo>) =>
+    d.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
+
+  it("web2 holding MANA: the MANA rail buys a Polygon creator order through the relay, the allowance asked first, never from the wallet", async () => {
+    const { demo } = renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, HELD);
+    await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    // The in-app signer signs nothing unasked: the allowance waits on the Authorize step, as a wallet's does.
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    expect(demo.relay.posts).toHaveLength(0);
+    await act(async () => fireEvent.click(approve));
+    // The purchase completes: not the allowance alone, but the sale relayed to the Marketplace.
+    await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
+    const targets = demo.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
+    expect(targets.at(-1)).toBe(BOOK.marketplace.contract.toLowerCase());
+    expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
+  });
+
+  it("web2 holding MANA: a bundle's MANA group needs a web3 wallet and can't be confirmed; an eligible mint's can", async () => {
+    const own = creatorTrade().sent[0]!;
+    const whole = creatorTrade({ id: "trade-bundle-1", sent: [own, { ...own, itemId: "8" }] });
+    const checkoutOf = async (line: DemoLine) => {
+      const demo = createDemo({ session: "web2", lines: [line], resolvers: { trade: async () => whole } });
+      HELD(demo);
+      const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await waitFor(() => expect(result.current.partition?.groups.some((g) => g.key.method === "mana")).toBe(true));
+      await waitFor(() => expect(result.current.manaBalance).toBe(10n ** 21n));
+      return { demo, result };
+    };
+    const bundle = await checkoutOf({ offer: (s) => bundleOrder(s), listing: { tradeId: "trade-bundle-1" }, name: "Bundle", method: "mana" });
+    const group = bundle.result.current.partition!.groups.find((g) => g.key.method === "mana")!;
+    expect(bundle.result.current.walletNeededKeys).toEqual([group.keyId]);
+    expect(bundle.result.current.canConfirm).toBe(false);
+    expect(bundle.demo.relay.posts).toHaveLength(0);
+    expect(signedOrSent(bundle.demo)).toBe(0);
+    const mint = await checkoutOf({ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" });
+    await waitFor(() => expect(mint.result.current.walletNeededKeys).toEqual([]));
+  });
+
+  it("web2 with a saved MANA choice waits for its MANA read: the cart is checking, not refusing the line, then it pays", async () => {
+    const demo = createDemo({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" }] });
+    HELD(demo);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const call = demo.chain.call.bind(demo.chain);
+    // balanceOf(address): the MANA read, held until released
+    demo.chain.call = async (chainId, to, data) => {
+      if (data.startsWith("0x70a08231")) await held;
+      return call(chainId, to, data);
+    };
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    // the offers are back (the demo answers at once), the MANA read is not
+    await waitFor(() => expect(Object.keys(result.current.views ?? {})).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(result.current.manaBalance).toBeNull();
+    expect(result.current.review.kind).toBe("checking");
+    // neither the line nor the summary asks to pay another way meanwhile, and nothing can be confirmed
+    expect(result.current.refusedByLine).toEqual({});
+    expect(result.current.blockers).not.toContain(METHOD_NOT_ALLOWED);
+    expect(result.current.canConfirm).toBe(false);
+    release();
+    await waitFor(() => expect(result.current.manaBalance).toBe(10n ** 21n));
+    await waitFor(() => expect(result.current.review.kind).toBe("current"));
+    expect(result.current.partition!.refused).toEqual([]);
+  });
+
+  it("web2 with a saved MANA choice that holds none, or whose read fails, is asked to pay another way", async () => {
+    const order: DemoLine = { offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" };
+    const asked = async (demo: ReturnType<typeof createDemo>) => {
+      const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+      await waitFor(() => expect(result.current.blockers).toContain(METHOD_NOT_ALLOWED));
+      expect(Object.values(result.current.refusedByLine).map((r) => r.code)).toEqual(["methodNotAllowed"]);
+    };
+    // a zero balance (none set)
+    await asked(createDemo({ session: "web2", lines: [order] }));
+    // a read that fails
+    const failing = createDemo({ session: "web2", lines: [order] });
+    const call = failing.chain.call.bind(failing.chain);
+    failing.chain.call = async (chainId, to, data) => {
+      if (data.startsWith("0x70a08231")) throw new Error("rpc down");
+      return call(chainId, to, data);
+    };
+    await asked(failing);
+  });
+
+  it("web2 with the deployment's relay off (no services override) is shown no MANA, a saved MANA choice included, and Credits stay", async () => {
+    vi.stubEnv("VITE_SHOP_GASLESS", "false");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" }] }, (d) => {
+      HELD(d);
+      d.services.gasless = undefined;
+    });
+    const order = screen.getByRole("article", { name: "Order" });
+    await waitFor(() => expect(within(order).getByRole("radio", { name: /Credits/ })).toBeTruthy());
+    expect(within(order).queryByRole("radio", { name: /MANA/ })).toBeNull();
+    expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+    expect(screen.queryByTestId("pay-with-mana-disabled")).toBeNull();
+  });
+
+  it("web2 with the relay off is shown no MANA, whatever it holds, and Credits still pay", async () => {
+    renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, (d) => {
+      HELD(d);
+      d.services.gasless = false;
+    });
+    await waitFor(() => expect(screen.getByTestId("pay-with-credits")).toBeEnabled());
+    expect(screen.queryByTestId("pay-with-mana")).toBeNull();
+    expect(screen.queryByTestId("pay-with-mana-disabled")).toBeNull();
   });
 
   it("web2 with nothing to sign: the blocker asks to sign in again, never for a web3 wallet", async () => {
