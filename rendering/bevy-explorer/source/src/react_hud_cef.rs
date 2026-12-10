@@ -48,7 +48,7 @@ use input_manager::{InputPriorities, MouseInteractionComponent};
 use scene_runner::update_scene::synthetic_pointer::SyntheticPointer;
 use std::collections::BTreeMap;
 use std::time::Instant;
-use system_bridge::{SystemApi, SystemBridge};
+use system_bridge::{SystemApi, SystemBridge, WelcomeState};
 
 // The HUD's console commands (`/hud_*`), registered in every native build with the HUD.
 mod automation;
@@ -175,6 +175,8 @@ pub(crate) struct ReactHudCef {
     // Outstanding login RPCs awaiting an engine result, paired with the page's rpc id.
     pending_prev: Vec<(String, RpcResultReceiver<Option<String>>)>,
     pending_login: Vec<(String, RpcResultReceiver<Result<(), String>>)>,
+    // Pre-bridge `getWelcome` asks awaiting `SystemApi::GetWelcome`, paired with the page's ask tag.
+    pending_welcome: Vec<(Option<u64>, RpcResultReceiver<WelcomeState>)>,
     // loginNew verification codes awaiting the engine (forwarded to the page as 'loginCode'
     // messages mid-flight; the rpc result itself rides pending_login).
     pending_code: Vec<RpcResultReceiver<Result<Option<i32>, String>>>,
@@ -196,8 +198,10 @@ impl ReactHudCef {
     pub(crate) fn hud(&self) -> Entity {
         self.hud
     }
+}
 
-    #[cfg(test)]
+#[cfg(test)]
+impl ReactHudCef {
     pub(crate) fn for_test(hud: Entity) -> Self {
         Self {
             hud,
@@ -205,6 +209,7 @@ impl ReactHudCef {
             over_ui: false,
             pending_prev: Vec::new(),
             pending_login: Vec::new(),
+            pending_welcome: Vec::new(),
             pending_code: Vec::new(),
             pending_console: Vec::new(),
             prefs: BTreeMap::new(),
@@ -364,6 +369,7 @@ fn spawn_hud(
         over_ui: true,
         pending_prev: Vec::new(),
         pending_login: Vec::new(),
+        pending_welcome: Vec::new(),
         pending_code: Vec::new(),
         pending_console: Vec::new(),
         prefs: read_prefs(),
@@ -821,6 +827,12 @@ fn on_page_envelope(
                 _ => {}
             }
         }
+        "getWelcome" => {
+            let ask = v.get("ask").and_then(|a| a.as_u64());
+            let (s, r) = RpcResultSender::channel();
+            sys.write(SystemApi::GetWelcome(s));
+            state.pending_welcome.push((ask, r));
+        }
         "sendChat" => {
             let message = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
             let channel = v
@@ -894,9 +906,9 @@ fn console_reply(commands: &mut Commands, hud: Entity, id: u64, result: Result<S
     );
 }
 
-// engine -> page: console command results, and resolved login RPCs. The login RPCs are only armed
-// while the fallback is driving (pre-bridge); if the bridge-scene takes the wire mid-flight they
-// still resolve here.
+// engine -> page: console command results, resolved login RPCs and `getWelcome` answers. The
+// login RPCs and `getWelcome` are only armed while the fallback is driving (pre-bridge); if the
+// bridge-scene takes the wire mid-flight they still resolve here.
 fn pump_streams(state: Option<ResMut<ReactHudCef>>, mut commands: Commands) {
     let Some(mut state) = state else { return };
     let hud = state.hud;
@@ -975,6 +987,26 @@ fn pump_streams(state: Option<ResMut<ReactHudCef>>, mut commands: Commands) {
             serde_json::json!({ "success": success, "error": error }),
         );
     }
+
+    // answer pre-bridge `getWelcome` asks directly via `SystemApi::GetWelcome` so the welcome
+    // page does not wait for the bridge scene to finish booting
+    state.pending_welcome.retain_mut(|(ask, rx)| {
+        let welcome = match rx.poll_once() {
+            Ok(None) => return true,
+            Ok(Some(welcome)) => welcome,
+            // no made-up state for a dropped ask: `terms: false` would skip the terms
+            Err(()) => return false,
+        };
+        let Ok(mut msg) = serde_json::to_value(&welcome) else {
+            return false;
+        };
+        msg["kind"] = serde_json::json!("welcome");
+        if let Some(ask) = ask {
+            msg["ask"] = serde_json::json!(*ask);
+        }
+        to_page(&mut commands, hud, msg);
+        false
+    });
 }
 
 // Tell the page the player has spawned (drives entering -> world), once per page subscription.
@@ -1251,5 +1283,105 @@ mod wayland_clipboard_tests {
             .get::<crate::wayland_clipboard::ClipboardThroughEngine>(page)
             .unwrap();
         assert!(!routed.has_pending_paste_for_test());
+    }
+}
+
+#[cfg(test)]
+mod pre_bridge_welcome_tests {
+    use super::*;
+    use system_bridge::SystemBridgePlugin;
+
+    #[derive(Resource, Default)]
+    struct Emitted(Vec<(String, String)>);
+
+    /// The page's `getWelcome` ask, tagged `ask`, sent to an app with no bridge scene whose
+    /// engine answers `answer`, or drops the ask when there is none.
+    fn asked(answer: Option<WelcomeState>, ask: u64) -> App {
+        let mut bridge_holder = App::new();
+        bridge_holder.add_plugins(SystemBridgePlugin { bare: true });
+        let bridge = bridge_holder
+            .world_mut()
+            .remove_resource::<SystemBridge>()
+            .unwrap();
+
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .init_resource::<Emitted>()
+            .insert_resource(bridge)
+            .add_observer(on_page_envelope)
+            .add_observer(|ev: Trigger<HostEmitEvent>, mut emitted: ResMut<Emitted>| {
+                emitted
+                    .0
+                    .push((ev.event().id.clone(), ev.event().payload.clone()));
+            })
+            .add_systems(
+                Update,
+                (
+                    move |mut reader: EventReader<SystemApi>| {
+                        for ev in reader.read() {
+                            if let (SystemApi::GetWelcome(sender), Some(answer)) = (ev, &answer) {
+                                sender.send(answer.clone());
+                            }
+                        }
+                    },
+                    pump_streams,
+                )
+                    .chain(),
+            );
+        let hud = app.world_mut().spawn_empty().id();
+        app.insert_resource(ReactHudCef::for_test(hud));
+
+        app.world_mut().trigger_targets(
+            PageEnvelope(serde_json::json!({
+                "to": "scene",
+                "msg": { "kind": "getWelcome", "ask": ask }
+            })),
+            hud,
+        );
+        app
+    }
+
+    #[test]
+    fn get_welcome_is_answered_via_system_api_before_the_bridge_scene_connects() {
+        let mut app = asked(
+            Some(WelcomeState {
+                terms: true,
+                new_profile: true,
+            }),
+            4,
+        );
+        app.update();
+
+        let emitted = &app.world().resource::<Emitted>().0;
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].0, "bridge");
+        let payload: serde_json::Value = serde_json::from_str(&emitted[0].1).unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "to": "page",
+                "msg": {
+                    "kind": "welcome",
+                    "terms": true,
+                    "newProfile": true,
+                    "ask": 4
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn an_ask_the_engine_drops_gets_no_answer() {
+        let mut app = asked(None, 7);
+        // the unanswered event, and its sender with it, is gone after two updates
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().resource::<Emitted>().0.is_empty());
+        assert!(app
+            .world()
+            .resource::<ReactHudCef>()
+            .pending_welcome
+            .is_empty());
     }
 }

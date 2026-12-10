@@ -102,10 +102,15 @@ pub enum SystemApi {
     /// Log in with an AuthIdentity the web page already holds (base64-encoded AuthIdentity
     /// JSON read from localStorage) — no auth-server round-trip. The identity is the same
     /// regardless of how the user signed in (wallet, social, OTP, magic).
-    /// bools: as for LoginPrevious; the identity is a guest account (see
-    /// `Wallet::is_guest_account`). The pick names and dresses the profile a first login builds.
+    /// bools: `default_on_error` (as for LoginPrevious); `guest_account` (see
+    /// `Wallet::is_guest_account`); `new_account` (the caller says the wallet was just created
+    /// and has no server-side profile yet: while the world is held, this login skips the
+    /// catalyst profile lookup and, unless a look pick is given, the default-look fetch, and
+    /// only the welcome page's save deploys the profile; with no hold it is ignored). The pick
+    /// names and dresses the profile a first login builds.
     LoginWithIdentity(
         String,
+        bool,
         bool,
         bool,
         Option<NewAccountPick>,

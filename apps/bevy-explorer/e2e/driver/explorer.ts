@@ -1096,12 +1096,15 @@ export class Explorer {
   // --- session ------------------------------------------------------------------------------
 
   /** Sign in with an identity (while the world is held: the lobby, before any realm). `name` and
-   *  `look` apply to a first login only. */
-  async loginIdentity(identity: AuthIdentity | string, options: { name?: string; look?: number; guest?: boolean; defaultOnError?: boolean } = {}): Promise<void> {
+   *  `look` apply to a first login only. `newAccount` says the wallet was just created: the engine
+   *  skips the profile read, and the welcome page's save deploys the profile (over an existing one,
+   *  if the account had one). */
+  async loginIdentity(identity: AuthIdentity | string, options: { name?: string; look?: number; guest?: boolean; newAccount?: boolean; defaultOnError?: boolean } = {}): Promise<void> {
     const payload = typeof identity === 'string' ? identity : encodeIdentity(identity)
     const flags: string[] = []
     if (options.defaultOnError) flags.push('--default-on-error')
     if (options.guest) flags.push('--guest')
+    if (options.newAccount) flags.push('--new-account')
     if (options.name !== undefined) flags.push(`--name ${options.name}`)
     if (options.look !== undefined) flags.push(`--look ${options.look}`)
     await this.run(['/login_identity', payload, ...flags].join(' '))

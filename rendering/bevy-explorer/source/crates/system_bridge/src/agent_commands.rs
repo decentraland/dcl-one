@@ -113,6 +113,12 @@ struct LoginIdentityCommand {
     /// the identity is a guest account
     #[arg(long)]
     guest: bool,
+    /// the wallet was just created and has no profile on the catalyst yet: skip the profile
+    /// lookup and (unless `--look` is set) the curated default-look fetch, leaving the HUD
+    /// welcome page to dress and deploy it. Honoured only while the world is held; for an account
+    /// that has a profile, the welcome page's save overwrites it
+    #[arg(long)]
+    new_account: bool,
     /// the name a first login's new profile takes (alphanumeric, at most 15 characters)
     #[arg(long)]
     name: Option<String>,
@@ -136,6 +142,7 @@ fn login_identity_cmd(
             command.payload.clone(),
             command.default_on_error,
             command.guest,
+            command.new_account,
             pick,
             sx,
         ));

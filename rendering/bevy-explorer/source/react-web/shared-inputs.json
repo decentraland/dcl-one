@@ -13001,7 +13001,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "9b67fc663cf9c2396ea77bb6d7fc2450e290c8595d8931eaaf92027dff46e598"
+      "sha256": "131fb57018040470d4cc3b9346756c18b0b188da7f1453975c672defbbb4b6c0"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -13009,7 +13009,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "1bbc66135c61f9b904ee72a5ae1e96b1cf3b78ec3955f61bbc030902147467ed"
+      "sha256": "08fc0bff4e850f4e3218786600639e4959ed1a8af61f3adc3de7e56ab93f6b1c"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -13865,7 +13865,7 @@
     },
     {
       "path": "library/explorer-core/engine/EngineDriver.ts",
-      "sha256": "9b340ac0b9412483adfecdfa26fa9e149116b5c18564b0ea7729e557268a71cb"
+      "sha256": "4ef407748e6b269aa1da4da09b8e3b756094139ae0104e3cb6c8078b6f3df156"
     },
     {
       "path": "library/explorer-core/engine/avatarEquip.ts",
@@ -13889,7 +13889,7 @@
     },
     {
       "path": "library/explorer-core/engine/bridge.ts",
-      "sha256": "fb493e075bfbcedb4e83c8f4cab7701850be7c0db1634a8644e3395629a23692"
+      "sha256": "dd8a22ebb1afe758403008252745b924a90f77e4fdd929b3c7845ef169924535"
     },
     {
       "path": "library/explorer-core/engine/bridgeChannel.ts",
@@ -13901,11 +13901,11 @@
     },
     {
       "path": "library/explorer-core/engine/driver.ts",
-      "sha256": "b36d9c1e278f2092b2898602b40abef8c6353e3bc1a90af30297e05a9cb04863"
+      "sha256": "ff721e324cd771b28774ce6bb2f11a89d9e20f880981547608a7a199f4243871"
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
-      "sha256": "57584c0c98a8ee4cee0c64c4ae0d62fd11086b962efb2119632c2ca0f3bca9a2"
+      "sha256": "5619e9e79b2fe78f83ae335032ee6faca77c19e51f45ca393fa3892015c31d74"
     },
     {
       "path": "library/explorer-core/engine/featureFlags.ts",
@@ -14485,7 +14485,7 @@
     },
     {
       "path": "library/explorer-core/test/bridgeClient.test.ts",
-      "sha256": "f4c584203d049e36917180a532aaaef6501d80dfe6a82d70224045239564d7d0"
+      "sha256": "b1541f5d2ce4293990cedce4c6d2ad59dacc1008f959932cdaa39be944b57b8c"
     },
     {
       "path": "library/explorer-core/test/cefNativeBridge.test.ts",
@@ -14513,7 +14513,7 @@
     },
     {
       "path": "library/explorer-core/test/engineDriver.test.ts",
-      "sha256": "2f214a17441173c028820fa22b5ee6cb359612884fab84f035cb45b36e53723d"
+      "sha256": "daa993a432660ba369d6fc455091cecb9de2ebcc31adb9c4ad112db3d62a363b"
     },
     {
       "path": "library/explorer-core/test/featureFlags.test.ts",
@@ -17605,7 +17605,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "7458c88dcc5dda2384a28cb38ad5dc2d0508b651b0a16980a1c44aa39e4f9ead"
+      "sha256": "a6dd1270b070a75a01dc98581911c94f3e3b0a740162aba43f5d276cc093feaf"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18621,7 +18621,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
-      "sha256": "05f5a3d76697dd5f764455e66292cd116ba5d5a19df04840df8d19295de4884f"
+      "sha256": "687ffa2d304d498425d16ecd8bc702b8100d8bd3962859f55b1193213bea4aa7"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
@@ -24457,6 +24457,21 @@
     {
       "from": "library/explorer-core/test/engineDriver.test.ts",
       "to": "library/explorer-core/engine/engineRpc.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/engineDriver.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/engineDriver.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/engineDriver.test.ts",
+      "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
     {

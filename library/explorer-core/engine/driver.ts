@@ -34,6 +34,9 @@ export interface LoginDriver {
    *  with it, replacing any earlier guest. Absent where there is no engine to take the identity;
    *  `loginGuest` stays the throwaway guest (?guest=1, scene previews). Returns the accepted address when known. */
   loginPersistentGuest?(pick?: NewAccountPick): Promise<string | void>
+  /** Start creating/resuming the guest identity ahead of `loginPersistentGuest` (e.g. when Play as
+   *  guest is clicked before the engine is ready) so network wallet creation overlaps with boot. */
+  preparePersistentGuest?(): void
   /** Email sign-in, in three steps so a wrong code is told before the lobby: send the code to
    *  `email`; check it, which makes the account's identity where its key is kept (the web shell, or
    *  this page on native) and fails with an EmailLoginError code (features/auth/thirdweb.ts) for a
@@ -53,8 +56,9 @@ export interface LoginDriver {
    *  profile can't be fetched — it OVERWRITES the server-side profile, so only pass it after
    *  a failed attempt, with explicit user consent. `guest` marks a guest account: the
    *  engine reports it as a guest in analytics and refuses its transactions. `pick` names and
-   *  dresses the profile a first login builds. */
-  loginWithIdentity(identity: AuthIdentity, defaultOnError?: boolean, guest?: boolean, pick?: NewAccountPick): Promise<void>
+   *  dresses the profile a first login builds. `newAccount` tells the engine the wallet was just
+   *  created and cannot have a catalyst profile yet. */
+  loginWithIdentity(identity: AuthIdentity, defaultOnError?: boolean, guest?: boolean, pick?: NewAccountPick, newAccount?: boolean): Promise<void>
   /** Reuse the existing login (the "Jump in" button). Each backend logs in the way it
    *  supports: console `/login_identity` for the engine, `loginPrevious` over the bridge.
    *  Returns the accepted address when known. `defaultOnError` as for loginWithIdentity. */

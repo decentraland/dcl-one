@@ -379,39 +379,64 @@ enum LoginProfile {
     /// Built here for an account with none; deployed on entry, or by the welcome page.
     /// `confirmed_new` is false if the profile read failed (`default_on_error`), the check was
     /// skipped (a guest) or the catalyst could not confirm the account has no active entity.
+    /// `welcome_only`: built without the profile read on the caller's word, so only the welcome
+    /// page's save deploys it, whatever becomes of the hold.
     New {
         profile: UserProfile,
         confirmed_new: bool,
+        welcome_only: bool,
     },
 }
 
+impl LoginProfile {
+    /// Whether the profile waits for the welcome page's save. `held`: the world is held now.
+    fn deploy_held(&self, held: bool) -> bool {
+        match self {
+            LoginProfile::Deployed(_) => false,
+            LoginProfile::New { welcome_only, .. } => held || *welcome_only,
+        }
+    }
+}
+
+/// `skip_read`: the caller says the wallet was just created, so the profile is built without
+/// the catalyst read and left to the welcome page (`welcome_only`).
 async fn login_profile(
     root_address: Address,
     ipfs: std::sync::Arc<IpfsIo>,
     default_on_error: bool,
+    skip_read: bool,
     pick: Option<NewAccountPick>,
     confirm_absent: bool,
 ) -> Result<LoginProfile, String> {
-    let absent = match get_profile_with_retry(root_address, ipfs.clone()).await {
-        Ok(Some(profile)) => return Ok(LoginProfile::Deployed(profile)),
-        Ok(None) => true,
-        Err(error) if default_on_error => {
-            warn!("continuing with default profile after fetch failure: {error}");
-            false
+    let absent = if skip_read {
+        // not read, so not confirmed absent either
+        false
+    } else {
+        match get_profile_with_retry(root_address, ipfs.clone()).await {
+            Ok(Some(profile)) => return Ok(LoginProfile::Deployed(profile)),
+            Ok(None) => true,
+            Err(error) if default_on_error => {
+                warn!("continuing with default profile after fetch failure: {error}");
+                false
+            }
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
     };
+    // the welcome page of a login that skipped the read picks its own preset look before it
+    // deploys; any other login still gets a curated default look
+    let fetch_default_look = !skip_read || pick.as_ref().is_some_and(|pick| pick.look.is_some());
     let address = format!("{root_address:#x}");
     let confirmed =
         async { absent && confirm_absent && crate::referral::confirm_new(&address).await };
     let (profile, confirmed_new) = bevy::tasks::futures_lite::future::zip(
-        new_account_profile(root_address, ipfs, pick),
+        new_account_profile(root_address, ipfs, pick, fetch_default_look),
         confirmed,
     )
     .await;
     Ok(LoginProfile::New {
         profile,
         confirmed_new,
+        welcome_only: skip_read,
     })
 }
 
@@ -488,29 +513,35 @@ fn valid_unclaimed_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 15 && name.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// An account without a profile gets a name and one of the curated default looks, so it
-/// doesn't start as every other new account: the pick's when it carries them, else derived
-/// from the address. Falls back to the engine's default look if the catalyst can't provide one.
+/// An account without a profile gets a name and, when `fetch_default_look` is set, one of the
+/// curated default looks, so it doesn't start as every other new account: the pick's when it
+/// carries them, else derived from the address. Falls back to the engine's default look if the
+/// catalyst can't provide one.
 async fn new_account_profile(
     address: Address,
     ipfs: std::sync::Arc<IpfsIo>,
     pick: Option<NewAccountPick>,
+    fetch_default_look: bool,
 ) -> UserProfile {
     let pick = pick.unwrap_or_default();
-    let index = pick
-        .look
-        .filter(|look| (1..=DEFAULT_LOOKS).contains(look))
-        .unwrap_or_else(|| guest_look_index(&address));
-    let look = match get_default_look(ipfs.clone(), index).await {
-        Ok(Some(look)) => Some(look.content.avatar),
-        Ok(None) => {
-            warn!("default look {index} not found");
-            None
+    let look = if fetch_default_look {
+        let index = pick
+            .look
+            .filter(|look| (1..=DEFAULT_LOOKS).contains(look))
+            .unwrap_or_else(|| guest_look_index(&address));
+        match get_default_look(ipfs.clone(), index).await {
+            Ok(Some(look)) => Some(look.content.avatar),
+            Ok(None) => {
+                warn!("default look {index} not found");
+                None
+            }
+            Err(e) => {
+                warn!("default look {index}: {e}");
+                None
+            }
         }
-        Err(e) => {
-            warn!("default look {index}: {e}");
-            None
-        }
+    } else {
+        None
     };
     let mut profile = new_profile(address, &ipfs);
     profile.content.name = pick
@@ -657,7 +688,7 @@ fn process_login_bridge(
             // the account can only change while the world is held (the lobby): once in
             // world, comms and scenes are bound to the wallet that entered
             SystemApi::LoginPrevious(_, sender)
-            | SystemApi::LoginWithIdentity(_, _, _, _, sender)
+            | SystemApi::LoginWithIdentity(_, _, _, _, _, sender)
                 if account_locked(&wallet, &world_hold) =>
             {
                 sender.send(Err(ACCOUNT_LOCKED.to_owned()));
@@ -707,6 +738,7 @@ fn process_login_bridge(
                         root_address,
                         ipfs,
                         default_on_error,
+                        false,
                         None,
                         confirm_absent,
                     )
@@ -774,6 +806,7 @@ fn process_login_bridge(
                         root_address,
                         ipfs,
                         default_on_error,
+                        false,
                         None,
                         confirm_absent,
                     )
@@ -800,6 +833,7 @@ fn process_login_bridge(
                 payload,
                 default_on_error,
                 guest_account,
+                new_account,
                 pick,
                 rpc_result_sender,
             ) => {
@@ -808,6 +842,10 @@ fn process_login_bridge(
                 // from it directly, no auth-server request/poll. Mirrors LoginPrevious.
                 let ipfs = ipfas.ipfs().clone();
                 let confirm_absent = !guest_account;
+                // `--new-account` skips the profile read only while the world is held: the held
+                // world's welcome page deploys the new profile, and entered at once it would
+                // replace a deployed one
+                let skip_read = new_account && world_hold.is_some();
                 *login_task = Some(IoTaskPool::get().spawn_compat(async move {
                     let (root_address, ephemeral_key, auth) = match parse_auth_identity(&payload) {
                         Ok(parts) => parts,
@@ -821,6 +859,7 @@ fn process_login_bridge(
                         root_address,
                         ipfs,
                         default_on_error,
+                        skip_read,
                         pick,
                         confirm_absent,
                     )
@@ -871,14 +910,14 @@ fn process_login_bridge(
                             return Err(());
                         }
                     };
-                    let profile = match login_profile(root_address, ipfs, false, None, false).await
-                    {
-                        Ok(profile) => profile,
-                        Err(e) => {
-                            rpc_result_sender.send(Err(e));
-                            return Err(());
-                        }
-                    };
+                    let profile =
+                        match login_profile(root_address, ipfs, false, false, None, false).await {
+                            Ok(profile) => profile,
+                            Err(e) => {
+                                rpc_result_sender.send(Err(e));
+                                return Err(());
+                            }
+                        };
                     Ok((
                         root_address,
                         EphemeralKey::Local(ephemeral),
@@ -970,19 +1009,23 @@ fn process_login_bridge(
                     guest_account,
                     &avatar_reports,
                 );
+                // held, the host shows its welcome page, which deploys the new profile; one
+                // built without the profile read waits for that page's save even if the hold
+                // went while the login ran
+                let deploy_held = profile.deploy_held(world_hold.is_some());
                 let (mut profile, deployed, confirmed_new) = match profile {
                     LoginProfile::Deployed(profile) => (profile, true, false),
                     LoginProfile::New {
                         profile,
                         confirmed_new,
+                        ..
                     } => (profile, false, confirmed_new),
                 };
                 referral.login_completed(&wallet, guest_account, confirmed_new, &launch_referrer);
                 let resave = mark_account(&mut profile, guest_account);
                 current_profile.profile = Some(profile);
                 current_profile.is_deployed = deployed;
-                // held, the host shows its welcome page, which deploys the new profile
-                current_profile.deploy_held = !deployed && world_hold.is_some();
+                current_profile.deploy_held = deploy_held;
                 current_profile.reset_saves();
                 if deployed && resave {
                     // as any deploying edit: peers hear the saved version number (already marked
@@ -1212,5 +1255,73 @@ mod tests {
             let index = guest_look_index(&address);
             assert!((1..=DEFAULT_LOOKS).contains(&index), "{index}");
         }
+    }
+
+    #[test]
+    fn a_profile_built_without_the_read_is_new_and_waits_for_the_welcome_page() {
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+        let ipfs = std::sync::Arc::new(IpfsIo::new(
+            false,
+            Box::new(MemoryAssetReader {
+                root: Dir::default(),
+            }),
+            None,
+            Default::default(),
+            1,
+            tokio::sync::mpsc::unbounded_channel().0,
+        ));
+        let address = Address::repeat_byte(0x42);
+        let login = |pick| {
+            bevy::tasks::futures_lite::future::block_on(login_profile(
+                address,
+                ipfs.clone(),
+                false,
+                true,
+                pick,
+                true,
+            ))
+            .expect("no profile read, so none fails")
+        };
+
+        let unread = login(None);
+        // the hold that allowed the skip is gone when the login lands: still the page's to deploy
+        assert!(unread.deploy_held(false));
+        assert!(unread.deploy_held(true));
+        let LoginProfile::New {
+            profile,
+            confirmed_new,
+            ..
+        } = unread
+        else {
+            panic!("a profile that was not read is a new one");
+        };
+        assert_eq!(profile.content.eth_address, format!("{address:#x}"));
+        assert_eq!(profile.content.name, guest_name(&address));
+        assert_eq!(
+            profile.content.avatar.wearables,
+            SerializedProfile::default().avatar.wearables
+        );
+        assert!(
+            !confirmed_new,
+            "an account that was not read is not confirmed new"
+        );
+
+        let pick = NewAccountPick {
+            name: Some("NovaPlayer".to_owned()),
+            look: None,
+        };
+        let LoginProfile::New { profile, .. } = login(Some(pick)) else {
+            panic!("a profile that was not read is a new one");
+        };
+        assert_eq!(profile.content.name, "NovaPlayer");
+
+        // a profile the catalyst did not have deploys on entry unless the world is held
+        let read = LoginProfile::New {
+            profile,
+            confirmed_new: true,
+            welcome_only: false,
+        };
+        assert!(!read.deploy_held(false));
+        assert!(read.deploy_held(true));
     }
 }

@@ -714,6 +714,25 @@ pub async fn engine_console_command(command_line: String) -> Result<JsValue, JsV
         .map_err(|e| JsValue::from_str(&e))
 }
 
+/// What the welcome page must show for the signed-in account: the `WelcomeState` as JSON.
+/// Goes straight to `SystemApi::GetWelcome` so the HUD does not wait for the bridge scene.
+#[wasm_bindgen]
+pub async fn engine_get_welcome() -> Result<String, JsValue> {
+    let Some(sender) = CONSOLE_BRIDGE_SENDER.get() else {
+        return Err(JsValue::from_str("engine not initialized"));
+    };
+
+    let (sx, rx) = RpcResultSender::channel();
+    sender
+        .send(SystemApi::GetWelcome(sx))
+        .map_err(|_| JsValue::from_str("engine channel closed"))?;
+
+    let state = rx
+        .await
+        .map_err(|_| JsValue::from_str("welcome response dropped"))?;
+    serde_json::to_string(&state).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
 /// Extract console command metadata from clap and store as JSON for the JS API.
 fn extract_js_api(config: Res<ConsoleConfiguration>, _js: JsThread) {
     let commands: Vec<serde_json::Value> = config

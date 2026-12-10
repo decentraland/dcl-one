@@ -63,13 +63,16 @@ export class BridgeClient implements LoginDriver {
   // console. The mock has no engine console, so it stays a plain guest.
   async loginPersistentGuest(pick?: NewAccountPick): Promise<void> {
     if (!('engine_console_command' in window)) return this.loginGuest()
+    // the guest that signed out, or that an account signed in over, comes back the same
+    const kept = await this.rpc<string | null>('guestSession')
     const identity = await createGuestIdentity({
       login: (sessionId) => this.rpc<GuestWallet>('guestLogin', { sessionId }),
       sign: (token, message) => this.rpc<string>('guestSign', { token, message }),
-      // the guest that signed out, or that an account signed in over, comes back the same
-      keptSessionId: () => this.rpc<string | null>('guestSession')
+      keptSessionId: () => kept
     })
-    await this.command(`/login_identity ${encodeIdentity(identity)} --guest${newAccountFlags(pick)}`)
+    // no kept session: the wallet was made just now
+    const newFlag = kept ? '' : ' --new-account'
+    await this.command(`/login_identity ${encodeIdentity(identity)} --guest${newFlag}${newAccountFlags(pick)}`)
   }
 
   // Native email sign-in: as for the guest, the bridge scene makes the thirdweb calls and this page
@@ -137,6 +140,12 @@ export class BridgeClient implements LoginDriver {
   }
 
   send(msg: PageToScene): void {
+    // On native CEF, the engine's boot shim answers getWelcome directly before the bridge scene
+    // connects (and forwards it once connected), so don't hold it behind the scene handshake.
+    if (msg.kind === 'getWelcome' && 'engine_console_command' in window) {
+      this.ch.sendNow(msg)
+      return
+    }
     this.ch.send(msg)
   }
 
