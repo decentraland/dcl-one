@@ -727,6 +727,24 @@ class CatalystJobTest(unittest.TestCase):
         self.assertIn("needs.wearable-validator.outputs.tested == 'true'", publish)
         self.assertIn("vars.QUAY_WEARABLE_VALIDATOR_REPOSITORY != ''", publish)
 
+    def test_a_main_or_tag_run_flags_an_untested_wearable_validator_image_without_failing(self):
+        flag = self.job('wearable-validator-untested')
+        self.assertTrue(flag.startswith('    needs: wearable-validator\n'), flag[:40])
+        for condition in ('!cancelled()', "github.event_name != 'pull_request'", "github.ref == 'refs/heads/main'",
+                          "startsWith(github.ref, 'refs/tags/v')", "needs.wearable-validator.outputs.tested != 'true'"):
+            self.assertIn(condition, flag)
+        self.assertIn('\n    continue-on-error: true\n', flag)
+        self.assertIn('::warning ', flag)
+        self.assertIn('GITHUB_STEP_SUMMARY', flag)
+        self.assertNotIn('exit 1', flag)
+        self.assertNotIn('wearable-validator', self.job('publish'))
+
+    def test_the_wearable_validator_runs_for_the_files_its_package_reads(self):
+        workflow = self.WORKFLOW.read_text()
+        for event in ('push', 'pull_request'):
+            paths = re.search(rf'(?ms)^  {event}:\n.*?    paths:\n(.*?)(?=^  [a-z_]+:\n)', workflow)[1]
+            self.assertIn("- 'infra/packages/pnpm-fleet.nix'", paths, event)
+
     def test_a_change_to_the_workflow_alone_runs_these_checks(self):
         # Tooling tests runs on changes under tooling/tests; this workflow runs on changes to itself.
         for test in ('CatalystJobTest', 'CatalystWaitTest'):
