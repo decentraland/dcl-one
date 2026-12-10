@@ -20405,11 +20405,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.module.css",
-      "sha256": "0711d2d8c47de26ad2afe15d821b445784e7ebdfe554faf7ab35b38ea4eb4e35"
+      "sha256": "8363ebb0e21bb7e92704f0c54e6af18f65fe20e0142aa88c0c9d8a74c39063fd"
     },
     {
       "path": "library/ui/apps/sites/events/LiveNow.tsx",
-      "sha256": "e1ae8b9bc6ff5b323f50e883989c758f2224c99239496d38f8cf4c5082602ad2"
+      "sha256": "3162dc0893d644967c6241f2b29b130ab6bb8500d4b98c5c23616eb0b0a68cd1"
     },
     {
       "path": "library/ui/apps/sites/events/MyEvents.module.css",
@@ -72479,6 +72479,21 @@
     {
       "from": "library/ui/apps/sites/events/LiveNow.tsx",
       "to": "library/ui/components/PagedRail/PagedRail.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/LiveNow.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/LiveNow.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/LiveNow.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
       "kind": "test:runtime"
     },
     {
