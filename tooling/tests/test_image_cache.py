@@ -646,7 +646,7 @@ class ImageRetentionTest(unittest.TestCase):
         # Only the run that saved it restores it, so a branch's goes too; a closed pull request's goes at once.
         workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
         key = 'key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}'
-        self.assertEqual(workflow.count(key), 2, 'saved by the catalyst job, restored by build')
+        self.assertEqual(workflow.count(key), 3, 'looked up and saved by the catalyst job, restored by build')
         now = datetime.datetime.now(datetime.timezone.utc)
 
         def stamp(hours):
@@ -663,6 +663,8 @@ class ImageRetentionTest(unittest.TestCase):
                          key='profile-images-handoff-catalyst-arm64-48336154550-' + 'a' * 31))
         rows.append(dict(id=10, ref='refs/heads/main', created_at='',
                          key='profile-images-handoff-catalyst-arm64-48336154550-' + 'b' * 32))
+        rows.append(dict(id=11, ref='refs/heads/main', created_at=None,
+                         key='profile-images-handoff-catalyst-arm64-48336154551-' + 'c' * 32))
         self.assertEqual(self.sweep(rows, closed=('94',)), {1, 3, 5, 7, 8})
         self.assertEqual(self.sweep(rows, event='pull_request', number='93'), {3, 4})
 
@@ -710,11 +712,43 @@ class ImageRetentionTest(unittest.TestCase):
 class CatalystJobTest(unittest.TestCase):
     """The profile-images `catalyst` job, an accelerator `build` does not need."""
 
+    WORKFLOW = Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml'
+
+    def job(self, name):
+        job = re.search(rf'(?ms)^  {name}:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)', self.WORKFLOW.read_text())
+        self.assertIsNotNone(job, name)
+        return job[1]
+
+    def steps(self, name):
+        # Each step with an id, by id: its condition and its cache key and restore keys.
+        steps = {}
+        for step in re.split(r'(?m)^      - ', self.job(name))[1:]:
+            fields = dict(re.findall(r'(?m)^ {8,10}(id|if|key|restore-keys): (.+)$', step))
+            if 'id' in fields:
+                steps[fields.pop('id')] = fields
+        return steps
+
     def test_a_failed_catalyst_job_leaves_the_run_to_build(self):
-        workflow = (Path(__file__).parents[2] / '.github/workflows/profile-images-images.yml').read_text()
-        job = re.search(r'(?ms)^  catalyst:\n(.*?)(?=^  [a-z][a-z-]*:\n)', workflow)
-        self.assertIsNotNone(job)
-        self.assertIn('\n    continue-on-error: true\n', job[1])
+        self.assertIn('\n    continue-on-error: true\n', self.job('catalyst'))
+
+    def test_both_jobs_look_up_the_same_entries_under_matching_conditions(self):
+        catalyst, build = self.steps('catalyst'), self.steps('build')
+        for step in ('renderer-cache', 'apis-cache', 'handoff-cache'):
+            for field in ('key', 'restore-keys'):
+                self.assertEqual(catalyst[step].get(field), build[step].get(field), f'{step} {field}')
+        renderer_missed = "steps.renderer-cache.outputs.cache-hit != 'true'"
+        apis_missed = "steps.apis-cache.outputs.cache-matched-key == ''"
+        # The catalyst job compiles only when build will wait for it and look for its hand-over.
+        self.assertEqual(catalyst['apis-cache']['if'], renderer_missed)
+        self.assertEqual(catalyst['handoff-cache']['if'],
+                         f"steps.apis-cache.outcome == 'success' && {apis_missed}")
+        handoff_missed = "steps.handoff-cache.outcome == 'success' && steps.handoff-cache.outputs.cache-hit != 'true'"
+        self.assertEqual(catalyst['compile']['if'], handoff_missed)
+        self.assertEqual(self.job('catalyst').count(f'if: {handoff_missed}'), 2, 'its dependencies and its compile')
+        self.assertIn("if: steps.compile.outcome == 'success'", self.job('catalyst'))
+        waits = re.search(r'(?m)^      - name: Wait for the catalyst job\n        if: (.+)$', self.job('build'))
+        self.assertEqual(waits[1], f'{renderer_missed} && {apis_missed}')
+        self.assertEqual(build['handoff-cache']['if'], f'{renderer_missed} && {apis_missed}')
 
 
 @unittest.skipUnless(shutil.which('jq'), 'the stubbed API answers through jq, as `gh --jq` does')

@@ -139,8 +139,17 @@ jobs:
           lookup-only: true
           key: ${{ steps.cache-keys.outputs.apis-key }}
           restore-keys: ${{ steps.cache-keys.outputs.apis-main-key }}
-      - name: Restore the catalyst's compiled dependencies
+      # A re-run of every job keeps the run id, so attempt 1's hand-over may still be there.
+      - name: Look for this run's hand-over
+        id: handoff-cache
         if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/catalyst-handoff-nix
+          lookup-only: true
+          key: profile-images-handoff-catalyst-arm64-${{ github.run_id }}-${{ steps.cache-keys.outputs.catalyst }}
+      - name: Restore the catalyst's compiled dependencies
+        if: steps.handoff-cache.outcome == 'success' && steps.handoff-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/catalyst-nix
@@ -148,7 +157,7 @@ jobs:
           restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
       - name: Compile the catalyst
         id: compile
-        if: steps.apis-cache.outcome == 'success' && steps.apis-cache.outputs.cache-matched-key == ''
+        if: steps.handoff-cache.outcome == 'success' && steps.handoff-cache.outputs.cache-hit != 'true'
         run: |
           shopt -s nullglob
           narinfo=(.cache/catalyst-nix/*.narinfo)
@@ -300,7 +309,8 @@ jobs:
           path: .cache/catalyst-nix
           key: ${{ steps.cache-keys.outputs.catalyst-key }}
           restore-keys: ${{ steps.cache-keys.outputs.catalyst-main-key }}
-      # The hand-over is unsigned too: this run's own catalyst job saved it.
+      # The hand-over is unsigned too, and trusted as the other entries are: only code running on this
+      # ref writes keys in its scope, and this key names this run and the derivation evaluated here.
       - name: Import the catalyst's cached store paths
         run: |
           shopt -s nullglob
