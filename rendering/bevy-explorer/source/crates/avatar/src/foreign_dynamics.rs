@@ -135,7 +135,7 @@ impl Plugin for PlayerMovementPlugin {
     }
 }
 
-fn add_playback_systems(app: &mut App) {
+pub(crate) fn add_playback_systems(app: &mut App) {
     app.init_resource::<PulseClock>().add_systems(
         Update,
         (

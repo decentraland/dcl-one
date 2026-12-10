@@ -595,13 +595,15 @@ impl PulseDecoder {
         self.handle_at(msg, Instant::now())
     }
 
-    fn handle_at(&mut self, msg: pulse::ServerMessage, now: Instant) -> Vec<PulseEvent> {
+    /// [`Self::handle`] at `now` on the connection's monotonic clock, which schedules any resync
+    /// the message starts, for a caller that keeps its own clock.
+    pub fn handle_at(&mut self, msg: pulse::ServerMessage, now: Instant) -> Vec<PulseEvent> {
         self.handle_received(msg, now, now)
     }
 
     /// [`Self::handle_at`] for a message the transport read at `received_at`, which only the
     /// receipts of its states carry.
-    fn handle_received(
+    pub fn handle_received(
         &mut self,
         msg: pulse::ServerMessage,
         now: Instant,
@@ -1302,7 +1304,7 @@ fn signed_angle(deg: f32) -> f32 {
 /// enable flag is set (matching Unity's `WritePlayerState`). Fields with no Pulse equivalent
 /// (`is_jumping`, `is_emoting`, `scene_driven_animation`) are dropped — animation stays on LiveKit.
 /// `None` outside the parcel grid: the server would refuse the input for good.
-pub(crate) fn from_movement(
+pub fn from_movement(
     movement: &rfc4::Movement,
     grid: &PulseParcelGrid,
 ) -> Option<pulse::PlayerState> {

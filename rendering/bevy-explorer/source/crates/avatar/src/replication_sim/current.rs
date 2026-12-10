@@ -1,0 +1,189 @@
+//! The client's own receive path behind [`Receiver`]: the position and animation events
+//! `global_crdt` makes of what arrives, the snapshot-interpolation playback of `foreign_dynamics`
+//! (ingest, scene animation, playhead, sample, write) and the clip selection of `animate`, in a
+//! Bevy app of their own, one update a frame. Its real clock is the rig's virtual clock, and each
+//! Pulse state's receipt is read at its arrival on that clock.
+
+use std::time::Duration;
+
+use alloy_core::primitives::Address;
+use bevy::{platform::time::Instant, prelude::*, time::TimeUpdateStrategy};
+use common::structs::{EmoteLifecycleEvent, ForeignAvatar, PrimaryUser};
+use comms::global_crdt::{
+    position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent, RemoteAnimState,
+};
+use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
+
+use super::{source::LANDING_TAIL, Arrival, Clip, Receiver, RemotePose};
+use crate::{
+    animate::{animate, ActiveEmote},
+    foreign_dynamics::add_playback_systems,
+};
+
+/// What arrived since the last frame, for the transport stand-in to raise as events.
+#[derive(Resource)]
+struct Inbox {
+    avatar: Entity,
+    sender: Address,
+    /// The instant the rig's clock reads zero at: the real clock's first update.
+    clock: Instant,
+    /// What arrived, each with its arrival on the rig's clock.
+    arrivals: Vec<(f64, Arrival)>,
+    anim_state: RemoteAnimState,
+}
+
+/// Raise the events `global_crdt::process_transport_updates` raises for what arrived, stamped
+/// with this frame's time as it stamps them; a Pulse state's receipt is read at its arrival, as
+/// the transport reads it.
+fn deliver(
+    mut inbox: ResMut<Inbox>,
+    time: Res<Time>,
+    mut positions: EventWriter<PlayerPositionEvent>,
+    mut anims: EventWriter<PlayerSceneAnimEvent>,
+) {
+    let now = time.elapsed_secs_f64();
+    let Inbox {
+        avatar,
+        sender,
+        clock,
+        arrivals,
+        anim_state,
+    } = &mut *inbox;
+    for (at, arrival) in arrivals.drain(..) {
+        match arrival {
+            Arrival::Movement {
+                movement,
+                timestamp,
+                teleport,
+                mut receipt,
+            } => {
+                receipt.received_at = *clock + Duration::from_secs_f64(at);
+                positions.write(position_event(
+                    &movement,
+                    *avatar,
+                    now,
+                    timestamp,
+                    teleport,
+                    Some(receipt),
+                ));
+            }
+            Arrival::SceneAnim(anim) => {
+                if let Some(event) = scene_anim_event(anim_state, *avatar, *sender, anim, now) {
+                    anims.write(event);
+                }
+            }
+        }
+    }
+}
+
+/// Stand-in for the clip player's end of a clip: the velocity fallback keeps the jump clip, no
+/// longer looping, on a landed avatar until it ends.
+fn end_landing(
+    mut avatars: Query<&mut ActiveEmote>,
+    time: Res<Time>,
+    mut since: Local<Option<f64>>,
+) {
+    let now = time.elapsed_secs_f64();
+    for mut emote in &mut avatars {
+        let landing = !emote.repeat && Clip::of_urn(&emote.urn) == Some(Clip::Air);
+        if !landing {
+            *since = None;
+            continue;
+        }
+        let started = *since.get_or_insert(now);
+        if now - started >= LANDING_TAIL {
+            emote.finished = true;
+        }
+    }
+}
+
+pub struct CurrentReceiver {
+    app: App,
+    avatar: Entity,
+    clock: Instant,
+    placed: bool,
+}
+
+impl CurrentReceiver {
+    /// The receive path for the player of wallet `sender`.
+    pub fn new(sender: Address) -> Self {
+        let clock = Instant::now();
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualInstant(clock))
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .add_event::<PlayerPositionEvent>()
+            .add_event::<PlayerSceneAnimEvent>()
+            .add_event::<EmoteLifecycleEvent>()
+            // the transport's events before the playback, the clip selection after it, as in
+            // production (`process_transport_updates`, then `foreign_dynamics`, then `animate`
+            // in `SceneSets::PostLoop`)
+            .add_systems(PreUpdate, deliver)
+            .add_systems(PostUpdate, (animate, end_landing).chain());
+        add_playback_systems(&mut app);
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(Duration::from_secs(10));
+        // the observer's own player, whose jump `animate` takes for every avatar's
+        app.world_mut().spawn(PrimaryUser::default());
+        let avatar = app
+            .world_mut()
+            .spawn((
+                ForeignAvatar,
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+        app.insert_resource(Inbox {
+            avatar,
+            sender,
+            clock,
+            arrivals: Vec::new(),
+            anim_state: RemoteAnimState::default(),
+        });
+        // the first update sets the real clock's zero at `clock`
+        app.update();
+        Self {
+            app,
+            avatar,
+            clock,
+            placed: false,
+        }
+    }
+}
+
+impl Receiver for CurrentReceiver {
+    fn receive(&mut self, at: f64, arrival: Arrival) {
+        self.placed |= matches!(arrival, Arrival::Movement { .. });
+        self.app
+            .world_mut()
+            .resource_mut::<Inbox>()
+            .arrivals
+            .push((at, arrival));
+    }
+
+    fn frame(&mut self, now: f64) -> Option<RemotePose> {
+        self.app.insert_resource(TimeUpdateStrategy::ManualInstant(
+            self.clock + Duration::from_secs_f64(now),
+        ));
+        self.app.update();
+        if !self.placed {
+            return None;
+        }
+        let world = self.app.world();
+        let transform = world.get::<Transform>(self.avatar)?;
+        let anim = world.get::<ActiveEmote>(self.avatar).map(|emote| {
+            (
+                Clip::of_urn(&emote.urn).unwrap_or(Clip::Other),
+                emote.transition_seconds(),
+            )
+        });
+        Some(RemotePose {
+            pos: transform.translation,
+            yaw: transform.rotation.to_euler(EulerRot::YXZ).0,
+            anim,
+        })
+    }
+}
