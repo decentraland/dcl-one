@@ -49,21 +49,26 @@ impl Plugin for DynamicNametagPlugin {
     }
 }
 
-/// Visibility of the nametags; the nametags key flips it, in the world and in photo mode.
+/// Visibility of the nametags; the nametags key flips it, and the value stays until the next
+/// flip.
 #[derive(Resource)]
 pub struct NametagsVisible(pub bool);
 
-/// The nametags key in the world. It is read at the scenes' level, so a key typed into a text
-/// field, or pressed under a HUD page, popup or the lobby, flips nothing. Photo mode reads the
-/// key itself and puts back the visibility it opened with, so the key is left to it there.
+/// The nametags key, whose only reader this is. In the world it is read at the scenes' level, so
+/// a key typed into a text field, or pressed under a HUD page, popup or the lobby, flips nothing.
+/// In photo mode the HUD holds every input at its own level for the overlay, so the key is read
+/// at that level there.
 fn toggle_nametags_on_key(
     input_manager: InputManager,
     photo_mode: Query<(), (With<PrimaryCamera>, With<PhotoMode>)>,
     mut visible: ResMut<NametagsVisible>,
 ) {
-    if photo_mode.is_empty()
-        && input_manager.just_down(SystemAction::HideNames, InputPriority::Scene)
-    {
+    let level = if photo_mode.is_empty() {
+        InputPriority::Scene
+    } else {
+        InputPriority::Ui
+    };
+    if input_manager.just_down(SystemAction::HideNames, level) {
         visible.0 = !visible.0;
     }
 }
@@ -317,15 +322,42 @@ mod tests {
     }
 
     #[test]
-    fn photo_mode_keeps_the_nametags_key_to_itself() {
+    fn photo_mode_reads_the_nametags_key_under_the_hold_of_its_overlay() {
         let mut app = key_app();
         let camera = app
             .world_mut()
             .spawn((PrimaryCamera::default(), PhotoMode))
             .id();
-        assert!(tap(&mut app, KeyCode::KeyN));
-        app.world_mut().entity_mut(camera).remove::<PhotoMode>();
+        // opened with nothing holding the input, as from the console: one flip for a press
         assert!(!tap(&mut app, KeyCode::KeyN));
+        assert!(tap(&mut app, KeyCode::KeyN));
+
+        // the overlay's hold leaves the key working
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::All, InputPriority::Ui);
+        assert!(!tap(&mut app, KeyCode::KeyN));
+
+        // closing photo mode keeps what the key left, and a hold that outlasts it blocks the key
+        // as a page's does
+        app.world_mut().entity_mut(camera).remove::<PhotoMode>();
+        app.update();
+        assert!(!app.world().resource::<NametagsVisible>().0);
+        assert!(!tap(&mut app, KeyCode::KeyN));
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .release(InputType::All, InputPriority::Ui);
+        assert!(tap(&mut app, KeyCode::KeyN));
+    }
+
+    #[test]
+    fn a_key_typed_into_a_field_in_photo_mode_flips_nothing() {
+        let mut app = key_app();
+        app.world_mut().spawn((PrimaryCamera::default(), PhotoMode));
+        app.world_mut()
+            .resource_mut::<InputPriorities>()
+            .reserve(InputType::Keyboard, InputPriority::UiText);
+        assert!(tap(&mut app, KeyCode::KeyN));
     }
 
     #[test]
