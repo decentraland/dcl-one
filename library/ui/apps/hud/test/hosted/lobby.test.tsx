@@ -12,6 +12,7 @@ import type { QueryStatus } from '../../features/events/eventsStore'
 import { eventAt } from './eventFixtures'
 import { fetchCrowd, fetchLandingPlace, fetchRecents, fetchWhereabouts, type FriendWhere, type LobbyPlace } from '@explorer-core/features/lobby/lobbyApi'
 import { checkRealm } from '@explorer-core/lib/realmCheck'
+import { clearPlacesCache } from '@explorer-core/features/places/placesApi'
 import { getPref, PREF, setPref } from '@explorer-core/lib/prefs'
 import * as analytics from '@explorer-core/lib/analytics'
 import { receiveProfile, resetProfileStore, setProfileRequester } from '../../features/session/profileStore'
@@ -22,11 +23,17 @@ import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { openCommunityModal } from '../../features/communities/CommunityModal'
 import { ConnectedFriends, FriendCard } from '../../features/lobby/LobbyCards'
 import cardStyles from '../../features/lobby/LobbyCards.module.css'
-import menuStyles from '../../features/lobby/LobbyProfileMenu.module.css'
+import { openPassport } from '../../features/profile/Passport'
 import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
 
 // Where the Shop pill goes is whereShopOpens' to decide (its own test covers the host and `?mock=1`): here it answers as told.
 vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
+
+// The passport is its own page: here only where the profile menu opens it is looked at.
+vi.mock('../../features/profile/Passport', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../features/profile/Passport')>()
+  return { ...actual, openPassport: vi.fn(actual.openPassport) }
+})
 
 vi.mock('../../features/communities/CommunityModal', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../features/communities/CommunityModal')>()),
@@ -95,7 +102,7 @@ describe('lobby controls', () => {
     vi.mocked(shopInWorld).mockReturnValue(true)
     render(lobby(session))
     fireEvent.click(screen.getByRole('button', { name: 'Shop' }))
-    expect(session.shop.toggle).toHaveBeenCalledOnce()
+    expect(session.shop.toggle).toHaveBeenCalledExactlyOnceWith('lobby')
     expect(openWebShop).toHaveBeenCalledOnce()
   })
 
@@ -199,11 +206,38 @@ describe('lobby controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Plaza' }))
     expect(track).toHaveBeenCalledWith('place_card_clicked', expect.objectContaining({ place_id: 'p', from_section: 'recent', source: 'lobby' }))
     const detail = within(screen.getByRole('dialog', { name: 'Plaza' }))
-    expect(detail.getByRole('tooltip')).toHaveTextContent('Sunset Set')
+    fireEvent.mouseEnter(detail.getByLabelText('Live: Sunset Set'))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Sunset Set')
     fireEvent.click(detail.getByRole('button', { name: 'Jump in to Plaza' }))
     expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 3, y: 4 })
     expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining({ place_id: 'p', from_section: 'recent' }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('distinguishes the compact Places Recent pill from the lobby recent rail', async () => {
+    const track = vi.spyOn(analytics, 'track')
+    const place = {
+      id: 'public', title: 'Public Plaza', description: '', image: 'https://example.invalid/plaza.png',
+      positions: ['3,4'], base_position: '3,4', owner: null, contact_name: 'Creator'
+    }
+    const session = { ...fakeSession(), phase: 'lobby' as const }
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ ok: true, total: 1, data: [place] })))
+    clearPlacesCache()
+    try {
+      render(lobbyWithPopups(session))
+      fireEvent.click(screen.getByRole('button', { name: 'Places' }))
+      const browser = within(await screen.findByRole('dialog', { name: 'Places' }))
+      fireEvent.click(browser.getByRole('tab', { name: 'Recent' }))
+      fireEvent.click(await browser.findByRole('button', { name: 'Public Plaza' }))
+      const detail = within(await screen.findByRole('dialog', { name: 'Public Plaza' }))
+      fireEvent.click(detail.getByRole('button', { name: 'Jump in to Public Plaza' }))
+
+      const origin = { place_id: 'public', source: 'lobby', from_section: 'places_recent', is_startup: true }
+      expect(track).toHaveBeenCalledWith('place_card_clicked', expect.objectContaining(origin))
+      expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining(origin))
+    } finally {
+      clearPlacesCache()
+    }
   })
 
   it('keeps the detail open and reports no jump when the pick is refused (a sign-in finishing)', async () => {
@@ -392,6 +426,22 @@ describe('lobby widgets', () => {
     await waitFor(() => expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'parcel', x: 4, y: 5 }))
   })
 
+  it('reports the lobby jump without a parcel when only a friend’s World is known', async () => {
+    const session = fakeSession()
+    session.friends.loading = false
+    session.friends.list = [{ address: '0xf1', name: 'Mojito', status: 'online' }]
+    vi.mocked(fetchWhereabouts).mockResolvedValue(new Map([['0xf1', { kind: 'world', world: 'mojito.dcl.eth', parcel: null }]]))
+    const from = analytics.pending().length
+    render(lobby(session))
+    fireEvent.click(await screen.findByRole('button', { name: 'Join Mojito' }))
+
+    await waitFor(() => expect(session.pickDestination).toHaveBeenCalledWith({ kind: 'world', realm: 'mojito.dcl.eth' }))
+    const jumps = analytics.pending().slice(from).filter((event) => event.event === 'jump_to_friend_clicked')
+    expect(jumps.map((event) => event.properties)).toEqual([
+      { source: 'lobby', is_startup: true, receiver_id: '0xf1', session_id: analytics.sessionId() }
+    ])
+  })
+
   it('lists live and upcoming events and marks one interested', async () => {
     const session = fakeSession()
     const soon = new Date(Date.now() + 40 * 60_000)
@@ -485,6 +535,7 @@ describe('lobby widgets', () => {
   })
 
   it('opens one section at a time from the top bar, and closes it', () => {
+    const track = vi.spyOn(analytics, 'track')
     const session = fakeSession()
     render(lobbyWithPopups(session))
     const bar = within(screen.getByRole('navigation', { name: 'Lobby' }))
@@ -493,10 +544,12 @@ describe('lobby widgets', () => {
     expect(session.map.toggle).not.toHaveBeenCalled()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'Close Map' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(bar.getByRole('button', { name: 'Events' }))
     expect(screen.getByRole('dialog', { name: 'Events' })).toBeInTheDocument()
+    expect(track.mock.calls.filter(([name]) => name === 'events_section_opened')).toHaveLength(1)
   })
 
   it('hands over to the full page when it opens under the modal', () => {
@@ -931,6 +984,44 @@ describe('lobby profile menu and visit', () => {
     expect(session.logout).not.toHaveBeenCalled()
   })
 
+  it('focuses Profile as it opens, and opens your own passport on its badges from Badges', () => {
+    const session = fakeSession()
+    session.profile.data = { address: '0xme', name: 'Tester', hasClaimedName: true, isGuest: false }
+    render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Profile' })).toHaveFocus()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Badges' }))
+    expect(vi.mocked(openPassport)).toHaveBeenCalledWith('0xme', 'badges')
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('leaves Badges out until the profile has loaded', () => {
+    const session = fakeSession()
+    session.profile.data = null
+    render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: /guest/i, expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Profile' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: 'Badges' })).toBeNull()
+  })
+
+  it('offers INVITE FRIENDS to a signed-in wallet and not to a guest', () => {
+    const wallet = '0x10e7f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6ca7a92'
+    const session = fakeSession()
+    session.profile.data = { address: wallet, name: 'Tester', hasClaimedName: false, isGuest: false }
+    const { unmount } = render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    const menu = screen.getByRole('menu', { name: 'Profile menu' })
+    expect(within(menu).getByRole('menuitem', { name: 'Invite Friends' })).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Copy wallet address' })).toHaveTextContent('0x10e...a7a92')
+    unmount()
+    session.profile.data = { address: wallet, name: 'Tester', hasClaimedName: false, isGuest: true }
+    render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Tester', expanded: false }))
+    expect(within(screen.getByRole('menu', { name: 'Profile menu' })).queryByRole('menuitem', { name: 'Invite Friends' })).toBeNull()
+  })
+
   it('closes the menu on Cancel (the key or a gamepad button) and leaves the lobby up', () => {
     render(lobby(fakeSession()))
     fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
@@ -1034,7 +1125,7 @@ describe('lobby profile pictures', () => {
     expect(picture).toHaveTextContent('?')
   })
 
-  it("shows the player's initial in the top bar and the profile menu, and keeps the button's name", () => {
+  it("shows the player's initial in the top bar and keeps the button's name", () => {
     const session = fakeSession()
     session.profile.data = { address: '0xme', name: 'Tester', picture: 'https://faces/lobby-me.png', hasClaimedName: true, nameColor: { r: 0, g: 1, b: 0 }, isGuest: false }
     render(lobby(session))
@@ -1043,12 +1134,6 @@ describe('lobby profile pictures', () => {
     fireEvent.error(pictureOf(bar)!)
     expect(bar).toHaveTextContent('T')
     expect(screen.getByRole('button', { name: 'Tester', expanded: false })).toBe(button)
-    fireEvent.click(button)
-    const menu = screen.getByRole('menu', { name: 'Profile menu' })
-    const inMenu = menu.querySelector(`.${menuStyles.picture}`) as HTMLElement
-    expect(pictureOf(inMenu)).toBeNull()
-    expect(inMenu).toHaveTextContent('T')
-    expect(inMenu.style.background).toBe('rgb(0, 255, 0)')
   })
 
   it('puts the picture back once a retry loads it', () => {

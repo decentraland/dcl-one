@@ -363,13 +363,20 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
             false,
         )),
         map: map::MapState::new(),
-        ab_cdn: ab_cdn::Cache::new(tmp.0.join("ab-cdn"), u64::MAX).unwrap(),
+        ab_cdn: std::sync::Arc::new(
+            ab_cdn::Cache::new(
+                tmp.0.join("ab-cdn"),
+                u64::MAX,
+                None,
+                crate::publication::MemoryLedger::shared(),
+            )
+            .unwrap(),
+        ),
         satellite: satellite::SatelliteState::new(1 << 20, 64),
         world_manifest: world_manifest::WorldManifestState::default(),
         posters: posters::PosterState::default(),
         opensea: opensea::Runtime::default(),
         runtime_config: runtime_config::RuntimeConfigState::default(),
-        onboarding: Arc::new(onboarding::OnboardingState::new(pool)),
         registry_denylist: Default::default(),
         eip1654: std::sync::OnceLock::new(),
         contract_checks: Default::default(),
@@ -531,11 +538,11 @@ async fn every_replica_reloads_the_shared_denylist() {
     let wallet = "0x00000000000000000000000000000000000000fe";
     assert!(!replica.state.denylist.contains(wallet));
     let jobs = Jobs::new();
-    denylist::spawn_reload(
+    projection_reload::spawn(
         &replica.state,
         &jobs,
         std::time::Duration::from_millis(20),
-        denylist::RELOAD_TIMEOUT,
+        projection_reload::RELOAD_TIMEOUT,
     );
     denylist::set_local(&db.pool, wallet, true).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -657,7 +664,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     let started = tokio::time::Instant::now();
     // Observe the SQL lock wait before the reload pass times out.
     let timeout = Duration::from_secs(3);
-    denylist::spawn_reload(&replica.state, &jobs, Duration::from_millis(100), timeout);
+    projection_reload::spawn(&replica.state, &jobs, Duration::from_millis(100), timeout);
     tokio::time::timeout(timeout - Duration::from_millis(500), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
@@ -676,22 +683,28 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     })
     .await
     .expect("the real snapshot query must reach PostgreSQL and wait for the table lock");
-    assert_eq!(jobs.report()[0].passes, 0);
+    let report = || {
+        jobs.report()
+            .into_iter()
+            .find(|job| job.name == "explorer-denylist-reload")
+            .unwrap()
+    };
+    assert_eq!(report().passes, 0);
 
     tokio::time::timeout_at(started + timeout + Duration::from_secs(3), async {
-        while jobs.report()[0].passes == 0 {
+        while report().passes == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("the reload deadline must finish a pass despite the SQL lock");
     assert!(started.elapsed() >= timeout);
-    let failed = &jobs.report()[0];
+    let failed = &report();
     assert!(
         failed
             .last_error
             .as_deref()
-            .is_some_and(|error| { error.contains("denylist snapshot reload timed out") }),
+            .is_some_and(|error| { error.contains("Explorer projection reload timed out") }),
         "expected the reload deadline, not a PostgreSQL/pool failure: {failed:?}"
     );
     assert!(Arc::ptr_eq(&previous, &replica.state.denylist.list()));
@@ -704,7 +717,7 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
     blocker.rollback().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let report = &jobs.report()[0];
+            let report = &report();
             if report.passes >= 2
                 && report
                     .progress
@@ -727,9 +740,9 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
 }
 
 #[test]
-fn production_denylist_reload_has_five_second_interval_and_budget() {
-    assert_eq!(denylist::RELOAD_INTERVAL, Duration::from_secs(5));
-    assert_eq!(denylist::RELOAD_TIMEOUT, Duration::from_secs(5));
+fn production_projection_reload_has_five_second_interval_and_budget() {
+    assert_eq!(projection_reload::RELOAD_INTERVAL, Duration::from_secs(5));
+    assert_eq!(projection_reload::RELOAD_TIMEOUT, Duration::from_secs(5));
 }
 
 async fn job_ctx() -> (Jobs, crate::jobs::JobContext) {
@@ -790,6 +803,115 @@ fn sources_must_be_public_and_not_this_node() {
     );
 }
 
+/// A refused source is named by its variable, scheme and host: the userinfo,
+/// path and query of a hosted source may hold a token.
+#[test]
+fn a_startup_refusal_names_no_userinfo_path_or_query() {
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.allow_private_sources = false;
+    settings.public_url = "https://gateway.example.org".into();
+    let refused = |s: &Settings, variable: &str, shown: Option<&str>| {
+        let err = s.validate().unwrap_err();
+        for text in [format!("{err:#}"), format!("{err:?}")] {
+            assert!(text.contains(variable), "{text}");
+            if let Some(shown) = shown {
+                assert!(text.contains(shown), "{text}");
+            }
+            for secret in ["user-example", "pw-example", "path-token", "query-token"] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+        }
+    };
+    let tail = "path-token/x?key=query-token";
+    // The SSRF guard, another scheme, this node's own host, no URL at all.
+    for (url, shown) in [
+        (
+            format!("https://user-example:pw-example@10.0.0.5/{tail}"),
+            Some("(https://10.0.0.5)"),
+        ),
+        (
+            format!("ftp://user-example:pw-example@cdn.example.com/{tail}"),
+            Some("(ftp://cdn.example.com)"),
+        ),
+        (
+            format!("https://user-example:pw-example@gateway.example.org/{tail}"),
+            Some("(https://gateway.example.org)"),
+        ),
+        (format!("user-example:pw-example@/{tail} x"), None),
+    ] {
+        let mut s = settings.clone();
+        s.sources.ab_cdn = url.clone();
+        refused(&s, "ABGEN_UPSTREAM_AB_CDN", shown);
+        let mut s = settings.clone();
+        s.ab_cdn_results = url;
+        refused(&s, "ABGEN_RESULT_CDN", shown);
+    }
+    // The Registry's own rule refuses credentials and a query.
+    let mut s = settings.clone();
+    s.sources.registry = format!("https://user-example:pw-example@registry.example.com/{tail}");
+    refused(
+        &s,
+        "EXPLORER_REGISTRY_SOURCE_URL",
+        Some("(https://registry.example.com)"),
+    );
+}
+
+/// A loopback `ABGEN_UPSTREAM_AB_CDN` with the loopback allowance asked for.
+fn loopback_asked() -> Settings {
+    let mut settings = Settings::for_tests(Sources {
+        ab_cdn: "http://127.0.0.1:5210".into(),
+        ..Sources::defaults()
+    });
+    settings.allow_private_sources = false;
+    settings.own_hosts = vec!["127.0.0.1".into()];
+    settings.loopback_upstreams = true;
+    settings
+}
+
+/// Without `test-support` (this crate's own tests) the allowance admits
+/// nothing: a loopback upstream is refused at startup and per request, and
+/// asking for it refuses startup.
+#[cfg(not(feature = "test-support"))]
+#[test]
+fn a_build_without_test_support_refuses_a_loopback_upstream() {
+    let settings = loopback_asked();
+    let err = settings.validate().unwrap_err().to_string();
+    assert!(err.contains("ABGEN_UPSTREAM_AB_CDN"), "{err}");
+    assert!(settings.guarded_url("http://127.0.0.1:5210/x").is_err());
+    let err = loopback_upstreams_from(Some("true".as_ref()))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no loopback allowance"), "{err}");
+    for off in [None, Some(""), Some("false")] {
+        assert!(!loopback_upstreams_from(off.map(AsRef::as_ref)).unwrap());
+    }
+}
+
+/// With `test-support` the allowance is off unless asked for; asked for, it
+/// admits loopback addresses alone (no name), on this node's own address too.
+#[cfg(feature = "test-support")]
+#[test]
+fn the_loopback_allowance_is_opt_in_and_literal_only() {
+    let mut settings = loopback_asked();
+    settings
+        .validate()
+        .expect("asked for, a loopback upstream validates");
+    assert!(settings.guarded_url("http://[::1]:9/x").is_ok());
+    // The URL parser writes `127.1` as `127.0.0.1`: still the loopback.
+    assert!(settings.guarded_url("http://127.1/x").is_ok());
+    for refused in [
+        "http://localhost:9/x",
+        "http://10.0.0.1/x",
+        "http://169.254.169.254/x",
+    ] {
+        assert!(settings.guarded_url(refused).is_err(), "{refused}");
+    }
+    settings.loopback_upstreams = false;
+    assert!(settings.validate().is_err(), "off by default");
+    assert!(!loopback_upstreams_from(None).unwrap());
+    assert!(loopback_upstreams_from(Some("yes".as_ref())).is_err());
+}
+
 #[test]
 fn sources_from_env_strip_trailing_slashes() {
     let d = Sources::defaults();
@@ -819,6 +941,7 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         String::from_utf8(body).unwrap(),
         "bundle:bafkreidnionrlsubg63yjdeadaeyk3m5p6gofewq6kfqsju42kfx5cniwu/scene.json"
     );
+    node.state.ab_cdn.landed().await;
     let (status, headers, body) = call(&app, "GET", path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["x-ab-cdn-source"], "store");
@@ -834,6 +957,8 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         node.state
             .ab_cdn
             .store
+            .as_ref()
+            .unwrap()
             .path("v49/bafkreidnionrlsubg63yjdeadaeyk3m5p6gofewq6kfqsju42kfx5cniwu/scene.json")
             .unwrap()
             .exists()
@@ -851,6 +976,7 @@ async fn ab_cdn_reads_through_once_and_serves_the_cached_object_after() {
         1,
         "the assets/ segment is the CDN's layout and stays in the upstream path"
     );
+    node.state.ab_cdn.landed().await;
 
     let (status, _, _) = call(&app, "GET", "/ab-cdn/LOD/0/bafk_missing_mac", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1623,7 +1749,7 @@ async fn denylist_refresh_reaches_every_replica_without_mirrors_or_fleet_jobs() 
         // with normal time so no query budget can auto-expire in paused time.
         tokio::task::yield_now().await;
         tokio::time::pause();
-        tokio::time::advance(denylist::RELOAD_INTERVAL + Duration::from_millis(1)).await;
+        tokio::time::advance(projection_reload::RELOAD_INTERVAL + Duration::from_millis(1)).await;
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -2011,6 +2137,166 @@ async fn dapps_flags_refresh_preserves_the_audience_and_last_good_document() {
             "a stored document is sourced after a restart"
         );
     }
+    task.abort();
+    db.teardown().await;
+}
+
+/// A leased fetch that lost its lease stores nothing: the fence check refuses
+/// the transaction and the row stays as the new holder left it.
+#[tokio::test]
+async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases
+        .try_acquire("social-dapps-flags")
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = held.fence().clone();
+    let stored = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (Value, chrono::NaiveDateTime)>(
+            "SELECT document, fetched_at FROM explore_api.feature_flags WHERE app = 'dapps'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+
+    let current = json!({"flags": {"dapps-a": true}, "variants": {}});
+    feature_flags::store_fenced(&db.pool, "dapps", &current, None, Some(&fence))
+        .await
+        .unwrap();
+    let before = stored(db.pool.clone()).await;
+    assert_eq!(before.0, current, "the holder stores");
+
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let stale = json!({"flags": {"dapps-a": false}, "variants": {}});
+    let refused = feature_flags::store_fenced(&db.pool, "dapps", &stale, None, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced),
+        "{refused:#}"
+    );
+    assert_eq!(
+        stored(db.pool.clone()).await,
+        before,
+        "the row is unchanged"
+    );
+
+    held.release().await;
+    db.teardown().await;
+}
+
+/// The fetch a process makes at its start: none while the stored document is
+/// fresh, and what it fetched is not stored over a document another process
+/// stored after this one read the row.
+#[tokio::test]
+async fn a_start_fetch_keeps_a_fresh_document_and_one_stored_meanwhile() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let server = Router::new().route(
+        "/dapps.json",
+        get(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { Json(json!({"flags": {"dapps-a": true}, "variants": {}})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(axum::serve(listener, server).into_future());
+    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
+    let url = format!("http://{addr}/dapps.json");
+    let snapshot = feature_flags::Snapshot::empty();
+    let hour = Duration::from_secs(3600);
+    let start = || {
+        feature_flags::refresh_app_at_start(
+            &node.state,
+            &snapshot,
+            "dapps",
+            &url,
+            "https://social.example.invalid",
+            Duration::from_secs(1),
+            hour,
+        )
+    };
+    let made = || fetches.load(std::sync::atomic::Ordering::SeqCst);
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "no document is stored: the process fetches");
+    assert!(snapshot.enabled("dapps", "a"));
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "a fresh stored document is not fetched again");
+
+    sqlx::query(
+        "UPDATE explore_api.feature_flags SET fetched_at = fetched_at - interval '2 hours'
+         WHERE app = 'dapps'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    start().await.unwrap();
+    assert_eq!(made(), 2, "an old stored document is fetched again");
+
+    // The row as a slow start fetch read it, replaced before that fetch stores.
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    let newer = json!({"flags": {"dapps-a": false}, "variants": {}});
+    sqlx::query(
+        "UPDATE explore_api.feature_flags
+         SET document = $1, fetched_at = fetched_at + interval '1 second' WHERE app = 'dapps'",
+    )
+    .bind(&newer)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let older = json!({"flags": {"dapps-a": true}, "variants": {}});
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "the document stored meanwhile stays"
+    );
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, None)
+            .await
+            .unwrap(),
+        "a process that read no row does not replace one inserted meanwhile"
+    );
+    feature_flags::reload(&snapshot, &db.pool, "dapps")
+        .await
+        .unwrap();
+    assert!(!snapshot.enabled("dapps", "a"));
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    assert!(
+        feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "an unchanged row is replaced"
+    );
+
     task.abort();
     db.teardown().await;
 }
@@ -2857,7 +3143,7 @@ async fn map_grid_revisions_follow_the_stored_row_not_the_process() {
     let slow = map::fetch_stored(&db.pool).await.unwrap().unwrap();
     assert!(map::reload_if_newer(&a.state).await.unwrap());
     assert_eq!(a.state.map.last_updated_at(), y.last_updated_at);
-    let stale = map::Grid::from_tiles(x.tiles.clone(), x.last_updated_at, x.fetched_at);
+    let stale = map::Grid::from_tiles(x.tiles.to_hash_map(), x.last_updated_at, x.fetched_at);
     assert!(
         !a.state.map.install_newer(stale),
         "an older revision is refused"
@@ -3365,12 +3651,13 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     let second = node.state.map.last_updated_at();
     assert!(second > first);
 
-    // A LAND transfer the index has published: a pass.
+    // A LAND transfer the index walks, folds and publishes past the block
+    // the last pass read at (100): a pass, which reads that token again.
     let new_owner = format!("0x{}", "c".repeat(40));
     let token = map::meta::encode_land_token_id(10, 14);
     sqlx::query(
         "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
-         VALUES (99, 0, 1700000500, $1, 'transfer', $2::numeric, $3)",
+         VALUES (101, 0, 1700000500, $1, 'transfer', $2::numeric, $3)",
     )
     .bind(&settings.land_registry)
     .bind(&token)
@@ -3378,10 +3665,15 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     .execute(&db.pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE land_authz.token_right SET owner = $3, updated_block = 99 WHERE token_address = $1 AND token_id = $2::numeric")
+    sqlx::query("UPDATE land_authz.token_right SET owner = $3, updated_block = 101, updated_log = 0 WHERE token_address = $1 AND token_id = $2::numeric")
         .bind(&settings.land_registry)
         .bind(&token)
         .bind(&new_owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
         .execute(&db.pool)
         .await
         .unwrap();
@@ -3542,6 +3834,513 @@ async fn a_land_rewrite_to_the_same_positions_moves_the_marks() {
         (&a[..1], &a[2..]),
         "only the rewrite count tells: the newest positions are the same"
     );
+    db.teardown().await;
+}
+
+/// A small deterministic generator for the history the delta tests replay.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// The land rows in a fixed order, to compare two reads.
+fn land_rows_sorted(rows: &map::build::LandSnapshot) -> map::build::LandSnapshot {
+    let mut rows = rows.clone();
+    rows.lands.sort_by(|a, b| a.token_id.cmp(&b.token_id));
+    rows
+}
+
+/// The land rows a pass continues from the last pass's
+/// (`build::read_land_since`) are the rows a whole read gives, over random
+/// LAND and estate history folded by the land-authz fold: transfers and
+/// mints, approvals and operator grants, estates gaining and losing LAND
+/// (an emptied estate drops out), estate transfers and documents, folds that
+/// run ahead of the published block, and rewinds, after which the read is
+/// whole. The grids composed from both are byte for byte equal, at the
+/// clock and past an order's expiry.
+#[tokio::test]
+async fn a_continued_map_land_read_is_a_whole_read() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let settings = crate::land_authz::Settings::for_tests();
+    let (land, estate) = (
+        settings.land_registry.to_ascii_lowercase(),
+        settings.estate_registry.to_ascii_lowercase(),
+    );
+    sqlx::query(
+        "INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) \
+         VALUES ($1, $2, $3, 0, 0, timezone('UTC', now()), true)",
+    )
+    .bind(&settings.network)
+    .bind(&settings.land_registry)
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let owners: Vec<String> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|c| format!("0x{}", c.repeat(40)))
+        .collect();
+    let tokens: Vec<String> = (0..5)
+        .flat_map(|x| (0..4).map(move |y| map::meta::encode_land_token_id(10 + x, 20 + y)))
+        .collect();
+    let event = |block: i64,
+                 log: i32,
+                 address: &str,
+                 kind: &str,
+                 token: &str,
+                 estate_id: Option<i64>,
+                 account: Option<&str>,
+                 operator: Option<&str>| {
+        let (pool, address, kind, token) = (
+            db.pool.clone(),
+            address.to_string(),
+            kind.to_string(),
+            token.to_string(),
+        );
+        let (account, operator) = (account.map(str::to_string), operator.map(str::to_string));
+        async move {
+            sqlx::query(
+                "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, estate_id, account, operator) \
+                 VALUES ($1, $2, 1700000000 + $1, $3, $4, $5::numeric, $6::numeric, $7, $8)",
+            )
+            .bind(block)
+            .bind(log)
+            .bind(address)
+            .bind(kind)
+            .bind(token)
+            .bind(estate_id)
+            .bind(account)
+            .bind(operator)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    const NOW_MS: i64 = 1_800_000_000_000;
+    let market = map::LandMarketSnapshot {
+        orders: vec![map::build::LandOrder {
+            contract_address: land.clone(),
+            token_id: tokens[0].clone(),
+            open: true,
+            seller: owners[0].clone(),
+            price: "5000000000000000000000".into(),
+            expires_at_ms: NOW_MS + 60_000,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        }],
+        ..Default::default()
+    };
+    let mut rng = Xorshift(0x9e37_79b9_7f4a_7c15);
+    let (mut block, mut published) = (0_i64, 0_i64);
+    let mut held: Option<(map::build::LandGeneration, map::build::LandSnapshot)> = None;
+    let (mut continued, mut whole_reads) = (0, 0);
+    for step in 0..120 {
+        let rewind = step % 40 == 39;
+        if rewind {
+            // A reorg: the log past `to` goes and the rights are folded again
+            // from what remains, the rewrite counted.
+            let to = (published - 3).max(0);
+            for sql in [
+                "DELETE FROM land_authz.authz_event WHERE block_number > $1",
+                "DELETE FROM land_authz.estate_data_event WHERE block_number > $1",
+            ] {
+                sqlx::query(sql).bind(to).execute(&db.pool).await.unwrap();
+            }
+            for sql in [
+                "DELETE FROM land_authz.token_right",
+                "DELETE FROM land_authz.estate_land",
+                "DELETE FROM land_authz.account_right",
+            ] {
+                sqlx::query(sql).execute(&db.pool).await.unwrap();
+            }
+            crate::land_authz::indexer::fold(&db.pool, &settings, None)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE land_authz.index_cursor SET rewrites = rewrites + 1, last_block = $2, folded_block = $2 WHERE network = $1")
+                .bind(&settings.network)
+                .bind(to)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            (block, published) = (to, to);
+        } else {
+            for _ in 0..1 + rng.below(4) {
+                block += 1 + i64::try_from(rng.below(3)).unwrap();
+                let token = &tokens[usize::try_from(rng.below(20)).unwrap()];
+                let owner = &owners[usize::try_from(rng.below(4)).unwrap()];
+                let estate_id = 1 + i64::try_from(rng.below(3)).unwrap();
+                match rng.below(10) {
+                    0..=3 => {
+                        event(block, 0, &land, "transfer", token, None, Some(owner), None).await
+                    }
+                    4 => event(block, 0, &land, "approval", token, None, None, Some(owner)).await,
+                    5 => {
+                        event(
+                            block,
+                            0,
+                            &land,
+                            "update_operator",
+                            token,
+                            None,
+                            None,
+                            Some(owner),
+                        )
+                        .await
+                    }
+                    6 => {
+                        event(
+                            block,
+                            0,
+                            &estate,
+                            "transfer",
+                            &estate_id.to_string(),
+                            None,
+                            Some(owner),
+                            None,
+                        )
+                        .await
+                    }
+                    7 => {
+                        event(
+                            block,
+                            0,
+                            &land,
+                            "transfer",
+                            token,
+                            None,
+                            Some(&estate),
+                            None,
+                        )
+                        .await;
+                        event(
+                            block,
+                            1,
+                            &estate,
+                            "add_land",
+                            token,
+                            Some(estate_id),
+                            None,
+                            None,
+                        )
+                        .await;
+                    }
+                    8 => {
+                        event(
+                            block,
+                            0,
+                            &estate,
+                            "remove_land",
+                            token,
+                            Some(estate_id),
+                            None,
+                            None,
+                        )
+                        .await;
+                        event(block, 1, &land, "transfer", token, None, Some(owner), None).await;
+                    }
+                    _ => {
+                        sqlx::query(
+                            "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
+                             VALUES ($1, 0, $2, $3, $4)",
+                        )
+                        .bind(block)
+                        .bind(&estate)
+                        .bind(estate_id)
+                        .bind(format!("Estate {estate_id} at {block}"))
+                        .execute(&db.pool)
+                        .await
+                        .unwrap();
+                    }
+                }
+            }
+            // The fold applies every event past the published block; the
+            // publication of the walk's block sometimes waits for the next
+            // pass (the head moved), leaving the rights ahead of it.
+            crate::land_authz::indexer::fold(&db.pool, &settings, Some(published))
+                .await
+                .unwrap();
+            if rng.below(4) != 0 {
+                published = block;
+            }
+            sqlx::query("UPDATE land_authz.index_cursor SET last_block = $2, folded_block = $3, folded_at = timezone('UTC', now()) WHERE network = $1")
+                .bind(&settings.network)
+                .bind(block)
+                .bind(published)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let generation =
+            map::build::LandGeneration::read(&mut tx, &settings.network, &land, &estate, published)
+                .await
+                .unwrap();
+        let whole = map::build::read_land(&mut tx, &land, &estate, published)
+            .await
+            .unwrap();
+        let next = match &held {
+            Some((g, rows)) => {
+                assert_eq!(
+                    generation.continues(g),
+                    !rewind,
+                    "step {step}: only a rewrite of the log breaks the continuation"
+                );
+                if rewind {
+                    whole_reads += 1;
+                    whole.clone()
+                } else {
+                    continued += 1;
+                    map::build::read_land_since(
+                        &mut tx,
+                        &land,
+                        &estate,
+                        published,
+                        rows,
+                        g.folded_block,
+                    )
+                    .await
+                    .unwrap()
+                }
+            }
+            None => whole.clone(),
+        };
+        drop(tx);
+        assert_eq!(
+            land_rows_sorted(&next),
+            land_rows_sorted(&whole),
+            "step {step}: the continued rows are the whole read's"
+        );
+        for now_ms in [NOW_MS, NOW_MS + 120_000] {
+            assert_eq!(
+                map::build::canonical_body(&map::build::compose(
+                    &land, &estate, &next, &market, now_ms
+                )),
+                map::build::canonical_body(&map::build::compose(
+                    &land, &estate, &whole, &market, now_ms
+                )),
+                "step {step} at {now_ms}: the same grid"
+            );
+        }
+        held = Some((generation, next));
+    }
+    assert_eq!((continued, whole_reads), (116, 3));
+    let (lands, estates) = held
+        .map(|(_, rows)| (rows.lands.len(), rows.estates.len()))
+        .unwrap();
+    assert!(
+        lands > 10 && estates > 0,
+        "the history reached LAND and estates: {lands}, {estates}"
+    );
+    db.teardown().await;
+}
+
+/// A process's passes continue from its last pass's inputs and publish the
+/// body a process with none builds from a whole read: after a LAND transfer
+/// and an estate document folded and published past the last pass's block,
+/// a fresh process finds the stored revision current.
+#[tokio::test]
+async fn continued_map_passes_publish_what_a_fresh_process_builds() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    publish_land(&db.pool, &settings).await;
+    let mut unfloored = Settings::for_tests(Sources::defaults());
+    unfloored.map_min_publish_interval = Duration::ZERO;
+    let market = || {
+        Arc::new(FixedLandMarket(Mutex::new(Ok(map::LandMarketSnapshot {
+            orders: vec![estate_order(&settings, 1200)],
+            ..Default::default()
+        }))))
+    };
+    let a = node_with_db(unfloored.clone(), db.pool.clone()).await;
+    a.state.attach_land_authz(land_authz_on(&db.pool));
+    a.state.attach_land_market(market());
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    let first = a.state.map.last_updated_at();
+
+    let token = map::meta::encode_land_token_id(10, 14);
+    sqlx::query(
+        "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) \
+         VALUES (101, 0, 1700000700, $1, 'transfer', $2::numeric, $3)",
+    )
+    .bind(&settings.land_registry)
+    .bind(&token)
+    .bind(format!("0x{}", "e".repeat(40)))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name) \
+         VALUES (101, 1, $1, 7, 'Seven, renamed')",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    crate::land_authz::indexer::fold(&db.pool, &settings, Some(100))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    assert_eq!(
+        a.state
+            .map
+            .continued_land_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the second pass continued the first's rows"
+    );
+    let second = a.state.map.last_updated_at();
+    assert!(second > first, "the change is published");
+    let tiles = &a.state.map.snapshot().unwrap().tiles;
+    assert_eq!(
+        tiles["10,14"].owner.as_deref(),
+        Some(format!("0x{}", "e".repeat(40)).as_str())
+    );
+    assert_eq!(tiles["10,13"].name.as_deref(), Some("Seven, renamed"));
+
+    let b = node_with_db(unfloored, db.pool.clone()).await;
+    b.state.attach_land_authz(land_authz_on(&db.pool));
+    b.state.attach_land_market(market());
+    map::run_pass(&b.state, &ctx).await.unwrap();
+    assert_eq!(
+        b.state
+            .map
+            .continued_land_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a fresh process reads everything"
+    );
+    assert_eq!(
+        stored_grid(&db.pool).await.map(|(stamp, _, _)| stamp),
+        Some(second),
+        "its whole read builds the stored body byte for byte: no new revision"
+    );
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn map_pass_and_read_land_since_propagate_estate_description() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let (_jobs, ctx) = job_ctx().await;
+    let settings = crate::land_authz::Settings::for_tests();
+    seed_land(&db.pool, &settings).await;
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+         VALUES (92, 0, $1, 7, 'Seven', 'First estate description')",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    publish_land(&db.pool, &settings).await;
+
+    let mut unfloored = Settings::for_tests(Sources::defaults());
+    unfloored.map_min_publish_interval = Duration::ZERO;
+    let market = Arc::new(FixedLandMarket(Mutex::new(Ok(
+        map::LandMarketSnapshot::default(),
+    ))));
+    let a = node_with_db(unfloored.clone(), db.pool.clone()).await;
+    a.state.attach_land_authz(land_authz_on(&db.pool));
+    a.state.attach_land_market(market.clone());
+    map::run_pass(&a.state, &ctx).await.unwrap();
+
+    let app_a = router(a.state.clone());
+    let token_path = format!(
+        "/api/v2/contracts/{}/tokens/7",
+        unfloored.estate_contract_address
+    );
+    for path in ["/api/v2/estates/7", token_path.as_str()] {
+        let (status, body) = call_json(&app_a, "GET", path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        assert_eq!(body["name"], "Seven");
+        assert_eq!(body["description"], "First estate description");
+    }
+
+    // A description-only update (name unchanged) at a new folded block still bumps the grid
+    // revision via continued read and propagates to replicas.
+    let first_revision = a.state.map.last_updated_at();
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+         VALUES (101, 0, $1, 7, 'Seven', 'Updated estate description')",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101, folded_block = 101, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    assert!(
+        a.state.map.last_updated_at() > first_revision,
+        "description-only update must publish a newer grid revision"
+    );
+    assert_eq!(
+        a.state
+            .map
+            .continued_land_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    let follower = node_with_db(unfloored, db.pool.clone()).await;
+    map::follow(&follower.state).await.unwrap();
+    let app_b = router(follower.state.clone());
+    for app in [&app_a, &app_b] {
+        for path in ["/api/v2/estates/7", token_path.as_str()] {
+            let (status, body) = call_json(app, "GET", path, None).await;
+            assert_eq!(status, StatusCode::OK, "{path}: {body}");
+            assert_eq!(body["name"], "Seven");
+            assert_eq!(body["description"], "Updated estate description");
+        }
+    }
+
+    // A subsequent NULL description clears back to "" on both publisher and follower.
+    sqlx::query(
+        "INSERT INTO land_authz.estate_data_event (block_number, log_index, token_address, estate_id, name, description) \
+         VALUES (102, 0, $1, 7, 'Seven, cleared', NULL)",
+    )
+    .bind(&settings.estate_registry)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 102, folded_block = 102, folded_at = timezone('UTC', now()) WHERE network = $1")
+        .bind(&settings.network)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    map::run_pass(&a.state, &ctx).await.unwrap();
+    map::follow(&follower.state).await.unwrap();
+    for app in [&app_a, &app_b] {
+        let (status, body) = call_json(app, "GET", "/api/v2/estates/7", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["name"], "Seven, cleared");
+        assert_eq!(body["description"], "");
+    }
+
     db.teardown().await;
 }
 
@@ -4200,7 +4999,8 @@ async fn a_held_back_change_publishes_when_the_floor_passes() {
         ..Default::default()
     };
     let mut floored = Settings::for_tests(Sources::defaults());
-    floored.map_min_publish_interval = Duration::from_secs(2);
+    let floor = Duration::from_secs(24 * 3600);
+    floored.map_min_publish_interval = floor;
     let node = node_with_db(floored, db.pool.clone()).await;
     node.state.attach_land_authz(land_authz_on(&db.pool));
     let market = Arc::new(FixedLandMarket(Mutex::new(Ok(priced(1000)))));
@@ -4211,27 +5011,35 @@ async fn a_held_back_change_publishes_when_the_floor_passes() {
         w.tick(&node.state, &ctx, Instant::now()).await,
         map::Tick::Built
     );
+    let before_floor = Instant::now();
     let first = stored_grid(&db.pool).await.unwrap();
     *market.0.lock() = Ok(priced(1500));
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Built
     );
     assert_eq!(stored_grid(&db.pool).await.unwrap(), first, "held back");
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Idle,
         "no check while a change waits"
     );
     *market.0.lock() = Ok(priced(1700));
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor).await,
         map::Tick::Idle,
         "another change waits for the floor too, without a build"
     );
-    tokio::time::sleep(Duration::from_millis(2200)).await;
+    // The watcher compares a monotonic deadline, while the builder checks the
+    // stored revision against PostgreSQL time. Move both past the same floor.
+    sqlx::query(
+        "UPDATE explore_api.map_grid SET fetched_at = fetched_at - interval '2 days' WHERE id = 1",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
     assert_eq!(
-        w.tick(&node.state, &ctx, Instant::now()).await,
+        w.tick(&node.state, &ctx, before_floor + floor * 2).await,
         map::Tick::Built
     );
     assert!(
@@ -4381,6 +5189,7 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-map-grid-reload",
             "explorer-satellite-mirror",
             "explorer-satellite-reload",
+            "explorer-world-manifest",
             "explorer-world-manifest-mirror",
             "opensea-cache-expiry",
         ]
@@ -5152,6 +5961,9 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
     replica
         .state
         .spawn_projection_reload(&jobs, Duration::from_millis(20));
+    denylist::set_local(&db.pool, "0xprojection", true)
+        .await
+        .unwrap();
     feature_flags::set_local_flag(&db.pool, "explorer", "fleet-test", true)
         .await
         .unwrap();
@@ -5170,7 +5982,8 @@ async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notific
         .bind(&cid).bind(i64::try_from(body.len()).unwrap()).execute(&db.pool).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if replica.state.flags.document()["flags"]["fleet-test"] == true
+            if replica.state.denylist.contains("0xprojection")
+                && replica.state.flags.document()["flags"]["fleet-test"] == true
                 && replica.state.satellite.region_count() == 1
                 && replica
                     .state
@@ -5444,4 +6257,17 @@ async fn changed_manifest_discards_old_bytes_on_read_errors_and_recovers_without
         "known replacement with failed authority cannot retain the old document"
     );
     db.teardown().await;
+}
+
+#[tokio::test]
+async fn retired_onboarding_routes_are_not_mounted() {
+    let node = node_without_db(Settings::for_tests(Sources::defaults())).await;
+    let app = router(node.state.clone());
+    for (method, path) in [
+        ("POST", "/onboarding/checkpoint"),
+        ("GET", "/onboarding/pending-nudges?sequence=1"),
+    ] {
+        let (status, _, _) = call(&app, method, path, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
 }

@@ -13,14 +13,14 @@ use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
     BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
     CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
-    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
-    SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal, ShopRequest,
-    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
-    WorldAccessEvent, WorldAccessVerdict,
+    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
+    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
+    MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
+    PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
+    SatelliteView, SceneBanNotice, SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal,
+    ShopRequest, TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage,
+    WelcomeState, WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -56,6 +56,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_set_lobby_stage(),
             op_get_service_urls(),
             op_get_official_wallets(),
+            op_get_feature_flags(),
             op_get_welcome(),
             op_accept_terms(),
             op_get_satellite_view(),
@@ -363,6 +364,16 @@ pub async fn op_get_official_wallets(state: Rc<RefCell<OpState>>) -> Result<Vec<
 }
 
 #[op2]
+pub async fn op_get_feature_flags(
+    state: Rc<RefCell<OpState>>,
+    #[serde] names: Vec<String>,
+) -> Result<JsPlain<Vec<FeatureFlag>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_get_feature_flags(state, names).await?,
+    ))
+}
+
+#[op2]
 pub async fn op_get_welcome(state: Rc<RefCell<OpState>>) -> Result<JsPlain<WelcomeState>, OpError> {
     Ok(JsPlain(dcl_js::system_api::op_get_welcome(state).await?))
 }
@@ -498,8 +509,16 @@ pub fn op_send_chat_reaction(
     #[string] message_id: String,
     #[string] emoji: String,
     remove: bool,
+    participation: i32,
 ) {
-    dcl_js::system_api::op_send_chat_reaction(state, channel, message_id, emoji, remove)
+    dcl_js::system_api::op_send_chat_reaction(
+        state,
+        channel,
+        message_id,
+        emoji,
+        remove,
+        participation,
+    )
 }
 
 #[op2]

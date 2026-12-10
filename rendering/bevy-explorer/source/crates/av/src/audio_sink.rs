@@ -81,6 +81,8 @@ impl<T> AudioSpawned<T> {
     }
 }
 
+// R14 exception: kira's `stop` writes the command to a lock-free buffer its audio thread reads, a
+// non-blocking signal.
 impl<T> Drop for AudioSpawned<T> {
     fn drop(&mut self) {
         self.handle.stop(Tween::default());

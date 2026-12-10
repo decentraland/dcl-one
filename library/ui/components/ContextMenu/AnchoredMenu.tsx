@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useModalEscape } from '../Tooltip/ModalPortalContext'
 import { ContextMenu, FIRST_ROW, type ContextMenuItem, type MenuWhileOpen } from './ContextMenu'
 import styles from './ContextMenu.module.css'
 
@@ -67,6 +68,7 @@ function OpenAnchoredMenu({
   'aria-label': ariaLabel
 }: Omit<AnchoredMenuProps, 'open'>) {
   const root = useRef<HTMLDivElement>(null)
+  const modal = useModalEscape(whileOpen == null, onClose)
   // How it opened does not change while it is open.
   const fromKeyboard = useRef(openedWith === 'keyboard')
   // What had the focus as it opened from the keyboard: the button that opened it.
@@ -146,14 +148,15 @@ function OpenAnchoredMenu({
           // From the opener, so the browser's Tab moves on from it: the menu sits at the end of the page.
           if (opener.current instanceof HTMLElement && opener.current.isConnected) opener.current.focus({ preventScroll: true })
           onClose()
-        } else if (event.key === 'Escape' && opened.current == null) {
+        } else if (event.key === 'Escape' && !modal && opened.current == null) {
           onClose()
+          event.preventDefault()
           event.stopPropagation()
         }
       }}
     >
       <ContextMenu items={rows} aria-label={ariaLabel} whileSubmenuOpen={whileOpen} />
     </div>,
-    document.body
+    modal?.portal ?? document.body
   )
 }
