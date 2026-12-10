@@ -1,6 +1,6 @@
 use bevy::math::Vec3;
 
-use super::{delay::Tier, wrap_angle, Sample, SampleKind};
+use super::{delay::Tier, state::Announced, wrap_angle, Sample, SampleKind};
 
 /// Samples kept: three seconds at 10 Hz, enough for the far tier through a stall.
 pub(crate) const CAPACITY: usize = 32;
@@ -37,6 +37,7 @@ pub(crate) struct Point {
     pub(crate) yaw: f32,
     pub(crate) grounded: bool,
     pub(crate) jump_count: u32,
+    pub(crate) announced: Announced,
     /// The pair ending here is a discontinuity (a teleport, or too far or too fast to be
     /// locomotion): the pose holds the previous point and snaps here.
     pub(crate) snap: bool,
@@ -241,6 +242,7 @@ impl SampleBuffer {
                 yaw: sample.pose.yaw,
                 grounded: sample.pose.grounded,
                 jump_count: sample.pose.jump_count,
+                announced: sample.pose.announced,
                 snap: false,
                 continuous: false,
                 synthetic: false,

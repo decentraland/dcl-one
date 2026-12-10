@@ -12,6 +12,8 @@
 //!   server-time order and resolves them into the points of its path.
 //! - [`PoseSampler`](curve::PoseSampler) (one per avatar) reads that path at the playhead and
 //!   hides corrections of the path under an offset that decays.
+//! - [`StateSampler`](state::StateSampler) (one per avatar) steps the movement state (grounded,
+//!   the announced jump, air jump or glide, the take-off) as the playhead passes the points.
 //!
 //! Plain arithmetic on seconds and vectors, no ECS: the receiver systems own the samples and
 //! call in.
@@ -22,6 +24,7 @@ pub(crate) mod buffer;
 pub(crate) mod clock;
 pub(crate) mod curve;
 pub(crate) mod delay;
+pub(crate) mod state;
 
 /// Why a sample was sent. Only a regular delta is stamped close to its send time; every other
 /// kind can carry the server time of an older state (a standing player's full state can be
@@ -61,7 +64,9 @@ pub(crate) struct Pose {
     /// Heading about +Y, radians.
     pub(crate) yaw: f32,
     pub(crate) grounded: bool,
+    /// The sender's jump count as sent: a change is a jump impulse, an edge of the path.
     pub(crate) jump_count: u32,
+    pub(crate) announced: state::Announced,
     /// Half the quantization step of the position on each axis: the true position lies within
     /// `position ± half_step`. Zero for an exact position.
     pub(crate) half_step: Vec3,

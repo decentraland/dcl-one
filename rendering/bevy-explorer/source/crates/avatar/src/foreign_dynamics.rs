@@ -5,12 +5,14 @@
 //! 1. [`ingest_remote_samples`] turns each [`PlayerPositionEvent`] into a sample of the avatar's
 //!    [`RemoteTimeline`]: its clock floor, delay statistics and sample buffer.
 //! 2. [`advance_remote_playheads`] moves each playhead toward `now − offset − delay` on real time.
-//! 3. [`sample_remote_poses`] reads each path at its playhead.
-//! 4. [`write_remote_poses`] writes the pose to the transform and the path's own velocity to the
-//!    animation state.
+//! 3. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
+//!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
+//! 4. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
+//!    movement state to the animation state.
 //!
-//! The movement state (`remote_move_kind`, grounded) and the scene's movement clip are still
-//! applied from the newest received state, not from the playhead.
+//! The gait comes from that velocity: the path's derivative at the playhead, so it is the speed
+//! the body is drawn moving at, on every tier and from every sender. The scene's movement clip is
+//! still applied from the newest received state, not from the playhead.
 
 use bevy::{ecs::entity::EntityHashMap, prelude::*};
 
@@ -30,6 +32,7 @@ use crate::{
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
         curve::{EdgeMode, PoseSampler, RenderedPose, YawMode},
         delay::{DelayController, DelayMode, PlayheadStep, Tier},
+        state::{Announced, Locomotion, StateSampler},
         Pose, Sample, SampleKind,
     },
 };
@@ -57,8 +60,9 @@ const SENDER_CLOCK_EPOCH: u32 = u32::MAX;
 /// its samples rather than held at the oldest one kept.
 const PRUNE_MARGIN_SECS: f64 = 0.6;
 
-/// Regular delta gaps the cadence reads the tier from.
-const CADENCE_GAPS: usize = 4;
+/// Regular delta gaps the cadence reads the tier from. At 30% random loss, six gaps in a row
+/// lengthened by a loss come about once in three and a half minutes; four did every 17 seconds.
+const CADENCE_GAPS: usize = 6;
 /// The far tier sends a delta every 200 ms, the nearer ones every 100 ms, and a lost delta leaves
 /// one 200 ms gap among 100 ms ones. So the far tier is taken only once each of the last
 /// [`CADENCE_GAPS`] gaps is over the first bound, and left on the first gap under the second.
@@ -326,6 +330,9 @@ struct RemoteTimeline {
     step: Option<PlayheadStep>,
     /// This frame's pose, from [`sample_remote_poses`].
     pose: Option<RenderedPose>,
+    states: StateSampler,
+    /// This frame's movement state, from [`sample_remote_poses`].
+    locomotion: Option<Locomotion>,
 }
 
 impl RemoteTimeline {
@@ -340,6 +347,8 @@ impl RemoteTimeline {
             newest: None,
             step: None,
             pose: None,
+            states: StateSampler::default(),
+            locomotion: None,
         }
     }
 
@@ -365,6 +374,7 @@ impl RemoteTimeline {
             self.sender_clock = ClockFloor::default();
             self.buffer.reset(self.cadence.tier());
             self.cadence.restart();
+            self.states.restart();
             self.newest = None;
             if sample.kind == SampleKind::Teleport {
                 // The pose starts from the new clock's first state instead of easing from the old
@@ -425,10 +435,14 @@ impl RemoteTimeline {
         self.step = Some(self.delay.advance(now_real, theta, dt_real));
     }
 
-    /// Reads the path at this frame's playhead, then drops the samples it no longer needs.
-    fn sample(&mut self, dt_real: f64) {
+    /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
+    /// local virtual time, then drops the samples it no longer needs.
+    fn sample(&mut self, dt_real: f64, now: f64) {
         let Some(step) = self.step else { return };
         self.pose = self.sampler.sample(&self.buffer, &step, dt_real);
+        self.locomotion = self
+            .states
+            .advance(self.buffer.points(), &step, dt_real, now);
         self.buffer.prune(step.t_play - PRUNE_MARGIN_SECS);
     }
 }
@@ -437,15 +451,13 @@ fn new_sampler() -> PoseSampler {
     PoseSampler::new(EdgeMode::default(), YawMode::default())
 }
 
-/// A received state as playback takes it: its sample, and what the movement state and the debug
-/// report read from the newest one.
+/// A received state as playback takes it: its sample, and what the debug report reads from the
+/// newest one.
 #[derive(Clone, Copy)]
 struct Received {
     sample: Sample,
     /// As received, before the far tier's is dropped from the sample.
     velocity: Vec3,
-    grounded: Option<bool>,
-    remote_move_kind: Option<MoveKind>,
     teleport: bool,
 }
 
@@ -494,13 +506,17 @@ impl Received {
                     velocity: Some(ev.velocity),
                     yaw,
                     grounded: ev.grounded.unwrap_or(true),
-                    jump_count: jump_count(ev.remote_move_kind),
+                    jump_count: ev.jump_count,
+                    announced: match ev.move_kind() {
+                        Some(MoveKind::Jump) => Announced::Jump,
+                        Some(MoveKind::DoubleJump) => Announced::DoubleJump,
+                        Some(MoveKind::Glide) => Announced::Glide,
+                        _ => Announced::None,
+                    },
                     half_step: ev.precision,
                 },
             },
             velocity: ev.velocity,
-            grounded: ev.grounded,
-            remote_move_kind: ev.remote_move_kind,
             teleport: ev.teleport,
         }
     }
@@ -514,16 +530,6 @@ fn sample_kind(kind: PulseSampleKind) -> SampleKind {
         PulseSampleKind::Teleport => SampleKind::Teleport,
         PulseSampleKind::Join => SampleKind::Join,
         PulseSampleKind::Replay => SampleKind::Replay,
-    }
-}
-
-/// The jump count a movement state implies, for the path's edges: a take-off and an air jump
-/// change it. The event names the state, not the count.
-fn jump_count(kind: Option<MoveKind>) -> u32 {
-    match kind {
-        Some(MoveKind::Jump) => 1,
-        Some(MoveKind::DoubleJump | MoveKind::Glide) => 2,
-        _ => 0,
     }
 }
 
@@ -721,56 +727,38 @@ fn advance_remote_playheads(
     }
 }
 
-fn sample_remote_poses(mut timelines: Query<&mut RemoteTimeline>, real: Res<Time<Real>>) {
+fn sample_remote_poses(
+    mut timelines: Query<&mut RemoteTimeline>,
+    real: Res<Time<Real>>,
+    time: Res<Time>,
+) {
     let dt_real = real.delta_secs_f64();
+    let now = time.elapsed_secs_f64();
     for mut timeline in timelines.iter_mut() {
-        timeline.sample(dt_real);
+        timeline.sample(dt_real, now);
     }
 }
 
-/// Apply the remote-derived move kind to a foreign avatar's dynamic state. This runs every frame
-/// on the newest received state, so it must be idempotent.
+/// Writes a remote avatar's movement state to its animation state.
 ///
-/// `jump_time` marks the take-off of the jump in flight (`<= 0.0` for none): set once on the
-/// rising edge of a Jump and kept while the avatar stays airborne, so the animation starts the
-/// take-off clip once and the falling loop follows. A grounded packet that does not announce a
-/// jump ends the flight and clears it. DoubleJump / Glide select the matching emote; a Jump, or
-/// no state, clears a previously-applied DoubleJump / Glide so the picker reclaims.
-///
-/// An air jump or a glide also sets `jump_time` when no jump is in flight (the avatar walked off
-/// a ledge), because senders count the fall after it, or a glider closed in the air, as a Jump:
-/// that Jump continues the fall instead of starting a take-off.
-fn apply_remote_move_kind(
-    dynamic_state: &mut AvatarDynamicState,
-    kind: Option<MoveKind>,
-    grounded: Option<bool>,
-    now: f64,
-) {
-    match kind {
-        Some(MoveKind::Jump) => {
-            if dynamic_state.jump_time <= 0.0 {
-                dynamic_state.jump_time = now;
+/// `jump_time` is the take-off of the jump in flight (`-1.0` for none): the animation starts the
+/// take-off clip in the frame it is set and the falling loop follows. A falling avatar is one off
+/// the ground without a take-off. DoubleJump / Glide select the matching clip; a Jump, or no
+/// announced state, clears a previously applied DoubleJump / Glide so the picker reclaims.
+fn apply_locomotion(dynamic_state: &mut AvatarDynamicState, locomotion: &Locomotion) {
+    dynamic_state.jump_time = locomotion.take_off.unwrap_or(-1.0);
+    dynamic_state.ground_height = if locomotion.grounded { 0.0 } else { 1.0 };
+    match locomotion.announced {
+        Announced::DoubleJump => dynamic_state.move_kind = MoveKind::DoubleJump,
+        Announced::Glide => dynamic_state.move_kind = MoveKind::Glide,
+        Announced::Jump | Announced::None => {
+            if matches!(
+                dynamic_state.move_kind,
+                MoveKind::DoubleJump | MoveKind::Glide
+            ) {
+                dynamic_state.move_kind = MoveKind::Idle;
             }
         }
-        Some(k) => {
-            // `k` is DoubleJump or Glide: `remote_move_kind` yields no other kind.
-            if dynamic_state.jump_time <= 0.0 {
-                dynamic_state.jump_time = now;
-            }
-            dynamic_state.move_kind = k;
-        }
-        None => {}
-    }
-    if matches!(kind, None | Some(MoveKind::Jump))
-        && matches!(
-            dynamic_state.move_kind,
-            MoveKind::DoubleJump | MoveKind::Glide
-        )
-    {
-        dynamic_state.move_kind = MoveKind::Idle;
-    }
-    if kind != Some(MoveKind::Jump) && grounded == Some(true) {
-        dynamic_state.jump_time = -1.0;
     }
 }
 
@@ -789,13 +777,14 @@ fn write_remote_poses(
     for (foreign_ent, timeline, mut actual, mut dynamic_state, mut maybe_pending) in
         avatars.iter_mut()
     {
-        let (Some(pose), Some(newest)) = (timeline.pose, timeline.newest) else {
+        let (Some(pose), Some(locomotion)) = (timeline.pose, timeline.locomotion) else {
             continue;
         };
         actual.translation = pose.position;
         // The path's own velocity, without the correction offset's motion: the gait follows the
         // movement played, not the corrections.
         dynamic_state.velocity = pose.velocity;
+        apply_locomotion(&mut dynamic_state, &locomotion);
 
         // Compose the render-only lean onto the played yaw. The yaw itself is what scenes read
         // through the CRDT transform, so the lean never enters it.
@@ -808,17 +797,6 @@ fn write_remote_poses(
             None => Quat::IDENTITY,
         };
         actual.rotation = Quat::from_rotation_y(pose.yaw) * tilt;
-
-        apply_remote_move_kind(
-            &mut dynamic_state,
-            newest.remote_move_kind,
-            newest.grounded,
-            now,
-        );
-
-        if let Some(grounded) = newest.grounded {
-            dynamic_state.ground_height = if grounded { 0.0 } else { 1.0 };
-        }
 
         // Backstop: the movement trigger fires the pending anim in sync with the motion, but a
         // static sender stops sending packets — so once the playback delay elapses from receipt
@@ -842,7 +820,10 @@ mod tests {
 
     use bevy::time::TimeUpdateStrategy;
     use comms::pulse::PulseReceipt;
-    use dcl_component::transform_and_parent::{DclQuat, DclTranslation};
+    use dcl_component::{
+        proto_components::kernel::comms::rfc4::movement::GlideState,
+        transform_and_parent::{DclQuat, DclTranslation},
+    };
 
     use super::*;
 
@@ -881,11 +862,23 @@ mod tests {
             rotation: DclQuat::default(),
             velocity: Vec3::new(speed, 0.0, 0.0),
             grounded: Some(true),
-            remote_move_kind: None,
+            jump_count: 0,
+            glide_state: GlideState::PropClosed,
+            jumping: false,
             teleport: false,
             precision: Vec3::ZERO,
             receipt: None,
         }
+    }
+
+    /// `ev` announcing `kind` as a sender does: by its jump count and glider state.
+    fn announce(ev: &mut PlayerPositionEvent, kind: Option<MoveKind>) {
+        (ev.jump_count, ev.glide_state) = match kind {
+            Some(MoveKind::Jump) => (1, GlideState::PropClosed),
+            Some(MoveKind::DoubleJump) => (2, GlideState::PropClosed),
+            Some(MoveKind::Glide) => (2, GlideState::Gliding),
+            _ => (0, GlideState::PropClosed),
+        };
     }
 
     /// `ev` as a Pulse state the transport read `received_secs` into the real clock's elapsed
@@ -1312,17 +1305,19 @@ mod tests {
         let mut again = event(avatar, s + 0.1, 0.1, 1.0);
         again.teleport = true;
         again.grounded = Some(false);
-        again.remote_move_kind = Some(MoveKind::Jump);
+        announce(&mut again, Some(MoveKind::Jump));
         app.world_mut().send_event(again);
         app.update();
         let newest = timeline(&app, avatar).newest.unwrap();
         assert!(newest.teleport);
-        assert_eq!(newest.grounded, Some(false));
-        assert!(state(&app, avatar).0 > 0.0, "the take-off was not applied");
+        assert!(!newest.sample.pose.grounded);
         assert!(
             app.world().get::<SceneDrivenAnim>(avatar).is_some(),
             "the armed scene clip did not fire"
         );
+        // The take-off is shown once the playhead reaches it.
+        until_played(&mut app, avatar, s + 0.1);
+        assert!(state(&app, avatar).0 > 0.0, "the take-off was not applied");
     }
 
     #[test]
@@ -1356,8 +1351,6 @@ mod tests {
                 },
             },
             velocity,
-            grounded: Some(true),
-            remote_move_kind: None,
             teleport: false,
         }
     }
@@ -1370,13 +1363,13 @@ mod tests {
         cadence
     }
 
-    /// Losing three deltas in ten, each alone, leaves 200 ms gaps among the 100 ms ones, often
-    /// more than half of a short window: the tier stays put.
+    /// Losing every other delta for half a second, each loss alone, leaves five 200 ms gaps in a
+    /// row among the 100 ms ones: the tier stays put.
     #[test]
     fn a_tenth_of_a_second_cadence_with_lost_deltas_stays_off_the_far_tier() {
         let mut cadence = Cadence::default();
         for k in 0..200 {
-            if matches!(k % 10, 1 | 3 | 5) {
+            if matches!(k % 20, 1 | 3 | 5 | 7 | 9) {
                 continue;
             }
             cadence.observe(&received(0.1 * k as f64, Vec3::X).sample);
@@ -1387,15 +1380,15 @@ mod tests {
 
     #[test]
     fn a_steady_fifth_of_a_second_cadence_is_the_far_tier() {
-        let mut cadence = cadence_of((0..4).map(|k| 0.2 * k as f64));
-        assert_eq!(cadence.tier(), Tier::Mid, "three gaps are too few");
-        cadence.observe(&received(0.8, Vec3::X).sample);
-        assert_eq!(cadence.tier(), Tier::Far);
-        // A lost far delta leaves a longer gap, not a shorter one.
+        let mut cadence = cadence_of((0..6).map(|k| 0.2 * k as f64));
+        assert_eq!(cadence.tier(), Tier::Mid, "five gaps are too few");
         cadence.observe(&received(1.2, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Far);
+        // A lost far delta leaves a longer gap, not a shorter one.
+        cadence.observe(&received(1.6, Vec3::X).sample);
+        assert_eq!(cadence.tier(), Tier::Far);
         // The first 100 ms gap leaves it.
-        cadence.observe(&received(1.3, Vec3::X).sample);
+        cadence.observe(&received(1.7, Vec3::X).sample);
         assert_eq!(cadence.tier(), Tier::Mid);
     }
 
@@ -1405,9 +1398,9 @@ mod tests {
         assert_eq!(idle.interval(), None);
         assert_eq!(idle.tier(), Tier::Mid);
         let walked = cadence_of(
-            (0..5)
+            (0..7)
                 .map(|k| 0.1 * k as f64)
-                .chain((1..10).map(|k| 0.4 + k as f64)),
+                .chain((1..10).map(|k| 0.6 + k as f64)),
         );
         assert_eq!(walked.tier(), Tier::Mid);
         assert!((walked.interval().unwrap() - 0.1).abs() < 1e-9);
@@ -1419,22 +1412,35 @@ mod tests {
     fn the_far_tier_drops_the_velocity() {
         let mut timeline = RemoteTimeline::new();
         let mut clock = ClockFloor::default();
-        for k in 0..6 {
+        for k in 0..8 {
             timeline.ingest(received(0.2 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
             let velocity = timeline.buffer.points().last().unwrap().velocity;
-            assert_eq!(velocity.is_none(), k >= 4, "delta {k}: {velocity:?}");
+            assert_eq!(velocity.is_none(), k >= 6, "delta {k}: {velocity:?}");
             assert_eq!(timeline.newest.unwrap().velocity, Vec3::X);
         }
     }
 
-    /// One movement state with no receipt, stamped with the virtual clock, then one frame.
+    /// One movement state with no receipt, stamped with the virtual clock, then the frames until
+    /// the playhead reaches it.
     fn receive(app: &mut App, avatar: Entity, kind: Option<MoveKind>, grounded: bool) {
         let time = app.world().resource::<Time>().elapsed_secs_f64();
         let mut ev = event(avatar, time, 0.0, 0.0);
-        ev.remote_move_kind = kind;
+        announce(&mut ev, kind);
         ev.grounded = Some(grounded);
         app.world_mut().send_event(ev);
         app.update();
+        until_played(app, avatar, time);
+    }
+
+    /// Frames until the playhead reaches server time `s`.
+    fn until_played(app: &mut App, avatar: Entity, s: f64) {
+        for _ in 0..100 {
+            if t_play(app, avatar) >= s {
+                return;
+            }
+            app.update();
+        }
+        panic!("the playhead did not reach {s}");
     }
 
     fn state(app: &App, avatar: Entity) -> (f64, MoveKind) {
@@ -1524,6 +1530,278 @@ mod tests {
         receive(&mut app, avatar, Some(MoveKind::DoubleJump), false);
         receive(&mut app, avatar, Some(MoveKind::Jump), false);
         assert_ne!(state(&app, avatar).1, MoveKind::DoubleJump);
+    }
+
+    /// Vertical acceleration of the jump arcs below, m/s².
+    const GRAVITY: f32 = -20.0;
+
+    /// A Pulse delta of a sender at `position` moving at `velocity`, announcing `kind`, that took
+    /// 20 ms plus [`jitter`]`(k)` to reach the transport.
+    fn delta(
+        app: &App,
+        avatar: Entity,
+        (s, k): (f64, usize),
+        (position, velocity): (Vec3, Vec3),
+        grounded: bool,
+        kind: Option<MoveKind>,
+    ) -> (f64, PlayerPositionEvent) {
+        let mut ev = event(avatar, s, 0.0, 0.0);
+        ev.translation = DclTranslation::from_bevy_translation(position);
+        ev.velocity = velocity;
+        ev.grounded = Some(grounded);
+        announce(&mut ev, kind);
+        let received = s - SERVER_AHEAD + 0.020 + jitter(k);
+        pulse(app, ev, PulseSampleKind::Delta, 0, received)
+    }
+
+    /// A sender walking along +x at 1 m/s, one delta per 100 ms from `s0`, that jumps at
+    /// `s_jump` at `jump_speed` up announcing `kind`: the take-off is sent as it happens, the arc
+    /// every 100 ms after it, the landing when the arc meets the ground again, and the walk on
+    /// from there for a second. Returns the states and the landing's server time.
+    fn walk_and_jump(
+        app: &App,
+        avatar: Entity,
+        (s0, s_jump): (f64, f64),
+        jump_speed: f32,
+        kind: MoveKind,
+    ) -> (Vec<(f64, PlayerPositionEvent)>, f64) {
+        let at = |s: f64| Vec3::new((s - s0) as f32, 0.0, 0.0);
+        let mut states = Vec::new();
+        let mut k = 0;
+        let mut push = |s, motion, grounded, kind| {
+            states.push(delta(app, avatar, (s, k), motion, grounded, kind));
+            k += 1;
+        };
+        let mut s = s0;
+        while s < s_jump {
+            push(s, (at(s), Vec3::X), true, None);
+            s += 0.1;
+        }
+        let flight = f64::from(2.0 * jump_speed / -GRAVITY);
+        let mut tau = 0.0;
+        while tau < flight {
+            let t = tau as f32;
+            let height = jump_speed * t + 0.5 * GRAVITY * t * t;
+            let velocity = Vec3::new(1.0, jump_speed + GRAVITY * t, 0.0);
+            let position = at(s_jump + tau) + Vec3::Y * height;
+            push(s_jump + tau, (position, velocity), false, Some(kind));
+            tau += 0.1;
+        }
+        let s_land = s_jump + flight;
+        let mut s = s_land;
+        while s < s_land + 1.0 {
+            push(s, (at(s), Vec3::X), true, None);
+            s += 0.1;
+        }
+        (states, s_land)
+    }
+
+    /// One drawn frame of a remote avatar: its local time, playhead, height and movement state.
+    #[derive(Clone, Copy, Debug)]
+    struct Drawn {
+        now: f64,
+        t_play: f64,
+        height: f32,
+        jump_time: f64,
+        airborne: bool,
+        move_kind: MoveKind,
+    }
+
+    /// Plays `states` frame by frame until the playhead is a second past `until`.
+    fn play(
+        app: &mut App,
+        avatar: Entity,
+        states: Vec<(f64, PlayerPositionEvent)>,
+        until: f64,
+    ) -> Vec<Drawn> {
+        let mut feed = feed(states);
+        until_first_state(app, avatar, &mut feed);
+        let mut drawn = Vec::new();
+        while t_play(app, avatar) < until + 1.0 {
+            frame(app, &mut feed);
+            let dynamics = app.world().get::<AvatarDynamicState>(avatar).unwrap();
+            drawn.push(Drawn {
+                now: app.world().resource::<Time>().elapsed_secs_f64(),
+                t_play: t_play(app, avatar),
+                height: app.world().get::<Transform>(avatar).unwrap().translation.y,
+                jump_time: dynamics.jump_time,
+                airborne: dynamics.ground_height > 0.0,
+                move_kind: dynamics.move_kind,
+            });
+        }
+        drawn
+    }
+
+    /// The first frame whose playhead reached server time `s`.
+    fn reaching(drawn: &[Drawn], s: f64) -> usize {
+        drawn.iter().position(|d| d.t_play >= s).unwrap()
+    }
+
+    /// The local time the playhead reached `s`, between the frames before and at [`reaching`].
+    fn reached_at(drawn: &[Drawn], s: f64) -> f64 {
+        let i = reaching(drawn, s);
+        let (a, b) = (drawn[i - 1], drawn[i]);
+        a.now + (b.now - a.now) * (s - a.t_play) / (b.t_play - a.t_play)
+    }
+
+    /// The take-off of a remote jump is the moment the playhead reaches the state that started
+    /// it, within a frame: the take-off clip starts as the body leaves the ground, not a playback
+    /// delay before it.
+    #[test]
+    fn the_take_off_is_the_moment_the_playhead_reaches_it() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let s0 = SERVER_AHEAD + 0.5;
+        let s_jump = s0 + 1.55;
+        let (states, s_land) = walk_and_jump(&app, avatar, (s0, s_jump), 8.9, MoveKind::Jump);
+        let drawn = play(&mut app, avatar, states, s_land);
+
+        let expected = reached_at(&drawn, s_jump);
+        let set = drawn
+            .iter()
+            .find(|d| d.jump_time > 0.0)
+            .expect("the take-off was never set");
+        let frame = FRAME.as_secs_f64();
+        assert!(
+            (set.jump_time - expected).abs() <= frame,
+            "the take-off is at {}, the playhead reached it at {expected}",
+            set.jump_time
+        );
+        assert!(
+            set.now - expected <= frame,
+            "the take-off was set at {}, the playhead reached it at {expected}",
+            set.now
+        );
+    }
+
+    /// The movement state changes in the frame the body is drawn at the state that changes it,
+    /// within one frame: airborne as the body leaves the ground, and grounded as it lands, not a
+    /// metre above it.
+    #[test]
+    fn the_movement_state_changes_with_the_body_within_a_frame() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let s0 = SERVER_AHEAD + 0.5;
+        let s_jump = s0 + 1.55;
+        let (states, s_land) = walk_and_jump(&app, avatar, (s0, s_jump), 8.9, MoveKind::Jump);
+        let drawn = play(&mut app, avatar, states, s_land);
+
+        let lift_off = drawn.iter().position(|d| d.airborne).unwrap();
+        let reached = reaching(&drawn, s_jump);
+        assert!(
+            lift_off.abs_diff(reached) <= 1,
+            "airborne in frame {lift_off}, the playhead reached the take-off in frame {reached}"
+        );
+        assert!(
+            drawn[..lift_off].iter().all(|d| d.height.abs() < 1e-3),
+            "the body left the ground before the state did"
+        );
+        let landing = lift_off + drawn[lift_off..].iter().position(|d| !d.airborne).unwrap();
+        let reached = reaching(&drawn, s_land);
+        assert!(
+            landing.abs_diff(reached) <= 1,
+            "grounded in frame {landing}, the playhead reached the landing in frame {reached}"
+        );
+        // One frame of the fall, 8.9 m/s, above the ground at most.
+        let height = drawn[landing].height;
+        assert!(
+            height < 0.16,
+            "the avatar landed {height} m above the ground"
+        );
+    }
+
+    /// A count that goes from 0 to 2 within one server tick, in the air, is the take-off and the
+    /// air jump at once: the air jump plays from the frame the playhead reaches it.
+    #[test]
+    fn a_count_from_none_to_two_in_one_tick_plays_the_air_jump() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let s0 = SERVER_AHEAD + 0.5;
+        let s_jump = s0 + 1.55;
+        let (states, s_land) = walk_and_jump(&app, avatar, (s0, s_jump), 8.9, MoveKind::DoubleJump);
+        let drawn = play(&mut app, avatar, states, s_land);
+
+        let air_jump = drawn
+            .iter()
+            .position(|d| d.move_kind == MoveKind::DoubleJump)
+            .expect("the air jump never played");
+        let reached = reaching(&drawn, s_jump);
+        assert!(
+            air_jump.abs_diff(reached) <= 1,
+            "the air jump played from frame {air_jump}, the playhead reached it in frame {reached}"
+        );
+        let expected = reached_at(&drawn, s_jump);
+        let take_off = drawn[air_jump].jump_time;
+        assert!(
+            (take_off - expected).abs() <= FRAME.as_secs_f64(),
+            "the take-off is at {take_off}, the playhead reached it at {expected}"
+        );
+        let landing = reaching(&drawn, s_land);
+        assert!(drawn[landing + 1..]
+            .iter()
+            .all(|d| d.move_kind != MoveKind::DoubleJump && d.jump_time < 0.0));
+    }
+
+    /// A hop shorter than a frame: its take-off and its landing arrive together and a long frame
+    /// passes both. The jump is still shown, in that frame, and the landing in the next.
+    #[test]
+    fn a_hop_passed_within_one_frame_still_plays_the_jump() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        let s0 = SERVER_AHEAD + 0.5;
+        let s_jump = s0 + 1.55;
+        // 0.8 m/s up lands 80 ms later.
+        let (mut states, s_land) = walk_and_jump(&app, avatar, (s0, s_jump), 0.8, MoveKind::Jump);
+        // The take-off waited for its landing in the transport.
+        let r_land = states
+            .iter()
+            .find(|(_, ev)| ev.timestamp == s_land)
+            .unwrap()
+            .0;
+        for (r, ev) in &mut states {
+            if ev.timestamp == s_jump {
+                *r = r_land;
+                ev.receipt.as_mut().unwrap().received_at =
+                    app.world().resource::<Time<Real>>().first_update().unwrap()
+                        + Duration::from_secs_f64(r_land);
+            }
+        }
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+        let longest_step = 1.06 * FRAME.as_secs_f64();
+        while t_play(&app, avatar) + longest_step < s_jump {
+            frame(&mut app, &mut feed);
+            assert!(state(&app, avatar).0 < 0.0);
+        }
+        assert!(t_play(&app, avatar) < s_jump);
+
+        let long = Duration::from_millis(150);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(long));
+        let until = real_now(&app) + long.as_secs_f64();
+        while feed.front().is_some_and(|(r, _)| *r <= until) {
+            let (_, ev) = feed.pop_front().unwrap();
+            app.world_mut().send_event(ev);
+        }
+        app.update();
+        assert!(
+            t_play(&app, avatar) > s_land,
+            "the long frame did not pass the hop"
+        );
+        let now = app.world().resource::<Time>().elapsed_secs_f64();
+        let (jump_time, _) = state(&app, avatar);
+        assert!(
+            jump_time > now - long.as_secs_f64(),
+            "the hop was not shown: take-off {jump_time} at {now}"
+        );
+        let airborne = |app: &App| {
+            app.world()
+                .get::<AvatarDynamicState>(avatar)
+                .unwrap()
+                .ground_height
+                > 0.0
+        };
+        assert!(airborne(&app));
+
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        frame(&mut app, &mut feed);
+        assert!(!airborne(&app));
+        assert!(state(&app, avatar).0 < 0.0);
     }
 
     #[test]
