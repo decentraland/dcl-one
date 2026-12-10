@@ -70,6 +70,7 @@ export function SearchField({
       aria-autocomplete={combobox ? 'list' : undefined}
       aria-haspopup={combobox ? 'listbox' : undefined}
       placeholder={placeholder}
+      data-ui-sound="typing"
       autoComplete={undefined}
       value={v}
       onValueChange={setValue}

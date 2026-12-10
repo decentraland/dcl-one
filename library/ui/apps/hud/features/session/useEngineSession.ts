@@ -27,13 +27,15 @@ import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './load
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
+import { REALM_HELD_PARAM } from '@explorer-core/lib/trustedRealm'
 import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
 import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
-import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
+import { toastFriendOnline } from '../friends/FriendOnlineToasts'
+import { toastFriendResult } from '../friends/friendToasts'
 import { clearNotificationToasts, queueNotificationToasts } from '../notifications/NotificationToast'
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
 import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
@@ -67,7 +69,6 @@ import { editorEntry } from '@explorer-core/features/editorHost/source'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
-import { setNativeQuit } from '../gate/exitApplication'
 import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeople'
 import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
@@ -1034,13 +1035,15 @@ const MAX_CHAT_LINES = 200
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
-// The least time between two plays of one repeating sound, an incoming line's, the chat input's or
-// a slider's step: lines of a conversation, typed characters and steps of a drag each sound, and a
-// flood of lines, a held key or a fast drag does not restart the clip faster than it can be heard.
+// The least time between two plays of one repeating sound, an incoming line's, the chat input's, a
+// search field's, a slider's step or a friend coming online: lines of a conversation, typed
+// characters and steps of a drag each sound, and a flood of lines, a held key, a fast drag or
+// several friends arriving together does not restart the clip faster than it can be heard.
 const SOUND_FLOOR_MS = 100
 /** The sounds the page plays that repeat faster than they can be heard. A control's highlight is
- *  not one: the pointer crossing a row of buttons sounds each of them. */
-const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'sliderStep'])
+ *  not one: the pointer crossing a row of buttons sounds each of them. The sounds the session
+ *  plays itself (an incoming line, a friend coming online) are floored where it plays them. */
+const REPEATING_SOUNDS: ReadonlySet<UiSound> = new Set(['chatInput', 'searchInput', 'sliderStep'])
 
 /** Whether `sound` is past the floor since its last play in `playedAt`; a play that is due is noted. */
 function soundDue(playedAt: Map<UiSound, number>, sound: UiSound): boolean {
@@ -1552,6 +1555,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the terms (undefined = none): it goes there once the welcome page is done.
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
+  // Native only: the engine holds the world on its own realm rather than enter the launch's, which
+  // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
+  // the realm through by the time a session exists, so it is travelled to, like a link held for the
+  // terms. Captured once per session mount, as the boot flags are.
+  const realmHeld = useRef(new URLSearchParams(location.search).get(REALM_HELD_PARAM) === '1')
   // The engine launches once per page (boot.js), so after that a destination is a runtime travel.
   const launchedRef = useRef(false)
   // The last place recorded as visited (realm|title), so walking inside one scene records it once.
@@ -1980,7 +1988,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // The profile store asks the engine itself for any address it's shown and doesn't hold.
     setProfileRequester((address, extras, requestId) => driver.send({ kind: 'getUserProfile', address, extras, requestId }))
     setMapTransport((msg) => driver.send(msg))
-    setNativeQuit(() => driver.send({ kind: 'quit' }))
     nearbyPlayers.setTransport((on) => driver.send({ kind: 'watchMapPlayers', on }))
 
     const discardSessionEdits = (): void => {
@@ -2345,6 +2352,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'friendOnline':
           toastFriendOnline(msg.address)
+          if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
           break
         case 'friends':
           setFriendsData({
@@ -2901,8 +2909,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             MOCK_HOLD === 'welcome' ? null : (guestPick.current ?? (hudLoginPending.current != null || !msg.newProfile ? {} : null))
           guestPick.current = null
           if (chosen == null || (!msg.terms && !msg.newProfile)) setWelcomePending(false)
-          // native, which launches itself, holds a link's world for the terms (src/lib.rs)
-          if (msg.terms && driver.launch == null && welcomeLink.current != null) heldDest.current = welcomeLink.current
+          // native, which launches itself, holds a link's world for the terms, and for a realm its
+          // rule does not trust (src/lib.rs): either way the link is released by travelling there
+          if ((msg.terms || realmHeld.current) && driver.launch == null && welcomeLink.current != null) heldDest.current = welcomeLink.current
           if (!msg.terms) termsOk.current = true
           if (!msg.terms && !msg.newProfile) {
             releaseLinkRef.current()
@@ -3152,7 +3161,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => {
       off()
       setMapTransport(null)
-      setNativeQuit(null)
       nearbyPlayers.setTransport(null)
       mapPins.clear()
       driver.dispose()
@@ -4484,7 +4492,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // already there — skip the picker and keep the realm (the no-launch pickDestination(null)
       // path). No validation fetch either: the engine booted on this realm, and preview/file
       // realms wouldn't pass the worlds-server about probe anyway.
-      pickDestination(null)
+      // A realm the engine held the world over (realmHeld) it is not in: the welcome answer
+      // travels there once the terms allow (heldDest), and with no welcome page (a --guest
+      // launch, a hidden HUD) nothing else would, so this does.
+      pickDestination(realmHeld.current && !welcomeShown() ? dest : null)
       return
     }
     // An unattended run skips the pre-flight: the run is the engine's, and an unreachable realm fails

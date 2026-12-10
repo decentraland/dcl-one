@@ -83,11 +83,11 @@ required-features = ["react-hud-cef"]
 [profile.release]
 codegen-units = 1
 
-# Test Suite builds: release settings (no debug assertions or overflow checks), workspace crates at opt-level 1.
+# Test Suite builds: release settings (no debug assertions or overflow checks), workspace crates unoptimized while dependencies keep opt-level 3.
 [profile.ci-test]
 inherits = "release"
 codegen-units = 16
-opt-level = 1
+opt-level = 0
 
 [profile.ci-test.package."*"]
 opt-level = 3
