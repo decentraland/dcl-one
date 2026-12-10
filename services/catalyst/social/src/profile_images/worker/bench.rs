@@ -26,7 +26,9 @@
 //! short retry (a download that failed, an avatar the renderer refused) is
 //! waited for and its wait is part of the phase's time. A job whose next
 //! retry is further off than [`RETRY_ALLOWANCE`] ends the phase still queued,
-//! and its row says so. The first pass over the backlog also sorts the
+//! and its row says so. A renderer that could not start ends its phase at
+//! once: the worker gives such a run's jobs back uncounted a minute later,
+//! for as long as the renderer fails, so they would never close. The first pass over the backlog also sorts the
 //! profiles: the phases after it draw only the ones it drew, so every one of
 //! them measures the same avatars and none waits out the retries of an avatar
 //! the renderer cannot draw. The sampled profiles have distinct avatars, so
@@ -113,6 +115,8 @@ fn over(open: Open, idle: Duration) -> bool {
 struct Timed {
     inner: Arc<dyn Draw>,
     runs: Mutex<Vec<RunTime>>,
+    /// A run found the renderer could not start.
+    not_started: AtomicBool,
 }
 
 impl Draw for Timed {
@@ -121,6 +125,9 @@ impl Draw for Timed {
             let asked = entries.len();
             let started = Instant::now();
             let run = self.inner.draw(entries).await;
+            if run.fault == Some(Fault::NotStarted) {
+                self.not_started.store(true, Ordering::Relaxed);
+            }
             self.runs
                 .lock()
                 .push((asked, run.pictures.len(), started.elapsed().as_secs_f64()));
@@ -145,6 +152,8 @@ struct Phase {
     /// Seconds from the worker's start to each drawn job's pictures, ascending.
     drawn_after: Vec<f64>,
     runs: Vec<RunTime>,
+    /// The phase ended because the renderer could not start.
+    not_started: bool,
 }
 
 fn variable(name: &str) -> Option<String> {
@@ -154,7 +163,8 @@ fn variable(name: &str) -> Option<String> {
 /// Drains `profiles` through `workers` workers on one database, each running
 /// one renderer at a time, and reports how it went. Ends when no job is open,
 /// when the only open jobs wait for a retry further off than
-/// [`RETRY_ALLOWANCE`] ([`over`]), or, as a last resort, when the renderers'
+/// [`RETRY_ALLOWANCE`] ([`over`]), when the renderer could not start, or, as a
+/// last resort, when the renderers'
 /// time limits and twice [`RETRY_ALLOWANCE`] have passed: room for the two
 /// short retries a refused avatar waits for.
 async fn phase(
@@ -190,6 +200,7 @@ async fn phase(
     let timed = Arc::new(Timed {
         inner: renderer,
         runs: Mutex::new(Vec::new()),
+        not_started: AtomicBool::new(false),
     });
     let limit = timed.time_limit(1) * u32::try_from(profiles.len()).unwrap_or(u32::MAX)
         + 2 * RETRY_ALLOWANCE;
@@ -219,7 +230,10 @@ async fn phase(
         if open.busy > 0 {
             last_busy = Instant::now();
         }
-        if over(open, last_busy.elapsed()) || started.elapsed() > limit {
+        if over(open, last_busy.elapsed())
+            || timed.not_started.load(Ordering::Relaxed)
+            || started.elapsed() > limit
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -247,6 +261,7 @@ async fn phase(
     pool.close().await;
     let _ = std::fs::remove_dir_all(&dir);
     let runs = std::mem::take(&mut *timed.runs.lock());
+    let not_started = timed.not_started.load(Ordering::Relaxed);
     Some(Phase {
         name: name.to_string(),
         profiles: profiles.len(),
@@ -256,6 +271,7 @@ async fn phase(
         drawn,
         drawn_after,
         runs,
+        not_started,
     })
 }
 
@@ -293,8 +309,9 @@ async fn a_failed_download_holds_its_phase_for_its_first_two_retries() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
     };
-    // The benchmark's clock leads the database's, so the waits are exact.
-    let mut at = jobs::now() + chrono::Duration::seconds(1);
+    // The benchmark's clock leads the database's by far more than any skew,
+    // so the waits are exact.
+    let mut at = jobs::now() + chrono::Duration::hours(1);
     assert!(over(open_jobs(&pool, at).await, Duration::ZERO), "no job");
     let waiting = super::tests::entity("bench");
     jobs::enqueue(&pool, &waiting, "0xbench", at, jobs::PRIORITY_DEPLOYMENT)
@@ -337,6 +354,43 @@ async fn a_failed_download_holds_its_phase_for_its_first_two_retries() {
     assert_eq!(retries, vec![(60.0, false), (120.0, false), (240.0, true)]);
 }
 
+/// A renderer whose binary cannot be started.
+struct Missing;
+
+impl Draw for Missing {
+    fn draw(&self, _entries: Vec<Entry>) -> BoxFuture<'_, Run> {
+        Box::pin(async {
+            Run {
+                pictures: HashMap::new(),
+                error: Some("the renderer binary is missing".to_string()),
+                fault: Some(Fault::NotStarted),
+            }
+        })
+    }
+
+    fn time_limit(&self, _entries: usize) -> Duration {
+        Duration::from_secs(900)
+    }
+}
+
+#[tokio::test]
+async fn a_renderer_that_cannot_start_ends_its_phase_at_once() {
+    let profiles = vec![(
+        super::tests::entity("bench"),
+        json!({ "avatars": [ { "avatar": super::tests::avatar() } ] }),
+    )];
+    let Some(done) = phase("missing", &profiles, 1, 1, Arc::new(Missing)).await else {
+        return;
+    };
+    assert!(done.not_started);
+    assert!(done.drawn.is_empty());
+    assert_eq!(done.ended.get("queued"), Some(&1), "given back uncounted");
+    // Not the minute the worker waits before it gives the job another run,
+    // nor the 15 minutes of the renderer's time limit.
+    assert!(done.wall < 30.0, "the phase lasted {} s", done.wall);
+    assert!(row(&done).contains("the renderer did not start"));
+}
+
 /// Runs one phase, prints its row and keeps it. False when no test database
 /// is configured, which ends the benchmark.
 async fn step(
@@ -358,12 +412,15 @@ async fn step(
 
 fn row(phase: &Phase) -> String {
     let drawn = phase.drawn_after.len();
-    let other: Vec<String> = phase
+    let mut other: Vec<String> = phase
         .ended
         .iter()
         .filter(|(status, _)| status.as_str() != "done")
         .map(|(status, count)| format!("{count} {status}"))
         .collect();
+    if phase.not_started {
+        other.push("the renderer did not start".to_string());
+    }
     let median = phase
         .drawn_after
         .get(drawn.saturating_sub(1) / 2)
@@ -661,4 +718,12 @@ async fn a_backlog_of_real_profiles_is_drawn_by_each_number_of_workers() {
     // A profile that was not drawn is in its row. Only a renderer that drew
     // nothing in any phase means the benchmark measured nothing.
     assert!(drew, "the renderer drew no profile in any phase");
+    // The stand-in renderer refuses nothing: a profile it left undrawn is the
+    // worker's or the stores' fault.
+    let stood_in = phases.last().map_or(0, |done| done.drawn.len());
+    assert_eq!(
+        stood_in,
+        instant.len(),
+        "the worker and the stores alone left profiles undrawn"
+    );
 }
