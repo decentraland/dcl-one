@@ -1040,6 +1040,90 @@ describe('when an icon-only Button is round', () => {
   })
 })
 
+describe('when an icon-only Button is square', () => {
+  it.each(['xl', 'lg', 'md', 'sm', 'xs', 'xxs'] as const)('should carry the %s size', (square) => {
+    render(
+      <Button variant="translucent" iconOnly square={square} aria-label="Edit picture">
+        <svg data-testid="glyph" />
+      </Button>
+    )
+    const button = screen.getByRole('button', { name: 'Edit picture' })
+    expect(button).toHaveAttribute('type', 'button')
+    expect(button).toHaveAttribute('data-square', square)
+    expect(button).toHaveAttribute('data-variant', 'translucent')
+    expect(button).not.toHaveAttribute('data-round')
+  })
+
+  it('should run its click and refuse one while disabled', async () => {
+    const onClick = vi.fn()
+    const { rerender } = render(
+      <Button variant="translucent" iconOnly square="sm" aria-label="Edit" onClick={onClick}>
+        <svg />
+      </Button>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(onClick).toHaveBeenCalledTimes(1)
+    rerender(
+      <Button
+        variant="translucent"
+        iconOnly
+        square="sm"
+        aria-label="Edit"
+        onClick={onClick}
+        disabled
+      >
+        <svg />
+      </Button>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('should not type-check with another look, a size or a round diameter', () => {
+    // @ts-expect-error A square Button is icon-only.
+    void (<Button variant="translucent" square="md" label="Edit" />)
+    // @ts-expect-error A square Button takes the translucent look only.
+    void (<Button variant="text" iconOnly square="md" aria-label="Edit" />)
+    // @ts-expect-error A square Button has no size: its square is its size.
+    void (<Button variant="translucent" iconOnly square="md" size="sm" aria-label="Edit" />)
+    // @ts-expect-error A Button is round or square, not both.
+    void (<Button variant="translucent" iconOnly square="md" round={24} aria-label="Edit" />)
+    expect(true).toBe(true)
+  })
+})
+
+describe('when an icon-only Button has a tooltip', () => {
+  it('should show its accessible name in the tip on hover', async () => {
+    render(
+      <Button variant="translucent" iconOnly square="md" aria-label="Replace picture" tooltip="top">
+        <svg />
+      </Button>
+    )
+    await userEvent.hover(screen.getByRole('button', { name: 'Replace picture' }))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Replace picture')
+  })
+
+  it('should show no tip without one', async () => {
+    render(
+      <Button variant="translucent" iconOnly square="md" aria-label="Replace picture">
+        <svg />
+      </Button>
+    )
+    await userEvent.hover(screen.getByRole('button', { name: 'Replace picture' }))
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+  })
+
+  it('should show no tip on a Button with a text label', async () => {
+    render(
+      <Button tooltip="top" aria-label="Edit the picture">
+        Edit
+      </Button>
+    )
+    await userEvent.hover(screen.getByRole('button', { name: 'Edit the picture' }))
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+  })
+})
+
 describe('when an icon-only Button sets its icon size', () => {
   it.each([14, 16, 20, 24] as const)('should carry the %ipx icon size', (iconSize) => {
     render(

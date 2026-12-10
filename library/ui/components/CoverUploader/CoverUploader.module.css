@@ -35,14 +35,14 @@
     stroke-width: 2px;
     stroke-dasharray: 8px 8px;
   }
-  .root:is(:hover, [data-dragging]):not([data-disabled], [data-state='filled']) {
+  .root:is(:hover, [data-dragging]):not([data-disabled], [data-filled]) {
     --cover-rim: var(--dcl-transparencies-white-60);
     --cover-fill: var(--dcl-transparencies-white-10);
   }
   .root[data-state='error'] {
     --cover-rim: var(--dcl-feedback-error);
   }
-  .root[data-state='filled'] {
+  .root[data-filled] {
     background: var(--cover-image) center / cover no-repeat;
   }
   .root[data-disabled] {
