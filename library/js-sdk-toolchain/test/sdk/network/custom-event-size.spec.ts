@@ -464,7 +464,7 @@ describe('when fragments are reassembled', () => {
     })
   })
 
-  describe('and other senders hold every byte with events they never finish', () => {
+  describe('and other senders keep starting events they never finish until they hold every byte', () => {
     let honest: Uint8Array
     let result: Uint8Array | undefined
     let nextId: number
@@ -472,7 +472,7 @@ describe('when fragments are reassembled', () => {
     beforeEach(() => {
       reassembler = createEventReassembler()
       nextId = 0
-      const holders = Array.from({ length: 10 }, (_, i) => `holder-${i}`)
+      const holders = Array.from({ length: 40 }, (_, i) => `holder-${i}`)
       const startUnfinished = () => {
         for (const holder of holders) {
           reassembler.add(holder, splitEvent(new Uint8Array(MAX_CUSTOM_EVENT_BYTES), nextId++)[0])
@@ -492,6 +492,29 @@ describe('when fragments are reassembled', () => {
 
     it('should hold no more than the overall bytes', () => {
       expect(reassembler.pendingBytes()).toBeLessThanOrEqual(8 * 1024 * 1024)
+    })
+  })
+
+  describe('and a sender has twenty two-piece events in flight whose second pieces come last', () => {
+    let events: Uint8Array[]
+    let completed: Uint8Array[]
+
+    beforeEach(() => {
+      reassembler = createEventReassembler()
+      completed = []
+      events = Array.from({ length: 20 }, (_, id) =>
+        event.subarray(0, FRAGMENT_DATA_BYTES + 1).map((byte) => byte ^ id)
+      )
+      const pieces = events.map((data, id) => splitEvent(data, id))
+      for (const [first] of pieces) reassembler.add('peer', first)
+      for (const [, second] of pieces) {
+        const result = reassembler.add('peer', second)
+        if (result) completed.push(result)
+      }
+    })
+
+    it('should rebuild every event', () => {
+      expect(completed).toEqual(events)
     })
   })
 

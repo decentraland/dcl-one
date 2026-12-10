@@ -97,7 +97,7 @@ export type EventReassemblerOptions = {
 export function createEventReassembler(options: EventReassemblerOptions = {}) {
   // Eight of the largest events per sender; about 63 of them overall.
   const maxPendingBytesPerSender = options.maxPendingBytesPerSender ?? 8 * MAX_FRAGMENTS * FRAGMENT_DATA_BYTES
-  const maxPendingEventsPerSender = options.maxPendingEventsPerSender ?? 16
+  const maxPendingEventsPerSender = options.maxPendingEventsPerSender ?? 64
   const maxPendingBytes = options.maxPendingBytes ?? 8 * 1024 * 1024
   const maxRememberedIds = options.maxRememberedIds ?? 4096
   const timeoutMs = options.timeoutMs ?? 10_000
