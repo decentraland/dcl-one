@@ -58,7 +58,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   time still takes the sky when it arrives, a time the player stops the clock at after that
   wins, and the scene's time is back when it arrives again (on return, in another scene, or
   when the scene changes it) or when the clock runs again, the minimap's Auto switch included. No
-  override is kept for a scene. `~system/Runtime.getWorldTime` tells every scene, next to the
+  override is kept for a scene. The day cycle keeps its own time while the clock is stopped or
+  set elsewhere: turning Auto on (`/time --resume`) skips the sky to the time the cycle has
+  reached, so Auto always means the same sky and never carries on from the hour picked. `~system/Runtime.getWorldTime` tells every scene, next to the
   time, whether a scene holds it, the clock's speed and whether the clock sets the sky, so
   that the minimap and a scene that shows the time of day read one source. Two exceptions.
   `/time --force` beats a

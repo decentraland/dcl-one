@@ -30,10 +30,13 @@ pub use common::sky_preset::day_fraction;
 struct TimeKeeper;
 
 #[derive(Component)]
-struct RunningClock {
+pub(crate) struct RunningClock {
     /// secs since midnight
     pub time: f32,
     pub speed: f32,
+    /// The day cycle, in secs since midnight: it runs at the default speed whatever `/time` sets
+    /// the clock to, so that `/time --resume` can put the clock back on it.
+    pub day_cycle: f32,
     /// Set by `/time --force`: the clock sets the sky whatever a scene asks for, until the next
     /// `/time` that sets a time or a speed. The scene editor pins its own lighting this way.
     pub forced: bool,
@@ -206,6 +209,7 @@ fn start_clock(mut commands: Commands) {
         RunningClock {
             time,
             speed: DEFAULT_CLOCK_SPEED,
+            day_cycle: time,
             forced: false,
             player_holds: false,
         },
@@ -490,6 +494,8 @@ fn update_running_clock(
     if time_keeper.time < 0.0 {
         time_keeper.time += TWENTY_FOUR_HOURS;
     }
+    time_keeper.day_cycle = (time_keeper.day_cycle + time.delta_secs() * DEFAULT_CLOCK_SPEED)
+        .rem_euclid(TWENTY_FOUR_HOURS);
 }
 
 fn push_time_of_day_from_time_skip(
@@ -545,7 +551,8 @@ fn push_time_of_day_from_running_clock(
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/time")]
 pub struct TimeOfDayConsoleCommand {
-    /// Resume the normal day cycle.
+    /// Resume the normal day cycle: the clock goes back to the time the cycle has reached and
+    /// runs at its speed.
     #[arg(long, conflicts_with_all = ["time", "speed", "force"])]
     pub resume: bool,
     /// The time set here beats a scene's time, until the next `/time` that sets a time or a
@@ -598,6 +605,8 @@ fn timeofday_console_command(
             running_clock.time = (hours * ONE_HOUR).rem_euclid(TWENTY_FOUR_HOURS);
         }
         if command.resume {
+            // the cycle ran on while the clock was stopped or set elsewhere
+            running_clock.time = running_clock.day_cycle;
             running_clock.speed = DEFAULT_CLOCK_SPEED;
         }
         if let Some(speed) = command.speed {
@@ -1164,6 +1173,52 @@ mod tests {
         time(&mut app, "--resume");
         settle(&mut app);
         assert_eq!(sky(&app), NIGHT);
+    }
+
+    #[test]
+    fn resume_puts_the_clock_back_on_the_day_cycle() {
+        let mut app = app();
+        let day_cycle = |app: &mut App| {
+            app.world_mut()
+                .query::<&RunningClock>()
+                .single(app.world())
+                .unwrap()
+                .day_cycle
+        };
+        // the cycle started at ten and ran on while `app()` stopped the clock at noon
+        assert!(day_cycle(&mut app) > 10. * ONE_HOUR);
+
+        // the player picks a night hour, and a minute of frames passes
+        time(&mut app, "22 0");
+        settle(&mut app);
+        assert_eq!(sky(&app), NIGHT);
+        let before = day_cycle(&mut app);
+        for _ in 0..120 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(500));
+            app.update();
+        }
+        assert_eq!(sky(&app), NIGHT);
+        let reached = day_cycle(&mut app);
+        assert!((reached - before - 60. * DEFAULT_CLOCK_SPEED).abs() < 2. * DEFAULT_CLOCK_SPEED);
+
+        // the reply names the time the cycle reached, and the sky skips there and runs on
+        let reply = time(&mut app, "--resume");
+        assert!((elapsed(&reply) - reached).abs() < DEFAULT_CLOCK_SPEED);
+        settle(&mut app);
+        let (_, speed, follows_clock) = pushed(&mut app);
+        assert_eq!(speed, DEFAULT_CLOCK_SPEED);
+        assert!(follows_clock);
+        assert!((sky(&app) - day_cycle(&mut app)).abs() < 1.);
+        assert!(sky(&app) > reached && sky(&app) < NIGHT - 6. * ONE_HOUR);
+
+        // a running clock set to another time is put back too
+        time(&mut app, "3");
+        settle(&mut app);
+        time(&mut app, "--resume");
+        settle(&mut app);
+        assert!((sky(&app) - day_cycle(&mut app)).abs() < 1.);
     }
 
     #[test]

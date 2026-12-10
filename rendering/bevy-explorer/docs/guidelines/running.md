@@ -425,9 +425,13 @@ State, in every build:
   and a `/time` without `--force` moves the clock, not the sky. With the "Allow overriding
   scene controls" setting on nothing is locked and a time the clock is stopped at here wins
   until a scene's time arrives again or the clock runs again. `--force` (with a time) beats a scene's time whatever the setting, until the next
-  `/time` that sets a time or a speed; `--resume` runs the clock again and hands the sky back.
-  `/sky_state` adds `timeSource` (`skybox`, `scene` or `clock`), `sceneLocked` and
-  `overrideAllowed`, the Skybox debug section's readings.
+  `/time` that sets a time or a speed; `--resume` hands the sky back and puts the clock on the
+  day cycle again: at the time the cycle has reached, which ran on at its own speed while the
+  clock was stopped or set elsewhere, not at the time the clock was left at. The minimap's Auto
+  switch sends it when turned on.
+  `/sky_state` adds `timeSource` (`skybox`, `scene` or `clock`), `dayCycleHour` (the cycle's
+  time, where `--resume` returns), `sceneLocked` and `overrideAllowed`, the Skybox debug
+  section's readings.
 - `/permissions_in_force`: the permissions whose effect acts on the player now, as JSON:
   `inForce`, a list of `scene` (the hash of the scene that causes it, a portable's or a
   neighbour's included) and `type` (`ForceCamera` while the scene holds the camera,
