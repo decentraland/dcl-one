@@ -102,6 +102,62 @@
   height: 30px;
   background: var(--chat-divider);
 }
+/* Nearby and the tabs: the rail's height under its head, down to the heart button's place. It
+   scrolls when it holds more than fits, with no scrollbar: the rail is too narrow for one, and
+   the fading edges and arrows below say where more tabs wait. scrollbar-width is the standard
+   property: a ::-webkit-scrollbar is painted on the main thread, which the engine keeps busy. */
+.railScroll {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+}
+.railList {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+/* An edge with tabs past it fades; an edge the list ends at does not, so a tab at rest is never
+   dimmed. */
+.railScroll[data-more-up] .railList {
+  mask-image: linear-gradient(transparent, #000 25px);
+}
+.railScroll[data-more-down] .railList {
+  mask-image: linear-gradient(#000 calc(100% - 25px), transparent);
+}
+.railScroll[data-more-up][data-more-down] .railList {
+  mask-image: linear-gradient(transparent, #000 25px, #000 calc(100% - 25px), transparent);
+}
+/* The arrow at an edge with tabs past it, shown while the pointer is on the rail. Both draw the
+   chat's left arrow, turned. */
+.railScrollBtn {
+  position: absolute;
+  left: 7px;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--chat-dur-chrome) var(--ease-outquad);
+}
+.rail:hover .railScrollBtn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.railScrollUp {
+  top: 5px;
+  transform: rotate(90deg);
+}
+.railScrollDown {
+  bottom: 5px;
+  transform: rotate(-90deg);
+}
+/* A tab's name is drawn on the page's body, over the chat. */
+.railTip {
+  --z-overlay: calc(var(--z-hud) + 1);
+}
 .railTab {
   position: relative;
 }

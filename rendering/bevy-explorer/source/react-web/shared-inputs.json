@@ -16329,7 +16329,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
-      "sha256": "19e1c17d63d835916d9283e3ee377d65d1863f54ab76af1db479daad5cd1425b"
+      "sha256": "1c048e82b62d5ac71db49316a36e72b192f2d1333e32e361ec3e362b0e146500"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
@@ -16353,7 +16353,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
-      "sha256": "0d542df1d9e92bd1ac4e407ab69aeef06fb4e4f8d4b798b8adf858a3107dfb68"
+      "sha256": "130a1feee84a3e0d485e606ad60a0c7d6f6385aee6aef2de8f78b9747c03462a"
     },
     {
       "path": "library/ui/apps/hud/features/chat/EmojiButton.module.css",
@@ -18045,7 +18045,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.render.test.tsx",
-      "sha256": "17ec2199f0c856896fffb023b285f40e56efe95de0953194b71acfc4f70b7420"
+      "sha256": "80daa52cd01bf761a58732cd47f343ad619bfb42b9c91cd51f0b233989004662"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.test.tsx",
@@ -30802,6 +30802,21 @@
     {
       "from": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
+      "to": "library/ui/apps/hud/assets/chat/arrow-left.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
+      "to": "library/ui/apps/hud/assets/chat/arrow-left.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
+      "to": "library/ui/apps/hud/assets/chat/arrow-left.png",
       "kind": "test:runtime"
     },
     {
