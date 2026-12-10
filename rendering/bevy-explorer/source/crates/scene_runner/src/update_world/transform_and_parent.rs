@@ -353,13 +353,7 @@ pub(crate) fn follow_foreign_players(
         ),
         (With<ForeignPlayerProxy>, With<Children>),
     >,
-    gained_children: Query<
-        Entity,
-        (
-            With<ForeignPlayerProxy>,
-            Or<(Added<Children>, Added<ForeignPlayerProxy>)>,
-        ),
-    >,
+    gained_children: Query<Entity, (With<ForeignPlayerProxy>, Added<Children>)>,
     mut lost_children: RemovedComponents<Children>,
     childless: Query<
         Option<&VisibilityComponent>,
@@ -421,15 +415,10 @@ fn stop_following(
     visibility: Option<&VisibilityComponent>,
 ) {
     // restore the visibility the sync overwrote, as `AvatarAttach` removal does
-    let visibility = match visibility {
-        Some(VisibilityComponent(inner)) if !inner.visible.unwrap_or(true) => Visibility::Hidden,
-        Some(_) => Visibility::Visible,
-        None => Visibility::Inherited,
-    };
     commands
         .entity(proxy)
         .try_remove::<(ParentPositionSync<SceneProxyStage>, DisableCollisions)>()
-        .try_insert(visibility);
+        .try_insert(VisibilityComponent::own_visibility(visibility));
 }
 
 pub fn parent_position_sync<T: ParentPositionSyncStage>(

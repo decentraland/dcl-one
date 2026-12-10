@@ -81,13 +81,8 @@ pub fn update_attached(
             )>();
 
             //restore visiblity after it got overwritten by the attach-parent
-            let required_visibility = match visibility_component.get(removed) {
-                Ok(VisibilityComponent(inner)) => match inner.visible.unwrap_or(true) {
-                    true => Visibility::Visible,
-                    false => Visibility::Hidden,
-                },
-                Err(_) => Visibility::Inherited,
-            };
+            let required_visibility =
+                VisibilityComponent::own_visibility(visibility_component.get(removed).ok());
 
             commands.try_insert(required_visibility);
         }

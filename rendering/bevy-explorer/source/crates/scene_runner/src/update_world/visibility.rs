@@ -39,6 +39,21 @@ impl Plugin for VisibilityComponentPlugin {
 #[require(Visibility)]
 pub struct VisibilityComponent(pub PbVisibilityComponent);
 
+impl VisibilityComponent {
+    /// The visibility the scene set.
+    pub fn visibility(&self) -> Visibility {
+        match self.visible() {
+            true => Visibility::Visible,
+            false => Visibility::Hidden,
+        }
+    }
+
+    /// An entity's own visibility: the scene's if it set one, otherwise inherited.
+    pub fn own_visibility(component: Option<&Self>) -> Visibility {
+        component.map_or(Visibility::Inherited, Self::visibility)
+    }
+}
+
 impl From<PbVisibilityComponent> for VisibilityComponent {
     fn from(value: PbVisibilityComponent) -> Self {
         Self(value)
@@ -60,10 +75,7 @@ fn visibility_component_on_insert(
         unreachable!("Infallible query.");
     };
 
-    *visibility = match visibility_component.visible() {
-        true => Visibility::Visible,
-        false => Visibility::Hidden,
-    };
+    *visibility = visibility_component.visibility();
 
     if visibility_component.propagate_to_children() {
         commands
