@@ -2,7 +2,8 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { expect, it } from 'vitest'
 
-const { hashV0, hashV1 } = createRequire(resolve('bridge-scene/package.json'))('@dcl/hashing') as {
+// the hashing library the bridge scene is exported with: the one its SDK commands load
+const { hashV0, hashV1 } = createRequire(resolve('bridge-scene/node_modules/@dcl/sdk-commands/package.json'))('@dcl/hashing') as {
   hashV0: (data: Uint8Array | AsyncIterable<Uint8Array>) => Promise<string>
   hashV1: (data: Uint8Array | AsyncIterable<Uint8Array>) => Promise<string>
 }

@@ -1,0 +1,7 @@
+{
+  "extends": "pkg/tsconfig.json",
+  "compilerOptions": {
+    "noImplicitAny": true
+  },
+  "include": ["src"]
+}

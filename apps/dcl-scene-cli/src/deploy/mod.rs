@@ -65,6 +65,8 @@ pub struct DeployOptions {
     /// No terminal narration: a page-driven publish tells its story on the
     /// page. Errors still print.
     pub quiet: bool,
+    /// `--no-tsconfig-edit` ([`crate::build::BuildOptions::no_tsconfig_edit`]).
+    pub no_tsconfig_edit: bool,
     /// A delegated identity that signs headlessly instead of hosting a
     /// browser signing page, while unexpired.
     pub identity: Option<DeployIdentity>,

@@ -92,8 +92,27 @@ describe('build command', () => {
         single: undefined,
         production: true,
         customEntryPoint: false,
-        ignoreComposite: false
+        ignoreComposite: false,
+        noTsconfigEdit: false
       },
+      expect.anything() /* workspace */
+    )
+  })
+
+  it("tells the bundler to leave the scene's tsconfig.json with --no-tsconfig-edit", async () => {
+    const components = await initComponents()
+    jest
+      .spyOn(projectValidation, 'assertValidProjectFolder')
+      .mockResolvedValue({ kind: 'scene', scene: {} as any, workingDirectory: process.cwd() })
+    jest.spyOn(projectValidation, 'needsDependencies').mockResolvedValue(false)
+    const sceneJson = { scene: { base: '0,0' } } as any
+    const tsBuildSpy = jest.spyOn(dclCompiler, 'bundleProject').mockResolvedValue({ sceneJson, inputs: [] })
+
+    await build.main({ args: { _: [], '--no-tsconfig-edit': true }, components })
+
+    expect(tsBuildSpy).toHaveBeenCalledWith(
+      components,
+      expect.objectContaining({ noTsconfigEdit: true }),
       expect.anything() /* workspace */
     )
   })

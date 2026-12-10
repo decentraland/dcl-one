@@ -13029,7 +13029,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/package.json",
-      "sha256": "4fcc950ecf0a42b413857234a52ecc10e470b0f06ba010f0c891516a9c9fd860"
+      "sha256": "b186965e397ba8b5deb0ee53e27caf8cec518f85a699d3b1e9da49d2d6400826"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
@@ -13257,7 +13257,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/tsconfig.json",
-      "sha256": "2089034e09e85fa2710bf1eec54e27f6ee6418b86cddd1a6afd45792820aee36"
+      "sha256": "3727b44b0237c2280dbd5171977acc2a7283841bcd14861f4362ea95cc4c380e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/index.html",
@@ -13265,11 +13265,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/package.json",
-      "sha256": "f4873c45579fd4286efad86eefdeb02d99b10fdf78159af3cc9fb5782b817396"
+      "sha256": "55aad9417971ce45ceb7c63926690eab5fbbb34a300ae8747bdb3fd386b5eb4e"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/pnpm-lock.yaml",
-      "sha256": "3b1fc0d307360f1c36afe197506d9b3dde158514586c2b2666072ac62b21ded3"
+      "sha256": "6f07143f0ea7aad1eeec6147070867a50d6c4893cbc5bd5fe83f2741e26db5b9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/scripts/shared-inputs.d.mts",
@@ -13277,7 +13277,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/scripts/shared-inputs.mjs",
-      "sha256": "a0fb6d1f0f5a5cdc3b7fbca10bbc81e3caa0d90f62c2a0760ada4ef147907fdb"
+      "sha256": "00504c5095ac516e03dc0ca31f2118a78a97308ac50b4cf051bdccac09580d49"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/App.tsx",
@@ -13445,7 +13445,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeHashing.test.ts",
-      "sha256": "a2574c7e35adc26259d437de40653d9fbf330834331bd9332200d937f6234ffb"
+      "sha256": "7cffe9d566f23665df2c0f31437278d358a07c9e2213b77333353f1addc96285"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeIdentity.test.ts",
@@ -13585,7 +13585,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
-      "sha256": "4586a4c39bdc87a369ffc0dfc196b4a87748c9e6c3edfd6b38fe1bc5b00cd9a5"
+      "sha256": "6252a6a1d3123a5e94e219bf4f264930c792b991976356e0f8f99a3082777b90"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/editorScene.test.ts",
@@ -13649,7 +13649,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/scenePreviews.test.ts",
-      "sha256": "24e61a309aa091511a367419e01bea7220055a75a14b86a614ca8a9260aa926d"
+      "sha256": "f19f8b01977febae4fb0ca42916f523c7267ca375737cf51aa54be179c41c482"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/serviceWorkerCache.test.ts",
@@ -13721,11 +13721,11 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "84ee83258e1c125a8a5b7d54b93b54210b2b99f45f0099ccbb716d22a4f5d866"
+      "sha256": "c121cefa18814c5eedeef1e05b4b5596cdfc4ef14b72239125ce7ce694946041"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "sha256": "13189668d1685afde5133a8c9437ea9f6dedc16723f8935d54e3cb487900bae4"
+      "sha256": "e802f059a04a952a26c6bd7078b8f577ab126e8e26736650bf051a4098fbae30"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.shared.ts",

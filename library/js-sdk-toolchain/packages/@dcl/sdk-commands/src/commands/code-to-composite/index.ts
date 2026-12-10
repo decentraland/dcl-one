@@ -28,7 +28,8 @@ export const args = declareArgs({
   '--help': Boolean,
   '-h': '--help',
   '--yes': Boolean,
-  '-y': '--yes'
+  '-y': '--yes',
+  '--no-tsconfig-edit': Boolean
 })
 
 export function help(options: Options) {
@@ -45,6 +46,7 @@ export function help(options: Options) {
     -h, --help                Displays complete help
     --dir                     Path to directory to export
     -y, --yes                 Skip the confirmation prompt
+    --no-tsconfig-edit        Leave the scene's tsconfig.json as it is (no edit for TypeScript 7)
 
   Example:
 
@@ -121,7 +123,13 @@ async function exportSceneToCrdt(options: Options, project: SceneProject, maxSte
 
   // Step 1: execute scene code to populate engine
   printProgressStep(logger, 'Executing scene code to capture state', currentStep++, maxSteps)
-  const { engine, sceneCodeEntrypoint } = await executeSceneCode(options.components, project, crdtFilePath)
+  const noTsconfigEdit = !!options.args['--no-tsconfig-edit']
+  const { engine, sceneCodeEntrypoint } = await executeSceneCode(
+    options.components,
+    project,
+    crdtFilePath,
+    noTsconfigEdit
+  )
   printProgressInfo(logger, `Engine state captured successfully`)
 
   // Step 2: migrate assets (before generating composite/crdt)

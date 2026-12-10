@@ -15,6 +15,9 @@ export type IFileSystemComponent = Pick<typeof fs, 'createReadStream'> &
     | 'access'
     | 'opendir'
     | 'stat'
+    | 'lstat'
+    | 'realpath'
+    | 'chmod'
     | 'unlink'
     | 'mkdir'
     | 'readFile'
@@ -60,6 +63,9 @@ export function createFsComponent(): IFileSystemComponent {
     writeFile: fsPromises.writeFile,
     opendir: fsPromises.opendir,
     stat: fsPromises.stat,
+    lstat: fsPromises.lstat,
+    realpath: fsPromises.realpath,
+    chmod: fsPromises.chmod,
     unlink: fsPromises.unlink,
     mkdir: fsPromises.mkdir,
     rmdir: fsPromises.rmdir,

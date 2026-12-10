@@ -1,0 +1,15 @@
+{
+  "changed": false,
+  "line": null,
+  "edits": [],
+  "check": {
+    "sameAsFile": false,
+    "compilerOptions": {
+      "target": "es2020",
+      "module": "esnext",
+      "moduleResolution": "bundler",
+      "strictNullChecks": true,
+      "strict": false
+    }
+  }
+}

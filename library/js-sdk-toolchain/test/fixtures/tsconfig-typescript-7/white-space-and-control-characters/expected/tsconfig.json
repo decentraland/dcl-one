@@ -1,0 +1,12 @@
+{
+  "compilerOptions":{ // what the scene sets 
+    "module": "esnext",
+    "target": "es2020",
+    "strict": true,
+    "paths": { "*": ["./src/*"] },
+    "moduleResolution": "bundler",
+    "resolvePackageJsonExports": false,
+    "resolvePackageJsonImports": false
+  },
+  "note": "a tab	here, inside a string"
+}

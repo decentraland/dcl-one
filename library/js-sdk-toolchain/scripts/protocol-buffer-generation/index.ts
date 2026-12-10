@@ -9,13 +9,29 @@ import { snakeToPascal } from '../utils/snakeToPascal'
 import path, { resolve } from 'path'
 import fs from 'fs-extra'
 import { FileDescriptorStandardOption, runCommand } from '../utils/shellCommand'
-import { PROTO_COMPILER_PATH, TS_PROTO_PLUGIN_PATH } from './protoConst'
+import { PROTO_COMPILER_PATH, TS_PROTO_PLUGIN } from './protoConst'
 
 // MapPin, then the components only the Bevy Explorer implements, which a release of the SDK
 // does not export:
-// GltfNode, GltfNodeState, UiScrollResult, UiCanvas, GlobalLight, PostProcessing,
-// AvatarMovementInfo, AvatarMovement, UiLayoutFeedback, ExplorerConfiguration.
-const NON_EXPOSED_LIST: number[] = [1097, 1200, 1201, 1202, 1203, 1206, 1226, 1500, 1501, 1504, 1505]
+// GltfNode, GltfNodeState, UiScrollResult, UiCanvas, GlobalLight,
+// UiLayoutFeedback, ExplorerConfiguration.
+const NON_EXPOSED_LIST: number[] = [1097, 1200, 1201, 1202, 1203, 1206, 1504, 1505]
+
+// PostProcessing, AvatarMovementInfo and AvatarMovement: only the Bevy Explorer implements them,
+// and its own scenes use them: the bridge scene (rendering/bevy-explorer/source/react-web/bridge-scene)
+// sets PostProcessing, and the movement scene (rendering/bevy-explorer/source/movement-scene) is
+// written against the other two. Exported as @alpha: their messages still change with those
+// scenes. The tag is on the component constant, on its entry of
+// componentDefinitionByName and on every declaration of its .proto file (the PB message and the
+// messages and enums declared beside it), so no @public declaration names one of them. A message that a
+// @public component also needs has to live in another .proto file. Each entry carries the note that the
+// doc comment of its exports states before the tag.
+const BEVY_EXPLORER_ONLY = 'Supported only by the Bevy Explorer; other clients ignore it.'
+const ALPHA_LIST: Record<number, string> = {
+  1226: BEVY_EXPLORER_ONLY,
+  1500: BEVY_EXPLORER_ONLY,
+  1501: BEVY_EXPLORER_ONLY
+}
 
 /**
  * @param componentPath - Argument of execution '--component-path'
@@ -69,7 +85,9 @@ export function compileEcsComponents(
       return {
         componentId,
         componentPascalName: componentName,
-        componentFile
+        componentFile,
+        alpha: componentId in ALPHA_LIST,
+        note: ALPHA_LIST[componentId]
       }
     })
 
@@ -121,16 +139,16 @@ export async function buildProtobuf(outTsPath: string, protobufferFilesPath: str
   fs.removeSync(pbGeneratedPath)
   fs.mkdirSync(pbGeneratedPath, { recursive: true })
 
-  const protoFiles = getFilePathsSync(protobufferFilesPath, false)
-    .filter((filePath) => filePath.toLowerCase().endsWith('.proto'))
-    .join(' ')
+  const protoFiles = getFilePathsSync(protobufferFilesPath, false).filter((filePath) =>
+    filePath.toLowerCase().endsWith('.proto')
+  )
 
   const protoCommandArgs: string[] = [
-    `--plugin=${TS_PROTO_PLUGIN_PATH}`,
+    `--plugin=${TS_PROTO_PLUGIN}`,
     `--dcl_ts_proto_opt=${protoOptions.join(',')}`,
     `--dcl_ts_proto_out=${pbGeneratedPath}`,
     `--proto_path=${protobufferFilesPath}`,
-    protoFiles
+    ...protoFiles
   ]
 
   const commandWorkingDir = process.cwd()

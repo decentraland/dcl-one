@@ -1,0 +1,1 @@
+{ "compilerOptions": { "module": "esnext", "target": "es2020", "paths": { "*": ["./*"] }, "moduleResolution": "bundler", "resolvePackageJsonExports": false, "resolvePackageJsonImports": false } }

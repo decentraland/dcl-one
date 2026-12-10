@@ -30,19 +30,56 @@ pub fn write_new(path: &Path, bytes: &[u8], executable: bool) -> io::Result<()> 
     })
 }
 
+/// A new file in `dir` holding `bytes`, for the caller to rename into place
+/// under `name`: it is made by this call alone, under a name nobody can tell
+/// in advance, so nothing that is there, a symbolic link included, is ever
+/// written through. Only the owner can read, write or run it, whatever the
+/// umask, and it is removed when the path it is given back as is dropped. As
+/// for [`write_new`], its write descriptor is never in the table other
+/// threads fork from.
+pub fn write_private_beside(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    executable: bool,
+) -> io::Result<tempfile::TempPath> {
+    on_writer_thread(|| {
+        let mut staged = tempfile::Builder::new()
+            .prefix(&format!(".{name}."))
+            .suffix(".tmp")
+            .tempfile_in(dir)?;
+        staged.write_all(bytes)?;
+        set_mode(staged.as_file(), private_mode(executable))?;
+        Ok(staged.into_temp_path())
+    })
+}
+
+/// The mode [`write_private_beside`] leaves a file with.
+pub(crate) const fn private_mode(executable: bool) -> u32 {
+    if executable { 0o700 } else { 0o600 }
+}
+
 /// Creates `path` and hands it to `fill` on a thread whose descriptor table is
 /// its own; the file is closed by the time this returns.
 fn with_new_file<T: Send>(
     path: &Path,
     fill: impl FnOnce(&mut File) -> io::Result<T> + Send,
 ) -> io::Result<T> {
+    on_writer_thread(|| {
+        let mut file = File::create(path)?;
+        fill(&mut file)
+    })
+}
+
+/// Runs `write` on a thread whose descriptor table is its own: what it opens
+/// is closed by the time this returns.
+fn on_writer_thread<T: Send>(write: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("exec-file-writer".into())
             .spawn_scoped(scope, || {
                 private_descriptor_table();
-                let mut file = File::create(path)?;
-                fill(&mut file)
+                write()
             })?
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -93,14 +130,18 @@ pub(crate) fn private_descriptor_table() {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn private_descriptor_table() {}
 
-#[cfg(unix)]
 fn make_executable(file: &File) -> io::Result<()> {
+    set_mode(file, 0o755)
+}
+
+#[cfg(unix)]
+fn set_mode(file: &File, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(std::fs::Permissions::from_mode(0o755))
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 #[cfg(not(unix))]
-fn make_executable(_file: &File) -> io::Result<()> {
+fn set_mode(_file: &File, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
@@ -195,5 +236,38 @@ mod tests {
             ran.as_ref().is_ok_and(|status| status.success()),
             "the file was written and closed, yet running it gave {ran:?}"
         );
+    }
+
+    /// A private file is a new one beside the name it is for, owner-only,
+    /// whole before it has that name, and gone when it is not kept.
+    #[test]
+    fn a_private_file_is_made_beside_its_name_and_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        std::fs::write(&victim, "kept").unwrap();
+        std::os::unix::fs::symlink(&victim, dir.path().join("run")).unwrap();
+
+        for (name, executable, mode) in [("run", true, 0o700), ("read", false, 0o600)] {
+            let staged = write_private_beside(dir.path(), name, b"mine", executable).unwrap();
+            let meta = std::fs::symlink_metadata(&staged).unwrap();
+            assert!(meta.is_file());
+            assert_eq!(meta.permissions().mode() & 0o7777, mode, "{name}");
+            assert_eq!(std::fs::read(&staged).unwrap(), b"mine");
+            let staged_name = staged.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(
+                staged_name.starts_with(&format!(".{name}.")) && staged_name.ends_with(".tmp"),
+                "{staged_name}"
+            );
+            // Renamed over a link, it takes the link's place.
+            let path = dir.path().join(name);
+            staged.persist(&path).unwrap();
+            assert!(!path.is_symlink());
+            assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        }
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "kept");
+        drop(write_private_beside(dir.path(), "dropped", b"x", false).unwrap());
+        let left = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, 3, "victim, run and read: what is not kept is removed");
     }
 }

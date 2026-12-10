@@ -1,0 +1,52 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (removed baseUrl (2 times); removed downlevelIteration (2 times); \"app/*\" is now \"./src/app/*\"; added \"*\": [\"./src/*\"] to paths)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"baseUrl\": \"src\"",
+      "to": ""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"baseUrl\": \"lib\"",
+      "to": ""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"downlevelIteration\": true",
+      "to": ""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"downlevelIteration\": false",
+      "to": ""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"app/*\"",
+      "to": "\"./src/app/*\""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "",
+      "to": "\"*\": [\"./src/*\"]"
+    }
+  ],
+  "check": {
+    "sameAsFile": true,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "strict": true,
+      "paths": {
+        "@app/*": [
+          "./src/app/*"
+        ],
+        "*": [
+          "./src/*"
+        ]
+      }
+    }
+  }
+}

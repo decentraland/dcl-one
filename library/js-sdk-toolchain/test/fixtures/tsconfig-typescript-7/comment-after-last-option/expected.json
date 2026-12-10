@@ -1,0 +1,32 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (moduleResolution is now \"bundler\"; added \"resolvePackageJsonExports\": false; added \"resolvePackageJsonImports\": false)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"moduleResolution\": \"node\"",
+      "to": "\"moduleResolution\": \"bundler\""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "",
+      "to": "\"resolvePackageJsonExports\": false"
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "",
+      "to": "\"resolvePackageJsonImports\": false"
+    }
+  ],
+  "check": {
+    "sameAsFile": true,
+    "compilerOptions": {
+      "target": "es2020",
+      "strict": true,
+      "moduleResolution": "bundler",
+      "module": "esnext",
+      "resolvePackageJsonExports": false,
+      "resolvePackageJsonImports": false
+    }
+  }
+}

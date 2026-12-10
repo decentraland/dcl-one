@@ -16,6 +16,8 @@ dcl-scene-cli get-context-files [--dir D] [--offline]
 ```
 
 `init` writes embedded templates and `node_modules` offline (`--skip-install` leaves them out).
+The `package.json` of a new project lists `@dcl/sdk` and `@dcl/js-runtime` and no `typescript`:
+the CLI checks a scene with the compiler it embeds ([Build it](#build-it)).
 `smart-wearable` ships a placeholder `model.glb` and `thumbnail.png` beside `wearable.json`, so it
 builds, packs and deploys before the real assets land; `px-template` is a scene manifest flagged
 `isPortableExperience`; `library` is an SDK library that
@@ -38,16 +40,17 @@ is there, the record decides what the command does:
 - No record: another tool (npm, pnpm) installed the folder. The command changes nothing and prints
   that the folder is kept. One case is different: the installed `@dcl/inspector` has a version that
   ends with `-dcl-one-sdk-shim`. That is the vendored stand-in, which only this CLI installs, so a
-  CLI that wrote no record installed the folder. The command then replaces the eleven vendored
+  CLI that wrote no record installed the folder. The command then replaces the twelve vendored
   packages.
 - The record names the archive of this CLI and the installed `@dcl/sdk` has the vendored version:
   the command does nothing.
-- Each other record, or another `@dcl/sdk` with a record: the command replaces the eleven vendored
+- Each other record, or another `@dcl/sdk` with a record: the command replaces the twelve vendored
   packages with the vendored versions, whatever is there.
 
-The eleven packages are `@dcl/ecs`, `@dcl/inspector`, `@dcl/js-runtime`, `@dcl/rpc`, `@dcl/sdk`,
-`@protobufjs/utf8`, `long`, `mitt`, `protobufjs`, `typescript` and `ws`. The line that the command
-prints names them. Each other entry of `node_modules` stays. The vendored `@dcl/inspector` has no
+The twelve packages are `@dcl/ecs`, `@dcl/inspector`, `@dcl/js-runtime`, `@dcl/rpc`, `@dcl/sdk`,
+`@protobufjs/utf8`, `long`, `mitt`, `protobufjs`, `typescript`, `ws` and the
+`@typescript/typescript-<os>-<arch>` of the platform this CLI was built for, which has the native
+compiler that `typescript` 7 starts. The line that the command prints names them. Each other entry of `node_modules` stays. The vendored `@dcl/inspector` has no
 editor UI and the vendored `protobufjs` is a minimal build. Thus, if a package manager wrote the
 full packages into a folder that has a record, install them again after a replacement. A package
 that is a link is replaced, the link itself. A `@<scope>` folder that is a link stops the command
@@ -98,7 +101,7 @@ with no npm:
    `kept` whose `version` is not its `archiveVersion` has another version than the one this CLI
    installs. The command compares the two texts and no more: the version in `node_modules` can
    be older or newer.
-2. `init --node-modules-only` replaces the eleven vendored packages, each with the version of
+2. `init --node-modules-only` replaces the twelve vendored packages, each with the version of
    this CLI, and keeps all other packages. A second run of step 1 then gives `version` equal to
    `archiveVersion` for each. This step obeys the rules of the record above. A folder with no
    record gets the replacement only when its `@dcl/inspector` is the vendored stand-in, which a
@@ -115,21 +118,93 @@ later `dcl-scene-cli`.
 ```
 dcl-scene-cli build [--dir D] [-p|--production] [-w|--watch] [--ignoreComposite]
                     [--customEntryPoint] [--skip-install] [--skip-type-check] [--built-in]
-                    [--single GLOB] [--emitDeclaration]
+                    [--single GLOB] [--emitDeclaration] [--no-tsconfig-edit]
 ```
 
 `--single GLOB` bundles each matching `.ts`/`.tsx` under the project to a sibling `.js` instead of the
 scene, after one type check; the SDK stays a `require`, as in the scene chunk, so a consuming scene
 bundles one SDK. Two matches that would write one `.js` (`a.ts` and `a.tsx`) are refused.
 `--emitDeclaration` has the type check also write `.d.ts` files
-(`--emitDeclarationOnly`, into tsconfig's `declarationDir` or `outDir`; TypeScript 6 wants `rootDir`
-set beside them); with `--watch`, `--skip-type-check` or a custom `scripts.build` it writes none and
+(`--emitDeclarationOnly`, into tsconfig's `declarationDir` or `outDir`; set `rootDir` beside
+them); with `--watch`, `--skip-type-check` or a custom `scripts.build` it writes none and
 says so. `--watch` applies the `--ignoreComposite` and `--customEntryPoint` of an SDK `scripts.build`,
-as `start` does. The check runs the scene's own `typescript`: 5.x, 6.x or 7.x (the Go port); the
-vendored one is 6.x. A tsconfig TypeScript 6 only
-deprecates (`baseUrl`, say) is checked with `--ignoreDeprecations 6.0`, and said so: at once when
-the tsconfig shows it (`baseUrl` alone) or an earlier check found it (`.dcl-cache/`), after one
-failing run otherwise. TypeScript 7 has removed those options, and the error's steps name the edit.
+as `start` does. The check always runs the TypeScript this CLI embeds: 7.0.2, the native compiler.
+`typescript-release.lock` pins it, and `build.rs` embeds `typescript` and the one platform package
+of the build target (a shared download cache, or `TYPESCRIPT_EMBED_CACHE`). A check unpacks the
+platform package once per user into that user's cache directory and starts its native `tsc` from
+there, without node, never from the scene's `node_modules`: `dcl-scene-cli/typescript/<version>-<hash>/`
+below `$XDG_CACHE_HOME` (`~/.cache` on Linux and `~/Library/Caches` on macOS when it is not set), or
+below `%LOCALAPPDATA%` on Windows. The directories are made owner-only. Each file is checked
+against the SHA-256 the build recorded before the compiler runs, and written again when it differs;
+a tree that passed is not hashed again until a file of it changes. A directory there that belongs to
+another user, can be written by others or is a link is not used, and neither is a cache directory
+that cannot be made or written, as in a container with no writable home: the compiler is then
+unpacked into a temporary folder that the run makes for itself, owner-only, through the same checks,
+and removes when it ends. One line names the directory that was refused; remove it, or set
+`XDG_CACHE_HOME`, to unpack once again. The folder is a cache, safe to delete, and an older
+version's folder is not removed.
+`init` installs the same `typescript` in the scene's `node_modules` for
+editors, and the project's `package.json` does not list it: after a package manager's install,
+the `typescript` in `node_modules` is the one the project's dependencies ask for, if any. A scene
+that wants a version of its own for its editor adds `typescript` to its `devDependencies`. A binary built for a target the lock does not pin has no compiler:
+its check fails before anything runs and says so. A `package.json`
+that pins another TypeScript, or a `node_modules` that holds one, is not an error: the CLI leaves
+both as they are and does not run that compiler. TypeScript 7 rejects `baseUrl`, a `paths` target
+that does not start with `./`, `moduleResolution: node`, `downlevelIteration`,
+`suppressExcessPropertyErrors` and other old tsconfig settings, and turns `strict` on when no file
+sets it.
+
+#### The scene's tsconfig.json is corrected
+
+A scene that built before keeps building, with nothing for its creator to do. `build`,
+`build --watch`, `start` and each of its rebuilds, `deploy`, `pack`, `code-to-composite` and
+`export-static` (when it builds) do two things before the bundler and the type check run.
+
+**The scene's own `tsconfig.json` is edited** for what it sets itself, because the creator's editor
+reads it: `baseUrl`, `downlevelIteration` and `suppressExcessPropertyErrors` are deleted; each
+`paths` target is written the way `baseUrl` resolved it (`"baseUrl": "./src"` with `"lib/*"` gives
+`"./src/lib/*"`); where `baseUrl` goes, `"*": ["<its folder>/*"]` is always written to `paths`, so
+a name it resolved keeps resolving; `moduleResolution` `node` becomes `bundler` beside an ES
+`module`. The rest of the file stays byte for byte, a second run writes nothing, and only that one
+file is ever written: never a file it extends, a file under `node_modules`, or a file outside the
+scene's folder. The build says it in one line, the same line `sdk-commands` says:
+
+```text
+  → tsconfig.json: updated for TypeScript 7 (removed baseUrl; "lib/*" is now "./src/lib/*"; added "*": ["./src/*"] to paths)
+```
+
+`--verbose` adds one line for each edit, and says why a file that needs an edit was left: a
+read-only file or folder, a file that is not the scene's own, or one saved while its edits were
+worked out. Such a file does not stop the build, which goes on with the settings the edit would
+give.
+
+**What a file the scene extends sets costs the creator nothing**: no edit, no line of output, no
+stopped build. Every published `@dcl/sdk` sets `moduleResolution: node`, `downlevelIteration` and
+`suppressExcessPropertyErrors` in the `types/tsconfig.ecs7.json` that scenes extend. When the
+chain, after the edits, still says something TypeScript 7 rejects or reads another way, or has a
+file with white space or a control character that the compiler reads and the bundler does not, a
+name given twice in one object or a `//` comment that a carriage return ends, the
+compiler and the bundler read `.dcl-cache/tsconfig.json`: every setting of the chain in one file,
+without those, written by the CLI in a folder of the scene that ignores itself. An error of a
+setting is reported at the scene's file all the same (`tsconfig.json: error TS5108: …`), since that
+is where the creator changes it.
+
+**`--no-tsconfig-edit` leaves the file as it is.** With it no command writes the scene's
+`tsconfig.json` or says a line of it; the compiler and the bundler get its settings as TypeScript 7
+takes them, so the build ends as it does on the edited file. `DCL_NO_TSCONFIG_EDIT=1` in the
+environment does the same, for this CLI and for `sdk-commands`; a `scripts.build` is started with
+it set to `1` or `0`, so a tool the script runs does as the run does.
+
+A setting outside these (`target: es5`, `outFile`, an option TypeScript 7 does not know) still
+fails the check: each step of the error names the tsconfig that sets the option, the option and the
+edit, and no step asks for a file under `node_modules` to be edited. A build that a custom
+`scripts.build` runs is not corrected: the script runs its own check.
+
+The exact rules (which settings, which order, the bytes an edit leaves, the files `extends` names,
+what is left to the compiler) are the shared cases of
+[`library/js-sdk-toolchain/test/fixtures/tsconfig-typescript-7`](../../library/js-sdk-toolchain/test/fixtures/tsconfig-typescript-7/README.md),
+which this CLI (`tests/tsconfig_fixtures.rs`) and `sdk-commands` both run: a rule added to one tool
+is added to the other, with a case.
 
 ### Custom build scripts
 
@@ -147,18 +222,30 @@ A scene with no `node_modules` folder (a fresh clone) gets the vendored SDK rest
 built-in pipeline runs, with a line saying so and a second one when `package.json` pins another
 `@dcl/sdk`; `--skip-install` turns that off. An existing `node_modules` is never touched, except one
 whose install of the vendored SDK stopped half way (an empty `node_modules/.dcl-one-archive`): the
-build then replaces the eleven vendored packages, as `init --node-modules-only` does.
+build then replaces the twelve vendored packages, as `init --node-modules-only` does.
 
 The embedded SDK retains its pinned 7.29.1 runtime and local fixes. Its Skybox, Sun and
 EnvironmentFog bindings (1223–1225) are generated from the monorepo protocol/SDK sources.
 After generating the SDK components, `node apps/dcl-scene-cli/scripts/refresh-environment-sdk.mjs`
-refreshes only those bindings and their prebuilt registry exports. It requires the SDK TypeScript
-and Explorer HUD esbuild dependencies to be installed. The refresh checks the pinned base files,
+refreshes only those bindings and their prebuilt registry exports. It requires the Explorer HUD
+esbuild dependency to be installed, and runs the `tsc` that `typescript-release.lock` pins (from the
+build's download cache, fetched when it is not there). The refresh checks the pinned base files,
 keeps unrelated ZIP entries byte-for-byte, and records source/output hashes inside
 `@dcl/sdk/prebuilt/environment-bindings.json`. Run
 `node --test apps/dcl-scene-cli/scripts/environment-sdk.test.mjs` for the embedded CJS and
 prebuilt-registry wire contracts and strict declaration check; this development check requires
-Node, Python 3 and the installed SDK TypeScript dependency. SDK CI runs it after installation.
+Node, Python 3, `tar` and the same pinned `tsc`. SDK CI runs it after installation.
+`node apps/dcl-scene-cli/scripts/check-environment-sdk.mjs` compares the hashes the archive records
+with the generated SDK sources on disk and with the archive's own entries, and names each one that
+differs; SDK CI runs it after the SDK's build, so a change to what the bindings are made from fails
+there until the refresh is committed, with the goldens: they hold the sha256 of the archive, so
+`UPDATE_GOLDEN=1 cargo test -p dcl-scene-cli --test golden` follows the refresh
+([docs/testing.md](docs/testing.md)). Of `index.gen.ts`, `global.gen.ts` and
+`component-names.gen.ts`, which list every component, the record covers the declarations and
+numbers of the three components only, so another component can be added, removed or retagged
+without a refresh. The check does not cover the refresh scripts, the pinned compiler, esbuild or
+the `protobufjs/minimal` the refresh bundles from the SDK's `node_modules`: a change to one of
+those needs the refresh run by hand.
 The normal scene build uses these bindings without npm.
 
 The vendored SDK has no `@dcl/sdk/cast` module, so the vendored smart-item chunk holds the asset pack
@@ -188,14 +275,13 @@ Differences from `@dcl/sdk-commands`: when a scene has smart-item scripts, the s
 
 The built-in pipeline bundles to `bin/index.js`, type-checks beside the build with incremental tsc
 (`.dcl-cache/`), and encodes `main.crdt` in Rust (`DCL_ONE_CRDT_VERIFY=1` compares with node).
-A watcher (`start`, `build --watch`) keeps one node process with tsc 5.x or 6.x loaded and the last
-program in memory, so the check after a save covers the edit alone; it reports what a spawned tsc
-does, ends with the watcher, and with TypeScript 7 each check spawns tsc.
+Each check spawns tsc; under a watcher (`start`, `build --watch`) a newer save ends the check still
+running.
 
 ### Code to composite
 
 ```
-dcl-scene-cli code-to-composite [--dir D] [-y|--yes]
+dcl-scene-cli code-to-composite [--dir D] [-y|--yes] [--no-tsconfig-edit]
 ```
 
 Turns a code-driven scene into one the visual editor edits. The scene is built without its
@@ -235,7 +321,7 @@ dependencies cannot be read. The run loads `@dcl/inspector` and `@dcl/ecs` from 
 dcl-scene-cli start [--dir D] [-p|--port N] [--skip-build] [--no-watch] [-m|--mobile]
                     [--explorer-alpha] [--web] [--dclenv org|zone] [--realm URL] [--position X,Y]
                     [--hub] [-n|--open-deeplink-in-new-instance] [--landscape-terrain-enabled]
-                    [--skip-auth-screen] [--multi-instance]
+                    [--skip-auth-screen] [--multi-instance] [--no-tsconfig-edit]
                     [--data-layer] [--offline-comms]
                     [--no-livekit | --livekit-url WS_URL --livekit-api-key KEY
                      --livekit-api-secret SECRET|--livekit-api-secret-file F] [--livekit-room NAME]
@@ -440,6 +526,10 @@ A first build that fails does not end a run that watches the project: the events
 then `ready` (the server runs), and a later save that builds gives `rebuild`. With `--no-watch` the
 same failure ends the run with `error`.
 
+The one line of a corrected `tsconfig.json`
+([The scene's tsconfig.json is corrected](#the-scenes-tsconfigjson-is-corrected)) is on stderr, and
+the write is a save as any other: a `rebuild` follows it, which writes nothing.
+
 `error`, once, when the run fails and exits with code 1:
 
 ```json
@@ -516,9 +606,10 @@ dcl-scene-cli deploy [--dir D] [-t|--target-server CATALYST-DOMAIN-OR-CONTENT-UR
                      [--dry-run] [--timestamp MS] [-y|--yes] [-b|--no-browser] [--ci]
                      [-p|--port N] [--host ADDRESS] [--language CODE]
                      [--programmatic] [--deploy-token TOKEN] [--[no-]optimize-textures]
-                     [--[no-]keep-source-textures]
+                     [--[no-]keep-source-textures] [--no-tsconfig-edit]
 dcl-scene-cli export-static [--dir D] [--destination DIR] [--timestamp MS|RFC3339] [--skip-build]
                             [--realmName NAME --baseUrl URL [--commsAdapter URL]]
+                            [--no-tsconfig-edit]
 dcl-scene-cli world access show|edit <name>
 dcl-scene-cli world access set    <name> --public | --password S | --user U... --community C...
 dcl-scene-cli world access add|remove <name> --user U | --community C
@@ -726,15 +817,19 @@ Environment: `DCL_SCENE_CLI_CATALYST` (default `https://interconnected.online`),
 `DCL_SCENE_CLI_CATALYST_ROTATION`, `DCL_SCENE_CLI_WORLD_BASE`, `DCL_SCENE_CLI_SOCIAL_API`,
 `DCL_SCENE_CLI_FEATURE_FLAGS`, `DCL_SCENE_CLI_CONTENT_CACHE_MAX`, `DCL_SCENE_CLI_WEB_EXPLORER`,
 `DCL_SCENE_CLI_ALLOWED_ORIGINS`, `DCL_SCENE_CLI_PUBLIC_URL`, `DCL_SCENE_CLI_LINKER_HOST`,
-`DCL_PRIVATE_KEY`, `ABGEN_BIN`; build time `PLAY_EMBED_DIR`, `DCL_SCENE_CLI_SITE` (the
-operator's site origin, no default) and `BASISU_EMBED_WASM` (a downloaded copy of the pinned
-encoder, for offline builds; still sha256-checked).
+`DCL_NO_TSCONFIG_EDIT`, `DCL_PRIVATE_KEY`, `ABGEN_BIN`; build time `PLAY_EMBED_DIR`, `DCL_SCENE_CLI_SITE` (the
+operator's site origin, no default), `BASISU_EMBED_WASM` (a downloaded copy of the pinned
+encoder, for offline builds; still sha256-checked) and `TYPESCRIPT_EMBED_CACHE` (a folder with the
+tarballs of `typescript-release.lock` under `<version>/`, for offline builds; still sha256-checked).
 
 `--json` anywhere on the line prints the command's result as one JSON document on stdout and
 nothing else there; the other commands have no result document. Errors, and the
 `Continue? (y/N)` question of a deploy, go to stderr; the text that the command prints without
 `--json` is not printed, and the output of a custom `scripts.build` goes to stderr. `start` prints
-JSON lines instead ([Driving a preview from a program](#driving-a-preview-from-a-program)).
+JSON lines instead ([Driving a preview from a program](#driving-a-preview-from-a-program)). A build
+that corrects the scene's `tsconfig.json` says so on stderr, in the one line it prints without
+`--json`, also for `build --json`, whose stdout stays empty; with `--verbose`, so does one that
+could not write the file. No document has a member for it.
 
 - `export-static` gives `{scenesUrn, destination, entities}` as upstream does, and three keys
   more: `entityFiles`, the path of each entity file (`<destination>/<entity id>`) in the order of
@@ -791,7 +886,7 @@ JSON lines instead ([Driving a preview from a program](#driving-a-preview-from-a
   ```
 
   Without `--missing-only` the document has the same keys. `installed` has each package that the
-  command wrote: the eleven vendored packages, or `[]` when the command wrote nothing
+  command wrote: the twelve vendored packages, or `[]` when the command wrote nothing
   (`node_modules` already had the vendored packages of this CLI, or another tool installed the
   folder and the command kept it). `kept` is `[]`: this mode does not list the packages of a
   folder. `dryRun` is `false`. `stoppedExtraction` is `true` when `node_modules/.dcl-one-archive`

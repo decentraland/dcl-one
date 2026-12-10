@@ -2263,6 +2263,7 @@ fn public_url_names_a_request_by_forwarded_host_then_host() {
 /// page's banner polls, steps included, until it stops being true.
 #[tokio::test]
 async fn open_problems_are_served_and_drawn_by_the_pages() {
+    let _board = ux::BOARD_LOCK.lock().await;
     let tmp = Tmp::new("problems-route");
     let st = Arc::new(state(vec![testkit::scene(
         &tmp.0,

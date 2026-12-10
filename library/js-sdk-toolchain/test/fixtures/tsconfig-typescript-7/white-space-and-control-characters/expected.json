@@ -1,0 +1,42 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (replaced baseUrl with \"paths\": { \"*\": [\"./src/*\"] }; moduleResolution is now \"bundler\"; added \"resolvePackageJsonExports\": false; added \"resolvePackageJsonImports\": false)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"baseUrl\": \"src\"",
+      "to": "\"paths\": { \"*\": [\"./src/*\"] }"
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"moduleResolution\": \"node\"",
+      "to": "\"moduleResolution\": \"bundler\""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "",
+      "to": "\"resolvePackageJsonExports\": false"
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "",
+      "to": "\"resolvePackageJsonImports\": false"
+    }
+  ],
+  "check": {
+    "sameAsFile": false,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "strict": true,
+      "paths": {
+        "*": [
+          "./src/*"
+        ]
+      },
+      "moduleResolution": "bundler",
+      "resolvePackageJsonExports": false,
+      "resolvePackageJsonImports": false
+    }
+  }
+}

@@ -55,6 +55,6 @@ const entry: EntityContentItemReference = { hash: 'h', file: 'f' };
 const result: Promise<CalculateMultipleHashesResult> = m2.calculateMultipleHashesADR32([entry]);
 void m1.hashV1(content); void result;
 `)
-    execFileSync(process.execPath, [tsc, '--noEmit', '--strict', '--module', 'nodenext', '--target', 'ES2022', '--skipLibCheck', join(temporary, 'consumer.mts')])
+    execFileSync(process.execPath, [tsc, '--ignoreConfig', '--noEmit', '--strict', '--module', 'nodenext', '--target', 'ES2022', '--skipLibCheck', join(temporary, 'consumer.mts')])
   } finally { rmSync(temporary, { recursive: true, force: true }) }
 })

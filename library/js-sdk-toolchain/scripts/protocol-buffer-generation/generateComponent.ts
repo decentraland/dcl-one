@@ -6,6 +6,10 @@ export type Component = {
   componentId: number
   componentPascalName: string
   componentFile: string
+  /** Exported with the @alpha release tag in place of @public. */
+  alpha?: boolean
+  /** What the doc comment of its exports says before the release tag: who implements it, for one. */
+  note?: string
 }
 
 export async function generateComponent(params: {

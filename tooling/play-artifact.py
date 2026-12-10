@@ -31,9 +31,6 @@ TRUSTED_REALM_CASES = 'library/explorer-core/lib/trustedRealmCases.json'
 PREVIEW = 'rendering/avatar-preview/'
 PREVIEW_PAGE = (PREVIEW + 'web/', PREVIEW + 'tools/')
 PREVIEW_OUTPUTS = (PREVIEW + 'target/', PREVIEW + 'web/pkg/', PREVIEW + 'web/pkg-gl/')
-# What the bridge scene's install takes from outside SOURCE: the hashing library its SDK commands
-# load, and Creator Hub's zip-extract, which its pnpm-workspace.yaml puts in place of extract-zip.
-BRIDGE_INPUTS = ('library/hashing/', 'apps/creator-hub/packages/zip-extract/')
 HUD = SOURCE + 'react-web/src/'
 # What the scene runtime in the package is built from (apps/bevy-explorer/build-scene-runtime.py,
 # which keys its build by these): the interpreter guest and the rewrite, the two sets of protocol
@@ -48,8 +45,24 @@ SCENE_RUNTIME = (RUNTIME + 'js-guest/', RUNTIME + 'ui-nodes/', RUNTIME + 'scene_
                  SDK + 'packages/@dcl/ecs/', SDK + 'packages/@dcl/react-ecs/', SDK + 'scripts/',
                  SDK + 'Makefile', SDK + 'package.json', SDK + 'pnpm-lock.yaml', SDK + 'pnpm-workspace.yaml',
                  'apps/bevy-explorer/build-scene-runtime.py',
-                 # the toolchain it is built with in CI
-                 '.github/actions/bevy-explorer-scene-runtime/action.yml')
+                 # which asks it, as build-web.py does, whether the SDK is built from the sources on disk
+                 'apps/bevy-explorer/scene-sdk.py',
+                 # the toolchain it is built with in CI, and the SDK that build takes or builds
+                 '.github/actions/bevy-explorer-scene-runtime/action.yml',
+                 '.github/actions/bevy-explorer-scene-sdk/action.yml')
+# Every path the SDK is installed and built from (its `make install` and `make build`), for what the
+# bridge and movement scenes and the scene runtime take of it: apps/bevy-explorer/scene-sdk.py keys the
+# SDK on disk by this list, and the web lane, the image and the end-to-end suite start on it. It is the
+# protocol and SDK paths of the scene runtime (above), then the protocol's public definitions and
+# compiler options, the packages the scenes link beside @dcl/ecs and @dcl/react-ecs, the configuration
+# of `make build` and of the install's `sync-deps`, library/hashing, which the SDK's commands load, and
+# the check the install ends with. The SDK's docs and tests are no part of it, nor is its playground
+# package, which `make build` writes too (from test/ecs/snippets): nothing here is built from that.
+SCENE_SDK = (*(path for path in SCENE_RUNTIME if path.startswith(('library/protocol/', SDK))),
+             'library/protocol/public/', 'library/protocol/tsconfig.json',
+             SDK + 'packages/@dcl/sdk/', SDK + 'packages/@dcl/sdk-commands/', SDK + 'packages/@dcl/js-runtime/',
+             SDK + 'jest.config.js', SDK + '.syncpackrc.json',
+             'library/hashing/', 'tooling/check-local-hashing.mjs')
 # The ts-rs bindings both HUD hosts compile (scripts/gen-ts-bindings.sh writes them; tracked).
 BINDINGS = 'library/explorer-core/engine/generated'
 # Shared inputs come from the checked compiler/resolver graph, never a directory allowlist.
@@ -142,8 +155,7 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
             return not (engine_only and path.startswith(PREVIEW_PAGE))
         return (path.startswith((SOURCE, VENDOR, *LIBRARY_CRATES, PROTO, '.cargo/')) or path in shared or path in INPUTS
                 # bevy-ci.py selects the web lane for these paths and drops markdown.
-                or (not engine_only and ((path.startswith(BRIDGE_INPUTS) and not path.endswith('.md'))
-                                        or path == 'tooling/check-local-hashing.mjs'))
+                or (not engine_only and path.startswith(SCENE_SDK) and not path.endswith('.md'))
                 or path in TOOLCHAINS)
     if revision:
         tree = subprocess.check_output(['git', 'ls-tree', '-rz', revision], cwd=root, text=True)
@@ -187,11 +199,9 @@ def input_files(root=ROOT, revision=None, engine_only=False, preview=False):
             if not engine_only or preview:
                 tracked += [p.relative_to(root).as_posix() for p in (root / PREVIEW).rglob('*') if p.is_file()]
             if not engine_only:
-                tracked += [p.relative_to(root).as_posix() for base in (*BRIDGE_INPUTS, *SCENE_RUNTIME)
+                tracked += [p.relative_to(root).as_posix() for base in (*SCENE_SDK, *SCENE_RUNTIME)
                             for p in ([root / base] if (root / base).is_file() else (root / base).rglob('*'))
                             if p.is_file()]
-                if (root / 'tooling/check-local-hashing.mjs').is_file():
-                    tracked.append('tooling/check-local-hashing.mjs')
             tracked += [name for name in TOOLCHAINS if (root / name).is_file()]
         hashes = {}
         for path in sorted(set(filter(selected, tracked))):

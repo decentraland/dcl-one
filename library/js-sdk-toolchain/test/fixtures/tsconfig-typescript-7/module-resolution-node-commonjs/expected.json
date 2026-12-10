@@ -1,0 +1,16 @@
+{
+  "changed": false,
+  "line": null,
+  "edits": [],
+  "check": {
+    "sameAsFile": false,
+    "compilerOptions": {
+      "target": "es2020",
+      "module": "CommonJS",
+      "moduleResolution": "bundler",
+      "strict": true,
+      "resolvePackageJsonExports": false,
+      "resolvePackageJsonImports": false
+    }
+  }
+}

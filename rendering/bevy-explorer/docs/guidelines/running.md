@@ -8,9 +8,9 @@ Distributables are built by repository-root `apps/bevy-explorer/Makefile` and
 ## Node
 
 Every JS tool goes through nvm: `source ~/.nvm/nvm.sh && nvm use <version>` first. `react-web`,
-the bridge scene and the auth-server scenes need Node 24. Scenes and the SDK toolchain default
-to 20. A scene installed without its lockfile silently drops `fsevents`; copy the template
-lockfile in.
+the bridge scene, the movement scene and the SDK they link (`library/js-sdk-toolchain`) need
+Node 24.16 or newer; the auth-server scenes need Node 24. A scene installed without its lockfile
+silently drops `fsevents`; copy the template lockfile in.
 
 ## Native
 
@@ -157,7 +157,7 @@ for everyone, so a session with a gateway has no per-player A/B or rollout group
 `?gateway=` reads the flags service directly, keeping them; pass `--feature-flags` (or
 `?featureFlags=`) to keep them with a gateway.
 
-With Python 3 and Node.js 24 installed, run
+With Python 3 and Node.js 24.16 or newer installed, run
 `cargo test --locked -p common gateway_routes_match_deployment -- --ignored` from the
 Explorer workspace to compare its resolved routes with the HUD resolver and the rendered nginx maps.
 This also checks signature paths, the intentionally separate RPC and storage defaults, and that
@@ -169,8 +169,8 @@ pinned Rust, protoc, CEF and platform libraries, including `CEF_PATH`. With thos
 ```sh
 sh scripts/gen-ts-bindings.sh
 corepack pnpm@12.21.0 --dir react-web install --frozen-lockfile --ignore-scripts
+python3 ../../../apps/bevy-explorer/scene-sdk.py   # installs and builds the SDK the two scenes link, unless it is built
 corepack pnpm@12.21.0 --dir react-web/bridge-scene install --frozen-lockfile --ignore-scripts
-corepack pnpm@12.21.0 --dir react-web/bridge-scene --filter @dcl/hashing build
 corepack pnpm@12.21.0 --dir react-web run bundle:native
 corepack pnpm@12.21.0 --dir movement-scene install --frozen-lockfile --ignore-scripts
 corepack pnpm@12.21.0 --dir movement-scene run export-native
@@ -221,7 +221,8 @@ place of the exports a build ships. The page boots the engine from `deploy/web/e
 dev server on the ports first; a reused one serves the old build.
 
 For the distributable, run `make web` in repository-root `apps/bevy-explorer`
-(`python3 build-web.py` without Make). It builds the engine wasm, sandbox worker and HUD into `apps/bevy-explorer/dist/web`; it
+(`python3 build-web.py` is the same build; it needs GNU make too, for the SDK the two scenes
+link). It builds the engine wasm, sandbox worker and HUD into `apps/bevy-explorer/dist/web`; it
 does not start a dev server. `make web-dev` skips wasm optimization. Import the artifact
 with `python3 tooling/fetch-play.py --from-build apps/bevy-explorer/dist/web` from the
 repository root, then follow the root README to run Sites. Sites serves it under `/play`
@@ -927,9 +928,16 @@ of the contract.
   (`pnpm run export-native` in `movement-scene/`), else the world `movecontroller.dcl.eth`; to
   run a scene under development without exporting, pass `--portables` with its preview server.
   The web dev server needs neither export: it runs both scenes' live previews.
-- **Local SDK builds install through overrides, never `file:` paths** in a scene's
-  `package.json`. The `@dcl/sdk` tarball carries internal `file:` references that break once
-  moved.
+- **The bridge and movement scenes link the SDK in this repository**: their `package.json`
+  names `library/js-sdk-toolchain/packages/@dcl/*` with `link:` paths, so they are built with
+  that SDK as it is built on disk. `just wasm`, `just bundle-native` and `build-web.py` install
+  and build it first unless it is built from the sources on disk, and `just native-debug`
+  bundles again after a change to it. `python3 apps/bevy-explorer/scene-sdk.py` (from the
+  repository root) is that install and build, and the one to run by hand: a `make install` and
+  `make build` in the SDK's folder leave no record, so the next Explorer build repeats them.
+  `scene-sdk.py check` says whether the SDK is built and what differs. A packed `@dcl/sdk`
+  tarball is another matter: it carries internal `file:` references that break once moved, so
+  one is installed through overrides, never by a `file:` path.
 - **Wasm clippy is not a CI gate** and fails on known warnings in the livekit web code. The
   wasm build is the gate; see contributing for when it's required.
 - **Pulse locally** is a .NET server built from source. `.NET` lives under `~/.dotnet` on

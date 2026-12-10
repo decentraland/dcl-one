@@ -130,8 +130,10 @@ Prerequisites, on macOS, Linux or Windows:
   its own toolchain from `apps/bevy-explorer/build-web.py`.
 - What a native release build needs, as the [running guide](../../../docs/guidelines/running.md)
   lists it (protoc, CEF through `just setup-cef`, the platform libraries), and what `make web`
-  needs (`apps/bevy-explorer/build-web.py`); Node 24 with corepack; Python 3; bash (Git Bash on
-  Windows).
+  needs (`apps/bevy-explorer/build-web.py`); Node 24.16 or newer with corepack; Python 3; bash
+  (Git Bash on Windows); GNU make. Each build installs and builds the SDK its two scenes link
+  (`python3 apps/bevy-explorer/scene-sdk.py`, in the build's worktree) before it installs them;
+  a revision without that script builds `library/hashing` after the bridge scene's install.
 - Google Chrome, a GPU and a visible window: the web client runs headed, as the end-to-end
   suite runs it.
 - `dcl-scene-cli`: `DCL_SCENE_CLI` or the PATH; otherwise `bench.rs` builds it from the

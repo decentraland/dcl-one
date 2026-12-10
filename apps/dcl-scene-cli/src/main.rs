@@ -178,6 +178,8 @@ enum Command {
             help = "Have the type check also write .d.ts files (tsc --emitDeclarationOnly, into tsconfig's declarationDir or outDir)"
         )]
         emit_declaration: bool,
+        #[command(flatten)]
+        tsconfig: TsconfigFlags,
     },
     #[command(about = "Build the scene and serve a live preview with hot reload")]
     Start {
@@ -431,6 +433,8 @@ enum Command {
         no_host: bool,
         #[command(flatten)]
         textures: TextureFlags,
+        #[command(flatten)]
+        tsconfig: TsconfigFlags,
     },
     #[command(
         about = "Run the scene's authoritative-server isolate against a running preview's room"
@@ -563,6 +567,8 @@ enum Command {
             help = "Token the X-Deploy-Token header must carry to cancel through DELETE /api/deploy (at least 16 characters); random per run by default"
         )]
         deploy_token: Option<String>,
+        #[command(flatten)]
+        tsconfig: TsconfigFlags,
     },
     #[command(
         about = "Remove a LAND scene published to a dcl-one-style content server (signed request)"
@@ -598,6 +604,8 @@ enum Command {
         dir: PathBuf,
         #[arg(long, help = "Zip the existing bin/ as-is instead of rebuilding")]
         skip_build: bool,
+        #[command(flatten)]
+        tsconfig: TsconfigFlags,
     },
     #[command(
         about = "Run the scene code once and keep what it creates as assets/scene/main.composite + main.crdt, commenting the code out"
@@ -611,6 +619,8 @@ enum Command {
         dir: PathBuf,
         #[arg(short = 'y', long, help = "Convert without the confirmation prompt")]
         yes: bool,
+        #[command(flatten)]
+        tsconfig: TsconfigFlags,
     },
     #[command(
         about = "Export the scene as a content server stores it: hash-named files, the entity file and, with --realmName, a realm about"
@@ -660,6 +670,8 @@ enum Command {
         base_url: Option<String>,
         #[arg(long, help = "Export the existing bin/ as-is instead of rebuilding")]
         skip_build: bool,
+        #[command(flatten)]
+        tsconfig: TsconfigFlags,
     },
     #[command(about = "Manage a world's settings and permissions on a worlds content server")]
     World {
@@ -957,6 +969,11 @@ fn main() {
         dcl_scene_cli::shutdown::install();
         run(cli.command).await
     });
+    // Shut down any cancelled worker tasks before removing the temporary
+    // compiler directory they may still be reading or executing.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    // What this run unpacked for itself goes with it.
+    dcl_scene_cli::private_cache::remove_temporary();
     if let Err(e) = result {
         if ux::usage_error(&e) {
             ux::report(&e, verbose);
@@ -1083,6 +1100,7 @@ async fn run(command: Command) -> Result<()> {
             skip_type_check,
             single,
             emit_declaration,
+            tsconfig,
         } => {
             dcl_scene_cli::init::set_restore_node_modules(!skip_install);
             let opts = build::BuildOptions {
@@ -1094,6 +1112,7 @@ async fn run(command: Command) -> Result<()> {
                 skip_type_check,
                 out_root: None,
                 quiet: false,
+                no_tsconfig_edit: tsconfig.no_edit(),
             };
             if emit_declaration && let Some(why) = build::no_declarations(skip_type_check, watch) {
                 ux::note_absent(why);
@@ -1180,6 +1199,7 @@ async fn run(command: Command) -> Result<()> {
             tunnel_token_file,
             no_host,
             textures,
+            tsconfig,
         } => {
             if tunnel.as_deref().map(str::trim) == Some("help") {
                 println!("{}", dcl_scene_cli::tunnel::tunnel_help());
@@ -1282,6 +1302,7 @@ async fn run(command: Command) -> Result<()> {
                 position,
                 launch_desktop,
                 launch_web,
+                no_tsconfig_edit: tsconfig.no_edit(),
             })
             .await
         }
@@ -1314,6 +1335,7 @@ async fn run(command: Command) -> Result<()> {
             programmatic,
             deploy_token,
             textures,
+            tsconfig,
         } => {
             let signing = dcl_scene_cli::linker::signing_bind(host)?;
             if programmatic {
@@ -1361,6 +1383,7 @@ async fn run(command: Command) -> Result<()> {
                 programmatic,
                 deploy_token,
                 textures: textures.overrides(),
+                no_tsconfig_edit: tsconfig.no_edit(),
             })
             .await
             .map(|published| {
@@ -1386,13 +1409,23 @@ async fn run(command: Command) -> Result<()> {
             })
             .await
         }
-        Command::Pack { dir, skip_build } => {
-            pack::pack(&pack::PackOptions { dir, skip_build }).await
+        Command::Pack {
+            dir,
+            skip_build,
+            tsconfig,
+        } => {
+            pack::pack(&pack::PackOptions {
+                dir,
+                skip_build,
+                no_tsconfig_edit: tsconfig.no_edit(),
+            })
+            .await
         }
-        Command::CodeToComposite { dir, yes } => {
+        Command::CodeToComposite { dir, yes, tsconfig } => {
             code_to_composite::code_to_composite(&code_to_composite::CodeToCompositeOptions {
                 dir,
                 yes,
+                no_tsconfig_edit: tsconfig.no_edit(),
             })
             .await
         }
@@ -1404,6 +1437,7 @@ async fn run(command: Command) -> Result<()> {
             comms_adapter,
             base_url,
             skip_build,
+            tsconfig,
         } => export_static::export_static(&export_static::ExportStaticOptions {
             dir,
             destination,
@@ -1412,6 +1446,7 @@ async fn run(command: Command) -> Result<()> {
             comms_adapter,
             base_url,
             skip_build,
+            no_tsconfig_edit: tsconfig.no_edit(),
         })
         .await
         .map(|exported| {
@@ -1436,6 +1471,26 @@ async fn run(command: Command) -> Result<()> {
         }),
         Command::World { command } => run_world(command).await,
         Command::Storage { command } => dcl_scene_cli::storage_cli::run(command).await,
+    }
+}
+
+/// What a command that builds does with the scene's own tsconfig.json
+/// ([`dcl_scene_cli::tsconfig`]).
+#[derive(Args)]
+struct TsconfigFlags {
+    #[arg(
+        long,
+        help = "Never write the scene's tsconfig.json: no edit for TypeScript 7 and no line about one. The type check and the bundler still get its settings as TypeScript 7 takes them (also with DCL_NO_TSCONFIG_EDIT=1)"
+    )]
+    no_tsconfig_edit: bool,
+}
+
+impl TsconfigFlags {
+    /// Whether the run leaves the scene's tsconfig.json as it is: the
+    /// command has `--no-tsconfig-edit`, or the environment asks for it, as
+    /// the build that started this one does when it had the flag.
+    fn no_edit(&self) -> bool {
+        self.no_tsconfig_edit || dcl_scene_cli::tsconfig::no_edit_in_env()
     }
 }
 

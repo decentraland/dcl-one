@@ -473,6 +473,11 @@ const BOARD_CAP: usize = 12;
 
 static BOARD: Mutex<Option<Board>> = Mutex::new(None);
 
+/// The board is process-global: every test that adds or ends build problems
+/// holds this lock, since a rebuild ends every build problem on it.
+#[cfg(test)]
+pub(crate) static BOARD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn with_board<T>(f: impl FnOnce(&mut Board) -> T) -> T {
     let mut guard = BOARD.lock().unwrap_or_else(PoisonError::into_inner);
     f(guard.get_or_insert_with(Board::default))
@@ -853,6 +858,30 @@ pub fn note_good(message: impl AsRef<str>) {
 
 pub fn note_arrow(message: impl AsRef<str>) {
     marked("\u{2192}", "2", message.as_ref());
+}
+
+/// A marked line that a run with no narration prints too (`--json`, `deploy
+/// --programmatic`): on stderr there, where errors go, since stdout is the
+/// document a program reads.
+#[allow(clippy::print_stderr, reason = "the CLI writes to the terminal")]
+fn marked_always(mark: &str, sgr: &str, message: &str) {
+    if !quiet() {
+        return marked(mark, sgr, message);
+    }
+    let body = tint(stderr_color(), sgr, &format!("{mark} {message}"));
+    eprintln!("  {body}");
+}
+
+/// An edit the CLI made to a file of the scene.
+pub fn note_edit(message: impl AsRef<str>) {
+    marked_always("\u{2192}", "2", message.as_ref());
+}
+
+/// What the CLI does another way than it is set up to, for this run: a file
+/// of the scene that it left as it is where an edit was due, and where it
+/// unpacks what it carries when the user's cache directory cannot be used.
+pub fn note_instead(message: impl AsRef<str>) {
+    marked_always("!", "33", message.as_ref());
 }
 
 /// The shape of a scene log entry on screen. Three, not one, because the client
@@ -1405,6 +1434,7 @@ mod tests {
 
     #[test]
     fn the_board_keeps_what_still_holds() {
+        let _board = BOARD_LOCK.blocking_lock();
         let open = || {
             problems()
                 .1

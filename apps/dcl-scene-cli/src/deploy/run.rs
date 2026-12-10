@@ -73,6 +73,7 @@ async fn build_unless_skipped(opts: &DeployOptions) -> Result<()> {
         skip_type_check: false,
         out_root: Some(opts.dir.join(build::RELEASE_OUT)),
         quiet: opts.quiet,
+        no_tsconfig_edit: opts.no_tsconfig_edit,
     })
     .await?;
     Ok(())

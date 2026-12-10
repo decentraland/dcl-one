@@ -37,7 +37,8 @@ Common to every target:
 
 - [rust](https://www.rust-lang.org/tools/install) (stable; the wasm build needs nightly — see below)
 - [protoc](https://github.com/protocolbuffers/protobuf/releases) — `brew install protobuf`; on windows, the `protoc-<version>-win64.zip` that `apps/bevy-explorer/install-protoc.py` pins, with its `bin` on `PATH` (or `PROTOC` set)
-- node 20+ (24 in CI) for the React HUD and bridge scene
+- node 24.16+ for the React HUD and the two scenes: the builds below install and build the SDK in `library/js-sdk-toolchain`, which needs it
+- GNU make, for the SDK the bridge and movement scenes link (`library/js-sdk-toolchain`): the builds below install and build it with `python3 apps/bevy-explorer/scene-sdk.py`, which runs that SDK's Makefile. The Makefile generates with the installed protoc when `SDK_PROTOC` names one (a name on `PATH` or an absolute path), and otherwise downloads protoc 3.20.1 with `curl` and `unzip`, which the script asks for before it starts. On windows install make (a stock Windows and Git for Windows have none) and build from Git Bash, which has `curl` and `unzip`
 - optionally [just](https://github.com/casey/just) — `just --list` for the dev entry points used below; on windows its recipes need Git for Windows: run `just` from Git Bash (from PowerShell it finds no `sh`)
 
 Platform libraries (needed by the native and headless builds):
@@ -65,7 +66,7 @@ just wasm     # builds the wasm into deploy/web/engine/pkg, then serves react-we
 
 With Nix, `nix develop .#wasm` from the repository root replaces the two installs: the shell carries the pinned nightly with the wasm target, `just`, `wasm-pack`, `wasm-bindgen` at the `Cargo.lock` version, `wasm-opt`, node, pnpm and protoc.
 
-`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web`, `react-web/bridge-scene` and `movement-scene`, then `pnpm run dev`, which starts both scenes' live previews beside vite (`react-web/vite.config.ts`; `BRIDGE_SCENE_PREVIEW=0` leaves them to you). The page runs the bridge scene's as its system scene and the movement scene's as its default portable; builds ship both scenes' exports instead, with no switch between them.
+`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web`, the SDK in `library/js-sdk-toolchain` installed and built unless it is built from the sources on disk, a frozen pnpm install in `react-web/bridge-scene` and `movement-scene`, then `pnpm run dev`, which starts both scenes' live previews beside vite (`react-web/vite.config.ts`; `BRIDGE_SCENE_PREVIEW=0` leaves them to you). The page runs the bridge scene's as its system scene and the movement scene's as its default portable; builds ship both scenes' exports instead, with no switch between them.
 
 Useful URLs once the dev server is up:
 
@@ -115,8 +116,9 @@ Doing it by hand instead of via `just`:
 
 ```bash
 ./scripts/gen-ts-bindings.sh                     # TS types for the system API (library/ui/apps/hud, tracked)
+python3 ../../../apps/bevy-explorer/scene-sdk.py   # installs and builds the SDK the two scenes link, unless it is built; SDK_PROTOC=protoc uses the protoc on PATH
 cd react-web && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
-(cd bridge-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 --filter @dcl/hashing build)
+(cd bridge-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts)
 corepack pnpm@12.21.0 run bundle:native && cd ..
 (cd movement-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 run export-native)
 cargo build --release --package dcl_deno_ipc     # scene runtime sidecar

@@ -1,0 +1,19 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (removed suppressExcessPropertyErrors)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"suppressExcessPropertyErrors\": false",
+      "to": ""
+    }
+  ],
+  "check": {
+    "sameAsFile": true,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "strict": true
+    }
+  }
+}

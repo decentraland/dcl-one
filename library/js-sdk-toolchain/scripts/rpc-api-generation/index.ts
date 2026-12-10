@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, removeSync, rmSync, writeFileSync } from 'fs-extra'
 import * as path from 'path'
 import { TSC } from '../common'
-import { runCommand } from '../helpers'
+import { FileDescriptorStandardOption, runCommand } from '../utils/shellCommand'
 import { getFilePathsSync } from '../utils/getFilePathsSync'
 import { snakeToPascal } from '../utils/snakeToPascal'
 import { getBlock, getCommentBeforeAt, parseFileLines } from '../utils/stringParser'
@@ -84,12 +84,22 @@ async function internalCompile() {
       path.resolve(apiModuleDirPath, 'tsconfig.json')
     )
 
-    await runCommand(`${TSC} -p tsconfig.json`, path.resolve(apiModuleDirPath))
+    // the compiler's path is one argument: a checkout below a folder with a space in its name builds too
+    await runCommand({
+      command: process.execPath,
+      args: [TSC, '-p', 'tsconfig.json'],
+      workingDir: path.resolve(apiModuleDirPath),
+      fdStandards: FileDescriptorStandardOption.ONLY_IF_THROW
+    })
 
     rmSync(path.resolve(apiModuleDirPath, 'tsconfig.json'))
     rmSync(path.resolve(apiModuleDirPath, 'index.gen.ts'))
 
     const moduleDTsPath = path.resolve(apiModuleDirPath, 'index.d.ts')
+    writeFileSync(
+      moduleDTsPath,
+      bundleDeclarations(path.resolve(apiModuleDirPath, 'out'), `modules/${api.name}/index.gen.d.ts`)
+    )
     processDeclarations(api.name, moduleDTsPath)
 
     if (api.blockComments) {
@@ -186,6 +196,32 @@ function isExportedByEcs(commonModuleName: string): boolean {
   )
   const protoFile = commonModuleName.replace(/^.*decentraland\/sdk\/components\//, '').replace(/\.gen$/, '.proto')
   return componentProtoImports.has(protoFile)
+}
+
+/**
+ * Joins the per-file declarations tsc emitted under `outDir` into the shape `outFile` (removed in
+ * TypeScript 7) produced: one `declare module "<path relative to rootDir>"` block per file, each
+ * file after the files it imports, with no `declare` modifiers inside the ambient blocks.
+ */
+function bundleDeclarations(outDir: string, entryRelativePath: string): string {
+  const blocks: string[] = []
+  const visited = new Set<string>()
+  const visit = (relativePath: string) => {
+    if (visited.has(relativePath)) return
+    visited.add(relativePath)
+    const content = readFileSync(path.resolve(outDir, relativePath)).toString()
+    for (const [, specifier] of content.matchAll(/^\s*import\b[^'"]*['"]([^'"]+)['"]/gm)) {
+      if (specifier.startsWith('.')) visit(path.posix.join(path.posix.dirname(relativePath), `${specifier}.d.ts`))
+    }
+    const body = content
+      .replace(/^(\s*)(export )?declare /gm, '$1$2')
+      .split('\n')
+      .map((line) => (line ? `    ${line}` : line))
+      .join('\n')
+    blocks.push(`declare module "${relativePath.replace(/\.d\.ts$/, '')}" {\n${body}}`)
+  }
+  visit(entryRelativePath)
+  return blocks.join('\n')
 }
 
 function processDeclarations(apiName: string, filePath: string) {

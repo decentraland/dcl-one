@@ -26,12 +26,6 @@
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.cjs.json",
     "start": "tsc -p tsconfig.json --watch"
   },
-  "typedoc": {
-    "entryPoint": "./src/index.ts",
-    "readmeFile": "./README.md",
-    "displayName": "ECS",
-    "tsconfig": "./tsconfig.json"
-  },
   "dependencies": {},
   "types": "./dist/index.d.ts",
   "typings": "./dist/index.d.ts"

@@ -122,6 +122,9 @@
           # downloads neither it nor wasm-opt. No services: the shell hook is the default shell's.
           # Node 26 has no corepack, so the shell carries pnpm and the justfile reads PNPM. This
           # pnpm must not fetch the version a package.json pins: that binary cannot start on NixOS.
+          # SDK_PROTOC hands the shell's protoc to the SDK's Makefile (library/js-sdk-toolchain), which
+          # the scenes' build runs: without it that Makefile downloads one with curl and unzip, and the
+          # shell carries neither.
           wasm = pkgs.mkShell (wasm32C // {
             packages = with pkgs; [
               (rust-bin.nightly."2026-04-15".default.override {
@@ -134,6 +137,7 @@
             ] ++ lib.optionals stdenv.hostPlatform.isLinux [ udev ];
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             PNPM = "pnpm";
+            SDK_PROTOC = "protoc";
             pnpm_config_manage_package_manager_versions = "false";
           });
           # The native Explorer's loop, `cargo build` and `just native-debug` in
@@ -147,7 +151,8 @@
           explorerTools = with pkgs; native.tools ++ [
             rust just python3 gitMinimal nodejs_26 shellPnpm
           ];
-          explorerNode = { PNPM = "pnpm"; pnpm_config_manage_package_manager_versions = "false"; };
+          # (SDK_PROTOC: the protoc of native.tools, for the SDK's Makefile, as in the wasm shell)
+          explorerNode = { PNPM = "pnpm"; SDK_PROTOC = "protoc"; pnpm_config_manage_package_manager_versions = "false"; };
           explorer =
             if pkgs.stdenv.hostPlatform.isDarwin then pkgs.mkShellNoCC (explorerNode // wasm32C // {
               packages = explorerTools;

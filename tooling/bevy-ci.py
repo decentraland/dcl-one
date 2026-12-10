@@ -46,13 +46,18 @@ TOOLS_INPUTS = ('flake.nix', 'flake.lock', 'infra/packages/default.nix', 'infra/
 # protocol and the SDK: tooling/play-artifact.py lists the inputs, and the folder also holds the
 # scenes and tools the container's tests play.
 SCENE_RUNTIME = _artifact.RUNTIME.rstrip('/')
+# The SDK the scenes are built with, taken from the cache or built (the web lane's jobs and the Movement scene job).
+SCENE_SDK_ACTION = '.github/actions/bevy-explorer-scene-sdk'
 SCENE_RUNTIME_INPUTS = tuple(path for path in _artifact.SCENE_RUNTIME
                              if not path.startswith((_artifact.RUNTIME, _artifact.SOURCE, _artifact.PROTO, 'apps/')))
+# What the SDK the two scenes are built with is installed and built from, beside what the scene runtime takes
+# of it (tooling/play-artifact.py, SCENE_SDK).
+SCENE_SDK_INPUTS = tuple(path for path in _artifact.SCENE_SDK if path not in _artifact.SCENE_RUNTIME)
 INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'library/vendor/basisu', 'library/dcl-satellite-tiles', 'tooling/dev-regressions*', 'library/protocol/proto', 'apps/bevy-explorer',
-          SCENE_RUNTIME, *SCENE_RUNTIME_INPUTS,
+          SCENE_RUNTIME, *SCENE_RUNTIME_INPUTS, SCENE_SDK_ACTION,
           _artifact.COMMERCE_WIRE, _artifact.TRUSTED_REALM_CASES, 'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,
           'tooling/bevy-ci.py', 'tooling/bevy-dead-code-check.py', 'tooling/hud_shared_inputs.py', 'tooling/ci_paths.py', 'tooling/bevy-mtimes.py', 'tooling/bevy-target-cache.py', 'tooling/bevy-test-bin.py', PATCH_TOOL, 'tooling/play-artifact.py', 'tooling/tests/test_play_*.py',
-          'library/hashing', 'tooling/check-local-hashing.mjs', 'apps/creator-hub/packages/zip-extract',
+          *(path.rstrip('/') for path in SCENE_SDK_INPUTS),
           'rendering/avatar-preview',
           'tooling/tests/test_bevy_*.py', 'tooling/tests/test_hud_shared_inputs.py', 'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json', 'tooling/tests/check_hud_manifest_nix.py', WORKFLOW, SCENES_WORKFLOW,
           '.github/workflows/bevy-explorer-images.yml',
@@ -76,10 +81,12 @@ IMAGES_INPUTS = (
     'rendering/avatar-preview/**',
     'apps/bevy-explorer/build-web.py',
     'apps/bevy-explorer/build-scene-runtime.py',
+    'apps/bevy-explorer/scene-sdk.py',
     'apps/bevy-explorer/install-*',
     '.github/workflows/bevy-explorer-ci.yml',
     '.github/actions/bevy-explorer-tools/**',
     '.github/actions/bevy-explorer-scene-runtime/**',
+    '.github/actions/bevy-explorer-scene-sdk/**',
     'tooling/fetch-play.py',
     'tooling/bevy-ci.py',
     'tooling/play-artifact.py',
@@ -95,11 +102,13 @@ IMAGES_INPUTS = (
     'services/catalyst/**',
     'schemas/**',
     'library/**',
-    ':(exclude)library/js-sdk-toolchain',
+    # The web build installs and builds the SDK and bundles the two scenes with it; the SDK's docs, its
+    # tests and the playground package go into nothing the image ships. These are git pathspecs: an
+    # exclude wins over every other entry.
+    *(':(exclude)library/js-sdk-toolchain/' + path for path in ('docs', 'test', 'packages/@dcl/playground-assets')),
     '.cargo/**',
     'apps/sites/**',
     PLAY_HOST + '**',
-    'apps/creator-hub/packages/zip-extract/**',
     'tooling/image-*',
     'tooling/ci-publication.py',
     'tooling/ci_paths.py',
@@ -155,9 +164,11 @@ RELAY_WAKE_INPUTS = (*RELAY_WAKE_CRATE_DIRS, 'library/protocol/proto/',
                      PATCHES + '/bevy/', SOURCE + 'Cargo.toml', SOURCE + 'Cargo.lock', SOURCE + '.cargo/',
                      '.cargo/', 'apps/bevy-explorer/install-web-tools.py', 'apps/bevy-explorer/install-tools.sh',
                      'tooling/bevy-target-cache.py', 'tooling/bevy-mtimes.py', WORKFLOW, *TOOLS_INPUTS)
-# What the movement scene's checks (job "Movement scene": its type check and unit tests) read: the scene's directory
-# and the workflow. It is not a lane: on main it follows the web lane's baseline.
-MOVEMENT_SCENE_INPUTS = (SOURCE + 'movement-scene/', WORKFLOW)
+# What the movement scene's checks (job "Movement scene": its type check and unit tests) read: the scene's directory,
+# the workflow, and the SDK the scene links, which the job takes from the cache or installs and builds. It is not a
+# lane: on main it follows the web lane's baseline.
+MOVEMENT_SCENE_INPUTS = (SOURCE + 'movement-scene/', WORKFLOW, *_artifact.SCENE_SDK, SCENE_SDK_ACTION + '/',
+                         'apps/bevy-explorer/scene-sdk.py', 'tooling/play-artifact.py')
 # Unknown app inputs remain conservative. Only named integration boundaries narrow work.
 APP_INPUTS = {
     'README.md': (),
@@ -171,6 +182,9 @@ APP_INPUTS = {
     # What scenes run in: the web package carries it, the headless engine runs scenes in it and
     # the Test Suite holds it to V8.
     'build-scene-runtime.py': ('test', 'headless', 'web', 'scenes'),
+    # Whether the SDK is built from the sources on disk, and its build: the scene runtime's build and the web
+    # build ask it (the Movement scene job too: MOVEMENT_SCENE_INPUTS).
+    'scene-sdk.py': ('test', 'headless', 'web', 'scenes'),
     'install-web-tools.py': ('web',),
     'build-headless.py': ('headless',),
     'install-linux-deps.py': (*LANES, 'scenes'),
@@ -378,10 +392,11 @@ def select(base, head):
             affected = ('web',)
         elif path == 'tooling/bevy-test-bin.py':
             affected = ('test',)
-        elif path.startswith(('library/hashing/', 'apps/creator-hub/packages/zip-extract/')) or path == 'tooling/check-local-hashing.mjs':
-            # The bridge scene's SDK commands load library/hashing and its install copies
-            # Creator Hub's zip-extract (pnpm-workspace.yaml); play-artifact.py fingerprints
-            # these paths with the web app.
+        elif path.startswith(SCENE_SDK_INPUTS):
+            # The bridge and movement scenes link these SDK packages and are exported with its
+            # commands, which load library/hashing; play-artifact.py fingerprints these paths
+            # with the web app. (The action the jobs take or build that SDK with is an input of the
+            # scene runtime, below: its build runs the action.)
             affected = ('web',)
         elif path in TOOLS_INPUTS or path.startswith('.github/actions/bevy-explorer-tools/'):
             # The Linux lanes compile with the flake's protoc and build the web engine with its

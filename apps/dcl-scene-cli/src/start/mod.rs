@@ -123,6 +123,8 @@ pub struct StartOptions {
     pub launch_desktop: bool,
     /// `--web`: open the hosted web explorer once the banner prints.
     pub launch_web: bool,
+    /// `--no-tsconfig-edit` ([`BuildOptions::no_tsconfig_edit`]).
+    pub no_tsconfig_edit: bool,
 }
 
 /// `--public-url`, parsed: what a request for that host is answered as when
@@ -310,6 +312,9 @@ pub(crate) struct AppState {
     /// it: every gate test works by BREAKING a gate, so without this a test
     /// would fall through to a real deploy against a real content server.
     deploy_dry_run: bool,
+    /// `--no-tsconfig-edit`: a publish from the page builds as the preview
+    /// does ([`BuildOptions::no_tsconfig_edit`]).
+    no_tsconfig_edit: bool,
     explorer_params: Vec<String>,
     /// The parameters that the printed deep link and the first visit of the
     /// landing page turn on.
@@ -349,6 +354,7 @@ impl AppState {
             allow_remote_deploy: false,
             position: None,
             deploy_dry_run: false,
+            no_tsconfig_edit: false,
             explorer_params: Vec::new(),
             link_defaults: landing::DEFAULT_ON.to_vec(),
             recent_requests: Mutex::new(VecDeque::new()),
@@ -762,6 +768,7 @@ pub async fn start(opts: StartOptions) -> Result<()> {
     state.data_layer = data_layer;
     state.local_ab = opts.local_ab;
     state.mcp = opts.mcp;
+    state.no_tsconfig_edit = opts.no_tsconfig_edit;
     state.mcp_port = opts.mcp_port;
     state.allow_remote_deploy = opts.allow_remote_deploy;
     state.position = opts.position;
@@ -1545,6 +1552,7 @@ fn preview_build_opts(opts: &StartOptions, dir: PathBuf) -> BuildOptions {
         skip_type_check: opts.skip_type_check,
         out_root: None,
         quiet: false,
+        no_tsconfig_edit: opts.no_tsconfig_edit,
     })
 }
 

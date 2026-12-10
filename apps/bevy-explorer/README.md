@@ -35,15 +35,15 @@ build-tool thread pools default to at most 16 threads; `RAYON_NUM_THREADS` overr
 Portable bridge exports resolve their relative content URL against the served realm, including
 when the app is mounted under a gateway path. CDN publication reuses the compiled scene.
 
-The bridge denies dependency lifecycle scripts explicitly. The SDK hook launches another
-package manager, esbuild uses its installed platform binary, and protobufjs's hook only
-checks version conventions. The SDK build and static export validate these installations.
+The bridge scene links the SDK in `library/js-sdk-toolchain`, which the build installs and
+builds first, and installs its own dependencies with `--ignore-scripts`.
 The production bridge bundle runs the pinned Oxlint correctness checks with warnings treated
-as errors. The SDK's runtime packages stay pinned; its CLI uses the patched esbuild and the
-maintained hashing 1.x implementation. Hash fixtures preserve the pinned SDK's byte and stream
-content identifiers, while existing hashing 3.x consumers remain unchanged. The bridge's
-`.dclrc` disables CLI analytics. Failure-path HUD tests assert their exact console diagnostics;
-unexpected messages still fail those tests.
+as errors. The SDK's commands export the scene with `library/hashing`, which
+`tooling/check-local-hashing.mjs` checks when the SDK is installed. Hash fixtures hold the
+content identifiers that library has to give for byte and stream inputs, while existing hashing
+3.x consumers remain unchanged.
+The bridge's `.dclrc` disables CLI analytics. Failure-path HUD tests assert their exact console
+diagnostics; unexpected messages still fail those tests.
 
 ```sh
 make web          # engine WASM, scene WASM, sandbox guard, HUD tests, bridge scene -> dist/web
@@ -52,9 +52,16 @@ make headless     # headless engine + sidecar -> dist/headless/native
 python3 build-headless.py --target x86_64-unknown-linux-gnu
 ```
 
-Windows has no `make`, and `python3` there is a Microsoft Store stub: run `python build-web.py`
-(`--no-opt` for `web-dev`) from PowerShell or Git Bash, or `make web PYTHON=python` where make is
-installed. It needs Git for Windows: the bindings script runs in Git's bash, never WSL's.
+On Windows `python3` is a Microsoft Store stub: run `python build-web.py` (`--no-opt` for
+`web-dev`), or `make web PYTHON=python`. Either way the build needs GNU make, which a stock
+Windows and Git for Windows lack: the SDK the two scenes link (`library/js-sdk-toolchain`) is
+installed and built with its Makefile whenever it is not built from the sources on disk
+(`scene-sdk.py` decides that, and `python scene-sdk.py check` says what differs), and
+`build-web.py` stops before it compiles anything when that build is due and make is missing.
+Run it from Git Bash: the Makefile's recipes and the bindings script run in Git's bash, never
+WSL's. Where `SDK_PROTOC` is unset the Makefile downloads protoc 3.20.1 with curl and unzip, which
+Git Bash has, and checks its sha256, on Windows as on Linux and macOS; `SDK_PROTOC=protoc` takes
+the protoc on `PATH` in its place (a name on `PATH` or an absolute path, never a relative one).
 
 Native dev loop: in the source directory, `just setup-cef`, then `just native-release` or
 `just native-debug`. For packaging, follow the checked-in

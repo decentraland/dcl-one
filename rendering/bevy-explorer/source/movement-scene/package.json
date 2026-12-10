@@ -3,12 +3,15 @@
   "description": "Portable scene that computes the Explorer player's movement",
   "version": "1.0.0",
   "dependencies": {
-    "@dcl/sdk": "7.33.1-45449076924.commit-76c9960",
-    "@dcl/js-runtime": "7.33.1-45449076924.commit-76c9960"
+    "@dcl/ecs": "link:../../../../library/js-sdk-toolchain/packages/@dcl/ecs",
+    "@dcl/sdk": "link:../../../../library/js-sdk-toolchain/packages/@dcl/sdk",
+    "@dcl/js-runtime": "link:../../../../library/js-sdk-toolchain/packages/@dcl/js-runtime"
   },
   "devDependencies": {
+    "@dcl/sdk-commands": "link:../../../../library/js-sdk-toolchain/packages/@dcl/sdk-commands",
     "@types/node": "26.4.0",
-    "esbuild": "0.18.20"
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
   },
   "engines": {
     "node": ">=24",

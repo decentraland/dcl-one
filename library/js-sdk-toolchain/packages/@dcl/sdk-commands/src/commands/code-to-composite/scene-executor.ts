@@ -422,7 +422,11 @@ async function getMainCrdtFile(
 /**
  * Bundles the scene code and returns the entrypoint.
  */
-async function bundle(components: Pick<CliComponents, 'fs' | 'logger'>, project: SceneProject): Promise<string> {
+async function bundle(
+  components: Pick<CliComponents, 'fs' | 'logger'>,
+  project: SceneProject,
+  noTsconfigEdit: boolean
+): Promise<string> {
   try {
     const { inputs } = await bundleProject(
       components,
@@ -432,7 +436,8 @@ async function bundle(components: Pick<CliComponents, 'fs' | 'logger'>, project:
         production: false, // keep source maps for better error messages
         emitDeclaration: false,
         ignoreComposite: true, // don't load existing composite files
-        customEntryPoint: false
+        customEntryPoint: false,
+        noTsconfigEdit
       },
       project.scene
     )
@@ -456,12 +461,13 @@ async function bundle(components: Pick<CliComponents, 'fs' | 'logger'>, project:
 export async function executeSceneCode(
   components: Pick<CliComponents, 'fs' | 'logger'>,
   project: SceneProject,
-  crdtFilePath: string
+  crdtFilePath: string,
+  noTsconfigEdit = false
 ): Promise<{ engine: IEngine; sceneCodeEntrypoint: string }> {
   const { fs, logger } = components
 
   logger.log('Building scene...')
-  const sceneCodeEntrypoint = await bundle(components, project)
+  const sceneCodeEntrypoint = await bundle(components, project, noTsconfigEdit)
 
   const bundlePath = path.join(project.workingDirectory, project.scene.main)
   if (!(await fs.fileExists(bundlePath))) {

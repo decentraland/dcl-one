@@ -1,11 +1,13 @@
-import type { IEngine, RaycastSystem } from '../../../packages/@dcl/ecs/src'
+import type { Entity, IEngine, RaycastSystem } from '../../../packages/@dcl/ecs/src'
 import {
   ColliderLayer,
   components,
   createRaycastSystem,
   Engine,
-  RaycastQueryType
+  RaycastQueryType,
+  RaycastShape
 } from '../../../packages/@dcl/ecs/src'
+import { ReadWriteByteBuffer } from '../../../packages/@dcl/ecs/src/serialization/ByteBuffer'
 import { Vector3 } from '../../../packages/@dcl/sdk/math'
 
 describe('Raycast Helper System should', () => {
@@ -485,5 +487,89 @@ describe('Raycast Helper System should', () => {
     await engine.update(1)
 
     expect(raycastComponent.getOrNull(raycastEntity)).not.toBeNull()
+  })
+
+  function raycastBytes(entity: Entity): string {
+    const buffer = new ReadWriteByteBuffer()
+    raycastComponent.schema.serialize(raycastComponent.get(entity), buffer)
+    return Buffer.from(buffer.toBinary()).toString('hex')
+  }
+
+  it('leaves shape and includeWorld out of the options and of the component when the caller does not set them', async () => {
+    for (const options of [
+      raycastHelperSystem.localDirectionOptions(),
+      raycastHelperSystem.globalDirectionOptions(),
+      raycastHelperSystem.globalTargetOptions(),
+      raycastHelperSystem.targetEntitytOptions()
+    ]) {
+      expect('shape' in options).toBe(false)
+      expect('includeWorld' in options).toBe(false)
+    }
+
+    const withCallback = engine.addEntity()
+    raycastHelperSystem.registerGlobalDirectionRaycast(
+      { entity: withCallback, opts: { direction: { x: 0, y: -1, z: 0 }, maxDistance: 2, continuous: true } },
+      () => {}
+    )
+    const immediate = engine.addEntity()
+    raycastHelperSystem.registerRaycast(
+      immediate,
+      raycastHelperSystem.globalDirectionOptions({ direction: { x: 0, y: -1, z: 0 }, maxDistance: 2, continuous: true })
+    )
+    await engine.update(1)
+
+    expect(raycastComponent.get(withCallback).shape).toBeUndefined()
+    expect(raycastComponent.get(withCallback).includeWorld).toBeUndefined()
+    // origin_offset = 2, global_direction = 3, max_distance = 4, continuous = 8, collision_mask = 9; no shape = 11
+    // (0x58), no include_world = 12 (0x60).
+    const bytes = '12001a0515000080bf250000004040014802'
+    expect(raycastBytes(withCallback)).toBe(bytes)
+    expect(raycastBytes(immediate)).toBe(bytes)
+    raycastHelperSystem.removeRaycasterEntity(withCallback)
+    raycastHelperSystem.removeRaycasterEntity(immediate)
+  })
+
+  it('writes shape and includeWorld to the component as the caller sets them', async () => {
+    const swept = { shape: RaycastShape.RS_AVATAR, includeWorld: true }
+    const helpers: [string, (entity: Entity) => void][] = [
+      ['local', (entity) => raycastHelperSystem.registerLocalDirectionRaycast({ entity, opts: swept }, () => {})],
+      ['global', (entity) => raycastHelperSystem.registerGlobalDirectionRaycast({ entity, opts: swept }, () => {})],
+      ['target', (entity) => raycastHelperSystem.registerGlobalTargetRaycast({ entity, opts: swept }, () => {})],
+      ['entity', (entity) => raycastHelperSystem.registerTargetEntityRaycast({ entity, opts: swept }, () => {})],
+      ['deprecated', (entity) => raycastHelperSystem.registerGlobalDirectionRaycast(entity, () => {}, swept)],
+      [
+        'immediate',
+        (entity) => raycastHelperSystem.registerRaycast(entity, raycastHelperSystem.localDirectionOptions(swept))
+      ]
+    ]
+    for (const [name, register] of helpers) {
+      const entity = engine.addEntity()
+      register(entity)
+      await engine.update(1)
+      expect({ [name]: raycastComponent.get(entity).shape }).toEqual({ [name]: RaycastShape.RS_AVATAR })
+      expect({ [name]: raycastComponent.get(entity).includeWorld }).toEqual({ [name]: true })
+      raycastHelperSystem.removeRaycasterEntity(entity)
+    }
+  })
+
+  it('writes a shape of RS_RAY and an includeWorld of false when the caller sets them', async () => {
+    const entity = engine.addEntity()
+    raycastHelperSystem.registerGlobalDirectionRaycast(
+      {
+        entity,
+        opts: {
+          direction: { x: 0, y: -1, z: 0 },
+          maxDistance: 2,
+          continuous: true,
+          shape: RaycastShape.RS_RAY,
+          includeWorld: false
+        }
+      },
+      () => {}
+    )
+    await engine.update(1)
+    // The same bytes as without them, then shape = 11 (0x58) and include_world = 12 (0x60), each 0.
+    expect(raycastBytes(entity)).toBe('12001a0515000080bf25000000404001480258006000')
+    raycastHelperSystem.removeRaycasterEntity(entity)
   })
 })

@@ -98,11 +98,13 @@ pub fn signalled() -> bool {
     CLAIMED.load(Ordering::SeqCst) || SIGNALS.load(Ordering::SeqCst) > 0
 }
 
-/// Kill what would otherwise outlive us, then exit.
+/// Kill what would otherwise outlive us, remove what this run unpacked for
+/// itself, then exit.
 pub fn exit_now(reason: &str) -> ! {
     crate::ux::note_stderr(format!("stopping now: {reason}"));
     crate::asset_bundles::kill_sidecar_group();
     crate::livekit_server::kill_group();
+    crate::private_cache::remove_temporary();
     std::process::exit(EXIT_CODE)
 }
 

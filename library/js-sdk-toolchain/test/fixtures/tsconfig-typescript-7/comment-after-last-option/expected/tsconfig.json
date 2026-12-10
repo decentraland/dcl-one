@@ -1,0 +1,10 @@
+{
+  "include": ["src"],
+  "compilerOptions": {
+    "target": "es2020",
+    "strict": true,
+    "moduleResolution": "bundler",
+    "module": "esnext",
+    "resolvePackageJsonExports": false,
+    "resolvePackageJsonImports": false /* the module */ }, /* the options */
+}

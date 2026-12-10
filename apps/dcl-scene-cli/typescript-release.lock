@@ -1,0 +1,32 @@
+# The TypeScript that every dcl-scene-cli binary embeds and installs in a
+# scene's node_modules: the Go compiler, 7.x.
+#
+# It ships as two npm packages: `typescript` (lib/tsc.js, a launcher that node
+# runs) and one `@typescript/typescript-<os>-<arch>` per platform (the native
+# lib/tsc and the lib.*.d.ts files), which the launcher resolves from
+# node_modules by node's process.platform and process.arch.
+#
+# build.rs reads this file, downloads `typescript` and the platform package of
+# the build target into a shared cache, verifies each against the sha256
+# below, and adds both to the vendored archive the binary embeds
+# (src/vendor/node_modules.zip, which carries no compiler). One binary has one
+# platform's compiler. TYPESCRIPT_EMBED_CACHE names another cache directory
+# (offline builds: <cache>/<version>/<file>-<version>.tgz, verified the same
+# way).
+#
+# Refresh: set `version`, then for each key download
+# https://registry.npmjs.org/<key>/<version>, check the tarball against its
+# `dist.integrity` (sha512; the registry publishes no sha256) and write the
+# sha256 of those bytes here. A target with no line gets no compiler.
+
+version = 7.0.2
+url = https://registry.npmjs.org/{package}/-/{file}-{version}.tgz
+
+typescript                          = da2513f4b95176d6dde8b51aab7afe8a927656c9d277369793f77f7e59371c08
+@typescript/typescript-darwin-arm64 = 902e2fe1cf0799198ef902c6b8c310a450fef629a6baba41d45641ef75c04ebd
+@typescript/typescript-darwin-x64   = eba158cb54050f723d5ff781438f33de5640054440bb4f2bd170cfe9bc2eb551
+@typescript/typescript-linux-arm    = 33a15a7badb207a38957373c410b970319baac8960109232ab64502497caea06
+@typescript/typescript-linux-arm64  = c83d931ac9dd7549cde6e71246aa9d6a9812843023df3e277fe3b5dcf41dd0ea
+@typescript/typescript-linux-x64    = 7ecad6f67377e831856367ab062ef394f21506a611405bf8ac0ff039348637d3
+@typescript/typescript-win32-arm64  = 0a73534e6ee50cdbb2a29ac48657ca0ad13cf0f424cf63808e4df7baeb87b8be
+@typescript/typescript-win32-x64    = 61fc4e141d2bc687db580e71bbfa63b9c209f0310645d82ca1b457eb3a24fd19

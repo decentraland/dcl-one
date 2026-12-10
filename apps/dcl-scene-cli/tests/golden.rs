@@ -177,6 +177,7 @@ async fn custom_entry_with_a_scripted_composite_installs_no_smart_chunk() {
         skip_type_check: true,
         out_root: None,
         quiet: true,
+        no_tsconfig_edit: false,
     })
     .await
     .unwrap_or_else(|e| panic!("custom-entry with a scripted composite failed to build: {e:#}"));
@@ -247,6 +248,7 @@ engine.addSystem(() => {
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         })
         .await
         .unwrap_or_else(|e| panic!("custom-entry-scripts ({tag}) failed to build: {e:#}"));
@@ -310,6 +312,7 @@ export async function onStart() {
         skip_type_check: true,
         out_root: None,
         quiet: true,
+        no_tsconfig_edit: false,
     })
     .await
     .unwrap_or_else(|e| panic!("custom-entry dynamic import failed to build: {e:#}"));
@@ -362,6 +365,7 @@ async fn golden(fixture: Fixture) {
         skip_type_check: false,
         out_root: None,
         quiet: false,
+        no_tsconfig_edit: false,
     })
     .await
     .unwrap_or_else(|e| panic!("{} failed to build: {e:#}", fixture.stem()));
@@ -376,7 +380,7 @@ fn node_bin() -> Option<PathBuf> {
         Some(p) => Some(p),
         None => common::testgate::unavailable(
             "node",
-            "install node; the build's type check and data-layer fallback need it too",
+            "install node; the build's data-layer fallback needs it too",
         ),
     }
 }

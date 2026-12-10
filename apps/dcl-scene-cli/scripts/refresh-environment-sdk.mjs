@@ -3,67 +3,79 @@
 // absent from this tree; rebuilding its complete core from another SDK would discard patches.
 // Keep the original core intact and install generated bindings through its lazy module registry.
 import { createRequire } from 'node:module'
-import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
+import { readFile, writeFile, mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { installPinnedTypescript } from './pinned-typescript.mjs'
+import { componentId, names, used } from './environment-sdk-sources.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-const require = createRequire(path.join(root, 'library/js-sdk-toolchain/package.json'))
-const ts = require('typescript')
 const { build } = createRequire(path.join(root, 'rendering/bevy-explorer/source/react-web/package.json'))('esbuild')
 const sdk = path.join(root, 'library/js-sdk-toolchain/packages/@dcl/ecs/src')
 const archive = path.join(root, 'apps/dcl-scene-cli/src/vendor/node_modules.zip')
-const names = ['Skybox', 'Sun', 'EnvironmentFog']
 const marker = '\n/* dcl-one generated environment bindings */\n'
 const temp = await mkdtemp(path.join(tmpdir(), 'dcl-environment-sdk-'))
 const sha = value => createHash('sha256').update(value).digest('hex')
+// Each source read, with the sha256 of the part of it this refresh uses (environment-sdk-sources.mjs).
 const inputs = {}
 async function source(relative) {
   const bytes = await readFile(path.join(sdk, relative), 'utf8')
-  inputs[relative] = sha(bytes)
+  inputs[relative] = sha(used(relative, bytes))
   return bytes
 }
-const transpile = text => ts.transpileModule(text, {compilerOptions: {
-  target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, esModuleInterop: true
-}}).outputText
+// That part of a source that lists every component: the declarations of the three the archive binds.
+const part = async relative => used(relative, await source(relative))
+// The pinned tsc (typescript-release.lock) on `sources` (relative path -> text), each file on its
+// own: no resolution, no type check. Gives a reader of the files it wrote.
+let runs = 0
+async function tsc(compiler, options, sources) {
+  const dir = path.join(temp, `tsc-${runs++}`)
+  for (const [relative, text] of Object.entries(sources)) {
+    await mkdir(path.dirname(path.join(dir, 'src', relative)), {recursive: true})
+    await writeFile(path.join(dir, 'src', relative), text)
+  }
+  const files = Object.keys(sources).map(relative => path.join('src', relative))
+  try {
+    execFileSync(process.execPath, [compiler, ...options, '--noCheck', '--noResolve', '--rootDir', 'src', '--outDir', 'out', ...files], {cwd: dir, stdio: 'pipe'})
+  } catch (error) {
+    throw new Error(`tsc ${options.join(' ')}: ${error.stdout?.toString() || error}`)
+  }
+  return relative => readFile(path.join(dir, 'out', relative), 'utf8')
+}
+const commonjs = ['--target', 'es2020', '--module', 'commonjs', '--esModuleInterop', '--isolatedModules']
 try {
-  // The component factory declarations are copied from the generator's AST, not reimplemented.
-  const index = ts.createSourceFile('index.ts', await source('components/generated/index.gen.ts'), ts.ScriptTarget.Latest, true)
-  const declarations = names.map(name => {
-    const statement = index.statements.find(s => ts.isVariableStatement(s) && s.declarationList.declarations.some(d => d.name.getText(index) === name))
-    if (!statement) throw new Error(`generated component is missing: ${name}`)
-    return statement.getText(index)
-  }).join('\n')
+  const compiler = await installPinnedTypescript(temp)
+  const declarations = await part('components/generated/index.gen.ts')
   const imports = names.map(n => `import { ${n}Schema } from './${n}.gen'`).join('\n')
   const protoPaths = ['skybox', 'sun', 'environment_fog'].map(n => './pb/decentraland/sdk/components/' + n + '.gen')
   const protoExports = protoPaths.map(p => `export * from '${p}'`).join('\n')
-  const factories = transpile(imports + '\n' + declarations + '\n' + protoExports)
   const mappings = await source('components/generated/component-names.gen.ts')
-  const selectedMappings = Object.fromEntries(names.map(name => {
-    const match = mappings.match(new RegExp('"core::' + name + '": (\\d+)'))
-    if (!match) throw new Error(`generated ID is missing: ${name}`)
-    return ['core::' + name, Number(match[1])]
-  }))
-  const files = {}
-  const visited = new Set()
+  const selectedMappings = Object.fromEntries(names.map(name => ['core::' + name, componentId(mappings, name)]))
+  const visited = new Map()
   async function collect(relative) {
     if (visited.has(relative)) return
-    visited.add(relative)
     const text = await source(relative)
-    files[`node_modules/@dcl/ecs/dist-cjs/${relative.replace(/\.ts$/, '.js')}`] = transpile(text)
+    visited.set(relative, text)
     // Only generated protobuf dependencies belong to this refresh. Schema type imports disappear.
-    const parsed = ts.createSourceFile(relative, text, ts.ScriptTarget.Latest, true)
-    for (const statement of parsed.statements) {
-      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue
-      const specifier = statement.moduleSpecifier.text
+    for (const [, , specifier] of text.matchAll(/^import\b[^'"]*(['"])([^'"]+)\1/gm)) {
       if (specifier.startsWith('.') && (relative.includes('/pb/') || specifier.includes('/pb/'))) {
         await collect(path.posix.normalize(path.posix.join(path.posix.dirname(relative), specifier + '.ts')))
       }
     }
   }
   for (const name of names) await collect(`components/generated/${name}.gen.ts`)
+  const snippets = {
+    'factories.ts': imports + '\n' + declarations + '\n' + protoExports,
+    'types.ts': "export * from './pb/decentraland/common/gradient.gen'"
+  }
+  const transpiled = await tsc(compiler, commonjs, {...Object.fromEntries(visited), ...snippets})
+  const files = {}
+  for (const relative of visited.keys()) {
+    files[`node_modules/@dcl/ecs/dist-cjs/${relative.replace(/\.ts$/, '.js')}`] = await transpiled(relative.replace(/\.ts$/, '.js'))
+  }
+  const factories = await transpiled('factories.js')
   // Common codecs already present in the pinned SDK are deliberately not overwritten below.
   const indexAppend = `\n;(function(exports){\n${factories}\n${names.map(n => `exports.componentDefinitionByName['core::${n}'] = exports.${n};`).join('\n')}\n})(exports);\n`
   const globalAppend = '\n' + names.map(n => `exports.${n} = require('./index.gen').${n}(require('../../runtime/initialization').engine);`).join('\n') + '\n'
@@ -106,34 +118,30 @@ for (const key of ['@dcl/ecs', '@dcl/sdk/ecs', '@dcl/ecs/dist/components']) {
   const result = await build({stdin:{contents:entry, resolveDir:root, loader:'ts'}, bundle:true, format:'iife', platform:'neutral', target:'es2020', write:false, minify:true, nodePaths:[path.join(root,'library/js-sdk-toolchain/node_modules')]})
   // The blob's TypeScript surface is one ambient declaration bundle in @dcl/js-runtime.
   // Emit declarations from the same generated TS, then resolve imports to that bundle's names.
-  const ambient = (relative, text) => {
-    const options = {target:ts.ScriptTarget.ES2020, module:ts.ModuleKind.ESNext, declaration:true, emitDeclarationOnly:true, noResolve:true}
-    const host = ts.createCompilerHost(options)
-    const file = path.join(temp, 'declarations.ts')
-    const getSourceFile = host.getSourceFile.bind(host)
-    host.getSourceFile = (name, ...args) => name === file ? ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true) : getSourceFile(name, ...args)
-    let declarationOutput
-    const emission = ts.createProgram([file], options, host).emit(undefined, (name, bytes) => { if (name.endsWith('.d.ts')) declarationOutput = bytes })
-    if (emission.emitSkipped || declarationOutput === undefined) throw new Error(`could not emit declarations for ${relative}: ${JSON.stringify(emission.diagnostics.map(d => d.messageText))}`)
+  const ambients = []
+  for (const relative of visited.keys()) {
+    if (relative.includes('/pb/') && (!relative.includes('/common/') || relative.endsWith('/gradient.gen.ts'))) {
+      ambients.push([relative, visited.get(relative)])
+    }
+  }
+  const pbImports = protoPaths.map((p, i) => `import { PB${names[i]} } from '${p}'`).join('\n')
+  const componentType = "import { LastWriteWinElementSetComponentDefinition } from '../../engine/component'\n"
+  ambients.push(['components/generated/index.gen.ts', "import { LwwComponentGetter } from '@dcl/ecs/dist/components/generated/index.gen'\n" + componentType + pbImports + '\n' + declarations + '\n' + protoExports])
+  const globals = await part('components/generated/global.gen.ts')
+  ambients.push(['components/generated/global.gen.ts', componentType + pbImports + '\n' + globals])
+  ambients.push(['components/generated/types.gen.ts', "export * from './pb/decentraland/common/gradient.gen'"])
+  const declared = await tsc(compiler, ['--target', 'es2020', '--module', 'esnext', '--declaration', '--emitDeclarationOnly'],
+    Object.fromEntries(ambients.map(([, text], i) => [`${i}.ts`, text])))
+  const ambient = async (relative, i) => {
+    const declarationOutput = await declared(`${i}.d.ts`)
     const moduleName = '@dcl/ecs/dist/' + relative.replace(/\.ts$/, '')
     const output = declarationOutput.replace(/\bexport declare /g, 'export ').replace(/(['"])(\.[^'"]+)\1/g, (_, quote, specifier) => quote + '@dcl/ecs/dist/' + path.posix.normalize(path.posix.join(path.posix.dirname(relative), specifier)) + quote)
     return `declare module '${moduleName}' {\n${output}\n}\n`
   }
   let declarationsAppend = ''
-  for (const relative of visited) {
-    if (relative.includes('/pb/') && (!relative.includes('/common/') || relative.endsWith('/gradient.gen.ts'))) {
-      declarationsAppend += ambient(relative, await source(relative))
-    }
-  }
-  const pbImports = protoPaths.map((p, i) => `import { PB${names[i]} } from '${p}'`).join('\n')
-  const componentType = "import { LastWriteWinElementSetComponentDefinition } from '../../engine/component'\n"
-  declarationsAppend += ambient('components/generated/index.gen.ts', "import { LwwComponentGetter } from '@dcl/ecs/dist/components/generated/index.gen'\n" + componentType + pbImports + '\n' + declarations + '\n' + protoExports)
-  const globalSource = ts.createSourceFile('global.ts', await source('components/generated/global.gen.ts'), ts.ScriptTarget.Latest, true)
-  const globals = names.map(name => globalSource.statements.find(statement => ts.isVariableStatement(statement) && statement.declarationList.declarations.some(d => d.name.getText(globalSource) === name)).getText(globalSource)).join('\n')
-  declarationsAppend += ambient('components/generated/global.gen.ts', componentType + pbImports + '\n' + globals)
-  declarationsAppend += ambient('components/generated/types.gen.ts', "export * from './pb/decentraland/common/gradient.gen'")
+  for (const [i, [relative]] of ambients.entries()) declarationsAppend += await ambient(relative, i)
   // Record generated source inputs and bundle bytes. ZIP handling preserves every untouched entry.
-  const payload = {files, marker, indexAppend, globalAppend, extension:result.outputFiles[0].text.replaceAll("__dclEnvironmentRegistry", "module.exports"), inputs, selectedMappings, declarationsAppend, typesAppend: transpile("export * from './pb/decentraland/common/gradient.gen'")}
+  const payload = {files, marker, indexAppend, globalAppend, extension:result.outputFiles[0].text.replaceAll("__dclEnvironmentRegistry", "module.exports"), inputs, selectedMappings, declarationsAppend, typesAppend: await transpiled('types.js')}
   await writeFile(path.join(temp,'payload.json'), JSON.stringify(payload))
   execFileSync('python3', [path.join(path.dirname(fileURLToPath(import.meta.url)), 'refresh-environment-sdk.py'), archive, path.join(temp,'payload.json')], {stdio:'inherit'})
 } finally { await rm(temp,{recursive:true,force:true}) }

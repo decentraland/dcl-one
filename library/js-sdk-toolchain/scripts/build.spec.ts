@@ -1,19 +1,6 @@
 import * as path from 'path'
-import { readFileSync, writeFileSync, readdirSync } from 'fs'
-import { copySync, existsSync, mkdirSync, removeSync } from 'fs-extra'
-import { appendFileSync } from 'fs'
-
-const summaryChunks: string[] = []
-const summary = {
-  addRaw(text: string) {
-    summaryChunks.push(text)
-    return summary
-  },
-  async write() {
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryChunks.join(''))
-    summaryChunks.length = 0
-  }
-}
+import { readFileSync, writeFileSync } from 'fs'
+import { copySync, mkdirSync, removeSync } from 'fs-extra'
 
 import {
   commonChecks,
@@ -36,18 +23,12 @@ import {
   runCommand
 } from './helpers'
 import { buildProtobuf, compileEcsComponents } from './protocol-buffer-generation'
-import { PROTO_COMPILER_PATH, TS_PROTO_PLUGIN_PATH } from './protocol-buffer-generation/protoConst'
+import { PROTO_COMPILER_PATH, TS_PROTO_PLUGIN } from './protocol-buffer-generation/protoConst'
 import { FileDescriptorStandardOption, runCommand as runProtoc } from './utils/shellCommand'
 import { compileProtoApi } from './rpc-api-generation'
 import { getSnippetsfile } from './utils/getFilePathsSync'
 
 flow('build-all', () => {
-  afterAll(async () => {
-    if (process.env.GITHUB_STEP_SUMMARY) {
-      await summary.write()
-    }
-  })
-
   commonChecks()
 
   flow('@dcl/js-runtime', () => {
@@ -123,7 +104,7 @@ flow('build-all', () => {
         command: PROTO_COMPILER_PATH,
         workingDir: process.cwd(),
         args: [
-          `--plugin=${TS_PROTO_PLUGIN_PATH}`,
+          `--plugin=${TS_PROTO_PLUGIN}`,
           '--dcl_ts_proto_opt=esModuleInterop=true,returnObservable=false,outputServices=generic-definitions,fileSuffix=.gen,oneof=unions',
           `--dcl_ts_proto_out=${generatedPath}`,
           `--proto_path=${path.resolve('node_modules/@dcl/protocol/proto')}`,
@@ -174,32 +155,19 @@ flow('build-all', () => {
     itDeletesFolder('dist', PLAYGROUND_ASSETS_PATH)
     itDeletesFolder('bin', PLAYGROUND_ASSETS_PATH)
 
-    if (process.env.GITHUB_STEP_SUMMARY) {
-      itExecutes(`${PNPM} --silent run build`, PLAYGROUND_ASSETS_PATH)
-      it('set the output as summary', async () => {
-        const file = path.resolve(PLAYGROUND_ASSETS_PATH, 'etc/playground-assets.api.md')
-        if (!existsSync(file)) throw new Error(`${file} doesn't exist`)
-        summary.addRaw(readFileSync(file).toString())
-      })
-    } else {
-      itDeletesGlob('etc/*', PLAYGROUND_ASSETS_PATH)
-      itExecutes(`${PNPM} --silent run build-local`, PLAYGROUND_ASSETS_PATH)
-    }
+    // The build script ends with scripts/bundle-declarations.mts. It writes the declaration rollups and fails
+    // on a declaration that the entry does not export, on two declarations with one name, on exported
+    // names that are not the tracked etc/playground-assets.names.txt, and on a rollup that the pinned
+    // tsc --noEmit --strict rejects.
+    itExecutes(`${PNPM} --silent run build`, PLAYGROUND_ASSETS_PATH)
 
-    it('check no ae-forgotten-export are present in bundle file', async () => {
-      const file = path.resolve(PLAYGROUND_ASSETS_PATH, 'etc/playground-assets.api.md')
-      if (!existsSync(file)) throw new Error(`${file} doesn't exist`)
-      const content = readFileSync(file).toString()
-      const occurences = content.match(/^.*ae-forgotten-export.*/gim)
-      expect(occurences ?? []).toEqual([])
-    })
-
-    it('check no conflict in types are present in generated bundle', async () => {
-      const file = path.resolve(PLAYGROUND_ASSETS_PATH, 'etc/playground-assets.api.md')
-      if (!existsSync(file)) throw new Error(`${file} doesn't exist`)
-      const content = readFileSync(file).toString()
-      const occurences = content.match(/.*_2\b/gim)
-      expect(occurences ?? []).toEqual([])
+    it('check files exists', () => {
+      ensureFileExists('dist/index.js', PLAYGROUND_ASSETS_PATH)
+      ensureFileExists('dist/index.d.ts', PLAYGROUND_ASSETS_PATH)
+      ensureFileExists('dist/index.bundled.d.ts', PLAYGROUND_ASSETS_PATH)
+      ensureFileExists('dist/alpha.d.ts', PLAYGROUND_ASSETS_PATH)
+      ensureFileExists('dist/beta.d.ts', PLAYGROUND_ASSETS_PATH)
+      ensureFileExists('dist/playground-assets.d.ts', PLAYGROUND_ASSETS_PATH)
     })
   })
 

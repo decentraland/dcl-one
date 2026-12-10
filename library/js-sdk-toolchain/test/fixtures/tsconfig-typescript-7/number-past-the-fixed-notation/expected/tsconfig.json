@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2020",
+    "strict": true,
+    "paths": { "*": ["./src/*"] },
+    "plugins": [{ "name": "a-plugin", "most": 1e21, "least": 1e-7 }]
+  },
+  "past-a-double": 1e999
+}

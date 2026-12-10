@@ -163,10 +163,11 @@ fn slot(project: &Project, opts: &EsbuildOptions) -> Result<(PathBuf, PathBuf)> 
 
 /// tsconfig.json and everything it extends, and where their `paths` point;
 /// None when a link does not resolve.
-fn tsconfig_chain(project: &Project, tsconfig: &Path) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+fn tsconfig_chain(tsconfig: &Path) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut chain = Vec::new();
     let mut targets = Vec::new();
     let mut pending = vec![tsconfig.to_path_buf()];
+    let mut reader = crate::tsconfig_extends::Resolver::default();
     while let Some(current) = pending.pop() {
         if chain.contains(&current) {
             continue;
@@ -184,18 +185,9 @@ fn tsconfig_chain(project: &Project, tsconfig: &Path) -> Option<(Vec<PathBuf>, V
             Some(_) => return None,
         };
         for next in extends {
-            let target = match next.starts_with('.') || Path::new(next).is_absolute() {
-                true => current.parent()?.join(next),
-                false => project.root.join("node_modules").join(next),
-            };
-            let found = [
-                target.clone(),
-                PathBuf::from(format!("{}.json", target.display())),
-                target.join("tsconfig.json"),
-            ]
-            .into_iter()
-            .find(|p| p.is_file())?;
-            pending.push(found);
+            // The file the compiler reads for the value, as every reader
+            // of a scene's chain finds it.
+            pending.push(reader.extended(&current, next)?);
         }
         targets.extend(path_targets(&doc, current.parent()?)?);
         chain.push(current);
@@ -261,7 +253,7 @@ fn fixed_key(project: &Project, opts: &EsbuildOptions) -> Option<String> {
     for external in &opts.externals {
         parts.push(format!("external {external}"));
     }
-    let (chain, targets) = tsconfig_chain(project, &opts.tsconfig)?;
+    let (chain, targets) = tsconfig_chain(&opts.tsconfig)?;
     for link in chain {
         parts.push(format!("tsconfig {} {}", text(&link), hash_file(&link)?));
     }

@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2020",
+    "paths": { "*": ["./*"] },
+    "strict": true
+  }
+}

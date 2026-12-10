@@ -3,7 +3,7 @@ import * as fs from 'fs-extra'
 import { FileDescriptorStandardOption, runCommand } from '../utils/shellCommand'
 import type { Component } from './generateComponent'
 import { getFilePathsSync } from '../utils/getFilePathsSync'
-import { PROTO_COMPILER_PATH, TS_PROTO_PLUGIN_PATH } from './protoConst'
+import { PROTO_COMPILER_PATH, TS_PROTO_PLUGIN } from './protoConst'
 
 export async function generateProtocolBuffer(params: {
   components: Component[]
@@ -19,10 +19,10 @@ export async function generateProtocolBuffer(params: {
   fs.removeSync(pbGeneratedPath)
   fs.mkdirSync(pbGeneratedPath, { recursive: true })
 
-  const protoFiles = components.map((item) => path.resolve(definitionsPath, `${item.componentFile}.proto`)).join(' ')
+  const protoFiles = components.map((item) => path.resolve(definitionsPath, `${item.componentFile}.proto`))
 
   const protoCommandArgs: string[] = [
-    `--plugin=${TS_PROTO_PLUGIN_PATH}`,
+    `--plugin=${TS_PROTO_PLUGIN}`,
     `--dcl_ts_proto_opt=esModuleInterop=true`,
     `--dcl_ts_proto_opt=outputJsonMethods=false`,
     `--dcl_ts_proto_opt=forceLong=false`,
@@ -32,7 +32,7 @@ export async function generateProtocolBuffer(params: {
     `--dcl_ts_proto_opt=oneof=unions`,
     `--dcl_ts_proto_out=${pbGeneratedPath}`,
     `--proto_path=${protocolPath}`,
-    protoFiles
+    ...protoFiles
   ]
   const commandWorkingDir = process.cwd()
   process.stderr.write(`Command is ${PROTO_COMPILER_PATH} \\ ${protoCommandArgs.join('\\\n  ')}\n`)
@@ -45,9 +45,15 @@ export async function generateProtocolBuffer(params: {
       fdStandards: FileDescriptorStandardOption.ONLY_IF_THROW
     })
 
+    // The file of an @alpha component: each declaration of it gets that tag.
+    const alphaFiles = new Set(
+      components.filter((component) => component.alpha).map((component) => `${component.componentFile}.gen.ts`)
+    )
     const generatedFiles = getFilePathsSync(pbGeneratedPath, true)
     for (const generatedFile of generatedFiles) {
-      fixTsGeneratedByProto(path.resolve(pbGeneratedPath, generatedFile))
+      const file = path.resolve(pbGeneratedPath, generatedFile)
+      const ofComponent = path.basename(path.dirname(file)) === 'components'
+      fixTsGeneratedByProto(file, ofComponent && alphaFiles.has(path.basename(file)) ? 'alpha' : 'public')
     }
 
     ret = true
@@ -72,7 +78,8 @@ export function getComponentId(protoContent: string) {
   return parseInt(componentIdLine[0].split('=')[1])
 }
 
-export function fixTsGeneratedByProto(filePath: string) {
+/** `tag` is the release tag of the declarations that the file exports. */
+export function fixTsGeneratedByProto(filePath: string, tag: 'public' | 'alpha' = 'public') {
   let content = fs.readFileSync(filePath, 'utf8')
 
   /**
@@ -86,7 +93,7 @@ export function fixTsGeneratedByProto(filePath: string) {
    * So we dont add this types to the final .d.ts build
    */
   content = content.replace(`export const protobufPackage = `, 'const protobufPackageSarasa = ')
-  content = content.replace(/\nexport /g, publicInterface)
+  content = content.replace(/\nexport /g, releaseComment(tag))
   content = content.replace(/export const/g, internalComment)
 
   /**
@@ -104,8 +111,8 @@ const internalComment = `
  */
 export const`
 
-const publicInterface = `
+const releaseComment = (tag: 'public' | 'alpha') => `
 /**
- * @public
+ * @${tag}
  */
 export `

@@ -1,0 +1,40 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (removed baseUrl; \"generated/*\" is now \"./src/generated/*\"; added \"*\": [\"./src/*\"] to paths)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"baseUrl\": \"${configDir}/src\"",
+      "to": ""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"generated/*\"",
+      "to": "\"./src/generated/*\""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "",
+      "to": "\"*\": [\"./src/*\"]"
+    }
+  ],
+  "check": {
+    "sameAsFile": true,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "strict": true,
+      "paths": {
+        "@lib/*": [
+          "./src/lib/*"
+        ],
+        "@gen/*": [
+          "./src/generated/*"
+        ],
+        "*": [
+          "./src/*"
+        ]
+      }
+    }
+  }
+}

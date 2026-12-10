@@ -1,0 +1,41 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (removed baseUrl; \"node_modules/@dcl/inspector/node_modules/@dcl/asset-packs/*\" is now \"./node_modules/@dcl/inspector/node_modules/@dcl/asset-packs/*\"; added \"*\": [\"./*\"] to paths)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"baseUrl\": \".\"",
+      "to": ""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"node_modules/@dcl/inspector/node_modules/@dcl/asset-packs/*\"",
+      "to": "\"./node_modules/@dcl/inspector/node_modules/@dcl/asset-packs/*\""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "",
+      "to": "\"*\": [\"./*\"]"
+    }
+  ],
+  "check": {
+    "sameAsFile": false,
+    "compilerOptions": {
+      "target": "es2020",
+      "module": "esnext",
+      "moduleResolution": "bundler",
+      "strict": true,
+      "allowJs": true,
+      "paths": {
+        "@dcl/asset-packs/*": [
+          "./node_modules/@dcl/inspector/node_modules/@dcl/asset-packs/*"
+        ],
+        "*": [
+          "./*"
+        ]
+      },
+      "resolvePackageJsonExports": false,
+      "resolvePackageJsonImports": false
+    }
+  }
+}

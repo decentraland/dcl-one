@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from hud_manifest_fixture import seal, MANIFEST
+from test_bevy_scene_sdk import find_build_tools, ignore_sdk_outputs, write_sdk_outputs
 
 REPO = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('bevy_build', REPO / 'apps/bevy-explorer/build-web.py')
@@ -34,12 +35,12 @@ class EngineCacheTests(unittest.TestCase):
         self.write('library/hashing/README.md', 'prose')
         subprocess.run(['git', 'add', 'library/hashing/README.md'], cwd=self.root, check=True)
         self.assertEqual(artifact.inputs(self.root), web_after)
-        # The bridge scene's install copies Creator Hub's zip-extract: the same rules.
-        folder = 'apps/creator-hub/packages/zip-extract/'
+        # The scenes link the SDK's packages and are exported with its commands: the same rules.
+        folder = 'library/js-sdk-toolchain/packages/@dcl/sdk-commands/'
         self.write(folder + 'README.md', 'prose')
         subprocess.run(['git', 'add', folder], cwd=self.root, check=True)
         self.assertEqual(artifact.inputs(self.root), web_after)
-        self.write(folder + 'index.js', 'implementation')
+        self.write(folder + 'src/index.ts', 'implementation')
         subprocess.run(['git', 'add', folder], cwd=self.root, check=True)
         self.assertNotEqual(artifact.inputs(self.root), web_after)
         self.assertEqual(artifact.engine_inputs(self.root), engine_before)
@@ -65,6 +66,7 @@ class EngineCacheTests(unittest.TestCase):
         seal(self.root)
         subprocess.run(['git', 'add', '.'], cwd=self.root, check=True)
         self.outputs()
+        self.tools = find_build_tools(self)
 
     def write(self, name, value):
         path = self.root / name
@@ -217,6 +219,7 @@ class EngineCacheTests(unittest.TestCase):
             self.write(artifact.SOURCE + 'deploy/web/' + name, 'fixture')
         self.write(artifact.SOURCE + 'LICENSE', 'fixture')
         self.write(artifact.BINDINGS + '/Example.ts', 'export type Example = string;')
+        ignore_sdk_outputs(self)
 
         def command(*args, **kwargs):
             calls.append(args)
@@ -229,6 +232,8 @@ class EngineCacheTests(unittest.TestCase):
                                b'\0asm\x01\0\0\0fixture' if name.endswith('.wasm') else 'fixture')
             elif args[:2] == ('bash', './build.sh'):
                 self.preview_outputs()
+            elif args == ('make', 'build'):
+                write_sdk_outputs(self)
             elif args[-2:] == ('run', 'export-web'):
                 self.write(artifact.SOURCE + 'deploy/web/movement-scene/static/MovementScene/about', 'realm')
             elif len(args) > 1 and str(args[1]).endswith('tools/package.py'):
@@ -242,7 +247,7 @@ class EngineCacheTests(unittest.TestCase):
 
         with patch.object(build, 'ROOT', self.root), patch.object(build, 'SOURCE', self.source), \
                 patch.object(build, 'APP', app), patch.object(build, 'run', side_effect=command), \
-                patch.dict(os.environ, {'GITHUB_SHA': SHA}):
+                patch.object(build.sdk, 'run', side_effect=command), patch.dict(os.environ, {'GITHUB_SHA': SHA}):
             os.environ.pop('PNPM', None)
             build.web(engine_cache=self.cache, preview_cache=preview)
             self.assertEqual(sum(c[0] == 'wasm-pack' for c in calls), 2)
@@ -252,6 +257,10 @@ class EngineCacheTests(unittest.TestCase):
             self.assertIn(('--max-wasm-gzip', str(build.PREVIEW_MAX_WASM_GZIP)),
                           [c[3:5] for c in calls if str(c[1]).endswith('tools/package.py')])
             self.assertFalse((self.cache / 'pkg/sandbox_worker.bundle.js').exists())
+            # The SDK both scenes link is installed and built, and before either is bundled.
+            self.assertLess(calls.index(('make', 'install')), calls.index(('make', 'build')))
+            self.assertLess(calls.index(('make', 'build')), calls.index(
+                ('corepack', 'pnpm@12.21.0', '--dir', 'react-web/bridge-scene', 'run', 'bundle')))
             calls.clear()
             with patch.dict(os.environ, {'GITHUB_SHA': 'b' * 40}):
                 build.web(no_opt=True, engine_cache=self.cache, preview_cache=preview)
@@ -265,8 +274,8 @@ class EngineCacheTests(unittest.TestCase):
         self.assertIn(('corepack', 'pnpm@12.21.0', '--dir', 'react-web/bridge-scene', 'run', 'bundle'), calls)
         self.assertIn(('corepack', 'pnpm@12.21.0', '--dir', 'react-web/bridge-scene',
                        'install', '--frozen-lockfile', '--ignore-scripts'), calls)
-        self.assertIn(('node', str(self.root / 'tooling/check-local-hashing.mjs'),
-                       str(self.source / 'react-web/bridge-scene')), calls)
+        # The second build keeps the SDK the first one built from the same sources.
+        self.assertFalse(any(c[0] == 'make' for c in calls))
         self.assertIn(('corepack', 'pnpm@12.21.0', '--dir', 'react-web',
                        'install', '--frozen-lockfile', '--ignore-scripts'), calls)
         self.assertIn(('corepack', 'pnpm@12.21.0', '--dir', 'movement-scene',

@@ -64,12 +64,29 @@
       "tsconfig_required": "Esta escena no tiene el archivo requerido {{tsconfig}}",
       "no_input_files": "No hay archivos de entrada para construir: {{entrypointSource}}",
       "rebuild_failed": "No se pudo reconstruir el bundle: {{error}}",
-      "type_checker_failed": "El typechecker salió con código {{code}}."
+      "type_checker_failed": "El typechecker salió con código {{code}}.",
+      "type_checker_missing": "El compilador de TypeScript para este sistema no está instalado: falta el paquete {{platform}} junto a typescript. Es una dependencia opcional: instala los paquetes de nuevo con las dependencias opcionales activadas (sin --no-optional ni --omit=optional).",
+      "tsconfig_setting": "{{file}}: TypeScript 7 no acepta estas opciones. Cámbialas en {{file}}: la compilación lee su configuración de ese archivo en cada ejecución.",
+      "sdk_entry_missing": "El @dcl/sdk {{version}} instalado no tiene la entrada \"{{entry}}\" (@dcl/sdk/{{entry}}): esta escena fue escrita para una versión del SDK que la tiene, y solo se compila con esa."
     },
     "code_to_composite": {
       "build_failed": "Error al construir la escena: {{error}}",
       "bundle_not_found": "No se pudo encontrar la escena empaquetada en {{bundlePath}}",
       "execution_failed": "Error al ejecutar el código de la escena: {{error}}"
     }
+  },
+  "tsconfig": {
+    "updated": "{{file}}: actualizado para TypeScript 7 ({{changes}})",
+    "summary": {
+      "removed": "se eliminó {{name}}",
+      "removed_times": "se eliminó {{name}} ({{times}} veces)",
+      "replaced": "se reemplazó {{name}} por {{to}}",
+      "set": "{{name}} ahora es {{to}}",
+      "changed": "{{from}} ahora es {{to}}",
+      "added": "se añadió {{to}}",
+      "added_to": "se añadió {{to}} a {{into}}"
+    },
+    "watch_stale": "{{file}}: su configuración no llega a esta compilación, que mantiene la que tenía: este archivo, o uno que extiende, no se puede leer o no se encuentra, o la configuración no se pudo escribir. Corrige el archivo y guárdalo de nuevo; si esta línea sigue, detén este comando e inícialo de nuevo.",
+    "generated": "Escrito por @dcl/sdk-commands en cada compilación, para la verificación de tipos y el empaquetador: las opciones de {{tsconfig}} y de los archivos que extiende, como las lee TypeScript 7. Edita ese archivo, no este."
   }
 }

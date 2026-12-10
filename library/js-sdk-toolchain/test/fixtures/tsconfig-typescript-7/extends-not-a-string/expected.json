@@ -1,0 +1,12 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (removed downlevelIteration)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"downlevelIteration\": true",
+      "to": ""
+    }
+  ],
+  "check": null
+}

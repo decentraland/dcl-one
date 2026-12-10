@@ -20,9 +20,11 @@ runs:
     - id: key
       shell: bash
       # (a Windows runner has `python` and no `python3`; some Linux ones the other way round)
+      # Assigned first: a script that fails must fail the step, not leave a key every tree shares.
       run: |
         python=$(command -v python || command -v python3)
-        echo "key=bevy-scene-runtime-$("$python" "$GITHUB_WORKSPACE/apps/bevy-explorer/build-scene-runtime.py" key)" >> "$GITHUB_OUTPUT"
+        key=$("$python" "$GITHUB_WORKSPACE/apps/bevy-explorer/build-scene-runtime.py" key)
+        echo "key=bevy-scene-runtime-$key" >> "$GITHUB_OUTPUT"
     - id: cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -41,11 +43,14 @@ runs:
       uses: ./.github/actions/bevy-explorer-clang
     - if: inputs.build == 'true' && steps.cache.outputs.cache-hit != 'true'
       uses: ./.github/actions/bevy-explorer-tools
-    # The rewrite's library is built from the SDK in this repository, with the SDK's bundler.
+    # The rewrite's library is built from the SDK in this repository, with the SDK's bundler: the SDK
+    # the scenes' jobs take from the cache or install and build.
     - if: inputs.build == 'true' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: 24.16.0
+    - if: inputs.build == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/bevy-explorer-scene-sdk
     - if: inputs.build == 'true' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:

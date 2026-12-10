@@ -1,14 +1,12 @@
+// The SDK's options for a scene, from the SDK in this repository (`library/js-sdk-toolchain`, which `package.json`
+// links), and the two this scene adds.
 {
+  "extends": "@dcl/sdk/types/tsconfig.ecs7.json",
   "compilerOptions": {
-    "jsx": "react",
-    "allowJs": true,
     "resolveJsonModule": true,
-    "strict": true,
-    "baseUrl": ".",
     // The Explorer page's core (library/explorer-core), where the page's wire protocol and bindings live; the
     // react-web sources this scene compiles reach it under the same name (react-web/tsconfig.json).
     "paths": { "@explorer-core/*": ["../../../../../library/explorer-core/*"] }
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "assets/images/atlas/*.json"],
-  "extends": "@dcl/sdk/types/tsconfig.ecs7.json"
+  "include": ["src/**/*.ts", "src/**/*.tsx", "assets/images/atlas/*.json"]
 }

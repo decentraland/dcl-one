@@ -32,9 +32,16 @@ let
       "/library/js-sdk-toolchain/packages/@dcl/ecs" "/library/js-sdk-toolchain/packages/@dcl/react-ecs"
       /library/js-sdk-toolchain/scripts /library/js-sdk-toolchain/Makefile /library/js-sdk-toolchain/package.json
       /library/js-sdk-toolchain/pnpm-lock.yaml /library/js-sdk-toolchain/pnpm-workspace.yaml
-      /apps/bevy-explorer/build-scene-runtime.py /.github/actions/bevy-explorer-scene-runtime/action.yml
+      /apps/bevy-explorer/build-scene-runtime.py /apps/bevy-explorer/scene-sdk.py
+      /.github/actions/bevy-explorer-scene-runtime/action.yml
+      /.github/actions/bevy-explorer-scene-sdk/action.yml
+      # what the SDK the two scenes are built with is installed and built from, beside the protocol and SDK
+      # paths above (tooling/play-artifact.py, SCENE_SDK)
+      /library/protocol/public /library/protocol/tsconfig.json
+      "/library/js-sdk-toolchain/packages/@dcl/sdk" "/library/js-sdk-toolchain/packages/@dcl/sdk-commands"
+      "/library/js-sdk-toolchain/packages/@dcl/js-runtime"
+      /library/js-sdk-toolchain/jest.config.js /library/js-sdk-toolchain/.syncpackrc.json
       /library/hashing
-      /apps/creator-hub/packages/zip-extract
       /apps/bevy-explorer/build-web.py /apps/bevy-explorer/install-linux-deps.py
       /apps/bevy-explorer/install-web-tools.py
       /apps/bevy-explorer/install-tools.sh /.github/actions/bevy-explorer-tools/action.yml

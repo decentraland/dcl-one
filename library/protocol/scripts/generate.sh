@@ -10,10 +10,14 @@ mkdir -p "$(pwd)/out-ts"
 mkdir -p "$(pwd)/out-js"
 mkdir -p "$(pwd)/out-cs"
 
+# protoc starts the plugin itself, the file --plugin names for it: pnpm's .cmd file on Windows, by a path cmd.exe reads
+plugin=protoc-gen-dcl_ts_proto=./node_modules/.bin/protoc-gen-dcl_ts_proto
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) plugin='protoc-gen-dcl_ts_proto=node_modules\.bin\protoc-gen-dcl_ts_proto.cmd' ;; esac
+
 for file in "$(pwd)"/public/*.proto; do
   echo "> Generating $file"
   node_modules/.bin/protoc \
-    --plugin=./node_modules/.bin/protoc-gen-dcl_ts_proto \
+    --plugin="$plugin" \
     --csharp_out="$(pwd)/out-cs" \
     --dcl_ts_proto_opt=esModuleInterop=true,returnObservable=false,outputServices=generic-definitions,fileSuffix=.gen,oneof=unions \
     --dcl_ts_proto_out="$(pwd)/out-ts" \

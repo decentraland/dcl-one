@@ -1,3 +1,6 @@
+// the declarations of this file name types of the ~system modules, which @dcl/js-runtime declares: a scene that
+// does not list it in "types" gets it with this line, which the compiler keeps in the .d.ts file
+/// <reference types="@dcl/js-runtime" preserve="true" />
 import type { TransformType } from '@dcl/ecs'
 import type { logTestResult, plan, setCameraTransform } from '~system/Testing'
 

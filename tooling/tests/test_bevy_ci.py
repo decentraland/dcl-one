@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -16,6 +17,52 @@ from hud_manifest_fixture import seal, SHARED
 SPEC = importlib.util.spec_from_file_location('bevy_ci', Path(__file__).parents[1] / 'bevy-ci.py')
 ci = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ci)
+
+SCENE_SDK_ACTION = '.github/actions/bevy-explorer-scene-sdk'
+
+
+def workflow_jobs(path):
+    """{job: the text of each of its steps} of a workflow."""
+    source = path.read_text().split('\njobs:\n', 1)[1]
+    jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', source))
+    return {name: re.split(r'(?m)^      - ', body.split('\n    steps:\n', 1)[1])[1:] if '\n    steps:\n' in body else []
+            for name, body in jobs.items()}
+
+
+def action_steps(path):
+    """The text of each step of a composite action."""
+    return re.split(r'(?m)^    - ', path.read_text().split('\n  steps:\n', 1)[1])[1:]
+
+
+def step_value(step, key):
+    """What the text of a step gives `key`, a key of the step or of its `with:`: a scalar as written, without
+    its quotes, or the text of a block scalar (`run: |`); None where the step has no such key."""
+    found = re.search(rf'(?m)^( *){re.escape(key)}: ?(.*)$', step)
+    if not found:
+        return None
+    indent, value = found.groups()
+    if value not in ('|', '|-', '>', '>-'):
+        return value[1:-1] if value[:1] == value[-1:] and value[:1] in ('"', "'") else value
+    rows = []
+    for row in step[found.end() + 1:].split('\n'):
+        if row.strip() and len(row) - len(row.lstrip()) <= len(indent):
+            break
+        rows.append(row)
+    return textwrap.dedent('\n'.join(rows)).strip('\n') + '\n'
+
+
+def expression(text, **context):
+    """What a GitHub expression of ==, !=, && and || over quoted strings and the names in `context` gives."""
+    words = re.findall(r"'[^']*'|[\w.-]+|&&|\|\||[=!]=|[()]", text.removeprefix('${{').removesuffix('}}'))
+    python = {'&&': 'and', '||': 'or'}
+    return eval(' '.join(word if word[0] in "'()=!" else python.get(word) or repr(context[word]) for word in words))
+
+
+def tracked(*pathspecs):
+    """The tracked files git selects with these pathspecs, as bevy-ci.py's selection hands them to it."""
+    listed = subprocess.run(['git', 'ls-files', '-z', '--', *pathspecs], cwd=ci.ROOT,
+                            capture_output=True, text=True, check=True).stdout
+    return set(filter(None, listed.split('\0')))
 
 
 def source_run(**changes):
@@ -167,6 +214,163 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatchcase(candidate, pattern)
                                     for candidate in (path, path + '/file') for pattern in ci.IMAGES_INPUTS))
+
+    def test_every_reader_of_the_scenes_sdk_takes_each_path_it_is_built_from(self):
+        # One list (tooling/play-artifact.py, SCENE_SDK) says what the SDK the two scenes and the scene runtime
+        # are built with is installed and built from. Each path of it has tracked files, and every one of those
+        # rebuilds the image (git's answer for the pathspecs), starts the end-to-end workflow (its path filter, as
+        # tooling/ci-local.py reads it) and is in the source play.nix checks the build against.
+        selected = tracked(*ci.IMAGES_INPUTS)
+        local = load_tool('ci-local')
+        globs = local.workflow_paths('bevy-explorer-e2e.yml', 'pull_request', source=ci.ROOT)
+        contract = (ci.ROOT / 'infra/packages/play.nix').read_text()
+        listed = contract.split('lib.fileset.maybeMissing (root + p)) [', 1)[1].split(']', 1)[0]
+        nix = set(re.findall(r'(?<![\w.@-])/([\w.@-][\w./@-]*)', listed))
+        self.assertGreater(len(ci._artifact.SCENE_SDK), len(ci.SCENE_SDK_INPUTS))
+        for path in ci._artifact.SCENE_SDK:
+            with self.subTest(path=path):
+                files = sorted(tracked(path))
+                self.assertTrue(files)
+                self.assertEqual(set(files) - selected, set())
+                self.assertEqual(local.matching_paths(files, globs), files)
+                self.assertIn(path.rstrip('/'), nix)
+        # The SDK's docs, its tests and its playground package go into nothing the image ships.
+        sdk = ci._artifact.SDK
+        unread = tracked(sdk + 'docs', sdk + 'test', sdk + 'packages/@dcl/playground-assets')
+        self.assertTrue(unread)
+        self.assertEqual(unread & selected, set())
+        self.assertEqual(unread & tracked(*ci._artifact.SCENE_SDK), set())
+
+    # The step of a job that installs and builds the SDK the two scenes link, or takes it from the action.
+    BUILDS_THE_SDK = re.compile(r'(?m)^ +run: .*\bpython3? \S*apps/bevy-explorer/scene-sdk\.py"?$'
+                                rf'|^(?: +)?uses: \./{re.escape(SCENE_SDK_ACTION)}$')
+
+    def test_each_job_that_builds_the_scenes_sdk_names_a_node_its_install_accepts(self):
+        # `24` alone is whichever 24 the runner holds; the SDK's install refuses one below its `engines`.
+        engines = json.loads((ci.ROOT / ci._artifact.SDK / 'package.json').read_text())['engines']['node']
+        least = tuple(map(int, re.fullmatch(r'>=(\d+)\.(\d+)', engines).groups()))
+        builders = {}
+        for workflow in (ci.WORKFLOW, '.github/workflows/bevy-explorer-desktop.yml'):
+            for name, steps in workflow_jobs(ci.ROOT / workflow).items():
+                if any(map(self.BUILDS_THE_SDK.search, steps)):
+                    builders[name] = steps
+        self.assertEqual(sorted(builders), ['build', 'build-deploy-web', 'movement-scene', 'package-web'])
+        # The scene runtime's action runs the SDK's action too, with the Node.js it sets up itself.
+        builders['the scene runtime'] = action_steps(ci.ROOT / '.github/actions/bevy-explorer-scene-runtime/action.yml')
+        for name, steps in builders.items():
+            with self.subTest(job=name):
+                ((at, version),) = [(at, step_value(step, 'node-version')) for at, step in enumerate(steps)
+                                    if step_value(step, 'node-version')]
+                self.assertGreaterEqual(tuple(map(int, version.split('.'))), (*least, 0))
+                # before the SDK: the key of the cached one names the Node.js on PATH
+                self.assertLess(at, min(i for i, step in enumerate(steps) if self.BUILDS_THE_SDK.search(step)))
+
+    def test_three_jobs_take_the_scenes_sdk_from_one_action_under_one_pnpm_store_key(self):
+        jobs = workflow_jobs(ci.ROOT / ci.WORKFLOW)
+        takers = {name: steps for name, steps in jobs.items()
+                  if any(step_value(step, 'uses') == f'./{SCENE_SDK_ACTION}' for step in steps)}
+        self.assertEqual(sorted(takers), ['build-deploy-web', 'movement-scene', 'package-web'])
+        # The web job, the CDN package job and the Movement scene job restore one pnpm store: every key of that
+        # store in the workflow is the same, and names the lockfiles of both installs the SDK's build makes.
+        stores = {name: re.findall(r'(?m)^ +key: (bevy-web-pnpm-.*)$', ''.join(steps)) for name, steps in jobs.items()}
+        stores = {name: keys for name, keys in stores.items() if keys}
+        self.assertEqual(sorted(stores), sorted(takers))
+        (key,) = {key for found in stores.values() for key in found}
+        for lockfile in ('library/js-sdk-toolchain/pnpm-lock.yaml', 'library/protocol/pnpm-lock.yaml'):
+            self.assertIn(f"'{lockfile}'", key)
+
+    def test_the_action_that_takes_or_builds_the_scenes_sdk_is_an_input_of_the_scene_runtime(self):
+        # The scene runtime's build runs that action for the SDK its library is built from: the runtime's key
+        # holds the action (git's answer for the key's pathspecs), and a change to it starts the Scenes workflow.
+        action = SCENE_SDK_ACTION + '/action.yml'
+        self.assertIn(action, tracked(*ci._artifact.SCENE_RUNTIME))
+        local = load_tool('ci-local')
+        globs = local.workflow_paths('bevy-explorer-scenes.yml', 'push', source=ci.ROOT)
+        self.assertEqual(local.matching_paths([action], globs), [action])
+
+    def test_the_scenes_sdk_is_taken_from_the_cache_in_a_pull_request_and_saved_where_a_later_run_reads_it(self):
+        steps = action_steps(ci.ROOT / SCENE_SDK_ACTION / 'action.yml')
+        (cache,) = [step for step in steps if step_value(step, 'id') == 'cache']
+        (unpack,) = [step for step in steps if step_value(step, 'id') == 'unpack']
+        # Outside a pull request the cache is only asked whether it holds the entry: the job installs and builds.
+        for event, taken in (('pull_request', True), ('push', False), ('workflow_dispatch', False), ('schedule', False)):
+            with self.subTest(event=event):
+                names = {'github.event_name': event}
+                self.assertEqual(expression(step_value(cache, 'lookup-only'), **names), not taken)
+                for hit in ('true', ''):
+                    placed = expression(step_value(unpack, 'if'), **names, **{'steps.cache.outputs.cache-hit': hit})
+                    self.assertEqual(placed, taken and hit == 'true')
+        # The steps that archive and save run where the job is told to save and the cache holds no entry.
+        savers = [step for step in steps if ' pack ' in step or 'actions/cache/save@' in step]
+        self.assertEqual(len(savers), 2)
+        for step in savers:
+            for save, hit in (('true', ''), ('true', 'true'), ('false', '')):
+                saved = expression(step_value(step, 'if'), **{'inputs.save': save, 'steps.cache.outputs.cache-hit': hit})
+                self.assertEqual(saved, save == 'true' and not hit)
+        # One job saves, the web job: for main's first attempt and for a pull request of this repository. An
+        # entry of another branch is one no run reads, and a run of main started again saves an older one.
+        jobs = workflow_jobs(ci.ROOT / ci.WORKFLOW)
+        saves = {name: step_value(step, 'save') for name, steps in jobs.items() for step in steps
+                 if step_value(step, 'uses') == f'./{SCENE_SDK_ACTION}' and step_value(step, 'save')}
+        self.assertEqual(list(saves), ['build-deploy-web'])
+        main, branch, pull = 'refs/heads/main', 'refs/heads/feature', 'refs/pull/7/merge'
+        for event, ref, attempt, head, saved in (
+                ('push', main, '1', '', True), ('push', main, '2', '', False),
+                ('schedule', main, '1', '', True), ('workflow_dispatch', main, '1', '', True),
+                ('workflow_dispatch', branch, '1', '', False), ('workflow_dispatch', branch, '2', '', False),
+                ('pull_request', pull, '1', 'example/project', True), ('pull_request', pull, '3', 'example/project', True),
+                ('pull_request', pull, '1', 'someone/fork', False)):
+            with self.subTest(event=event, ref=ref, attempt=attempt, head=head):
+                names = {'github.event_name': event, 'github.ref': ref, 'github.run_attempt': attempt,
+                         'github.event.pull_request.head.repo.full_name': head, 'github.repository': 'example/project'}
+                self.assertEqual(expression(saves['build-deploy-web'], **names), saved)
+
+    def key_step(self, action, stub, **env):
+        """Runs the `key` step of a composite action as a runner does (bash -e -o pipefail), with `stub` as the
+        python on PATH; gives (exit status, the outputs the step wrote)."""
+        (step,) = [step for step in action_steps(ci.ROOT / action / 'action.yml') if step_value(step, 'id') == 'key']
+        self.assertEqual(step_value(step, 'shell'), 'bash')
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('python', 'python3'):
+                tool = Path(directory, name)
+                tool.write_text(stub)
+                tool.chmod(0o755)
+            output = Path(directory, 'output')
+            output.touch()
+            done = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step_value(step, 'run')],
+                                  env={**os.environ, **env, 'PATH': directory + os.pathsep + os.environ['PATH'],
+                                       'GITHUB_WORKSPACE': str(ci.ROOT), 'GITHUB_OUTPUT': str(output)},
+                                  capture_output=True, text=True)
+            return done.returncode, dict(line.split('=', 1) for line in output.read_text().splitlines())
+
+    def test_the_hourly_cleanup_bounds_the_scene_sdk_cache(self):
+        # The cleanup keeps the newest entry of a prefix on a ref: the prefix of the key the action's own step
+        # writes (bevy-scene-sdk-<system>-<architecture>-<key>) ends with the platform.
+        cleanup = (ci.ROOT / '.github/workflows/closed-pr-cache.yml').read_text()
+        family = re.search(r"r'\|\^(bevy-scene-sdk-[^']+)'", cleanup).group(1)
+        for system, arch in (('Linux', 'X64'), ('Linux', 'ARM64'), ('macOS', 'ARM64'), ('Windows', 'X64')):
+            with self.subTest(system=system, arch=arch):
+                status, outputs = self.key_step(SCENE_SDK_ACTION, '#!/bin/sh\necho ' + 'a' * 64 + '\n',
+                                                RUNNER_OS=system, RUNNER_ARCH=arch)
+                self.assertEqual(status, 0)
+                entry = outputs['key']
+                self.assertEqual(len(entry), len(f'bevy-scene-sdk-{system}-{arch}-') + 64)
+                self.assertEqual(re.match(family, entry).group(0), entry[:-64])
+        self.assertIsNone(re.match(family, 'bevy-scene-sdk-' + 'a' * 64))
+
+    def test_a_key_script_that_fails_fails_the_step_and_leaves_no_key(self):
+        # A key without the script's answer is one every tree shares: a restore would hand over another
+        # tree's build.
+        for action in (SCENE_SDK_ACTION, '.github/actions/bevy-explorer-scene-runtime'):
+            with self.subTest(action=action):
+                status, outputs = self.key_step(action, '#!/bin/sh\necho no checkout >&2\nexit 1\n',
+                                                RUNNER_OS='Linux', RUNNER_ARCH='X64')
+                self.assertNotEqual(status, 0)
+                self.assertEqual(outputs, {})
+                status, outputs = self.key_step(action, '#!/bin/sh\necho ' + 'b' * 64 + '\n',
+                                                RUNNER_OS='Linux', RUNNER_ARCH='X64')
+                self.assertEqual(status, 0)
+                self.assertTrue(outputs['key'].endswith('-' + 'b' * 64))
 
     def test_workflow_filters_watch_the_in_tree_crates_and_only_this_workflow_watches_the_patch_tool(self):
         def watched(name, path):
@@ -995,7 +1199,13 @@ class SelectionTest(unittest.TestCase):
         # neither the fingerprint nor the selection.
         for name, lanes in (('library/hashing/src/cid.ts', {'web'}), ('library/hashing/package.json', {'web'}),
                             ('tooling/check-local-hashing.mjs', {'web'}), ('library/hashing/README.md', set()),
-                            ('apps/creator-hub/packages/zip-extract/index.js', {'web'}), ('apps/creator-hub/packages/zip-extract/README.md', set())):
+                            # the SDK packages the two scenes link beside the scene runtime's, and the commands
+                            # they are exported with
+                            ('library/js-sdk-toolchain/packages/@dcl/sdk/src/index.ts', {'web'}),
+                            ('library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/index.ts', {'web'}),
+                            ('library/js-sdk-toolchain/packages/@dcl/js-runtime/index.d.ts', {'web'}),
+                            ('library/js-sdk-toolchain/jest.config.js', {'web'}),
+                            ('library/js-sdk-toolchain/packages/@dcl/sdk-commands/README.md', set())):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write(name, 'changed')
@@ -1037,16 +1247,19 @@ class SelectionTest(unittest.TestCase):
                      'rendering/bevy-explorer/scene-runtime/scenes/ui-compare/src/index.ts',
                      'library/js-sdk-toolchain/packages/@dcl/ecs/src/engine/index.ts',
                      'library/js-sdk-toolchain/pnpm-lock.yaml',
-                     'apps/bevy-explorer/build-scene-runtime.py'):
+                     'apps/bevy-explorer/build-scene-runtime.py',
+                     # the action that builds it in CI, and the one that action runs for the SDK
+                     '.github/actions/bevy-explorer-scene-runtime/action.yml',
+                     '.github/actions/bevy-explorer-scene-sdk/action.yml'):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write(name, 'changed')
                 selected = ci.select(before, self.commit())
                 self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
                                   if selected[lane]}, {'test', 'headless', 'web', 'scenes'})
-        # The SDK's other packages are no input of it.
+        # The SDK's other files are no input of it, or of the scenes.
         before = self.git('rev-parse', 'HEAD')
-        self.write('library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/index.ts', 'changed')
+        self.write('library/js-sdk-toolchain/packages/@dcl/playground-assets/package.json', 'changed')
         selected = ci.select(before, self.commit())
         self.assertFalse(any(selected[lane] for lane in (*ci.LANES, 'native-matrix', 'scenes')))
 
@@ -1553,6 +1766,12 @@ class SelectionTest(unittest.TestCase):
 
     def test_the_movement_scene_checks_follow_the_scene_and_the_workflow(self):
         cases = {
+            # the SDK the scene links, which the job takes from the cache or installs and builds
+            'library/js-sdk-toolchain/packages/@dcl/sdk/src/index.ts': True,
+            'library/js-sdk-toolchain/packages/@dcl/ecs/src/engine/index.ts': True,
+            'library/js-sdk-toolchain/pnpm-lock.yaml': True,
+            'library/protocol/public/sdk-components.proto': True,
+            'library/js-sdk-toolchain/packages/@dcl/playground-assets/package.json': False,
             'rendering/bevy-explorer/source/movement-scene/src/vertical.ts': True,
             'rendering/bevy-explorer/source/movement-scene/test/run.mjs': True,
             'rendering/bevy-explorer/source/movement-scene/package.json': True,

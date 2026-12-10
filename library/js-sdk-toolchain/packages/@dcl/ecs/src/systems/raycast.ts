@@ -1,5 +1,5 @@
 import * as components from '../components'
-import type { PBRaycastResult } from '../components'
+import type { PBRaycastResult, RaycastShape } from '../components'
 import { ColliderLayer, RaycastQueryType } from '../components'
 import type { DeepReadonlyObject, Entity, IEngine } from '../engine'
 import type { Vector3 } from '../components/generated/pb/decentraland/common/vectors.gen'
@@ -27,6 +27,20 @@ export type RaycastSystemOptions = {
   queryType: RaycastQueryType
   continuous?: boolean | undefined
   collisionMask?: number | undefined
+  /**
+   * The shape to cast: RaycastShape.RS_RAY, a point, or RaycastShape.RS_AVATAR, the avatar's collider swept along
+   * the ray. Left out, the Raycast component has no shape, which the Explorer reads as RS_RAY.
+   * Supported only by the Bevy Explorer; other clients ignore it.
+   * @alpha
+   */
+  shape?: RaycastShape | undefined
+  /**
+   * Whether the cast also hits the colliders of other scenes. Left out, the Raycast component has no includeWorld,
+   * which the Explorer reads as false.
+   * Supported only by the Bevy Explorer; other clients ignore it.
+   * @alpha
+   */
+  includeWorld?: boolean | undefined
 }
 
 export type LocalDirectionRaycastSystemOptions = {
@@ -257,6 +271,8 @@ export function createRaycastSystem(engine: IEngine): RaycastSystem {
       raycast.direction = raycastValue.directionRawValue
       raycast.continuous = raycastValue.continuous
       raycast.queryType = raycastValue.queryType
+      raycast.shape = raycastValue.shape
+      raycast.includeWorld = raycastValue.includeWorld
 
       entitiesCallbackResultMap.set(entity, { callback: callback })
     }

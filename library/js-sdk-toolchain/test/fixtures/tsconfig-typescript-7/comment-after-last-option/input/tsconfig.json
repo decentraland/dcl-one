@@ -1,0 +1,8 @@
+{
+  "include": ["src"],
+  "compilerOptions": {
+    "target": "es2020",
+    "strict": true,
+    "moduleResolution": "node",
+    "module": "esnext" /* the module */ }, /* the options */
+}

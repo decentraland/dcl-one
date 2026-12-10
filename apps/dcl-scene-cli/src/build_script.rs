@@ -61,6 +61,7 @@ pub struct ScriptFlags {
     pub production: bool,
     pub ignore_composite: bool,
     pub custom_entry_point: bool,
+    pub no_tsconfig_edit: bool,
     /// Upstream build flags this pipeline has no equivalent for.
     pub ignored: Vec<String>,
 }
@@ -71,6 +72,7 @@ impl ScriptFlags {
             production: opts.production || (self.production && !preview),
             ignore_composite: opts.ignore_composite || self.ignore_composite,
             custom_entry_point: opts.custom_entry_point || self.custom_entry_point,
+            no_tsconfig_edit: opts.no_tsconfig_edit || self.no_tsconfig_edit,
             ..opts.clone()
         }
     }
@@ -124,6 +126,7 @@ pub fn toolchain_build(script: &str) -> Option<ScriptFlags> {
             "--production" | "-p" => flags.production = true,
             "--ignoreComposite" | "--ignore-composite" => flags.ignore_composite = true,
             "--customEntryPoint" | "--custom-entry-point" => flags.custom_entry_point = true,
+            "--no-tsconfig-edit" => flags.no_tsconfig_edit = true,
             "--built-in" | "--skip-install" => {}
             "--single" | "--dir" => {
                 words.next()?;
@@ -187,6 +190,12 @@ pub async fn run(project: Project, opts: &BuildOptions, script: &str) -> Result<
         )
         .env("DCL_SCENE_CLI_MAIN", &main)
         .env(QUIET, if opts.quiet { "1" } else { "0" })
+        // A `dcl-scene-cli` or an `sdk-commands` the script starts leaves
+        // tsconfig.json alone when this run does.
+        .env(
+            crate::tsconfig::NO_EDIT_ENV,
+            if opts.no_tsconfig_edit { "1" } else { "0" },
+        )
         .stdin(Stdio::inherit())
         // --json and deploy --programmatic keep stdout for the lines a
         // program parses: the script's own output joins stderr.
@@ -242,6 +251,7 @@ mod tests {
             skip_type_check: false,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         }
     }
 
@@ -280,5 +290,14 @@ mod tests {
         assert!(watched.ignore_composite && watched.custom_entry_point);
         assert!(!watched.production);
         assert!(!preview_options(&opts()).custom_entry_point, "no script");
+    }
+
+    #[test]
+    fn no_tsconfig_edit_flag_in_script_is_preserved() {
+        let flags = toolchain_build("sdk-commands build --no-tsconfig-edit").unwrap();
+        assert!(flags.no_tsconfig_edit);
+        assert!(flags.ignored.is_empty(), "{:?}", flags.ignored);
+        assert!(flags.apply(&opts(), false).no_tsconfig_edit);
+        assert!(flags.apply(&opts(), true).no_tsconfig_edit);
     }
 }

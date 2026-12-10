@@ -17,13 +17,14 @@
     "export-web": "node ../../scripts/scene-export.mjs . BevyExplorerUI ../../deploy/web/bridge-scene/static --commsAdapter ws-room:ws-room-service.decentraland.org/rooms/bevy-explorer-ui"
   },
   "devDependencies": {
-    "@dcl/ecs": "npm:@dcl-regenesislabs/ecs@7.35.3-48123900278.commit-7f53e72",
-    "@dcl/react-ecs": "npm:@dcl-regenesislabs/react-ecs@7.35.3-48123900278.commit-7f53e72",
-    "@dcl/sdk": "npm:@dcl-regenesislabs/sdk@7.35.3-48123900278.commit-7f53e72",
-    "@dcl/sdk-commands": "npm:@dcl-regenesislabs/sdk-commands@7.35.3-48123900278.commit-7f53e72",
+    "@dcl/ecs": "link:../../../../../library/js-sdk-toolchain/packages/@dcl/ecs",
+    "@dcl/js-runtime": "link:../../../../../library/js-sdk-toolchain/packages/@dcl/js-runtime",
+    "@dcl/react-ecs": "link:../../../../../library/js-sdk-toolchain/packages/@dcl/react-ecs",
+    "@dcl/sdk": "link:../../../../../library/js-sdk-toolchain/packages/@dcl/sdk",
+    "@dcl/sdk-commands": "link:../../../../../library/js-sdk-toolchain/packages/@dcl/sdk-commands",
     "oxlint": "1.92.0",
     "prettier": "3.0.3",
-    "@dcl/hashing": "workspace:*"
+    "react": "link:../../../../../library/js-sdk-toolchain/node_modules/react"
   },
   "engines": {
     "node": ">=24",

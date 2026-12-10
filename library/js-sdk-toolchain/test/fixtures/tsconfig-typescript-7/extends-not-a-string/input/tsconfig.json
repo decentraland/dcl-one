@@ -1,0 +1,10 @@
+{
+  "extends": null,
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2020",
+    "strict": true,
+    "baseUrl": ".",
+    "downlevelIteration": true
+  }
+}
