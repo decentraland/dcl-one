@@ -367,12 +367,15 @@ async function startServer(options: Pick<NativeRendererOptions, "command" | "rea
     },
     kill() {
       child.stdin.end();
-      try {
-        if (child.pid) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
+      // once the leader is reaped its pid, and so the group id, may belong to another process
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          if (child.pid) process.kill(-child.pid, "SIGKILL");
+        } catch {
+          child.kill("SIGKILL");
+        }
       }
-      void rm(root, { recursive: true, force: true });
+      rm(root, { recursive: true, force: true, maxRetries: 3 }).catch((error: unknown) => log("could not remove the renderer's folder", { folder: root, reason: error instanceof Error ? error.message : String(error) }));
     }
   };
 }

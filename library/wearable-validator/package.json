@@ -11,13 +11,10 @@
   "exports": {
     ".": "./src/index.ts",
     "./ai": "./src/adapters/ai.ts",
-    "./native": "./src/adapters/native.ts"
-  },
-  "bin": {
-    "wearable-validator": "dist/cli.js"
+    "./native": "./src/adapters/native.ts",
+    "./test/*": "./test/helpers/*.ts"
   },
   "scripts": {
-    "build": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"src/**/*.test.ts\" \"test/*.test.ts\"",
     "gen:sources": "tsx generate-source-links.ts"

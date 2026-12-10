@@ -11,7 +11,7 @@ describe("source links", () => {
       assert.ok(sourceLinks[check.name], `missing source link for ${check.name}`);
     }
   });
-  it("the committed map matches the code (run npm run gen:sources after moving checks)", async () => {
+  it("the committed map matches the code (run pnpm run gen:sources after moving checks)", async () => {
     assert.deepEqual(sourceLinksJson, await scanSourceLinks());
   });
 });

@@ -1,6 +1,6 @@
 /**
  * A published item straight from a catalyst: a URN or a marketplace URL becomes the entity's files and metadata,
- * the same {files, metadata, content} the platform itself validates. Isomorphic: the site and the run server share it.
+ * the same {files, metadata, content} the platform itself validates. Isomorphic: it runs in the browser and in Node.
  */
 import { assertItemPath, normalizePath } from "./loader.js";
 import { manifest } from "./manifest/index.js";
@@ -59,6 +59,9 @@ interface ActiveEntity {
   metadata: Record<string, unknown> & { name?: string };
 }
 
+// an unread body holds its connection until it is collected
+const discard = (res: Response): Promise<void> => res.body?.cancel().catch(() => {}) ?? Promise.resolve();
+
 /** The active entity behind the first candidate that resolves, then its files, within the manifest's input limits. */
 export async function fetchCatalystItem(candidates: string[], options: CatalystOptions = {}): Promise<CatalystItem> {
   const peerFor = (urn: string): string => (options.peer ?? catalystFor(urn)).replace(/\/+$/, "");
@@ -82,7 +85,10 @@ export async function fetchCatalystItem(candidates: string[], options: CatalystO
       body: JSON.stringify({ pointers: [candidate] }),
       signal
     });
-    if (!res.ok) throw new Error(`The catalyst answered ${res.status} — try again in a moment.`);
+    if (!res.ok) {
+      await discard(res);
+      throw new Error(`The catalyst answered ${res.status} — try again in a moment.`);
+    }
     const entities = (await res.json()) as ActiveEntity[];
     if (entities.length > 0) {
       entity = entities[0];
@@ -109,9 +115,15 @@ export async function fetchCatalystItem(candidates: string[], options: CatalystO
         if (typeof next.file !== "string" || !/^[a-z0-9]+$/i.test(next.hash ?? "")) throw new Error("The catalyst listed a file without a usable hash.");
         assertItemPath(normalizePath(next.file));
         const res = await fetchImpl(`${peer}/content/contents/${next.hash}`, { signal });
-        if (!res.ok) throw new Error(`The catalyst answered ${res.status} for "${next.file}".`);
+        if (!res.ok) {
+          void discard(res);
+          throw new Error(`The catalyst answered ${res.status} for "${next.file}".`);
+        }
         const declared = Number(res.headers.get("content-length") ?? 0);
-        if (bytes + declared > maxBytes) throw new Error(`The item's files exceed the ${Math.round(maxBytes / 1048576)} MB input limit.`);
+        if (bytes + declared > maxBytes) {
+          void discard(res);
+          throw new Error(`The item's files exceed the ${Math.round(maxBytes / 1048576)} MB input limit.`);
+        }
         const data = new Uint8Array(await res.arrayBuffer());
         // another worker failed while this one downloaded: the caller was already told, so neither count nor report
         if (signal.aborted) return;

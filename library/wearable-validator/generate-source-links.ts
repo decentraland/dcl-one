@@ -1,6 +1,6 @@
 /**
  * Scans src/checks/<group>/<name>/index.ts for check definitions and writes src/source-links.json
- * (check → file + line). Run `npm run gen:sources` after moving a check; a
+ * (check → file + line). Run `pnpm run gen:sources` after moving a check; a
  * test fails when the committed map drifts from the code.
  */
 import { readdir, readFile, writeFile } from "node:fs/promises";
