@@ -26,6 +26,26 @@
   background: inherit;
   transform: scaleX(-1);
 }
+/* The holiday campaign's night stage: the same stage in the web Shop's night navy, with moonlight banked up from the
+   floor and a warm glow under the lights. The engine draws the same file behind the avatar (previewStage's `theme`). */
+.page[data-theme='holidays'] .backdrop {
+  background-image: url('./assets/stage-holidays.jpg');
+}
+/* The holiday snow's two sheets: the back one over the stage and under everything on it, the front one over the
+   stage's content and under the bar, its menus and the toast. */
+.snow {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.snowFront {
+  z-index: 4;
+}
+/* The lights hang 44px into the stage, glow included, so the content starts under them instead of at its usual 24px. */
+.page[data-theme='holidays'] .content {
+  padding-top: 44px;
+}
 /* With an engine drawing the avatar, its 573×942 window (the design's Avatar slot) is cut out. */
 .cutout {
   mask:
