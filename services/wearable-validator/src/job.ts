@@ -5,7 +5,6 @@ import { createJsonLogComponent, createLogComponent } from "@well-known-componen
 import { createBuilderComponent } from "./adapters/builder.js";
 import { createRendererComponent } from "./adapters/renderer.js";
 import { createReviewer } from "./adapters/reviewer.js";
-import { createSlackComponent } from "./adapters/slack.js";
 import { createReviewJob, visualRetryDelays } from "./logic/review-job.js";
 
 const config = composeConfigProviders(createConfigComponent(process.env), await createDotEnvConfigComponent({ path: [resolve(import.meta.dirname, "../.env.default")] }));
@@ -16,7 +15,6 @@ const job = createReviewJob({
   builder: await createBuilderComponent({ config, logs }),
   renderer: await createRendererComponent({ config, logs }),
   reviewer: await createReviewer({ config, logs }),
-  slack: await createSlackComponent({ config, logs }),
   visualRetryDelaysMs: visualRetryDelays(await config.getString("VISUAL_RETRY_DELAYS_MS"))
 });
 // a stop finishes the item in hand and posts the verdict with the rest undecided, so the Builder frees the request
