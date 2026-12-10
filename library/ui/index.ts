@@ -53,6 +53,18 @@ export * from './components/BarButton/BarButton'
 export * from './components/CardActionButton/CardActionButton'
 export { CreditsCard } from './components/CreditsCard/CreditsCard'
 export type { CreditsCardProps } from './components/CreditsCard/CreditsCard'
+export {
+  FilterSection,
+  FilterSwitchRow,
+  ShopFilters,
+  ShopFiltersSheet
+} from './components/ShopFilters/ShopFilters'
+export type {
+  FilterSectionProps,
+  FilterSwitchRowProps,
+  ShopFiltersProps,
+  ShopFiltersSheetProps
+} from './components/ShopFilters/ShopFilters'
 export * from './components/CommunityCard/CommunityCard'
 export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
@@ -242,7 +254,11 @@ export type {
 
 export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export { ResultsAssetEntry } from './components/ResultsAssetEntry/ResultsAssetEntry'
+export type { ResultsAssetEntryProps } from './components/ResultsAssetEntry/ResultsAssetEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
+export { ResultsBlogEntry } from './components/ResultsBlogEntry/ResultsBlogEntry'
+export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/ResultsBlogEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
 export { Modal } from './components/Modal/Modal'

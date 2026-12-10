@@ -36,7 +36,7 @@ flowchart LR
 
 `PreUpdate`, `RunFixedMainLoop`, `Update`, `SpawnScene` and `Last` run their systems one
 after another on the thread that runs the schedule (the engine worker on the web), in an order
-that still honours every `before`, `after` and set chain (`run_small_schedules_in_order`,
+that still honours every `before`, `after` and set chain (`run_schedules_in_order`,
 `src/lib.rs`). Most of their systems take microseconds, and handing one to a compute thread and
 waiting for it costs more than running it. `PostUpdate` keeps the multi-threaded executor: its
 systems (transform propagation, visibility) are large enough to gain from the compute threads.
@@ -256,6 +256,12 @@ The headless server uses the same `ScenePlugin`, so the `SceneSets` chain and th
 are identical. There is no render app and no window, so the frame budget comes from the fps
 target, and the plugin set is narrower: see the security guide on what must not be scheduled
 there.
+
+In server mode the headless binary also runs every main schedule, `First` and `PostUpdate`
+included, and the schedules Bevy runs inside them on the single-threaded executor
+(`run_schedules_in_order`, `src/lib.rs`). The task pools keep Bevy's sizes, which follow the cores
+the process may use and so a container's CPU limit: with a limit of one CPU, one thread each.
+`--compute-threads <n>`, the launch option the clients take too, sets the compute pool's size.
 
 ## Content request scheduling
 

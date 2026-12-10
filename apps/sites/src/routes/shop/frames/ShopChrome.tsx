@@ -22,7 +22,7 @@ import { t } from "@shop/discovery/intl";
 import { campaignLabel, useActiveCampaign, useCampaignLocale } from "@/features/shop/discovery/campaign";
 import { MarketFooter } from "./MarketChrome";
 import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { ShopHeldCredits } from "./ShopCreditsChip";
+import { ShopHeldCredits, WhileCardOpen } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
 import "./shoptheme.css";
 import "./shopchrome.css";
@@ -137,7 +137,9 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNav
     >
       {signedIn ? <ShopHeldCredits /> : null}
       {!creditsCta ? null : (
-        <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
+        <WhileCardOpen>
+          <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
+        </WhileCardOpen>
       )}
       <Link className="shop-subnav__icon" data-kind="fav" data-active={favActive || undefined} to={`${SHOP_BASE}/my-favorites`} aria-label={t("nav.myFavorites")}>
         <FavoriteIcon aria-hidden size={28} />

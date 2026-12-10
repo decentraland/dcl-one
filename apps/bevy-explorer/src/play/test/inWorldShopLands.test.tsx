@@ -323,6 +323,85 @@ describe('in-world shop lands', () => {
     expect(open).not.toHaveBeenCalled()
   })
 
+  it('JUMP IN takes the player to the LAND, an estate to its first parcel, and closes the Shop behind them', async () => {
+    serve({ flags: MARKETPLACE_ON, lands: [parcelRow(), estateRow({ name: 'Genesis Plaza', size: 2, tokenId: '7' })] })
+    const jumpIn = vi.fn(() => 'sent' as const)
+    const toggle = vi.fn()
+    renderShop({ jumpIn, shop: { open: true, toggle } })
+    await openLands()
+    const parcel = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+    await userEvent.click(within(parcel).getByRole('button', { name: 'JUMP IN' }))
+    expect(jumpIn).toHaveBeenLastCalledWith(23, -14)
+    expect(toggle).toHaveBeenCalledTimes(1)
+    const estate = screen.getByText('Genesis Plaza').closest('[data-rarity]') as HTMLElement
+    await userEvent.click(within(estate).getByRole('button', { name: 'JUMP IN' }))
+    expect(jumpIn).toHaveBeenLastCalledWith(0, 0)
+  })
+
+  it('leaves the Shop to the lobby when the lobby takes the jump, and open when the jump is refused', async () => {
+    serve({ flags: MARKETPLACE_ON })
+    const jumpIn = vi.fn<(x: number, y: number) => 'sent' | 'lobby' | 'refused'>(() => 'lobby')
+    const toggle = vi.fn()
+    renderShop({ jumpIn, shop: { open: true, toggle } })
+    await openLands()
+    const card = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+    await userEvent.click(within(card).getByRole('button', { name: 'JUMP IN' }))
+    jumpIn.mockReturnValue('refused')
+    await userEvent.click(within(card).getByRole('button', { name: 'JUMP IN' }))
+    expect(jumpIn).toHaveBeenCalledTimes(2)
+    expect(toggle).not.toHaveBeenCalled()
+  })
+
+  it('offers no JUMP IN without a way to travel, and BUY asks before leaving for the LAND\'s page', async () => {
+    serve({ flags: MARKETPLACE_ON })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await openLands()
+    const card = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+    expect(within(card).queryByRole('button', { name: 'JUMP IN' })).toBeNull()
+    await userEvent.click(within(card).getByRole('button', { name: 'BUY' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('LAND purchases require MANA and can only be completed in the web Shop.')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'CONTINUE' }))
+    expect(open).toHaveBeenCalledWith(webTokenUrl(LAND, '42'), '_blank', 'noopener')
+  })
+
+  it('asks in the Explorer modal, which a click inside keeps and a click outside dismisses', async () => {
+    serve({ flags: MARKETPLACE_ON })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await openLands()
+    await userEvent.click(await screen.findByRole('button', { name: 'Parcel 23,-14' }, { timeout: 5000 }))
+    const dialog = await screen.findByRole('dialog', { name: 'You’ll Be Redirected to Your Browser' })
+    expect(within(dialog).getByRole('heading', { name: 'You’ll Be Redirected to Your Browser' })).toBeInTheDocument()
+    // No close button: the design's two-button modal has none
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).toBeNull()
+    await userEvent.click(within(dialog).getByText('LAND purchases require MANA and can only be completed in the web Shop.'))
+    expect(screen.getByRole('dialog', { name: 'You’ll Be Redirected to Your Browser' })).toBeInTheDocument()
+    // The popup layer's scrim, around the card
+    await userEvent.click(dialog.parentElement!.parentElement!)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'You’ll Be Redirected to Your Browser' })).toBeNull())
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('offers no JUMP IN on an estate with no parcels listed', async () => {
+    serve({ flags: MARKETPLACE_ON, lands: [estateRow({ name: 'Empty Estate', size: 0, tokenId: '11' })] })
+    renderShop({ jumpIn: vi.fn(() => 'sent' as const) })
+    await openLands()
+    const card = (await screen.findByText('Empty Estate', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+    expect(within(card).queryByRole('button', { name: 'JUMP IN' })).toBeNull()
+    expect(within(card).getByRole('button', { name: 'BUY' })).toBeInTheDocument()
+  })
+
+  it('offers VIEW in place of BUY on a LAND with no open order', async () => {
+    serve({ flags: MARKETPLACE_ON, lands: [{ ...parcelRow(), order: null }] })
+    renderShop()
+    await openLands()
+    const card = (await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).closest('[data-rarity]') as HTMLElement
+    expect(within(card).queryByRole('button', { name: 'BUY' })).toBeNull()
+    expect(within(card).getByRole('button', { name: 'VIEW' })).toBeInTheDocument()
+  })
+
   it('goes back to the last page there is when the one opened has sold out meanwhile', async () => {
     // 25 on sale when the pager was drawn; one sells before page two is read.
     let sold = false
@@ -356,10 +435,12 @@ describe('in-world shop lands', () => {
     expect(avatarRegion()).not.toBeNull()
     await openLands()
     expect(await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).toBeInTheDocument()
-    // The engine's avatar region is cleared: it draws no avatar over the LAND.
+    // The engine's avatar region is cleared: it draws no avatar over the LAND, and the backdrop has no stage for one.
     expect(avatarRegion()).toBeNull()
+    expect(document.querySelector('[class*="landBackdrop"]')).not.toBeNull()
     await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
     expect(avatarRegion()).not.toBeNull()
+    expect(document.querySelector('[class*="landBackdrop"]')).toBeNull()
     // The engine framed what is under the Shop meanwhile: the catalogue's stage is told again, after the window is back.
     const reopened = setEngineViewport.mock.invocationCallOrder[setEngineViewport.mock.calls.lastIndexOf(avatarReports().at(-1)!)]!
     const restaged = stage.mock.invocationCallOrder.filter((order) => order > reopened)
