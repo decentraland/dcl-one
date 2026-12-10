@@ -45,7 +45,7 @@ const DILATION_DEAD_ZONE_SECS: f64 = 0.005;
 /// A playhead error past this jumps the playhead to its goal instead of dilating. Within the
 /// rate bounds a 250 ms error takes 2.5 s to work off slowing down and over 4 s speeding up;
 /// past it the avatar would play off tempo for longer than a single jump disturbs it. A
-/// starting value, to be calibrated on the replication bench.
+/// starting value, not yet calibrated against measured playback.
 const HARD_RESET_SECS: f64 = 0.250;
 
 /// What the target delay trades. Both measure the same need; they differ in how much of it they
@@ -65,7 +65,7 @@ pub(crate) enum DelayMode {
         not(test),
         expect(
             dead_code,
-            reason = "an alternative the replication bench compares with the default; playback uses the default"
+            reason = "kept to compare with the default in tests; playback uses the default"
         )
     )]
     Smooth,
@@ -100,14 +100,14 @@ impl DelayMode {
 /// avatar's deltas every 100, 100 or 200 ms, on a 50, 100 or 200 ms tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tier {
-    Near,
     #[cfg_attr(
         not(test),
         expect(
             dead_code,
-            reason = "the receiver tells the tiers apart by their cadence, and the near and middle tiers share one"
+            reason = "playback tells the tiers apart by their cadence, which the near and middle tiers share, and plays both as the middle tier"
         )
     )]
+    Near,
     Mid,
     Far,
 }
@@ -248,8 +248,8 @@ impl DelayController {
         self.target
     }
 
-    /// Takes in one of this avatar's samples; `theta` is the session's [`ClockFloor`] after
-    /// that sample, and `frame_dt_real` the real length of the frame that decoded it. Only
+    /// Takes in one of this avatar's samples; `theta` is the offset of the [`ClockFloor`] of
+    /// that sample's clock after it, and `frame_dt_real` the real length of the frame that decoded it. Only
     /// regular deltas are measured; other kinds pass without effect. A sample of a new server
     /// clock starts a new pair, by the same rule as the floor's.
     ///

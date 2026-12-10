@@ -2,9 +2,9 @@ use std::collections::VecDeque;
 
 use super::Sample;
 
-/// How far back the floor looks, local seconds. All subjects of a session share the server's
-/// clock, so at 10 Hz each the window holds hundreds of probes and almost always one that met
-/// no queueing. A route change that raises the one-way delay is followed within this time; clock
+/// How far back the floor looks, local seconds. Every avatar heard on one Pulse connection is
+/// stamped by the server's clock, so one floor takes them all: at 10 Hz each the window holds
+/// hundreds of probes and almost always one that met no queueing. A route change that raises the one-way delay is followed within this time; clock
 /// drift over it is about a millisecond.
 const CLOCK_WINDOW_SECS: f64 = 10.0;
 
@@ -29,11 +29,16 @@ struct Probe {
     index: u64,
 }
 
-/// The session's offset of local real time from server time, `θ̂ = min(received − server)` over
+/// The offset of local real time from one clock's time, `θ̂ = min(received − server)` over
 /// the regular deltas of the last [`CLOCK_WINDOW_SECS`], or of the last [`CLOCK_MIN_PROBES`] if
 /// that is longer. It reads as the true offset plus the fastest downlink; delays measured against
 /// it are queueing and jitter alone, which is what the playback delay has to cover. The minimum
 /// ignores jitter that a mean would absorb.
+///
+/// Playback keeps one floor for the Pulse clock, shared by every remote avatar, so an avatar first
+/// heard in a settled session starts on the settled offset; a new clock epoch starts it over.
+/// States without a receipt carry their sender's own clock, which no other avatar shares, and get
+/// a floor of their own.
 #[derive(Default)]
 pub(crate) struct ClockFloor {
     /// Increasing in time and in offset, so the front is the minimum of the window.
@@ -96,6 +101,17 @@ impl ClockFloor {
     /// current clock.
     pub(crate) fn theta(&self) -> Option<f64> {
         self.window.front().map(|probe| probe.offset)
+    }
+
+    /// [`Self::theta`] for a sample on the floor's clock: of its epoch, and not rolled back past
+    /// [`CLOCK_ROLLBACK_SECS`] behind its newest regular delta. `None` for a sample of another
+    /// clock, such as the first states of a restarted server before any of its deltas.
+    pub(crate) fn theta_for(&self, sample: &Sample) -> Option<f64> {
+        let same_clock = self.epoch == Some(sample.clock_epoch)
+            && self
+                .newest_server_secs
+                .is_none_or(|newest| sample.server_secs >= newest - CLOCK_ROLLBACK_SECS);
+        self.theta().filter(|_| same_clock)
     }
 
     fn clear(&mut self) {
@@ -327,6 +343,18 @@ mod tests {
         // The server restarted and counts from zero.
         assert!(clock.observe(&sample(0.5, 507.3, SampleKind::Delta, 0)));
         assert_eq!(clock.theta(), Some(507.3 - 0.5));
+    }
+
+    #[test]
+    fn a_sample_of_another_clock_reads_no_offset() {
+        let mut clock = ClockFloor::default();
+        clock.observe(&sample(500.0, 507.0, SampleKind::Delta, 0));
+        let on = |s, epoch| clock.theta_for(&sample(s, 508.0, SampleKind::Full, epoch));
+        assert_eq!(on(499.0, 0), Some(7.0));
+        assert_eq!(on(445.0, 0), Some(7.0));
+        // A restarted server's first state, before any of its deltas.
+        assert_eq!(on(0.5, 0), None);
+        assert_eq!(on(500.0, 1), None);
     }
 
     #[test]

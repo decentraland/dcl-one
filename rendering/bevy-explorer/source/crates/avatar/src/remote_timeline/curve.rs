@@ -54,7 +54,7 @@ pub(crate) enum EdgeMode {
         not(test),
         expect(
             dead_code,
-            reason = "an alternative the replication bench compares with the default; playback uses the default"
+            reason = "kept to compare with the default in tests; playback uses the default"
         )
     )]
     Linear,
@@ -77,7 +77,7 @@ pub(crate) enum YawMode {
         not(test),
         expect(
             dead_code,
-            reason = "an alternative the replication bench compares with the default; playback uses the default"
+            reason = "kept to compare with the default in tests; playback uses the default"
         )
     )]
     Stepped,

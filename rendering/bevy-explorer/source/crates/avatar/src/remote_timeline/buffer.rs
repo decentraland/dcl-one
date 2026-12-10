@@ -101,6 +101,15 @@ impl SampleBuffer {
         }
     }
 
+    /// Empties the buffer for a new clock, at `tier`, keeping its storage. The revision still
+    /// moves forward: a sampler that drew the old path sees the new one as a change.
+    pub(crate) fn reset(&mut self, tier: Tier) {
+        self.tier = tier;
+        self.entries.clear();
+        self.horizon = f64::NEG_INFINITY;
+        self.rebuild();
+    }
+
     /// The tier sets which pairs are the regular stream and which a pause.
     pub(crate) fn set_tier(&mut self, tier: Tier) {
         if self.tier != tier {
@@ -377,6 +386,23 @@ pub(super) mod tests {
         reconnected.clock_epoch = 1;
         assert_eq!(buffer.insert(reconnected), Inserted::Newest);
         assert_eq!(times(&buffer), [0.5]);
+    }
+
+    #[test]
+    fn a_reset_empties_the_buffer_and_moves_the_revision_forward() {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        buffer.insert(at(10.0));
+        buffer.prune(10.5);
+        let revision = buffer.revision();
+        buffer.reset(Tier::Far);
+        assert!(buffer.points().is_empty());
+        assert!(buffer.revision() > revision);
+        // What was dropped before the reset is taken in again.
+        assert_eq!(buffer.insert(at(0.5)), Inserted::Newest);
+        assert!(buffer.revision() > revision + 1);
+        // A 300 ms pair is the far tier's regular stream.
+        buffer.insert(at(0.8));
+        assert!(buffer.points()[1].continuous);
     }
 
     #[test]

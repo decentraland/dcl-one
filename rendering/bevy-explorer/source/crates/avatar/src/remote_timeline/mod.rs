@@ -1,8 +1,9 @@
 //! The timing core of remote avatar playback: every remote avatar plays its received states on
 //! the Pulse server's clock, a target delay behind the newest one.
 //!
-//! - [`ClockFloor`](clock::ClockFloor) (one per Pulse session) estimates the offset of local
-//!   time from server time as the lower envelope of receive time minus server time over
+//! - [`ClockFloor`](clock::ClockFloor) (one per Pulse clock epoch, shared by every avatar; one
+//!   per avatar for states without a receipt, on their sender's clock) estimates the offset of
+//!   local time from server time as the lower envelope of receive time minus server time over
 //!   recent regular deltas.
 //! - [`DelayController`](delay::DelayController) (one per avatar) measures how long each segment
 //!   between two deltas takes to arrive in full, keeps the target delay at a quantile of that,
