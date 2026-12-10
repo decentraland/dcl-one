@@ -188,7 +188,7 @@ pub const CATALOG: &[(&str, MetricKind, &str, &str)] = &[
         "comms.msgs_dropped",
         MetricKind::Sum,
         "count",
-        "Outgoing binary messages dropped: over the size limit or past the per-tick send budget",
+        "Outgoing binary messages dropped: over the size limit, past the per-tick send budget or with the RPC queue full",
     ),
     (
         "comms.msgs_in",

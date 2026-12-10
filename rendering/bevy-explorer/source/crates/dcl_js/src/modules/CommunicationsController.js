@@ -17,7 +17,7 @@ module.exports.sendBinary = async function (body) {
             for (const buffer of buffers) {
                 done++;
                 if (!(await Deno.core.ops.op_comms_send_binary_single(new Uint8Array(buffer), recipient))) {
-                    // the tick's send budget is used up: count the rest as dropped in one call
+                    // nothing more can be sent this tick: count the rest as dropped in one call
                     Deno.core.ops.op_comms_drop_binary(total - done);
                     break send;
                 }

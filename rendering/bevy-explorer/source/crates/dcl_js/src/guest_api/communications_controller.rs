@@ -27,14 +27,14 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
                 for recipient in recipients {
                     for message in data {
                         done += 1;
-                        let sent = comms::op_comms_send_binary_single(
+                        let can_send_more = comms::op_comms_send_binary_single(
                             state.clone(),
                             message,
                             recipient.clone(),
                         )
                         .await
                         .map_err(text)?;
-                        if !sent {
+                        if !can_send_more {
                             comms::op_comms_drop_binary(state.clone(), total.saturating_sub(done));
                             break 'send;
                         }
@@ -60,7 +60,7 @@ mod tests {
     use common::rpc::RpcCall;
     use dcl_types::{
         CommsMessageType, RpcCalls, SceneElapsedTime, SceneLogMessage, SceneResourceCounters,
-        MAX_BINARY_MESSAGE_BYTES,
+        MAX_BINARY_MESSAGE_BYTES, MAX_RPC_CALLS_PER_TICK,
     };
 
     use super::*;
@@ -206,5 +206,101 @@ mod tests {
         let logs = state.borrow::<Vec<SceneLogMessage>>();
         assert_eq!(logs.len(), 1);
         assert!(logs[0].message.contains("messages this tick"));
+    }
+
+    fn fill_rpc_queue(state: &Rc<RefCell<TestState>>, leave: usize) {
+        let mut state = state.borrow_mut();
+        let calls = state.borrow_mut::<RpcCalls>();
+        while calls.len() < MAX_RPC_CALLS_PER_TICK - leave {
+            calls
+                .push(RpcCall::MoveCamera {
+                    facing: Default::default(),
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_full_rpc_queue_drops_the_rest_of_the_batch_and_the_tick_still_receives() {
+        let state = scene_state();
+        let empty = proto::SendBinaryRequest {
+            data: vec![],
+            peer_data: vec![],
+        };
+        send_binary(&state, empty.clone()).unwrap();
+        let calls = std::mem::take(&mut **state.borrow_mut().borrow_mut::<RpcCalls>());
+        let Some(RpcCall::SubscribeBinaryBus { sender: bus }) = calls.into_iter().next() else {
+            panic!("the first tick subscribes to the bus");
+        };
+        let sender = "0x1111111111111111111111111111111111111111";
+        bus.send((sender.to_owned(), vec![9])).unwrap();
+
+        fill_rpc_queue(&state, 2);
+        let reply = send_binary(
+            &state,
+            proto::SendBinaryRequest {
+                data: vec![vec![1], vec![2], vec![3], vec![4]],
+                peer_data: vec![],
+            },
+        )
+        .unwrap();
+        let mut expected = vec![sender.len() as u8];
+        expected.extend(sender.as_bytes());
+        expected.push(9);
+        assert_eq!(
+            proto::SendBinaryResponse::decode(reply.as_slice())
+                .unwrap()
+                .data,
+            [expected]
+        );
+        let state = state.borrow();
+        let sent: Vec<_> = state
+            .borrow::<RpcCalls>()
+            .iter()
+            .filter_map(|call| match call {
+                RpcCall::SendMessageBus { data, .. } => Some(data[1]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [1, 2]);
+        let counters = state.borrow::<SceneResourceCounters>();
+        assert_eq!(counters.comms_msgs_out, 2);
+        assert_eq!(counters.comms_msgs_dropped, 2);
+        let logs = state.borrow::<Vec<SceneLogMessage>>();
+        assert_eq!(logs.len(), 1);
+        assert!(logs[0].message.contains("RPC calls this tick"));
+    }
+
+    #[test]
+    fn a_full_rpc_queue_on_the_first_tick_subscribes_on_the_next() {
+        let state = scene_state();
+        fill_rpc_queue(&state, 0);
+        let reply = send_binary(
+            &state,
+            proto::SendBinaryRequest {
+                data: vec![vec![1]],
+                peer_data: vec![],
+            },
+        )
+        .unwrap();
+        assert!(proto::SendBinaryResponse::decode(reply.as_slice())
+            .unwrap()
+            .data
+            .is_empty());
+        state.borrow_mut().borrow_mut::<RpcCalls>().clear();
+
+        send_binary(
+            &state,
+            proto::SendBinaryRequest {
+                data: vec![],
+                peer_data: vec![],
+            },
+        )
+        .unwrap();
+        assert!(state
+            .borrow()
+            .borrow::<RpcCalls>()
+            .iter()
+            .any(|call| matches!(call, RpcCall::SubscribeBinaryBus { .. })));
     }
 }

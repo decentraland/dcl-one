@@ -88,6 +88,11 @@ impl RpcCalls {
         self.0.push(call);
         Ok(())
     }
+
+    /// True once this tick's queue is at `MAX_RPC_CALLS_PER_TICK`, so `push` would fail.
+    pub fn is_full(&self) -> bool {
+        self.0.len() >= MAX_RPC_CALLS_PER_TICK
+    }
 }
 
 impl std::ops::Deref for RpcCalls {
@@ -309,7 +314,8 @@ pub struct SceneResourceCounters {
     pub ws_opened: u64,
     pub comms_msgs_out: u64,
     pub comms_bytes_out: u64,
-    /// Binary bus sends dropped: over the size limit or past the per-tick send budget.
+    /// Binary bus sends dropped: over the size limit, past the per-tick send budget or with the
+    /// tick's RPC queue full.
     pub comms_msgs_dropped: u64,
     pub log_lines: u64,
     pub log_bytes: u64,
