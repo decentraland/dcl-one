@@ -47,8 +47,8 @@ function tabRank(category: string): number {
   return i < 0 ? TAB_ORDER.length : i
 }
 
-// The reference client's sprites for its tabs, drawn at its 24px; a category it has no tab for
-// (the engine's Performance, Gameplay) keeps the HUD's own glyph.
+// The shared icons for the reference client's tabs, plus Lobby, at 24px; any other category (the
+// engine's General, Performance, Gameplay) keeps the HUD's own glyph.
 const TAB_ICON: Record<string, typeof GeneralChat> = {
   graphics: GeneralGraphics,
   audio: GeneralAudio,
