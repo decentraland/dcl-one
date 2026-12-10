@@ -102,15 +102,16 @@ to the user, who decides; an unresolved gap is open, not accepted.
 
 - **3.1 Charge attempts to the job alone.** List every way a claimed job can end and classify each
   failure by its cause. A failure the input causes (refused, too large, wrong format) counts. A crash
-  or panic counts when the job ran alone, since it cannot be told from its input (so a host too small
-  for one job fails its jobs; a shared run is 3.2's). A process that cannot start is uncounted, and
-  the worker claims nothing for a while and reports not ready: the next jobs would meet the same
-  host. An outage of a shared dependency (network, store, peers) is uncounted, waits on its own
-  capped backoff and counts only after a bounded run of them in a row; a database that is down is
-  uncounted too and reports not ready, since the count is written there. A stop is uncounted and due
-  at once; a lost lease writes nothing and is logged as lost. So a short outage fails no job, and a
-  job that can never pass still ends. **Pass:** the table is in the module doc with a row for each
-  ending named here, one test per row at the production attempt limit.
+  of the external process counts when the job ran alone, since it cannot be told from its input (so a
+  host too small for one job fails its jobs), and a shared run is retried alone (3.2); a panic of the
+  worker's own run cannot be attributed and leaves the claim of every job in it counted. A process
+  that cannot start is uncounted, and the worker claims nothing for a while and reports not ready:
+  the next jobs would meet the same host. An outage of a shared dependency (network, store, peers) is
+  uncounted, waits on its own capped backoff and counts only after a bounded run of them in a row; a
+  database that is down is uncounted too and reports not ready, since the count is written there. A
+  stop is uncounted and due at once; a lost lease writes nothing and is logged as lost. So a short
+  outage fails no job, and a job that can never pass still ends. **Pass:** the table is in the module
+  doc with a row for each ending named here, one test per row at the production attempt limit.
 - **3.2 Fail one job, not its batch.** Each claimed job ends closed, failed or returned by its own
   statement. Retry each entry of a failed shared run alone, uncounted, and count failures only on a job
   run alone, so a bad input blames no neighbour and one that keeps crashing still ends `failed`.
