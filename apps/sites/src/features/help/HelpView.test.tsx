@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
+import { SitesLocaleContext, type SitesLocale } from "@dcl/one-ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { CREATOR_FUND_CONTACT_EMAIL, CREATOR_FUND_CONTACT_PROMPT, CREATOR_FUND_FAQ } from "../creator-fund/faq";
-import { HELP_FAQ, HELP_SUPPORT_UPDATES } from "./content";
+import { HELP_FAQ, HELP_SUPPORT_UPDATES, helpContent } from "./content";
 import { HelpView, type HelpViewProps } from "./HelpView";
 import { INTERCOM_HANDOFF_MS } from "./intercom";
 
@@ -49,11 +50,13 @@ afterEach(async () => {
   delete (window as Window & { Intercom?: unknown }).Intercom;
 });
 
-function renderView(props: Partial<HelpViewProps> = {}) {
+function renderView(props: Partial<HelpViewProps> = {}, locale: SitesLocale = "en") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = () => (
     <QueryClientProvider client={client}>
-      <HelpView services={services} statusPageUrl="https://status.example/" intercomAppId="" {...props} />
+      <SitesLocaleContext.Provider value={{ locale, onSelect: vi.fn() }}>
+        <HelpView services={services} statusPageUrl="https://status.example/" intercomAppId="" {...props} />
+      </SitesLocaleContext.Provider>
     </QueryClientProvider>
   );
   const view = render(tree());
@@ -61,6 +64,38 @@ function renderView(props: Partial<HelpViewProps> = {}) {
 }
 
 const panel = () => screen.getByRole("tabpanel");
+
+describe("localized Help content", () => {
+  it.each(["es", "fr", "zh", "ja", "ko"] as const)("should cover every English question and Creator Fund id in %s", (locale) => {
+    const content = helpContent[locale];
+    expect(content.faq.items).toHaveLength(HELP_FAQ.length);
+    expect(content.supportUpdates.items).toHaveLength(HELP_SUPPORT_UPDATES.length);
+    expect(content.creatorFund.items.map((item) => item.id)).toEqual(CREATOR_FUND_FAQ.map((item) => item.id));
+    for (const [items, english] of [
+      [content.faq.items, HELP_FAQ],
+      [content.supportUpdates.items, HELP_SUPPORT_UPDATES],
+      [content.creatorFund.items, CREATOR_FUND_FAQ],
+    ] as const) {
+      for (const [index, item] of items.entries()) {
+        expect(item.question.trim()).not.toBe("");
+        expect(item.answer.trim()).not.toBe("");
+        expect(item.answer).not.toEqual(english[index].answer);
+      }
+    }
+  });
+
+  it("should translate the questions and contact link while preserving the Creator Fund event name", async () => {
+    const onClick = vi.fn();
+    renderView({ onCreatorFundClick: onClick }, "es");
+    expect(screen.getByRole("heading", { name: "Centro de Ayuda" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "¿Cómo entro a Decentraland?" }));
+    expect(within(panel()).getByText(/Descarga la aplicación en decentraland.org/)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "CREATOR FUND" }));
+    await user.click(screen.getByRole("button", { name: "¿Cómo me uno?" }));
+    expect(onClick).toHaveBeenCalledWith("How Do I Join");
+    expect(within(panel()).getByRole("link", { name: CREATOR_FUND_CONTACT_EMAIL }).getAttribute("href")).toBe(`mailto:${CREATOR_FUND_CONTACT_EMAIL}`);
+  });
+});
 
 describe("HelpView tabs", () => {
   describe("when the view opens", () => {

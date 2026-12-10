@@ -20282,7 +20282,7 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "sha256": "14c7d78b3c75a12b6e7138c4aecc546660b0d0ab5535f21ca77c802fb852c369"
+      "sha256": "ed58add9cb17f42ffcf99dc032bbfc45113348592ed0afd8770c26b2ddf63dad"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessSocialIcons.tsx",
@@ -20498,7 +20498,7 @@
     },
     {
       "path": "library/ui/apps/sites/help/HelpStatus.tsx",
-      "sha256": "2a693276f03c813f19494f08cd3886b05f58924281e17152f59ce4862c58efa9"
+      "sha256": "1b0332c5bf9c57f0190167a95006116219d127edbd471240f13afe43ac25f746"
     },
     {
       "path": "library/ui/apps/sites/help/HelpTabs.module.css",
