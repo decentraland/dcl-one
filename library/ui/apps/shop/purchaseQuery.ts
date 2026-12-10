@@ -181,6 +181,15 @@ export function useManaBalance(buyer: string | null): ManaWei | undefined {
   return shownMana(useQuery(purchaseQueries.mana(buyer)).data?.mana)
 }
 
+/**
+ * Whether the header's read named MANA above zero for the buyer (any amount, dust under the shown hundredth too): what a
+ * managed account is shown MANA on (capabilities' `manaWhenHeld`), as the shell's purchase dialog offers it on any MANA.
+ */
+export function useManaHeld(buyer: string | null): boolean {
+  const sent = useQuery(purchaseQueries.mana(buyer)).data?.mana
+  return typeof sent === 'string' && UINT.test(sent) && BigInt(sent) > 0n
+}
+
 /** The buyer's Ethereum MANA as the header takes it: whether it was read at all, and what of it is shown. */
 export interface EthereumManaBalance {
   /** The shell named a balance (a self-custody wallet's, read in time): none for a managed wallet or a failed read. */

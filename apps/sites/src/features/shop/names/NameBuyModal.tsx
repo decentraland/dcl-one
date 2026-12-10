@@ -219,7 +219,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   useLayoutEffect(() => {
     const rows = rowsRef.current;
     const focused = document.activeElement;
-    const dropped = !(focused instanceof HTMLElement) || focused === document.body;
+    const dropped = focused === null || focused === document.body;
     const disabled = focused instanceof HTMLInputElement && focused.disabled && !!rows?.contains(focused);
     if (!dropped && !disabled) return;
     (rows?.querySelector<HTMLInputElement>("input:checked:enabled") ?? buyCreditsRef.current ?? titleRef.current)?.focus();
@@ -230,7 +230,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
     lastPhase.current = phase;
     if (from === phase) return;
     const focused = document.activeElement;
-    if (focused instanceof HTMLElement && focused !== document.body && stepsRef.current?.contains(focused)) return;
+    if (focused && stepsRef.current?.contains(focused)) return;
     const target =
       phase === "confirm"
         ? from === "topUp"
@@ -551,7 +551,7 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
           {txHash && wallet.session.kind === "web3" ? (
             <a className={styles.txLink} href={txHref(paidWith === "mana" ? ethChain : polygonChain, txHash)} target="_blank" rel="noreferrer">
               View transaction{" "}
-              <GeneralExternalLink size={14} aria-hidden="true" />
+              <GeneralExternalLink size={14} className={styles.txLinkMark} aria-hidden="true" />
               <span className={styles.txLinkHint}>(opens in a new tab)</span>
             </a>
           ) : null}

@@ -685,6 +685,20 @@ impl Session {
     pub fn has_wallet(self) -> bool {
         matches!(self, Self::Web3 { .. })
     }
+
+    /// Whether this session may pay a credits-eligible line in MANA settling
+    /// on `chain`: a web3 wallet anywhere; a web2 (managed) account only where
+    /// the payment is a relayed meta-transaction (no native gas), since its
+    /// in-app signer signs EIP-712 data and holds no gas. The chain refuses a
+    /// payment without the MANA; clients offer it only while the account
+    /// holds some.
+    pub fn pays_mana_on(self, chain: ChainId) -> bool {
+        match self {
+            Self::Web3 { .. } => true,
+            Self::Web2 { .. } => !chain.native_gas_required(),
+            Self::SignedOut => false,
+        }
+    }
 }
 
 /// An answer from an index or mirror. `Absent` is a complete source saying

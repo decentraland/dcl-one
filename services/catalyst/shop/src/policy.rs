@@ -508,16 +508,21 @@ fn restrictions(kind: AssetKind, sale: SaleKind, chain_id: ChainId, bundle: bool
 fn present(restricted: Vec<Reason>, session: Session, mana_chain: ChainId) -> Eligibility {
     use PaymentMethod::{Credits, Mana};
     if restricted.is_empty() {
-        let (allowed, reasons) = match session {
-            Session::Web3 { .. } => (
+        // MANA second wherever the session can pay it ([`Session::pays_mana_on`]):
+        // a web3 wallet, or a web2 account on a gasless (Polygon) settlement.
+        let (allowed, reasons) = if session.pays_mana_on(mana_chain) {
+            (
                 vec![Credits, Mana],
                 vec![Reason::CreditsFirst, Reason::ManaSecond],
-            ),
-            Session::Web2 { .. } => (vec![Credits], vec![Reason::CreditsFirst]),
-            Session::SignedOut => (
+            )
+        } else if matches!(session, Session::SignedOut) {
+            (
                 vec![Credits],
                 vec![Reason::CreditsFirst, Reason::SignInForCredits],
-            ),
+            )
+        } else {
+            // a web2 account where MANA needs gas its in-app signer lacks
+            (vec![Credits], vec![Reason::CreditsFirst])
         };
         return Eligibility {
             allowed,
@@ -555,6 +560,15 @@ fn allowed_methods(allowed: &[PaymentMethod]) -> String {
     } else {
         format!("allowed: {allowed:?}")
     }
+}
+
+/// Whether a line's Credits may leave a MANA remainder (Credits and MANA
+/// together): the rule allows MANA on it, and the session is a web3 wallet. A
+/// web2 account the rule lets pay MANA pays it alone; together stays a web3
+/// wallet's, as its clients follow the wallet's account changes, which an
+/// in-app signer doesn't report.
+fn mana_remainder_allowed(line: &Authoritative) -> bool {
+    line.session.has_wallet() && eligibility(line).allows(PaymentMethod::Mana)
 }
 
 /// THE rule: which payment methods a line offers, in presentation order.
@@ -808,7 +822,7 @@ pub fn split_price(line: &Authoritative) -> Result<ManaWei, Refusal> {
             kind: line.kind,
         });
     }
-    if !eligible.allows(PaymentMethod::Mana) {
+    if !mana_remainder_allowed(line) {
         return Err(Refusal::ManaRemainderNotAllowed { asset });
     }
     mana_quote(line, None)
@@ -1078,9 +1092,7 @@ pub fn partition(
         group.total = total;
         group.lines.push(index);
         group.quotes.push(quote);
-        if key.method == PaymentMethod::Credits
-            && !eligibility(&line.line).allows(PaymentMethod::Mana)
-        {
+        if key.method == PaymentMethod::Credits && !mana_remainder_allowed(&line.line) {
             group.mana_remainder_allowed = false;
         }
     }
@@ -1359,9 +1371,7 @@ pub fn guard_group_credit_spend(
                 });
             }
             if !max_uncredited.is_zero()
-                && let Some(line) = lines
-                    .iter()
-                    .find(|line| !eligibility(line).allows(PaymentMethod::Mana))
+                && let Some(line) = lines.iter().find(|line| !mana_remainder_allowed(line))
             {
                 return Err(Refusal::ManaRemainderNotAllowed { asset: line.asset });
             }
@@ -1469,10 +1479,16 @@ mod tests {
                             if eligible {
                                 assert_eq!(got.default, Some(Credits), "{case}");
                                 assert_eq!(got.guidance, None, "{case}");
-                                let want = if session.has_wallet() {
-                                    vec![Credits, Mana]
-                                } else {
-                                    vec![Credits]
+                                // written out rather than read from `pays_mana_on`: a web3 wallet
+                                // anywhere, a web2 account only on Polygon, signed out nowhere
+                                let want = match (session, chain_id) {
+                                    (Session::Web3 { .. }, _) => vec![Credits, Mana],
+                                    (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits, Mana],
+                                    (Session::Web2 { .. }, ChainId::ETHEREUM) => vec![Credits],
+                                    (Session::SignedOut, _) => vec![Credits],
+                                    (_, chain) => {
+                                        panic!("{case}: no expectation for chain {chain}")
+                                    }
                                 };
                                 assert_eq!(got.allowed, want, "{case}");
                             } else {
