@@ -139,7 +139,11 @@ button.close:active:not(:disabled) {
   gap: calc(2px * var(--s));
   padding-left: calc(6px * var(--s));
 }
-.galleryIcon {
+.filters {
+  position: absolute;
+}
+.galleryIcon,
+.controlsIcon {
   display: inline-flex;
 }
 .shoot {
