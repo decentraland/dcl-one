@@ -26,7 +26,9 @@ hand over a branch or a PR.
 3. **Contract first.** Write the table of how a claimed job ends (3.1) and, when the worker runs an
    external process, its exit contract (6.1) in the module docs, each row with a test. When the exit
    contract of an existing process changes, stop and report that it needs its own earlier package
-   (6.1). Done when every new or changed row's test exists and fails, before the loop is written.
+   (6.1). Write each deciding function's signature as a stub first, so a row's test compiles and
+   fails on its assertion. Done when every new or changed row's test exists and fails so, before the
+   loop is written.
 4. **Build.** Work through the guideline's sections in order, each rule's **Pass** as your completion
    check. Done when every rule the package touches passes, or is reported as a gap or a decision for
    the user.

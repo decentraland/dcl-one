@@ -40,7 +40,7 @@ sessions in `apps/creator-hub/`.
 | [`divergence-analyst`][div] | Compatibility | Compare pinned source per client version; report findings and proposed conformance checks |
 | [`comms-security-reviewer`][roles] | Exploitable comms behavior | Review identity, tokens, admission, bans, rate limits |
 | [`service-reliability-reviewer`][reliability] | Availability and recovery across replicas | Trace each issue to service code, compare external guidance and related implementations, and check failover evidence |
-| [`worker-service-implementer`][worker] | Worker services that meet the worker service rules | Build or change a `catalyst` process that claims jobs from PostgreSQL to the worker service rules; prove it with tests and an end-to-end check of its image; run the worker service review on its own diff |
+| [`worker-service-implementer`][worker] | Worker services that meet the worker service rules | Build or change a `catalyst` process that claims jobs from PostgreSQL to the worker service rules; prove it with tests and an end-to-end check of its image; self-check its diff against the worker service review |
 | [`dcl-ch-feature-architect`][ch-arch] | Coherent cross-layer Creator Hub changes | Plan a change across asset packs, inspector, app and SDK; dispatch the specialists; verify the layers together |
 | [`dcl-asset-packs-specialist`][ch-ap] | `@dcl/asset-packs` changes | Smart items, schemas, packs and catalog; a packed tarball for the next layer |
 | [`dcl-inspector-specialist`][ch-insp] | `@dcl/inspector` changes | Editor, panels, UI Designer, Bevy bridge, data layer; a packed tarball for the SDK |

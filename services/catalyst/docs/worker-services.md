@@ -36,8 +36,9 @@ evidence the pull request states for it (the implementer gives it per rule), and
 only where a rule has none or the evidence does not show its Pass. Where a Pass names a test, open
 the test's body and confirm it asserts the claim (11.1). Each rule gets **pass**, **gap**,
 **unverified** (with the smallest observation that would settle it) or **not applicable**. A figure
-that needs the running worker (9.2, 9.3, 10.1) is unverified until measured, naming the run that will
-give it, and a gap only when no such run is planned. Report each
+that needs the running worker or production-size data (1.2, 1.3, 2.4, 9.2, 9.3, 10.1) is unverified
+until measured, naming the run that will give it, and a gap only when no such run is planned. Report
+each
 gap as the claim, `file:line`, the mechanism, a concrete fix and the rule number, and each unverified
 rule with its observation; then one line of the rule numbers that pass and one of those not
 applicable. Keep exploitable findings in the private review workspace, never in tracked files
@@ -63,7 +64,8 @@ to the user, who decides; an unresolved gap is not approval.
   processed. *Example (the presence gate only):* the trigger function `social.profile_deployed`.
 - **1.3 Register the structure in the same change.** Register and measure a trigger into another
   area's function as `DATABASE.md` *Triggers across areas* says, on the heaviest real writer too (a
-  sync flush). Classify each new text, JSON or array column in `services/catalyst/storage/src/gc.rs`.
+  sync flush). Classify in `services/catalyst/storage/src/gc.rs` each new text, JSON or array column
+  whose name says hash, cid, entity id, thumbnail or image.
   Change a schema object as *Bootstrap, schema versions and local writes* says: the object pass
   creates only what a database lacks. **Pass:** `tooling/table-edge-check.py`,
   `tooling/migration-immutable-check.py` and the storage test `catalog_is_complete` pass; the workload
@@ -312,5 +314,6 @@ to the user, who decides; an unresolved gap is not approval.
 - **14.2 Two gates.** Approval and the exact head's required checks are separate gates
   ([PR merge verification](../../../docs/pr-merge-verification.md)). Keep stacked branches short. Ask
   for a whole-diff review once code, image and workflows are in, and after a large base merge: a review
-  of the newest commit misses older defects. **Pass:** the head's required checks are green; the
-  whole-diff review names its head.
+  of the newest commit misses older defects. **Pass:** the merge candidate is verified as PR merge
+  verification says, checks added on the target since the branch was cut included; the whole-diff
+  review names its head.
