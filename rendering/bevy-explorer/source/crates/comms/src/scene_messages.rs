@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap};
 
 use alloy_core::primitives::Address;
 use bevy::prelude::*;
@@ -17,6 +17,7 @@ pub struct SceneMessageTraffic {
     pub(crate) filtered_inbound: u64,
     pub(crate) filtered_outbound: u64,
     pub(crate) invalid: u64,
+    pub(crate) rate_limited: u64,
 }
 
 impl SceneMessageTraffic {
@@ -31,6 +32,70 @@ impl SceneMessageTraffic {
         } else {
             self.publish_dropped += 1;
         }
+    }
+}
+
+/// The message bus strings one player delivers to one scene: this many a second, and this many
+/// at once. Twice what the SDK's `MessageBus` sends, because what is sent evenly arrives in
+/// bunches.
+const STRINGS_PER_SECOND: f64 = 60.;
+const STRING_BURST: f64 = 120.;
+const PRUNE_SECS: f64 = 10.;
+
+struct Allowance {
+    strings: f64,
+    at: f64,
+    reported: bool,
+}
+
+impl Allowance {
+    fn available(&self, now: f64) -> f64 {
+        (self.strings + (now - self.at).max(0.) * STRINGS_PER_SECOND).min(STRING_BURST)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct StringLimits {
+    scenes: HashMap<String, HashMap<String, Allowance>>,
+    pruned_at: f64,
+}
+
+impl StringLimits {
+    /// Whether one more string from `sender` reaches `scene`, `now` seconds into the session.
+    pub(crate) fn allows(&mut self, scene: &str, sender: &str, now: f64) -> bool {
+        if now - self.pruned_at >= PRUNE_SECS {
+            self.pruned_at = now;
+            // an allowance that has filled up again is the same as a new one
+            self.scenes.retain(|_, senders| {
+                senders.retain(|_, allowance| allowance.available(now) < STRING_BURST);
+                !senders.is_empty()
+            });
+        }
+        let senders = match self.scenes.get_mut(scene) {
+            Some(senders) => senders,
+            None => self.scenes.entry(scene.to_owned()).or_default(),
+        };
+        let allowance = match senders.get_mut(sender) {
+            Some(allowance) => allowance,
+            None => senders.entry(sender.to_owned()).or_insert(Allowance {
+                strings: STRING_BURST,
+                at: now,
+                reported: false,
+            }),
+        };
+        allowance.strings = allowance.available(now);
+        allowance.at = now;
+        if allowance.strings >= 1. {
+            allowance.strings -= 1.;
+            return true;
+        }
+        if !allowance.reported {
+            allowance.reported = true;
+            warn!(
+                "dropping message bus strings from {sender} to scene {scene}: more than {STRINGS_PER_SECOND} a second"
+            );
+        }
+        false
     }
 }
 
@@ -107,6 +172,45 @@ fn filter_message(data: &[u8], trusted: bool, binary_limit: usize) -> Option<Cow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn allowed(limits: &mut StringLimits, scene: &str, sender: &str, now: f64) -> usize {
+        (0..1000)
+            .filter(|_| limits.allows(scene, sender, now))
+            .count()
+    }
+
+    #[test]
+    fn a_player_delivers_a_burst_of_strings_then_sixty_a_second() {
+        let mut limits = StringLimits::default();
+        assert_eq!(allowed(&mut limits, "scene", "0xa", 5.), 120);
+        assert_eq!(allowed(&mut limits, "scene", "0xa", 5.5), 30);
+        assert_eq!(allowed(&mut limits, "scene", "0xa", 6.5), 60);
+        // silence does not save up more than the burst
+        assert_eq!(allowed(&mut limits, "scene", "0xa", 600.), 120);
+    }
+
+    #[test]
+    fn each_player_and_each_scene_has_its_own_allowance() {
+        let mut limits = StringLimits::default();
+        assert_eq!(allowed(&mut limits, "scene", "0xa", 0.), 120);
+        assert_eq!(allowed(&mut limits, "scene", "0xb", 0.), 120);
+        assert_eq!(allowed(&mut limits, "other", "0xa", 0.), 120);
+        assert_eq!(allowed(&mut limits, "scene", "0xa", 0.), 0);
+    }
+
+    #[test]
+    fn a_player_who_went_quiet_is_forgotten_and_one_still_over_the_limit_is_not() {
+        let mut limits = StringLimits::default();
+        allowed(&mut limits, "scene", "0xquiet", 0.);
+        allowed(&mut limits, "other", "0xquiet", 0.);
+        assert_eq!(allowed(&mut limits, "scene", "0xloud", 9.5), 120);
+        assert_eq!(allowed(&mut limits, "scene", "0xloud", 10.), 30);
+        assert_eq!(limits.scenes.len(), 1);
+        assert_eq!(
+            limits.scenes["scene"].keys().collect::<Vec<_>>(),
+            ["0xloud"]
+        );
+    }
 
     #[test]
     fn scene_bans_override_admin_and_authoritative_trust() {
