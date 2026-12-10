@@ -1243,8 +1243,10 @@ describe("latest sales and owners", () => {
     const rows = within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row");
     const ethereum = render(<GeneralMana />).container.firstElementChild!;
     const polygon = render(<GeneralPolygonMana />).container.firstElementChild!;
-    expect(rows[0]!.querySelector("svg")?.innerHTML).toBe(ethereum.innerHTML);
-    expect(rows[1]!.querySelector("svg")?.innerHTML).toBe(polygon.innerHTML);
+    // The price's MANA mark is the row's last icon (a phone card draws an arrow between the two accounts first).
+    const mark = (row: HTMLElement) => Array.from(row.querySelectorAll("svg")).at(-1)?.innerHTML;
+    expect(mark(rows[0]!)).toBe(ethereum.innerHTML);
+    expect(mark(rows[1]!)).toBe(polygon.innerHTML);
   });
 
   it("says a later page failed, with a retry, instead of an empty table", async () => {

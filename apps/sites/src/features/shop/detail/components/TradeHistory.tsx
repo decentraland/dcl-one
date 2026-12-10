@@ -1,26 +1,21 @@
-// from: marketplace@3bf3662f:webapp/src/components/AssetPage/{TransactionHistory/{TransactionHistory,utils}.tsx,
-// OwnersTable/{OwnersTable,utils}.tsx} (an asset's latest sales, five a page, and an item's tokens by issue number;
-// both hidden while there is nothing to list).
-// Copyright 2020 Metaverse Holdings Ltd. (marketplace), Apache-2.0.
-// Styled after shop@3a322cf9:app/src/components/ResellersModal/ResellersModal.styles.ts (TableWrap, Table, Owner,
-// rowButton + the glass Button), My Store's pager and the PDP rail's title: decentraland.org's Shop has no
-// owners or sales table, so these are its resellers table on the item page.
+// from: marketplace@3bf3662f:webapp/src/components/AssetPage/TransactionHistory/{TransactionHistory,utils}.tsx (an
+// asset's latest sales, five a page, hidden while there is none). Copyright 2020 Metaverse Holdings Ltd.
+// (marketplace), Apache-2.0. Drawn as the design system's pdp-sales-table, on the item page activity's pieces
+// (ItemActivity). An item's owners are the activity's Owners tab.
 
 import { useState } from "react";
-import { Link } from "react-router";
 
-import { shortAddress } from "@shop/model/address";
 import { ManaAmount } from "../../discovery/components/PriceTag";
 import { t } from "@shop/discovery/intl";
-import { useShopQuery, Pager } from "@dcl/one-ui";
-import { useProfiles, type CreatorProfile } from "@dcl/one-ui/apps/shop/useShopProfiles";
+import { GeneralRightArrow, useShopQuery } from "@dcl/one-ui";
+import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 
-import { addressAvatarColor, avatarInitial } from "@web-core/profile/avatarColor";
 import { dateText, epochMs, relativeText } from "../../land/format";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { fetchSales } from "@shop/market/lib/api";
-import { shopPath } from "@shop/route-pages";
 import styles from "./TradeHistory.module.css";
+import activity from "./ItemActivity.module.css";
+import { Footer, UserCell } from "./ItemActivity";
 
 export const HISTORY_PAGE = 5;
 
@@ -42,25 +37,6 @@ function saleType(type: string): string {
   if (type === "bid") return t("history.typeBid");
   if (type === "mint") return t("history.typeMint");
   return type;
-}
-
-/** An account as the Shop's resellers table shows one: its face (or initial) in a ringed circle, then its name. */
-function Person({ address, profiles }: { address: string; profiles: Record<string, CreatorProfile> }) {
-  const profile = profiles[address.toLowerCase()];
-  const name = profile?.name || shortAddress(address);
-  const [broken, setBroken] = useState(false);
-  return (
-    <Link className={styles.person} to={shopPath("account", { address })} title={address}>
-      {profile?.picture && !broken ? (
-        <img className={styles.ava} src={profile.picture} alt="" loading="lazy" onError={() => setBroken(true)} />
-      ) : (
-        <span className={styles.ava} style={{ backgroundColor: addressAvatarColor(address) }} aria-hidden>
-          {avatarInitial(profile?.name, address)}
-        </span>
-      )}
-      <span className={styles.name}>{name}</span>
-    </Link>
-  );
 }
 
 /** A later page that failed: says so, with a retry, instead of an empty table that reads as "no more". */
@@ -88,46 +64,50 @@ export function LatestSales({ contractAddress, tokenId, itemId }: { contractAddr
   const profiles = useProfiles(rows.flatMap((s) => [s.seller, s.buyer]));
   // Hidden only while the first page is empty: a later page that fails or comes back empty keeps the pager.
   if (rows.length === 0 && page === 0) return null;
-  const pages = Math.max(page + 1, Math.ceil((q.data?.total ?? 0) / HISTORY_PAGE));
+  // A later page that failed or came back empty keeps its pager, so the visitor can go back.
+  const total = q.data?.total ?? rows.length;
   return (
-    <section className={styles.section} data-testid="latest-sales" aria-labelledby="shop-sales-title">
-      <header className={styles.head}>
-        <h2 id="shop-sales-title" className={styles.title}>
-          {t("history.latestSales")}
-        </h2>
-      </header>
-      <div className={styles.wrap}>
-        <table className={`${styles.table} ${styles.sales}`}>
-          <thead>
-            <tr>
-              <th scope="col">{t("history.from")}</th>
-              <th scope="col">{t("history.to")}</th>
-              <th scope="col">{t("history.type")}</th>
-              <th scope="col">{t("history.when")}</th>
-              <th scope="col">{t("history.price")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((s) => (
-              <tr key={s.id} data-testid="sale-row">
-                <td data-label={t("history.from")}>
-                  <Person address={s.seller} profiles={profiles} />
-                </td>
-                <td data-label={t("history.to")}>
-                  <Person address={s.buyer} profiles={profiles} />
-                </td>
-                <td data-label={t("history.type")}>{saleType(s.type)}</td>
-                <td data-label={t("history.when")}>{saleWhen(s.createdAt)}</td>
-                <td data-label={t("history.price")}>
-                  <ManaAmount wei={s.manaWei} network={saleNetwork(s.chainId)} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    // Figma pdp-sales-table: the title, the From · To · Type · When · Price table (stacked cards on a phone) and the
+    // table footer, in the activity block's look.
+    <section className={`${activity.activity} ${activity.sales}`} data-testid="latest-sales" aria-labelledby="shop-sales-title">
+      <h2 id="shop-sales-title" className={activity.salesTitle}>
+        {t("history.latestSales")}
+      </h2>
+      <div className={activity.header} data-sales aria-hidden="true">
+        <span>{t("history.from")}</span>
+        <span>{t("history.to")}</span>
+        <span>{t("history.type")}</span>
+        <span>{t("history.when")}</span>
+        <span>{t("history.price")}</span>
       </div>
+      <ul className={activity.rows} aria-label={t("history.latestSales")}>
+        {rows.map((s) => {
+          const price = (size: "sm" | "md") => <ManaAmount wei={s.manaWei} network={saleNetwork(s.chainId)} size={size} />;
+          return (
+            <li key={s.id} className={activity.row} data-kind="sale" data-testid="sale-row">
+              <span className={`${activity.cell} ${activity.parties}`}>
+                <UserCell address={s.seller} profiles={profiles} />
+                <GeneralRightArrow size={16} aria-hidden="true" className={activity.mobileOnly} />
+                <span className={activity.mobileOnly}>
+                  <UserCell address={s.buyer} profiles={profiles} />
+                </span>
+              </span>
+              <span className={`${activity.cell} ${activity.desktopOnly}`}>
+                <UserCell address={s.buyer} profiles={profiles} />
+              </span>
+              <span className={`${activity.cell} ${activity.desktopOnly}`}>{saleType(s.type)}</span>
+              <span className={`${activity.cell} ${activity.desktopOnly}`}>{saleWhen(s.createdAt)}</span>
+              <span className={`${activity.cell} ${activity.desktopOnly} ${activity.priceCell}`}>{price("sm")}</span>
+              <span className={`${activity.action} ${activity.mobileOnly}`}>{price("md")}</span>
+              <span className={`${activity.meta} ${activity.mobileOnly}`}>
+                {saleType(s.type)} · {saleWhen(s.createdAt)}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
       {q.error && rows.length === 0 ? <PageError onRetry={q.refetch} /> : null}
-      <Pager variant="catalogue" previousLabel={t("overview.previous")} nextLabel={t("overview.next")} page={page} count={pages} label={t("history.latestSales")} onChange={setPage} />
+      <Footer page={page} total={Math.max(total, page * HISTORY_PAGE + 1)} onPage={setPage} label={t("history.latestSales")} previousLabel={t("overview.previous")} nextLabel={t("overview.next")} />
     </section>
   );
 }

@@ -182,6 +182,30 @@
   display: none;
 }
 
+/* Figma pdp-sales-table: the activity block's look without its fixed height, the title in heading/4, and five equal
+   columns (From, To, Type, When, Price). */
+.sales {
+  min-height: 0;
+}
+
+.salesTitle {
+  margin: 0;
+  font-size: var(--dcl-font-size-heading-4, 20px);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--dcl-text-primary);
+}
+
+.header[data-sales],
+.row[data-kind="sale"] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+/* The sale's accounts: the seller on desktop, "seller → buyer" on a phone. */
+.parties {
+  gap: var(--dcl-space-4);
+}
+
 /* table-footer: "Showing 1-5 of 9" in body/sm text/secondary, the pagination on its right. */
 .footer {
   display: flex;
@@ -323,6 +347,22 @@
   .row[data-kind="owner"] .chevron svg {
     width: 32px;
     height: 32px;
+  }
+
+  /* sales-row (mobile): "seller → buyer" and the price (md) on one line, "Mint · 1 day ago" under them. */
+  .row[data-kind="sale"] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .row[data-kind="sale"] .parties {
+    min-width: 0;
+  }
+
+  .row[data-kind="sale"] .parties > svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--dcl-text-primary);
   }
 
   /* The offers tab keeps the listings' phone height (Figma 689px), its empty state centred in it across the full width. */

@@ -71,19 +71,34 @@ function Summary({ page, total }: { page: number; total: number }) {
 /** Figma pdp-activity's phone layout, which also collapses the pagination to its counter. */
 const PHONE = "(max-width: 767.98px)";
 
-function Footer({ page, total, onPage, label }: { page: number; total: number; onPage(page: number): void; label: string }) {
+/** table-footer: the "Showing" summary and the pagination (the counter on a phone). */
+export function Footer({
+  page,
+  total,
+  onPage,
+  label,
+  previousLabel = pdpText("activity.previous"),
+  nextLabel = pdpText("activity.next"),
+}: {
+  page: number;
+  total: number;
+  onPage(page: number): void;
+  label: string;
+  previousLabel?: string;
+  nextLabel?: string;
+}) {
   const count = Math.max(1, Math.ceil(total / ACTIVITY_PAGE));
   const phone = useMediaQuery(PHONE);
   return (
     <div className={styles.footer}>
       <Summary page={page} total={total} />
-      {count > 1 ? <Pager variant="catalogue" layout={phone ? "counter" : undefined} previousLabel={pdpText("activity.previous")} nextLabel={pdpText("activity.next")} page={page} count={count} label={label} onChange={onPage} /> : null}
+      {count > 1 ? <Pager variant="catalogue" layout={phone ? "counter" : undefined} previousLabel={previousLabel} nextLabel={nextLabel} page={page} count={count} label={label} onChange={onPage} /> : null}
     </div>
   );
 }
 
 /** Figma user-cell: the 24px profile picture and the name as a link to the account. */
-function UserCell({ address, profiles }: { address: string; profiles: Record<string, CreatorProfile> }) {
+export function UserCell({ address, profiles }: { address: string; profiles: Record<string, CreatorProfile> }) {
   const profile = profiles[address.toLowerCase()];
   const name = profile?.name || shortAddress(address);
   return (
