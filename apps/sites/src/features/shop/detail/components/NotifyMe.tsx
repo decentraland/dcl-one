@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 
-import { Alert, Button, useShopQuery } from "@dcl/one-ui";
+import { Alert, Button, FieldError, useShopQuery } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { pdpText } from "@shop/detail/lib/copy";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -70,10 +70,13 @@ export default function NotifyMe({ contractAddress, itemId, chainId }: { contrac
           {pdpText("notifyMe.cta")}
         </Button>
       </div>
+      {/* The kit's field error (its warning icon and line). The field and its button stay this layout's: Figma's
+          notify-me sets a dark 48px field beside the large button, which neither SubmitField (a light field with the
+          button inside) nor InputField (its own label and frame) draws. */}
       {error ? (
-        <p className="shop-notify__error" role="alert">
-          {pdpText("notifyMe.error")}
-        </p>
+        <div role="alert">
+          <FieldError>{pdpText("notifyMe.error")}</FieldError>
+        </div>
       ) : null}
     </form>
   );

@@ -20,6 +20,14 @@
     background: var(--dcl-transparencies-white-10);
   }
 
+  .root[data-size='sm'] {
+    min-height: 8px;
+  }
+
+  .root[data-size='sm'] .track {
+    height: 8px;
+  }
+
   /* Figma's progress-bar (3189:119): Brand/Ruby to Brand/Yellow from the start of the fill to its end, where the
    * gradient stops hard and the track goes on. */
   .fill {

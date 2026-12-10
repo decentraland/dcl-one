@@ -338,7 +338,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--dcl-space-16);
-  margin-top: 16px;
+  margin-top: var(--dcl-space-16);
 }
 .shop-pdp .shop-detail__manage p {
   margin: 0;
@@ -511,7 +511,8 @@ button.shop-pdp__textlink {
   padding: 0 var(--dcl-space-16);
   border: 1px solid var(--dcl-transparencies-white-40);
   border-radius: var(--dcl-radius-md);
-  background: var(--dcl-transparencies-white-5, rgb(255 255 255 / 0.05));
+  /* Figma's White 5: the design system has no colour variable for it (foundations/colors.css comes from Figma). */
+  background: rgb(255 255 255 / 0.05);
   color: var(--dcl-text-primary);
   font: inherit;
   font-size: var(--dcl-font-size-body-md);
@@ -522,11 +523,6 @@ button.shop-pdp__textlink {
 }
 .shop-notify__signin {
   width: 100%;
-}
-.shop-notify__error {
-  margin: 0;
-  font-size: 13px;
-  color: #ff7439;
 }
 
 .shop-pdp__skel {
