@@ -1,0 +1,423 @@
+//! The population view: one in-process answer to "who is online, and where".
+//!
+//! The statistics reader (`stats::Reader`) owns the single subscription to Pulse's
+//! snapshot stream and feeds this view; the view never subscribes on its own. It holds
+//! the members Pulse published, indexed by wallet, by realm and by `(realm, parcel)`,
+//! and says how current they are.
+//!
+//! Pulse treats realms as opaque strings. The classification into the Genesis realm, a
+//! World or "other" lives here and only here:
+//!
+//! - **Genesis** is this node's `REALM_NAME`, matched exactly.
+//! - **A World** is a realm name ending in `.eth` (any case), or a bare name that is the
+//!   label of a `.dcl.eth` World (`WORLDS_REALM_NAME_STRIP_ENS` advertises Worlds that
+//!   way). Its identity is the lower-cased World name with the `.dcl.eth` suffix, so
+//!   `Foo`, `foo.dcl.eth` and `FOO.DCL.ETH` are one World.
+//! - **Other** is everything else: a preview realm, a custom realm, a name that is no
+//!   World name. Such a member counts in [`Population::total`] and in no place.
+//!
+//! Collision rule: Genesis wins. A World whose stripped name equals the Genesis realm
+//! name (a World named `main` on a node whose `REALM_NAME` is `main`) is
+//! indistinguishable from Genesis on the wire, so its members count as Genesis. Its
+//! `.dcl.eth` spelling stays a World. A bare spelling that differs from the Genesis name
+//! only by case is neither: it is classified as other, because Pulse keeps one spatial
+//! grid per exact realm string.
+//!
+//! Each update builds a new immutable [`Population`] and swaps it in, so a read sees one
+//! state: indexes, receipt time and gap flag agree. The heavy indexes are shared between
+//! states until a member change needs a copy.
+use crate::protocol::bus::statistics::{Member, Snapshot};
+use crate::world_identity::{WorldName, bare_world, is_world_realm_name};
+use parking_lot::{Mutex, RwLock};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+mod metrics;
+#[cfg(test)]
+mod tests;
+
+/// An update applied within this long, with no open gap, is [`State::Fresh`]. Pulse
+/// publishes a checkpoint every 5 s, so this is two checkpoint intervals: the smallest
+/// bound a quiet, healthy stream always meets.
+pub const FRESH_WITHIN: Duration = Duration::from_secs(10);
+/// The last update is still served, flagged [`State::Stale`], while it is at most this
+/// old (or while a gap is open and it is not older). Past it the view is
+/// [`State::Unavailable`].
+pub const STALE_WITHIN: Duration = Duration::from_secs(30);
+
+/// How current the view is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// An update was applied within [`FRESH_WITHIN`] and no gap is open.
+    Fresh,
+    /// A gap is open (changes were missed; the next snapshot repairs it), or the last
+    /// update is older than [`FRESH_WITHIN`] and at most [`STALE_WITHIN`] old.
+    Stale,
+    /// Nothing was received yet, or the last update is older than [`STALE_WITHIN`].
+    /// Consumers answer "unknown", never zero.
+    Unavailable,
+}
+impl State {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Stale => "stale",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// A place members stand in: the Genesis realm or one World.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Realm {
+    Genesis,
+    /// The lower-cased World name, always with its suffix (`foo.dcl.eth`, `foo.eth`).
+    World(String),
+}
+impl Realm {
+    /// The World a name stands for: `foo`, `Foo.dcl.eth` and `foo.dcl.eth` are one World.
+    /// `None` for a name that cannot be a World name.
+    pub fn world(name: &str) -> Option<Self> {
+        let name = name.trim();
+        let parsed = if is_world_realm_name(name) {
+            WorldName::parse(name)
+        } else {
+            WorldName::parse(&format!("{name}{}", crate::world_identity::DCL_ETH_SUFFIX))
+        };
+        parsed
+            .ok()
+            .filter(|_| !name.is_empty() && name != ".eth")
+            .map(|world| Self::World(world.key().to_string()))
+    }
+}
+
+/// Which place a realm string stands for on a node whose Genesis realm is `genesis`;
+/// `None` for "other". See the module documentation for the rules.
+pub fn classify(raw: &str, genesis: &str) -> Option<Realm> {
+    if raw == genesis {
+        return Some(Realm::Genesis);
+    }
+    if is_world_realm_name(raw) {
+        return WorldName::parse(raw)
+            .ok()
+            .map(|world| Realm::World(world.key().to_string()));
+    }
+    // `bare_world` refuses the shared realm names (`main`, previews, the node's realm,
+    // compared without case), so those never become Worlds. A bare name must also be
+    // the shape of a DCL NAME's label; a custom realm name like `my-realm` is not.
+    bare_world(raw, genesis)
+        .filter(WorldName::is_dcl_world_name)
+        .map(|world| Realm::World(world.key().to_string()))
+}
+
+/// The monotonic clock the view reads, injectable so tests need no sleeps.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+/// The process clock.
+pub struct SystemClock;
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[derive(Clone, Default)]
+struct RealmEntry {
+    count: usize,
+    parcels: HashMap<(i32, i32), HashSet<String>>,
+}
+
+/// The member indexes. Shared between states until a member change copies them.
+#[derive(Clone, Default)]
+struct Index {
+    by_wallet: HashMap<String, Member>,
+    realms: HashMap<Realm, RealmEntry>,
+    genesis: usize,
+    world: usize,
+}
+impl Index {
+    fn build(members: &[Member], genesis: &str) -> Self {
+        let mut index = Self {
+            by_wallet: HashMap::with_capacity(members.len()),
+            ..Self::default()
+        };
+        for member in members {
+            index.insert(member.clone(), genesis);
+        }
+        index
+    }
+    fn insert(&mut self, member: Member, genesis: &str) {
+        if let Some(realm) = member.realm.as_deref().and_then(|r| classify(r, genesis)) {
+            match realm {
+                Realm::Genesis => self.genesis += 1,
+                Realm::World(_) => self.world += 1,
+            }
+            let entry = self.realms.entry(realm).or_default();
+            entry.count += 1;
+            if let Some(parcel) = member.parcel {
+                entry
+                    .parcels
+                    .entry(parcel)
+                    .or_default()
+                    .insert(member.wallet.clone());
+            }
+        }
+        self.by_wallet.insert(member.wallet.clone(), member);
+    }
+    fn remove(&mut self, wallet: &str, genesis: &str) {
+        let Some(member) = self.by_wallet.remove(wallet) else {
+            return;
+        };
+        let Some(realm) = member.realm.as_deref().and_then(|r| classify(r, genesis)) else {
+            return;
+        };
+        match realm {
+            Realm::Genesis => self.genesis -= 1,
+            Realm::World(_) => self.world -= 1,
+        }
+        let Some(entry) = self.realms.get_mut(&realm) else {
+            return;
+        };
+        entry.count -= 1;
+        if let Some(parcel) = member.parcel
+            && let Some(wallets) = entry.parcels.get_mut(&parcel)
+        {
+            wallets.remove(wallet);
+            if wallets.is_empty() {
+                entry.parcels.remove(&parcel);
+            }
+        }
+        if entry.count == 0 {
+            self.realms.remove(&realm);
+        }
+    }
+}
+
+/// One consistent state of the view. Immutable: take it once and ask it several things
+/// to get answers that agree with each other.
+#[derive(Clone)]
+pub struct Population {
+    index: Arc<Index>,
+    genesis: Arc<str>,
+    /// Pulse's wall clock when the members were taken; zero before any.
+    taken_at_ms: i64,
+    /// Local receipt time of the last applied update.
+    received: Option<Instant>,
+    gap: bool,
+    clock: Arc<dyn Clock>,
+}
+impl Population {
+    /// Distinct wallets with a live native Pulse session, in any realm.
+    pub fn total(&self) -> usize {
+        self.index.by_wallet.len()
+    }
+    pub fn members(&self) -> impl Iterator<Item = &Member> {
+        self.index.by_wallet.values()
+    }
+    /// Members in a place, whether or not they have a parcel.
+    pub fn realm_count(&self, realm: &Realm) -> usize {
+        self.index.realms.get(realm).map_or(0, |entry| entry.count)
+    }
+    /// Members per occupied parcel of a place, in no particular order.
+    pub fn parcel_counts(&self, realm: &Realm) -> Vec<((i32, i32), usize)> {
+        self.index.realms.get(realm).map_or_else(Vec::new, |entry| {
+            entry
+                .parcels
+                .iter()
+                .map(|(parcel, wallets)| (*parcel, wallets.len()))
+                .collect()
+        })
+    }
+    /// The wallets standing on any of `parcels` in a place, sorted, each once.
+    pub fn wallets_in(&self, realm: &Realm, parcels: &[(i32, i32)]) -> Vec<String> {
+        let Some(entry) = self.index.realms.get(realm) else {
+            return Vec::new();
+        };
+        let mut wallets: Vec<String> = parcels
+            .iter()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter_map(|parcel| entry.parcels.get(parcel))
+            .flatten()
+            .cloned()
+            .collect();
+        wallets.sort_unstable();
+        wallets
+    }
+    pub fn member(&self, wallet: &str) -> Option<&Member> {
+        self.index.by_wallet.get(wallet)
+    }
+    /// Pulse's wall clock, in milliseconds, when the members were taken.
+    pub fn as_of(&self) -> i64 {
+        self.taken_at_ms
+    }
+    /// Time since the last applied update, by this process's clock; `None` before any.
+    pub fn received_age(&self) -> Option<Duration> {
+        self.received
+            .map(|at| self.clock.now().saturating_duration_since(at))
+    }
+    /// Whether changes were missed and the next snapshot has not repaired them yet.
+    pub fn gap(&self) -> bool {
+        self.gap
+    }
+    pub fn state(&self) -> State {
+        let Some(age) = self.received_age() else {
+            return State::Unavailable;
+        };
+        // Age decides first: a gap normally heals within one checkpoint, so one that
+        // outlives the stale window means the stream is gone.
+        if age > STALE_WITHIN {
+            State::Unavailable
+        } else if self.gap || age > FRESH_WITHIN {
+            State::Stale
+        } else {
+            State::Fresh
+        }
+    }
+    /// The Genesis realm name this state was classified with.
+    pub fn genesis_realm(&self) -> &str {
+        &self.genesis
+    }
+}
+
+/// The swappable holder of the current [`Population`].
+pub struct View {
+    current: RwLock<Arc<Population>>,
+    /// Serialises writers (the reader's handler and `set_genesis_realm`).
+    writer: Mutex<()>,
+    clock: Arc<dyn Clock>,
+}
+impl Default for View {
+    fn default() -> Self {
+        Self::new(crate::world_identity::GENESIS_CITY_REALM)
+    }
+}
+impl View {
+    pub fn new(genesis_realm: &str) -> Self {
+        Self::with_clock(genesis_realm, Arc::new(SystemClock))
+    }
+    pub fn with_clock(genesis_realm: &str, clock: Arc<dyn Clock>) -> Self {
+        let current = Population {
+            index: Arc::default(),
+            genesis: genesis_realm.into(),
+            taken_at_ms: 0,
+            received: None,
+            gap: false,
+            clock: clock.clone(),
+        };
+        Self {
+            current: RwLock::new(Arc::new(current)),
+            writer: Mutex::new(()),
+            clock,
+        }
+    }
+    /// The current state. Cheap: one `Arc` clone.
+    pub fn read(&self) -> Arc<Population> {
+        self.current.read().clone()
+    }
+    pub fn total(&self) -> usize {
+        self.read().total()
+    }
+    pub fn realm_count(&self, realm: &Realm) -> usize {
+        self.read().realm_count(realm)
+    }
+    pub fn parcel_counts(&self, realm: &Realm) -> Vec<((i32, i32), usize)> {
+        self.read().parcel_counts(realm)
+    }
+    pub fn wallets_in(&self, realm: &Realm, parcels: &[(i32, i32)]) -> Vec<String> {
+        self.read().wallets_in(realm, parcels)
+    }
+    pub fn member(&self, wallet: &str) -> Option<Member> {
+        self.read().member(wallet).cloned()
+    }
+    pub fn as_of(&self) -> i64 {
+        self.read().as_of()
+    }
+    pub fn received_age(&self) -> Option<Duration> {
+        self.read().received_age()
+    }
+    pub fn state(&self) -> State {
+        self.read().state()
+    }
+
+    /// Sets the Genesis realm name (this node's `REALM_NAME`) and reclassifies what is
+    /// held. Called once at startup, before members are expected.
+    pub fn set_genesis_realm(&self, genesis_realm: &str) {
+        let _writer = self.writer.lock();
+        let previous = self.read();
+        if &*previous.genesis == genesis_realm {
+            return;
+        }
+        let members: Vec<Member> = previous.index.by_wallet.values().cloned().collect();
+        let next = Population {
+            index: Arc::new(Index::build(&members, genesis_realm)),
+            genesis: genesis_realm.into(),
+            ..(*previous).clone()
+        };
+        *self.current.write() = Arc::new(next);
+    }
+
+    /// A complete snapshot replaces everything and closes any gap.
+    pub(crate) fn replace(&self, snapshot: &Snapshot) {
+        let _writer = self.writer.lock();
+        let genesis = self.read().genesis.clone();
+        let started = Instant::now();
+        let index = Arc::new(Index::build(&snapshot.members, &genesis));
+        metrics::rebuild_seconds(started.elapsed());
+        let next = Population {
+            index,
+            genesis,
+            taken_at_ms: snapshot.taken_at_ms,
+            received: Some(self.clock.now()),
+            gap: false,
+            clock: self.clock.clone(),
+        };
+        *self.current.write() = Arc::new(next);
+    }
+
+    /// A member change: removals first, then upserts, as the reader applies them.
+    pub(crate) fn apply_members(&self, taken_at_ms: i64, upserts: &[Member], removes: &[String]) {
+        let _writer = self.writer.lock();
+        let mut next = (*self.read()).clone();
+        let genesis = next.genesis.clone();
+        // Copies the indexes only while a reader still holds the previous state.
+        let index = Arc::make_mut(&mut next.index);
+        for wallet in removes {
+            index.remove(wallet, &genesis);
+        }
+        for member in upserts {
+            index.remove(&member.wallet, &genesis);
+            index.insert(member.clone(), &genesis);
+        }
+        next.taken_at_ms = taken_at_ms;
+        next.received = Some(self.clock.now());
+        *self.current.write() = Arc::new(next);
+    }
+
+    /// Another applied change (islands, discovery): the stream is alive.
+    pub(crate) fn touch(&self) {
+        let _writer = self.writer.lock();
+        let mut next = (*self.read()).clone();
+        next.received = Some(self.clock.now());
+        *self.current.write() = Arc::new(next);
+    }
+
+    /// Changes were missed. Counts once per gap, not per ignored change.
+    pub(crate) fn open_gap(&self) {
+        let _writer = self.writer.lock();
+        let mut next = (*self.read()).clone();
+        if next.gap {
+            return;
+        }
+        next.gap = true;
+        metrics::gap_opened();
+        *self.current.write() = Arc::new(next);
+    }
+
+    /// Publishes the gauges for the current state; the reader calls it every second.
+    pub(crate) fn publish_metrics(&self) {
+        metrics::publish(&self.read());
+    }
+}
