@@ -235,8 +235,7 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
     let work = root.join(WORK_DIR);
     std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
     write_new(&work.join(".gitignore"), "*\n")?;
-    let user_entry = root.join("src/index.ts");
-    let safe_entry = serde_json::to_string(&user_entry.display().to_string().replace('\\', "/"))?;
+    let user_entry = root.join("src/index.ts").display().to_string();
     write(
         &work.join("all-composites.js"),
         all_composites(&scene, opts.ignore_composite)?,
@@ -254,7 +253,7 @@ async fn build_async(root: &Path, opts: &Options) -> Result<Report> {
     let entrypoint = work.join("entrypoint.ts");
     write(
         &entrypoint,
-        entrypoint_code(&safe_entry, editor_scene, true, &scripts),
+        entrypoint_code(&user_entry, editor_scene, &scripts),
     )?;
     let max_composite_entity = match opts.ignore_composite {
         true => 0,
@@ -535,6 +534,7 @@ async fn bundle(
         cwd: Some(root.clone()),
         file: Some(outfile.display().to_string()),
         code_splitting: Some(CodeSplittingMode::Bool(false)),
+        dynamic_import_in_cjs: Some(false),
         format: Some(OutputFormat::Cjs),
         platform: Some(Platform::Browser),
         external: Some(IsExternal::StringOrRegex(external)),

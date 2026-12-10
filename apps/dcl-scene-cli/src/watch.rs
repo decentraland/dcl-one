@@ -710,12 +710,11 @@ impl BuiltinWatchSession {
             sdk_opts,
             scene_opts,
             loader,
-            ignore_composite,
         } = staged;
         let mut session = Self {
             project,
             es_opts: scene_opts,
-            ignore_composite,
+            ignore_composite: opts.ignore_composite,
             custom_entry_point: opts.custom_entry_point,
             generated: Some(generated_cache),
             split: SplitState {
@@ -912,8 +911,11 @@ impl BuiltinWatchSession {
                     &self.project.root,
                     staging.path(),
                     &self.loader.paths.smart,
-                    regen.editor_scene,
-                    regen.has_scripts,
+                    crate::prebuilt::SmartCheck {
+                        editor_scene: regen.editor_scene,
+                        has_scripts: regen.has_scripts,
+                        custom_entry: self.custom_entry_point,
+                    },
                     verified,
                     |src, dst| {
                         let cur = FileStamp::of_regular(dst);
@@ -983,8 +985,11 @@ fn existing_smart_installed(project: &Project, staged: &build::Staged) -> bool {
     if staged.prebuilt.is_some()
         && crate::prebuilt::scene_needs_smart_chunk(
             &project.root.join(&staged.loader.paths.scene),
-            staged.generated.editor_scene,
-            staged.generated.has_scripts,
+            crate::prebuilt::SmartCheck {
+                editor_scene: staged.generated.editor_scene,
+                has_scripts: staged.generated.has_scripts,
+                custom_entry: staged.generated.custom_entry,
+            },
         )
     {
         return true;
@@ -1084,7 +1089,7 @@ async fn regenerate_composites(
     {
         return Ok(cached.summary.clone());
     }
-    let generated = entrypoint::generate(project, ignore_composite, custom_entry_point, true)?;
+    let generated = entrypoint::generate(project, ignore_composite, custom_entry_point)?;
     let next_cache = GeneratedCache::from_generated(&generated, custom_entry_point);
     let summary = next_cache.summary.clone();
     *cache = Some(next_cache);
@@ -1513,7 +1518,7 @@ mod tests {
 
         let project = super::Project::load(&dir).unwrap();
         // Initial watch setup includes composite scripts.
-        let initial = crate::entrypoint::generate(&project, false, false, true).unwrap();
+        let initial = crate::entrypoint::generate(&project, false, false).unwrap();
         assert!(initial.has_scripts);
         let mut cache = Some(super::GeneratedCache::from_generated(&initial, false));
         let ep_path = dir.join(".dcl-one/entrypoint.ts");
@@ -1539,7 +1544,7 @@ mod tests {
         std::fs::remove_file(dir.join("main.composite")).unwrap();
 
         // Concurrent one-shot `build --ignoreComposite` overwrites `.dcl-one/entrypoint.ts`.
-        let ignored = crate::entrypoint::generate(&project, true, false, false).unwrap();
+        let ignored = crate::entrypoint::generate(&project, true, false).unwrap();
         assert!(!ignored.has_scripts);
         assert!(
             !std::fs::read_to_string(&ep_path)

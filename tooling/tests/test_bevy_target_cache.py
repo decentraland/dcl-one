@@ -642,9 +642,10 @@ class WorkflowTest(unittest.TestCase):
                 self.assertLess(guard, job.index('bevy-mtimes.py" restore target'))
 
     # A Cargo call in shell or in a script's argument list, with global flags and aliases; `metadata` builds nothing.
-    CALL = re.compile(r"""\bcargo['"]?,?\s*['"]?(\+\S+\s+)?(-\S+\s+([^-\s]\S*\s+)?)*(build|test|check|clippy|run|doc|nextest|rustc|bench|[btcrd])\b""")
+    CALL = re.compile(r"""(?<![/\w-])cargo['"]?,?\s*['"]?(\+\S+\s+)?(-\S+\s+([^-\s]\S*\s+)?)*(build|test|check|clippy|run|doc|nextest|rustc|bench|[btcrd])\b""")
     # Scripts the native jobs run that call Cargo, and why their units are still named.
     CARGO_SCRIPTS = {'apps/bevy-explorer/build-headless.py': 'writes CARGO_MESSAGES',
+                     'tooling/bevy-test-bin.py': 'runs already-compiled lib test binaries from native-tests.jsonl without calling Cargo',
                      'tooling/dev-regressions.py': 'runs no Cargo with --bevy-artifacts'}
 
     def test_every_cargo_call_of_a_native_job_writes_its_messages(self):
@@ -662,8 +663,14 @@ class WorkflowTest(unittest.TestCase):
             owners = set()
             for step in re.split(r'^      - ', job, flags=re.M):
                 step = re.split(r'(?m)^    \S', step)[0]
-                # One file per step, or a later step overwrites the units an earlier one named.
-                for file in set(re.findall(r'target/cargo-messages/([\w.-]+\.jsonl)', step)):
+                # One writer per file, or a later step overwrites the units an earlier one named.
+                # Exclude read-only invocations that only consume an earlier step's jsonl manifest.
+                step_without_readers = re.sub(
+                    r'(?m)^[^\n]*(?:bevy-test-bin\.py|dev-regressions\.py\s+--bevy-artifacts)[^\n]*$',
+                    '',
+                    step,
+                )
+                for file in set(re.findall(r'target/cargo-messages/([\w.-]+\.jsonl)', step_without_readers)):
                     with self.subTest(job=name, file=file):
                         self.assertNotIn(file, owners)
                     owners.add(file)

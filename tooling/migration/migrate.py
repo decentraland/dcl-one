@@ -11,6 +11,7 @@ import contextlib
 import csv
 import dataclasses
 import datetime
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import tomllib
 import urllib.parse
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -302,10 +304,19 @@ class Step:
     whole: bool = False
     allow_empty: bool = False
     requires: str | None = None
+    preserve_worlds: tuple[str, ...] = ()
+    community_ids: tuple[str, ...] = ()
 
     @property
     def cursor(self):
         return ([self.watermark] if self.watermark else []) + self.key
+
+    @property
+    def checkpoint_name(self):
+        if not self.preserve_worlds and not self.community_ids:
+            return self.name
+        scope = json.dumps([self.preserve_worlds, self.community_ids]).encode()
+        return f'{self.name}@{hashlib.sha256(scope).hexdigest()[:16]}'
 
 
 @dataclasses.dataclass
@@ -764,6 +775,22 @@ def without_missing_source(step, source_url):
     return step if present.strip() == 't' else dataclasses.replace(step, extract=None)
 
 
+PRESERVED_WORLD_COLUMNS = {
+    ('places', 'place'): 'world_name',
+    ('places', 'world_scene_place'): 'world_name',
+    ('worlds-content-server', 'world'): 'name',
+    ('worlds-content-server', 'world_scene'): 'world_name',
+    ('worlds-content-server', 'world_scene_place'): 'world_name',
+    ('worlds-content-server', 'world_permission'): 'world_name',
+}
+SCOPED_COMMUNITY_COLUMNS = {
+    'communities': 'id',
+    'community_bans': 'community_id',
+    'community_members': 'community_id',
+    'community_places': 'community_id',
+}
+
+
 def extract_sql(step, walk_since, cursor, flagged=True):
     """The walk's one COPY: every row from `cursor` on, in cursor order, in a single snapshot. Text
     format keeps one row per line (newlines in values are escaped), so batches split on lines.
@@ -775,6 +802,14 @@ def extract_sql(step, walk_since, cursor, flagged=True):
     extract = extract_text(step)
     cols = ', '.join(f'e.{ident(c)}' for c, _ in step.columns)
     conditions = []
+    if step.preserve_worlds:
+        column = ident(PRESERVED_WORLD_COLUMNS[step.source, step.name])
+        names = ', '.join(literal(name) for name in step.preserve_worlds)
+        conditions.append(f'NOT coalesce(lower(btrim(e.{column})) IN ({names}), false)')
+    if step.community_ids:
+        column = ident(SCOPED_COMMUNITY_COLUMNS[step.name])
+        communities = ', '.join(literal(community) for community in step.community_ids)
+        conditions.append(f'e.{column} IN ({communities})')
     order = ', '.join(f'e.{ident(c)}' for c in step.cursor)
     key = f'ROW({order})' if len(step.cursor) > 1 else order
     at_cursor = 'false'
@@ -1083,7 +1118,7 @@ def camera_publication(store, inventory):
     """psql client-side file validation while its transaction holds the shared GC lock."""
     prefix = camera_api_url() + '/api/images/'
     command = shlex.join([sys.executable, str(HERE / 'blobs.py'), 'verify-publication',
-                          str(inventory), str(store.contents.parent.resolve())])
+                          str(inventory), *store.verify_args()])
     query = ("SELECT DISTINCT b.hash, b.size FROM stage s JOIN dcl_migration.blob_inventory b"
              " ON b.source = 'camera-reel-service' AND b.object_key IN"
              f" (substring(s.url FROM {len(prefix) + 1}), substring(s.thumbnail_url FROM {len(prefix) + 1}))")
@@ -1103,6 +1138,12 @@ def step_vars(step, dry_run):
         variables.append(f'\\set camera_api_url {literal(camera_api_url())}')
     if step.source == 'builder-server' and step.name == 'collection':
         variables.append(f'\\set forum_url {literal(forum_url())}')
+    if (step.source, step.name) == ('worlds-content-server', 'world_permission'):
+        value = literal(json.dumps(step.preserve_worlds))
+        variables.append(f"SELECT set_config('dcl_migration.preserve_worlds', {value}, false) \\g /dev/null")
+    if (step.source, step.name) == ('social-service-ea', 'community_members'):
+        value = literal(json.dumps(step.community_ids) if step.community_ids else '')
+        variables.append(f"SELECT set_config('dcl_migration.community_ids', {value}, false) \\g /dev/null")
     return variables
 
 
@@ -1124,7 +1165,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
     defs = ', '.join(f'{ident(c)} {t}' for c, t in step.columns)
     col_list = ', '.join(ident(c) for c, _ in step.columns)
     last_cursor = ', '.join(f'{ident(c)}::text' for c in step.cursor)
-    src, name = literal(step.source), literal(step.name)
+    src, name = literal(step.source), literal(step.checkpoint_name)
     lines = ['\\set ON_ERROR_STOP 1', *step_vars(step, dry), "\\set batch_cursor ''", 'BEGIN;']
     if dry:
         lines.append(CHECKPOINT_DDL)
@@ -1136,7 +1177,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
                  f' AND cursor IS NOT DISTINCT FROM {cursor}'
                  f' AND walk_started_at = {literal(expected[1])}::timestamptz)')
     lines += [
-        f"SELECT pg_advisory_xact_lock(hashtextextended('dcl_migration:' || {src} || ':' || {name}, 0)) \\g /dev/null",
+        f"SELECT pg_advisory_xact_lock(hashtextextended('dcl_migration:' || {src} || ':' || {literal(step.name)}, 0)) \\g /dev/null",
         'DO $guard$ BEGIN\n'
         f'  IF NOT {found.format(src, name)} THEN\n'
         f"    RAISE EXCEPTION 'checkpoint of %/% changed under this run; is another run active?', {src}, {name};\n"
@@ -1166,7 +1207,7 @@ def batch_script(step, walk, *, batch_size, expected, publication=(), dry=False,
 
 def checkpoint_upsert(step, walk, batch_size, first_batch):
     """Records the batch staged in `stage` (its last cursor is :'batch_cursor')."""
-    src, name = literal(step.source), literal(step.name)
+    src, name = literal(step.source), literal(step.checkpoint_name)
     since = f'{literal(walk.since)}::timestamptz' if walk.since else 'NULL'
     started = f'{literal(walk.started_at)}::timestamptz'
     prior = literal(json.dumps(walk.cursor)) + '::jsonb' if walk.cursor is not None else 'NULL'
@@ -1412,17 +1453,38 @@ def cmd_check(args, sources):
     return 1 if failures else 0
 
 
-def validate_worlds_blocked_names(path):
-    if path is None:
-        raise MigrationError('worlds-content-server requires --worlds-blocked-names: export BLOCKED_WORLD_NAMES as a JSON array (including [] when empty)')
+def read_world_name_export(path, option):
     try:
         names = json.loads(Path(path).read_text())
     except (OSError, ValueError) as error:
-        raise MigrationError(f'cannot read world blocked-name export: {error}') from error
-    if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
-        raise MigrationError('world blocked-name export must be a JSON array of strings')
-    if names:
-        raise MigrationError('nonempty BLOCKED_WORLD_NAMES cannot yet be migrated with exact-name semantics; resolve the target blocking policy before cutover')
+        raise MigrationError(f'cannot read {option} export: {error}') from error
+    if not isinstance(names, list) or any(not isinstance(name, str) or ',' in name for name in names):
+        raise MigrationError(f'{option} must be a JSON array with one world name per entry')
+    return {name.strip().lower() for name in names if name.strip()}
+
+
+def validate_worlds_blocked_names(source_path, target_path=None):
+    if source_path is None:
+        raise MigrationError('worlds-content-server requires --worlds-blocked-names: export BLOCKED_WORLD_NAMES as a JSON array (including [] when empty)')
+    source = read_world_name_export(source_path, '--worlds-blocked-names')
+    if target_path is None:
+        if source:
+            raise MigrationError('a nonempty source BLOCKED_WORLD_NAMES requires --target-worlds-blocked-names from the running target')
+        return
+    target = read_world_name_export(target_path, '--target-worlds-blocked-names')
+    missing = source - target
+    if missing:
+        raise MigrationError(f'target BLOCKED_WORLD_NAMES omits {len(missing)} source exact-name blocks; configure the target before importing')
+
+
+def read_community_ids(path):
+    try:
+        values = json.loads(path.read_text())
+        if not isinstance(values, list) or not values or any(not isinstance(value, str) for value in values):
+            raise ValueError('expected a nonempty JSON array of UUIDs')
+        return tuple(sorted({str(uuid.UUID(value)) for value in values}))
+    except (OSError, ValueError) as error:
+        raise MigrationError('--community-ids requires a nonempty JSON array of valid community UUIDs') from error
 
 
 def completed(source, checkpoints):
@@ -1453,7 +1515,17 @@ def cmd_run(args, sources):
               flush=True)
     if any(source.name == 'worlds-content-server' and os.environ.get(source.database_env)
            for source in selected):
-        validate_worlds_blocked_names(args.worlds_blocked_names)
+        validate_worlds_blocked_names(args.worlds_blocked_names, args.target_worlds_blocked_names)
+    preserve_worlds = ()
+    if args.worlds_preserve_target_names is not None:
+        preserve_worlds = tuple(sorted(read_world_name_export(args.worlds_preserve_target_names,
+                                                             '--worlds-preserve-target-names')))
+    community_ids = ()
+    if args.community_ids is not None:
+        social = next((src for src in selected if src.name == 'social-service-ea'), None)
+        if social is None or any(step.name not in SCOPED_COMMUNITY_COLUMNS for step in social.steps):
+            raise MigrationError('--community-ids requires explicit community steps from social-service-ea')
+        community_ids = read_community_ids(args.community_ids)
     timeouts = Timeouts(int(args.lock_timeout.total_seconds() * 1000),
                         int(args.statement_timeout.total_seconds() * 1000))
     for source in selected:
@@ -1470,6 +1542,14 @@ def cmd_run(args, sources):
     if not args.dry_run:
         ensure_checkpoint_table(target_url)
     checkpoints = read_checkpoints(target_url)
+    if args.worlds_preserve_target_names is None and any(
+        (source.name, step.name) in PRESERVED_WORLD_COLUMNS
+        for source in selected if os.environ.get(source.database_env) for step in source.steps
+    ) and any(
+        '@' in step and (source, step.split('@', 1)[0]) in PRESERVED_WORLD_COLUMNS
+        for source, step in checkpoints
+    ):
+        raise MigrationError('target has a scoped Places or Worlds checkpoint; pass --worlds-preserve-target-names')
     log = lambda line: print(line, flush=True)  # noqa: E731
     plans, running = [], set()
     for source in selected:
@@ -1483,7 +1563,11 @@ def cmd_run(args, sources):
         running.add(source.name)
         source_url = database_url(source.database_env)
         for step in source.steps:
-            walk = plan_walk(step, checkpoints.get((source.name, step.name)), since=since,
+            if preserve_worlds and (step.source, step.name) in PRESERVED_WORLD_COLUMNS:
+                step = dataclasses.replace(step, preserve_worlds=preserve_worlds)
+            if community_ids and source.name == 'social-service-ea':
+                step = dataclasses.replace(step, community_ids=community_ids)
+            walk = plan_walk(step, checkpoints.get((source.name, step.checkpoint_name)), since=since,
                              since_last=args.since == 'last', overlap=args.overlap, restart=args.restart)
             plans.append((step, source_url, walk))
     # Sources whose loaded rows name blobs end with the --verify check: a store GC'd or copied
@@ -1492,11 +1576,11 @@ def cmd_run(args, sources):
                      if step.name in BLOB_SETS.get(step.source, {}).get('steps', ())})
     store = None
     if verify and (not args.dry_run or any(step.source == CAMERA for step, _, _ in plans)):
-        store = load_blobs_module().Store(storage_root(args))
+        store = content_store(args)
     if args.dry_run:
         for step, source_url, walk in plans:
             if step.source == CAMERA:
-                run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.name)),
+                run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.checkpoint_name)),
                          batch_size=args.batch_size, log=log, store=store, dry=True, work_dir=args.work_dir, timeouts=timeouts)
         other = [plan for plan in plans if plan[0].source != CAMERA]
         if other or not plans:
@@ -1510,7 +1594,7 @@ def cmd_run(args, sources):
                 log(f'{current}:')
             log(f'  {step.name}: {walk.reason}')
             rows, writes = run_step(step, source_url, target_url, walk,
-                                    checkpoints.get((step.source, step.name)), batch_size=args.batch_size, log=log,
+                                    checkpoints.get((step.source, step.checkpoint_name)), batch_size=args.batch_size, log=log,
                                     store=store, work_dir=args.work_dir, timeouts=timeouts)
             log(f'  {step.name}: done, {rows} rows in this walk; {writes}')
         for name in verify:
@@ -1529,15 +1613,16 @@ def cmd_status(args, sources):
     checkpoints = read_checkpoints(target_url)
     for source in ordered(sources, args.sources or ['all']):
         for step in source.steps:
-            cp = checkpoints.get((source.name, step.name))
-            if cp is None:
+            matching = [(name, cp) for (src, name), cp in checkpoints.items()
+                        if src == source.name and (name == step.name or name.startswith(step.name + '@'))]
+            if not matching:
                 print(f'{source.name}/{step.name}: never run')
-                continue
-            state = f'complete at {cp.completed_at}' if cp.completed_at else 'interrupted'
-            since = f', since {cp.since}' if cp.since else ''
-            print(f'{source.name}/{step.name}: {state}; walk started {cp.walk_started_at}{since},'
-                  f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
-                  f' cursor {json.dumps(cp.cursor)}')
+            for name, cp in sorted(matching):
+                state = f'complete at {cp.completed_at}' if cp.completed_at else 'interrupted'
+                since = f', since {cp.since}' if cp.since else ''
+                print(f'{source.name}/{name}: {state}; walk started {cp.walk_started_at}{since},'
+                      f' {cp.walk_rows} rows this walk, {cp.total_rows} rows loaded in all,'
+                      f' cursor {json.dumps(cp.cursor)}')
     return 0
 
 
@@ -1621,9 +1706,49 @@ def hex_rows(out, width):
 def storage_root(args):
     root = getattr(args, 'to', None) or getattr(args, 'storage_root', None) or os.environ.get('STORAGE_ROOT_FOLDER')
     if not root:
-        raise MigrationError('pass the node\'s storage root (--to for blobs, --storage-root for run)'
-                             ' or set STORAGE_ROOT_FOLDER')
+        raise MigrationError('pass the node\'s content directory (--content-dir) or storage root (--to for blobs,'
+                             ' --storage-root for run), or set STORAGE_CONTENT_DIR or STORAGE_ROOT_FOLDER')
     return Path(root)
+
+
+def content_store(args, blobs=None):
+    """The node's content tree, the one every blob copy, `--verify`, Camera publication check and
+    `run`'s closing check opens. `--content-dir`, else `STORAGE_CONTENT_DIR`, names the tree
+    itself, as the node reads it; it must be absolute and exist, and nothing falls back to the
+    legacy layout. Without either, the tree is `<root>/contents` under `--to` (blobs) or
+    `--storage-root` (run), else `STORAGE_ROOT_FOLDER`. A legacy root flag is refused while a
+    content directory is named too, so the copy and the node never open different trees."""
+    blobs = blobs or load_blobs_module()
+    flag = getattr(args, 'content_dir', None)
+    root_flag = '--to' if getattr(args, 'to', None) else '--storage-root' if getattr(args, 'storage_root', None) else None
+    variable = os.environ.get('STORAGE_CONTENT_DIR')
+    if flag and root_flag:
+        raise MigrationError(f'pass either --content-dir or {root_flag}, not both')
+    if root_flag and variable:
+        raise MigrationError(f'STORAGE_CONTENT_DIR names the node\'s content tree, so {root_flag} would import'
+                             ' elsewhere; pass --content-dir, or unset STORAGE_CONTENT_DIR to import under the root')
+    if flag or variable:
+        try:
+            return blobs.Store(content_dir=flag or variable)
+        except ValueError as e:
+            raise MigrationError(f'{e} ({"--content-dir" if flag else "STORAGE_CONTENT_DIR"}); mount or create'
+                                 ' it first: the importer never creates the content tree') from e
+    return blobs.Store(storage_root(args))
+
+
+def badge_art_apart(args):
+    """Badge art stays in its own directory (`--to` or `BADGES_ASSETS_DIR`): refuses `--content-dir`
+    and an art directory that is, holds or sits inside the node's content tree."""
+    if getattr(args, 'content_dir', None):
+        raise MigrationError('badge art goes to --to or BADGES_ASSETS_DIR, never to --content-dir')
+    art = args.to or os.environ.get('BADGES_ASSETS_DIR')
+    content = os.environ.get('STORAGE_CONTENT_DIR') or (
+        os.environ.get('STORAGE_ROOT_FOLDER') and str(Path(os.environ['STORAGE_ROOT_FOLDER']) / 'contents'))
+    if art and content:
+        art, content = Path(art).resolve(), Path(content).resolve()
+        if art.is_relative_to(content) or content.is_relative_to(art):
+            raise MigrationError(f'the badge art directory {art} overlaps the node\'s content tree {content};'
+                                 ' badge art needs its own directory')
 
 
 def record_blobs(target_url, source, stored, missing, *, content_types=None):
@@ -1695,7 +1820,7 @@ def cmd_camera_blobs(args, sources):
         raise MigrationError('camera blobs require --from-dir with an offline original-object snapshot')
     camera_api_url()
     blobs = load_blobs_module()
-    upstream, store = blobs.FolderSource(args.from_dir, exact_names=True), blobs.Store(storage_root(args))
+    upstream, store = blobs.FolderSource(args.from_dir, exact_names=True), content_store(args, blobs)
     source = sources[CAMERA]
     step = source.steps[0]
     source_url, target_url = database_url(source.database_env), database_url(args.target_env)
@@ -1737,11 +1862,11 @@ def cmd_community_thumbnails(args, sources):
     # Not --from-s3: without s3:ListBucket a community with no picture answers 403, which S3Source reads
     # as unreadable credentials until a probe succeeds, and most communities have none.
     if args.verify or args.object_metadata or args.refresh or args.retry_missing or args.allow_missing or args.from_s3:
-        raise MigrationError(f'{SOCIAL} blobs take only --to and one of --from-url or --from-dir')
+        raise MigrationError(f'{SOCIAL} blobs take only --to or --content-dir and one of --from-url or --from-dir')
     if args.from_url and args.from_dir:
         raise MigrationError('pass at most one of --from-url or --from-dir DIR')
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
+    store = content_store(args, blobs)
     try:
         if args.from_dir:
             upstream = blobs.FolderArtSource(args.from_dir)
@@ -1806,12 +1931,12 @@ def cmd_event_posters(args):
     `explore.poster` row, as the read-through writes it. A row already indexed stays (a local upload or an
     earlier read-through). `--verify` lists named posters the node cannot serve."""
     if args.object_metadata or args.refresh or args.retry_missing or args.from_s3:
-        raise MigrationError(f'{EVENTS} blobs take only --to, --verify, --allow-missing and one of --from-url or'
-                             ' --from-dir')
+        raise MigrationError(f'{EVENTS} blobs take only --to or --content-dir, --verify, --allow-missing and one of'
+                             ' --from-url or --from-dir')
     if args.from_url and args.from_dir:
         raise MigrationError('pass at most one of --from-url or --from-dir DIR')
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
+    store = content_store(args, blobs)
     target_url = database_url(args.target_env)
     if args.verify:
         rows = [line.split('\t') for line in psql(target_url, EVENT_POSTERS_NAMED + (
@@ -1885,6 +2010,7 @@ def cmd_blobs(args, sources):
     if args.source == CAMERA and not args.verify:
         return cmd_camera_blobs(args, sources)
     if args.source == 'badges':
+        badge_art_apart(args)
         return cmd_badge_art(args)
     if args.source == SOCIAL:
         return cmd_community_thumbnails(args, sources)
@@ -1895,7 +2021,7 @@ def cmd_blobs(args, sources):
     if args.from_url or args.refresh:
         raise MigrationError('--from-url and --refresh apply to `blobs badges` only')
     blobs = load_blobs_module()
-    store = blobs.Store(storage_root(args))
+    store = content_store(args, blobs)
     target_url = database_url(args.target_env)
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
@@ -2002,6 +2128,8 @@ def cmd_badge_art(args):
         return 1 if lacking else 0
     if args.from_s3:
         raise MigrationError('badge art reads from the CDN (--from-url) or a local copy (--from-dir)')
+    if not art_dir.root.is_dir():
+        raise MigrationError(f'{art_dir.root} is missing: mount or create the badge art directory first')
     try:
         upstream = blobs.FolderArtSource(args.from_dir) if args.from_dir else blobs.HttpArtSource(
             args.from_url or blobs.BADGE_ART_BASE)
@@ -2271,7 +2399,13 @@ def parser():
     status.add_argument('sources', nargs='*')
     run = sub.add_parser('run', help='migrate sources (`all` excludes credits, shop and marketplace)')
     run.add_argument('sources', nargs='+')
-    run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of source BLOCKED_WORLD_NAMES; currently only an empty list is supported')
+    run.add_argument('--worlds-blocked-names', type=Path, help='JSON export of the source BLOCKED_WORLD_NAMES')
+    run.add_argument('--target-worlds-blocked-names', type=Path,
+                     help='JSON export of the effective target BLOCKED_WORLD_NAMES; required when the source list is nonempty')
+    run.add_argument('--worlds-preserve-target-names', type=Path,
+                     help='JSON array of Worlds whose target settings, scenes, permissions and Places rows should be kept')
+    run.add_argument('--community-ids', type=Path,
+                     help='JSON array of community UUIDs for selected communities, community_bans, community_members and community_places steps')
     run.add_argument('--dry-run', action='store_true', help='load every batch, then roll it back')
     run.add_argument('--step', action='append', help='only this step (repeatable)')
     run.add_argument('--since', help="ISO 8601 timestamp, or 'last'")
@@ -2292,11 +2426,17 @@ def parser():
                      help='skip sources whose database variable is unset')
     run.add_argument('--storage-root',
                      help="the node's STORAGE_ROOT_FOLDER (default: that variable); runs of steps whose rows"
-                          ' name blobs end by checking the store holds them')
+                          ' name blobs end by checking the store holds them, in <root>/contents')
+    run.add_argument('--content-dir',
+                     help="the node's STORAGE_CONTENT_DIR, an existing absolute directory (default: that variable);"
+                          ' the content tree itself, in place of --storage-root')
     blobs = sub.add_parser('blobs', help="copy a source's blobs into the node's store, or --verify them")
     blobs.add_argument('source', help=f'one of: {", ".join(sorted([*BLOB_SETS, "badges", SOCIAL, EVENTS]))}')
-    blobs.add_argument('--to', help='the node\'s STORAGE_ROOT_FOLDER (default: that variable); for badges,'
-                                    ' its BADGES_ASSETS_DIR (default: that variable)')
+    blobs.add_argument('--to', help='the node\'s STORAGE_ROOT_FOLDER (default: that variable), written below'
+                                    ' <root>/contents; for badges, its BADGES_ASSETS_DIR (default: that variable)')
+    blobs.add_argument('--content-dir', help="the node's STORAGE_CONTENT_DIR, an existing absolute directory"
+                                             ' (default: that variable); the content tree itself, in place of'
+                                             ' --to; not for badges')
     blobs.add_argument('--object-metadata', type=Path, help='Camera: required JSONL with literal object_key and original content_type')
     blobs.add_argument('--from-dir', help='upstream storage folder (or a local sync of its bucket)')
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'

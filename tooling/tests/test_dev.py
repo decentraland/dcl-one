@@ -565,7 +565,7 @@ class DevTest(unittest.TestCase):
         self.assertEqual(processes['profile-images']['depends_on']['api-build'],
                          {'condition': 'process_completed_successfully'})
         probe = processes['profile-images']['readiness_probe']['http_get']
-        self.assertEqual(probe['path'], '/health/ready')
+        self.assertEqual(probe['path'], '/health')
         self.assertEqual(f"127.0.0.1:{probe['port']}", env['PROFILE_IMAGES_METRICS_BIND'])
         self.assertEqual(env['PROFILE_IMAGES_RENDER_ENABLED'], 'true')
         self.assertEqual(env['PROFILE_IMAGES_RENDERER'], 'bevy')
@@ -1115,8 +1115,8 @@ class DevTest(unittest.TestCase):
     def test_the_builder_reads_its_profiles_polygon_rpc(self):
         testnet = dev.runtime_env({**self.config, 'profile': 'testnet'})
         mirror = dev.runtime_env({**self.config, 'profile': 'mirror'})
-        self.assertTrue(testnet['BUILDER_POLYGON_RPC_URL'].startswith('https://rpc.decentraland.org/amoy'))
-        self.assertTrue(mirror['BUILDER_POLYGON_RPC_URL'].startswith('https://rpc.decentraland.org/polygon'))
+        self.assertTrue(testnet['RPC_ENDPOINT_POLYGON'].startswith('https://rpc.decentraland.org/amoy'))
+        self.assertTrue(mirror['RPC_ENDPOINT_POLYGON'].startswith('https://rpc.decentraland.org/polygon'))
 
     def test_the_base_wearables_are_read_once_from_the_node_after_listing_them_at_the_sync_peer(self):
         requests = []

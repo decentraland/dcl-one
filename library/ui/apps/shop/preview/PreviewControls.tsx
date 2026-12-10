@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Spinner } from '../../../components/Spinner/Spinner'
 import { t } from '../../../../shop/discovery/intl'
 import { shapeLabel, type BodyShapeUrn } from '../../../../shop/detail/lib/bodyShape'
 import styles from './ItemPreview.module.css'
@@ -90,7 +91,15 @@ type ControlsProps = {
   view?: { current: View; select: (view: View) => void }
   emote?: { replay: number; play: () => void }
   show?: () => void
+  /** The load the surface covers (its frame and scene): a new one starts its own reveal ceiling. */
+  loadKey?: string
 }
+/**
+ * How long a loading preview stays hidden behind its thumbnail. Past it the preview shows as it is, with its own loader
+ * (a Babylon frame has no load deadline of its own, so one that never reports would otherwise stay hidden for good).
+ */
+export const PREVIEW_REVEAL_CEILING_MS = 20_000
+
 export function PreviewSurface({
   children,
   status,
@@ -103,18 +112,49 @@ export function PreviewSurface({
   shapeNote,
   view,
   emote,
-  show
+  show,
+  loadKey = ''
 }: ControlsProps) {
+  // The 3D preview loading under its thumbnail: the picture a size smaller with a spinner under it, and the preview
+  // itself hidden (ItemPreview.module.css) until it has drawn, so its own loader and stand-in avatar never show through.
+  // It shows at once when drawn, as the thumbnail goes. Hidden, it is inert too: the keyboard and the pointer pass it by.
+  const waiting = overlay && status === 'loading'
+  // The ceiling belongs to the load it covers: a fresh frame or scene (another renderer after a failure, another item)
+  // starts hidden with its own, and an earlier load's timer cannot reveal it.
+  const [overdueFor, setOverdueFor] = useState<string | null>(null)
+  if (overdueFor !== null && (!waiting || overdueFor !== loadKey)) setOverdueFor(null)
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setTimeout(() => setOverdueFor(loadKey), PREVIEW_REVEAL_CEILING_MS)
+    return () => clearTimeout(timer)
+  }, [waiting, loadKey])
+  const hidden = waiting && overdueFor !== loadKey
+  const pending = hidden && !!thumbnail
   return (
-    <div className={`shop-preview ${styles.root}`} data-status={status} data-renderer={renderer}>
-      {children}
+    <div
+      className={`shop-preview ${styles.root}`}
+      data-status={status}
+      data-renderer={renderer}
+      data-overlay={overlay || undefined}
+      data-hidden={hidden || undefined}
+    >
+      <div className={styles.stage} inert={hidden || undefined} data-testid="preview-stage">
+        {children}
+      </div>
       {thumbnail && (
         <img
           className={styles.thumb}
           data-cover={overlay || undefined}
+          data-pending={pending || undefined}
           src={thumbnail}
           alt={name}
         />
+      )}
+      {pending && (
+        <div className={styles.pending} role="status" data-testid="preview-pending">
+          <Spinner variant="light" size={30} aria-hidden="true" />
+          <span>{t('itemDetail.preview3dLoading')}</span>
+        </div>
       )}
       {loading && (
         <div className={styles.loading} role="status">

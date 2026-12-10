@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ShopBrowseLayout } from './ShopBrowseLayout'
@@ -143,6 +144,72 @@ describe('ShopCatalogueFilters price slider', () => {
       fireEvent.change(handle, { target: { value: position } })
       fireEvent.pointerUp(handle)
       expect(onBound).toHaveBeenLastCalledWith(committed)
+    })
+  })
+
+  describe('when the typed minimum is above the typed maximum', () => {
+    it('should say so under the fields, which it marks invalid', () => {
+      render(filters('50', '10', noop, noop))
+      expect(screen.getByRole('alert').textContent).toBe('The minimum is above the maximum.')
+      expect(screen.getByRole('spinbutton', { name: 'Maximum price in Credits' }).getAttribute('aria-invalid')).toBe('true')
+    })
+  })
+
+  describe('when a maximum is typed digit by digit over a minimum', () => {
+    function Typed() {
+      const [priceMin, setPriceMin] = useState('50')
+      const [priceMax, setPriceMax] = useState('')
+      return filters(priceMin, priceMax, setPriceMin, setPriceMax)
+    }
+    const type = (field: HTMLElement, text: string) => {
+      for (let n = 1; n <= text.length; n++) fireEvent.change(field, { target: { value: text.slice(0, n) } })
+    }
+
+    it('should say nothing while it passes through amounts under the minimum, nor after it ends above it', () => {
+      render(<Typed />)
+      const field = screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })
+      type(field, '100')
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.keyDown(field, { key: 'Enter' })
+      fireEvent.blur(field)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(field.getAttribute('aria-invalid')).toBeNull()
+    })
+
+    it.each([
+      ['a blur', (field: HTMLElement) => fireEvent.blur(field)],
+      ['an Enter', (field: HTMLElement) => fireEvent.keyDown(field, { key: 'Enter' })]
+    ] as const)('should say an amount under the minimum is one only after %s', (_, settle) => {
+      render(<Typed />)
+      const field = screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })
+      type(field, '10')
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(field.getAttribute('aria-invalid')).toBeNull()
+      settle(field)
+      expect(screen.getByRole('alert').textContent).toBe('The minimum is above the maximum.')
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+    })
+  })
+
+  describe('when a handle drags an inverted pair back into order', () => {
+    it('should clear the message while it is dragged, before its release', () => {
+      render(filters('500', '100', noop, noop))
+      expect(screen.getByRole('alert').textContent).toBe('The minimum is above the maximum.')
+      fireEvent.change(screen.getByRole('slider', { name: 'Maximum price slider' }), { target: { value: '0' } })
+      expect(screen.getByRole('spinbutton', { name: 'Maximum price in Credits' })).toHaveProperty('value', '500')
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
+
+  describe.each([
+    ['in order', '10', '50'],
+    ['equal', '10', '10'],
+    ['open above', '50', ''],
+    ['open below', '', '10']
+  ] as const)('when the typed bounds are %s', (_, priceMin, priceMax) => {
+    it('should say nothing', () => {
+      render(filters(priceMin, priceMax, noop, noop))
+      expect(screen.queryByRole('alert')).toBeNull()
     })
   })
 })

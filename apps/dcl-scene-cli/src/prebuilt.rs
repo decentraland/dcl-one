@@ -56,14 +56,33 @@ pub fn locate(project: &Project) -> Option<Prebuilt> {
 /// composite at all (`0,0-cube-spawner` in sdk7-test-scenes), and since the
 /// package is an external of the scene chunk the specifier survives into the
 /// emitted bundle exactly when something reaches it.
-pub fn scene_needs_smart_chunk(scene_chunk: &Path, editor_scene: bool, has_scripts: bool) -> bool {
-    editor_scene || has_scripts || chunk_requires(scene_chunk, "@dcl/asset-packs")
+/// Scene metadata used to decide whether the prebuilt smart-item chunk is needed.
+#[derive(Copy, Clone, Default)]
+pub struct SmartCheck {
+    pub editor_scene: bool,
+    pub has_scripts: bool,
+    pub custom_entry: bool,
+}
+
+pub fn scene_needs_smart_chunk(scene_chunk: &Path, check: SmartCheck) -> bool {
+    check.editor_scene
+        || chunk_requires(scene_chunk, "@dcl/asset-packs")
+        || scene_runs_scripts(scene_chunk, check)
+}
+
+/// Whether the scene starts scripts with the script runtime of the smart-item chunk: the
+/// scripts of its composites, or a custom entry that asks for `~sdk/script-utils`.
+pub fn scene_runs_scripts(scene_chunk: &Path, check: SmartCheck) -> bool {
+    check.has_scripts || (check.custom_entry && chunk_requires(scene_chunk, "~sdk/script-utils"))
 }
 
 fn chunk_requires(chunk: &Path, package: &str) -> bool {
     let Ok(code) = std::fs::read_to_string(chunk) else {
         return false;
     };
+    // The bundler writes every static and dynamic import of an external as `require`
+    // (`dynamic_import_in_cjs` in `rolldown_backend::bundler_options`). An `import()` with a
+    // second argument keeps its form, and fails in the scene runtime with or without this chunk.
     code.contains(&format!("require(\"{package}")) || code.contains(&format!("require('{package}"))
 }
 
@@ -548,15 +567,42 @@ mod tests {
         let t = Tmp::new("prebuilt-ignore-composite");
         let chunk = t.0.join("scene.js");
         t.write("scene.js", "module.exports = {};");
-        assert!(scene_needs_smart_chunk(&chunk, true, false));
-        assert!(scene_needs_smart_chunk(&chunk, false, true));
-        assert!(!scene_needs_smart_chunk(&chunk, false, false));
+        assert!(scene_needs_smart_chunk(
+            &chunk,
+            SmartCheck {
+                editor_scene: true,
+                ..Default::default()
+            }
+        ));
+        assert!(scene_needs_smart_chunk(
+            &chunk,
+            SmartCheck {
+                has_scripts: true,
+                ..Default::default()
+            }
+        ));
+        assert!(!scene_needs_smart_chunk(&chunk, SmartCheck::default()));
 
         t.write(
             "scene.js",
             r#"var e=require("@dcl/asset-packs/dist/scene-entrypoint");"#,
         );
-        assert!(scene_needs_smart_chunk(&chunk, false, false));
+        assert!(scene_needs_smart_chunk(&chunk, SmartCheck::default()));
+    }
+
+    #[test]
+    fn custom_entry_requiring_script_utils_needs_smart_chunk() {
+        let t = Tmp::new("prebuilt-custom-su");
+        let chunk = t.0.join("scene.js");
+        t.write("scene.js", r#"var su=require("~sdk/script-utils");"#);
+        assert!(!scene_needs_smart_chunk(&chunk, SmartCheck::default()));
+        assert!(!scene_runs_scripts(&chunk, SmartCheck::default()));
+        let custom = SmartCheck {
+            custom_entry: true,
+            ..Default::default()
+        };
+        assert!(scene_needs_smart_chunk(&chunk, custom));
+        assert!(scene_runs_scripts(&chunk, custom));
     }
 
     #[test]
@@ -612,8 +658,10 @@ mod tests {
             &t.0,
             "bin/scene.js",
             "bin/sdk-smart-items.js",
-            false,
-            true,
+            SmartCheck {
+                has_scripts: true,
+                ..Default::default()
+            },
         )
         .unwrap_err();
         let rendered = format!("{:?}", err.downcast_ref::<UserError>().unwrap());
@@ -639,8 +687,10 @@ mod tests {
             &t.0,
             "bin/scene.js",
             "bin/sdk-smart-items.js",
-            false,
-            true,
+            SmartCheck {
+                has_scripts: true,
+                ..Default::default()
+            },
         )
         .unwrap_err();
         let rendered_no_manifest =
@@ -670,8 +720,10 @@ mod tests {
             &t.0,
             "bin/scene.js",
             "bin/sdk-smart-items.js",
-            false,
-            true,
+            SmartCheck {
+                has_scripts: true,
+                ..Default::default()
+            },
         )
         .unwrap_err();
         let rendered_mixed = format!("{:?}", err_mixed.downcast_ref::<UserError>().unwrap());
@@ -707,8 +759,7 @@ mod tests {
                 &t.0,
                 "bin/scene.js",
                 "bin/sdk-smart-items.js",
-                false,
-                false,
+                SmartCheck::default(),
             )
             .unwrap()
         );
@@ -719,8 +770,10 @@ mod tests {
                 &t.0,
                 "bin/scene.js",
                 "bin/sdk-smart-items.js",
-                true,
-                false,
+                SmartCheck {
+                    editor_scene: true,
+                    ..Default::default()
+                },
             )
             .unwrap(),
             "scriptless editor scene must keep building after a CLI upgrade when chunks publish all keys"
@@ -731,8 +784,10 @@ mod tests {
             &t.0,
             "bin/scene.js",
             "bin/sdk-smart-items.js",
-            false,
-            true,
+            SmartCheck {
+                has_scripts: true,
+                ..Default::default()
+            },
         )
         .unwrap_err();
         let rendered_archive = format!("{:?}", err_archive.downcast_ref::<UserError>().unwrap());
@@ -749,8 +804,7 @@ mod tests {
             &t.0,
             "bin/scene.js",
             "bin/sdk-smart-items.js",
-            false,
-            false,
+            SmartCheck::default(),
         )
         .unwrap_err();
         let rendered_stopped = format!("{:?}", err_stopped.downcast_ref::<UserError>().unwrap());
@@ -773,8 +827,7 @@ mod tests {
                 &t.0,
                 "bin/scene.js",
                 "bin/sdk-smart-items.js",
-                false,
-                false,
+                SmartCheck::default(),
             )
             .unwrap()
         );
@@ -785,8 +838,10 @@ mod tests {
                 &t.0,
                 "bin/scene.js",
                 "bin/sdk-smart-items.js",
-                false,
-                true,
+                SmartCheck {
+                    has_scripts: true,
+                    ..Default::default()
+                },
             )
             .unwrap()
         );

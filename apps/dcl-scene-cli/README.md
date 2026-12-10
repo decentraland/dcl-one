@@ -171,7 +171,17 @@ The prebuilt smart-item chunk (`@dcl/sdk/prebuilt/smart.js`) holds `@dcl/asset-p
 
 The build bundles each script of a smart item (an entry of `asset-packs::Script` in a composite)
 into the scene chunk, and the scene starts it before `main()`. A scene with a script loads the
-smart-item chunk.
+smart-item chunk. The build reads the JSON form of an entry: a script entry in binary form is not
+started. With `--ignoreComposite` the build starts no script. With `--customEntryPoint` the build
+reads no script of a composite: the entry starts its scripts itself, and the build installs the
+smart-item chunk when the scene's code imports `~sdk/script-utils` or `@dcl/asset-packs`. Limit: with
+`--customEntryPoint` the build does not write `.dcl-one/script-utils.js`. A `node_modules` without
+the prebuilt chunks (an npm install) bundles the SDK chunk from source and reads that file, so there
+a custom entry point needs the file of an earlier build without the flag.
+
+The scene chunk is CommonJS. The bundler writes each `import()` of one argument as a promise of
+`require()`, also a computed `import(expr)`, whose value goes to the loader's `require` at run time.
+An `import()` with a second argument keeps its form, and the scene runtime has no module for it.
 
 Differences from `@dcl/sdk-commands`: when a scene has smart-item scripts, the startup system runs
 `_initializeScripts` even when the scene module exports no `main()`.
