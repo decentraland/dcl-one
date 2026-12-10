@@ -21,8 +21,8 @@ export function Generic({ severity, message, description, onClose }: Props) {
             />
           ),
         }
-      : // An error must stand out: it takes the error tone. Every other notice is neutral and tells its kind by its mark.
-        { severity, tone: severity === 'error' ? ('error' as const) : undefined };
+      : // Each notice takes the tone of its severity: its border, mark and wash.
+        { severity };
   // Carries the severity so a test can assert an error was surfaced, not merely some
   // notification. The snackbar layer around it is presentational and would break on a
   // style refactor.

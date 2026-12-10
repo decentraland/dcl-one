@@ -30,7 +30,7 @@
   padding-inline: var(--dcl-space-24);
 }
 
-/* A tone only on a notice that must stand out: its colour on the border and the mark, and a 10% wash. */
+/* The tone of the severity: its colour on the border and the mark, and a 10% wash. */
 .toast[data-tone="info"] {
   --toast-tone: var(--dcl-system-blue);
 }

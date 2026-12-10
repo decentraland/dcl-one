@@ -1,5 +1,4 @@
 import { useCallback } from 'react';
-import { SmartToyOutlinedIcon } from '/@/atoms/icons-material';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useSettings } from '/@/hooks/useSettings';
@@ -18,7 +17,7 @@ export function ExternalAgentAccess({ onClose }: { onClose: () => void }) {
 
   return (
     <SnackbarAlert
-      icon={<SmartToyOutlinedIcon />}
+      severity="warning"
       action={
         <>
           <SnackbarAction onClick={onClose}>

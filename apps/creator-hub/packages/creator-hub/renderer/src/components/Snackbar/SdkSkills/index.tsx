@@ -1,5 +1,4 @@
 import { useCallback } from 'react';
-import { NotificationImportantIcon } from '/@/atoms/icons-material';
 
 import type { Project } from '/shared/types/projects';
 import { t } from '/@/modules/store/translation/utils';
@@ -25,7 +24,7 @@ export function SdkSkills({
 
   return (
     <SnackbarAlert
-      icon={<NotificationImportantIcon />}
+      severity="info"
       action={
         <SnackbarAction onClick={handleClickAction}>
           {installed

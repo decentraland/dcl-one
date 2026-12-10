@@ -1,5 +1,4 @@
 import { useCallback } from 'react';
-import { NotificationImportantIcon } from '/@/atoms/icons-material';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useEditor } from '/@/hooks/useEditor';
@@ -21,7 +20,7 @@ export function NewDependencyVersion({ onClose }: { onClose: () => void }) {
 
   return (
     <SnackbarAlert
-      icon={<NotificationImportantIcon />}
+      severity="info"
       action={
         <SnackbarAction
           onClick={handleClickUpdate}
