@@ -93,6 +93,12 @@ export function shopItemPrice(item: ShopItem): string {
   return wei === '0' ? 'Free' : `${formatMana(wei)} MANA`
 }
 
+/** Whether an item urn names a Polygon collection item (collections-v2: a 20-byte contract and a numeric item ID), the
+ *  kind the in-world Shop's catalogue lists and reads by `<contract>-<itemId>`. */
+export function inWorldShopItem(urn: string): boolean {
+  return /^urn:decentraland:(matic|amoy):collections-v2:0x[0-9a-fA-F]{40}:\d+$/.test(urn)
+}
+
 export function marketplaceUrl(item: ShopItem): string {
   // The deployment's own Shop page when it has one (`ownShopItemUrl`), else the marketplace's own path
   // (item.url is `/contracts/<contract>/items/<item>`).

@@ -76,6 +76,7 @@ import { purchaseIdentity, purchaseReviewKey } from "./lib/purchaseIdentity";
 import { offerQueryKey, offersRevalidation, useOffers, type OfferQuery } from "./offers";
 import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { useManaBalance } from "../credits/hooks";
+import { decodeCardPurchases } from "@shop/credits/credits";
 import { useBuysInPlace, usePurchaseLauncher } from "./purchase";
 import { takeBuyNowReturn, type BuyNowReturn } from "../credits/returns";
 import { listingTypeFor } from "@shop/market/access-rule";
@@ -939,6 +940,7 @@ export default function ItemDetail() {
                   }}
                   item={{ name: current.name, href: itemHref }}
                   creditsBalance={creditsBalance}
+                  cardPurchases={creditsQ.data ? decodeCardPurchases(creditsQ.data.cardPurchases) : undefined}
                   manaBalance={manaBalance}
                   inCart={!!cartLine && isTokenRoute}
                   atStockCap={atStockCap}

@@ -109,10 +109,18 @@ pub(super) async fn ops_states(
             mem_cache_bytes: Some(config.imposters.bvimposters_mem_cache_bytes),
             upstream_url: imposters_upstream,
             upstream_realm: non_empty(&Some(config.imposters.bvimposters_upstream_realm.clone())),
+            publication_dir: config.imposters.imposters_dir.clone(),
+            bake_dir: config.imposters.imposter_bakes_dir.clone(),
+            realms: config.imposters.bvimposters_realms.0.clone(),
+            // Only a set PUBLIC_URL: the bind address is no name requests use.
+            public_url: non_empty(&config.node.public_url),
+            bake_realm: non_empty(&config.imposters.bvimposters_bake_realm),
             bake: imposters_bake_settings(config),
         })
         .context("BVIMPOSTERS_* configuration")?,
         http_client.clone(),
+        Arc::new(explore::publication::PgLedger::new(pool.clone())),
+        Arc::new(explore::imposters::bake_rows::PgBakeRows::new(pool.clone())),
     )
     .await
     .context("opening the imposter store")?;
@@ -638,7 +646,6 @@ pub(super) fn social_states(
     comms: comms::gatekeeper::SharedState,
     eip1654: Option<Arc<dyn crate::auth::eip1654::Eip1654Validator>>,
     explore: &explore::SharedState,
-    onboarding: Arc<explore::api::onboarding::OnboardingState>,
     analytics: Option<social::analytics::Analytics>,
     referral: Arc<communities::referral::Referral>,
 ) -> anyhow::Result<social::States> {
@@ -850,7 +857,6 @@ pub(super) fn social_states(
                 u64::from(config.social.client_events_retention_days.max(1)) * 24 * 3600,
             ),
         },
-        onboarding,
     ));
 
     let media = Arc::new(
@@ -1023,7 +1029,6 @@ mod social_configuration_tests {
         settings.events_asset_base_url = "https://node.example.org/events".into();
         settings.jump_in_site_url = config.explore.jump_in_site_url.clone();
         let explore = Arc::new(explore::ExploreState::new(pool.clone(), settings, None));
-        let onboarding = Arc::new(explore::api::onboarding::OnboardingState::new(pool.clone()));
         social_states(
             config,
             pool,
@@ -1034,7 +1039,6 @@ mod social_configuration_tests {
             comms,
             None,
             &explore,
-            onboarding,
             None,
             Arc::new(communities::referral::Referral::new(
                 pool.clone(),

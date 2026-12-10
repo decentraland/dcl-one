@@ -28,10 +28,11 @@ export const engineExited: HudHost['engineExited'] = () => false
 export const seedBridgeSession: HudHost['seedBridgeSession'] = () => {}
 export const engineLaunch: HudHost['engineLaunch'] = () => ({ options: {} as ReturnType<HudHost['engineLaunch']>['options'], engineDir: 'http://localhost/engine' })
 export const untrustedLaunchParams: HudHost['untrustedLaunchParams'] = () => []
+export const untrustedLaunchRealm: HudHost['untrustedLaunchRealm'] = () => null
 export const unrecognisedEntryParams: HudHost['unrecognisedEntryParams'] = () => []
 export const hostEntryParams: HudHost['hostEntryParams'] = () => []
 export const exitUrl: HudHost['exitUrl'] = () => 'https://decentraland.org'
 
 // Fails the type check when the contract gains a member this stub lacks, as each real host does.
-const host: HudHost = { acceptedEntryParams, BUILD_VERSION, exitUrl, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, BASE_DOMAIN, bootMode, engineExited, engineLaunch, seedBridgeSession, DEFAULT_REALM, entryRealm, IN_WORLD_SHOP, CAN_ASK_BEFORE_LEAVING, donations, gifting, credits, siteRevision, isNativeHud, nativeProfileImage, ownShopItemUrl, PAGE_DIR, publicUrl, serviceUrl, gatewaySignedPath, siteUrl, checkoutSiteUrl, unattendedRun }
+const host: HudHost = { acceptedEntryParams, BUILD_VERSION, exitUrl, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm, BASE_DOMAIN, bootMode, engineExited, engineLaunch, seedBridgeSession, DEFAULT_REALM, entryRealm, IN_WORLD_SHOP, CAN_ASK_BEFORE_LEAVING, donations, gifting, credits, siteRevision, isNativeHud, nativeProfileImage, ownShopItemUrl, PAGE_DIR, publicUrl, serviceUrl, gatewaySignedPath, siteUrl, checkoutSiteUrl, unattendedRun }
 void host

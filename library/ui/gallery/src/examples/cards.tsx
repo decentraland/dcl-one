@@ -6,6 +6,7 @@ import {
   CampaignBanner,
   Button,
   CardActionButton,
+  CartItem,
   CommunityCard,
   EquippedItemCard,
   CopyFeedback,
@@ -325,6 +326,48 @@ function FocusedBlogCard() {
 }
 
 export const cardEntries: GalleryEntry[] = [
+  {
+    name: 'CartItem',
+    group: 'Cards',
+    summary:
+      'One item in a cart or a purchase: its card, name, creator and price, with an optional quantity.',
+    components: ['CartItem'],
+    examples: [
+      {
+        id: 'purchase',
+        title: 'In a purchase (no quantity) and in a cart (with one)',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <CartItem
+              art={
+                <img
+                  src={covers.wearable}
+                  alt=""
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              }
+              title="Cyberpunk gloves"
+              creator={{ name: people.ada.name, avatar: <img src={people.ada.picture} alt="" /> }}
+              price={<span>97 Credits</span>}
+            />
+            <CartItem
+              art={
+                <img
+                  src={covers.emote}
+                  alt=""
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              }
+              title="Unicycle with a name long enough to end in an ellipsis"
+              creator={{ name: people.grace.name }}
+              price={<span>1,200 MANA</span>}
+              quantity={<span>×2</span>}
+            />
+          </div>
+        )
+      }
+    ]
+  },
   {
     name: 'EventCard',
     group: 'Cards',

@@ -433,6 +433,19 @@ describe('ShopCard', () => {
       })
     })
 
+    describe('and picking it does something of its own', () => {
+      beforeEach(() => {
+        setup({ onSelect, selectLabel: 'Play Golden Armor' })
+      })
+
+      it('should name its control by that, without a pressed state, and report a press', () => {
+        const control = screen.getByRole('button', { name: 'Play Golden Armor' })
+        expect(control).not.toHaveAttribute('aria-pressed')
+        fireEvent.click(control)
+        expect(onSelect).toHaveBeenCalledOnce()
+      })
+    })
+
     describe('and it also has an href', () => {
       beforeEach(() => {
         setup({ href: '/shop/item/0xabc/1', onSelect, selected: true })
@@ -721,6 +734,17 @@ describe('ShopDiscountBadge', () => {
       const badge = screen.getByText('-25%').parentElement
       expect(badge).toHaveAttribute('data-size', 'lg')
       expect(badge).toHaveClass('beside-rarity')
+    })
+  })
+
+  describe('when given a test id', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-10%" testId="sale" />)
+    })
+
+    it('should put it on the badge, which defaults to the small size', () => {
+      expect(screen.getByTestId('sale')).toHaveTextContent('🔥-10%')
+      expect(screen.getByTestId('sale')).toHaveAttribute('data-size', 'sm')
     })
   })
 })

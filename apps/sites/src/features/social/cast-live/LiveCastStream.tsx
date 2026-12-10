@@ -179,6 +179,8 @@ export default function LiveCastStream({
         // LiveKit's full-reconnect republish temporarily unpublishes local tracks
         // without stopping capture; do not drop the Share screen button mid-reconnect.
         if (Boolean(s.reconnecting())) return;
+        // A lost room is not an ended share: the console's lost-room handling says what it dropped.
+        if (s.disconnected()) return;
         const now = s.isPublishing("screen_share");
         if (sharing && !now) onEnded();
         sharing = now;

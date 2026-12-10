@@ -82,7 +82,6 @@ export function homeDownloadActions(
         ? undefined
         : {
             badge: "google_play",
-            label: STORE_LINKS.android.label,
             href: googlePlay,
           },
   };

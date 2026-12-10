@@ -8,6 +8,39 @@ import { Snowfall } from './Snowfall'
 const motion = (reduce: boolean) =>
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: reduce && query.includes('reduce'), media: query, addEventListener() {}, removeEventListener() {} }))
 
+/**
+ * A window whose media queries can change under the snow: the reader's motion preference, and the screen's density
+ * (`devicePixelRatio` with it). Each query matches as the window stands now and is told when that changes.
+ */
+function changingWindow() {
+  let reduce = false
+  let dpr = 1
+  const listeners = new Set<{ media: string; cb: () => void }>()
+  const matches = (media: string) => (media.includes('reduce') ? reduce : media === `(resolution: ${dpr}dppx)`)
+  vi.stubGlobal('devicePixelRatio', dpr)
+  vi.stubGlobal('matchMedia', (media: string) => ({
+    get matches() {
+      return matches(media)
+    },
+    media,
+    addEventListener: (_: string, cb: () => void) => void listeners.add({ media, cb }),
+    removeEventListener: (_: string, cb: () => void) => listeners.forEach((l) => l.cb === cb && l.media === media && listeners.delete(l))
+  }))
+  const notify = (which: (media: string) => boolean) => act(() => [...listeners].filter((l) => which(l.media)).forEach((l) => l.cb()))
+  return {
+    reduceMotion: (next: boolean) => {
+      reduce = next
+      notify((m) => m.includes('reduce'))
+    },
+    density: (next: number) => {
+      dpr = next
+      vi.stubGlobal('devicePixelRatio', next)
+      notify((m) => m.startsWith('(resolution'))
+    },
+    watching: () => [...listeners].map((l) => l.media)
+  }
+}
+
 /** jsdom draws nothing (`getContext` is null), so the loop never runs without a context to draw on and frames to ask for. */
 function drawable() {
   const ctx = {
@@ -52,6 +85,8 @@ afterEach(() => {
 describe('when the Snowfall falls', () => {
   it('should draw each layer on its own canvas, hidden from assistive technology', () => {
     motion(false)
+    // jsdom draws nothing: no context, so no loop, and no "not implemented" logged for it.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
     render(
       <>
         <Snowfall depth="back" />
@@ -118,6 +153,78 @@ describe('when the snow runs', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(pending()).toBe(0)
     hide(false)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(pending()).toBe(1)
+  })
+
+  it('should keep its sheet and its flakes while a phone shows or hides its toolbars, and follow any larger change', () => {
+    motion(false)
+    const { ctx } = drawable()
+    vi.stubGlobal('devicePixelRatio', 1)
+    vi.stubGlobal('innerWidth', 390)
+    vi.stubGlobal('innerHeight', 720)
+    render(<Snowfall depth="back" />)
+    const canvas = screen.getByTestId<HTMLCanvasElement>('snowfall-back')
+    const sized = () => ctx.setTransform.mock.calls.length
+    const resize = (height: number) => {
+      vi.stubGlobal('innerHeight', height)
+      window.dispatchEvent(new Event('resize'))
+    }
+    // The toolbars show: the page is shorter, the sheet a toolbar taller than it, untouched.
+    resize(664)
+    expect([canvas.height, sized()]).toEqual([720, 1])
+    resize(720)
+    expect([canvas.height, sized()]).toEqual([720, 1])
+    // Taller than the sheet, or far shorter (a keyboard), is a new sheet.
+    resize(800)
+    expect([canvas.height, sized()]).toEqual([800, 2])
+    resize(400)
+    expect([canvas.height, sized()]).toEqual([400, 3])
+  })
+
+  it('should carry a flake the wind takes off the right edge round to the left, at the height it had', () => {
+    motion(false)
+    const { ctx, tick } = drawable()
+    vi.stubGlobal('devicePixelRatio', 1)
+    // 100 x 120 holds a single flake of the back layer.
+    vi.stubGlobal('innerWidth', 100)
+    vi.stubGlobal('innerHeight', 120)
+    // Its draws, in order: a 2px flake at the top right (x 99, y 0), at the slowest fall, sway and swing.
+    const draws = [0.5, 0.99, 0, 0, 0, 0, 0, 0.5]
+    vi.spyOn(Math, 'random').mockImplementation(() => draws.shift() ?? 0.5)
+    render(<Snowfall depth="back" />)
+    for (let t = 1000; t <= 1600; t += 50) tick(t)
+    const at = ctx.drawImage.mock.calls.map(([, x, y]) => ({ x: x as number, y: y as number }))
+    expect(at.some((p) => p.x < 0)).toBe(true)
+    // Never sent back to the top: it keeps falling all the way.
+    at.slice(1).forEach((p, i) => expect(p.y).toBeGreaterThanOrEqual(at[i]!.y))
+  })
+
+  it('should resize its sheet when the screen density changes, and watch the new one', () => {
+    const media = changingWindow()
+    drawable()
+    vi.stubGlobal('innerWidth', 1280)
+    vi.stubGlobal('innerHeight', 720)
+    render(<Snowfall depth="back" />)
+    const canvas = screen.getByTestId<HTMLCanvasElement>('snowfall-back')
+    expect(canvas.width).toBe(1280)
+    media.density(2)
+    // Capped at 1.5 pixels per CSS pixel.
+    expect(canvas.width).toBe(1920)
+    expect(media.watching()).toContain('(resolution: 2dppx)')
+    expect(media.watching()).not.toContain('(resolution: 1dppx)')
+  })
+
+  it('should stop when the reader asks for less motion while it falls, and start again when they no longer do', () => {
+    const media = changingWindow()
+    const { request, pending } = drawable()
+    render(<Snowfall depth="back" />)
+    expect(pending()).toBe(1)
+    media.reduceMotion(true)
+    expect(screen.queryByTestId('snowfall-back')).toBeNull()
+    expect(pending()).toBe(0)
+    media.reduceMotion(false)
+    expect(screen.getByTestId('snowfall-back')).toBeInTheDocument()
     expect(request).toHaveBeenCalledTimes(2)
     expect(pending()).toBe(1)
   })

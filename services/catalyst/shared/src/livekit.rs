@@ -951,9 +951,10 @@ impl<'a> RoomServiceClient<'a> {
     }
 
     /// The room's identities, or an error unless LiveKit answered a complete roster. A room
-    /// that does not exist is empty: the store answers `200 {"participants": []}`, the room
-    /// node (psrpc) twirp `not_found` "requested room does not exist". Every other non-2xx,
-    /// any other 404 included, is an error.
+    /// that does not exist is empty when LiveKit says so: the store answers
+    /// `200 {"participants": []}`, a room node twirp `not_found` "requested room does not exist".
+    /// Every other non-2xx, any other 404 included, is an error, among them the psrpc read's
+    /// `503 unavailable` "no response from servers" for a room no node hosts, missing or orphaned.
     pub async fn strict_identities(&self, room: &str) -> Result<Vec<String>, RoomServiceError> {
         within_admin_deadline(async {
             let token = room_admin_token(&self.api_key, &self.api_secret, room)?;

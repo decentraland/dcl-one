@@ -369,6 +369,7 @@
     /* Their own fill and text colour outrank the plain root's: give them the system colours too. */
     .root[data-variant='item'],
     .root[data-variant='label'],
+    .root[data-variant='label'][data-emphasis='secondary'],
     .root[data-appearance='overlay'] {
       background: Canvas;
       color: CanvasText;

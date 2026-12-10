@@ -654,53 +654,6 @@
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 28px 24px;
 }
-/* The shared equipped tile, as the passport draws it: 150px square picture in a
-   light bevel, 14px name and a square-cornered rarity tag on a wine body. Local overrides of
-   the shared EquippedItemCard, by element (see the hand-off: these belong in the component). */
-.equippedRow > div {
-  border-radius: 12px;
-}
-.equippedRow > div::before {
-  border-radius: 12px;
-  background: rgba(20, 2, 34, 0.38);
-}
-.equippedRow > div > :first-child {
-  border-radius: 12px;
-  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55);
-}
-/* The picture as a button (an emote's): its focus ring goes outside the picture, where the bevel and the
-   base tile's white would hide it. */
-.equippedRow > div > button:first-child:focus-visible {
-  outline-offset: 2px;
-}
-.equippedRow > div[data-rarity='base'] > :first-child {
-  background: linear-gradient(180deg, #ffffff 0%, #ece3f6 45%, #b99fd6 100%);
-}
-.equippedRow > div[data-rarity='base'] > :first-child > span:last-child {
-  background: linear-gradient(135deg, #d9d2e0 0%, #a9a0b3 49.8%, transparent 50%);
-  color: #fff;
-}
-.equippedRow > div > span:nth-of-type(1) {
-  margin-top: 8px;
-  padding: 0 7px;
-  font-size: 14px;
-  line-height: 18px;
-}
-.equippedRow > div > span:nth-of-type(2) {
-  margin: 6px 0 14px 7px;
-  padding: 0 8px;
-  height: 18px;
-  line-height: 18px;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-.equippedRow > div[data-rarity='base'] > span:nth-of-type(2) {
-  background: rgba(255, 255, 255, 0.22);
-  color: rgba(255, 255, 255, 0.72);
-}
-
 .about {
   margin: 0;
   font-size: 16px;

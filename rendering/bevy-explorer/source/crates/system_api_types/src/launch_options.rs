@@ -63,6 +63,11 @@ pub struct LaunchOptions {
     #[arg(long, value_name = "true|false", help_heading = SETTINGS)]
     pub log_fps: Option<bool>,
 
+    /// Compute task-pool threads (on web, the workers the page spawns for it); absent = from the
+    /// core count. The server a web page runs has no compute workers and ignores it
+    #[arg(long, value_name = "n", help_heading = SETTINGS)]
+    pub compute_threads: Option<usize>,
+
     /// `;`-separated portable/startup scene sources; absent = the movement scene the host ships
     /// (`bundledPortables`: the web pages and the desktop client), else `movecontroller.dcl.eth`
     /// (DEFAULT_PORTABLES: the headless binaries, the npm engine, a build without the export)
@@ -143,11 +148,6 @@ pub struct ClientOptions {
     /// Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited
     #[arg(long, value_name = "bytes", help_heading = SETTINGS)]
     pub gpu_bytes_per_frame: Option<usize>,
-
-    /// Compute task-pool threads (on web, the workers the page spawns for it); absent = from the
-    /// core count
-    #[arg(long, value_name = "n", help_heading = SETTINGS)]
-    pub compute_threads: Option<usize>,
 
     /// Base url of the imposter store; absent = the default store. The realm-keyed path under
     /// it is the same as the default store's

@@ -5,7 +5,7 @@ import { BASE_DOMAIN, checkoutSiteUrl, DEFAULT_REALM, ENGINE_BASE_DOMAIN, gatewa
 import { gatewayProfileImage } from '@explorer-core/lib/gateway'
 import { bootMode, isNativeHud } from './lib/bootMode'
 import { acceptedEntryParams, entryRealm, unrecognisedEntryParams } from './lib/entryParams'
-import { untrustedLaunchParams } from './lib/launchGate'
+import { untrustedLaunchParams, untrustedLaunchRealm } from './lib/launchGate'
 import { PAGE_DIR, publicUrl } from './lib/publicUrl'
 import { engineLaunch, seedBridgeSession } from './lib/engineLaunch'
 import { IN_WORLD_SHOP } from '@dcl/one-ui/apps/shop/entry'
@@ -45,7 +45,7 @@ const CAN_ASK_BEFORE_LEAVING = true
 const siteRevision: HudHost['siteRevision'] = () =>
   typeof window.__DCL_PUBLIC__ === 'object' ? window.__DCL_PUBLIC__.commitHash ?? '' : null
 
-export { acceptedEntryParams, BUILD_VERSION, exitUrl, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, BASE_DOMAIN, bootMode, engineExited, engineLaunch, seedBridgeSession, DEFAULT_REALM, entryRealm, IN_WORLD_SHOP, CAN_ASK_BEFORE_LEAVING, donations, gifting, credits, siteRevision, isNativeHud, nativeProfileImage, ownShopItemUrl, PAGE_DIR, publicUrl, serviceUrl, gatewaySignedPath, siteUrl, checkoutSiteUrl, unattendedRun }
+export { acceptedEntryParams, BUILD_VERSION, exitUrl, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm, BASE_DOMAIN, bootMode, engineExited, engineLaunch, seedBridgeSession, DEFAULT_REALM, entryRealm, IN_WORLD_SHOP, CAN_ASK_BEFORE_LEAVING, donations, gifting, credits, siteRevision, isNativeHud, nativeProfileImage, ownShopItemUrl, PAGE_DIR, publicUrl, serviceUrl, gatewaySignedPath, siteUrl, checkoutSiteUrl, unattendedRun }
 
-const host: HudHost = { acceptedEntryParams, BUILD_VERSION, exitUrl, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, BASE_DOMAIN, bootMode, engineExited, engineLaunch, seedBridgeSession, DEFAULT_REALM, entryRealm, IN_WORLD_SHOP, CAN_ASK_BEFORE_LEAVING, donations, gifting, credits, siteRevision, isNativeHud, nativeProfileImage, ownShopItemUrl, PAGE_DIR, publicUrl, serviceUrl, gatewaySignedPath, siteUrl, checkoutSiteUrl, unattendedRun }
+const host: HudHost = { acceptedEntryParams, BUILD_VERSION, exitUrl, hostEntryParams, unrecognisedEntryParams, untrustedLaunchParams, untrustedLaunchRealm, BASE_DOMAIN, bootMode, engineExited, engineLaunch, seedBridgeSession, DEFAULT_REALM, entryRealm, IN_WORLD_SHOP, CAN_ASK_BEFORE_LEAVING, donations, gifting, credits, siteRevision, isNativeHud, nativeProfileImage, ownShopItemUrl, PAGE_DIR, publicUrl, serviceUrl, gatewaySignedPath, siteUrl, checkoutSiteUrl, unattendedRun }
 void host

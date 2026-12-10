@@ -282,6 +282,7 @@
   --r-minimap: 18px; /* the minimap's map, as unity-explorer rounds it */
   --r-xs: var(--dcl-radius-xs);
   --r-shop-cart-close: 7.5px; /* the Shop cart's close button */
+  --r-shop-checkbox: 4px; /* the Shop filters' checkbox (the design system's checkbox, radius/xxs) */
   --r-shop-cart-action: 5.429px; /* the Shop cart card's favourite and remove */
   --r-shop-cart-price: 6.221px; /* the Shop cart card's price */
   --r-sm: var(--dcl-radius-sm);

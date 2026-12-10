@@ -477,6 +477,78 @@ describe('when the layout is titled (the web modal with its title bar)', () => {
   })
 })
 
+describe('when the layout is purchase (the shop purchase modal)', () => {
+  it('puts the icon, the title and the close button in one row, the subtitle under it, then the children and the actions', async () => {
+    const onClose = vi.fn()
+    render(
+      <Modal
+        layout="purchase"
+        title="Purchase complete!"
+        titleIcon={<svg data-testid="check" />}
+        subtitle={<span>My Credits Balance: 150</span>}
+        actions={<button type="button">My items</button>}
+        onClose={onClose}
+      >
+        <p>Body</p>
+      </Modal>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Purchase complete!' })
+    expect(dialog).toHaveAttribute('data-layout', 'purchase')
+    expect(dialog).toHaveAttribute('data-actions')
+    const heading = screen.getByRole('heading', { name: 'Purchase complete!' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    const icon = screen.getByTestId('check').parentElement!
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect(heading.parentElement).toBe(close.parentElement)
+    expect(icon.parentElement).toBe(heading.parentElement)
+    expect(close).toHaveAttribute('data-variant', 'thick')
+    const line = screen.getByText('My Credits Balance: 150')
+    expect(line.parentElement?.previousElementSibling).toBe(heading.parentElement)
+    const order = [
+      heading,
+      line,
+      screen.getByText('Body'),
+      screen.getByRole('button', { name: 'My items' })
+    ]
+    for (let i = 1; i < order.length; i++)
+      expect(
+        order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    await userEvent.click(close)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks a card without actions, draws no subtitle line for nothing and keeps 0', () => {
+    const purchase = (subtitle: ReactNode) => (
+      <Modal layout="purchase" title="Buy NAME" subtitle={subtitle} onClose={() => undefined}>
+        <p>Completing transaction...</p>
+      </Modal>
+    )
+    const view = render(purchase(false))
+    const dialog = screen.getByRole('dialog', { name: 'Buy NAME' })
+    expect(dialog).not.toHaveAttribute('data-actions')
+    const header = screen.getByRole('heading', { name: 'Buy NAME' }).parentElement!.parentElement!
+    expect(header.children).toHaveLength(1)
+    view.rerender(purchase(''))
+    expect(header.children).toHaveLength(1)
+    view.rerender(purchase(0))
+    expect(header.children).toHaveLength(2)
+    expect(within(header).getByText('0')).toBeInTheDocument()
+  })
+
+  it('ignores a title icon in the other layouts', () => {
+    render(
+      <Modal
+        layout="titled"
+        title="Buy MANA"
+        titleIcon={<svg data-testid="check" />}
+        onClose={() => undefined}
+      />
+    )
+    expect(screen.queryByTestId('check')).toBeNull()
+  })
+})
+
 describe('when the browser lacks showModal', () => {
   beforeEach(() => {
     // @ts-expect-error an old browser has no showModal

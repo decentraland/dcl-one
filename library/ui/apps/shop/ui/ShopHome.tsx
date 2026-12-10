@@ -47,7 +47,7 @@ export interface ShopHomeRow<T> {
   error?: boolean
 }
 
-export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
+export function ShopHome<T extends { id: string; chainId?: number }, O extends ShopHomeOutfit>({
   campaign,
   outfits,
   trending,
@@ -195,7 +195,7 @@ export function ShopHome<T extends { id: string }, O extends ShopHomeOutfit>({
   )
 }
 
-function HomeRow<T extends { id: string }>({
+function HomeRow<T extends { id: string; chainId?: number }>({
   title,
   row,
   renderCard,
@@ -246,7 +246,8 @@ function HomeRow<T extends { id: string }>({
         // The design's rows page with the arrows only: no dots under them.
         <Rail perPage={ROW_PAGE} gap={20} bleed={HOVER_ROOM} dots={false}>
           {(row.items ?? []).map((item) => (
-            <div key={item.id} className={styles.slot}>
+            // An item is its id on its chain: an Ethereum and a Polygon item can share the id.
+            <div key={`${item.chainId ?? ''}:${item.id}`} className={styles.slot}>
               {renderCard(item)}
             </div>
           ))}

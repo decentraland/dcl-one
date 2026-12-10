@@ -12,13 +12,30 @@ export type WalletNetworkDisplay = {
   accent: boolean
 }
 
-export function WalletsPanel({ label, children }: { label: string; children: ReactNode }) {
+/**
+ * The wallets' section. With `announcement` (an empty string included), the panel keeps a polite live region, visually
+ * hidden, that says each new text: a change is announced even when what changed (a notice) came and went with it.
+ */
+export function WalletsPanel({
+  label,
+  announcement,
+  children
+}: {
+  label: string
+  announcement?: string
+  children: ReactNode
+}) {
   const titleId = useId()
   return (
     <section className={styles.panel} aria-labelledby={titleId}>
       <h2 id={titleId} className={styles.srOnly}>
         {label}
       </h2>
+      {announcement === undefined ? null : (
+        <p className={styles.srOnly} aria-live="polite">
+          {announcement}
+        </p>
+      )}
       {children}
     </section>
   )

@@ -33,13 +33,15 @@ function useNoindex(): void {
  */
 export default function Event() {
   useNoindex();
-  const { data: campaign, error, refetch } = useActiveCampaign();
+  const { data: campaign, error, isFetching, refetch } = useActiveCampaign();
   const locale = useCampaignLocale();
   const single = useCampaignItems(campaign);
   const contracts = useMemo(() => campaignContracts(campaign), [campaign]);
 
-  if (campaign === null) return <Navigate to={`${SHOP_BASE}/items`} replace />;
-  if (campaign === undefined && error) {
+  // Only a "none" read now sends the visitor away: a stale one (what a server that could not read the campaign leaves
+  // the other pages, or an earlier visit) is read again first.
+  if (campaign === null && !isFetching && !error) return <Navigate to={`${SHOP_BASE}/items`} replace />;
+  if (campaign == null && error) {
     return (
       <div className="shop-page__error" role="alert" data-testid="event-error">
         <p>{t("event.loadError")}</p>
@@ -49,7 +51,7 @@ export default function Event() {
       </div>
     );
   }
-  if (campaign === undefined) {
+  if (campaign == null) {
     return (
       <div className="page-loading" aria-busy="true" data-testid="event-loading" style={{ display: "grid", placeItems: "center", minHeight: "60vh" }}>
         <span style={{ marginTop: 14, display: "inline-flex" }}>

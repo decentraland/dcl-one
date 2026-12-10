@@ -4,9 +4,9 @@
 
 import { useEffect } from "react";
 import { preload } from "react-dom";
-import { Link } from "react-router";
+import { Link, useHref, useLinkClickHandler } from "react-router";
 
-import { Button, ShopIndexNotice as IndexNotice, useShopQuery } from "@dcl/one-ui";
+import { Button, CreditsButton, ShopIndexNotice as IndexNotice, useShopQuery } from "@dcl/one-ui";
 import { SHOP_BASE } from "@shop/route-aliases";
 import heroDesktop from "../frames/assets/hero-credits-outfits.webp?url";
 import heroMobile from "../frames/assets/hero-credits-mobile.webp?url";
@@ -54,6 +54,8 @@ function useHomeTitle() {
 
 function DefaultHero() {
   const iap = isIapMode();
+  const creditsHref = useHref(`${SHOP_BASE}/credits`);
+  const openCredits = useLinkClickHandler<HTMLAnchorElement>(`${SHOP_BASE}/credits`);
   preload(heroDesktop, { as: "image", fetchPriority: "high", media: "(min-width: 769px)" });
   preload(heroMobile, { as: "image", fetchPriority: "high", media: "(max-width: 768px)" });
   return (
@@ -61,9 +63,7 @@ function DefaultHero() {
       <div className="shop-overview__hero-inner">
         <h1 data-testid="hero-title">{t("overview.heroTitle")}</h1>
         {iap ? null : (
-          <Link className="shop-overview__cta" to={`${SHOP_BASE}/credits`} data-testid="hero-credits-cta">
-            {t("overview.heroCta")}
-          </Link>
+          <CreditsButton href={creditsHref} onClick={openCredits} label={t("overview.heroCta")} data-testid="hero-credits-cta" />
         )}
       </div>
     </section>

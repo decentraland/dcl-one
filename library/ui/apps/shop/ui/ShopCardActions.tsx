@@ -1,5 +1,5 @@
 // A Shop card's actions, shown on hover in place of its price row: trying it on (TAKE OFF or STOP while
-// it is on), then BUY when it is bought in-world, else VIEW on the web Shop.
+// it is on), then BUY when it is bought in-world, else VIEW on the web Shop. A LAND card's: JUMP IN, then BUY.
 
 import externalIcon from '../assets/external.svg'
 import { pressedWith, type PressedWith } from './pressedWith'
@@ -39,6 +39,23 @@ export function ShopCardActions({
           </Button>
         )
       )}
+    </>
+  )
+}
+
+/** A LAND card's: JUMP IN to its parcel (absent without one to go to), then BUY on the web Shop (VIEW when it isn't on sale). */
+export function ShopLandActions({ onJumpIn, onBuy, onSale }: { onJumpIn?: () => void; onBuy: () => void; onSale: boolean }): React.JSX.Element {
+  return (
+    <>
+      {onJumpIn != null && (
+        <Button appearance="hud" variant="secondary" size="card" className={styles.action} onClick={onJumpIn}>
+          JUMP IN
+        </Button>
+      )}
+      <Button appearance="hud" variant={onSale ? 'primary' : 'secondary'} size="card" className={styles.action} onClick={onBuy}>
+        {onSale ? 'BUY' : 'VIEW'}
+        {!onSale && <MaskIcon src={externalIcon} size={20} />}
+      </Button>
     </>
   )
 }

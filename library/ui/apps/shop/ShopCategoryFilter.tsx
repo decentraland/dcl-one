@@ -1,8 +1,9 @@
-import { Fragment, useId, type ComponentType, type ReactNode } from 'react'
+import { useId, type ComponentType, type ReactNode } from 'react'
 import { t } from '../../../shop/discovery/intl'
 import { CATEGORIES, type Sub } from '../../../shop/discovery/lib/categories'
 import { RARITIES, rarityColor, rarityLabel } from '../../../shop/discovery/lib/rarity'
 import { MaskIcon } from '../../components/MaskIcon/MaskIcon'
+import { FilterSection, ShopFilters } from '../../components/ShopFilters/ShopFilters'
 import type { ShopCardLinkProps } from '../../components/ShopCard/ShopCard'
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
 import wearablesIcon from './assets/names/web/filter-wearables.svg'
@@ -182,7 +183,11 @@ function FilterSectionGroup({
           {icon}
           {label}
         </span>
-        <Icon name="chevron-down" size={16} className={styles.category_chev} />
+        <Icon
+          name="chevron-down"
+          size={16}
+          className={open ? [styles.category_chev, styles.category_chev__open].join(' ') : styles.category_chev}
+        />
       </button>
       <div id={id} className={styles.filter_collapse} data-open={open || undefined} inert={!open || undefined}>
         <div className={styles.filter_inner}>
@@ -198,7 +203,6 @@ export function ShopFilterSection({
   open,
   onToggle,
   summary,
-  desktopStatic,
   testId,
   variant = 'default',
   divider = false,
@@ -208,25 +212,38 @@ export function ShopFilterSection({
   open: boolean
   onToggle: () => void
   summary?: string
-  desktopStatic?: boolean
   testId?: string
-  /**
-   * `filterSection` is the design system's filter-section (the 291px filters column): a body/sm-strong header with
-   * space/8 by space/12 insets at radius/sm and a 16px chevron that points down open or closed, space/8 over its
-   * content, space/8 above and below. `default` is the catalogue's.
-   */
-  variant?: 'default' | 'filterSection'
-  /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
-  divider?: boolean
   children: ReactNode
-}) {
+} & (
+  | {
+      /** `default` is the catalogue's own section, with no divider. */
+      variant?: 'default'
+      divider?: never
+    }
+  | {
+      /** The design system's filter-section, the shared FilterSection. */
+      variant: 'filterSection'
+      /** Ends the section with the filter-section's divider (Transparencies/White 20), as shop-filters draws each one. */
+      divider?: boolean
+    }
+)) {
   const id = useId()
-  const section = (
-    <section
-      className={styles.filter_section}
-      data-static={desktopStatic || undefined}
-      data-variant={variant === 'filterSection' ? variant : undefined}
-    >
+  if (variant === 'filterSection') {
+    return (
+      <FilterSection
+        title={title}
+        open={open}
+        onToggle={onToggle}
+        summary={summary}
+        divider={divider}
+        testId={testId}
+      >
+        {children}
+      </FilterSection>
+    )
+  }
+  return (
+    <section className={styles.filter_section}>
       <button
         type="button"
         className={styles.filter_head}
@@ -238,7 +255,7 @@ export function ShopFilterSection({
         <span className={styles.filter_title}>{title}</span>
         <Icon
           name="chevron-down"
-          size={variant === 'filterSection' ? 16 : 24}
+          size={24}
           className={
             open
               ? [styles.category_chev, styles.category_chev__open].join(' ')
@@ -249,21 +266,13 @@ export function ShopFilterSection({
       {!open && summary ? <p className={styles.filter_summary}>{summary}</p> : null}
       <div
         id={id}
-        inert={(!open && !desktopStatic) || undefined}
+        inert={!open || undefined}
         className={styles.filter_collapse}
         data-open={open || undefined}
       >
         <div className={styles.filter_inner}>{children}</div>
       </div>
     </section>
-  )
-  return divider ? (
-    <Fragment>
-      {section}
-      <hr className={styles.filter_divider} />
-    </Fragment>
-  ) : (
-    section
   )
 }
 
@@ -313,11 +322,7 @@ export function ShopCategoryLandsIcon() {
 }
 /** A filters column laid out as the design's shop-filters: its sections stacked, each closed by its divider. */
 export function ShopFilterSidebar({ children, testId }: { children: ReactNode; testId?: string }) {
-  return (
-    <div data-testid={testId} className={styles.filters} data-layout="shop-filters">
-      {children}
-    </div>
-  )
+  return <ShopFilters data-testid={testId}>{children}</ShopFilters>
 }
 /** A bold/menu-item row after ShopCategoryFilter's categories: a 20px icon and its label, pressed while shown. */
 export function ShopCategoryButton({

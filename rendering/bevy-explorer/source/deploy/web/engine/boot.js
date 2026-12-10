@@ -381,6 +381,11 @@ const forwardKeyToEngine = (e) => {
     keptByField.delete(e.code) // a fresh press: its keyup was lost
   }
   if (e.code === 'Tab') return
+  // F11 is the page's own key (fullscreen, below), never an engine binding: the clone would bubble back
+  // to window and request fullscreen a second time (or exit it, where the browser already reports the
+  // change). The same test as the handler's, so a remapped key that reports only `key` is kept off the
+  // engine too
+  if (e.code === 'F11' || e.key === 'F11') return
   // Space/Enter press a focused control (the HUD's or the scene editor's), not Jump
   if (e.type === 'keydown' && ACTIVATION_KEYS.has(e.code) && t instanceof Element && t.closest(CONTROLS)) {
     pressedControl.add(e.code)
@@ -459,15 +464,16 @@ window.set_url_params = (optionsJson) => {
   }
 }
 
-// ---- F11 fullscreen (ported from the old page) ---------------------------------------------------
+// ---- F11 fullscreen -----------------------------------------------------------------------------
+// The page goes fullscreen, not the canvas: the HUD is DOM beside the canvas (EngineHost), and a
+// fullscreen element shows only itself and what it holds, so a fullscreen canvas hid every panel.
 window.addEventListener('keydown', (event) => {
   if (event.key === 'F11' || event.code === 'F11') {
     event.preventDefault()
-    const canvas = document.getElementById('mygame-canvas')
-    if (canvas) {
-      if (!document.fullscreenElement) canvas.requestFullscreen?.()
-      else document.exitFullscreen?.()
-    }
+    // a refusal (an embedder without allow="fullscreen", a pending request, a user setting) is not an
+    // engine error: the unhandledrejection listener above would record it as one
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.()?.catch(() => {})
+    else document.exitFullscreen?.()?.catch(() => {})
   }
 })
 

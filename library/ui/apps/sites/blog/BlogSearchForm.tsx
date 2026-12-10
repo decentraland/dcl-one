@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import { GeneralSearch } from '../../../foundations/icons/general'
 import { BlogForm, BlogLink } from './BlogRouting'
-import { BlogSearchResult } from './BlogSearchResult'
+import { ResultsBlogEntry } from '../../../components/ResultsBlogEntry/ResultsBlogEntry'
 import {
   BLOG_QUERY_MAX,
   BLOG_QUERY_MIN,
@@ -191,7 +191,7 @@ export function BlogSearchForm({ variant, query, preview }: BlogSearchFormProps)
             {open &&
               posts.map((post, index) => (
                 <BlogLink
-                  className={styles.option}
+                  className={`${styles.option} ${styles.entry}`}
                   href={post.href}
                   key={post.slug}
                   role="option"
@@ -201,7 +201,14 @@ export function BlogSearchForm({ variant, query, preview }: BlogSearchFormProps)
                   onMouseDown={keepInputFocus}
                   onClick={close}
                 >
-                  <BlogSearchResult post={post} query={current} />
+                  <ResultsBlogEntry
+                    product="web"
+                    title={post.title}
+                    summary={post.description}
+                    term={current}
+                    image={post.image?.url}
+                    active={active === index}
+                  />
                 </BlogLink>
               ))}
             {open && more && (

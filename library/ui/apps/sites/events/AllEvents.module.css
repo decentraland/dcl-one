@@ -121,10 +121,52 @@
   min-width: 0;
 }
 
+/* The thumb runs between the column's 24px corners, so it never crosses the rounded edge. A column too short for
+   that keeps a 48px track, room for the 40px thumb to move. */
 .columnThumb {
-  top: var(--dcl-space-8);
+  top: clamp(0px, calc(50% - 24px), var(--dcl-space-24));
   right: var(--dcl-space-4);
-  bottom: var(--dcl-space-8);
+  bottom: clamp(0px, calc(50% - 24px), var(--dcl-space-24));
+}
+
+/* Days and list cards are keyed: a page turn or a change in the column count mounts new ones, which fade in over
+   200ms (= HUD --dur-pop, on --ease-outcubic), sliding from the side the visitor paged to. */
+@media (prefers-reduced-motion: no-preference) {
+  .dayColumn,
+  .dateLabel,
+  .list > li {
+    animation: dayEnter 200ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
+  }
+  [data-direction='next'] > .dayColumn,
+  [data-direction='next'] > .dateLabel,
+  .list[data-direction='next'] > li {
+    animation-name: dayEnterFromEnd;
+  }
+  [data-direction='previous'] > .dayColumn,
+  [data-direction='previous'] > .dateLabel,
+  .list[data-direction='previous'] > li {
+    animation-name: dayEnterFromStart;
+  }
+}
+
+@keyframes dayEnter {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dayEnterFromEnd {
+  from {
+    opacity: 0;
+    transform: translateX(var(--dcl-space-16));
+  }
+}
+
+@keyframes dayEnterFromStart {
+  from {
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--dcl-space-16)));
+  }
 }
 
 .column {

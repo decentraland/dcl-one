@@ -4,6 +4,7 @@
 // apps/bevy-explorer/src/play/host.ts), so the shared HUD code stays one copy.
 import type { LoginDriver } from './engine/driver'
 import type { LaunchOptions } from './lib/webParams'
+import type { PendingRealmTrust } from './lib/trustedRealm'
 
 /** A parameter an entry url may carry, as the entry-params dialog lists it. */
 export interface AcceptedParam {
@@ -164,6 +165,11 @@ export interface HudHost {
   /** The entry url's params that point at infrastructure this host does not trust, shown before
    *  anything boots. */
   untrustedLaunchParams(options: { native: boolean }): UntrustedParam[]
+  /** The entry url's start-up realm, when it is not one this deployment or Decentraland runs as far
+   *  as the page can tell without asking (lib/trustedRealm.ts): the gate's row for it and the
+   *  catalyst server list's answer, which the gate waits for. Null when the realm raises no
+   *  question. On native, only for a realm the engine held the world over. */
+  untrustedLaunchRealm(options: { native: boolean }): PendingRealmTrust | null
   /** The entry url's params nothing reads, besides `hostParams` the page acts on. */
   unrecognisedEntryParams(q: URLSearchParams, hostParams?: string[]): string[]
   /** Params this host's page acts on beyond the shared ones (react-web's benchmark switches, where

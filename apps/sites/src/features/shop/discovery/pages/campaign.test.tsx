@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SitesLocaleContext } from "@dcl/one-ui";
 import { resetIapModeCache } from "@dcl/one-ui/apps/shop/iap";
+import { CAMPAIGN_KEYS } from "@shop/discovery/campaign";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import { campaignFixture, catalogClient, ShopHarness, type CatalogAnswers } from "../fixtures";
 import Event from "./Event";
@@ -30,10 +31,10 @@ function Where() {
   return <output data-testid="where">{pathname}</output>;
 }
 
-function mount(page: ReactElement, entry: string, overrides: CatalogAnswers, locale?: "en" | "es") {
+function mount(page: ReactElement, entry: string, overrides: CatalogAnswers, locale?: "en" | "es", primed?: [readonly unknown[], unknown, number][]) {
   const client = catalogClient("ok", overrides);
   const tree = (
-    <ShopHarness path="/shop/*" entry={entry} client={client}>
+    <ShopHarness path="/shop/*" entry={entry} client={client} primed={primed}>
       <>
         {page}
         <Where />
@@ -152,6 +153,19 @@ describe("the campaign page", () => {
 
   it("sends the visitor to the collectibles when shop-api answers that no campaign runs", async () => {
     mount(<Event />, "/shop/event", { "/v1/campaigns/active": { ok: true, data: null } });
+    await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/items"));
+  });
+
+  it("reads a stale \"none\" again before sending the visitor away, and stays for the campaign it finds", async () => {
+    // What a server that could not read the campaign primes the other pages with, kept from an earlier visit.
+    mount(<Event />, "/shop/event", active(), undefined, [[CAMPAIGN_KEYS.active, null, 0]]);
+    await bannerNamed("JollyDays: get your backpack ready");
+    expect(screen.getByTestId("where")).toHaveTextContent("/shop/event");
+  });
+
+  it("sends the visitor away once a stale \"none\" is read again as none", async () => {
+    mount(<Event />, "/shop/event", { "/v1/campaigns/active": { ok: true, data: null } }, undefined, [[CAMPAIGN_KEYS.active, null, 0]]);
+    expect(screen.getByTestId("event-loading")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/shop/items"));
   });
 
