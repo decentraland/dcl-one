@@ -474,7 +474,7 @@ impl CrdtEngine {
             let base_deleted = seen_deleted
                 .get(&num)
                 .copied()
-                .or_else(|| self.removed_generation(num));
+                .max(self.removed_generation(num));
             let next_live = base_deleted.map_or(0, |r| r.saturating_add(1));
             if generation > next_live.saturating_add(MAX_CLIENT_GENERATION_LEAD) {
                 continue;
@@ -1350,5 +1350,21 @@ mod tests {
             e.filter_client_generations(vec![edge.clone(), past]),
             vec![edge]
         );
+    }
+
+    #[test]
+    fn a_stale_delete_does_not_lower_the_generation_baseline() {
+        let mut e = CrdtEngine::new();
+        let n = 1100u16;
+        e.apply(&CrdtMessage::DeleteEntity {
+            entity: pack_entity(n, 300),
+        });
+        let batch = vec![
+            CrdtMessage::DeleteEntity {
+                entity: pack_entity(n, 5),
+            },
+            put(pack_entity(n, 301), 1, 1, b"a"),
+        ];
+        assert_eq!(e.filter_client_generations(batch.clone()), batch);
     }
 }

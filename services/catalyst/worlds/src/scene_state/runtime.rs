@@ -225,17 +225,20 @@ impl AuthorityGuard<'_> {
     /// Two rules:
     /// 1. the target entity must be writable by the author (range + floor);
     /// 2. for `DclTransformAndParent`, the *parent* named inside the payload
-    ///    must not be an entity owned by a different client. Authority is over
+    ///    must not be an entity owned by a different client; for a client
+    ///    author with `client_band_start` set, nor any entity in the client
+    ///    band outside its own range, held or not. Authority is over
     ///    component cells, and the scene graph lives inside a payload the
     ///    engine otherwise never parses -- without (2) an in-range write on your
     ///    own entity can graft it onto a neighbour's.
     ///
     /// TODO(owner-decision): (2) is the fail-closed reading of "authority
-    /// covers the scene graph". It rejects cross-client parenting outright;
-    /// parenting to ROOT, to any renderer-local entity, to the server band and
-    /// within your own range all stay legal. If a game mode genuinely needs
-    /// client-to-client parenting (hand-off / carry mechanics), that wants an
-    /// explicit transfer op rather than re-opening this.
+    /// covers the scene graph". It rejects parenting into another client's
+    /// slot, occupied or not; parenting to ROOT, to any renderer-local entity,
+    /// to the server band and within your own range all stay legal. If a game
+    /// mode genuinely needs client-to-client parenting (hand-off / carry
+    /// mechanics), that wants an explicit transfer op rather than re-opening
+    /// this.
     pub fn admits(&self, msg: &CrdtMessage) -> bool {
         if !self.authority.may_write(self.floor, msg.entity()) {
             return false;
