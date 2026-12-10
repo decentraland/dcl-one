@@ -16403,7 +16403,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.module.css",
-      "sha256": "6936dd377cbc8287da0280ef12d68b49fb1b7e004a46b7aadd74c02a86b7059a"
+      "sha256": "a9bbbc5607759eda8b0a621e53782099ef04acd3c3ee611095964a03f4e708d6"
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
@@ -16427,7 +16427,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
-      "sha256": "0d542df1d9e92bd1ac4e407ab69aeef06fb4e4f8d4b798b8adf858a3107dfb68"
+      "sha256": "21e484e2b05da48d4751c0a9c1fbe716fab70aec25cccded0379a6c54c8fc32f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/EmojiButton.module.css",
@@ -17499,7 +17499,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "efb68a9e632a2e19826d2ee1cb54594e7a9193957a6c019e922f2b3015f3c53f"
+      "sha256": "34685a702efac505a96569ffca6300634b121e51cda3baa438648368e5416d6f"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18139,7 +18139,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.render.test.tsx",
-      "sha256": "17ec2199f0c856896fffb023b285f40e56efe95de0953194b71acfc4f70b7420"
+      "sha256": "dbe2b8199981a0918acfde32b15e5392c7e3c15ed59b3e7cfbaca2cd9419a5b2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/dm.test.tsx",
@@ -31035,6 +31035,21 @@
     {
       "from": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
+      "to": "library/ui/apps/hud/assets/chat/arrow-left.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
+      "to": "library/ui/apps/hud/assets/chat/arrow-left.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
+      "to": "library/ui/apps/hud/assets/chat/arrow-left.png",
       "kind": "test:runtime"
     },
     {

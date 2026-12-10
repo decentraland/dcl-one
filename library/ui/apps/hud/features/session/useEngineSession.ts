@@ -5747,11 +5747,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         (/(auto|scroll)/.test(s.overflowX) && el.scrollWidth > el.clientWidth)
       )
     }
+    // A control that lies over a scrollable element without being inside it (the chat rail's
+    // scroll arrows) names that element's id in `data-scrolls`, and stands for it.
+    const scrolledBy = (el: Element): Element | null => {
+      const id = el.getAttribute('data-scrolls')
+      const named = id == null ? null : document.getElementById(id)
+      return named != null && scrollable(named) ? named : null
+    }
     // from the composed path: inside a shadow root (the scene editor's UI) e.target is its host
     const findScrollable = (t: EventTarget | undefined): Element | null => {
       let el = t instanceof Element ? t : null
       while (el != null && el !== document.body) {
         if (scrollable(el)) return el
+        const named = scrolledBy(el)
+        if (named != null) return named
         const root = el.parentElement == null ? el.getRootNode() : null
         el = root instanceof ShadowRoot ? root.host : el.parentElement
       }
