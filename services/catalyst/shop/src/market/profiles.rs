@@ -671,6 +671,7 @@ pub(super) async fn active_entities(
     )
     .await
     .map_err(|e| {
+        crate::db::read_scope::observe(&e);
         tracing::error!(error = %e, "lambdas: active entities query failed");
     })?;
     Ok(docs.iter().filter_map(|d| d.to_value()).collect())

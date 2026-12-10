@@ -8,6 +8,7 @@ pub(super) fn imposters_bake_settings(config: &Config) -> explore::imposters::Ra
     let non_empty = Config::non_empty;
     explore::imposters::RawBakeSettings {
         enabled: config.imposters.bvimposters_bake_enabled,
+        confine: generator_confinement(config),
         wrapper: non_empty(&config.imposters.bvimposters_bake_wrapper),
         impost_bin: non_empty(&config.imposters.bvimposters_impost_bin),
         impost_server: non_empty(&config.imposters.bvimposters_impost_server),
@@ -57,6 +58,11 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         stripe_webhook_secret: non_empty(&config.shop.stripe_webhook_secret),
         stripe_api_base: config.shop.stripe_api_base.clone(),
         credits_currency: config.shop.credits_currency.clone(),
+        new_account_card_age_days: config.shop.new_account_card_age_days,
+        new_account_card_daily_limit_usd_cents: config.shop.new_account_card_daily_limit_usd_cents,
+        new_account_card_weekly_limit_usd_cents: config
+            .shop
+            .new_account_card_weekly_limit_usd_cents,
         marketplace_markup_bps: config.shop.marketplace_markup_bps,
         mana_price_max_staleness_secs: {
             if let Some(warning) = config.price_staleness_warning() {
@@ -96,6 +102,7 @@ pub(super) fn credits_settings(config: &Config) -> anyhow::Result<shop::credits:
         usage_replay_from_block: config.shop.credits_usage_replay_from_block,
         usage_stop_block: config.shop.credits_usage_stop_block,
         credit_ttl_seconds: config.shop.credits_ttl_seconds,
+        credit_publication_ttl_seconds: config.shop.credits_publication_ttl_seconds,
         credit_cap_headroom_pct: config.shop.credits_cap_headroom_pct,
         credit_buffer_bps: config.shop.credits_oracle_buffer_bps,
         credits_revoker_key: non_empty(&config.shop.credits_revoker_key),
@@ -162,7 +169,7 @@ pub(super) fn builder_settings(config: &Config) -> anyhow::Result<builder::Setti
     builder::Settings::parse(builder::RawSettings {
         eth_network: Some(config.node.eth_network.clone()),
         writes_enabled: config.create.create_writes_enabled,
-        polygon_rpc_url: config.create.builder_polygon_rpc_url.clone(),
+        polygon_rpc_url: Config::non_empty(&config.economy.rpc_endpoint_polygon),
         admin_addresses: config.create.builder_admin_addresses.clone(),
         admin_token: config.create.catalyrst_builder_admin_token.clone(),
         newsletter_service_url: config.create.newsletter_service_url.clone(),
@@ -247,10 +254,155 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
     }
 }
 
+/// Storage roots a generator must never share its write filesystem with.
+pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::PathBuf>> {
+    if config.node.generator_confinement != "strict" {
+        return None;
+    }
+    let storage = &config.node.storage;
+    let mut paths = vec![
+        std::path::PathBuf::from(&storage.storage_root_folder),
+        std::path::PathBuf::from(&config.social.profile_images_cache_dir),
+    ];
+    // The local bundle and imposter stores exist only without their shared roots.
+    if config.explore.asset_bundles_dir.is_none() {
+        paths.push(std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir));
+    }
+    // The JPEG cache can have its own mount, even with shared bundles.
+    let tiles = config
+        .ab_cdn
+        .satellite_maps_upstream_url
+        .trim()
+        .trim_end_matches('/');
+    if config.ab_cdn.ab_cdn_enabled && !tiles.is_empty() {
+        paths.push(
+            std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir).join("satellite-maps"),
+        );
+    }
+    if config.imposters.imposters_dir.is_none() {
+        paths.push(std::path::PathBuf::from(
+            &config.imposters.bvimposters_store_root,
+        ));
+    }
+    paths.extend(
+        [
+            storage.storage_content_dir.clone(),
+            storage.storage_item_files_dir.clone(),
+            storage.storage_report_evidence_dir.clone(),
+            storage.storage_scratch_dir.clone(),
+            config.content.upload_spool_folder.clone(),
+            config
+                .social
+                .badges_assets_dir
+                .as_ref()
+                .map(std::path::PathBuf::from),
+            config.explore.asset_bundles_dir.clone(),
+            config.imposters.imposters_dir.clone(),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    Some(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{builder_settings, comms_settings};
     use crate::config::Config;
+
+    #[test]
+    fn strict_generators_protect_independent_storage_bindings() {
+        let config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("GENERATOR_CONFINEMENT", "strict"),
+            ("STORAGE_CONTENT_DIR", "/mnt/content"),
+            ("STORAGE_ITEM_FILES_DIR", "/mnt/items"),
+            ("STORAGE_REPORT_EVIDENCE_DIR", "/mnt/evidence"),
+            ("STORAGE_SCRATCH_DIR", "/mnt/uploads"),
+            ("UPLOAD_SPOOL_FOLDER", "/mnt/spool"),
+        ])
+        .unwrap();
+        let paths = super::generator_confinement(&config).unwrap();
+        for expected in [
+            "/mnt/content",
+            "/mnt/items",
+            "/mnt/evidence",
+            "/mnt/uploads",
+            "/mnt/spool",
+        ] {
+            assert!(
+                paths.iter().any(|p| p == std::path::Path::new(expected)),
+                "{expected}"
+            );
+        }
+        let mut off = config;
+        off.node.generator_confinement = "off".into();
+        assert!(super::generator_confinement(&off).is_none());
+    }
+
+    #[test]
+    fn strict_generators_skip_local_stores_the_shared_roots_replace() {
+        let base = [
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("GENERATOR_CONFINEMENT", "strict"),
+            ("AB_CDN_CACHE_DIR", "/local/ab-cdn"),
+            ("BVIMPOSTERS_STORE_ROOT", "/local/imposters"),
+        ];
+        let local = Config::parse_env_for_tests(base).unwrap();
+        let paths = super::generator_confinement(&local).unwrap();
+        for kept in ["/local/ab-cdn", "/local/imposters"] {
+            assert!(
+                paths.iter().any(|p| p == std::path::Path::new(kept)),
+                "{kept}"
+            );
+        }
+        let shared = Config::parse_env_for_tests(base.into_iter().chain([
+            ("ASSET_BUNDLES_DIR", "/shared/asset-bundles"),
+            ("IMPOSTERS_DIR", "/shared/imposters"),
+        ]))
+        .unwrap();
+        let paths = super::generator_confinement(&shared).unwrap();
+        for gone in ["/local/ab-cdn", "/local/imposters"] {
+            assert!(
+                !paths.iter().any(|p| p == std::path::Path::new(gone)),
+                "{gone}"
+            );
+        }
+        for kept in ["/shared/asset-bundles", "/shared/imposters"] {
+            assert!(
+                paths.iter().any(|p| p == std::path::Path::new(kept)),
+                "{kept}"
+            );
+        }
+    }
+
+    #[test]
+    fn strict_generators_protect_the_tile_cache_with_shared_bundles() {
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("GENERATOR_CONFINEMENT", "strict"),
+            (
+                "SATELLITE_MAPS_UPSTREAM_URL",
+                "https://example.org/SatelliteMaps",
+            ),
+        ])
+        .unwrap();
+        let root = std::env::temp_dir();
+        config.explore.asset_bundles_dir = Some(root.join("published"));
+        config.explore.ab_cdn_cache_dir = root.join("local").display().to_string();
+        let tiles = root.join("local/satellite-maps");
+        let protected = |config: &Config| {
+            super::generator_confinement(config)
+                .unwrap()
+                .contains(&tiles)
+        };
+        assert!(protected(&config));
+        config.ab_cdn.ab_cdn_enabled = false;
+        assert!(!protected(&config));
+        config.ab_cdn.ab_cdn_enabled = true;
+        config.ab_cdn.satellite_maps_upstream_url = "  ".into();
+        assert!(!protected(&config));
+    }
 
     #[test]
     fn cleanup_standby_requires_leases_livekit_and_nats() {

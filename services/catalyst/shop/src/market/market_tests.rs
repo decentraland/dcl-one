@@ -1731,6 +1731,44 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         body["data"][1]["tradeId"].as_str(),
         Some(resale_id.as_str())
     );
+    // The item filter reads the order's Polygon token range: token 5 is
+    // copy 5 of item 0. The route takes the network from the request or
+    // from the collection of `contractAddress`.
+    for (query, listed) in [
+        ("itemId=0", true),
+        ("itemId=0&network=MATIC", true),
+        ("itemId=0&network=ETHEREUM", false),
+        ("itemId=1", false),
+        ("itemId=1&network=MATIC", false),
+    ] {
+        let (status, body) = get(
+            app(),
+            &format!("/v1/orders?contractAddress={c_nft}&{query}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        let found = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|order| order["id"] == "legacy-order-1");
+        assert_eq!(found, listed, "{query}: {body}");
+    }
+    // A composite item with no contract address names no network: the
+    // legacy leg takes the network of the item's collection.
+    for (item, listed) in [(0, true), (1, false)] {
+        for sort in ["", "&sortBy=issued_id_asc&first=1"] {
+            let (status, body) =
+                get(app(), &format!("/v1/orders?itemId={c_nft}-{item}{sort}")).await;
+            assert_eq!(status, StatusCode::OK, "{item}{sort}: {body}");
+            let found = body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|order| order["id"] == "legacy-order-1");
+            assert_eq!(found, listed, "{item}{sort}: {body}");
+        }
+    }
     // `/v1/nfts` gives a token with no legacy order its open v3 listing,
     // but only one its current owner signed.
     let resold_token = format!(

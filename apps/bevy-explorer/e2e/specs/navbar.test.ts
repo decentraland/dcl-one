@@ -14,13 +14,14 @@
 //   so the expectation is the rail's fixed set of buttons. Unity's Events, Places, Communities,
 //   Gallery, Settings and profile entries are rows of the panels the rail's Discover, Me, Camera and
 //   System buttons open; each panel is opened and its rows read. Presence only: Portable
-//   experiences shows only while one is listed, and Create (a System row) in editor builds only,
-//   so neither is required nor forbidden. Unity logs that Map is absent from the rail by design;
+//   experiences shows only while one is listed, and Create (a rail button) only where the build
+//   offers the scene editor, so neither is required nor forbidden. Unity logs that Map is absent from the rail by design;
 //   here Map is a rail button, which shows and hides the minimap. "Exactly these buttons" is not
 //   checked: a list cannot be scoped to the rail's `navigation` landmark.
-// - TestOpenAndCloseNotificationsPanel reads the panel title ("NOTIFICATIONS"); the title is a
-//   span with no role, so it cannot be read. The panel is recognised by its `Close notifications`
-//   button, and the bell reports `aria-pressed` while it is open.
+// - TestOpenAndCloseNotificationsPanel reads the panel title ("NOTIFICATIONS"). The title is a
+//   level-2 heading named "Notifications", but the bell, the heading and the panel's scrolling
+//   region share that name, so the panel is recognised by its `Close notifications` button, and the
+//   bell reports `aria-pressed` while it is open.
 // - TestOpenHelpMenu expects Mouse and Key Controls, FAQ, Contact Support and Discord. The System
 //   panel has FAQ, Report Bug, Contact Support and Discord under its Settings and Mouse / Key
 //   Controls rows. The help rows are read, not pressed: each opens a browser tab.

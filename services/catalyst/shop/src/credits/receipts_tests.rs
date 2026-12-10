@@ -1047,6 +1047,11 @@ async fn refusing_stripe() -> String {
 #[tokio::test]
 async fn an_echoed_recipient_reaches_no_log_row_or_response() {
     let logs = Logs::default();
+    // With one live dispatcher, tracing caches first-use interest from the
+    // calling thread. Keep a second alive so a concurrent test registering a
+    // callsite without our thread-local subscriber cannot disable it, which
+    // would let the absence checks below pass on lines never captured.
+    let _other_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
     let _guard = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_writer(logs.clone())

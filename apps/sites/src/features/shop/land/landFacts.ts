@@ -26,9 +26,11 @@ export function landFootprint(tiles: Tiles | null, parcels: readonly Coord[], es
  * null when none is under `PROXIMITY_MAX_DISTANCE`: the reach and cut-off of `proximity.ts`, which the rent page reads.
  */
 export function nearestPlaza(tiles: Tiles, parcels: readonly Coord[]): { name: string | null; distance: number } | null {
+  // a plaza token's own tiles are not a plaza next to it
+  const own = new Set(parcels.map((p) => coordsId(p.x, p.y)));
   let best: { tile: LandTile; d: number } | null = null;
   for (const tile of Object.values(tiles)) {
-    if (tile.kind !== "plaza") continue;
+    if (tile.kind !== "plaza" || own.has(tile.id)) continue;
     for (const p of parcels) {
       const d = manhattan(p, tile) - 1;
       if (d < PROXIMITY_MAX_DISTANCE && (!best || d < best.d)) best = { tile, d: Math.max(0, d) };
@@ -45,12 +47,17 @@ const SIDES: readonly [Side, number, number][] = [
   ["West", -1, 0],
 ];
 
-/** The sides on which a road touches the LAND: any parcel with a road tile right next to it on that side. */
+/**
+ * The sides on which a road touches the LAND: any parcel with a road tile right next to it on that side, other than
+ * the LAND's own tiles (a road token is not next to itself).
+ */
 export function roadSides(tiles: Tiles, parcels: readonly Coord[]): Side[] {
+  const own = new Set(parcels.map((p) => coordsId(p.x, p.y)));
   const sides = new Set<Side>();
   for (const p of parcels) {
     for (const [side, dx, dy] of SIDES) {
-      if (tiles[`${p.x + dx},${p.y + dy}`]?.kind === "road") sides.add(side);
+      const id = coordsId(p.x + dx, p.y + dy);
+      if (!own.has(id) && tiles[id]?.kind === "road") sides.add(side);
     }
   }
   return SIDES.map(([side]) => side).filter((side) => sides.has(side));
