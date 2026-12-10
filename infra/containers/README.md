@@ -128,7 +128,8 @@ are external. Explorer images: pipeline.
   `PROFILE_IMAGES_RENDER_ENABLED`: a reader waits 25 s at most, and deployments stop queuing jobs once no
   worker was seen for seven days. `tooling/profile-images-smoke.py` runs `serve` and this image that way,
   on one PostgreSQL and one blob volume, and draws two real profiles through `serve`'s route: one queued by
-  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`).
+  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`; the label
+  `profile-images-image-arm64` runs that check without the benchmark).
   With `PROFILE_IMAGES_ORIGIN_URL` set (the mirror posture's), the worker draws only the profiles deployed
   on its node: it asks the peers sync takes profiles from for each entity first and leaves the ones they hold to
   the origin, so it needs to reach those peers too, and to see sync's settings as `serve` sees them:
