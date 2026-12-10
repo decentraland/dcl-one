@@ -27,8 +27,9 @@ const SCROLL_EXIT = 4
 // scrolled, so one unmounting during a route change doesn't clear it under the other.
 let scrolledCount = 0
 
-function useScrolledMark(target: { current: HTMLElement | null }): void {
+export function useScrolledMark(target: { current: HTMLElement | null }, enabled = true): void {
   useEffect(() => {
+    if (!enabled) return
     let on = false
     const apply = (next: boolean) => {
       on = next
@@ -46,5 +47,5 @@ function useScrolledMark(target: { current: HTMLElement | null }): void {
       window.removeEventListener('scroll', onScroll)
       if (on) apply(false)
     }
-  }, [target])
+  }, [target, enabled])
 }

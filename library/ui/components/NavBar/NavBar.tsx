@@ -1180,6 +1180,16 @@ export function NavBar({
             onClose={requestDrawerExit}
             onDesktop={closeDrawerOnDesktop}
           >
+            {(account && balances) || hasSlot(balanceAction) ? (
+              <div className={styles.drawerBalances}>
+                {account && balances ? (
+                  <Balances balances={balances} labels={labels} format={format} />
+                ) : null}
+                {hasSlot(balanceAction) ? (
+                  <div className={styles.compositionControl}>{balanceAction}</div>
+                ) : null}
+              </div>
+            ) : null}
             <ul className={styles.drawerSections}>
               {(mobileSections ?? sections).map((section, index) => (
                 <li
@@ -1220,16 +1230,8 @@ export function NavBar({
             {hasSlot(secondaryNavigation) ? (
               <div className={styles.secondaryNavigation}>{secondaryNavigation}</div>
             ) : null}
-            {(account && balances) || hasSlot(balanceAction) || hasSlot(accountControl) ? (
-              <div className={styles.drawerAccount}>
-                {account && balances ? (
-                  <Balances balances={balances} labels={labels} format={format} />
-                ) : null}
-                {hasSlot(balanceAction) ? (
-                  <div className={styles.compositionControl}>{balanceAction}</div>
-                ) : null}
-                {accountControl}
-              </div>
+            {hasSlot(accountControl) ? (
+              <div className={styles.drawerAccount}>{accountControl}</div>
             ) : null}
           </Drawer>
         ) : null}

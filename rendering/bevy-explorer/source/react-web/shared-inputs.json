@@ -20954,7 +20954,7 @@
     },
     {
       "path": "library/ui/components/AppChrome/SectionSubnav.tsx",
-      "sha256": "cc2ee0f876f0f4793f5648d944abbb8474f6f303044155691ee15401afb864f9"
+      "sha256": "6f9a0b6023f614d3ae477d2f268141143abf003e74ee57c9747223b181cc872a"
     },
     {
       "path": "library/ui/components/AppChrome/SiteLayout.module.css",
@@ -21426,7 +21426,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
-      "sha256": "d1d534dd9e6df826785600c1bca475f5c20e702967a51518fdf6c94560dea3cd"
+      "sha256": "54ffcdfb0707656c4521fcf33a9f6fa2a7a7aa501f04e3f9d98265f0245643eb"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.navigation.ts",
@@ -21438,7 +21438,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.tsx",
-      "sha256": "7ab0cf0195f1ceb1172b6e3293510cabaf6b17a3110276f30e05fffbaa0e0d30"
+      "sha256": "3df4844faea777f5e97bc3b1c7b1e4aabe37146bb19f35dfeafccb8f7a93278e"
     },
     {
       "path": "library/ui/components/NavCreditsBalance/NavCreditsBalance.module.css",
@@ -21446,7 +21446,7 @@
     },
     {
       "path": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
-      "sha256": "d972f84ae79650126fae31b99f9ca3231aab7eca666a4277ed8fc098f1cfafd4"
+      "sha256": "f294a2fe9d23832b390d38f78dcf4228be811027a6d4d56f18b92934371028f3"
     },
     {
       "path": "library/ui/components/NavMenuItem/NavMenuItem.module.css",
@@ -22038,7 +22038,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "3a708bf729c3ff9c4f3593e997e5ce2d9147286b2ad81f93c29b3bd777836d1c"
+      "sha256": "6ca941054bbedb8fe01df13ab067708f5bdcdd1a36a5a62c1e1dec4bd74406ac"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -81060,6 +81060,21 @@
     {
       "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
       "to": "library/ui/components/NavCreditsBalance/NavCreditsBalance.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
       "kind": "test:runtime"
     },
     {

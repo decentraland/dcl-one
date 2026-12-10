@@ -386,7 +386,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   }
 
   return (
-    <SitesLayout active="explore">
+    <SitesLayout active="explore" shadeOnScroll>
       <PlacesPage
         title="Places"
         status={status}

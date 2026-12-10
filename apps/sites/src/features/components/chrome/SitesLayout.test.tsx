@@ -108,7 +108,10 @@ describe("when Sites renders the credits chip", () => {
     transport.mockResolvedValueOnce({ status: 200, body: JSON.stringify({ usd: { balanceCents: 12340 } }) });
     show(true);
 
-    expect((await screen.findByRole("link", { name: "1,234 credits" })).getAttribute("href")).toBe("/shop/credits");
+    const chip = await screen.findByRole("link", { name: "1,234 Credits" });
+    expect(chip.getAttribute("href")).toBe("/shop/credits");
+    await userEvent.setup().hover(chip);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Credits");
     expect(queryClient.getQueryData([CREDITS_BALANCE_QUERY_KEY, account])).toMatchObject({ credits: 1234 });
   });
 
