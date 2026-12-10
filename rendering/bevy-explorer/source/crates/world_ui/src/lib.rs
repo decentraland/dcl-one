@@ -58,8 +58,9 @@ pub fn spawn_world_ui_view(
 /// and point its `camera` at the new size this frame. A view never shrinks. Returns the
 /// image's size afterwards, smaller than `req_size` when the limit truncated it, or `None`
 /// when the image is not loaded. Without a `render_device` (headless tests) nothing limits it.
+/// `images` is written, and so marked changed, only on a grow.
 pub fn grow_world_ui_view(
-    images: &mut Assets<Image>,
+    mut images: Mut<Assets<Image>>,
     image: AssetId<Image>,
     camera: Option<(Mut<Camera>, Mut<Projection>)>,
     req_size: UVec2,

@@ -999,7 +999,7 @@ fn update_canvas_atlas(
             .unwrap_or(UVec2::splat(16))
             .max(UVec2::splat(16));
         let Some(size) = world_ui::grow_world_ui_view(
-            &mut images,
+            images.reborrow(),
             atlas.image.id(),
             cameras.get_mut(atlas.camera).ok(),
             req,
