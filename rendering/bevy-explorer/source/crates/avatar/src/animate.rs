@@ -1499,7 +1499,7 @@ struct MovementProp;
 /// Use the avatar's layers after the camera and texture cameras have set them.
 fn sync_movement_prop_layers(
     mut commands: Commands,
-    player: Query<(&Propagate<RenderLayers>, &Children), With<PrimaryUser>>,
+    player: Query<(&Propagate<RenderLayers>, &Children), (With<PrimaryUser>, Without<EmoteProp>)>,
     mut props: Query<(Has<MovementProp>, Option<&mut Propagate<RenderLayers>>), With<EmoteProp>>,
 ) {
     let Ok((player_layers, children)) = player.single() else {
@@ -1519,7 +1519,7 @@ fn sync_movement_prop_layers(
                 .without(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)
                 .with(0)
         } else if own_layers.is_some() {
-            // Keep the wrapper as a propagation source once it has had its own layers.
+            // Removing the wrapper's source would clear its layers until the parent changes.
             player_layers.0.clone()
         } else {
             continue;
