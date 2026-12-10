@@ -10,8 +10,8 @@ export const START_BLEND_SECONDS = 0.25;
 
 // For START_BLEND_SECONDS after the published animation turns non-idle, every looping clip the scene starts gets a
 // transition that ends at that mark, or its own when that is longer. A one-shot keeps its own transition and ends the
-// blend, so a jump's take-off leaves standing over its own. Remote avatars: see the 0.25 s start blend in
-// docs/guidelines/decisions.md.
+// blend, so a jump's take-off leaves standing over its own. Remote avatars: see "The pose leaves standing over 0.25 s,
+// a playing emote included" in docs/guidelines/decisions.md.
 export class StartBlend {
   private wasIdle = true;
   // s since the animation turned non-idle, while the blend lasts

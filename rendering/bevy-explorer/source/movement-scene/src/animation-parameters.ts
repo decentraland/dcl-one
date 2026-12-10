@@ -135,9 +135,10 @@ export class AnimationParameters {
       IsGliding: gliderOpen(m.glideProp),
     };
     const moving = gait !== 'idle' && horizontalSpeed > 0;
-    // A stop starts on Walk when Walk played on the tick before the move ended; moving again ends it.
+    // A stop starts on Walk when Walk played on the tick before the move ended and the move ended with its input; moving
+    // again ends it. A move cut to zero with input held (a wall, a steep slope ahead) is left to the blend.
     if (moving) this.stopFromWalk = false;
-    else if (this.prevMoving) this.stopFromWalk = this.prevLocomotion === LOCOMOTION.walk;
+    else if (this.prevMoving && gait === 'idle') this.stopFromWalk = this.prevLocomotion === LOCOMOTION.walk;
     this.prevMoving = moving;
     const { src, speed } = locomotionClip(this.moveBlend, moving, gait, horizontalSpeed, this.stopFromWalk);
     const locomotion: LocomotionClip = {

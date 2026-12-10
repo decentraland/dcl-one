@@ -128,7 +128,7 @@ test('a start from Idle opens where the feet pass next after the last stop\'s ga
   }
 })
 
-test('every switch between the locomotion clips, Idle, Walk, Jog and Run, either way, cross-fades over 0.1 s', () => {
+test('every switch between the locomotion clips, Idle, Walk, Jog and Run, either way, cross-fades over 0.1 s, but a stop that starts on Walk', () => {
   const p = new AnimationParameters()
   const fades: string[] = []
   let prev: string | undefined
@@ -156,6 +156,16 @@ test('a stop that starts on Walk switches to Idle on its first tick, over 0.2 s'
   // the next start fades as every switch does
   const start = p.update(model({ gait: 'walk', horizontalSpeed: 1.5 }), DT).locomotion
   assert.deepEqual([name(start.src), start.transitionSeconds], ['Walk', 0.1])
+})
+
+test('a tick that cuts the move to zero with the keys held keeps Walk playing, its stride undisturbed', () => {
+  const p = new AnimationParameters()
+  for (let i = 0; i < 120; i++) p.update(model({ gait: 'walk', horizontalSpeed: 1.5 }), DT)
+  // a wall or a steep slope ahead for one tick
+  const cut = p.update(model({ gait: 'walk', horizontalSpeed: 0 }), DT).locomotion
+  assert.equal(name(cut.src), 'Walk')
+  const resumed = p.update(model({ gait: 'walk', horizontalSpeed: 1.5 }), DT).locomotion
+  assert.deepEqual([name(resumed.src), resumed.playbackTime], ['Walk', undefined])
 })
 
 test('a stop eases through the slower gaits\' clips as the movement blend falls', () => {

@@ -1607,7 +1607,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
       phase moves on at Idle's rate, as the tree's shared time does with Idle leading. The next
       start from Idle rounds it up to the next point where Walk's feet pass (0.286, the right
       foot planted, or 0.784, the left) and opens half way from there to the widest stance
-      (0.5 or 1.0): at 0.393 or 0.892, the stride under way and on the foot the phase reached.
+      (0.5 or 1.0): at 0.393 or 0.891, the stride under way and on the foot the phase reached.
       Before the first stop the phase starts at 0.
     - Every switch between Walk, Jog and Run, and a stop's switch from Walk to Idle once the
       blend falls from Jog, cross-fades over 0.1 s. The clip switches at the blend's midpoint
@@ -1617,7 +1617,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
       0.20, 0.33 to 0.35 and 0.42 s). With 0.1 s: 0.42, 0.18, 0.32 and 0.40 s.
     - A stop that starts on Walk switches to Idle on its first tick and cross-fades over 0.2 s,
       the time Unity's blend takes to fall from Walk to Idle. Waiting for the blend's midpoint
-      held Walk still for 0.1 s after the release.
+      held Walk still for 0.1 s after the release. Only a release does this: a move cut to zero
+      with input held (a wall, a steep slope ahead) is left to the blend, so a tick of contact
+      does not restart the stride.
     - A start from Idle switches to Walk on its first tick and fades in over the 0.25 s start
       blend (below), so Walk is full at 0.25 s, where Unity reaches it at 0.18 to 0.20 s as the
       blend rises to 1.
