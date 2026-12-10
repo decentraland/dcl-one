@@ -373,7 +373,7 @@
   padding: 0 14px;
   border: none;
   border-radius: 20px;
-  background: var(--white-3);
+  background: var(--passport-film);
   color: var(--text);
   font: inherit;
   font-size: var(--type-18);
@@ -381,7 +381,7 @@
   cursor: pointer;
 }
 .badgePill:hover {
-  background: var(--white-10);
+  background: var(--passport-film-hover);
 }
 .badgePill[aria-pressed='true'] {
   background: var(--accent);
@@ -392,7 +392,7 @@
 .badgeGroupTitle {
   margin: 0 0 16px;
   padding-bottom: 4px;
-  border-bottom: 1.5px solid var(--divider-strong);
+  border-bottom: 1.5px solid var(--passport-rule);
   font-size: var(--type-16);
   font-weight: var(--fw-semibold);
   line-height: 20px;
@@ -417,7 +417,7 @@
   align-items: center;
   padding: 21px 12px 0;
   min-width: 0;
-  background: var(--black-40);
+  background: var(--passport-card-light);
   border: none;
   border-radius: 12px;
   color: var(--text);
@@ -426,7 +426,7 @@
   cursor: pointer;
 }
 .badgeCard:hover {
-  background: var(--white-3);
+  background: var(--passport-film);
 }
 .badgeCard .badge {
   flex: none;
@@ -541,14 +541,14 @@
   padding: 0;
   border: none;
   border-radius: 12px;
-  background: var(--black-40);
+  background: var(--passport-card-light);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 .tierBtn:hover {
-  background: var(--white-3);
+  background: var(--passport-film);
 }
 /* The selected card or tier: an orange ring standing off the plate. */
 .badgeCard.picked {
