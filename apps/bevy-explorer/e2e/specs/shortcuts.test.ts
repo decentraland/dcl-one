@@ -1,4 +1,5 @@
-// explorer-automation `ShortcutsTests` (7): a key opens its page, Escape closes it.
+// explorer-automation `ShortcutsTests` (7): a key opens its page, Escape closes it; and N hides the
+// nametags.
 //
 // | Unity test                          | Here                                   | Class   |
 // | TestOpenEventsWithShortcut (X)      | X opens Events                         | Port    |
@@ -38,22 +39,20 @@ for (const { page, unity } of WITH_KEY) {
 /** The most a press of the nametags key is given to show in `/nametag_state`. */
 const NAMETAGS_TIMEOUT_MS = 10_000
 
-// The key acts in the engine, not on a HUD control, so the engine's own word is what is read.
-scenario('N hides the nametags and N shows them again', async ({ explorer }) => {
+scenario('N hides the nametags and N shows them again', async ({ explorer, restore }) => {
   const visibleBecomes = (wanted: boolean) =>
     until(() => explorer.nametags(), (state) => state.visible === wanted, {
       timeoutMs: NAMETAGS_TIMEOUT_MS,
       intervalMs: 100,
       what: `the nametags to ${wanted ? 'show' : 'hide'} after N`
     })
-  await explorer.run('/nametags true')
-  try {
-    await explorer.key('KeyN')
-    await visibleBecomes(false)
-    await explorer.key('KeyN')
-    await visibleBecomes(true)
-  } finally {
-    // the visibility is the session's: the scenarios after this one get their nametags back
+  // the visibility is the session's, which the scenarios after this one share
+  restore(async () => {
     await explorer.run('/nametags true')
-  }
+  })
+  await explorer.run('/nametags true')
+  await explorer.key('KeyN')
+  await visibleBecomes(false)
+  await explorer.key('KeyN')
+  await visibleBecomes(true)
 })

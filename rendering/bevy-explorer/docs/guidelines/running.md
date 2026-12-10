@@ -425,7 +425,8 @@ State, in every build:
   stands in turns nearby voice off or its room refuses the player) and, in LiveKit builds, each voice room's state
   and the addresses speaking.
 - `/nametag_state`: the nametags, as JSON: `visible` (the `/nametags [bool]` toggle, which the
-  nametags key, N by default, flips in the world and in photo mode), `shown`,
+  nametags key, N by default, flips in the world and in photo mode; leaving photo mode restores
+  the value it opened with), `shown`,
   `sceneAvatars` (of those shown, the tags over a scene's avatars), `plates` (of those shown, the
   tags with a scene's `AvatarNametag` plate) and `hidden` (the tags that
   don't show), `atlas` (the glyph atlas' distance-field and colour page sizes, in
