@@ -6,10 +6,6 @@ Decentraland's wearable and emote rule book as code. Hand it a Builder zip, a `.
 - **4 visual checks** render the item and ask Claude to judge it. They run on a Node server only (a native Unity render server).
 - **1 code review** (`smart-wearable-code`, group `code`) has Claude read a smart wearable's scene and bundle as text, never running it: it says what the code does, and malicious or spam code fails the item. It needs only the `/ai` reviewer.
 
-```sh
-npm i @dcl-regenesislabs/wearable-validator
-```
-
 ## In the browser: the code checks
 
 Works with any bundler and needs no Node polyfills.
@@ -104,10 +100,6 @@ npx @dcl-regenesislabs/wearable-validator validate item.zip [--checks triangle-c
 ## Hostile input
 
 Every input path is bounded before it is decoded: the zip's entry count and inflated size, PNG and JPEG pixels, and what a GLB's accessors and images unpack to. A file past a bound gets an error finding, never a crash. To read a zip for display or previews, use `unpackZip(bytes)`: it applies the same bounds and returns `{ files, emptyFiles }`.
-
-## Versions
-
-Every library change merged to `main` publishes a snapshot on the `next` tag (`npm i @dcl-regenesislabs/wearable-validator@next`). A GitHub release tagged with a semver version publishes it on `latest`; tag it with the rules version (`manifest.version`). More in the [repository](https://github.com/decentraland/wearable-validator): [how a visual review works](https://github.com/decentraland/wearable-validator/blob/main/docs/visual-validation.md) and [adding a check](https://github.com/decentraland/wearable-validator/blob/main/docs/adding-a-check.md).
 
 ## License
 
