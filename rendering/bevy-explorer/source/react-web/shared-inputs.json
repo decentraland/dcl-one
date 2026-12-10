@@ -6881,6 +6881,18 @@
           "kind": "regular"
         },
         {
+          "name": "ShopItemActivity.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopItemActivity.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopItemActivity.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopItems.module.css",
           "kind": "regular"
         },
@@ -14622,7 +14634,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "799915f60d0c1d11018f0546f616957561b10bfc8ea53ee008d05af60868aa3e"
+      "sha256": "46544ec38df8ab44f488a8b63be00986a38ba79497a6d67f2c6f95a4eca55dbd"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",

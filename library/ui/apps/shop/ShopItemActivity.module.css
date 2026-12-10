@@ -86,7 +86,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
 }
 
-.header:not([data-action]):not([data-chevron]),
+.header:not([data-action], [data-chevron], [data-sales]),
 .row[data-kind="offer"] {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -358,10 +358,13 @@
     min-width: 0;
   }
 
+  /* Figma's general/arrow-right sits in a 16px slot but draws its 24px glyph unscaled, so the glyph keeps its 24px
+     size and overhangs the slot by 4px a side. */
   .row[data-kind="sale"] .parties > svg {
     flex: none;
-    width: 16px;
-    height: 16px;
+    width: 24px;
+    height: 24px;
+    margin-inline: calc(-1 * var(--dcl-space-4));
     color: var(--dcl-text-primary);
   }
 
@@ -382,4 +385,25 @@
   .row[data-kind="owner"] .action {
     gap: var(--dcl-space-8);
   }
+}
+
+/* A later page of the latest sales that failed: said so, with a retry, under the table. */
+.failed {
+  margin: 0;
+  padding: var(--dcl-space-32) 0;
+  font-size: var(--dcl-font-size-body-sm);
+  line-height: 1.43;
+  color: var(--dcl-text-secondary);
+  text-align: center;
+}
+
+.retry {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--dcl-text-primary);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
 }

@@ -1,6 +1,7 @@
 // @vitest-environment node
-// The item page's activity block (Figma pdp-activity) in a browser: each tab measured against Figma's frame at 1200 and
-// 390 wide, with nine listings, seven owners and no offers (itemActivity.browser.tsx).
+// The item page's activity block (Figma pdp-activity) and latest sales (pdp-sales-table) in a browser: each measured
+// against Figma's frame at 1200 and 390 wide, with nine listings, seven owners, no offers and nine sales
+// (itemActivity.browser.tsx).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { browserPage } from "../../../test-utils/browser/harness";
 
@@ -32,6 +33,31 @@ async function measure(width: number): Promise<Record<string, Geometry>> {
     return out;
   })()`);
 }
+
+type Sales = { height: number; row: number; title: number; pagerLayout: string | null };
+
+async function measureSales(width: number): Promise<Sales> {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded"`);
+  return page.evaluate<Sales>(`(() => {
+    const block = document.querySelector('#frame-sales [data-testid="latest-sales"]');
+    const nav = block.querySelector('nav[data-layout]');
+    return {
+      height: Math.round(block.getBoundingClientRect().height),
+      row: Math.round(block.querySelector('[data-testid="sale-row"]').getBoundingClientRect().height),
+      title: Math.round(block.querySelector('h2').getBoundingClientRect().height),
+      pagerLayout: nav ? nav.getAttribute('data-layout') : null,
+    };
+  })()`);
+}
+
+describe("when the latest sales are drawn at Figma's widths", () => {
+  it("should match Figma's pdp-sales-table: 508px with 60px rows on desktop, 549px of 76px stacked cards with the counter on a phone", async () => {
+    expect(await measureSales(1280)).toEqual({ height: 508, row: 60, title: 25, pagerLayout: "numbers" });
+    expect(await measureSales(390)).toEqual({ height: 549, row: 76, title: 25, pagerLayout: "counter" });
+  }, 120_000);
+});
 
 describe("when the activity block is drawn at Figma's desktop width", () => {
   it("should match Figma's desktop frame: 547px for every tab, 64px tabs, 60px rows, a 32px Buy and the numbered pages", async () => {

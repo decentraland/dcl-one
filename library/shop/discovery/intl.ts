@@ -271,7 +271,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.resaleIssued": "#{issued}",
   "itemDetail.viewResale": "View",
   "resales.yourListing": "Your listing",
-  "history.latestSales": "Latest sales",
+  "history.latestSales": "Latest Sales",
   "history.from": "From",
   "history.to": "To",
   "history.type": "Type",
