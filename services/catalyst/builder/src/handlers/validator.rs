@@ -15,7 +15,9 @@
 //! flag, and the seen-signature record that refuses a replay; every
 //! refusal among the last three is the same 401 `Unauthorized`, and none of
 //! them reads the database before the signature verifies. Then the body is
-//! parsed.
+//! parsed. A picture's bytes are stored before its transaction, and only
+//! after a read of the seen-signature record and the flag says the call may
+//! be admitted, so a replay or a call while the area is off stores nothing.
 //!
 //! Each route runs in one transaction, which the seen-signature record joins:
 //! a call the node refuses rolls it back, so the validator may make the same
@@ -188,6 +190,21 @@ struct PictureBody {
     picture: String,
 }
 
+/// Whether a picture call is worth storing: its signature not seen before and
+/// the area on, read on a connection given back before the store is written.
+/// It decides nothing: the call's transaction admits it again, and a call
+/// this refuses stores nothing and gets that transaction's answer.
+async fn worth_storing(state: &crate::State, signed: &Signed) -> Result<bool, ApiError> {
+    let mut conn = state.items.pool().acquire().await?;
+    let seen: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM builder.validator_seen_signatures WHERE signature = $1)",
+    )
+    .bind(&signed.mac)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(!seen && validator::enabled(&mut conn, state).await?)
+}
+
 /// `body` as a picture of an item for a claim; the bytes are stored before
 /// the call's transaction so no connection waits on the store.
 async fn stored_picture(
@@ -298,7 +315,13 @@ pub async fn picture(
     body: Bytes,
 ) -> Result<Json<ApiData<serde_json::Value>>, ApiError> {
     let signature = signed(&state, &called, &body)?;
-    let stored = stored_picture(&state, &body).await;
+    // a replay or a call while the area is off stores no bytes; the
+    // transaction below gives its refusal
+    let stored = if worth_storing(&state, &signature).await? {
+        stored_picture(&state, &body).await
+    } else {
+        Err(unauthorized())
+    };
     let mut tx = state.items.pool().begin().await?;
     match authenticate(&mut tx, &state, signature, &called.path.request).await {
         Err(refusal) => {

@@ -2209,6 +2209,72 @@ async fn the_validator_stores_its_pictures_for_its_current_claim_and_its_verdict
 }
 
 #[tokio::test]
+async fn a_picture_call_refused_as_a_replay_or_while_the_review_is_off_stores_no_bytes() {
+    let Some(node) = node().await else {
+        return;
+    };
+    use base64::Engine;
+    let (_, items) = published(&node, "Unstored", 1).await;
+    let (_, claimed) = claim(&node).await;
+    let data = claimed["data"].clone();
+    let path = format!(
+        "{CLAIMS}/{}/pictures",
+        data["validationId"].as_str().unwrap()
+    );
+    let body_of = |png: &[u8]| {
+        json!({
+            "claimId": data["claimId"],
+            "itemId": items[0],
+            "picture": base64::engine::general_purpose::STANDARD.encode(png),
+        })
+        .to_string()
+    };
+
+    let first = body_of(&picture_png(64, 1));
+    let taken = validator_request("POST", &path, &first, &Signing::default());
+    let headers = taken.headers().clone();
+    assert_eq!(send(&node.app, taken).await.0, 200);
+    // the same signature on other bytes would not verify: the replay is of
+    // the call as made, after its picture was dropped from the store
+    let hash = dcl_auth::hash_bytes_v1(&picture_png(64, 1));
+    sqlx::query("DELETE FROM builder.validation_pictures")
+        .execute(&node.pool)
+        .await
+        .unwrap();
+    node.state.items.blobs.delete(&hash).await.unwrap();
+    let mut replay = Request::builder()
+        .method("POST")
+        .uri(&path)
+        .body(Body::from(first.clone()))
+        .unwrap();
+    *replay.headers_mut() = headers;
+    assert_eq!(
+        send(&node.app, replay).await,
+        (401, UNAUTHORIZED.to_string())
+    );
+    assert!(
+        !node.state.items.blobs.exist(&hash).await.unwrap(),
+        "a replay stores nothing"
+    );
+
+    set_local_flag(&node.pool, Some(false)).await;
+    let off = picture_png(64, 2);
+    let (status, _) = validator_call(&node.app, "POST", &path, &body_of(&off)).await;
+    assert_eq!(status, 401);
+    assert!(
+        !node
+            .state
+            .items
+            .blobs
+            .exist(&dcl_auth::hash_bytes_v1(&off))
+            .await
+            .unwrap(),
+        "a call while the review is off stores nothing"
+    );
+    assert_eq!(pictures_held(&node.pool).await, vec![]);
+}
+
+#[tokio::test]
 async fn a_review_reader_reads_the_pictures_of_its_collection_and_nobody_else_does() {
     let Some(node) = node().await else {
         return;

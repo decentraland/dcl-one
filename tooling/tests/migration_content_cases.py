@@ -1483,14 +1483,23 @@ class ContentMigrationCases:
                  f"VALUES ('{COLLECTION}', '{{\"revision\": 1}}', 'prepared')", 'collection publications'),
                 (f"INSERT INTO builder.validation_requests (id, collection_id, trigger, item_ids, created_at) "
                  f"VALUES (gen_random_uuid(), '{COLLECTION}', 'publish', ARRAY['{ITEM}'::uuid], '2026-03-01')",
+                 'validation requests'),
+                # the pictures hang off their request, so the request's refusal keeps them too
+                (f"WITH request AS (INSERT INTO builder.validation_requests (id, collection_id, trigger, item_ids, created_at) "
+                 f"VALUES (gen_random_uuid(), '{COLLECTION}', 'publish', ARRAY['{ITEM}'::uuid], '2026-03-01') RETURNING id) "
+                 f"INSERT INTO builder.validation_pictures (validation_id, claim_id, item_id, hash, size, width, height, created_at) "
+                 f"SELECT id, gen_random_uuid(), '{ITEM}', '{MODEL}', 1, 1, 1, '2026-03-01' FROM request",
                  'validation requests')):
             with self.subTest(write=write):
                 db = self.clone(world, 'content_builder_start_over_refused')
                 self.sql(db, write + ';\n')
                 before = self.builder_digest(db)
+                pictures = 'SELECT count(*) FROM builder.validation_pictures;\n'
+                kept = self.sql(db, pictures)
                 with self.assertRaisesRegex(harness.migrate.MigrationError, refusal):
                     self.start_over(db)
                 self.assertEqual(self.builder_digest(db), before)
+                self.assertEqual(self.sql(db, pictures), kept)
 
     STARTED_OVER = ['builder.collections', 'builder.items', 'builder.item_contents', 'builder.uploaded_contents',
                     'builder.virtual_third_parties', 'builder.collection_curations', 'builder.item_curations',

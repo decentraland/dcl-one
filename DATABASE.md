@@ -4598,14 +4598,20 @@ claim's items (`services/catalyst/builder/src/validator/pictures.rs`): one
 row per (request, claim, item, hash), with the picture's size and sides. The
 object pass creates it.
 
-- `POST /v1/validator/claims/{validationId}/pictures` stores the PNG in the
-  item-files tree before its transaction, then, in the call's transaction,
+- `POST /v1/validator/claims/{validationId}/pictures` first reads, on a
+  connection it gives back, whether its signature is in
+  `builder.validator_seen_signatures` (by primary key) and whether the
+  `builder` flag is on; only then does it store the PNG in the item-files
+  tree, before its transaction. Then, in the call's transaction, it admits
+  the call again (the seen-signature insert and the flag) and
   locks the request row (`FOR UPDATE`, by primary key, with `claim_id`,
   `settled_at IS NULL` and `lease_until` in the predicate), counts the
   claim's pictures over the primary key's `(validation_id, claim_id)`
   prefix, takes the store lock's shared side, checks the blob is still
-  stored and inserts the row. A refused call leaves bytes no row names,
-  which the collector takes after its age floor.
+  stored and inserts the row. A replay or a call while the flag is off
+  stores nothing; a call its transaction refuses after the bytes were
+  stored leaves bytes no row names, which the collector takes after its age
+  floor.
 - A verdict from the current claim reads, over the primary key, that every
   picture it names is a row of its claim and item.
 - `GET /v1/collections/{id}/pictures/{hash}` reads whether a row with that
@@ -4617,6 +4623,15 @@ object pass creates it.
   `builder-validation-requests` job deletes it 30 days after it settled, or
   with its collection. The import's start-over empties the table with the
   requests.
+
+`item_id` has no foreign key to `builder.items`: a picture belongs to its
+request, which names its items in `item_ids` (an array, which no foreign
+key can reference), and outlives an item deleted while its request is kept,
+so curators still see what the verdict named. The invariant that `item_id`
+is one of its request's `item_ids` holds at the one write path,
+`pictures.rs::record`, which reads `$3 = ANY(item_ids)` from the request row
+it locks and refuses the picture (400) otherwise. Deleting an item deletes
+none of its pictures; they go with their request as above.
 
 Invariants: a picture is a PNG of 1 byte to 2 MiB with sides of 1 to 2,048
 pixels (checks on `size`, `width` and `height`); a claim keeps at most 8
