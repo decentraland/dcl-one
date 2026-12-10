@@ -289,7 +289,7 @@ impl Plugin for AvatarAnimationPlugin {
             )
                 .in_set(SceneSets::PostLoop),
         );
-        app.add_systems(Update, movement_prop_layer_system());
+        app.add_systems(Update, local_prop_layer_system());
         #[cfg(feature = "explorer")]
         {
             app.add_systems(
@@ -1335,7 +1335,6 @@ struct PlayParams<'w, 's> {
     sounds: Res<'w, Assets<bevy_kira_audio::AudioSource>>,
     emitters: Query<'w, 's, &'static mut AudioEmitter>,
     prop_details: Query<'w, 's, (Option<&'static Name>, &'static Transform, &'static ChildOf)>,
-    movement_props: Query<'w, 's, Has<MovementProp>, With<EmoteProp>>,
     prop_meshes: Query<
         'w,
         's,
@@ -1488,22 +1487,18 @@ fn resolve_playback<'a>(
 #[derive(Component)]
 pub(crate) struct EmoteProp;
 
-/// Marks the prop of a movement scene clip, such as the glider.
-#[derive(Component)]
-struct MovementProp;
-
-fn movement_prop_layer_system() -> ScheduleConfigs<ScheduleSystem> {
+fn local_prop_layer_system() -> ScheduleConfigs<ScheduleSystem> {
     // Both camera systems write the avatar layers in PostLoop.
-    sync_movement_prop_layers
+    sync_local_prop_layers
         .in_set(SceneSets::RestrictedActions)
         .before(PropagateSet::<RenderLayers>::default())
 }
 
-/// Keep first-person movement props on the main camera's layer and retain their scene camera layers.
-fn sync_movement_prop_layers(
+/// Keep local props on the main camera's layer in first person and retain their scene camera layers.
+fn sync_local_prop_layers(
     mut commands: Commands,
     player: Query<(&Propagate<RenderLayers>, &Children), (With<PrimaryUser>, Without<EmoteProp>)>,
-    mut props: Query<(Has<MovementProp>, Option<&mut Propagate<RenderLayers>>), With<EmoteProp>>,
+    mut props: Query<Option<&mut Propagate<RenderLayers>>, With<EmoteProp>>,
 ) {
     let Ok((player_layers, children)) = player.single() else {
         return;
@@ -1511,23 +1506,18 @@ fn sync_movement_prop_layers(
     let first_person = player_layers.0.intersects(&PRIMARY_AVATAR_LIGHT_LAYER);
 
     for child in children.iter() {
-        let Ok((movement, own_layers)) = props.get_mut(child) else {
+        let Ok(own_layers) = props.get_mut(child) else {
             continue;
         };
-        let show_in_first_person = movement && first_person;
-        let layers = if show_in_first_person {
-            player_layers
-                .0
-                .clone()
-                .without(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)
-                .with(0)
-        } else if own_layers.is_some() {
-            // Removing the wrapper's source would clear its layers until the parent changes.
-            player_layers.0.clone()
-        } else {
+        if !first_person && own_layers.is_none() {
             continue;
-        };
+        }
+        let mut layers = player_layers.0.clone();
+        if first_person {
+            layers = layers.without(PRIMARY_AVATAR_LIGHT_LAYER_INDEX).with(0);
+        }
         if let Some(mut own_layers) = own_layers {
+            // Removing this source would clear the wrapper's layers until inheritance is reapplied.
             own_layers.set_if_neq(Propagate(layers));
         } else {
             commands.entity(child).try_insert(Propagate(layers));
@@ -2397,23 +2387,6 @@ fn play_current_emote(
         let Some(played) = played else {
             continue;
         };
-
-        if maybe_primary.is_some() {
-            if let Some((wrapper, _)) = spawned_extras.get(&entity).and_then(|extras| extras.scene)
-            {
-                let movement =
-                    !stand_in && active_emote.source == ActiveEmoteSource::SceneMovementAnim;
-                match (movement, params.movement_props.get(wrapper)) {
-                    (true, Ok(false)) => {
-                        commands.entity(wrapper).try_insert(MovementProp);
-                    }
-                    (false, Ok(true)) => {
-                        commands.entity(wrapper).try_remove::<MovementProp>();
-                    }
-                    _ => {}
-                }
-            }
-        }
 
         // Replacement is up (and posed this same frame thanks to the thread_animation_graphs
         // ordering fix in the engine), or the new clip definitively has no prop (e.g. glide
@@ -3903,7 +3876,6 @@ mod prop_tests {
 
     #[test]
     fn an_emote_prop_takes_no_hover_glow() {
-        use bevy::app::Propagate;
         use scene_material::highlight::{Highlight, HighlightPlugin};
 
         // the glow's propagation, as the scene material plugin installs it
@@ -3950,11 +3922,7 @@ mod prop_tests {
     /// as `manage_player_visibility` sets them to hide the body, off the primary camera's layer
     /// and on the light-only one. Returns the app once the prop is set up, and the avatar.
     fn first_person_prop_app(upper_body: bool, source: ActiveEmoteSource) -> (App, Entity) {
-        use bevy::{
-            app::{HierarchyPropagatePlugin, Propagate},
-            render::view::RenderLayers,
-        };
-        use common::structs::PRIMARY_AVATAR_LIGHT_LAYER_INDEX;
+        use bevy::app::HierarchyPropagatePlugin;
 
         let (mut app, _) = prop_app_with(SceneBounds::unbounded(), true, upper_body, |app| {
             app.add_plugins(HierarchyPropagatePlugin::<RenderLayers>::default())
@@ -3962,7 +3930,7 @@ mod prop_tests {
                     Update,
                     (SceneSets::PostLoop, SceneSets::RestrictedActions).chain(),
                 )
-                .add_systems(Update, movement_prop_layer_system());
+                .add_systems(Update, local_prop_layer_system());
         });
         let world = app.world_mut();
         let avatar = world
@@ -3971,7 +3939,7 @@ mod prop_tests {
             .expect("the fixture has one avatar");
         world.entity_mut(avatar).insert((
             PrimaryUser::default(),
-            Propagate(RenderLayers::layer(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)),
+            Propagate(PRIMARY_AVATAR_LIGHT_LAYER),
         ));
         if let Some(mut active) = world.get_mut::<ActiveEmote>(avatar) {
             active.source = source;
@@ -3983,23 +3951,18 @@ mod prop_tests {
     }
 
     /// the render layers of the prop's two meshes
-    fn prop_layers(app: &mut App) -> Vec<Option<bevy::render::view::RenderLayers>> {
+    fn prop_layers(app: &mut App) -> Vec<Option<RenderLayers>> {
         ["Glider", "Trim"]
             .into_iter()
             .map(|name| {
                 let mesh = named(app, name);
-                app.world()
-                    .get::<bevy::render::view::RenderLayers>(mesh)
-                    .cloned()
+                app.world().get::<RenderLayers>(mesh).cloned()
             })
             .collect()
     }
 
     #[test]
     fn a_movement_prop_stays_in_view_in_first_person() {
-        use bevy::{app::Propagate, render::view::RenderLayers};
-        use common::structs::PRIMARY_AVATAR_LIGHT_LAYER;
-
         let (mut app, avatar) = first_person_prop_app(false, ActiveEmoteSource::SceneMovementAnim);
         assert_eq!(
             prop_layers(&mut app),
@@ -4022,16 +3985,16 @@ mod prop_tests {
             .entity_mut(avatar)
             .insert(Propagate(first_person.clone()));
         app.update();
-        assert_eq!(prop_layers(&mut app), vec![Some(third_person); 2]);
+        assert_eq!(prop_layers(&mut app), vec![Some(third_person.clone()); 2]);
         assert_eq!(app.world().get::<RenderLayers>(avatar), Some(&first_person));
 
-        // The same clip can be played as an ordinary emote and reuse its spawned prop.
+        // The same prop keeps its layers when an ordinary emote reuses it.
         app.world_mut()
             .get_mut::<ActiveEmote>(avatar)
             .unwrap()
             .source = ActiveEmoteSource::TriggeredEmote;
         app.update();
-        assert_eq!(prop_layers(&mut app), vec![Some(first_person); 2]);
+        assert_eq!(prop_layers(&mut app), vec![Some(third_person); 2]);
     }
 
     #[test]
@@ -4074,17 +4037,18 @@ mod prop_tests {
     }
 
     #[test]
-    fn an_emotes_prop_hides_with_the_body_in_first_person() {
-        use bevy::render::view::RenderLayers;
-        use common::structs::PRIMARY_AVATAR_LIGHT_LAYER_INDEX;
-
-        // an emote's prop would float before the camera with no arms to hold it
+    fn full_and_upper_body_emote_props_stay_visible_in_first_person() {
         for upper_body in [false, true] {
-            let (mut app, _) = first_person_prop_app(upper_body, ActiveEmoteSource::TriggeredEmote);
+            let (mut app, avatar) =
+                first_person_prop_app(upper_body, ActiveEmoteSource::TriggeredEmote);
             assert_eq!(
                 prop_layers(&mut app),
-                vec![Some(RenderLayers::layer(PRIMARY_AVATAR_LIGHT_LAYER_INDEX)); 2],
+                vec![Some(RenderLayers::layer(0)); 2],
                 "upper body: {upper_body}"
+            );
+            assert_eq!(
+                app.world().get::<RenderLayers>(avatar),
+                Some(&PRIMARY_AVATAR_LIGHT_LAYER)
             );
         }
     }

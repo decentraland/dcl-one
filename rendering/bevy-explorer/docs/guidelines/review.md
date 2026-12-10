@@ -224,6 +224,9 @@ matches the final code: the why, the rejected alternatives, what was run and on 
 and what was not. No stale stacking notes, unfilled template sections or claims the code doesn't
 back. Dataflow, ordering or lifetime changes have a diagram, and measurements were taken at the
 head, merged with `main`. A rendering change without before and after screenshots is P1.
+Check the source history before calling a long-standing behavior a regression. When a feature
+adds an ordering edge to a shared set, describe which other systems now run earlier or later
+relative to that set.
 [The PR description](contributing.md#the-pr-description-is-the-record)
 
 **R22. Ports · P2.** A port names the files it follows, the constants carried over and every
