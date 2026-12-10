@@ -11,7 +11,7 @@ use texture_camera::CameraLayers;
 
 use crate::{
     animate::{ActiveEmote, EmoteProp},
-    find_bone,
+    find_bones,
     pause_hidden::PausedAnimation,
     two_bone_ik::solve_two_bone,
     AvatarShape,
@@ -163,13 +163,21 @@ pub(crate) fn cache_foot_ik_rig(
         if is_display_only(layers) {
             continue;
         }
-        let hips = find_bone(avatar, "avatar_hips", &children_q, &name_q, &props_q);
-        let lu = find_bone(avatar, "avatar_leftupleg", &children_q, &name_q, &props_q);
-        let ll = find_bone(avatar, "avatar_leftleg", &children_q, &name_q, &props_q);
-        let lf = find_bone(avatar, "avatar_leftfoot", &children_q, &name_q, &props_q);
-        let ru = find_bone(avatar, "avatar_rightupleg", &children_q, &name_q, &props_q);
-        let rl = find_bone(avatar, "avatar_rightleg", &children_q, &name_q, &props_q);
-        let rf = find_bone(avatar, "avatar_rightfoot", &children_q, &name_q, &props_q);
+        let [hips, lu, ll, lf, ru, rl, rf] = find_bones(
+            avatar,
+            [
+                "avatar_hips",
+                "avatar_leftupleg",
+                "avatar_leftleg",
+                "avatar_leftfoot",
+                "avatar_rightupleg",
+                "avatar_rightleg",
+                "avatar_rightfoot",
+            ],
+            &children_q,
+            &name_q,
+            &props_q,
+        );
 
         if let (Some(hips), Some(lu), Some(ll), Some(lf), Some(ru), Some(rl), Some(rf)) =
             (hips, lu, ll, lf, ru, rl, rf)
