@@ -13870,7 +13870,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "084c6a21226dd6cce6ef5156cc9e409a5895304550dabb3cf28c159401c8b820"
+      "sha256": "b96531431ddf8b7f6876a416917364ce191f9a7d069550ab84df9f607b5452e2"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -16702,19 +16702,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmoteSlot.module.css",
-      "sha256": "7e40940c8550541de19f54d1713a6519e01aab0c4479fdd6dc75298e1387c22a"
+      "sha256": "86ad72f60bb0215a56ebe98db203cfb40cb66eea4e0aa99944cfd7069a8d4dd5"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmoteSlot.tsx",
-      "sha256": "44752518f2ca170542e0f622787fcc3a919b29b4ae3c33b77084730a832a1496"
+      "sha256": "b2b8d3512fa188f560f5c8ee66b50a0bfbc4c9eb56d330c20700085c4309c51f"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.module.css",
-      "sha256": "1c019238386fb1069172a82d35de14b844597841d746c44fae0f481cf80f831f"
+      "sha256": "08a7342eda72ae0d7e839addd3f7178e63af66e159c2e419c7408c99f41000f8"
     },
     {
       "path": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
-      "sha256": "4fa59c7f9308d9ae27697eabc0f17aa27f2b5db6c7cb94e93d5f724bfce31c00"
+      "sha256": "f290fcedf8fd508434a89f597d739057b32f59b37abfac2dc9b5a1bc977eacf4"
     },
     {
       "path": "library/ui/apps/hud/features/engine/AvatarDragSurface.module.css",
@@ -17562,7 +17562,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
-      "sha256": "e22da9f8dcae24a55598b829df1de449ddd460d43cd2a2baabde7f065d875cb2"
+      "sha256": "d3efaf7b9314b704437854b33437f9c5ee680a3aefa7c92f8fb88802a37d86a7"
     },
     {
       "path": "library/ui/apps/hud/features/settings/LobbyStageTab.module.css",
@@ -17886,7 +17886,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/bindingLabels.test.ts",
-      "sha256": "4871b31beb7010063d19b6269c87d075dc7db0d985376b3e205473c2a647c859"
+      "sha256": "f8b3f3b06a39a3c0023351b411f4ca905a344ed8b4c1fbc42339e25d044ffd3d"
     },
     {
       "path": "library/ui/apps/hud/test/browser/event-actions.tsx",
@@ -18218,7 +18218,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.clicks.test.tsx",
-      "sha256": "43731dfca6aba96527d5084ef006ef16953d82cff36315fcfb1517db55a48ebf"
+      "sha256": "07686bb3ef4dfb2149aef4845a5ce5bab12691b3c9cded1da9ce8339205d02de"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/emotes.test.tsx",
@@ -33645,6 +33645,21 @@
     {
       "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
       "to": "library/ui/apps/hud/features/emotes/EmotesWheel.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/emotes/EmotesWheel.tsx",
+      "to": "library/ui/apps/hud/lib/bindingLabels.ts",
       "kind": "test:runtime"
     },
     {
