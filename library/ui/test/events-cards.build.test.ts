@@ -516,7 +516,7 @@ describe('when Events cards reveal their controls', () => {
     await evaluate(`Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { writeText: async () => {} }
     })`)
-    for (const label of ['Remind me', 'Copy link']) {
+    for (const label of ['Remind me', 'Share']) {
       const selector = '[data-day] button[aria-label^="' + label + '"]'
       const box = await rect(selector)
       const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -534,9 +534,12 @@ describe('when Events cards reveal their controls', () => {
           await evaluate(`document.querySelector('${selector}').getAttribute('aria-pressed')`)
         ).toBe('true')
       } else {
-        expect(
-          await evaluate(`document.querySelector('[data-day] [role="status"]').textContent`)
-        ).toBe('Copied')
+        await evaluate(
+          `[...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === 'Copy link').click()`
+        )
+        await expect
+          .poll(() => evaluate(`document.querySelector('[data-day] [role="status"]').textContent`))
+          .toBe('Copied')
       }
     }
   })
@@ -547,7 +550,7 @@ describe('when Events cards reveal their controls', () => {
       expect(
         await evaluate(`(async () => {
           const card = document.querySelector('[data-day] article')
-          const copy = card.querySelector('button[aria-label^="Copy link"]')
+          const copy = card.querySelector('button[aria-label^="Share"]')
           const notice = card.querySelector('[role="status"]')
           let url
           Object.defineProperty(navigator, 'clipboard', {
@@ -568,10 +571,16 @@ describe('when Events cards reveal their controls', () => {
             }
             return false
           }
-          copy.click()
+          const chooseCopy = async () => {
+            copy.click()
+            await new Promise(requestAnimationFrame)
+            const item = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === 'Copy link')
+            item.click()
+          }
+          await chooseCopy()
           const failure = await feedback("Couldn't copy the link. Try again.")
           navigator.clipboard.writeText = async (text) => { url = text }
-          copy.click()
+          await chooseCopy()
           const success = await feedback('Copied')
           return { failure, success, url: new URL(url).pathname + new URL(url).search }
         })()`)
@@ -654,7 +663,7 @@ describe('when Events cards reveal their controls', () => {
       share: boolean
       inside: boolean
     }>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(selector)}),r=card.getBoundingClientRect(),jump=card.querySelector('a[aria-label^="Jump in"]'),b=jump.getBoundingClientRect();return {folded:[...card.querySelectorAll('[class*="hideOnHover"]')].map(el=>getComputedStyle(el).opacity),jump:getComputedStyle(jump.closest('[class*="showOnHover"]')).opacity==='1',share:Boolean(card.querySelector('button[aria-label^="Copy link"]')),inside:b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom}})()`
+      `(()=>{const card=document.querySelector(${JSON.stringify(selector)}),r=card.getBoundingClientRect(),jump=card.querySelector('a[aria-label^="Jump in"]'),b=jump.getBoundingClientRect();return {folded:[...card.querySelectorAll('[class*="hideOnHover"]')].map(el=>getComputedStyle(el).opacity),jump:getComputedStyle(jump.closest('[class*="showOnHover"]')).opacity==='1',share:Boolean(card.querySelector('button[aria-label^="Share"]')),inside:b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom}})()`
     )
     expect(state).toEqual({ folded: ['0', '0'], jump: true, share: true, inside: true })
   })
@@ -735,7 +744,7 @@ describe('when Events cards reveal their controls', () => {
     const focused = await evaluate<{ label: string; first: boolean; opacity: string }>(
       `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)});return {label:document.activeElement.getAttribute('aria-label'),first:card.contains(document.activeElement),opacity:getComputedStyle(card.querySelector('[class*="showOnHover"]')).opacity}})()`
     )
-    expect(focused.label).toContain('Copy link:')
+    expect(focused.label).toContain('Share:')
     expect(focused.first).toBe(true)
     expect(
       await evaluate(
