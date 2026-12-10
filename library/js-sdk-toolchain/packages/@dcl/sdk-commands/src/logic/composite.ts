@@ -3,11 +3,13 @@ import path from 'path'
 import i18next from 'i18next'
 import type { Entity, LastWriteWinElementSetComponentDefinition } from '@dcl/ecs/dist-cjs'
 import { Composite, Engine, EntityMappingMode } from '@dcl/ecs/dist-cjs'
+import { ReadWriteByteBuffer } from '@dcl/ecs/dist-cjs/serialization/ByteBuffer'
+import { readMessage } from '@dcl/ecs/dist-cjs/serialization/crdt/message'
 import type { EditorComponentsTypes } from '@dcl/inspector'
 import { EditorComponentNames, dumpEngineToCrdtCommands } from '@dcl/inspector'
 
 import type { CliComponents } from '../components'
-import { printError, printWarning } from './beautiful-logs'
+import { printError } from './beautiful-logs'
 import { CliError } from './error'
 
 type CompositeComponents = Pick<CliComponents, 'logger' | 'fs'>
@@ -18,16 +20,27 @@ export type Script = ScriptItem & {
 }
 
 const COMPOSITE_FILE_MAX_BYTES = 16 * 1024 * 1024 // 16 MB — sanity cap on hand-authored composites; rejects DoS-shaped inputs without bothering legitimate ones.
-/**
- * The watcher rebuilds as soon as a composite changes, and a read can catch the file half-written.
- * The `sdk-commands` data layer (`writeFileAtomically`), which the editor uses under the Bevy
- * preview, replaces the file in one rename. Under the Babylon preview, where every scene on an SDK
- * older than 7.24 opens, Creator Hub saves through its renderer's storage RPC
- * (`renderer/src/modules/rpc/storage.ts`), which writes the file in place with the preload's
- * `fs.writeFile`; any other program can write it in place too. Such a read fails to parse: wait
- * this long and read it once more before reporting the composite as broken.
- */
+/** How long `readComposite` waits before reading a composite once more after a read that fails to parse. */
 const PARTIAL_READ_RETRY_MS = 100
+const MAIN_COMPOSITES = new Set(['main.composite', 'assets/scene/main.composite'])
+
+function isMainComposite(file: string) {
+  return MAIN_COMPOSITES.has(file.split(path.sep).join('/'))
+}
+
+function entityNumber(entity: number) {
+  return (entity & 0xffff) >>> 0
+}
+
+async function maxEntityInCrdt(components: CompositeComponents, crdtFilePath: string): Promise<number> {
+  if (!(await components.fs.fileExists(crdtFilePath))) return 0
+  const buffer = new ReadWriteByteBuffer(await components.fs.readFile(crdtFilePath))
+  let max = 0
+  for (let message = readMessage(buffer); message; message = readMessage(buffer)) {
+    max = Math.max(max, entityNumber(message.entityId))
+  }
+  return max
+}
 
 async function readComposite(
   components: CompositeComponents,
@@ -55,11 +68,11 @@ async function readComposite(
 /**
  * Reads every composite of the scene and writes main.crdt from them.
  *
- * When a composite fails to read or instance, `watch` decides what happens. A watching build
- * (`start`, `build --watch`) keeps the last good main.crdt, so an edit caught mid-save does not
- * empty the running scene, and reports `withErrors`. A one-shot build (`build`, `deploy`,
- * `start --no-watch`) fails, so it never ships a main.crdt that misses a composite or predates the
- * latest edits.
+ * A secondary composite that fails to read or instance is left out, and `withErrors` is set.
+ * When the scene's main composite (`main.composite` or `assets/scene/main.composite`) fails, a
+ * one-shot build (`watch: false`) throws `BUNDLE_COMPOSITE_FAILED`, and a watching build keeps
+ * main.crdt as it is, sets `mainCrdtKept`, and counts the kept main.crdt's entities in
+ * `maxCompositeEntity`.
  */
 export async function getAllComposites(
   components: CompositeComponents,
@@ -70,6 +83,7 @@ export async function getAllComposites(
   compositeLines: string[]
   scripts: Map<string, Script[]>
   withErrors: boolean
+  mainCrdtKept: boolean
   maxCompositeEntity: number
 }> {
   const failed = new Set<string>()
@@ -146,36 +160,32 @@ export async function getAllComposites(
   for (const composite of Object.values(composites)) {
     for (const component of composite.components) {
       for (const entityId of component.data.keys()) {
-        const entityNumber = (entityId & 0xffff) >>> 0
-        if (entityNumber > maxCompositeEntity) {
-          maxCompositeEntity = entityNumber
-        }
+        maxCompositeEntity = Math.max(maxCompositeEntity, entityNumber(entityId))
       }
     }
   }
 
-  // generate CRDT binary. The scene loads its editor entities from main.crdt, so a dump that is
-  // missing a composite would remove them from the scene: never write one.
-  const withErrors = failed.size > 0
-  if (withErrors && !watch) {
+  const crdtFilePath = path.join(workingDirectory, 'main.crdt')
+  const failedMain = [...failed].filter(isMainComposite)
+  if (failedMain.length > 0 && !watch) {
     throw new CliError(
       'BUNDLE_COMPOSITE_FAILED',
-      i18next.t('errors.bundle.composite_failed', { composites: [...failed].join(', ') })
+      i18next.t('errors.bundle.composite_failed', { composites: failedMain.join(', ') })
     )
   }
-  if (withErrors) {
-    printWarning(components.logger, 'main.crdt was not updated because a composite failed to build.')
+  const mainCrdtKept = failedMain.length > 0
+  if (mainCrdtKept) {
+    maxCompositeEntity = Math.max(maxCompositeEntity, await maxEntityInCrdt(components, crdtFilePath))
   } else {
-    const crdtFilePath = path.join(workingDirectory, 'main.crdt')
-    const crdtData = dumpEngineToCrdtCommands(engine as any)
-    await components.fs.writeFile(crdtFilePath, crdtData)
+    await components.fs.writeFile(crdtFilePath, dumpEngineToCrdtCommands(engine as any))
   }
 
   return {
     compositeLines,
     watchFiles,
     scripts,
-    withErrors,
+    withErrors: failed.size > 0,
+    mainCrdtKept,
     maxCompositeEntity
   }
 }

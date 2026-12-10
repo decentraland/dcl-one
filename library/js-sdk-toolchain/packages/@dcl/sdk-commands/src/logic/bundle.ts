@@ -460,7 +460,9 @@ export function compositeLoader(components: BundleComponents, options: SinglePro
               { watch: options.watch }
             )
 
-            if (compositeData.withErrors) {
+            if (compositeData.mainCrdtKept) {
+              printWarning(components.logger, i18next.t('warnings.bundle.main_crdt_kept'))
+            } else if (compositeData.withErrors) {
               printWarning(
                 components.logger,
                 'Some composites are not included because of errors while compiling them. There can be unexpected behavior in the scene, check the errors and try to fix them.'

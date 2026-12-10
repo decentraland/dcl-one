@@ -189,10 +189,11 @@ describe('writeFileAtomically', () => {
       await writeFileAtomically({ fs, logger }, target, Buffer.from('new'))
     })
 
-    it('should rename again once it is free', async () => {
+    it('should rename again once it is free, without a warning', async () => {
       expect(rename).toHaveBeenCalledTimes(2)
       expect(filesInDirectory()).toEqual(['main.composite'])
       expect((await fs.readFile(target)).toString()).toBe('new')
+      expect(logger.log).not.toHaveBeenCalled()
     })
   })
 
@@ -205,6 +206,10 @@ describe('writeFileAtomically', () => {
     it('should write it in place and remove the temporary file', async () => {
       expect(filesInDirectory()).toEqual(['main.composite'])
       expect((await fs.readFile(target)).toString()).toBe('new')
+    })
+
+    it('should warn that the write was not atomic', () => {
+      expect(logger.log).toHaveBeenCalledWith(expect.stringContaining('not atomically'))
     })
   })
 

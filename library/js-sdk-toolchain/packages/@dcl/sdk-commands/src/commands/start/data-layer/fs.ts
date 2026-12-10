@@ -18,11 +18,10 @@ const RENAME_RETRY_MS = 20
 let tempFileCounter = 0
 
 /**
- * Writes `content` to a temporary file beside `filePath`, then renames it over `filePath`, so a
- * reader sees either the old file or the new one, never a half-written one. The build watcher
- * rebuilds as soon as a scene file changes and would otherwise read the composite mid-write.
- * The temporary name starts with a dot and ends in `.tmp`, so `.dclignore`, the preview's file
- * notifier and the bundle watcher all skip it.
+ * Writes `content` to a temporary file `.<name>.<pid>.<n>.tmp` beside `filePath`, then renames it
+ * over `filePath`, so a reader sees either the old file or the new one, never a half-written one.
+ * A rename refused with `EPERM`, `EACCES` or `EBUSY` is retried; if it keeps being refused, the
+ * file is written in place and a warning says so. The temporary file is always removed.
  */
 export async function writeFileAtomically(
   { fs, logger }: Pick<CliComponents, 'fs' | 'logger'>,
@@ -34,7 +33,6 @@ export async function writeFileAtomically(
     `.${path.basename(filePath)}.${process.pid}.${tempFileCounter++}.tmp`
   )
   try {
-    // Inside the try, so a write that fails partway (disk full, I/O error) leaves no temporary file.
     await fs.writeFile(tempPath, content)
     for (let attempt = 1; ; attempt++) {
       try {
@@ -46,10 +44,9 @@ export async function writeFileAtomically(
         await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_MS * attempt))
       }
     }
-    // The target stayed locked: write it in place rather than lose the save.
+    printWarning(logger, `Could not replace ${filePath} in one step, so it was written in place, not atomically.`)
     await fs.writeFile(filePath, content)
   } finally {
-    // Another program (an antivirus scanner on Windows) can hold the new file open for a moment.
     await fs
       .rm(tempPath, { force: true })
       .catch((err: any) =>
