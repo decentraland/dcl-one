@@ -97,7 +97,9 @@ pub struct RestrictedActionsPlugin;
 impl Plugin for RestrictedActionsPlugin {
     fn build(&self, app: &mut App) {
         // In the pass that received them, not after the loop: natively the loop ends in the
-        // sleep to the frame deadline.
+        // sleep to the frame deadline. The publish is registered here too, chained after the
+        // send, so a scene's messages leave in that pass; comms also runs it in `Update` for
+        // messages queued outside the loop.
         app.world_mut()
             .resource_mut::<scene_runner::SceneLoopSchedule>()
             .add_systems(
