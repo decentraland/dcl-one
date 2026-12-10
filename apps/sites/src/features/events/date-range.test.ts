@@ -5,7 +5,8 @@ import {
   dayBounds,
   rangeUpperBound,
   readDateRange,
-  withDateRange,
+  readStartDate,
+  withStartDate,
 } from "./date-range";
 import { eventRecord } from "./fixtures";
 import { bucketByDay, dayKey, visibleDays } from "./view";
@@ -193,23 +194,17 @@ describe("when a range's days are bucketed", () => {
   });
 });
 
-describe("withDateRange", () => {
-  const apply = (query: string, range: { start: string; end: string } | null) =>
-    withDateRange(new URLSearchParams(query), range, TODAY).toString();
-
-  it("should set both dates and drop the pager position", () => {
-    expect(apply("day=3&id=e1", { start: "2026-12-10", end: "2026-12-12" })).toBe("id=e1&from=2026-12-10&to=2026-12-12");
+describe("when a single starting date is selected", () => {
+  it("should replace legacy pagination and range and keep unrelated parameters", () => {
+    const params = new URLSearchParams("day=3&from=2026-12-10&to=2026-12-13&id=e1");
+    const next = withStartDate(params, "2026-12-31", TODAY);
+    expect(next.toString()).toBe("id=e1&date=2026-12-31");
+    expect(withStartDate(next, TODAY, TODAY).toString()).toBe("id=e1");
+    expect(readStartDate(next, TODAY)).toBe("2026-12-31");
+    expect(calendarBound(next, Date.parse(TODAY))).toBe("2027-01-06T00:00:00.000Z");
   });
 
-  it("should remove both dates when cleared", () => {
-    expect(apply("from=2026-12-10&to=2026-12-12&day=1&tab=my", null)).toBe("tab=my");
-  });
-
-  it("should remove both dates for a range covering every day the page offers", () => {
-    expect(apply("from=2026-12-10&to=2026-12-12", { start: TODAY, end: "2027-12-07" })).toBe("");
-  });
-
-  it("should keep a range one day short of the whole year", () => {
-    expect(apply("", { start: TODAY, end: "2027-12-06" })).toBe("from=2026-12-07&to=2027-12-06");
+  it.each(["", "yesterday", "2026-12-06", "2027-02-30", "2027-12-08"])("should ignore an unavailable starting date %s", (date) => {
+    expect(readStartDate(new URLSearchParams({ date }), TODAY)).toBeNull();
   });
 });
