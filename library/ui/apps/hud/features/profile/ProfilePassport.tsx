@@ -25,6 +25,7 @@ import {
   ProfileRealName,
   ProfileRelationship,
   ProfileSexOrientation,
+  ProgressBar,
   ScrollThumb,
   ShopCard,
   ShopCardPrice,
@@ -161,32 +162,46 @@ function BadgeTile({ badge }: { badge: Badge }): React.JSX.Element {
   )
 }
 
-function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element {
-  const pct = target > 0 ? Math.min(100, Math.round((done * 100) / target)) : 0
+// Steps toward the next tier or toward a multi-step badge: the card's bar alone, the detail's with its count.
+// A badge can come with a target of 0: there is nothing to count toward, so no bar is drawn (the shared bar
+// would read a max of 0 as its default 100).
+function BadgeProgress({ done, target, bare = false }: { done: number; target: number; bare?: boolean }): React.JSX.Element | null {
+  if (target <= 0) return null
   return (
-    <div className={styles.badgeProgress}>
-      <div className={styles.badgeBar} role="progressbar" aria-valuenow={done} aria-valuemin={0} aria-valuemax={target}>
-        <div className={styles.badgeBarFill} style={{ width: `${pct}%` }} />
-      </div>
-      {!bare && (
-        <span className={styles.badgeBarValue}>
-          {done}/{target}
-        </span>
-      )}
-    </div>
+    <ProgressBar
+      className={bare ? styles.badgeBarCard : styles.badgeBarDetail}
+      aria-label="Progress"
+      aria-valuetext={`${done} of ${target}`}
+      value={done}
+      max={target}
+      valueLabel={bare ? undefined : `${done}/${target}`}
+    />
   )
 }
+
+/** Your own tiered badge with every tier reached. */
+const topTierReached = (badge: Badge, isSelf: boolean): boolean => isSelf && badge.tiers != null && badge.tiers.length > 0 && badge.tiers.every((t) => t.unlockedAt != null)
 
 // The Badges tab's grid card, after unity-explorer's: icon, name, then the unlock month — or,
 // on your own passport, how far you are from the next tier (or from a multi-step badge).
 function BadgeCard({ badge, isSelf, selected, onSelect }: { badge: Badge; isSelf: boolean; selected: boolean; onSelect: (id: string) => void }): React.JSX.Element {
+  const steps = isSelf && badge.progress != null && badge.progress.target > 0 ? badge.progress : null
   const foot =
-    isSelf && badge.progress != null ? (
+    steps != null ? (
       <>
-        <BadgeProgress {...badge.progress} bare />
+        {badge.tiers != null && steps.done > 0 && <span className={styles.badgeNextTier}>NEXT TIER</span>}
+        <BadgeProgress {...steps} bare />
       </>
     ) : badge.unlockedAt != null ? (
-      <time dateTime={new Date(badge.unlockedAt).toISOString()}>{monthYear(badge.unlockedAt)}</time>
+      <>
+        {topTierReached(badge, isSelf) && (
+          <span className={styles.badgeAchieved}>
+            <Check size={8} strokeWidth={3} />
+            ACHIEVED
+          </span>
+        )}
+        <time dateTime={new Date(badge.unlockedAt).toISOString()}>{monthYear(badge.unlockedAt)}</time>
+      </>
     ) : (
       '—'
     )
@@ -239,11 +254,19 @@ function BadgeDetail({ badge, tierId, isSelf, onSelectTier }: { badge: Badge; ti
           ))}
         </div>
       )}
+      {topTierReached(badge, isSelf) && (
+        <div className={styles.badgeTopTier}>
+          <Check size={14} strokeWidth={3} />
+          TOP TIER ACHIEVED
+        </div>
+      )}
       {isSelf && badge.progress != null && (
         <div className={styles.badgeNext}>
           {nextTier != null && (
             <>
-              <div className={styles.badgeLabel}>NEXT TIER: {nextTier.name}</div>
+              <div className={styles.badgeNextLabel}>
+                NEXT TIER: <span>{nextTier.name}</span>
+              </div>
               <div className={styles.badgeNextDesc}>{nextTier.description}</div>
             </>
           )}
@@ -899,7 +922,7 @@ export function ProfilePassport({
             )}
 
             {tab === 'badges' && (
-              <section className={styles.card}>
+              <section className={`${styles.card} ${styles.cardBadges} ${badges.length > 0 ? styles.cardGrow : styles.cardFill}`}>
                 {badgeGroups.length > 0 ? (
                   <>
                     <div className={styles.badgePills} role="group" aria-label="Badge categories">
@@ -929,7 +952,7 @@ export function ProfilePassport({
                     ))}
                   </div>
                 ) : (
-                  <div className={styles.empty}>No badges yet.</div>
+                  <p className={styles.badgesNone}>No badges achieved.</p>
                 )}
               </section>
             )}

@@ -31,6 +31,12 @@ use common::{
 };
 use system_bridge::SystemApi;
 
+mod tap_or_hold;
+mod walk;
+
+pub use tap_or_hold::{ClickState, PressEdges, TapOrHold};
+pub use walk::{update_walk_toggle, WalkToggle};
+
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Default, Debug)]
 #[repr(u32)]
 pub enum InputPriority {
@@ -148,6 +154,7 @@ impl Plugin for InputManagerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InputPriorities>();
         app.init_resource::<SystemActionStreams>();
+        app.init_resource::<WalkToggle>();
         app.insert_resource(CumulativeAxisData {
             multipliers: HashMap::from_iter([
                 (AxisIdentifier::GamepadRight, 10.0),
@@ -172,6 +179,17 @@ impl Plugin for InputManagerPlugin {
                 handle_system_input_stream,
             )
                 .after(bevy::input::InputSystem),
+        );
+        // after the frame's keys, the modifier suppression, the frame's analog values (a walk
+        // key bound to a stick or a trigger) and the HUD's focus are settled, and before anything
+        // in `Update` reads the walk state
+        app.add_systems(
+            PreUpdate,
+            walk::update_walk_toggle
+                .after(bevy::input::InputSystem)
+                .after(handle_modifier_keys)
+                .after(update_deltas)
+                .after(handle_set_ui_focus),
         );
 
         app.add_console_command::<ResetControlsCommand, _>(reset_controls_command);
@@ -387,6 +405,17 @@ impl InputManager<'_, '_> {
             }
             InputIdentifier::Analog(..) => false,
         })
+    }
+
+    /// This frame's edges of `action` for a [`TapOrHold`]: its press and its state read at
+    /// `priority`, its release at any.
+    pub fn press_edges<T: Into<Action>>(&self, action: T, priority: InputPriority) -> PressEdges {
+        let action = action.into();
+        PressEdges {
+            down: self.just_down(action, priority),
+            up: self.just_up(action),
+            held: self.is_down(action, priority),
+        }
     }
 
     pub fn get_analog(&self, set: InputDirectionalSet, priority: InputPriority) -> Vec2 {
@@ -1382,6 +1411,32 @@ mod tests {
         world.send_event(KeyboardFocusLost);
         assert_eq!(scene_frame(&mut world, scene, &[]), released(forward));
         assert_eq!(scene_frame(&mut world, scene, &[]), SceneEdges::default());
+    }
+
+    #[test]
+    fn a_bound_walk_modifier_keeps_forward_but_an_unbound_shortcut_does_not() {
+        use ButtonState::Pressed;
+
+        for (modifier, expected) in [(KeyCode::ControlLeft, true), (KeyCode::AltLeft, false)] {
+            let (mut world, _) = world();
+            for key_code in [modifier, KeyCode::KeyW] {
+                world.send_event(KeyboardInput {
+                    key_code,
+                    logical_key: Key::Character("key".into()),
+                    state: Pressed,
+                    text: None,
+                    repeat: false,
+                    window: Entity::PLACEHOLDER,
+                });
+            }
+            world.run_system_once(keyboard_input_system).unwrap();
+            world.run_system_once(handle_modifier_keys).unwrap();
+            let edges = world.run_system_once(scene_edges_system).unwrap();
+            assert_eq!(
+                edges.contains(&(CommonInputAction::IaForward, Pressed)),
+                expected
+            );
+        }
     }
 
     #[test]

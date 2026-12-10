@@ -10,22 +10,25 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
-async function preview(backend, missingCache = false, files = null, initialise = async () => {}) {
+async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null) {
   const messages = [];
   const imports = [];
   const trims = [];
   const fetches = [];
+  const commands = [];
+  const listeners = {};
   let started = false;
+  let onEngineEvent = null;
   const window = {
     innerWidth: 700, innerHeight: 700,
-    addEventListener() {},
+    addEventListener(type, listener) { listeners[type] = listener; },
     postMessage(message) { messages.push(message); },
   };
   window.parent = window;
-  const location = new URL(`https://preview.invalid/?backend=${backend}&disableDefaultEmotes=true`);
+  const location = new URL(`https://preview.invalid/?backend=${backend}${query}`);
   const context = createContext({
-    window, location, navigator: {}, URL, URLSearchParams, setTimeout, performance,
-    fetch: async (...args) => { fetches.push(args); return { fetched: args }; },
+    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance,
+    fetch: async (...args) => { fetches.push(args); return (fetchFor && await fetchFor(...args)) || { fetched: args }; },
     document: {
       body: { classList: { toggle() {} } },
       documentElement: { style: { setProperty() {} } },
@@ -48,13 +51,14 @@ async function preview(backend, missingCache = false, files = null, initialise =
         assert.match(url, /\/dcl_avatar_preview\.js$/);
         dependency = new SyntheticModule(['default', 'start', 'preview_command'], function () {
           this.setExport('default', initialise);
-          this.setExport('start', () => {
+          this.setExport('start', (canvas, baseDomain, onEvent) => {
+            onEngineEvent = onEvent;
             assert.equal(typeof window.__contentCacheTrim, 'function');
             assert.equal(typeof window.__contentCacheTouch, 'function');
             trims.push(window.__contentCacheTrim(1024, false, []));
             started = true;
           });
-          this.setExport('preview_command', () => {});
+          this.setExport('preview_command', (json) => { commands.push(JSON.parse(json)); });
         }, { context });
       }
       await dependency.link(() => assert.fail('unexpected static import'));
@@ -64,7 +68,24 @@ async function preview(backend, missingCache = false, files = null, initialise =
   });
   await module.link(() => assert.fail('unexpected static import'));
   await module.evaluate();
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, imports, trims, fetches, started: () => started };
+  // a host's `update` message; the page's listener is async, so wait for the apply it starts
+  const update = async (options) => {
+    await listeners.message({ data: { type: 'update', payload: { options } } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  // a host's controller request; the page answers with `controller_response`
+  const request = (namespace, method, params = []) => {
+    const id = `host${messages.length}`;
+    listeners.message({ data: { type: 'controller_request', payload: { id, namespace, method, params } } });
+    return id;
+  };
+  // a plain copy: the page's objects come from the test's own realm, which deepStrictEqual tells apart
+  const response = (id) => {
+    const reply = messages.find((message) => message.type === 'controller_response' && message.payload.id === id);
+    return reply && JSON.parse(JSON.stringify(reply.payload));
+  };
+  const engine = (event) => onEngineEvent(JSON.stringify(event));
+  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine, imports, trims, fetches, started: () => started };
 }
 
 for (const backend of ['webgpu', 'webgl2']) {
@@ -126,4 +147,68 @@ test('the second failure is reported', async () => {
   const errors = page.messages.filter(message => message.type === 'error');
   assert.equal(errors.length, 1);
   assert.match(errors[0].payload.message, /^renderer failed to start/);
+});
+
+// the emote commands the page sent to the engine, in order
+const emoteCommands = (commands) => commands.filter(command => command.op === 'emote' || command.op === 'stopEmote');
+
+test('an update replaces the one before it', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
+  await page.boot();
+  await page.update({ emote: 'wave' });
+  await page.update({});
+  const emotes = emoteCommands(page.commands).filter(command => command.op === 'emote');
+  assert.equal(emotes.length, 3);
+  assert.match(emotes.at(-1).urn, /dance/);
+});
+
+test("an undefined key in an update clears the URL's value", async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
+  await page.boot();
+  const before = page.commands.length;
+  await page.update({ emote: undefined });
+  const after = page.commands.slice(before);
+  // no emote resolves to none (`emoteUrn`), so the page stops the one playing and the avatar idles
+  assert.equal(after.some(command => command.op === 'emote'), false);
+  assert.equal(after.filter(command => command.op === 'stopEmote').length, 1);
+});
+
+test('turning the default emotes off stops the one playing', async () => {
+  // the URL's emote is still named, but `disableDefaultEmotes` resolves it to none, so the page
+  // stops the one playing and the avatar idles
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
+  await page.boot();
+  const before = page.commands.length;
+  await page.update({ disableDefaultEmotes: true });
+  const after = page.commands.slice(before);
+  assert.equal(after.some(command => command.op === 'emote'), false);
+  assert.equal(after.filter(command => command.op === 'stopEmote').length, 1);
+});
+
+test('metrics refuse while an update is being applied, and are asked of the engine once it is', async () => {
+  // the profile lookup stays open until the test lets it answer: the update is still being applied
+  let answerProfile;
+  const profile = new Promise((resolve) => { answerProfile = resolve; });
+  const fetchFor = async (url) => (String(url).includes('/lambdas/profiles/') ? profile : null);
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&profile=0x0000000000000000000000000000000000000001', fetchFor);
+  const booted = page.boot();
+  for (let wait = 0; !page.fetches.some(([url]) => String(url).includes('/lambdas/profiles/')); wait += 1) {
+    if (wait > 100) assert.fail('the page never looked the profile up');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  const during = page.request('scene', 'getMetrics');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(page.response(during), { id: during, ok: false, error: 'The preview is reloading' });
+  assert.equal(page.commands.some((command) => command.op === 'metrics'), false);
+
+  answerProfile({ ok: true, json: async () => ({ avatars: [{ avatar: { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', wearables: [] } }] }) });
+  await booted;
+  const after = page.request('scene', 'getMetrics');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const asked = page.commands.find((command) => command.op === 'metrics');
+  assert.ok(asked);
+  page.engine({ type: 'metrics', id: asked.id, triangles: 540, materials: 1, textures: 1, meshes: 1, bodies: 1, entities: 1 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(page.response(after), { id: after, ok: true, result: { triangles: 540, materials: 1, textures: 1, meshes: 1, bodies: 1, entities: 1 } });
 });

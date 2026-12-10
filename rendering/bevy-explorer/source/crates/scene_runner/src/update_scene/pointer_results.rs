@@ -57,7 +57,7 @@ use dcl_component::{
 };
 use dcl_types::interface::CrdtType;
 use input_manager::{
-    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses,
+    InputManager, InputPriority, InputType, MouseInteractionComponent, ScenePresses, WalkToggle,
 };
 
 pub trait IaToDcl {
@@ -1810,10 +1810,14 @@ fn send_action_events(
     mut log: ResMut<PointerEventLog>,
     frame: Res<FrameCount>,
     mut presses: Local<ScenePresses>,
-    mut keyboard: EventReader<KeyboardInput>,
+    (mut keyboard, walk): (EventReader<KeyboardInput>, Res<WalkToggle>),
 ) {
     let mut events_and_consumers = Vec::default(); // (event type, button, option<consuming scene>)
 
+    // An entity hears the walk key go down and up with the key, as any button, so a press capture
+    // (a drag lock, and the cursor lock with it) ends with the key. The scene roots hear walking
+    // start and stop instead (`WalkToggle`: a tap keeps it on until the next one), whatever entity
+    // took the key's press.
     let edges = input_mgr.scene_edges(&mut presses, keyboard.read());
     let frame_delta = input_mgr.get_analog(POINTER_SET, InputPriority::Scene);
     let mut dragged = HashSet::new();
@@ -1896,7 +1900,9 @@ fn send_action_events(
                 }
                 None => None,
             };
-            events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
+            if down != InputAction::IaWalk {
+                events_and_consumers.push((PointerEventType::PetDown, down, consumed_by));
+            }
             continue;
         }
 
@@ -1925,7 +1931,9 @@ fn send_action_events(
             ),
             None => None,
         };
-        events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
+        if up != InputAction::IaWalk {
+            events_and_consumers.push((PointerEventType::PetUp, up, consumed_by));
+        }
         if let Some(cap) = action_target.entities.remove(&up) {
             // End the old capture before a same-frame re-press can claim the action.
             if frame_delta != Vec2::ZERO && dragged.insert(up) {
@@ -1988,6 +1996,13 @@ fn send_action_events(
         locks.0.insert("pointer");
     } else {
         locks.0.remove("pointer");
+    }
+
+    if walk.started() {
+        events_and_consumers.push((PointerEventType::PetDown, InputAction::IaWalk, None));
+    }
+    if walk.stopped() {
+        events_and_consumers.push((PointerEventType::PetUp, InputAction::IaWalk, None));
     }
 
     // send events to scene roots
@@ -2219,6 +2234,246 @@ fn handle_proximity_stream(
     }
 
     *prev_state = current;
+}
+
+#[cfg(test)]
+mod walk_toggle_tests {
+    use bevy::input::keyboard::{keyboard_input_system, Key, KeyboardFocusLost};
+
+    use super::*;
+    use crate::initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers};
+    use common::inputs::InputMap;
+    use dcl_component::proto_components::sdk::components::PbPointerEvents;
+    use dcl_types::SceneId;
+    use input_manager::{update_walk_toggle, CumulativeAxisData, InputPriorities, WalkToggle};
+    use prost::Message;
+    use scene_material::SceneBounds;
+
+    const UNDER_THE_CURSOR: SceneEntityId = SceneEntityId {
+        id: 512,
+        generation: 0,
+    };
+
+    /// A scene the player stands in, with an entity under the cursor that takes any button's down
+    /// and up and locks the pointer while that button is held (`PetDown`, `PetUp` and
+    /// `PetDragLocked`, no button).
+    fn app() -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<InputMap>()
+            .init_resource::<Time>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<CumulativeAxisData>()
+            .init_resource::<InputPriorities>()
+            .init_resource::<WalkToggle>()
+            .init_resource::<ProximityCandidates>()
+            .init_resource::<MonotonicTimestamp<PbPointerEventsResult>>()
+            .init_resource::<PointerActionTarget>()
+            .init_resource::<CursorLocks>()
+            .init_resource::<SyntheticPointer>()
+            .init_resource::<PointerEventLog>()
+            .init_resource::<FrameCount>()
+            .init_resource::<PortableScenes>()
+            .add_event::<KeyboardInput>()
+            .add_event::<KeyboardFocusLost>()
+            .add_systems(
+                Update,
+                (
+                    keyboard_input_system,
+                    update_walk_toggle,
+                    send_action_events,
+                )
+                    .chain(),
+            );
+        let scene = app
+            .world_mut()
+            .spawn((
+                RendererSceneContext::new(
+                    SceneId::DUMMY,
+                    "scene".to_owned(),
+                    "storage_root".to_owned(),
+                    false,
+                    0,
+                    "title".to_owned(),
+                    IVec2::ZERO,
+                    HashSet::from_iter([IVec2::ZERO]),
+                    vec![],
+                    SceneBounds::default(),
+                    vec![],
+                    Entity::PLACEHOLDER,
+                    0.,
+                    false,
+                    "sdk7",
+                    false,
+                    false,
+                ),
+                GlobalTransform::default(),
+            ))
+            .id();
+        let entry = |event_type: PointerEventType| Entry {
+            event_type: event_type as i32,
+            interaction_type: None,
+            event_info: None,
+        };
+        let container = app
+            .world_mut()
+            .spawn((
+                SceneEntity {
+                    root: scene,
+                    scene_id: SceneId::DUMMY,
+                    id: UNDER_THE_CURSOR,
+                },
+                PointerEvents::from(PbPointerEvents {
+                    pointer_events: vec![
+                        entry(PointerEventType::PetDown),
+                        entry(PointerEventType::PetUp),
+                        entry(PointerEventType::PetDragLocked),
+                    ],
+                }),
+            ))
+            .id();
+        app.insert_resource(PointerTarget(Some(PointerTargetInfo {
+            container,
+            mesh_name: None,
+            distance: FloatOrd(1.0),
+            camera_distance: FloatOrd(1.0),
+            in_scene: true,
+            position: None,
+            normal: None,
+            face: None,
+            ty: PointerTargetType::World,
+            screen_space: false,
+        })));
+        let mut pointers = ScenePointers::default();
+        pointers.insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+        let mut live = LiveScenes::default();
+        live.scenes.insert("scene".to_owned(), scene);
+        app.insert_resource(pointers).insert_resource(live);
+        app.world_mut().spawn((
+            PrimaryUser::default(),
+            GlobalTransform::from_xyz(8.0, 0.0, -8.0),
+        ));
+        (app, scene)
+    }
+
+    fn frame(app: &mut App, millis: u64) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(millis));
+        app.update();
+    }
+
+    fn walk_key(app: &mut App, state: ButtonState) {
+        app.world_mut().send_event(KeyboardInput {
+            key_code: KeyCode::ControlLeft,
+            logical_key: Key::Control,
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    /// A tap of the walk key within one frame: it toggles walking.
+    fn tap(app: &mut App) {
+        walk_key(app, ButtonState::Pressed);
+        walk_key(app, ButtonState::Released);
+        frame(app, 16);
+    }
+
+    fn captured(app: &App) -> bool {
+        *app.world().resource::<PointerActionTarget>() != PointerActionTarget::default()
+    }
+
+    fn cursor_locked(app: &App) -> bool {
+        app.world().resource::<CursorLocks>().0.contains("pointer")
+    }
+
+    /// The pointer results the scene got on `entity`.
+    fn results(
+        app: &App,
+        scene: Entity,
+        entity: SceneEntityId,
+    ) -> Vec<(PointerEventType, InputAction)> {
+        let context = app.world().get::<RendererSceneContext>(scene).unwrap();
+        context
+            .crdt_store
+            .go
+            .get(&SceneComponentId::POINTER_RESULT)
+            .and_then(|results| results.0.get(&entity))
+            .into_iter()
+            .flatten()
+            .map(|entry| {
+                let result = PbPointerEventsResult::decode(entry.data.as_slice()).unwrap();
+                (result.state(), result.button())
+            })
+            .collect()
+    }
+
+    const DOWN: (PointerEventType, InputAction) = (PointerEventType::PetDown, InputAction::IaWalk);
+    const UP: (PointerEventType, InputAction) = (PointerEventType::PetUp, InputAction::IaWalk);
+
+    #[test]
+    fn an_entity_hears_the_walk_key_held_and_its_drag_lock_lasts_while_the_key_is_down() {
+        let (mut app, scene) = app();
+        walk_key(&mut app, ButtonState::Pressed);
+        frame(&mut app, 16);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN],
+            "walking started"
+        );
+        assert!(captured(&app) && cursor_locked(&app), "the drag lock holds");
+
+        frame(&mut app, 300);
+        assert!(
+            captured(&app) && cursor_locked(&app),
+            "while the key is down"
+        );
+
+        walk_key(&mut app, ButtonState::Released);
+        frame(&mut app, 16);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN, UP]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN, UP],
+            "the hold ended: walking stopped"
+        );
+        assert!(!captured(&app), "the key's up ends the capture");
+        frame(&mut app, 16);
+        assert!(!cursor_locked(&app));
+    }
+
+    #[test]
+    fn a_walk_tap_over_a_drag_lock_leaves_the_cursor_free_while_walking_stays_on() {
+        let (mut app, scene) = app();
+        tap(&mut app);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN, UP]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN],
+            "walking toggled on"
+        );
+        assert!(!captured(&app), "no press capture outlasts the key");
+        frame(&mut app, 16);
+        assert!(!cursor_locked(&app), "nor the cursor lock");
+        assert_eq!(results(&app, scene, SceneEntityId::ROOT), [DOWN]);
+
+        tap(&mut app);
+        assert_eq!(results(&app, scene, UNDER_THE_CURSOR), [DOWN, UP, DOWN, UP]);
+        assert_eq!(
+            results(&app, scene, SceneEntityId::ROOT),
+            [DOWN, UP],
+            "walking toggled off"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2591,6 +2846,7 @@ mod pointer_target_tests {
         world.init_resource::<InputMap>();
         world.init_resource::<InputPriorities>();
         world.init_resource::<CumulativeAxisData>();
+        world.init_resource::<WalkToggle>();
         world.init_resource::<ButtonInput<KeyCode>>();
         world.init_resource::<ButtonInput<MouseButton>>();
         world.init_resource::<Events<KeyboardInput>>();
