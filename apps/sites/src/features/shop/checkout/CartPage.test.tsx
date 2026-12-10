@@ -677,15 +677,18 @@ describe("the cart page", () => {
   const signedOrSent = (d: ReturnType<typeof createDemo>) =>
     d.wallet.requests.filter((r) => r.method === "eth_signTypedData_v4" || r.method === "eth_sendTransaction").length;
 
-  it("web2 holding MANA: the MANA rail buys a Polygon creator order through the relay, approval then sale, never from the wallet", async () => {
+  it("web2 holding MANA: the MANA rail buys a Polygon creator order through the relay, the allowance asked first, never from the wallet", async () => {
     const { demo } = renderCart({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order" }] }, HELD);
     await clickWhenEnabled(() => screen.getByTestId("pay-with-mana"));
+    // The in-app signer signs nothing unasked: the allowance waits on the Authorize step, as a wallet's does.
+    const approve = await screen.findByTestId("authorize-step-action", undefined, { timeout: 5000 });
+    expect(demo.relay.posts).toHaveLength(0);
+    await act(async () => fireEvent.click(approve));
     // The purchase completes: not the allowance alone, but the sale relayed to the Marketplace.
     await screen.findByText("SUCCESS PAGE", undefined, { timeout: 5000 });
     const targets = demo.relay.posts.map((b) => (b as { transactionData?: { params?: [string, string] } }).transactionData?.params?.[0]?.toLowerCase());
     expect(targets.at(-1)).toBe(BOOK.marketplace.contract.toLowerCase());
     expect(demo.wallet.requests.some((r) => r.method === "eth_sendTransaction")).toBe(false);
-    expect(screen.queryByTestId("authorize-step-action")).toBeNull();
   });
 
   it("web2 holding MANA: a bundle's MANA group needs a web3 wallet and can't be confirmed; an eligible mint's can", async () => {
@@ -707,6 +710,29 @@ describe("the cart page", () => {
     expect(signedOrSent(bundle.demo)).toBe(0);
     const mint = await checkoutOf({ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" });
     await waitFor(() => expect(mint.result.current.walletNeededKeys).toEqual([]));
+  });
+
+  it("web2 with a saved MANA choice waits for its MANA read: the cart is checking, not refusing the line, then it pays", async () => {
+    const demo = createDemo({ session: "web2", lines: [{ offer: (s) => creatorOrder(s), listing: { tradeId: "trade-creator-1" }, name: "Order", method: "mana" }] });
+    HELD(demo);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const call = demo.chain.call.bind(demo.chain);
+    // balanceOf(address): the MANA read, held until released
+    demo.chain.call = async (chainId, to, data) => {
+      if (data.startsWith("0x70a08231")) await held;
+      return call(chainId, to, data);
+    };
+    const { result } = renderHook(() => useCheckout(), { wrapper: ({ children }) => <DemoShell demo={demo}>{children}</DemoShell> });
+    // the offers are back (the demo answers at once), the MANA read is not
+    await waitFor(() => expect(Object.keys(result.current.views ?? {})).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(result.current.manaBalance).toBeNull();
+    expect(result.current.review.kind).toBe("checking");
+    release();
+    await waitFor(() => expect(result.current.manaBalance).toBe(10n ** 21n));
+    await waitFor(() => expect(result.current.review.kind).toBe("current"));
+    expect(result.current.partition!.refused).toEqual([]);
   });
 
   it("web2 with the deployment's relay off (no services override) is shown no MANA, a saved MANA choice included, and Credits stay", async () => {

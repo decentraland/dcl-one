@@ -510,18 +510,19 @@ fn present(restricted: Vec<Reason>, session: Session, mana_chain: ChainId) -> El
     if restricted.is_empty() {
         // MANA second wherever the session can pay it ([`Session::pays_mana_on`]):
         // a web3 wallet, or a web2 account on a gasless (Polygon) settlement.
-        let (allowed, reasons) = match session {
-            _ if session.pays_mana_on(mana_chain) => (
+        let (allowed, reasons) = if session.pays_mana_on(mana_chain) {
+            (
                 vec![Credits, Mana],
                 vec![Reason::CreditsFirst, Reason::ManaSecond],
-            ),
-            Session::Web3 { .. } | Session::Web2 { .. } => {
-                (vec![Credits], vec![Reason::CreditsFirst])
-            }
-            Session::SignedOut => (
+            )
+        } else if matches!(session, Session::SignedOut) {
+            (
                 vec![Credits],
                 vec![Reason::CreditsFirst, Reason::SignInForCredits],
-            ),
+            )
+        } else {
+            // a web2 account where MANA needs gas its in-app signer lacks
+            (vec![Credits], vec![Reason::CreditsFirst])
         };
         return Eligibility {
             allowed,
@@ -1478,10 +1479,16 @@ mod tests {
                             if eligible {
                                 assert_eq!(got.default, Some(Credits), "{case}");
                                 assert_eq!(got.guidance, None, "{case}");
-                                let want = if session.pays_mana_on(chain_id) {
-                                    vec![Credits, Mana]
-                                } else {
-                                    vec![Credits]
+                                // written out rather than read from `pays_mana_on`: a web3 wallet
+                                // anywhere, a web2 account only on Polygon, signed out nowhere
+                                let want = match (session, chain_id) {
+                                    (Session::Web3 { .. }, _) => vec![Credits, Mana],
+                                    (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits, Mana],
+                                    (Session::Web2 { .. }, ChainId::ETHEREUM) => vec![Credits],
+                                    (Session::SignedOut, _) => vec![Credits],
+                                    (_, chain) => {
+                                        panic!("{case}: no expectation for chain {chain}")
+                                    }
                                 };
                                 assert_eq!(got.allowed, want, "{case}");
                             } else {

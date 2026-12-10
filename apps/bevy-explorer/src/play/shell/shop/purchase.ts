@@ -38,7 +38,7 @@ import { createSpendGuard } from '@shop/checkout/purchase/spend-guard'
 import { getUsdBalance, type PurchaseRecord, type UsdBalance } from '@shop/credits/credits'
 import { fetchShopItems } from '@shop/discovery/api'
 import { isResale } from '@shop/market/access-rule'
-import { ethereumChainId, settlementChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
+import { ethereumChainId, gaslessEnabled, settlementChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
 import { rpcReader } from '@dcl/one-ui/apps/shop/land/evm'
 import { readBannedNames } from '../../../../../sites/src/features/shop/names/reads'
 import { checkNameAvailability } from '@shop/names/name'
@@ -854,6 +854,8 @@ export interface ShellShop {
 
 export function createShellShop(deps: ShellShopDeps): ShellShop {
   const svc: ShellShopServices = { ...LIVE, ...deps.services }
+  /** Whether MANA purchases go through the relay (the services' setting, else the deployment's), as quoteMana reads it. */
+  const relayed = (): boolean => svc.rail().gasless ?? gaslessEnabled()
   const analytics = createPurchaseAnalytics(deps.analytics, svc.now)
   const ledger = createLedger(svc.storage)
   const operations = new Map<string, Operation>()
@@ -1940,7 +1942,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     await svc.primeFlags().catch(() => {})
     // MANA is offered, for one item or a cart, to whoever the one MANA rule shows it to (./manaGate): a web3 wallet, or a
     // managed account holding MANA, so a managed account's MANA is read before it is known.
-    const manaReadable = mayHoldMana({ flag: svc.manaInWorld(), wallet: kind })
+    const manaReadable = mayHoldMana({ flag: svc.manaInWorld(), wallet: kind, relayed: relayed() })
     let creditsUnread: unknown = null
     const [listings, balance, manaHeld] = await Promise.all([
       Promise.all(req.items.map((l) => svc.fetchItem(l.contract, l.itemId, c))),
@@ -3598,7 +3600,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // What the HUD shows of MANA (the MANA equivalent of a price) follows the same rule as the purchase (./manaGate): a web3
     // wallet always, a managed account while the header's MANA is above zero (`manaWhenHeld`).
     const mana = canPay && seesMana({ flag: svc.manaInWorld(), wallet })
-    const manaWhenHeld = canPay && wallet === 'managed' && mayHoldMana({ flag: svc.manaInWorld(), wallet })
+    const manaWhenHeld = canPay && wallet === 'managed' && mayHoldMana({ flag: svc.manaInWorld(), wallet, relayed: relayed() })
     return {
       v: SHOP_PROTOCOL,
       buyer,
@@ -3645,15 +3647,17 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    * The Shop header's MANA (ShopBalanceParams' `mana: true`): a self-custody wallet's buyer is told the MANA they hold, on
    * the chain the Shop settles on and on Ethereum (a NAME's currency), read from the chain whether or not MANA pays here
    * yet (capabilities' `mana`, behind its flag) or this page may send a NAME's registration; a managed account the MANA it
-   * holds on the chain the Shop settles on (the only one it pays on, without gas), which also decides whether it is shown
-   * MANA (capabilities' `manaWhenHeld`). The header shows a balance only while it holds some. No Credits read: the header
-   * reads them apart, so neither waits on nor fails with the other. A read that fails or is late shows none.
+   * holds on the chain the Shop settles on (the only one it pays on, without gas), which decides whether it is shown MANA
+   * (capabilities' `manaWhenHeld`), so only while it may be (`mayHoldMana`: the flag and the relay on). The header shows a
+   * balance only while it holds some. No Credits read: the header reads them apart, so neither waits on nor fails with
+   * the other. A read that fails or is late shows none.
    */
   const headerMana = async (buyer: string): Promise<ShopManaBalance> => {
     const kind = deps.wallet?.kind(buyer)
     const web3 = kind === 'web3'
+    const managed = kind === 'managed' && mayHoldMana({ flag: svc.manaInWorld(), wallet: kind, relayed: relayed() })
     const [mana, ethereumMana] = await Promise.all([
-      web3 || kind === 'managed' ? manaFlow.readManaInTime(buyer) : null,
+      web3 || managed ? manaFlow.readManaInTime(buyer) : null,
       web3 ? manaFlow.readManaInTime(buyer, ethereumChainId()) : null
     ])
     return { v: SHOP_PROTOCOL, ...(mana != null ? { mana: mana.toString() } : {}), ...(ethereumMana != null ? { ethereumMana: ethereumMana.toString() } : {}) }

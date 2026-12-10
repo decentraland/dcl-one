@@ -18,9 +18,9 @@ import { ruleFor } from "@shop/payment/rule";
 import { assetKindOf } from "@shop/discovery/cardPrice";
 import { subscribeWallet, TRANSIENT_DISCONNECT_CODE } from "@web-core/auth/wallet-events";
 import { cancelUsdIntents, type UsdBalance } from "@shop/credits/credits";
-import { useBalance, useManaBalance } from "../credits/hooks";
+import { manaRelayed, shownManaBalance, useBalance, useManaBalance } from "../credits/hooks";
 import { bindTopUpReturn, stashTopUpReturn } from "../credits/returns";
-import { gaslessEnabled, settlementChainId } from "@/data/lib/shop/checkout/chain/config";
+import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
 import { stashResumeIntent, takeResumeIntent } from "@web-core/shop-auth-return";
 import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { setAuthorization, type ShopAuthorization } from "@dcl/one-ui/apps/shop/checkout/lib/authorizations";
@@ -33,7 +33,7 @@ import { cartOfferFetcher, useOfferSource } from "../detail/offers";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { needsMarketplace } from "@shop/market/access-rule";
 import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import type { ManaWei, UsdCents } from "@shop/model/money";
+import type { UsdCents } from "@shop/model/money";
 import { creditsCeil } from "@shop/model/money";
 
 /** The blocker of a cart the credit balance does not cover: the summary offers a top-up instead of stating it. */
@@ -234,11 +234,12 @@ export function useCheckout(
   const manaQuery = useManaBalance(session.kind !== "signedOut" ? account : null, settlementChainId());
   const balance = balanceQuery.data;
   const manaBalance = manaQuery.data ?? null;
-  // What decides whether MANA is shown: a web2 account pays it only through the relay (its signer holds no gas), so with
-  // the relay off (the services' setting, else the deployment's, as the MANA rail reads it) it is shown none, a saved MANA
-  // choice included (the line then asks how to pay; Credits stay).
-  const relayed = (services.gasless ?? gaslessEnabled()) !== false;
-  const shownMana = (session.kind === "web2" && !relayed ? null : manaBalance) as ManaWei | null;
+  // What decides whether MANA is shown (with the relay off a web2 account is shown none; its lines then ask how to pay).
+  const relayed = manaRelayed(services.gasless);
+  const shownMana = shownManaBalance(session, manaBalance, relayed);
+  // A web2 account's saved MANA choice waits for its MANA read (until then MANA isn't offered to it): the cart is still
+  // checking rather than refusing the line. A read that fails leaves MANA out, and the line asks how to pay.
+  const manaReading = session.kind === "web2" && relayed && manaQuery.isLoading && allLines.some((l) => l.method === "mana");
 
   const source = useOfferSource();
   const fetchOffers = useMemo(() => services.fetchOffers === undefined ? cartOfferFetcher(source, session) : services.fetchOffers, [services.fetchOffers, source, session]);
@@ -288,6 +289,7 @@ export function useCheckout(
     if (allLines.length === 0) return { kind: "empty" };
     if (lines.length === 0) return { kind: "current" };
     if (!fetchOffers) return { kind: "outage", reason: "no-quote-route" };
+    if (manaReading) return { kind: "checking", seenRecently: false };
     switch (revalidation.status) {
       case "idle":
       case "checking":
@@ -299,7 +301,7 @@ export function useCheckout(
       case "current":
         return { kind: "current" };
     }
-  }, [allLines.length, lines.length, fetchOffers, revalidation.status, revalidation.seenRecently, revalidation.changes]);
+  }, [allLines.length, lines.length, fetchOffers, manaReading, revalidation.status, revalidation.seenRecently, revalidation.changes]);
 
   const reviewChanges = useMemo(() => revalidation.changes.filter((c) => c.kind !== "quoteUnavailable"), [revalidation.changes]);
   const quoteOutage = useMemo(() => {
@@ -427,13 +429,15 @@ export function useCheckout(
     [],
   );
 
-  /** What a run needs, for the confirmation `review` (a read that starts nothing takes `NO_REVIEW`). */
+  /** What a run needs, for the confirmation `review` (a read that starts nothing takes `NO_REVIEW`). A web2 account's
+   *  in-app signer would sign a MANA allowance unasked, so it gets the Authorize step a wallet does, as in-world. */
+  const web2 = session.kind === "web2";
   const deps = useCallback(
     (review: ReviewToken): CheckoutDeps | null => {
       const ctx = railContext(review);
-      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current } : null;
+      return ctx ? { ctx, store: services.cart, requestApproval: (request) => requestApproval(request, ctx), guard: guard.current, approvalStepAlways: web2 } : null;
     },
-    [railContext, services.cart, requestApproval],
+    [railContext, services.cart, requestApproval, web2],
   );
 
   const settle = useCallback(

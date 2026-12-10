@@ -394,15 +394,18 @@ fn the_derived_table_matches_the_confirmed_rule() {
                     ) | (AssetKind::Name, SaleKind::PrimaryNameRegistration)
                 );
                 if eligible {
-                    // MANA second where the session can pay it: a web3 wallet, or a web2
-                    // account on a gasless (Polygon) settlement.
+                    // MANA second where the session can pay it, written out rather than read from
+                    // `pays_mana_on`: a web3 wallet anywhere, a web2 account only on Polygon (its
+                    // in-app signer holds no gas), a signed-out session nowhere.
                     let mana_chain = line
                         .venue(Mana)
                         .map_or(line.asset().chain_id, |venue| venue.chain_id);
-                    let want = if session.pays_mana_on(mana_chain) {
-                        vec![Credits, Mana]
-                    } else {
-                        vec![Credits]
+                    let want = match (session, mana_chain) {
+                        (Session::Web3 { .. }, _) => vec![Credits, Mana],
+                        (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits, Mana],
+                        (Session::Web2 { .. }, ChainId::ETHEREUM) => vec![Credits],
+                        (Session::SignedOut, _) => vec![Credits],
+                        (_, chain) => panic!("{case}: no expectation for chain {chain}"),
                     };
                     assert_eq!(got.allowed, want, "{case}");
                     assert_eq!(got.default, Some(Credits), "{case}");

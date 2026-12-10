@@ -7,7 +7,7 @@ import { ASSET_KINDS, SALE_KINDS, type AssetKind, type SaleKind } from "../model
 import { CHAIN } from "../model/chain";
 import { manaFromWhole, manaWei, usdCents } from "../model/money";
 import type { PurchaseOffer } from "../model/purchase";
-import { CREDIT_REASONS, hasWallet, paysManaOn, type Session } from "../model/settlement";
+import { CREDIT_REASONS, hasWallet, type Session } from "../model/settlement";
 import { optionStateText, reasonText } from "./copy";
 import {
   BOOK,
@@ -52,6 +52,16 @@ beforeEach(() => {
 });
 afterEach(() => undoSplit());
 
+/** Who may pay a credits-eligible line in MANA settling on `chainId`, written out rather than read from `paysManaOn`: a
+ *  web3 wallet anywhere, a web2 account only on Polygon (its in-app signer holds no gas), signed out nowhere. */
+function paysManaExpected(session: Session, chainId: number): boolean {
+  if (session.kind === "web3") return true;
+  if (session.kind === "signedOut") return false;
+  if (chainId === CHAIN.POLYGON) return true;
+  if (chainId === CHAIN.ETHEREUM) return false;
+  throw new Error(`no expectation for chain ${chainId}`);
+}
+
 describe("the rule mirror (src/shop/policy.rs tests)", () => {
   it("the_rule_table_is_exhaustive: every AssetKind x SaleKind x session, Polygon and Ethereum, single and bundled", () => {
     for (const kind of ASSET_KINDS) {
@@ -69,9 +79,9 @@ describe("the rule mirror (src/shop/policy.rs tests)", () => {
                 expect(got.default, kase).toBe("credits");
                 expect(got.guidance, kase).toBeNull();
                 // MANA second where the session can pay it: a web3 wallet, or a web2 account on a gasless (Polygon) settlement.
-                expect(got.allowed, kase).toEqual(paysManaOn(session, chainId) ? ["credits", "mana"] : ["credits"]);
+                expect(got.allowed, kase).toEqual(paysManaExpected(session, chainId) ? ["credits", "mana"] : ["credits"]);
                 expect(got.reasons, kase).toEqual(
-                  paysManaOn(session, chainId) ? ["creditsFirst", "manaSecond"] : session.kind === "signedOut" ? ["creditsFirst", "signInForCredits"] : ["creditsFirst"],
+                  paysManaExpected(session, chainId) ? ["creditsFirst", "manaSecond"] : session.kind === "signedOut" ? ["creditsFirst", "signInForCredits"] : ["creditsFirst"],
                 );
               } else {
                 expect(got.allowed, kase).toEqual(["mana"]);
@@ -119,7 +129,7 @@ describe("presentPayment renders the server's answer (tests/shop/policy.rs)", ()
             (kind === "name" && sale === "primaryNameRegistration");
           if (eligible) {
             // Every method the rule offers, as the check of a chosen method sees them (`everyMethod`).
-            const pays = paysManaOn(session, manaChainOf(offer));
+            const pays = paysManaExpected(session, manaChainOf(offer));
             expect(show(offer, session, { everyMethod: true }).view.options.map((o) => o.method), kase).toEqual(pays ? ["credits", "mana"] : ["credits"]);
             // No balance passed: a web2 account is shown Credits only, as before.
             expect(view.options.map((o) => o.method), kase).toEqual(session.kind === "web3" ? ["credits", "mana"] : ["credits"]);

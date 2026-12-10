@@ -19,7 +19,6 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { cartLineId, type CartAddInput, type CartStorage, type CartStore } from "@shop/cart/store";
-import { offersMana } from "@shop/model/settlement";
 import { createCartStore, useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import AuthorizeStep from "../../checkout/components/AuthorizeStep";
 import {
@@ -228,8 +227,9 @@ function BuyDialog({ line, returnPath, resume: given = null, onResumeUsed, onClo
   const creditsQuote = credits?.quote?.method === "credits" ? credits.quote : null;
   const priceCredits = creditsQuote ? creditsCeil(creditsQuote.quoted) : (display.priceCredits ?? 0);
   // A buyer holding MANA chooses how to pay, as upstream's method step: MANA alone, or the Credits first and MANA for
-  // the rest, may cover what the Credits do not.
-  const holdsMana = offersMana(co.session, co.manaBalance) && (co.manaBalance ?? 0n) > 0n && !!mana;
+  // the rest, may cover what the Credits do not. The MANA option is there only for a buyer shown it (a web2 account
+  // holding MANA too, `offersMana`), so holding some decides.
+  const holdsMana = (co.manaBalance ?? 0n) > 0n && !!mana;
   const manaPays = holdsMana && mana?.state.kind === "ready";
   const mixed = holdsMana ? (mana?.mixed ?? null) : null;
   const manaRail = manaPays || !!mixed;

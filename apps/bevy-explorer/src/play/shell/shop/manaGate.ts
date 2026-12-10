@@ -15,9 +15,12 @@ export function seesMana({ flag, wallet, holdsMana = false }: { flag: boolean; w
   return flag && (wallet === 'web3' || (wallet === 'managed' && holdsMana))
 }
 
-/** Whether a buyer's MANA is worth reading to decide `seesMana`: the switch on, and a web3 wallet or a managed account. */
-export function mayHoldMana({ flag, wallet }: { flag: boolean; wallet: ShopWalletKind | null }): boolean {
-  return flag && (wallet === 'web3' || wallet === 'managed')
+/**
+ * Whether a buyer's MANA is worth reading to decide `seesMana`: the switch on, and a web3 wallet, or a managed account
+ * while the relay is on (`relayed`): its signer holds no gas, so it pays MANA only through the relay, as on the web Shop.
+ */
+export function mayHoldMana({ flag, wallet, relayed }: { flag: boolean; wallet: ShopWalletKind | null; relayed: boolean }): boolean {
+  return flag && (wallet === 'web3' || (wallet === 'managed' && relayed))
 }
 
 /**

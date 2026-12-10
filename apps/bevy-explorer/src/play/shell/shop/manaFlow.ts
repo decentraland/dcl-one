@@ -8,6 +8,7 @@
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import type { ShopClient } from '@shop/api/shop'
 import { partitionCart, type CartGroup } from '@shop/cart/partition'
+import { presentPayment } from '@shop/payment/present'
 import type { CartStore } from '@shop/cart/store'
 import type { ChainReader } from '@dcl/one-ui/apps/shop/checkout/chain/rpc'
 import { reviewCart, type ResolvedLine } from '@dcl/one-ui/apps/shop/checkout/purchase/cart'
@@ -299,7 +300,12 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     // Only through the relay (a sale that can be retried at its nonce): none with the relay off.
     if (!(svc.rail().gasless ?? gaslessEnabled())) return null
     const priced = cartLines.map((line) => ({ line: { ...line, method: 'mana' as const }, offer: offers[line.id]! }))
-    const partition = partitionCart(priced, session, { creditsBalance, manaBalance: manaBalance as ManaWei })
+    const ctx = { creditsBalance, manaBalance: manaBalance as ManaWei }
+    // A line only a web3 wallet pays in MANA (a Marketplace trade, a bundle: its MANA option asks for a wallet) is never
+    // paid here by an in-app account, as the web Shop refuses it too: none of the cart is.
+    const walletOnly = priced.some(({ offer }) => offer && presentPayment(offer, session, ctx).options.some((o) => o.method === 'mana' && o.state.kind === 'walletRequired'))
+    if (walletOnly) return null
+    const partition = partitionCart(priced, session, ctx)
     if (partition.refused.length > 0 || partition.groups.length === 0) return null
     const groups: { group: CartGroup; price: bigint }[] = []
     for (const group of partition.groups) {

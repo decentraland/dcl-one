@@ -27,13 +27,9 @@ export function present(restricted: Reason[], session: Session, manaChain: Chain
   if (restricted.length === 0) {
     // MANA second wherever the session can pay it (`paysManaOn`): a web3 wallet, or a web2 account on a gasless settlement.
     if (paysManaOn(session, manaChain)) return { allowed: ["credits", "mana"], default: "credits", reasons: ["creditsFirst", "manaSecond"], guidance: null };
-    switch (session.kind) {
-      case "web3":
-      case "web2":
-        return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst"], guidance: null };
-      case "signedOut":
-        return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst", "signInForCredits"], guidance: null };
-    }
+    if (session.kind === "signedOut") return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst", "signInForCredits"], guidance: null };
+    // a web2 account where MANA needs gas its in-app signer lacks
+    return { allowed: ["credits"], default: "credits", reasons: ["creditsFirst"], guidance: null };
   }
   const guidance =
     session.kind === "web3"
