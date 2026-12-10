@@ -246,6 +246,123 @@ mod tests {
         assert!(!apart.holds_line(at(8.0, -8.0), at(f32::NAN, -8.0)));
     }
 
+    /// The rectangle of parcels from (0, 0) to `to`, less `missing`.
+    fn rect_less(to: IVec2, missing: &[IVec2]) -> PlayerBounds {
+        let mut set = Vec::new();
+        for y in 0..=to.y {
+            for x in 0..=to.x {
+                let p = IVec2::new(x, y);
+                if !missing.contains(&p) {
+                    set.push(p);
+                }
+            }
+        }
+        PlayerBounds::new(set)
+    }
+
+    #[test]
+    fn a_path_grazing_a_parcel_off_the_set_is_refused_both_ways() {
+        // (0,0) to (18,6) less (14,4): this move crosses x = 14 a hair before z = -80, so it passes
+        // through (14,4); at 75% the interpolated avatar stands in it
+        let bounds = rect_less(IVec2::new(18, 6), &[IVec2::new(14, 4)]);
+        let (a, b) = (Vec3::new(8.0, 0.0, -8.0), Vec3::new(296.0, 0.0, -103.99999));
+        assert!(!bounds.holds_point(a.lerp(b, 0.75)));
+        assert!(!bounds.holds_line(a, b));
+        assert!(!bounds.holds_line(b, a));
+    }
+
+    #[test]
+    fn a_path_within_rounding_of_a_corner_beside_a_parcel_off_the_set_is_refused() {
+        // (0,0), (0,1) and (1,1), (1,0) left out: from (0,0) to (1,1) a hair north of the corner, the
+        // exact path crosses into (0,1) a few micrometres before x = 16, closer than the f32
+        // interpolation can tell apart, so (1,0) beside the corner counts as crossed
+        let bounds = PlayerBounds::new(vec![IVec2::ZERO, IVec2::Y, IVec2::ONE]);
+        let (a, b) = (Vec3::new(8.0, 0.0, -8.0), Vec3::new(24.0, 0.0, -24.00001));
+        assert!(!bounds.holds_line(a, b));
+        assert!(!bounds.holds_line(b, a));
+        // clear of the corner by far more than the rounding, the same leg by (0,1) is held
+        let c = Vec3::new(20.0, 0.0, -28.0);
+        assert!(bounds.holds_line(a, c));
+    }
+
+    #[test]
+    fn a_path_ending_on_a_corner_of_held_parcels_is_held_both_ways() {
+        let square = rect_less(IVec2::ONE, &[]);
+        let (a, b) = (Vec3::new(8.0, 0.0, -24.0), Vec3::new(16.0, 0.0, -16.0));
+        assert!(square.holds_line(a, b));
+        assert!(square.holds_line(b, a));
+    }
+
+    #[test]
+    fn a_path_to_a_point_far_out_of_range_is_refused_without_overflow() {
+        let square = rect_less(IVec2::ONE, &[]);
+        let inside = Vec3::new(8.0, 0.0, -8.0);
+        for far in [
+            Vec3::new(3.0e10, 0.0, -8.0),
+            Vec3::new(8.0, 0.0, 3.0e10),
+            Vec3::new(-3.0e10, 0.0, 3.0e10),
+        ] {
+            assert!(!square.holds_line(inside, far));
+            assert!(!square.holds_line(far, inside));
+        }
+    }
+
+    #[test]
+    fn a_held_path_keeps_every_interpolated_position_on_the_set() {
+        // sets with holes, near the origin and far from it; endpoints on a lattice across each, every
+        // pair the walk holds checked along the engine's own f32 interpolation
+        for offset in [IVec2::ZERO, IVec2::splat(-20_000)] {
+            for missing in [
+                vec![IVec2::new(2, 2)],
+                vec![IVec2::new(1, 3), IVec2::new(3, 1)],
+                vec![IVec2::new(2, 1), IVec2::new(1, 2)],
+            ] {
+                let shifted: Vec<IVec2> = missing.iter().map(|p| *p + offset).collect();
+                let mut set = Vec::new();
+                for y in 0..5 {
+                    for x in 0..5 {
+                        let p = IVec2::new(x, y) + offset;
+                        if !shifted.contains(&p) {
+                            set.push(p);
+                        }
+                    }
+                }
+                let bounds = PlayerBounds::new(set);
+                let base = Vec2::new(
+                    offset.x as f32 * PARCEL_SIZE,
+                    -(offset.y as f32) * PARCEL_SIZE,
+                );
+                let lattice: Vec<Vec3> = (0..9)
+                    .flat_map(|i| (0..9).map(move |j| (i, j)))
+                    .map(|(i, j)| {
+                        Vec3::new(
+                            base.x + 0.5 + i as f32 * 9.875,
+                            0.0,
+                            base.y - 0.5 - j as f32 * 9.875,
+                        )
+                    })
+                    .collect();
+                let mut held = 0;
+                for &a in &lattice {
+                    for &b in &lattice {
+                        if !bounds.holds_line(a, b) {
+                            continue;
+                        }
+                        held += 1;
+                        for k in 0..=256 {
+                            let at = a.lerp(b, k as f32 / 256.0);
+                            assert!(
+                                bounds.holds_point(at),
+                                "{offset} {missing:?}: {a} -> {b} at {k}/256: {at}"
+                            );
+                        }
+                    }
+                }
+                assert!(held > 1000, "{offset} {missing:?}: only {held} paths held");
+            }
+        }
+    }
+
     #[test]
     fn no_wall_stands_over_the_set_at_an_inner_corner() {
         // the L's inner corner at x 16, z -16: (0,1) is left out, and the walls of (0,0)'s north edge and of

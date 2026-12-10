@@ -2869,60 +2869,92 @@ impl PlayerBounds {
     }
 
     /// Whether every parcel a straight path on the ground from `from` to `to` crosses is one of the
-    /// set, so a body carried along it (a scene's timed move, avatar physics off) is on the set
-    /// wherever it stops. A path through a corner counts the two parcels beside it as crossed. A
-    /// position that is not a number is never held.
+    /// set, so a body carried along it (a scene's timed move, avatar physics off, its position
+    /// interpolated in f32) is on the set wherever it stops. Each boundary crossing is found from the
+    /// endpoints in f64, never from running sums, so crossings keep their order. A crossing within
+    /// the interpolation's rounding of a corner counts the two parcels beside the corner as crossed.
+    /// An endpoint off the set, or a position that is not a number, is never held.
     pub fn holds_line(&self, from: Vec3, to: Vec3) -> bool {
-        let size = crate::partition::PARCEL_SIZE;
+        use bevy::math::DVec2;
+        let size = crate::partition::PARCEL_SIZE as f64;
         // parcel units, y north as parcels count it
-        let (a, b) = (
-            Vec2::new(from.x, -from.z) / size,
-            Vec2::new(to.x, -to.z) / size,
-        );
+        let a = DVec2::new(from.x as f64, -(from.z as f64)) / size;
+        let b = DVec2::new(to.x as f64, -(to.z as f64)) / size;
         if !(a.is_finite() && b.is_finite()) {
             return false;
         }
-        let (mut cell, end) = (a.floor().as_ivec2(), b.floor().as_ivec2());
+        let cell_of = |p: DVec2| {
+            let f = p.floor();
+            (f.abs().max_element() <= i32::MAX as f64 / 2.0)
+                .then(|| IVec2::new(f.x as i32, f.y as i32))
+        };
+        let (Some(mut cell), Some(end)) = (cell_of(a), cell_of(b)) else {
+            return false;
+        };
+        // both ends first: an end off the set fails before any walk, and bounds the walk's length
+        if !self.holds(cell) || !self.holds(end) {
+            return false;
+        }
         let d = b - a;
-        let axis = |d: f32, a: f32, cell: i32| -> (i32, f32, f32) {
+        let sign = |d: f64| {
             if d > 0.0 {
-                (1, (cell as f32 + 1.0 - a) / d, 1.0 / d)
+                1
             } else if d < 0.0 {
-                (-1, (cell as f32 - a) / d, -1.0 / d)
+                -1
             } else {
-                (0, f32::INFINITY, f32::INFINITY)
+                0
             }
         };
-        let (step_x, mut next_x, delta_x) = axis(d.x, a.x, cell.x);
-        let (step_y, mut next_y, delta_y) = axis(d.y, a.y, cell.y);
-        // one step per parcel boundary crossed, a corner taking both at once
-        let steps = (end - cell).abs().element_sum();
-        for _ in 0..=steps {
-            if !self.holds(cell) {
-                return false;
-            }
-            if cell == end {
+        let step = IVec2::new(sign(d.x), sign(d.y));
+        // the path's parameter where it crosses the next boundary on an axis
+        let next = |cell: i32, step: i32, a: f64, d: f64| match step {
+            0 => f64::INFINITY,
+            1 => (cell as f64 + 1.0 - a) / d,
+            _ => (cell as f64 - a) / d,
+        };
+        // the f32 interpolation's rounding near a point, in parcel units, with a margin
+        let slack = |p: DVec2| (p.abs().max_element() + 1.0) * (f32::EPSILON as f64) * 8.0;
+        // every boundary crossed is between the two held ends, so they bound the count
+        let crossings = (end - cell).abs().as_i64vec2().element_sum() + 2;
+        for _ in 0..crossings {
+            let (tx, ty) = (
+                next(cell.x, step.x, a.x, d.x),
+                next(cell.y, step.y, a.y, d.y),
+            );
+            let t = tx.min(ty);
+            if t >= 1.0 {
+                // no boundary before the end: the end's parcel, held, is where it stops
                 return true;
             }
-            if next_x < next_y {
-                cell.x += step_x;
-                next_x += delta_x;
-            } else if next_y < next_x {
-                cell.y += step_y;
-                next_y += delta_y;
+            let at = a + d * t;
+            // where the crossing on one axis lands, against the other axis's next boundary
+            let near_corner = if tx <= ty {
+                step.y != 0
+                    && (at.y - (if step.y > 0 { cell.y + 1 } else { cell.y }) as f64).abs()
+                        <= slack(at)
             } else {
-                if !self.holds(cell + IVec2::new(step_x, 0))
-                    || !self.holds(cell + IVec2::new(0, step_y))
+                step.x != 0
+                    && (at.x - (if step.x > 0 { cell.x + 1 } else { cell.x }) as f64).abs()
+                        <= slack(at)
+            };
+            if near_corner {
+                if !self.holds(cell + IVec2::new(step.x, 0))
+                    || !self.holds(cell + IVec2::new(0, step.y))
                 {
                     return false;
                 }
-                cell += IVec2::new(step_x, step_y);
-                next_x += delta_x;
-                next_y += delta_y;
+                cell += step;
+            } else if tx < ty {
+                cell.x += step.x;
+            } else {
+                cell.y += step.y;
+            }
+            if !self.holds(cell) {
+                return false;
             }
         }
-        // rounding never brings the walk to `end` within the steps it should take: hold back
-        self.holds(end) && cell == end
+        // more crossings than two held ends allow: rounding at its worst, hold back
+        false
     }
 
     /// The centre and half extents (bevy: x east, y up, z south) of one wall per parcel edge that

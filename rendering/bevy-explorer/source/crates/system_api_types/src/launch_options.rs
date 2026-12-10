@@ -268,10 +268,6 @@ const BOUNDS_MAX_COVERED: u64 = 4 * BOUNDS_MAX_PARCELS as u64;
 /// `-(y + 1)`) then stays in the 16-bit range the engine's scene regions use.
 const BOUNDS_MAX_COORD: i32 = i16::MAX as i32 - 1;
 
-/// `--bounds`'s parcels, each once, in the order given (a rectangle's row by row, from its
-/// lowest corner): entries separated by `;`, each `x,y` or `x1,y1,x2,y2`, with no empty entries,
-/// every coordinate within [`BOUNDS_MAX_COORD`], at most [`BOUNDS_MAX_PARCELS`] parcels, and
-/// entries covering at most [`BOUNDS_MAX_COVERED`] together.
 impl ClientOptions {
     /// Whether `bounds` holds the player to parcels (a value that is not a parcel list holds
     /// nothing). No realm change goes through then, so nothing may hold the world waiting for one.
@@ -289,6 +285,10 @@ impl ClientOptions {
     }
 }
 
+/// `--bounds`'s parcels, each once, in the order given (a rectangle's row by row, from its
+/// lowest corner): entries separated by `;`, each `x,y` or `x1,y1,x2,y2`, with no empty entries,
+/// every coordinate within [`BOUNDS_MAX_COORD`], at most [`BOUNDS_MAX_PARCELS`] parcels, and
+/// entries covering at most [`BOUNDS_MAX_COVERED`] together.
 pub fn parse_bounds(value: &str) -> Result<Vec<[i32; 2]>, String> {
     let mut parcels: Vec<[i32; 2]> = Vec::new();
     let mut seen = std::collections::HashSet::new();
