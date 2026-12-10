@@ -277,7 +277,6 @@ describe('community modal clicks', () => {
     id: 'c1',
     members: [],
     places: [],
-    events: [],
     photos: [],
     ...over
   })
@@ -472,7 +471,6 @@ describe('community card places', () => {
     id: 'c1',
     members: [],
     places,
-    events: [],
     photos: []
   })
   function renderCard(role: string, places: CommunityDetailMessage['places']) {
@@ -559,7 +557,7 @@ describe('community card place actions', () => {
         <PopupHost />
         <CommunityModal
           community={community({ id: 'c1', name: 'Builders', role })}
-          detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [place], events: [], photos: [] }}
+          detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [place], photos: [] }}
           onJoin={vi.fn()}
           onRequestToJoin={vi.fn()}
           onCancelRequest={vi.fn()}
@@ -1174,7 +1172,7 @@ describe('community card members', () => {
   const plain = { address: '0xabcd1234', name: 'Plain', role: 'member', hasClaimedName: false }
   const me = { address: '0xme', name: 'Me', role: 'member', hasClaimedName: true }
   const members = [owner, mod, plain, me]
-  const withMembers: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', members, places: [], events: [], photos: [] }
+  const withMembers: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', members, places: [], photos: [] }
 
   function renderCard(role: string, over: Partial<React.ComponentProps<typeof CommunityModal>> = {}) {
     const spies = {

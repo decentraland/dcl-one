@@ -9,7 +9,7 @@
 //         updates add and remove channels.
 import { getPlayer } from '@dcl/sdk/players'
 import { BevyApi } from '../bevy-api'
-import { dataUrlBytes, getJson, HttpError, serviceBase, signed, signedForm } from '../http'
+import { dataUrlBytes, HttpError, serviceBase, signed, signedForm } from '../http'
 import { destinationsByIds, type DestinationRaw } from '../destinations'
 import { fetchIdentities } from './profile'
 import type { ProfileIdentity } from './profile'
@@ -20,7 +20,6 @@ import type {
   CommunityAction,
   CommunityBrowseMessage,
   CommunityChannel,
-  CommunityEvent,
   CommunityInvitesMessage,
   CommunityMember,
   CommunityMemberSection,
@@ -34,10 +33,12 @@ import type {
   CommunityRequestsGroup,
   CommunitySaveResultMessage,
   DiscoverPlace,
+  EventData,
   ManageCommunityRequestRequest
 } from '@explorer-core/engine/protocol'
+import { mapEvent, type EventRaw } from './events'
 
-// Community events live on the (public) events-api, filtered by community_id. Community photos
+// Community events live on the events-api, filtered by community_id. Community photos
 // are the camera-reel photos taken in the community's places (as unity-explorer's card: a signed
 // POST /api/places/images with the place ids). Community thumbnails are NOT
 // in the upstream list response — Unity builds them from the id against the assets CDN
@@ -76,7 +77,6 @@ type PlaceRaw = {
   likeRate?: number
   owner?: string | null
 }
-type EventRaw = { id: string; name?: string; image?: string; next_start_at?: string; start_at?: string }
 type PhotoRaw = { id: string; url?: string; thumbnailUrl?: string }
 
 // Reads take the v2 endpoints, which answer with addresses instead of embedding a profile the
@@ -292,19 +292,17 @@ function placeDetail(row: PlaceRaw & Partial<DiscoverPlace>): DiscoverPlace {
   }
 }
 
-async function detail(id: string): Promise<{ members: CommunityMember[]; places: CommunityPlace[]; events: CommunityEvent[]; photos: CommunityPhoto[] }> {
+async function detail(id: string): Promise<{ members: CommunityMember[]; places: CommunityPlace[]; photos: CommunityPhoto[] }> {
   const b = await base('v2')
   const placesBase = await base('v1')
-  const eventsBase = `${await serviceBase('events')}/api/events`
   // The id reaches us from the service (a uuid), but it lands in a URL — encode it so it
   // can only ever be one path segment / one query value.
   const cid = encodeURIComponent(id)
-  const [membersRes, placesRes, eventsRes] = await Promise.all([
+  const [membersRes, placesRes] = await Promise.all([
     signed<{ results?: MemberRaw[] }>(`${b}/${cid}/members?limit=100`).catch(() => undefined),
     // as unity-explorer's card: no limit, so the service's full page (100); the photos query and
     // the PLACES tab both take every id it lists
-    signed<{ results?: PlaceRaw[] }>(`${placesBase}/${cid}/places`).catch(() => undefined),
-    getJson<{ data?: { events?: EventRaw[] } }>(`${eventsBase}?community_id=${cid}&list=upcoming`).catch(() => undefined)
+    signed<{ results?: PlaceRaw[] }>(`${placesBase}/${cid}/places`).catch(() => undefined)
   ])
   const memberRows = membersRes?.results ?? []
   // One batch for every member's name and face — the list alone would otherwise be up to 100
@@ -351,18 +349,26 @@ async function detail(id: string): Promise<{ members: CommunityMember[]; places:
       ...(read != null ? { detail: placeDetail(read) } : {})
     }
   })
-  const events: CommunityEvent[] = (eventsRes?.data?.events ?? []).map((e) => ({
-    id: e.id,
-    name: e.name ?? '',
-    thumbnail: e.image,
-    startsAt: Date.parse(e.next_start_at ?? e.start_at ?? '') || 0
-  }))
   const photos: CommunityPhoto[] = (photosRes?.images ?? []).filter((ph) => ph.url != null).map((ph) => ({
     id: ph.id,
     url: ph.url ?? '',
     thumbnail: ph.thumbnailUrl ?? ph.url
   }))
-  return { members, places, events, photos }
+  return { members, places, photos }
+}
+
+// The events a community holds that have not finished, COMMUNITY_EVENTS_PAGE at a time, as the
+// Events page reads its own: signed, so each says whether the user asked to be reminded, and with
+// who is there now. This list's answer wraps its rows with their count.
+export const COMMUNITY_EVENTS_PAGE = 20
+async function eventsPage(id: string, page: number): Promise<{ events: EventData[]; total: number }> {
+  const offset = (Math.max(1, Math.floor(page)) - 1) * COMMUNITY_EVENTS_PAGE
+  const res = await signed<{ events?: EventRaw[]; total?: number }>(
+    `${await serviceBase('events')}/api/events?community_id=${encodeURIComponent(id)}&limit=${COMMUNITY_EVENTS_PAGE}&offset=${offset}&with_connected_users=true`
+  )
+  const rows = res?.events
+  if (!Array.isArray(rows)) throw new Error('community events answer has no list')
+  return { events: rows.map(mapEvent), total: typeof res?.total === 'number' ? res.total : offset + rows.length }
 }
 
 // The announcements, POSTS_PAGE at a time, newest first, with their authors' names and faces. The
@@ -1102,7 +1108,16 @@ export function registerCommunities(ctx: Ctx): void {
     ctx.send({ kind: 'communityNotifications', id: msg.id, subscribed: done ? msg.subscribed : !msg.subscribed })
   })
   ctx.on('getCommunityDetail', async (msg) => {
-    const { members, places, events, photos } = await detail(msg.id).catch(() => ({ members: [], places: [], events: [], photos: [] }))
-    ctx.send({ kind: 'communityDetail', id: msg.id, members, places, events, photos })
+    const { members, places, photos } = await detail(msg.id).catch(() => ({ members: [], places: [], photos: [] }))
+    ctx.send({ kind: 'communityDetail', id: msg.id, members, places, photos })
+  })
+  // always answered, a failed read with `failed`, so the card's list leaves its loading state
+  ctx.on('getCommunityEvents', async (msg) => {
+    try {
+      ctx.send({ kind: 'communityEvents', id: msg.id, page: msg.page, ...(await eventsPage(msg.id, msg.page)) })
+    } catch (e) {
+      console.error('[communities] events failed', e)
+      ctx.send({ kind: 'communityEvents', id: msg.id, page: msg.page, events: [], total: 0, failed: true })
+    }
   })
 }

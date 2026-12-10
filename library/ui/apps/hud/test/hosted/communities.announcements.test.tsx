@@ -32,14 +32,18 @@ const post = (n: number, over: Partial<CommunityPost> = {}): CommunityPost => ({
 const posts = (list: CommunityPost[], over: Partial<CommunityPosts> = {}): CommunityPosts => ({ id: 'c1', posts: list, total: list.length, loading: false, loadingMore: false, posting: false, posted: 0, liking: [], deleting: [], ...over })
 const community = (role: string, privacy = 'public'): Community => ({ id: 'c1', name: 'Builders', description: '', membersCount: 3, role, ownerName: 'Owner', privacy })
 
+// the card's events, read and none: only the announcements are loading here
+const NO_EVENTS_READ = { id: 'c1', events: [], total: 0, loading: false, loadingMore: false }
+
 function renderCard(role: string, state: CommunityPosts | null, privacy = 'public') {
   const props = { onPost: vi.fn(), onDeletePost: vi.fn(), onLikePost: vi.fn(), onLoadMorePosts: vi.fn() }
   const view = render(
     <>
       <CommunityModal
         community={community(role, privacy)}
-        detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [], events: [], photos: [] }}
+        detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [], photos: [] }}
         me={{ address: ME, name: 'Me' }}
+        events={NO_EVENTS_READ}
         posts={state}
         {...props}
         onJoin={vi.fn()}
@@ -56,8 +60,9 @@ function renderCard(role: string, state: CommunityPosts | null, privacy = 'publi
     <>
       <CommunityModal
         community={community(role, privacy)}
-        detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [], events: [], photos: [] }}
+        detail={{ kind: 'communityDetail', id: 'c1', members: [], places: [], photos: [] }}
         me={{ address: ME, name: 'Me' }}
+        events={NO_EVENTS_READ}
         posts={next}
         {...props}
         onJoin={vi.fn()}

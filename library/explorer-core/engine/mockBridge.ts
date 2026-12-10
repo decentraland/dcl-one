@@ -40,7 +40,7 @@ import { applyProfileEdit } from './profileEdit'
 import { LOBBY_STAGE_PRESETS } from './lobbyStage'
 import { mentionName } from './mention'
 import { CHAT_REACTIONS_SETTING } from '../features/chat/reactions'
-import { mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
+import { mockCommunityEvents, mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
 import type { Color3, PortableInfo, PortableState } from './generated/index'
 import { GENESIS_SATELLITE_VIEW } from '../features/map/atlas'
 import { fixMapPublicReads } from '../features/map/mapApi'
@@ -1915,7 +1915,6 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getCommunityDetail') {
       const addr = memberAddr
-      const day = 24 * 60 * 60 * 1000
       reply({
         kind: 'communityDetail',
         id: msg.id,
@@ -1954,14 +1953,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
           id: `ph${i}`,
           url: `https://picsum.photos/seed/dclph${i}/600/600`,
           thumbnail: `https://picsum.photos/seed/dclph${i}/300/300`
-        })),
-        events: [
-          { id: 'e1', name: 'Watch scary movies with Cult Horror Club', thumbnail: 'https://picsum.photos/seed/horror1/200/120', startsAt: Date.now() + 1 * day },
-          { id: 'e2', name: 'Pride Sound Set with Artist X', thumbnail: 'https://picsum.photos/seed/pride/200/120', startsAt: Date.now() + 1 * day + 6 * 60 * 60 * 1000 },
-          { id: 'e3', name: 'Join DEEJAY FAMILY at Takeover Tuesdays', thumbnail: 'https://picsum.photos/seed/takeover/200/120', startsAt: Date.now() + 4 * day },
-          { id: 'e4', name: 'PRIDE: Join Watch Party Wednesdays', thumbnail: 'https://picsum.photos/seed/watch/200/120', startsAt: Date.now() + 5 * day }
-        ]
+        }))
       })
+      return
+    }
+    if (msg.kind === 'getCommunityEvents') {
+      setTimeout(() => reply({ kind: 'communityEvents', id: msg.id, page: msg.page, ...mockCommunityEvents(msg.id, msg.page) }), 300)
       return
     }
     if (msg.kind === 'getNotifications') {

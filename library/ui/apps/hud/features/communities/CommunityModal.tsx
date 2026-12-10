@@ -1,11 +1,11 @@
 // Community detail modal — matches Unity's CommunityCardView: a wide card with a header
 // (thumbnail, name, public/private, members, description, open-chat, Join/Joined, ⋮),
 // ANNOUNCEMENTS / MEMBERS / PLACES / PHOTOS tabs, and an Upcoming Events sidebar. Data
-// (members/places/events) arrives via the bridge `communityDetail` relay; the announcements are
-// read a page at a time (Announcements.tsx).
+// (members/places) arrives via the bridge `communityDetail` relay; the announcements
+// (Announcements.tsx) and the events are read a page at a time.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Icon, Kebab, KebabMenu, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -38,7 +38,6 @@ import type { CardAction } from '../chat/ProfileCardPresentation'
 import type {
   Community,
   CommunityDetailMessage,
-  CommunityEvent,
   CommunityMember,
   CommunityMemberAction,
   CommunityMemberSection,
@@ -46,16 +45,22 @@ import type {
   CommunityRequestMember,
   CommunityPhoto,
   CommunityPlace,
-  DiscoverPlace
+  DiscoverPlace,
+  EventData
 } from '@explorer-core/engine/protocol'
-import type { CommunityPosts } from '../session/useEngineSession'
+import type { CommunityEvents, CommunityPosts } from '../session/useEngineSession'
 import { Announcements } from './Announcements'
+import { LoadMore } from './LoadMore'
+import { EventActionButtons, EventImage, LiveBadge, OnlineCounter } from '../events/EventCard'
+import { openEventDetail } from '../events/EventDetail'
+import { eventTimeText } from '../events/eventFormat'
+import { useEventActions } from '../events/useEventActions'
 import { inCommunityStream, startCallWith, streamAct, streamGate, streamLive, streamPending } from '../voiceChat/callGate'
 import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, Spinner } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -69,13 +74,6 @@ function compact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
   return String(n)
-}
-function eventDate(ts: number): string {
-  const d = new Date(ts)
-  const wd = d.toLocaleDateString([], { weekday: 'short' }).toUpperCase()
-  const md = d.toLocaleDateString([], { month: 'short', day: 'numeric' }).toUpperCase()
-  const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  return `${wd}, ${md} @ ${t}`
 }
 
 /** The description at its full size when it fits its box, and smaller, down to `DESC_MIN` px, when
@@ -313,17 +311,57 @@ function PhotoTile({ photo }: { photo: CommunityPhoto }): React.JSX.Element {
   )
 }
 
-function EventRow({ event }: { event: CommunityEvent }): React.JSX.Element {
+export const NO_EVENTS = 'No Upcoming Events'
+export const LINK_EVENT_HINT = "Link an event to your Community on the 'Submit Event' form."
+
+/** One of the community's events: its picture, when it starts (or how long ago it started) and
+ *  its name; a live one says so, with how many are there. With a session, a press opens the
+ *  event's detail, and hovering (or focusing) shows its buttons: the reminder for one to come,
+ *  JUMP IN for a live one, and Share. A jump closes the community card (`onTravelled`). */
+function EventRow({ event, onTravelled }: { event: EventData; onTravelled: () => void }): React.JSX.Element {
+  const session = useOptionalSession()
+  if (session == null) return <EventRowFace event={event} />
+  return <ActionableEventRow event={event} onTravelled={onTravelled} />
+}
+
+function EventRowFace({ event, actions, onOpen }: { event: EventData; actions?: React.ReactNode; onOpen?: () => void }): React.JSX.Element {
   return (
-    <div className={styles.event}>
-      <div className={styles.eventThumb} style={{ background: event.thumbnail ? undefined : nameColor(event.id) }}>
-        {event.thumbnail && <img src={event.thumbnail} alt="" />}
+    <article className={`${styles.event} ${actions != null ? styles.eventActionable : ''}`.trim()} aria-label={event.name}>
+      {onOpen != null && <Button appearance="hud" size="bare" variant="clear" radius="md" className={styles.eventOpen} aria-label={`Event: ${event.name}`} onClick={onOpen} />}
+      <div className={styles.eventThumb}>
+        <EventImage src={event.image} className={styles.eventImage} />
+        {event.live && (
+          <span className={styles.eventMarks}>
+            <LiveBadge />
+            <OnlineCounter event={event} />
+          </span>
+        )}
       </div>
       <div className={styles.eventInfo}>
-        <span className={styles.eventDate}>{eventDate(event.startsAt)}</span>
+        <span className={styles.eventDate}>{eventTimeText(event, false)}</span>
         <span className={styles.eventName} title={event.name}>{event.name}</span>
+        {actions}
       </div>
-    </div>
+    </article>
+  )
+}
+
+function ActionableEventRow({ event, onTravelled }: { event: EventData; onTravelled: () => void }): React.JSX.Element {
+  const session = useSession()
+  const actions = useEventActions()
+  // as the card's places: a jump that goes ahead closes the Communities page and the card
+  const jumpIn = (to: EventData): boolean => {
+    if (!actions.jumpIn(to)) return false
+    if (session.communities.open) session.communities.toggle()
+    onTravelled()
+    return true
+  }
+  return (
+    <EventRowFace
+      event={event}
+      onOpen={() => openEventDetail(event.id, jumpIn)}
+      actions={<EventActionButtons event={event} actions={{ ...actions, jumpIn }} size="small" className={styles.eventActions} />}
+    />
   )
 }
 
@@ -417,6 +455,9 @@ export function CommunityModal({
   onUnban,
   posts = null,
   onLoadMorePosts,
+  events = null,
+  onLoadMoreEvents,
+  onCreateEvent,
   onPost,
   onDeletePost,
   onLikePost,
@@ -476,6 +517,11 @@ export function CommunityModal({
   /** The Announcements tab, read a page at a time, and what can be done there. */
   posts?: CommunityPosts | null
   onLoadMorePosts?: () => void
+  /** The community's events, read a page at a time; null until the first page is asked for. */
+  events?: CommunityEvents | null
+  onLoadMoreEvents?: () => void
+  /** Open the site's form for a new event of this community (owners and moderators). */
+  onCreateEvent?: () => void
   onPost?: (content: string) => void
   onDeletePost?: (postId: string) => void
   onLikePost?: (postId: string, like: boolean) => void
@@ -859,14 +905,43 @@ export function CommunityModal({
             )}
           </section>
         )}
-        <div className={styles.eventsHead}>Upcoming Events</div>
+        <div className={styles.eventsTitle}>
+          <div className={styles.eventsHead}>Upcoming Events</div>
+          {canModify && onCreateEvent != null && (
+            <ControlButton variant="solid" size="lg" aria-label="Create event" onClick={onCreateEvent}>
+              <Plus size={16} />
+            </ControlButton>
+          )}
+        </div>
         <div className={styles.eventsList}>
-          {loading ? (
+          {events == null || events.loading ? (
             <div className={styles.empty}>Loading…</div>
-          ) : detail.events.length > 0 ? (
-            detail.events.map((e) => <EventRow key={e.id} event={e} />)
+          ) : events.events.length > 0 ? (
+            <>
+              {events.events.map((e) => (
+                <EventRow key={e.id} event={e} onTravelled={onClose} />
+              ))}
+              {events.events.length < events.total && <LoadMore count={events.events.length} onVisible={() => onLoadMoreEvents?.()} />}
+              {events.loadingMore && (
+                <div className={styles.eventsMore}>
+                  <Spinner variant="thin" size={20} />
+                </div>
+              )}
+            </>
           ) : (
-            <div className={styles.empty}>No upcoming events.</div>
+            <EmptyState
+              variant="inline"
+              icon={<Icon name="events" size={56} />}
+              title={NO_EVENTS}
+              subtitle={
+                // events are linked on the site's form; the Edit form is where a community's links are kept
+                canModify && onEdit != null ? (
+                  <Button variant="inline" onClick={onEdit}>
+                    {LINK_EVENT_HINT}
+                  </Button>
+                ) : undefined
+              }
+            />
           )}
         </div>
       </aside>
@@ -911,6 +986,11 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
   useEffect(() => {
     if (readsPosts) loadPosts(communityId)
   }, [loadPosts, communityId, readsPosts])
+  const { loadEvents } = communities
+  useEffect(() => {
+    loadEvents(communityId)
+  }, [loadEvents, communityId])
+  const eventActions = useEventActions()
 
   // only a failed read of the community is said on the card; any other failure was toasted
   const failure = communities.error?.id === communityId ? communities.error : null
@@ -1012,6 +1092,9 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       onUnban={(m) => communities.unban(communityId, m.address)}
       posts={communities.posts?.id === communityId ? communities.posts : null}
       onLoadMorePosts={communities.loadMorePosts}
+      events={communities.events?.id === communityId ? communities.events : null}
+      onLoadMoreEvents={communities.loadMoreEvents}
+      onCreateEvent={() => eventActions.createEvent(false, communityId)}
       onPost={(content) => communities.createPost(communityId, content)}
       onDeletePost={(postId) => communities.deletePost(communityId, postId)}
       onLikePost={(postId, like) => communities.likePost(communityId, postId, like)}

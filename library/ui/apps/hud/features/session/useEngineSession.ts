@@ -74,6 +74,7 @@ import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeopl
 import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
 import { useEventsData, type EventsData } from '../events/useEventsData'
+import { communityEvents as communityEventsOf } from '../events/eventsStore'
 import { donatePlaceOf, donateSceneKey } from '@explorer-core/features/donate/place'
 import type { DonatePlace } from '@explorer-core/hostContract'
 import type {
@@ -98,6 +99,7 @@ import type {
   CommunityMemberSection,
   CommunityMemberSectionMessage,
   CommunityPost,
+  EventData,
   InvitableCommunitiesMessage,
   CommunityChannel,
   CommunityMember,
@@ -423,6 +425,25 @@ export interface CommunityPosts {
   failed?: boolean
 }
 
+/** The open card's events: the pages read so far, as the service orders them. The events
+ *  themselves are the Events store's, so a reminder set on the card shows wherever else the event
+ *  is, and the other way round. */
+export interface CommunityEvents {
+  /** The community they belong to. */
+  id: string
+  events: EventData[]
+  /** Every event the list has (the service's total). */
+  total: number
+  /** The first page is being read. */
+  loading: boolean
+  /** A further page is being read. */
+  loadingMore: boolean
+  /** The first page could not be read. */
+  failed?: boolean
+}
+
+type CommunityEventsRead = Omit<CommunityEvents, 'events'> & { /** How many rows the pages read so far held. */ read: number }
+
 export interface CommunitiesState {
   /** My Communities: every community the user is a member of. */
   list: Community[]
@@ -521,6 +542,12 @@ export interface CommunitiesState {
   createPost: (id: string, content: string) => void
   /** Delete an announcement (the owner any, an author their own). */
   deletePost: (id: string, postId: string) => void
+  /** The open card's events, null until its first page is asked for. */
+  events: CommunityEvents | null
+  /** Read a community's first page of events (the card opening). */
+  loadEvents: (id: string) => void
+  /** Read the next page, when the list's end comes into view. */
+  loadMoreEvents: () => void
   /** Like or unlike an announcement; one request at a time for each. */
   likePost: (id: string, postId: string, like: boolean) => void
 }
@@ -1942,6 +1969,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [eventsOpen, setEventsOpen] = useState(false)
   const eventsOpenSource = useRef<EventsOpenSource | null>(null)
   const eventsData = useEventsData(driverRef, (event) => track('event_set_as_interested', eventAnalytics(event)))
+  // The open card's events: which pages were read (0: none yet); the rows are in the Events store.
+  const [communityEventsRead, setCommunityEventsRead] = useState<CommunityEventsRead | null>(null)
+  const communityEventsRef = useRef<CommunityEventsRead | null>(null)
+  const communityEventsPage = useRef(0)
+  const updateCommunityEvents = useCallback((next: (prev: CommunityEventsRead | null) => CommunityEventsRead | null) => {
+    communityEventsRef.current = next(communityEventsRef.current)
+    setCommunityEventsRead(communityEventsRef.current)
+  }, [])
+  const communityEventsStore = eventsData.store
+  const communityEvents = useMemo((): CommunityEvents | null => {
+    if (communityEventsRead == null) return null
+    const { read: _read, ...state } = communityEventsRead
+    return { ...state, events: communityEventsOf(communityEventsStore) }
+  }, [communityEventsRead, communityEventsStore])
   const [shopOpen, setShopOpen] = useState(false)
   // a scene's request for the Shop: as received and yet to be decided, then the one the Shop opened for
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
@@ -2653,6 +2694,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             // a first page answers every delete: the list starts over
             return { ...prev, posts, total: msg.total, loading: false, loadingMore: false, failed: false, deleting: msg.page === 1 ? [] : prev.deleting }
           })
+          break
+        }
+        case 'communityEvents': {
+          const current = communityEventsRef.current
+          if (current == null || current.id !== msg.id) break
+          if (msg.failed === true) {
+            // a later page that fails leaves the pages already shown
+            updateCommunityEvents((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, loading: false, loadingMore: false, failed: communityEventsPage.current === 0 }))
+            break
+          }
+          communityEventsPage.current = msg.page
+          eventsData.holdCommunity(msg.events, msg.page > 1)
+          updateCommunityEvents((prev) =>
+            prev == null || prev.id !== msg.id ? prev : { ...prev, total: msg.total, read: (msg.page > 1 ? prev.read : 0) + msg.events.length, loading: false, loadingMore: false, failed: false }
+          )
           break
         }
         case 'communityPostCreated':
@@ -4858,6 +4914,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     updateCommunityPosts((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
     driverRef.current?.send({ kind: 'getCommunityPosts', id: current.id, page: communityPostsPage.current + 1 })
   }, [updateCommunityPosts])
+  const holdCommunityEvents = eventsData.holdCommunity
+  const loadCommunityEvents = useCallback((id: string) => {
+    communityEventsPage.current = 0
+    updateCommunityEvents(() => ({ id, total: 0, read: 0, loading: true, loadingMore: false }))
+    // the card before this one's events go
+    holdCommunityEvents([], false)
+    driverRef.current?.send({ kind: 'getCommunityEvents', id, page: 1 })
+  }, [updateCommunityEvents, holdCommunityEvents])
+  const loadMoreCommunityEvents = useCallback(() => {
+    const current = communityEventsRef.current
+    if (current == null || current.loading || current.loadingMore) return
+    if (communityEventsPage.current === 0 || current.read >= current.total) return
+    updateCommunityEvents((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
+    driverRef.current?.send({ kind: 'getCommunityEvents', id: current.id, page: communityEventsPage.current + 1 })
+  }, [updateCommunityEvents])
   const createCommunityPost = useCallback((id: string, content: string) => {
     const current = communityPostsRef.current
     if (current == null || current.id !== id || current.posting) return
@@ -6212,7 +6283,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, events: communityEvents, loadEvents: loadCommunityEvents, loadMoreEvents: loadMoreCommunityEvents, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
