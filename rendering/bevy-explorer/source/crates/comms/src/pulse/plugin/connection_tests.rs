@@ -519,6 +519,32 @@ fn a_movement_is_received_when_the_driver_read_it() {
     assert_eq!(receipt.kind, crate::pulse::PulseSampleKind::Join);
 }
 
+/// A message read well before its drain is received when it was read, but the `Resync` its gap
+/// asks for waits its retry delay from the drain: the pump's retry pass right after sends nothing.
+#[test]
+fn a_gap_read_long_before_its_drain_asks_once() {
+    let mut harness = Harness::established(10.0);
+    let read_at = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    harness.receive_read_at(joined(42, W1), read_at);
+    harness.receive_read_at(
+        pulse::server_message::Message::PlayerStateDelta(pulse::PlayerStateDeltaTier0 {
+            subject_id: 42,
+            baseline_seq: 1,
+            new_seq: 2,
+            ..default()
+        }),
+        read_at,
+    );
+    harness.pump_at(10.5);
+
+    let resyncs = harness
+        .sent()
+        .into_iter()
+        .filter(|(_, message)| matches!(message, pulse::client_message::Message::Resync(_)))
+        .count();
+    assert_eq!(resyncs, 1);
+}
+
 /// A Pulse server that restarts closes every client with GRACEFUL.
 #[test]
 fn a_server_restart_drops_peers_and_reconnects_after_three_seconds() {

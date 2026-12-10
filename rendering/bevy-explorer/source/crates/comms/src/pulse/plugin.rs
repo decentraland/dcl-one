@@ -1501,8 +1501,13 @@ fn drain_inbound(
 
     while let Some(inbound) = session.link.as_mut().and_then(PulseLink::receive) {
         let events = match pulse::ServerMessage::decode(inbound.bytes.as_slice()) {
-            // the driver's stamp, not this frame's time: a frame spent elsewhere is not network
-            Ok(message) => session.decoder.handle_at(message, inbound.received_at),
+            // The driver's stamp goes into the receipts, not this frame's time: a frame spent
+            // elsewhere is not network. Recovery is scheduled from now.
+            Ok(message) => {
+                session
+                    .decoder
+                    .handle_received(message, Instant::now(), inbound.received_at)
+            }
             Err(err) => {
                 warn!("pulse: failed to decode ServerMessage: {err}");
                 continue;

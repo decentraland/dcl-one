@@ -2145,6 +2145,43 @@ fn a_delta_answering_a_resync_is_marked_as_its_reply() {
     assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 12));
 }
 
+/// A subject that was really still gets the probe answered with its current state at the sequence
+/// held. That answer settles the probe, so the delta of its next start is a regular one.
+#[test]
+fn a_probe_answered_with_the_state_held_leaves_the_next_delta_regular() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    assert!(decoder.probe_at(wallet(), now).is_some());
+    let events = decoder.handle_at(player_state_full(5, 1100, 1.0), now);
+    assert!(events.is_empty(), "{events:?}");
+
+    let at = now + Duration::from_secs(1);
+    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 5, 6, 1200, 4.0), at));
+    assert_eq!((receipt.kind, receipt.seq), (PulseSampleKind::Delta, 6));
+}
+
+/// A probe's reply comes within the window a gap's request waits; a delta later than that is the
+/// subject moving again, whatever became of the probe.
+#[test]
+fn a_delta_long_after_a_probe_is_regular() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    assert!(decoder.probe_at(wallet(), now).is_some());
+    let at = now + PROBE_REPLY_WINDOW + Duration::from_millis(1);
+    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 5, 6, 1200, 4.0), at));
+    assert_eq!(receipt.kind, PulseSampleKind::Delta);
+
+    // inside the window it is the reply
+    assert!(decoder.probe_at(wallet(), at).is_some());
+    let reply_at = at + PROBE_REPLY_WINDOW;
+    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 6, 7, 1300, 5.0), reply_at));
+    assert_eq!(receipt.kind, PulseSampleKind::ResyncReply);
+}
+
 /// A probe asks once and leaves nothing to retry: `retry_resyncs` keeps only subjects with a
 /// state still missing, and asserts as much.
 #[test]

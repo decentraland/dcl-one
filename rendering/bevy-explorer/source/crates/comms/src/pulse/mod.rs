@@ -330,13 +330,16 @@ struct Subject {
     /// A displaced update can still be newer than the state we recover. Remember its destination
     /// so recovery requests it after the nearest missing link has been supplied.
     latest_pending_seq: u32,
-    /// A [`PulseDecoder::probe`] went out and no state has come in since: the next delta is
-    /// its reply.
-    probed: bool,
+    /// When a [`PulseDecoder::probe`] went out, while no state has come in since: the next delta
+    /// within [`PROBE_REPLY_WINDOW`] is its reply. A full state answers it too, newer or not.
+    probed_at: Option<Instant>,
 }
 
 const RESYNC_RETRY_INITIAL: Duration = Duration::from_secs(1);
 const RESYNC_RETRY_MAX: Duration = Duration::from_secs(5);
+/// How long after a probe a delta is still taken as its reply: as long as a gap's request waits
+/// at most before it is asked again. A later delta is the regular stream resuming.
+const PROBE_REPLY_WINDOW: Duration = RESYNC_RETRY_MAX;
 
 struct ResyncRetry {
     retry_at: Instant,
@@ -552,10 +555,13 @@ pub struct PulseDecoder {
     /// queue or an unanswered request cannot leave a stopped peer stranded. No entry outlives
     /// its subject.
     pending_resync: HashMap<u32, ResyncRetry>,
-    /// Time of the message currently handled by `handle_at`, as the transport read it; helpers
-    /// use it to schedule initial recovery, and it is the receive time of the states the message
-    /// carries. The connection pump passes its own time to `retry_resyncs`.
+    /// The decoder's clock while it handles a message: helpers schedule initial recovery and
+    /// time probe replies from it. The connection pump passes its own time to `retry_resyncs`.
     resync_now: Instant,
+    /// When the transport read the message being handled: the receive time of the states it
+    /// carries, and nothing else. Scheduling from it would make a message read long before its
+    /// drain retry its first `Resync` at once.
+    received_at: Instant,
     next_resync_order: u64,
     /// Server ticks are `u32` milliseconds since the Pulse server started, so they roll over after
     /// ~49.7 days of server uptime. The newest raw tick seen, and the number of milliseconds to
@@ -575,6 +581,7 @@ impl PulseDecoder {
             wallets: HashMap::new(),
             pending_resync: HashMap::new(),
             resync_now: Instant::now(),
+            received_at: Instant::now(),
             next_resync_order: 0,
             newest_tick: None,
             tick_epoch_ms: 0,
@@ -589,7 +596,19 @@ impl PulseDecoder {
     }
 
     fn handle_at(&mut self, msg: pulse::ServerMessage, now: Instant) -> Vec<PulseEvent> {
+        self.handle_received(msg, now, now)
+    }
+
+    /// [`Self::handle_at`] for a message the transport read at `received_at`, which only the
+    /// receipts of its states carry.
+    fn handle_received(
+        &mut self,
+        msg: pulse::ServerMessage,
+        now: Instant,
+        received_at: Instant,
+    ) -> Vec<PulseEvent> {
         self.resync_now = now;
+        self.received_at = received_at;
         use pulse::server_message::Message;
 
         let Some(message) = msg.message else {
@@ -698,7 +717,7 @@ impl PulseDecoder {
                 emote: EmoteTrack::default(),
                 pending_delta: None,
                 latest_pending_seq: full.sequence,
-                probed: false,
+                probed_at: None,
             },
         );
         self.pending_resync.remove(&full.subject_id);
@@ -723,7 +742,7 @@ impl PulseDecoder {
                 // wallet's avatar entity through the Pulse departure.
                 teleport: held_wallet != Some(address),
                 timestamp: joined_at,
-                receipt: self.receipt(PulseSampleKind::Join, full.sequence, self.resync_now),
+                receipt: self.receipt(PulseSampleKind::Join, full.sequence, self.received_at),
             },
         ]);
         // The avatar may be playing the replaced subject's emote, and this one has none yet.
@@ -778,6 +797,8 @@ impl PulseDecoder {
             return Vec::new();
         };
 
+        // A silent subject's server answers a probe with its current state, at the sequence held.
+        subject.probed_at = None;
         let previous_seq = subject.last_seq;
         let newer = match kind {
             FullKind::Refresh | FullKind::Teleport(_) => sequence > subject.last_seq,
@@ -790,7 +811,6 @@ impl PulseDecoder {
         subject.baseline = SubjectState::from_player_state(&state);
         subject.last_seq = sequence;
         subject.last_tick = server_tick;
-        subject.probed = false;
         let teleport = matches!(kind, FullKind::Teleport(_));
         // Only a teleport carries one, and only then can it differ.
         let changed_realm = match kind {
@@ -829,7 +849,7 @@ impl PulseDecoder {
             realm,
             teleport,
             timestamp: self.tick_secs(tick),
-            receipt: self.receipt(sample_kind, seq, self.resync_now),
+            receipt: self.receipt(sample_kind, seq, self.received_at),
         });
         events.extend(self.resync_buffered_delta(subject_id));
         events
@@ -923,9 +943,13 @@ impl PulseDecoder {
         }
 
         // Back on track, whether this is the next in line or the reply to the resync. Taken as
-        // the reply while a request or a probe is out: either way it did not come in the regular
-        // stream.
-        let probed = std::mem::take(&mut subject.probed);
+        // the reply while a request or a recent probe is out: either way it did not come in the
+        // regular stream.
+        let now = self.resync_now;
+        let probed = subject
+            .probed_at
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_REPLY_WINDOW);
         let answers_resync = self.pending_resync.remove(&delta.subject_id).is_some() || probed;
         subject.apply_delta(&delta);
         let sample_kind = if subject.replay_pending_delta() {
@@ -946,7 +970,7 @@ impl PulseDecoder {
             realm,
             teleport: false,
             timestamp: self.tick_secs(tick),
-            receipt: self.receipt(sample_kind, seq, self.resync_now),
+            receipt: self.receipt(sample_kind, seq, self.received_at),
         }];
         events.extend(self.resync_buffered_delta(delta.subject_id));
         events
@@ -1032,16 +1056,22 @@ impl PulseDecoder {
 
     /// One `Resync` for `wallet`'s subject from the state held, to learn whether a silent subject
     /// has a newer state the unreliable stream lost: the server answers with a delta when it has
-    /// one, and that delta comes out as a [`PulseSampleKind::ResyncReply`]. No retry is
+    /// one, and that delta, if within [`PROBE_REPLY_WINDOW`], comes out as a
+    /// [`PulseSampleKind::ResyncReply`]; otherwise with its current full state. No retry is
     /// scheduled: unlike a gap, nothing is known to be missing, and the caller paces its probes.
     /// `None` when the wallet is not held or a recovery request is already out for it.
     pub fn probe(&mut self, wallet: Address) -> Option<pulse::ResyncRequest> {
+        self.probe_at(wallet, Instant::now())
+    }
+
+    /// [`Self::probe`], sent at `now` on the clock `handle_at` is given.
+    fn probe_at(&mut self, wallet: Address, now: Instant) -> Option<pulse::ResyncRequest> {
         let subject_id = *self.wallets.get(&wallet)?;
         if self.pending_resync.contains_key(&subject_id) {
             return None;
         }
         let subject = self.subjects.get_mut(&subject_id)?;
-        subject.probed = true;
+        subject.probed_at = Some(now);
         Some(pulse::ResyncRequest {
             subject_id,
             known_seq: subject.last_seq,
