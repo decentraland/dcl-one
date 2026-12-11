@@ -8,8 +8,9 @@ on:
       - 'infra/dev/**'
       - 'infra/gateway/**'
       - 'infra/packages/**'
-      # the profile-images worker's image, which the flake evaluates beside the packages
+      # the workers' images, which the flake evaluates beside the packages
       - 'infra/containers/profile-images.nix'
+      - 'infra/containers/wearable-validator.nix'
       - 'infra/containers/layered.nix'
       - 'tooling/dev*'
       - 'tooling/catalyst-test*'
