@@ -12,6 +12,13 @@ vi.mock('@hud-host', async (importOriginal) => ({
 const { preloadEngine } = await import('../features/engine/EngineHost')
 
 describe('preloadEngine', () => {
+  it('does nothing on a page whose host set the boot config itself', () => {
+    window.__bevyBootConfig = {} as Window['__bevyBootConfig']
+    preloadEngine()
+    delete window.__bevyBootConfig
+    expect(document.head.querySelector('link')).toBeNull()
+  })
+
   it('asks for the engine wasm once, as a fetch the engine loader takes over, and boots nothing', () => {
     preloadEngine()
     preloadEngine()

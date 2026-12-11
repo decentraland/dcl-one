@@ -13213,7 +13213,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "d9a46628b538ae227e07451801ad70e038bf71262af2d53b7d8f5f0b2be44bba"
+      "sha256": "27ff6b373bac366c7d8ae068e7a056e4927f049cbd791d58cd97c9662fb7ce01"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -13808,6 +13808,10 @@
       "sha256": "013ab5d55e80b2a5c9d066af7ed54b45c385bf093333a0e3ed21c509e40acb83"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
+      "sha256": "e990e04ce7256676b22f610adad858a35864c488d3e63269de45301a7312d637"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
       "sha256": "13ce201153bfba1939a09dbc21b1bee3181d3c5832fa02d082b31d985ada3fc5"
     },
@@ -14030,6 +14034,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/editorScene.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/engineExited.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
     "rendering/bevy-explorer/source/react-web/src/test/hudMainThreadCost.test.ts",
@@ -17025,7 +17030,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "6b9a4d756343db8a06fe0bfb67921125fd31fc0a64afb8b58da6b6854e5f8d49"
+      "sha256": "7b90a407462d425f603c2a6b28ba90729d624cb594dcb622d6a285618411aae7"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
@@ -18285,7 +18290,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/enginePreload.test.ts",
-      "sha256": "93a289f0692f3431ecf5e0e1061d5d4c5b3ed3af1e284691d7aa839eb5b154a6"
+      "sha256": "08d8862993e261bb921da6be40e80a1a8eda58a53440d925f8d4bb4b9229388f"
     },
     {
       "path": "library/ui/apps/hud/test/engineViewport.test.tsx",
@@ -88009,6 +88014,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/engineExited.test.ts",
       "to": "library/explorer-core/engine/bridgeChannel.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
       "kind": "test:runtime"
     },
     {
