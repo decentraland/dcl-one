@@ -340,24 +340,28 @@ pub struct AvatarColliderSet {
 }
 
 /// Gives every crdt context, spawned already or later, its [`AvatarColliderSet`]. An observer
-/// rather than a required component: the shared context may exist before this runs.
-pub fn add_avatar_collider_sets(app: &mut App) {
-    app.add_observer(
-        |trigger: Trigger<OnAdd, GlobalCrdtState>, mut commands: Commands| {
-            commands
-                .entity(trigger.target())
+/// rather than a required component: the shared context may exist before this builds.
+pub struct AvatarColliderSetsPlugin;
+
+impl Plugin for AvatarColliderSetsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_observer(
+            |trigger: Trigger<OnAdd, GlobalCrdtState>, mut commands: Commands| {
+                commands
+                    .entity(trigger.target())
+                    .insert_if_new(AvatarColliderSet::default());
+            },
+        );
+        let world = app.world_mut();
+        let contexts = world
+            .query_filtered::<Entity, With<GlobalCrdtState>>()
+            .iter(world)
+            .collect::<Vec<_>>();
+        for context in contexts {
+            world
+                .entity_mut(context)
                 .insert_if_new(AvatarColliderSet::default());
-        },
-    );
-    let world = app.world_mut();
-    let contexts = world
-        .query_filtered::<Entity, With<GlobalCrdtState>>()
-        .iter(world)
-        .collect::<Vec<_>>();
-    for context in contexts {
-        world
-            .entity_mut(context)
-            .insert_if_new(AvatarColliderSet::default());
+        }
     }
 }
 

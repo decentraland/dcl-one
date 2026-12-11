@@ -755,9 +755,8 @@ fn connect_pulse(
         return;
     };
 
-    // a player feeds the realm's avatar state into the single shared context, spawned with the
-    // plugin and outliving every session; a server's listener routes each peer to its scene's
-    // context instead.
+    // client-only (`configure_pulse` bails in server mode): the realm's avatar state feeds the
+    // single shared context, which is spawned with the plugin and outlives every session.
     let context = contexts.shared();
     let Ok(crdt) = crdt.get(context) else {
         return;

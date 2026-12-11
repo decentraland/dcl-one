@@ -454,3 +454,20 @@ fn a_trigger_area_sees_only_the_players_of_its_scenes_crdt_context() {
         own.as_proto_u32().unwrap()
     );
 }
+
+#[test]
+fn a_trigger_area_whose_context_has_no_player_set_still_sees_scene_colliders() {
+    let physics = ColliderLayer::ClPhysics as u32;
+    let (mut world, scene) = world_with_trigger_area(physics | PLAYER, (0, 0));
+    let unrouted = world.spawn_empty().id();
+    world
+        .resource_mut::<CrdtContexts>()
+        .0
+        .insert("scene".to_owned(), unrouted);
+    add_scene_collider(&mut world, scene, 513, physics, AREA_CENTRE);
+
+    assert_eq!(
+        event_types(&results(&mut world, scene)),
+        [TriggerAreaEventType::TaetEnter as i32]
+    );
+}

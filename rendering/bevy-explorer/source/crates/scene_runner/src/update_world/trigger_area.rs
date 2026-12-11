@@ -302,24 +302,19 @@ pub(super) fn update_triggers(
             continue;
         };
 
-        // a scene's context outlives it, so a miss is a scene not routed yet
-        let Some(mut avatar_colliders) = crdt_contexts
-            .try_for_scene_hash(&scene.hash)
-            .and_then(|context| avatar_sets.get_mut(context).ok())
-        else {
-            continue;
-        };
-
         let mask = trigger_def.collision_mask;
+        // a scene's context outlives it, so no set is a scene not routed yet: its players wait
+        let mut avatar_colliders = (mask & PLAYER_LAYERS != 0)
+            .then(|| crdt_contexts.try_for_scene_hash(&scene.hash))
+            .flatten()
+            .and_then(|context| avatar_sets.get_mut(context).ok());
         let inputs = OverlapInputs {
             scene: container.root,
             collision_mask: mask,
             scene_layers: colliders.layers_version(mask),
-            avatar_layers: if mask & PLAYER_LAYERS != 0 {
-                avatar_colliders.collider_data.layers_version(mask)
-            } else {
-                0
-            },
+            avatar_layers: avatar_colliders
+                .as_ref()
+                .map_or(0, |avatars| avatars.collider_data.layers_version(mask)),
             pointer_ray: pointer_ray.0.filter(|_| mask & POINTER_LAYER != 0),
         };
         let previous = maybe_active.as_deref().unwrap_or(&no_triggers);
@@ -363,24 +358,26 @@ pub(super) fn update_triggers(
         );
 
         // get avatar colliders
-        let new_avatars = if mask & PLAYER_LAYERS != 0 {
-            let new_avatars = (!avatars_known).then(|| {
-                colliders
-                    .get_collider(&collider.0)
-                    .map(|c| avatar_colliders.collider_data.intersect_collider(c, mask))
-                    .unwrap_or_default()
-            });
-            report.events(
-                &mut scene,
-                &avatar_colliders.collider_data,
-                OverlapSource::Avatar,
-                &previous.avatars,
-                previous.tick,
-                new_avatars.as_deref().unwrap_or(&previous.avatars),
-            );
-            new_avatars
-        } else {
-            Some(Vec::new())
+        let new_avatars = match avatar_colliders.as_deref_mut() {
+            Some(avatars) => {
+                let new_avatars = (!avatars_known).then(|| {
+                    colliders
+                        .get_collider(&collider.0)
+                        .map(|c| avatars.collider_data.intersect_collider(c, mask))
+                        .unwrap_or_default()
+                });
+                report.events(
+                    &mut scene,
+                    &avatars.collider_data,
+                    OverlapSource::Avatar,
+                    &previous.avatars,
+                    previous.tick,
+                    new_avatars.as_deref().unwrap_or(&previous.avatars),
+                );
+                new_avatars
+            }
+            None if mask & PLAYER_LAYERS != 0 => None,
+            None => Some(Vec::new()),
         };
 
         // get pointer ray

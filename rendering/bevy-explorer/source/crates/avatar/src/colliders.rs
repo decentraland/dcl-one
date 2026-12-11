@@ -63,43 +63,18 @@ impl Plugin for AvatarColliderPlugin {
     }
 }
 
-#[allow(clippy::type_complexity)]
 fn update_avatar_colliders(
     mut sets: Query<(Entity, &mut AvatarColliderSet)>,
     contexts: Res<CrdtContexts>,
-    foreign_players: Query<(Entity, &ForeignPlayer, Ref<GlobalTransform>)>,
-    primary_player: Query<(Entity, Ref<GlobalTransform>), With<PrimaryUser>>,
+    foreign_players: Query<(Entity, &ForeignPlayer, &GlobalTransform)>,
+    primary_player: Query<(Entity, &GlobalTransform), With<PrimaryUser>>,
     transports: Query<&Transport>,
-    changed: Query<
-        (),
-        (
-            Or<(With<ForeignPlayer>, With<PrimaryUser>)>,
-            Or<(Changed<ForeignPlayer>, Changed<GlobalTransform>)>,
-        ),
-    >,
-    mut departed: RemovedComponents<ForeignPlayer>,
 ) {
-    // nothing joined, left, moved or changed transports: the sets already hold the players
-    let departed = departed.read().count() > 0;
-    let new_set = sets.iter_mut().any(|(_, set)| set.is_added());
-    if !departed && !new_set && changed.is_empty() {
-        return;
-    }
     let mut players = players_by_context(
         foreign_players
             .iter()
-            .filter(|(_, player, _)| player.has_pulse_transport(&transports))
-            .map(|(entity, player, transform)| {
-                (
-                    entity,
-                    player,
-                    (transform.is_changed(), transform.into_inner()),
-                )
-            }),
-        primary_player
-            .single()
-            .ok()
-            .map(|(entity, transform)| (entity, (transform.is_changed(), transform.into_inner()))),
+            .filter(|(_, player, _)| player.has_pulse_transport(&transports)),
+        primary_player.single().ok(),
         contexts.shared(),
         server_mode(),
     );
@@ -108,37 +83,34 @@ fn update_avatar_colliders(
     }
 }
 
-/// A player's transform, and whether it changed since the last sync.
-type Placement<'a> = (bool, &'a GlobalTransform);
-
-type PlayerPositions<'a> = HashMap<SceneEntityId, (Entity, Placement<'a>)>;
+type PlayerPositions<'a> = HashMap<SceneEntityId, (Entity, &'a GlobalTransform)>;
 
 /// The players each crdt context's colliders hold, by the scene entity id that context gave them.
 /// The primary user is in the shared context, unless `server`: a server's primary user is a
 /// placeholder standing at its scene, which must not enter trigger areas.
 fn players_by_context<'a>(
-    remote: impl Iterator<Item = (Entity, &'a ForeignPlayer, Placement<'a>)>,
-    primary: Option<(Entity, Placement<'a>)>,
+    remote: impl Iterator<Item = (Entity, &'a ForeignPlayer, &'a GlobalTransform)>,
+    primary: Option<(Entity, &'a GlobalTransform)>,
     shared: Entity,
     server: bool,
 ) -> HashMap<Entity, PlayerPositions<'a>> {
     let mut players = HashMap::<Entity, PlayerPositions>::new();
-    for (entity, player, placement) in remote {
+    for (entity, player, transform) in remote {
         players
             .entry(player.context)
             .or_default()
-            .insert(player.scene_id, (entity, placement));
+            .insert(player.scene_id, (entity, transform));
     }
-    if let Some((entity, placement)) = primary.filter(|_| !server) {
+    if let Some((entity, transform)) = primary.filter(|_| !server) {
         players
             .entry(shared)
             .or_default()
-            .insert(SceneEntityId::PLAYER, (entity, placement));
+            .insert(SceneEntityId::PLAYER, (entity, transform));
     }
     players
 }
 
-/// Makes `colliders` hold exactly `positions`, moving only the colliders of players who moved.
+/// Makes `colliders` hold exactly `positions`; an id now held by another entity gets a new collider.
 fn sync_avatar_colliders(colliders: &mut AvatarColliderSet, positions: PlayerPositions) {
     let remove = colliders
         .collider_data
@@ -155,16 +127,13 @@ fn sync_avatar_colliders(colliders: &mut AvatarColliderSet, positions: PlayerPos
         colliders.lookup.remove(&id);
     }
 
-    for (id, (ent, (moved, transform))) in positions {
+    for (id, (ent, transform)) in positions {
         let id = ColliderId {
             entity: id,
             name: None,
             index: 0,
         };
         if colliders.lookup.contains_key(&id) {
-            if !moved {
-                continue;
-            }
             let transform = transform.mul_transform(Transform::from_translation(
                 PLAYER_COLLIDER_HEIGHT * 0.5 * Vec3::Y,
             ));
@@ -347,7 +316,7 @@ mod tests {
         scene_messages::SceneMessageTraffic,
         SceneRoomConnection, ServerSceneRooms, TransportType,
     };
-    use scene_runner::update_scene::pointer_results::add_avatar_collider_sets;
+    use scene_runner::update_scene::pointer_results::AvatarColliderSetsPlugin;
 
     use super::*;
 
@@ -364,12 +333,11 @@ mod tests {
             .add_event::<RpcCallEvent>()
             .add_event::<ChatReactionEvent>()
             .add_event::<SystemApi>()
-            .add_plugins(GlobalCrdtPlugin)
+            .add_plugins((GlobalCrdtPlugin, AvatarColliderSetsPlugin))
             .add_systems(
                 PostUpdate,
                 (update_avatar_colliders, handle_avatar_modifier_requests),
             );
-        add_avatar_collider_sets(&mut app);
         app
     }
 
@@ -568,58 +536,23 @@ mod tests {
         assert_eq!(sets, vec![shared]);
     }
 
-    /// With no player joining, leaving or moving, the sync leaves the sets alone; a move still
-    /// moves the player's collider.
+    /// A scene entity id now held by another player gets a collider pointing at that player.
     #[test]
-    fn a_quiet_frame_leaves_the_sets_alone_and_a_move_moves_the_collider() {
-        let mut app = app();
-        let shared = app.world().resource::<CrdtContexts>().shared();
-        let pulse = spawn_transport(&mut app, shared, TransportType::Pulse);
-        let address = "0x6666666666666666666666666666666666666666"
-            .parse()
-            .unwrap();
-        join(&app, shared, pulse, address);
-        app.update();
-        let player = place(
-            &mut app,
-            address,
-            GlobalTransform::from_translation(Vec3::new(4.0, 0.0, 4.0)),
-        );
-        app.update();
-        let last_changed = |app: &App| {
-            app.world()
-                .entity(shared)
-                .get_ref::<AvatarColliderSet>()
-                .unwrap()
-                .last_changed()
+    fn an_id_taken_over_by_another_player_points_at_the_new_player() {
+        let mut world = World::new();
+        let old = world.spawn_empty().id();
+        let new = world.spawn_empty().id();
+        let id = SceneEntityId {
+            id: 32,
+            generation: 0,
         };
-        let synced = last_changed(&app);
+        let mut set = AvatarColliderSet::default();
+        let transform = GlobalTransform::IDENTITY;
+        sync_avatar_colliders(&mut set, [(id, (old, &transform))].into_iter().collect());
 
-        app.update();
-        assert_eq!(last_changed(&app), synced);
+        sync_avatar_colliders(&mut set, [(id, (new, &transform))].into_iter().collect());
 
-        app.world_mut()
-            .entity_mut(player)
-            .insert(GlobalTransform::from_translation(Vec3::new(8.0, 0.0, 4.0)));
-        app.update();
-        let hit_at = |app: &mut App, x: f32| {
-            app.world_mut()
-                .get_mut::<AvatarColliderSet>(shared)
-                .unwrap()
-                .collider_data
-                .cast_ray_nearest(
-                    Vec3::new(x, PLAYER_COLLIDER_HEIGHT * 0.5, 0.0),
-                    Vec3::Z,
-                    8.0,
-                    u32::MAX,
-                    true,
-                    false,
-                    None,
-                )
-                .is_some()
-        };
-        assert!(hit_at(&mut app, 8.0));
-        assert!(!hit_at(&mut app, 4.0));
+        assert_eq!(set.lookup.get(&ColliderId::new(id, None, 0)), Some(&new));
     }
 
     /// A server's primary user is a placeholder, so only a client's gets a collider.
@@ -643,15 +576,12 @@ mod tests {
             .world_mut()
             .query::<(Entity, &ForeignPlayer, &GlobalTransform)>();
         let world = app.world();
-        let remotes = remotes
-            .iter(world)
-            .map(|(entity, player, transform)| (entity, player, (true, transform)))
-            .collect::<Vec<_>>();
+        let remotes = remotes.iter(world).collect::<Vec<_>>();
         let primary_transform = world.get::<GlobalTransform>(primary).unwrap();
         let players = |server| {
             let mut players = players_by_context(
                 remotes.iter().copied(),
-                Some((primary, (true, primary_transform))),
+                Some((primary, primary_transform)),
                 shared,
                 server,
             )

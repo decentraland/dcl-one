@@ -450,8 +450,9 @@ mod tests {
         assert!(!shows(false, "https://realm.example.test/main"));
     }
 
+    /// Server or synthetic client alike: server mode only drops the primary user's collider.
     #[test]
-    fn a_scene_server_gives_remote_players_colliders_for_trigger_areas() {
+    fn the_headless_app_gives_remote_players_colliders_for_trigger_areas() {
         let mut app = assembled(false, "https://realm.example.test/main");
         app.finish();
         app.cleanup();

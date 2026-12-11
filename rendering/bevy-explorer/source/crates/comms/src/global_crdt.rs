@@ -1543,16 +1543,11 @@ fn retire_unhealthy_sockets(
             .get(*entity)
             .map_or(true, |health| health.is_connected())
     };
-    // touch only what changes, so `Changed<ForeignPlayer>` stays meaningful
     for mut player in &mut players {
-        if !player.transports.iter().all(connected) {
-            player.transports.retain(connected);
-        }
+        player.transports.retain(connected);
     }
     for mut audio in &mut audio {
-        if !audio.available_transports.iter().all(connected) {
-            audio.available_transports.retain(connected);
-        }
+        audio.available_transports.retain(connected);
     }
 }
 
