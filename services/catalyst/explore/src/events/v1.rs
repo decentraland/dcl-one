@@ -104,7 +104,7 @@ pub async fn get_v1_event(
             match crate::places::v1::find_destination_for(&state, id, viewer.as_deref()).await? {
                 Some(mut row) => {
                     // The live headcount, never the mirrored figure the row stores.
-                    crate::places::live::fill_user_counts(
+                    crate::places::live::fill_user_counts_or_null(
                         std::slice::from_mut(&mut row),
                         &state.live.headcount(),
                     );

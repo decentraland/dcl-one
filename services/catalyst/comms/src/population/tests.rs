@@ -394,6 +394,21 @@ fn changing_the_genesis_realm_reclassifies() {
 }
 
 #[test]
+fn same_members_holds_until_a_member_or_the_genesis_realm_changes() {
+    let view = hand_built();
+    let before = view.read();
+    view.touch();
+    view.open_gap();
+    assert!(!Arc::ptr_eq(&before, &view.read()));
+    assert!(before.same_members(&view.read()));
+    view.apply_members(2, &[member(9, Some("main"), Some((2, 2)))], &[]);
+    assert!(!before.same_members(&view.read()));
+    let before = view.read();
+    view.set_genesis_realm("foo");
+    assert!(!before.same_members(&view.read()));
+}
+
+#[test]
 fn a_reader_sees_the_old_state_or_the_new_one_never_a_mix() {
     // Every change moves all 200 members between two parcels at once. A mixed read would
     // show members on both parcels, a wrong total, or indexes that disagree.

@@ -28,6 +28,24 @@ The players come from the population: the wallets with a live native Pulse sessi
 
 With `with_connected_users` (destinations and events) the wallets that make up the count are listed. `connected_addresses` is `null` only while the population is unavailable: nothing has been received from Pulse, or nothing for 30 s. Then `user_count` reads 0, and `null` tells that apart from a place known to be empty, which lists `[]`. An event lists the wallets on the parcels of the place it names, or on its own parcel, or in its world. LiveKit rooms are not read for any count or list: a room roster tells who is in a media room, not who is online. The counts cover this deployment only; counting across several instances is later work. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
 
+### Unknown counts
+
+While the population is unknown (nothing received for 30 seconds, or no Pulse on this node) a count cannot tell nobody from nobody known. The routes dcl-one owns say so with `user_count: null`; the routes the Explorer and the places website pin keep the integer they parse, so they answer `0`. `connected_addresses` is `null` on every route that lists wallets. A place known to be empty answers `user_count: 0` and `connected_addresses: []` everywhere.
+
+| Route | `user_count` when unknown | `connected_addresses` when unknown |
+|---|---|---|
+| `GET /api/places`, `GET /api/places/{id}`, `POST /api/places`, `POST /api/places/status`, `GET /api/worlds`, `GET /api/worlds/{world}`, `GET /api/map`, `GET /api/map/places` | `0` | not listed |
+| `GET /api/destinations`, `POST /api/destinations` | `0` | `null` with `with_connected_users` |
+| `GET /api/events` and the other `/api/events` reads | none | `null` with `with_connected_users` |
+| `GET /v1/destinations`, `POST /v1/destinations`, `GET /v1/destinations/{id}` | `null` | `null` with `with_connected_users` |
+| `GET /v1/destinations/{id}/events` (the event's place) | `null` | none |
+| `GET /api/worlds/{world}/scenes` | `null` | not listed |
+| the console's place and world answers after a moderation write | `null` | not listed |
+
+Every answer that carries a live count also says how current the population was when it was read, once per answer and with no change to the body: `X-Population-State: fresh` (an update in the last 10 seconds and no gap), `stale` (a gap is open, or the last update is up to 30 seconds old; the last state is served) or `unavailable` (nothing received for 30 seconds, or no Pulse on this node). It is taken from the same reading that fills the counts, so it describes them exactly. The pinned `/api` clients keep their integers and read the header to tell `0` from unknown; `/api/map` has no other marker. The routes that carry it are `GET` and `POST /api/places`, `GET /api/places/{id}`, `POST /api/places/status`, `GET /api/map`, `GET /api/map/places`, `GET /api/worlds`, `GET /api/worlds/{world}`, `GET /api/worlds/{world}/scenes`, `GET` and `POST /api/destinations`, `GET /api/events` with `with_connected_users`, `GET /v1/destinations`, `POST /v1/destinations`, `GET /v1/destinations/{id}`, `GET /v1/events` with `with_connected_users` and `GET /v1/events/{id}`; a route that reads no population (`/api/categories`, an events list without `with_connected_users`) sends none. Browsers can read it: it is in `Access-Control-Expose-Headers` on `/api` answers for an allowed origin and on `/v1` answers.
+
+`most_active` ordering and the `GET /api/places` paging of the places with players read the same unknown population as nothing: no place leads, and the stored order stands.
+
 ## Like rates
 
 A place or world carries `likes`, `dislikes`, `like_rate` and `like_score` (the Wilson lower bound over the voters whose activity reaches 100). The mirror brings the old places service's aggregates, not its voters. A vote on this node is a fact in `explore.user_likes` with the wallet's voting power at vote time (asked of the Snapshot score API `SNAPSHOT_SCORE_URL` names: `NODE_POSTURE=mirror` sets `https://score.snapshot.org/`, island, journey and a node with no posture leave it empty; empty, every vote carries 0 and none qualifies: with user writes on, `catalyst serve` on a mirror refuses to start and any other node logs a startup warning), and the served rate is computed over the old service's qualified votes reconstructed from the mirrored aggregates plus this node's; it is stored on `explore.place_interaction_counts` once a local vote qualifies. In that reconstruction a wallet that voted there and here counts twice.

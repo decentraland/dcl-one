@@ -13,7 +13,9 @@ contact?: string | null, details?: string | null, start_at: string | null, finis
  */
 previous_place_id?: string | null, 
 /**
- * Always an array when `with_connected_users` was asked
- * (`getEventList.ts:317-323`).
+ * Present when `with_connected_users` was asked
+ * (`getEventList.ts:317-323`): the wallets standing at the event, `[]`
+ * for a place known to be empty, `null` while the population is
+ * unavailable and nobody can be told from nobody.
  */
-connected_addresses?: Array<string>, };
+connected_addresses?: Array<string> | null, };

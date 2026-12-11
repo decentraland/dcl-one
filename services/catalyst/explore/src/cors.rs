@@ -45,9 +45,10 @@ use crate::SharedState;
 
 const ALLOW_METHODS: &str = "GET,HEAD,PUT,PATCH,POST,DELETE";
 const ALLOW_HEADERS: &str = "*";
-/// decentraland-gatsby `Route/types.js:59-67`.
-const EXPOSE_HEADERS: &str =
-    "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma";
+/// decentraland-gatsby `Route/types.js:59-67`, and dcl-one's
+/// `X-Population-State` (`places::live::population_state_header`), which a
+/// browser client reads to tell a count of nobody from no count.
+pub const EXPOSE_HEADERS: &str = "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma,X-Population-State";
 
 /// `places/src/server.ts:65-70`: the app-level list every `/api` request meets.
 pub const PLACES_APP_ORIGINS: &[&str] = &[

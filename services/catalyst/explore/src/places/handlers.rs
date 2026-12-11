@@ -261,10 +261,11 @@ pub async fn get_place_list(
     let mut hot = None;
     if most_active {
         // The places with players lead the 100-row cut, then the rest follow
-        // in like-score order; `hot` is how many places have players.
+        // in like-score order; `hot` is how many places have players. The
+        // list shows Genesis places only, so Worlds are not counted.
         let ids: Vec<String> = state
             .live
-            .counts_by_id(&counts)
+            .counts_by_id(&counts, true)
             .await
             .into_iter()
             .map(|(id, _)| id)
@@ -922,6 +923,87 @@ mod tests {
         serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
     }
 
+    /// Every answer that carries a live count says how current the population
+    /// was when it was read, and exposes the header to browsers.
+    #[tokio::test]
+    async fn answers_with_counts_say_the_state_of_the_population() {
+        use crate::places::live::{Headcount, PopulationState, tests::Fixed};
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let state_with = |population: Option<Headcount>| {
+            let state = Arc::new(crate::ExploreState::new(
+                pool.clone(),
+                crate::Settings::for_tests(),
+                None,
+            ));
+            if let Some(headcount) = population {
+                state.live.set_population(Arc::new(Fixed(headcount)));
+            }
+            state
+        };
+        let get = |state: SharedState, uri: &'static str, origin: &'static str| async move {
+            let response = crate::router(state)
+                .oneshot(
+                    Request::get(uri)
+                        .header("origin", origin)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            response.headers().clone()
+        };
+        let crowd = || Headcount::known(Arc::default());
+        let phases = [
+            ("fresh", Some(crowd())),
+            ("stale", Some(crowd().with_state(PopulationState::Stale))),
+            ("unavailable", Some(Headcount::unknown())),
+            ("unavailable", None),
+        ];
+        // The pinned `/api` families list the header among the exposed ones
+        // for a listed origin; `/v1` for any origin that asks.
+        for (want, population) in phases {
+            for (uri, origin) in [
+                ("/api/places", "https://play.decentraland.zone"),
+                (
+                    "/api/places?order_by=most_active",
+                    "https://play.decentraland.zone",
+                ),
+                ("/api/destinations", "https://play.decentraland.zone"),
+                ("/api/worlds", "https://play.decentraland.zone"),
+                ("/api/map?positions=1,1", "https://play.decentraland.zone"),
+                (
+                    "/api/events?with_connected_users=true",
+                    "https://play.decentraland.zone",
+                ),
+                ("/v1/destinations", "https://example.org"),
+            ] {
+                let headers = get(state_with(population.clone()), uri, origin).await;
+                assert_eq!(
+                    headers
+                        .get("x-population-state")
+                        .map(|v| v.to_str().unwrap()),
+                    Some(want),
+                    "{uri}: {headers:?}"
+                );
+                let exposed = headers["access-control-expose-headers"].to_str().unwrap();
+                assert!(
+                    exposed.to_ascii_lowercase().contains("x-population-state"),
+                    "{uri}: {exposed}"
+                );
+            }
+        }
+        // A route that reads no population sends no header.
+        let headers = get(
+            state_with(None),
+            "/api/categories",
+            "https://play.decentraland.zone",
+        )
+        .await;
+        assert!(headers.get("x-population-state").is_none());
+    }
+
     /// `EXPLORE_OWNER_TIMING=1`: times `GET /api/places?owner=` for an owner
     /// whose LAND holding is large (`EXPLORE_OWNER_TIMING_PARCELS`, 100000)
     /// over a scaled catalogue (`EXPLORE_OWNER_TIMING_PLACES`, 10000) of which
@@ -1244,7 +1326,12 @@ mod tests {
         // Every route that answers one row, a map entry or an embedded
         // destination, with the headcount each of Dune, Birch, Isle and
         // Fjord must show.
-        let singles = |state: SharedState, [dune_n, birch_n, isle_n, fjord_n]: [i64; 4]| {
+        // `unknown` is the phase without a population: the `/v1` answers then
+        // say `null` where the pinned `/api` ones say 0.
+        let singles = |state: SharedState,
+                       [dune_n, birch_n, isle_n, fjord_n]: [i64; 4],
+                       unknown: bool| {
+            let v1 = move |n: i64| if unknown { Value::Null } else { json!(n) };
             let (dune, birch) = (dune.clone(), birch.clone());
             let events = event_ids.clone();
             async move {
@@ -1262,13 +1349,13 @@ mod tests {
                     };
                     assert_eq!(body["data"]["realms_detail"], realms, "{body}");
                     let body = response(state.clone(), &format!("/v1/destinations/{id}")).await;
-                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                    assert_eq!(body["data"]["user_count"], v1(n), "{body}");
                 }
                 for (name, n) in [("isle.dcl.eth", isle_n), ("fjord.dcl.eth", fjord_n)] {
                     let body = response(state.clone(), &format!("/api/worlds/{name}")).await;
                     assert_eq!(body["data"]["user_count"], n, "{body}");
                     let body = response(state.clone(), &format!("/v1/destinations/{name}")).await;
-                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                    assert_eq!(body["data"]["user_count"], v1(n), "{body}");
                 }
                 let body =
                     response(state.clone(), "/api/map?positions=40,40&positions=20,20").await;
@@ -1276,7 +1363,7 @@ mod tests {
                 assert_eq!(body["data"]["20,20"]["user_count"], birch_n, "{body}");
                 for (event, n) in events.iter().zip([dune_n, birch_n]) {
                     let body = response(state.clone(), &format!("/v1/events/{event}")).await;
-                    assert_eq!(body["data"]["destination"]["user_count"], n, "{body}");
+                    assert_eq!(body["data"]["destination"]["user_count"], v1(n), "{body}");
                 }
                 // The in-process batch read the communities use.
                 let batch = super::super::destinations::destinations_by_ids(
@@ -1329,6 +1416,14 @@ mod tests {
             (shown(&body), &body["total"]),
             (seen_places[1..3].to_vec(), &json!(5))
         );
+        // Three places and three Worlds have players, and the list shows
+        // places: an offset past the third has nothing to show.
+        let body = response(
+            live.clone(),
+            "/api/places?order_by=most_active&limit=2&offset=4",
+        )
+        .await;
+        assert_eq!((shown(&body), &body["total"]), (vec![], &json!(0)));
         let body = response(live.clone(), "/api/map/places?order_by=most_active").await;
         assert_eq!(shown(&body), seen_places);
         let body = posted(
@@ -1419,7 +1514,23 @@ mod tests {
             Some(12),
             "{body}"
         );
-        singles(live, [3, 0, 1, 0]).await;
+        // `/v1` lists the same wallets, and a known empty place is `0` with `[]`.
+        let body = response(
+            live.clone(),
+            "/v1/destinations?order_by=most_active&with_connected_users=true",
+        )
+        .await;
+        let wallets = connected(&body);
+        assert_eq!(wallets["Birch"], json!([]), "{body}");
+        assert_eq!(wallets["Isle"], json!(["0xIsle0"]), "{body}");
+        let row = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["title"] == "Birch")
+            .unwrap();
+        assert_eq!(row["user_count"], 0, "{body}");
+        singles(live, [3, 0, 1, 0], false).await;
 
         // The population is unavailable (nothing received for 30 s) or none is
         // attached: nobody is counted, and the lists read in their tie order
@@ -1468,13 +1579,38 @@ mod tests {
             assert_eq!(shown(&body), unseen_places, "{phase}");
             let body = response(state.clone(), "/api/worlds?order_by=most_active").await;
             assert_eq!(shown(&body), unseen_worlds, "{phase}");
-            for uri in [
-                "/api/destinations?order_by=most_active",
-                "/v1/destinations?order_by=most_active",
-            ] {
-                let body = response(state.clone(), uri).await;
-                assert_eq!(shown(&body), unseen_destinations, "{phase} {uri}");
-            }
+            let body = response(state.clone(), "/api/destinations?order_by=most_active").await;
+            assert_eq!(shown(&body), unseen_destinations, "{phase}");
+            // The `/v1` feed lists the same rows and says `null`, never 0.
+            let body = response(state.clone(), "/v1/destinations?order_by=most_active").await;
+            let rows = body["data"].as_array().unwrap();
+            assert_eq!(rows.len(), unseen_destinations.len(), "{phase}: {body}");
+            assert!(
+                rows.iter().all(|row| row["user_count"].is_null()),
+                "{phase}: {body}"
+            );
+            // `/v1` answers a batch read with 200.
+            let v1_batch = crate::router(state.clone())
+                .oneshot(
+                    Request::post("/v1/destinations?order_by=most_active")
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"ids": place_ids}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(v1_batch.status(), axum::http::StatusCode::OK, "{phase}");
+            let body: Value =
+                serde_json::from_slice(&to_bytes(v1_batch.into_body(), 1024 * 1024).await.unwrap())
+                    .unwrap();
+            assert!(
+                body["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["user_count"].is_null()),
+                "{phase}: {body}"
+            );
             // Nothing is known: `null`, never an empty room.
             let body = response(
                 state.clone(),
@@ -1485,7 +1621,16 @@ mod tests {
                 connected(&body).values().all(Value::is_null),
                 "{phase}: {body}"
             );
-            singles(state, [0, 0, 0, 0]).await;
+            let body = response(
+                state.clone(),
+                "/v1/destinations?order_by=most_active&with_connected_users=true",
+            )
+            .await;
+            assert!(
+                connected(&body).values().all(Value::is_null),
+                "{phase}: {body}"
+            );
+            singles(state, [0, 0, 0, 0], true).await;
         }
     }
 

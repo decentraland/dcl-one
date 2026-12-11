@@ -44,7 +44,7 @@ async function placesData(url: string, init?: RequestInit): Promise<LobbyPlace[]
  *  read apart (the room from LiveKit, the count from the presence snapshot) and either can miss players
  *  the other has: players can be present with an empty room roster, so an empty room beside a count of
  *  three is three, never zero. The service raises `user_count` to the room's size, so this is its figure. */
-export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number }): number {
+export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number | null }): number {
   return Math.max(p.connected_addresses?.length ?? 0, p.user_count ?? 0)
 }
 

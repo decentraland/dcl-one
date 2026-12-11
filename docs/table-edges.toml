@@ -144,10 +144,8 @@ explore = [
   "ops.asset_bundle_manifests",
   "ops.file_publications",
   "ops.imposter_bakes",
-  "presence.hot_scene_snapshots",
   "presence.scene_occupancy",
   "presence.snapshots",
-  "presence.world_membership",
   "shop.items",
   "social.communities",
   "social.community_members",
@@ -273,7 +271,7 @@ worlds = [
 "comms -> worlds" = "reads: the world row an admission locks and the world scene a stream key binds to"
 "content -> social" = "triggers: each insert of a profile deployment runs Social's function that queues its profile image job, where a profile-images worker was seen (AGENTS.md, social)"
 "content -> worlds" = "reads: a legacy thumbnail hash's blob, to serve it from /contents"
-"explore -> root" = "reads: the presence archive's snapshots, for live counts and place visits; keeps: the file publication ledger of the asset-bundle and imposter mounts (ADR 2026-11-24 node volume layout)"
+"explore -> root" = "reads: the presence archive's snapshots, for place visits; keeps: the file publication ledger of the asset-bundle and imposter mounts (ADR 2026-11-24 node volume layout)"
 "explore -> shop" = "reads: a collection item's name and image, for the OpenSea metadata resolver"
 "explore -> social" = "reads and writes: the three event edges and the removal trigger's admin read (AGENTS.md, explore); triggers: each write of a local event runs Social's community ranking functions"
 "explore -> worlds" = "reads: world scenes and their identities for place identities, and whether this node hosts a world"

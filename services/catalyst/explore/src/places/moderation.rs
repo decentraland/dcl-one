@@ -473,7 +473,7 @@ pub async fn answer(
             .filter(PlaceRow::is_world_catalogue_row),
     };
     if let Some(row) = row.as_mut() {
-        super::live::fill_user_counts(std::slice::from_mut(row), &state.live.headcount());
+        super::live::fill_user_counts_or_null(std::slice::from_mut(row), &state.live.headcount());
     }
     Ok(row)
 }

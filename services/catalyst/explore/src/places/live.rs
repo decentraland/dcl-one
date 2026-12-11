@@ -80,10 +80,35 @@ impl Crowd {
     }
 }
 
+/// How current a reading of the population is: what `X-Population-State`
+/// says on every answer that carries a live count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopulationState {
+    Fresh,
+    Stale,
+    Unavailable,
+}
+
+impl PopulationState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Stale => "stale",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The state of the first population reading a request took, for the
+    /// response header ([`population_state_header`]).
+    static READ: std::cell::Cell<Option<PopulationState>>;
+}
+
 /// One consistent reading of the population.
 #[derive(Clone, Debug)]
 pub struct Headcount {
-    known: bool,
+    state: PopulationState,
     crowd: Arc<Crowd>,
 }
 
@@ -125,22 +150,38 @@ impl Headcount {
     /// while the view is unavailable.
     pub fn unknown() -> Self {
         Self {
-            known: false,
+            state: PopulationState::Unavailable,
             crowd: Arc::default(),
         }
     }
 
-    /// A population whose state is known (fresh or stale).
+    /// A fresh population.
     pub fn known(crowd: Arc<Crowd>) -> Self {
-        Self { known: true, crowd }
+        Self {
+            state: PopulationState::Fresh,
+            crowd,
+        }
+    }
+
+    /// The same reading with the state it was taken in (a known one is fresh
+    /// or stale; unavailable holds nothing, as [`Headcount::unknown`]).
+    pub fn with_state(self, state: PopulationState) -> Self {
+        match state {
+            PopulationState::Unavailable => Self::unknown(),
+            state => Self { state, ..self },
+        }
     }
 
     pub fn is_known(&self) -> bool {
-        self.known
+        self.state != PopulationState::Unavailable
+    }
+
+    pub fn state(&self) -> PopulationState {
+        self.state
     }
 
     fn count_at(&self, site: &Site) -> usize {
-        if !self.known {
+        if !self.is_known() {
             return 0;
         }
         match site {
@@ -163,7 +204,7 @@ impl Headcount {
     }
 
     fn wallets_at(&self, site: &Site) -> Option<Vec<String>> {
-        if !self.known {
+        if !self.is_known() {
             return None;
         }
         let mut wallets: Vec<String> = match site {
@@ -242,9 +283,17 @@ impl Live {
 
     /// The population as it is now; nothing known while none is attached.
     pub fn headcount(&self) -> Headcount {
-        self.population
+        let headcount = self
+            .population
             .get()
-            .map_or_else(Headcount::unknown, |population| population.headcount())
+            .map_or_else(Headcount::unknown, |population| population.headcount());
+        // The request's first reading is the one the header reports.
+        let _ = READ.try_with(|read| {
+            if read.get().is_none() {
+                read.set(Some(headcount.state()));
+            }
+        });
+        headcount
     }
 
     /// The headcount of every place that has players, by the id rows answer
@@ -252,14 +301,20 @@ impl Live {
     /// occupied parcel or an occupied World (read through the positions
     /// index); each is counted by the rule that fills its `user_count`, so the
     /// order and the figure agree. An unknown population, or a failed read,
-    /// lists nothing and the stored order stands.
-    pub async fn counts_by_id(&self, headcount: &Headcount) -> Vec<(String, i32)> {
-        if !headcount.known
-            || (headcount.crowd.genesis.is_empty() && headcount.crowd.worlds.is_empty())
+    /// lists nothing and the stored order stands. `genesis_only` leaves the
+    /// Worlds and their scenes out, for a list that never shows them.
+    pub async fn counts_by_id(
+        &self,
+        headcount: &Headcount,
+        genesis_only: bool,
+    ) -> Vec<(String, i32)> {
+        if !headcount.is_known()
+            || (headcount.crowd.genesis.is_empty()
+                && (genesis_only || headcount.crowd.worlds.is_empty()))
         {
             return Vec::new();
         }
-        match self.read_counts_by_id(headcount).await {
+        match self.read_counts_by_id(headcount, genesis_only).await {
             Ok(counts) => counts,
             Err(e) => {
                 tracing::debug!(error = %e, "headcount candidates read failed");
@@ -271,6 +326,7 @@ impl Live {
     async fn read_counts_by_id(
         &self,
         headcount: &Headcount,
+        genesis_only: bool,
     ) -> Result<Vec<(String, i32)>, sqlx::Error> {
         let crowd = &headcount.crowd;
         let genesis: Vec<serde_json::Value> = crowd
@@ -278,10 +334,15 @@ impl Live {
             .keys()
             .map(|(x, y)| serde_json::json!([format!("{x},{y}")]))
             .collect();
-        let worlds: Vec<String> = crowd.worlds.keys().cloned().collect();
+        let worlds: Vec<String> = if genesis_only {
+            Vec::new()
+        } else {
+            crowd.worlds.keys().cloned().collect()
+        };
         let world_parcels: Vec<String> = crowd
             .worlds
             .values()
+            .filter(|_| !genesis_only)
             .flat_map(|world| world.parcels.keys())
             .map(|(x, y)| format!("{x},{y}"))
             .collect();
@@ -311,14 +372,20 @@ impl Live {
             };
             counts.insert(id, headcount.count_of(&row));
         }
-        let scenes: Vec<(String, String, Vec<String>)> = sqlx::query_as(
-            "SELECT identity::text, world_name, parcels FROM explore.world_scene_place \
-             WHERE active AND lower(world_name) = ANY($1) AND parcels && $2::text[]",
-        )
-        .bind(&worlds)
-        .bind(&world_parcels)
-        .fetch_all(&self.pool)
-        .await?;
+        // `world_name` is held lower case by a constraint, and the crowd's
+        // world keys are lower case: the plain comparison uses the index.
+        let scenes: Vec<(String, String, Vec<String>)> = if worlds.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(
+                "SELECT identity::text, world_name, parcels FROM explore.world_scene_place \
+                 WHERE active AND world_name = ANY($1) AND parcels && $2::text[]",
+            )
+            .bind(&worlds)
+            .bind(&world_parcels)
+            .fetch_all(&self.pool)
+            .await?
+        };
         for (id, world_name, positions) in scenes {
             let row = PlaceRow {
                 id: id.clone(),
@@ -373,16 +440,26 @@ impl Live {
 pub async fn inject_live_user_counts(live: &Live, filters: &mut PlaceListFilters) -> Headcount {
     let headcount = live.headcount();
     if matches!(filters.order_by, super::rows::PlaceOrderBy::MostActive) {
-        filters.place_user_counts = live.counts_by_id(&headcount).await;
+        filters.place_user_counts = live.counts_by_id(&headcount, false).await;
     }
     headcount
 }
 
-/// Every row's `user_count` from the headcount: 0 when nothing is known. The
-/// figure a mirrored row carries is replaced, never read.
+/// Every row's `user_count` from the headcount: 0 when nothing is known, the
+/// integer the pinned Explorer and website clients parse. The figure a
+/// mirrored row carries is replaced, never read.
 pub fn fill_user_counts(rows: &mut [PlaceRow], headcount: &Headcount) {
     for row in rows.iter_mut() {
         row.user_count = Some(headcount.count_of(row));
+    }
+}
+
+/// Every row's `user_count` from the headcount, for the routes dcl-one owns:
+/// `null` when nothing is known, so that "unknown" is never read as an empty
+/// place; `0` only for a place known to be empty.
+pub fn fill_user_counts_or_null(rows: &mut [PlaceRow], headcount: &Headcount) {
+    for row in rows.iter_mut() {
+        row.user_count = headcount.is_known().then(|| headcount.count_of(row));
     }
 }
 
@@ -392,6 +469,43 @@ pub fn fill_connected(rows: &mut [PlaceRow], headcount: &Headcount) {
     for row in rows.iter_mut() {
         row.connected_addresses = Some(headcount.wallets_of(row));
     }
+}
+
+/// The header every answer that carries a live count sends.
+pub const POPULATION_STATE_HEADER: &str = "x-population-state";
+
+/// Marks each response with the state of the population reading its handler
+/// took (`X-Population-State: fresh|stale|unavailable`), once per response and
+/// with no change to the body. An answer that read no population has no
+/// header. The browser-facing routes list it in `Access-Control-Expose-Headers`
+/// (`cors`); the shared CORS of `/v1` exposes it here when the route has not
+/// chosen its own list.
+pub async fn population_state_header(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{HeaderName, HeaderValue, header};
+    let browser_v1 =
+        request.uri().path().starts_with("/v1") && request.headers().contains_key(header::ORIGIN);
+    let (mut response, read) = READ
+        .scope(std::cell::Cell::new(None), async {
+            let response = next.run(request).await;
+            (response, READ.with(std::cell::Cell::get))
+        })
+        .await;
+    if let Some(state) = read {
+        let headers = response.headers_mut();
+        headers.insert(
+            HeaderName::from_static(POPULATION_STATE_HEADER),
+            HeaderValue::from_static(state.as_str()),
+        );
+        if browser_v1 {
+            headers
+                .entry(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                .or_insert(HeaderValue::from_static(crate::cors::EXPOSE_HEADERS));
+        }
+    }
+    response
 }
 
 #[cfg(test)]
@@ -603,14 +717,23 @@ pub(crate) mod tests {
         });
         let live = Live::new(db.pool.clone());
         assert_eq!(
-            live.counts_by_id(&headcount).await,
+            live.counts_by_id(&headcount, false).await,
             [
                 ("multi".to_string(), 2),
                 ("single".to_string(), 1),
                 ("w.dcl.eth".to_string(), 2)
             ]
         );
-        assert!(live.counts_by_id(&Headcount::unknown()).await.is_empty());
+        assert_eq!(
+            live.counts_by_id(&headcount, true).await,
+            [("multi".to_string(), 2), ("single".to_string(), 1)],
+            "a list of Genesis places counts no World"
+        );
+        assert!(
+            live.counts_by_id(&Headcount::unknown(), false)
+                .await
+                .is_empty()
+        );
         db.drop().await;
     }
 }
