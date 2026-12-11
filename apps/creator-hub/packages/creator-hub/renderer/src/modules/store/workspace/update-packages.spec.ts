@@ -35,3 +35,30 @@ describe('updatePackages', () => {
     expect(npm.install).not.toHaveBeenCalled();
   });
 });
+
+describe('updateSdk', () => {
+  it('installs the updates the outdated check found', async () => {
+    const store = createTestStore();
+
+    await store
+      .dispatch(
+        workspaceActions.updateSdk({
+          ...PROJECT,
+          dependencyAvailableUpdates: { '@dcl/sdk': { current: '7.0.0', latest: '7.1.0' } },
+        } as Project),
+      )
+      .unwrap();
+
+    expect(npm.install).toHaveBeenCalledWith('/test/scene', ['@dcl/sdk@7.1.0']);
+  });
+
+  it('installs the latest SDK when the outdated check found nothing', async () => {
+    const store = createTestStore();
+
+    await store
+      .dispatch(workspaceActions.updateSdk({ ...PROJECT, dependencyAvailableUpdates: {} }))
+      .unwrap();
+
+    expect(npm.install).toHaveBeenCalledWith('/test/scene', ['@dcl/sdk@latest']);
+  });
+});
