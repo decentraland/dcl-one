@@ -11,7 +11,7 @@ use bevy::{
     ecs::{
         query::Has,
         schedule::{ExecutorKind, ScheduleLabel},
-        system::SystemParam,
+        system::{ScheduleSystem, SystemParam},
     },
     math::{FloatOrd, Vec3A, Vec3Swizzles},
     platform::collections::{HashMap, HashSet},
@@ -312,6 +312,22 @@ impl Default for SceneLoopSchedule {
         Self {
             schedule: Schedule::new(SceneLoopLabel),
         }
+    }
+}
+
+impl SceneLoopSchedule {
+    /// Adds systems to the ordinary scene loop passes. Give each one a `SceneLoopSets` set.
+    ///
+    /// Call it while building a plugin, after `SceneRunnerPlugin` has inserted this resource.
+    /// `run_scene_loop` takes the schedule out for the frame and puts it back afterwards, so
+    /// systems added while the loop runs are lost.
+    pub fn add_systems<M>(
+        &mut self,
+        systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+    ) -> &mut Self {
+        self.schedule
+            .add_systems(systems.run_if(late_movement::normal_scene_pass));
+        self
     }
 }
 

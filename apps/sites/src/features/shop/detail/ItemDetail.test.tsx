@@ -63,7 +63,7 @@ function itemPage(opts: { session?: SessionKind; scenario?: CatalogScenario; ove
   );
 }
 
-function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown } = {}) {
+function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?: ReturnType<typeof fixtureHost>; client?: ShopClient; tokenId?: string; state?: unknown; overrides?: CatalogAnswers } = {}) {
   return render(
     <ShopHarness
       path="/shop/token/:contractAddress/:tokenId"
@@ -72,6 +72,7 @@ function tokenPage(opts: { session?: SessionKind; offers?: OfferScenario; host?:
       offers={opts.offers ? fixtureOfferSource(opts.offers) : undefined}
       host={opts.host}
       client={opts.client}
+      overrides={opts.overrides}
     >
       <ItemDetailRoute />
     </ShopHarness>,
@@ -191,7 +192,7 @@ describe("the item route (a collection item, sold by its creator)", () => {
       asked.length = 0;
       invalidateShopQueries();
       const view = itemPage({ session, overrides: resaleOnly, offers: { kind: "resale" } });
-      expect(await screen.findByText("Not for sale")).toBeTruthy();
+      expect(await screen.findByText("Not for Sale")).toBeTruthy();
       const info = screen.getByRole("img", { name: "Availability information" });
       expect(info).toHaveAttribute("aria-description", "This item isn't listed for sale right now. Get notified when it becomes available.");
       expect(screen.queryByTestId("price-mana")).toBeNull();
@@ -205,7 +206,60 @@ describe("the item route (a collection item, sold by its creator)", () => {
     invalidateShopQueries();
     itemPage({ session: "web3", overrides: resaleOnly, offers: { kind: "resale" } });
     expect(await screen.findByTestId("price-mana")).toBeTruthy();
-    expect(screen.queryByText("Not for sale")).toBeNull();
+    // Figma pdp-buy-section, type=secondary: no creator's sale, so the panel says so over the resale and its resellers.
+    expect(screen.getByTestId("resale-status").textContent).toContain("Not for Sale");
+    expect(screen.getByTestId("item-price").closest(".shop-pay__row")?.textContent).toContain("Resale price");
+    expect(screen.getByTestId("resale-mana")).toHaveAttribute("aria-description", "A resale is paid in MANA, Decentraland's currency, on Polygon.");
+    expect(screen.getByTestId("view-resellers").textContent).toBe("View all resellers");
+    expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
+    // View all resellers scrolls to the resellers' list, under the Shop's pinned bars rather than behind them.
+    const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+    onTestFinished(() => scrollTo.mockRestore());
+    fireEvent.click(screen.getByTestId("view-resellers"));
+    expect(await screen.findByTestId("resale-offers")).toBeTruthy();
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })));
+    // A visitor who asks for reduced motion lands on the list at once.
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", media: query, addEventListener: () => undefined, removeEventListener: () => undefined }),
+    });
+    onTestFinished(() => void Reflect.deleteProperty(window, "matchMedia"));
+    scrollTo.mockClear();
+    fireEvent.click(screen.getByTestId("view-resellers"));
+    await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" })));
+  });
+
+  it("an item the creator sold out of, listed only as a resale: the resale panel says Sold out, never Out of stock", async () => {
+    // A resale row has no stock of its own, so the page reads the creator's from the item's metadata: sold out here.
+    const soldOutResale: CatalogAnswers = {
+      "/v3/catalog/unified": (url: URL) => {
+        const listingType = url.searchParams.get("listingType");
+        const rows = listingType && listingType !== "secondary" ? [] : [RESALE_WEARABLE];
+        return { data: rows, total: rows.length };
+      },
+      "/v1/items": { data: [{ ...ITEM_META, available: "0" }], total: 1 },
+    };
+    // The metadata read is held, so the page first draws the resale with no creator's stock known yet.
+    let releaseMeta = (): void => undefined;
+    const metaHeld = new Promise<void>((r) => (releaseMeta = r));
+    const held: CatalogAnswers = { ...soldOutResale, "/v1/items": async () => (await metaHeld, soldOutResale["/v1/items"]) };
+    onTestFinished(marketplaceOn());
+    itemPage({ session: "web3", overrides: held, offers: { kind: "resale" } });
+    // Figma pdp-buy-section, type=secondary: the panel over the resale, with the creator's "Sold out" beside "Not for Sale".
+    expect(await screen.findByTestId("price-mana")).toBeTruthy();
+    expect(screen.getByTestId("payment-panel")).toBeTruthy();
+    expect(screen.getByTestId("resale-status").textContent).not.toContain("Sold out");
+    // Once the metadata lands with the creator's stock at 0, the panel stays and says Sold out.
+    releaseMeta();
+    await waitFor(() => expect(screen.getByTestId("resale-status").textContent).toContain("Sold out"));
+    expect(screen.getByTestId("payment-panel")).toBeTruthy();
+    expect(screen.getByTestId("resale-status").textContent).toContain("Not for Sale");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with MANA");
+    expect(screen.getByTestId("view-resellers")).toBeTruthy();
+    // The resale is bought, not the creator's stock: no "Stock 0/N" row and no Not-for-Sale section with Out of stock.
+    expect(screen.queryByTestId("detail-stock")).toBeNull();
+    expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
+    expect(screen.queryByTestId("out-of-stock")).toBeNull();
   });
 
   it("a web3 visitor keeps the creator's price on screen while the rollout answers and the wider read lands", async () => {
@@ -229,8 +283,8 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(await screen.findByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
     await act(async () => answerFlags(true));
     await waitFor(() => expect(wider.length).toBeGreaterThan(0));
-    // The wider read is still out: the primary answer stays, never "Not for sale".
-    expect(screen.queryByText("Not for sale")).toBeNull();
+    // The wider read is still out: the primary answer stays, never "Not for Sale".
+    expect(screen.queryByText("Not for Sale")).toBeNull();
     expect(screen.getByTestId("detail-stock")).toHaveTextContent("Stock 10/1,000");
     await act(async () => release());
     expect(await screen.findByTestId("resale-offers")).toBeTruthy();
@@ -506,6 +560,84 @@ describe("the item route (a collection item, sold by its creator)", () => {
   });
 });
 
+describe("a creator's sale (Figma pdp-buy-section, type=offer)", () => {
+  // Item 9 is the fixtures' running sale (14 Credits instead of 20, 3 left), from both listing reads.
+  const sale = (coupon: { used: number; checks: { uses: string } } | null = null) => {
+    const row = { ...catalogFixtures.saleWearable(), coupon };
+    return { "/v3/catalog/shop": () => ({ data: [row], total: 1 }), "/v3/catalog/unified": () => ({ data: [row], total: 1 }) };
+  };
+  const SALES_ON = { "dapps-shop-creator-sales": true };
+
+  it("should draw the price before the sale and the time left in the buy section's price row, and no sale tag on the name", async () => {
+    itemPage({ itemId: "9", offers: { kind: "storeMint" }, remoteFlags: SALES_ON, overrides: sale() });
+    const was = await screen.findByTestId("detail-price-was");
+    expect(screen.getByTestId("item-price")).toContainElement(was);
+    expect(was.textContent).toContain("20");
+    expect(screen.getByTestId("item-price")).toContainElement(screen.getByTestId("detail-countdown"));
+    expect(screen.queryByTestId("detail-sale-badge")).toBeNull();
+    expect(document.querySelector(".shop-pdp__name .shop-saletag")).toBeNull();
+  });
+
+  it("should say the few units left at that price when the coupon has more uses left than the stock", async () => {
+    itemPage({ itemId: "9", offers: { kind: "storeMint" }, remoteFlags: SALES_ON, overrides: sale({ used: 1, checks: { uses: "1000000" } }) });
+    expect((await screen.findByTestId("detail-units-left")).textContent).toBe("Only 3 left at this price");
+    expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
+  });
+
+  it("should draw the coupon's scale when the coupon runs out with the stock", async () => {
+    itemPage({ itemId: "9", offers: { kind: "storeMint" }, remoteFlags: SALES_ON, overrides: sale({ used: 2, checks: { uses: "5" } }) });
+    const stock = await screen.findByTestId("detail-offer-stock");
+    expect(stock.textContent).toContain("2 of 5 claimed");
+    expect(stock.textContent).toContain("40% claimed");
+    expect(screen.queryByTestId("detail-units-left")).toBeNull();
+  });
+});
+
+describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
+  const soldOut = () => {
+    const row = { ...catalogFixtures.PRIMARY_WEARABLE, available: 0 };
+    return { "/v3/catalog/shop": () => ({ data: [row], total: 1 }), "/v3/catalog/unified": () => ({ data: [row], total: 1 }) };
+  };
+
+  it("should say Not for Sale and Out of stock, then how to be notified", async () => {
+    itemPage({ overrides: soldOut(), host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) });
+    const section = await screen.findByTestId("detail-not-for-sale");
+    expect(within(section).getByTestId("item-price").textContent).toBe("Not for Sale");
+    expect(within(section).getByTestId("out-of-stock").textContent).toBe("Out of stock");
+    expect(within(section).queryByText("Sold out")).toBeNull();
+    expect(within(section).getByText("Notify me when available")).toBeTruthy();
+    expect(within(section).getByTestId("notify-signin").textContent).toBe("Sign in to get notified");
+  });
+
+  it("should offer Buy resale only while a resale of the item is listed", async () => {
+    onTestFinished(marketplaceOn());
+    const row = { ...catalogFixtures.PRIMARY_WEARABLE, available: 0 };
+    const withResales = (resales: unknown[]) => ({
+      "/v3/catalog/shop": () => ({ data: [row], total: 1 }),
+      "/v3/catalog/unified": () => ({ data: [row, ...resales], total: 1 + resales.length }),
+    });
+    const none = itemPage({ session: "web3", overrides: withResales([]) });
+    expect(await screen.findByTestId("detail-not-for-sale")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByTestId("buy-resale")).toBeNull());
+    none.unmount();
+    invalidateShopQueries();
+
+    itemPage({ session: "web3", overrides: withResales([RESALE_WEARABLE]) });
+    expect(await screen.findByTestId("buy-resale")).toBeTruthy();
+  });
+
+  it("should show up to three related items on sale, each linking to its page, with View all", async () => {
+    itemPage({ overrides: soldOut(), host: fixtureHost("signedOut", undefined, { onSignIn: () => undefined }) });
+    const similar = await screen.findByTestId("detail-similar");
+    expect(within(similar).getByRole("heading", { name: "Similar products on sale" })).toBeTruthy();
+    const links = within(similar).getAllByRole("link").filter((a) => a.getAttribute("href")?.startsWith("/shop/item/"));
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.length).toBeLessThanOrEqual(3);
+    for (const link of links) expect(link).toHaveAccessibleName();
+    expect(within(similar).getByRole("link", { name: /view all/i })).toBeTruthy();
+  });
+});
+
 describe("the description", () => {
   const LONG = "A hat for the discerning nacho, stitched by hand from the finest corn. ".repeat(3).trim();
   const answers: CatalogAnswers = { "/v1/items": { data: [{ ...ITEM_META, data: { wearable: { ...ITEM_META.data.wearable, description: LONG } } }], total: 1 } };
@@ -658,7 +790,7 @@ describe("the token route (one existing copy)", () => {
 
   it("with the NFT index down, the token page shows the failed read with its retry, and sells the resale once the index answers", async () => {
     // The token's own read decides which network's copy the catalogue resale is (an address can be shared), so until it
-    // answers nothing is for sale, and nothing says "Not for sale" either.
+    // answers nothing is for sale, and nothing says "Not for Sale" either.
     const tokenId = encodeTokenId(ITEM_ID, 42n);
     const transport = catalogTransport("ok", {
       "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") === ITEM_ID ? { data: [{ ...RESALE_WEARABLE, tokenId }], total: 1 } : defaultAnswers()["/v3/catalog/unified"]!(url)),
@@ -675,7 +807,7 @@ describe("the token route (one existing copy)", () => {
     // A direct link has no card to name the item meanwhile, so the whole page is the failed read.
     const failed = await screen.findByTestId("item-error");
     expect(nftReads.length).toBeGreaterThan(0);
-    expect(screen.queryByText("Not for sale")).toBeNull();
+    expect(screen.queryByText("Not for Sale")).toBeNull();
     expect(screen.queryByTestId("cta-buy")).toBeNull();
 
     indexDown = false;
@@ -786,12 +918,30 @@ describe("the token route (one existing copy)", () => {
     expect(panel.textContent).not.toMatch(/Credit/);
   });
 
-  it("the owner gets the manage actions instead of a purchase", async () => {
+  it("the owner of a listed copy edits its price or takes it off sale (Figma owner-remove), instead of a purchase", async () => {
     tokenPage({ host: fixtureHost("web3", RESELLER) });
     const manage = await screen.findByTestId("manage-actions");
-    expect(within(manage).getByText("Remove from sale").getAttribute("href")).toBe(`/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
-    expect(within(manage).getByText("Transfer").getAttribute("href")).toBe(`/shop/token/${COLLECTION}/${TOKEN_ID}/transfer`);
+    expect(within(manage).getByTestId("owner-edit-price")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+    expect(within(manage).getByTestId("owner-edit-price").textContent).toBe("Edit price");
+    expect(within(manage).getByTestId("owner-remove")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/cancel`);
+    expect(within(manage).getByTestId("owner-remove").textContent).toBe("Remove from sale");
+    expect(within(manage).queryByTestId("owner-transfer")).toBeNull();
     expect(screen.queryByTestId("payment-panel")).toBeNull();
+    expect(within(manage).getByTestId("owner-price").textContent).toMatch(/\d/);
+  });
+
+  it("the owner of a copy not on sale transfers it or resells it (Figma owner-sale)", async () => {
+    const answers = catalogFixtures.defaultAnswers();
+    const nfts = answers["/v1/nfts"]!;
+    tokenPage({
+      host: fixtureHost("web3", RESELLER),
+      overrides: { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [catalogFixtures.tokenNft(RESELLER, false)], total: 1 } : nfts(url)) },
+    });
+    const manage = await screen.findByTestId("manage-actions");
+    expect(within(manage).getByTestId("owner-transfer")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/transfer`);
+    expect(within(manage).getByTestId("owner-resell")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/sell`);
+    expect(within(manage).getByTestId("owner-resell").textContent).toBe("Resell item");
+    expect(within(manage).queryByTestId("owner-remove")).toBeNull();
   });
 });
 
@@ -1362,7 +1512,7 @@ describe("the purchase is bound to the displayed listing's network", () => {
     expect(quoted).toEqual(quoted.map(() => ethereumAsset));
   });
 
-  it("a direct item link whose listing read fails shows the failed state with a retry, not \"Not for sale\"", async () => {
+  it("a direct item link whose listing read fails shows the failed state with a retry, not \"Not for Sale\"", async () => {
     const answers = defaultAnswers();
     let failing = true;
     itemPage({
@@ -1375,7 +1525,7 @@ describe("the purchase is bound to the displayed listing's network", () => {
       },
     });
     const outage = await screen.findByTestId("payment-outage");
-    expect(screen.queryByText("Not for sale")).toBeNull();
+    expect(screen.queryByText("Not for Sale")).toBeNull();
     failing = false;
     fireEvent.click(within(outage).getByRole("button"));
     expect(await screen.findByTestId("cta-add-to-cart")).toBeTruthy();
@@ -1408,7 +1558,7 @@ describe("the purchase is bound to the displayed listing's network", () => {
     });
     const outage = await screen.findByTestId("payment-outage");
     expect(screen.queryByText("Sold out")).toBeNull();
-    expect(screen.queryByText("Not for sale")).toBeNull();
+    expect(screen.queryByText("Not for Sale")).toBeNull();
     for (const cta of ["cta-buy", "cta-buy-now", "cta-add-to-cart"]) {
       const button = screen.queryByTestId(cta);
       if (button) expect(button).toBeDisabled();
@@ -1514,7 +1664,7 @@ describe("the purchase is bound to the displayed listing's network", () => {
       state: seededCard(),
       overrides: { "/v3/catalog/unified": (url: URL) => (url.searchParams.get("itemId") ? { data: [], total: 0 } : answers["/v3/catalog/unified"]!(url)) },
     });
-    expect(await screen.findByText("Not for sale")).toBeTruthy();
+    expect(await screen.findByText("Not for Sale")).toBeTruthy();
     expect(screen.queryByTestId("payment-loading")).toBeNull();
   });
 

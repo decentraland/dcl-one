@@ -417,4 +417,61 @@ mod tests {
         assert!(stops.pending.is_none());
         assert!(stops.take_front().is_none());
     }
+
+    #[test]
+    fn late_movement_does_not_drain_outgoing_scene_messages() {
+        #[derive(Resource, Default)]
+        struct Outgoing {
+            scene: Vec<u8>,
+            transport: Vec<u8>,
+            published: Vec<u8>,
+        }
+
+        fn send(mut outgoing: ResMut<Outgoing>) {
+            let Outgoing {
+                scene, transport, ..
+            } = &mut *outgoing;
+            transport.append(scene);
+        }
+
+        fn publish(mut outgoing: ResMut<Outgoing>) {
+            let Outgoing {
+                transport,
+                published,
+                ..
+            } = &mut *outgoing;
+            published.append(transport);
+        }
+
+        let mut world = World::new();
+        let owner = world.spawn_empty().id();
+        world.init_resource::<LateMovement>();
+        world.insert_resource(Outgoing {
+            scene: vec![1],
+            ..default()
+        });
+        let mut scene_loop = crate::SceneLoopSchedule::default();
+        scene_loop.add_systems((send, publish).chain());
+
+        scene_loop.schedule.run(&mut world);
+        {
+            let mut outgoing = world.resource_mut::<Outgoing>();
+            assert_eq!(outgoing.published, [1]);
+            outgoing.transport.push(2);
+            outgoing.scene.push(3);
+        }
+
+        world.resource_mut::<LateMovement>().applying = Some(owner);
+        scene_loop.schedule.run(&mut world);
+        {
+            let outgoing = world.resource::<Outgoing>();
+            assert_eq!(outgoing.published, [1]);
+            assert_eq!(outgoing.transport, [2]);
+            assert_eq!(outgoing.scene, [3]);
+        }
+
+        world.resource_mut::<LateMovement>().applying = None;
+        scene_loop.schedule.run(&mut world);
+        assert_eq!(world.resource::<Outgoing>().published, [1, 2, 3]);
+    }
 }
