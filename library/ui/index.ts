@@ -15,6 +15,13 @@ export type {
   NavBarSection,
   NavBarSignIn
 } from './components/NavBar/NavBar'
+export { DECENTRALAND_SOCIALS, Footer, FooterChevron } from './components/Footer/Footer'
+export type {
+  FooterColumn,
+  FooterLink,
+  FooterProps,
+  FooterSocial
+} from './components/Footer/Footer'
 export {
   decentralandNavigation,
   decentralandNavigationSection,
@@ -53,6 +60,18 @@ export * from './components/BarButton/BarButton'
 export * from './components/CardActionButton/CardActionButton'
 export { CreditsCard } from './components/CreditsCard/CreditsCard'
 export type { CreditsCardProps } from './components/CreditsCard/CreditsCard'
+export {
+  FilterSection,
+  FilterSwitchRow,
+  ShopFilters,
+  ShopFiltersSheet
+} from './components/ShopFilters/ShopFilters'
+export type {
+  FilterSectionProps,
+  FilterSwitchRowProps,
+  ShopFiltersProps,
+  ShopFiltersSheetProps
+} from './components/ShopFilters/ShopFilters'
 export * from './components/CommunityCard/CommunityCard'
 export * from './components/CreditsButton/CreditsButton'
 export * from './components/CopyFeedback/CopyFeedback'
@@ -94,6 +113,8 @@ export type {
   CheckboxLabelProps
 } from './components/CheckboxLabel/CheckboxLabel'
 
+export { CoverUploader } from './components/CoverUploader/CoverUploader'
+export type { CoverUploaderProps } from './components/CoverUploader/CoverUploader'
 export { InputExplorerNames } from './components/InputExplorerNames/InputExplorerNames'
 export type { InputExplorerNamesProps } from './components/InputExplorerNames/InputExplorerNames'
 
@@ -169,6 +190,8 @@ export { pressedWith } from './components/ContextMenu/pressedWith'
 export type { PressedWith } from './components/ContextMenu/pressedWith'
 export { CountBadge } from './components/CountBadge/CountBadge'
 export type { CountBadgeProps } from './components/CountBadge/CountBadge'
+export { Table } from './components/Table/Table'
+export type { TableColumn, TableProps } from './components/Table/Table'
 export { DateField } from './components/DateField/DateField'
 export type { DateFieldProps } from './components/DateField/DateField'
 export { DclLogo } from './components/DclLogo/DclLogo'
@@ -228,6 +251,13 @@ export type {
   MarkAsFavoriteSize,
   MarkAsFavoriteViewport
 } from './components/MarkAsFavorite/MarkAsFavorite'
+export { FavoriteCounter } from './components/FavoriteCounter/FavoriteCounter'
+export type {
+  FavoriteCounterCount,
+  FavoriteCounterProps,
+  FavoriteCounterSize,
+  FavoriteCounterTheme
+} from './components/FavoriteCounter/FavoriteCounter'
 export { Tag } from './components/Tag/Tag'
 export type { TagProps, TagTone, TagVariant } from './components/Tag/Tag'
 export { TextArrow } from './components/TextArrow/TextArrow'
@@ -244,7 +274,13 @@ export type {
 
 export { FriendEntry, type FriendEntryProps } from './components/FriendEntry/FriendEntry'
 export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export { ItemThumb } from './components/ItemThumb/ItemThumb'
+export type { ItemThumbProps } from './components/ItemThumb/ItemThumb'
+export { ResultsAssetEntry } from './components/ResultsAssetEntry/ResultsAssetEntry'
+export type { ResultsAssetEntryProps } from './components/ResultsAssetEntry/ResultsAssetEntry'
 export type { EventEntryProps } from './components/EventEntry/EventEntry'
+export { ResultsBlogEntry } from './components/ResultsBlogEntry/ResultsBlogEntry'
+export type { ResultsBlogEntryProps } from './components/ResultsBlogEntry/ResultsBlogEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
 export { Modal } from './components/Modal/Modal'
@@ -279,6 +315,11 @@ export type {
 } from './components/PaymentOption/PaymentOption'
 
 export { Dropdown } from './components/Dropdown/Dropdown'
+export { LanguageDropdown } from './components/LanguageDropdown/LanguageDropdown'
+export type {
+  LanguageDropdownProps,
+  LanguageOption
+} from './components/LanguageDropdown/LanguageDropdown'
 export type {
   HudDropdownOption,
   HudDropdownProps,
@@ -310,6 +351,7 @@ export {
 export type { MapLayer, MapViewport } from './components/ParcelAtlas/mapView'
 export type { MapImage } from './components/ParcelAtlas/MapImagery'
 export { useMediaQuery } from './hooks/useMediaQuery'
+export { useScrolledMark } from './hooks/useScrolledMark'
 
 export { NotificationsPanel } from './components/NotificationsPanel/NotificationsPanel'
 export type { NotificationsPanelProps } from './components/NotificationsPanel/NotificationsPanel'

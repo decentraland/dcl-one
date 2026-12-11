@@ -375,6 +375,15 @@ describe('the web catalogue pager', () => {
     expect(onChange).toHaveBeenCalledWith(1)
   })
 
+  it('draws the counter whatever its width when the layout asks for it', () => {
+    width = 1200
+    render(<Pager variant="catalogue" layout="counter" page={0} count={2} onChange={() => {}} />)
+    const nav = screen.getByRole('navigation', { name: 'Pages' })
+    expect(nav).toHaveAttribute('data-layout', 'counter')
+    expect(within(nav).getByText('1 / 2')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Next page' })).toHaveAttribute('data-viewport', 'mobile')
+  })
+
   it('switches between the numbers and the counter as its width changes', () => {
     render(<Pager variant="catalogue" page={2} count={12} onChange={() => {}} />)
     expect(controls()).toHaveLength(8)

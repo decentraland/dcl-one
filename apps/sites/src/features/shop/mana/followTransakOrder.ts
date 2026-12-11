@@ -63,7 +63,11 @@ export type FollowBackoff = { failures: number; retryAt: number; lastReadAt: num
 
 export type FollowTransakOrderOptions = {
   orderId: string;
-  /** When the follow gives up (epoch ms). The first read is made even past it; no read is scheduled past it. */
+  /**
+   * When the follow gives up (epoch ms). Each follow's first read is made even past it; no read is scheduled past it. A
+   * follow that left its last read before the end to the window holding the lease ends as it takes the lease back, with
+   * no further read.
+   */
   until: number;
   /** The wait between two reads that answered. */
   pollMs: number;
@@ -115,12 +119,23 @@ export function followTransakOrder({
   holds = () => true,
 }: FollowTransakOrderOptions): () => void {
   let stopped = false;
+  // This follow's read that answered pending (or failed) with no read left before `until`, left to the window that took
+  // the lease. Kept per follow, not in the carried backoff: a restart (a hidden tab shown again) still makes its read past
+  // the window, and an end this follow read and left is read again, and shown, when the lease comes back.
+  let leftPastWindow = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const yieldFor = (ms: number) => {
     timer = setTimeout(() => void next(), ms);
   };
   const next = async () => {
     if (!mayRead()) return yieldFor(pollMs);
+    // Taking the lease back after leaving the window's last read ends the follow with no further read. Two followers
+    // whose reads outlast their leases would otherwise hand the lease back and forth past the window, each turn one
+    // more read and no end.
+    if (leftPastWindow) {
+      onStop("window");
+      return;
+    }
     let delay = pollMs;
     try {
       const order = await read(orderId);
@@ -147,6 +162,12 @@ export function followTransakOrder({
     }
     if (stopped) return;
     if (Date.now() + delay > until) {
+      // As at the other ends: a follower whose lease another window took over (a read slower than the lease) leaves the
+      // end to that window, so only one of them announces it.
+      if (!holds()) {
+        leftPastWindow = true;
+        return yieldFor(pollMs);
+      }
       onStop("window");
       return;
     }

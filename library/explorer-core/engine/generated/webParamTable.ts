@@ -111,6 +111,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Map tile api, used by the HUD; absent = `https://api.<base>`"
   },
   {
+    "name": "satelliteMaps",
+    "kind": "string",
+    "delivery": "resolved",
+    "doc": "Genesis City satellite map; absent = `https://satellite-maps.<base>`"
+  },
+  {
     "name": "cameraReel",
     "kind": "string",
     "delivery": "resolved",
@@ -201,6 +207,12 @@ export const WEB_PARAMS: WebParam[] = [
     "doc": "Log the frame rate to the console"
   },
   {
+    "name": "computeThreads",
+    "kind": "number",
+    "delivery": "launch",
+    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count. The server a web page runs has no compute workers and ignores it"
+  },
+  {
     "name": "portables",
     "kind": "string",
     "delivery": "launch",
@@ -229,12 +241,6 @@ export const WEB_PARAMS: WebParam[] = [
     "kind": "number",
     "delivery": "launch",
     "doc": "Cap per-frame gpu uploads; absent = the saved setting (10 MB by default), 0 = unlimited"
-  },
-  {
-    "name": "computeThreads",
-    "kind": "number",
-    "delivery": "launch",
-    "doc": "Compute task-pool threads (on web, the workers the page spawns for it); absent = from the core count"
   },
   {
     "name": "autopilot",
