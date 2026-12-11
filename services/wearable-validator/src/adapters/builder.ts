@@ -29,8 +29,8 @@ export interface IBuilderComponent {
    * or 5xx is retried as a verdict is; rejects on any other answer, and at once when `signal` aborts.
    */
   uploadPicture(validationId: string, claimId: string, itemId: string, png: Uint8Array, signal?: AbortSignal): Promise<string | "lost">;
-  /** The item's files by path; rejects past the per-item cap or when storage does not answer. */
-  fetchFiles(item: ReviewItem): Promise<Map<string, Uint8Array>>;
+  /** The item's files by path; rejects past the per-item cap, when storage does not answer, or once `signal` aborts. */
+  fetchFiles(item: ReviewItem, signal?: AbortSignal): Promise<Map<string, Uint8Array>>;
   /** Rejects unless the verdict route answered 2xx within its retries. */
   postResult(collectionId: string, body: unknown): Promise<void>;
 }
@@ -141,7 +141,7 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
       return answer.data.hash;
     },
 
-    async fetchFiles(item) {
+    async fetchFiles(item, signal) {
       // the Builder stores one file per body shape: male/x.glb and female/x.glb are often the same bytes under one hash,
       // downloaded and counted once, as the catalyst counts a deployment's size
       const byHash = new Map<string, Uint8Array>();
@@ -149,9 +149,10 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
       let bytes = 0;
       // the first failure ends the item: the other downloads in flight are cut, not read to the end
       const failed = new AbortController();
+      const cut = signal ? AbortSignal.any([failed.signal, signal]) : failed.signal;
       const worker = async (): Promise<void> => {
-        for (let hash = queue.shift(); hash && !failed.signal.aborted; hash = queue.shift()) {
-          const res = await fetchImpl(`${api}/v1/storage/contents/${hash}`, { signal: AbortSignal.any([failed.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
+        for (let hash = queue.shift(); hash && !cut.aborted; hash = queue.shift()) {
+          const res = await fetchImpl(`${api}/v1/storage/contents/${hash}`, { signal: AbortSignal.any([cut, AbortSignal.timeout(TIMEOUT_MS)]) });
           if (!res.ok) {
             void discard(res);
             throw new Error(`Builder storage answered ${res.status} for "${Object.keys(item.contents).find((file) => item.contents[file] === hash)}".`);
@@ -164,6 +165,7 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
       };
       try {
         await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+        signal?.throwIfAborted();
       } catch (error) {
         failed.abort();
         throw error;
