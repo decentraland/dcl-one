@@ -388,7 +388,7 @@ change: an upsert for a wallet that joined or whose realm or parcel changed sinc
 published record, a remove for a wallet that left. Movement inside a parcel is not a change;
 every snapshot carries all members at their current positions. The stream is published
 whenever a broker URL is set. With clustering off, a feed that serves only the statistics
-stream is built, and assignments, lookups, topology and discovery stay unserved.
+stream is built, and assignments, lookups, topology and discovery stay unserved. That feed also answers producer grants and takes in heartbeats, so a Pulse with clustering off and a broker publishes heartbeat `peers` as well; the consumer packages stop reading them and a later package removes the heartbeat population.
 
 A session whose transport dies without a clean disconnect leaves the board within a bounded
 time, so no member expiry of its own exists. ENet gives up on a silent peer after 5 s

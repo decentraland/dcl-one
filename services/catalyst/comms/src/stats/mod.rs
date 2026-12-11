@@ -27,7 +27,7 @@ struct Replica {
     revision: u64,
     gap: bool,
     peer_indexes: HashMap<String, usize>,
-    member_indexes: HashMap<String, usize>,
+    member_indexes: HashMap<Arc<str>, usize>,
 }
 impl Replica {
     fn index_peers(&mut self, state: &Snapshot) {
@@ -39,7 +39,7 @@ impl Replica {
                 .or_insert(index);
         }
     }
-    /// A snapshot carries one record per wallet (`Update::valid` refuses duplicates).
+    /// A snapshot carries one record per wallet (`Update::sanitize` drops repeats).
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {
@@ -50,7 +50,7 @@ impl Replica {
     /// A removal moves the last record into the freed slot, so member order is not stable.
     fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
         for wallet in removes {
-            let Some(index) = self.member_indexes.remove(wallet) else {
+            let Some(index) = self.member_indexes.remove(wallet.as_str()) else {
                 continue;
             };
             state.members.swap_remove(index);
