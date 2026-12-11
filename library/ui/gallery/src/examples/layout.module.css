@@ -335,6 +335,12 @@
   padding-bottom: var(--dcl-space-48);
 }
 
+/* Room above the language selector for its list, on the footer's surface. */
+.languageRoom {
+  padding: 260px var(--dcl-space-24) var(--dcl-space-24);
+  background: var(--dcl-bg-surface);
+}
+
 /* A 200px square, the size the Explorer community form gives its picture. */
 .square200 {
   width: 200px;
