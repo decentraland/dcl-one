@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Carousel, type CarouselLabels, CatchTheVibe, ComeHangOut } from "@dcl/one-ui";
+import { Carousel, type CarouselLabels, CatchTheVibe, ComeHangOut, WeeklyRituals } from "@dcl/one-ui";
 import { downloadActions } from "../download/actions";
 
 vi.hoisted(() =>
@@ -434,6 +434,38 @@ describe("carousel pointer lifecycle", () => {
       expect(
         screen.getByRole("button", { name: "Slide 1" }).getAttribute("aria-current"),
       ).toBeNull();
+    });
+  });
+
+  describe("when Your Weekly Rituals has more than one card", () => {
+    let container: HTMLElement;
+
+    beforeEach(() => {
+      ({ container } = render(
+        <WeeklyRituals
+          title="Your Weekly Rituals"
+          cards={["one", "two"].map((id) => ({
+            id,
+            title: id,
+            href: `/${id}`,
+            image: "/slide.webp",
+            mobileImage: "/slide.webp",
+          }))}
+          labels={labels}
+        />,
+      ));
+    });
+
+    it("should render only the side arrows", () => {
+      expect(container.querySelectorAll('button[aria-label="Previous"]')).toHaveLength(1);
+      expect(container.querySelectorAll('button[aria-label="Next"]')).toHaveLength(1);
+    });
+
+    it("should select the card and update the current dot when a dot is pressed", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Slide 2" }));
+
+      expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Slide 2" }).getAttribute("aria-current")).toBe("true");
     });
   });
 

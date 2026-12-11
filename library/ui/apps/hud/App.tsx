@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { EngineRpc } from '@explorer-core/engine/engineRpc'
-import { EngineHost } from './features/engine/EngineHost'
+import { EngineHost, preloadEngine } from './features/engine/EngineHost'
 import type { LoginDriver } from '@explorer-core/engine/driver'
 import { mockPublicReelPage, startMockBridge } from '@explorer-core/engine/mockBridge'
 import { setPublicReelFetcher } from './features/gallery/publicReels'
@@ -212,9 +212,16 @@ export function HudApp(host: HudAppHost): React.JSX.Element {
   // Settings is for the next launch, and must not bring the gate back over a running session.
   const [alwaysAllowed] = useState(() => new Set([...UNTRUSTED_PARAMS, ...(UNTRUSTED_REALM != null ? [UNTRUSTED_REALM.param] : [])].filter(isLaunchValueAllowed)))
   const asked = launchQuestions(UNTRUSTED_PARAMS, UNTRUSTED_REALM?.param ?? null, realmTrust, (param) => alwaysAllowed.has(param))
+  const asking = asked.rows.length > 0 && !trustUntrusted
+  // While this gate holds the boot, the engine's download starts on a page that boots it once the
+  // gate is answered (preloadEngine: the bytes alone, which no entry param chooses).
+  const preload = (asked.checking || asking) && MODE === 'engine' && GATE_REASON == null && !SHOWCASE && gpu.state === 'ok'
+  useEffect(() => {
+    if (preload) preloadEngine()
+  }, [preload])
   // nothing boots while the realm is looked up: the gate lists every untrusted param at once
   if (asked.checking) return <GateChecking />
-  if (asked.rows.length > 0 && !trustUntrusted) {
+  if (asking) {
     return <UntrustedLaunchGate params={asked.rows} onProceed={() => setTrustUntrusted(true)} />
   }
   if (GATE_REASON) return <MobileGate reason={GATE_REASON} />
