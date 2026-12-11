@@ -271,7 +271,8 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   bones in view have come to rest, so hair switched into view is captured where it settles, not
   as it falls. A view change during that capture, and an update during any sized capture (the
   latest one), reach the engine when the last capture ends, its wait included; a sized capture
-  asked while an update is being applied starts once that update's commands are sent. The camera
+  asked while an update is being applied starts once that update's whole run has ended (its
+  profile, item and emote lookups included), or after 15 s if a lookup hangs. The camera
   calls (`changeZoom`, `panCamera`, `changeCameraPosition`) made during any sized capture reach the
   engine when the last capture ends, after the view is back, so the captured camera stays put and
   the switch back from a held item view does not undo them; an update held by the same capture

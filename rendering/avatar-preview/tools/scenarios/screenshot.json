@@ -12,7 +12,7 @@
       "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const loaded = window.__messages.filter((m) => m.type === 'load').length > window.__loadsBefore; if (loaded || Date.now() - start > 60000) done(loaded); else setTimeout(tick, 200); }; tick(); })"
     },
     {
-      "probe": "new Promise((done) => { document.getElementById('show-avatar').click(); setTimeout(() => done(localStorage.getItem('PreviewAvatarShown')), 1500); })"
+      "probe": "new Promise((done) => { document.getElementById('show-avatar').click(); setTimeout(() => done(document.querySelector('#switcher').getAttribute('data-view')), 1500); })"
     },
     {
       "call": [
@@ -65,7 +65,7 @@
     },
     {
       "step": 3,
-      "equals": "1"
+      "equals": "avatar"
     },
     {
       "step": 4,

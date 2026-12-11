@@ -975,7 +975,7 @@ fn apply_commands(
                 offset,
             } => {
                 if let Some(v) = zoom_scale {
-                    orbit.zoom_scale = if v > 0.0 { v } else { 1.0 };
+                    orbit.zoom_scale = zoom_scale_of(v);
                 }
                 if let Some(v) = zoom_min {
                     orbit.zoom_min = v.max(0.05);
@@ -1542,12 +1542,23 @@ fn babylon_radius_step(zoom: f32, radius_delta: f32, zoom_min: f32, zoom_max: f3
 const ORDINARY_TOP: f32 = 2.05;
 const ORDINARY_REACH: f32 = 1.0;
 
+/// `zoomScale` as the camera takes it: a finite number above 0, else none (1).
+fn zoom_scale_of(v: f32) -> f32 {
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        1.0
+    }
+}
+
 /// Frames what the avatar shows, emote props included, as the Unity renderer does for avatars too
 /// big for its default view, once and before it is seen: after an outfit change it waits for the
 /// outfit and the emote the host asked for, steps the paused clip through its poses, measures the
 /// skinned surface at each, rewinds the clip and sets the camera. Only then does it send `load`,
 /// which shows the canvas, so the avatar appears framed and the camera never moves on its own.
-/// Bounds are against the ordinary avatar's box, at the panel's aspect.
+/// An outfit or emote asked for while it measures starts it over, giving the host back the
+/// clip's pause and the sound hold it took. Bounds are against the ordinary avatar's box, at the
+/// panel's aspect.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fit_to_bounds(
     time: Res<Time>,
@@ -1580,10 +1591,11 @@ fn fit_to_bounds(
     };
     let now = time.elapsed_secs();
     if selection.is_changed() {
-        *state = FitState {
-            changed_at: now,
-            ..default()
-        };
+        state.outfit_changed(
+            now,
+            control.as_deref_mut().map(|control| &mut control.paused),
+            &mut sound.held,
+        );
         // an outfit as the avatar already shows it brings no build, so no report: it is loaded
         // now (a registration of a worn item with other files does bring one)
         if outfit_already_built(&built, &gate, &selection.shape.0) {
@@ -1631,8 +1643,11 @@ fn fit_to_bounds(
         .as_ref()
         .is_some_and(|e| e.is_changed() && !e.urn.is_empty())
     {
-        state.emote_wanted = true;
-        state.emote_started = false;
+        state.emote_changed(
+            now,
+            control.as_deref_mut().map(|control| &mut control.paused),
+            &mut sound.held,
+        );
     }
     for event in emote_events.read() {
         if matches!(event.event, EmoteLifecycle::Started { .. }) {
@@ -2295,6 +2310,41 @@ struct FitState {
 }
 
 impl FitState {
+    /// What measuring holds of the host's (the clip's pause, the sound hold) goes back to it.
+    fn give_back(&mut self, paused: Option<&mut bool>, held: &mut bool) {
+        if let Some((was_paused, was_held)) = self.restore.take() {
+            if let Some(paused) = paused {
+                *paused = was_paused;
+            }
+            *held = was_held;
+        }
+    }
+
+    /// A new outfit: the fit starts over, after giving back what a measuring under way held.
+    fn outfit_changed(&mut self, now: f32, paused: Option<&mut bool>, held: &mut bool) {
+        self.give_back(paused, held);
+        *self = FitState {
+            changed_at: now,
+            ..default()
+        };
+    }
+
+    /// The host asked for an emote: the fit waits for it to start, and a measuring under way
+    /// starts over on it, its hold given back, so the bounds come from that clip alone. The
+    /// outfit stays as loaded as it was.
+    fn emote_changed(&mut self, now: f32, paused: Option<&mut bool>, held: &mut bool) {
+        self.emote_wanted = true;
+        self.emote_started = false;
+        if self.samples.is_some() {
+            self.give_back(paused, held);
+            self.samples = None;
+            self.wait = 0;
+            self.seen = None;
+            self.reach = 0.0;
+            self.changed_at = now;
+        }
+    }
+
     fn observe_load(&mut self, report: &AvatarLoadReport, now: f32) {
         match report.scene_state() {
             Some((LoadingState::Finished, _)) => self.loaded = Some(now),
@@ -2634,6 +2684,63 @@ mod tests {
             triangles: Some(triangles),
             material,
             textures: textures.to_vec(),
+        }
+    }
+
+    /// a fit part-way through measuring: the clip paused and the sound held for it, the host's own
+    /// values (playing, not held) kept to give back
+    fn measuring() -> (FitState, bool, bool) {
+        let state = FitState {
+            changed_at: 1.0,
+            loaded: Some(1.0),
+            samples: Some(5),
+            wait: 1,
+            restore: Some((false, false)),
+            seen: Some((Vec3::ZERO, Vec3::ONE)),
+            reach: 0.4,
+            ..default()
+        };
+        (state, true, true)
+    }
+
+    #[test]
+    fn a_new_outfit_while_measuring_gives_the_host_back_its_clip_and_sound() {
+        let (mut state, mut paused, mut held) = measuring();
+        state.outfit_changed(2.0, Some(&mut paused), &mut held);
+        assert_eq!((paused, held), (false, false));
+        assert!(state.restore.is_none() && state.samples.is_none() && state.loaded.is_none());
+        assert_eq!(state.changed_at, 2.0);
+        // so the next measuring keeps the host's values, not the ones it held
+        let (mut again, mut paused, mut held) = measuring();
+        again.restore = None;
+        again.samples = None;
+        again.outfit_changed(3.0, Some(&mut paused), &mut held);
+        assert_eq!((paused, held), (true, true));
+    }
+
+    #[test]
+    fn an_emote_asked_for_while_measuring_starts_the_measuring_over_on_it() {
+        let (mut state, mut paused, mut held) = measuring();
+        state.emote_changed(2.0, Some(&mut paused), &mut held);
+        assert_eq!((paused, held), (false, false));
+        assert!(state.emote_wanted && !state.emote_started);
+        assert!(state.restore.is_none() && state.samples.is_none() && state.seen.is_none());
+        assert_eq!(state.reach, 0.0);
+        // the outfit is as loaded as it was; the new emote gets its own time to start
+        assert_eq!((state.loaded, state.changed_at), (Some(1.0), 2.0));
+        // before measuring, it only waits for the emote
+        let mut waiting = FitState::default();
+        let (mut paused, mut held) = (true, false);
+        waiting.emote_changed(2.0, Some(&mut paused), &mut held);
+        assert!(waiting.emote_wanted && waiting.samples.is_none());
+        assert_eq!((paused, held, waiting.changed_at), (true, false, 0.0));
+    }
+
+    #[test]
+    fn a_zoom_scale_that_is_not_a_finite_positive_number_is_none() {
+        assert_eq!(zoom_scale_of(2.0), 2.0);
+        for v in [0.0, -1.0, f32::INFINITY, f32::NAN] {
+            assert_eq!(zoom_scale_of(v), 1.0, "{v}");
         }
     }
 
