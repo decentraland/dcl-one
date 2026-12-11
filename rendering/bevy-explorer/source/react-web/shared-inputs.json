@@ -7481,6 +7481,10 @@
           "kind": "regular"
         },
         {
+          "name": "credits",
+          "kind": "directory"
+        },
+        {
           "name": "credits-icon",
           "kind": "directory"
         },
@@ -7535,6 +7539,15 @@
         {
           "name": "suggested",
           "kind": "directory"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/apps/shop/assets/credits",
+      "entries": [
+        {
+          "name": "card-flap.svg",
+          "kind": "regular"
         }
       ]
     },
@@ -7788,6 +7801,31 @@
         },
         {
           "name": "owned.svg",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/apps/shop/credits",
+      "entries": [
+        {
+          "name": "ShopCreditsCardArt.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopCreditsCardArt.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopCreditsCardArt.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "payments-stripe.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "payments.ts",
           "kind": "regular"
         }
       ]
@@ -10041,6 +10079,10 @@
           "kind": "directory"
         },
         {
+          "name": "CreditsPack",
+          "kind": "directory"
+        },
+        {
           "name": "CtaButton",
           "kind": "directory"
         },
@@ -11031,6 +11073,23 @@
         },
         {
           "name": "CreditsCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/CreditsPack",
+      "entries": [
+        {
+          "name": "CreditsPack.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsPack.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "CreditsPack.tsx",
           "kind": "regular"
         }
       ]
@@ -19415,6 +19474,10 @@
       "sha256": "f63b8135b9b2aba7e722c860bd13aecc41bd58dc2f9b702cdce87d75506b6c96"
     },
     {
+      "path": "library/ui/apps/shop/assets/credits/card-flap.svg",
+      "sha256": "931fd8ff1227a9af2244ffb5a97e3c3960d6befe007867248497dad56d7e082b"
+    },
+    {
       "path": "library/ui/apps/shop/assets/favorites-empty.svg",
       "sha256": "f8a832a91396df2ece624bc8c4e0529cc5062000a49dfe070452bf59a6bf6f70"
     },
@@ -19567,6 +19630,14 @@
       "sha256": "189fe31d212005684ae1966fa672f41ea77f05e68209f753b25cb409693a1153"
     },
     {
+      "path": "library/ui/apps/shop/credits/ShopCreditsCardArt.module.css",
+      "sha256": "fe57cbf5c2ca1d0e56fea16d33208d1132d6e2bc29a0ad8db4718c2f12095841"
+    },
+    {
+      "path": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "sha256": "e1ebbae02b82d8b0cffd0392d08e38269ec9fcbdcdfaaf9ba8ebb16d7c9ffd2f"
+    },
+    {
       "path": "library/ui/apps/shop/holiday/HolidayLights.module.css",
       "sha256": "2ebe643367f078087e6f9f963521cd3bb51c76dd0221fa3018334b30f5ce1962"
     },
@@ -19584,7 +19655,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "5e908ec1ca5a8354b2aa2d929335e00083d22b57c5181700f1285d47101a6cdc"
+      "sha256": "6bab026f56c3e5425f8b5a34b4fdd248f5d31f81d114e239d5b3f41f84e60c5b"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -21551,6 +21622,14 @@
       "sha256": "bccce846d403f890c4ead6265dad9fe85a53e54124b2e4cc0a83e71a6e4a5535"
     },
     {
+      "path": "library/ui/components/CreditsPack/CreditsPack.module.css",
+      "sha256": "85faaf333b1f08c6688771c2bd8400eb7a642cfe08b5e1820c6605dd462594eb"
+    },
+    {
+      "path": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "sha256": "808430529d814ad08ff85304616a988f1aac8658705e8a9a108620207c542814"
+    },
+    {
       "path": "library/ui/components/CtaButton/CtaButton.module.css",
       "sha256": "82befe7ccc042bfed382a5ab8f601d83244eb9c6f9fe138531ff2a26f9cb61da"
     },
@@ -22380,7 +22459,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "d8782c5ec0b7ecf1beb2a22cf768d8a59d67745b9e125bb3b15a5549d9c40750"
+      "sha256": "8b1bc90f0a16d62d251cc2a7bba249025b1534045f8a71dbf026fa699bdd2ba8"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -68475,6 +68554,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "to": "library/ui/apps/shop/assets/credits/card-flap.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "to": "library/ui/apps/shop/assets/credits/card-flap.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "to": "library/ui/apps/shop/assets/credits/card-flap.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/holiday/HolidayLights.tsx",
       "to": "library/ui/apps/shop/holiday/HolidayLights.module.css",
       "kind": "native:runtime"
@@ -69207,6 +69316,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopThumbnailImage.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81435,6 +81559,51 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/CreditsPack/CreditsPack.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "to": "library/ui/assets/credits-coin.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "to": "library/ui/components/CreditsPack/CreditsPack.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "to": "library/ui/components/CreditsPack/CreditsPack.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "to": "library/ui/components/CreditsPack/CreditsPack.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/CtaButton/CtaButton.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -85662,6 +85831,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsPack/CreditsPack.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/CreditsPack/CreditsPack.tsx",
       "kind": "test:runtime"
     },
     {
@@ -91881,6 +92065,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/credits/ShopCreditsCardArt.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
       "kind": "type"
     },
@@ -92782,6 +92971,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/CreditsCard/CreditsCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/CreditsPack/CreditsPack.tsx",
       "kind": "type"
     },
     {
@@ -99497,6 +99691,21 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/shop/assets/cart.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/credits/card-flap.svg",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/credits/card-flap.svg",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/shop/assets/credits/card-flap.svg",
       "kind": "test:asset"
     },
     {

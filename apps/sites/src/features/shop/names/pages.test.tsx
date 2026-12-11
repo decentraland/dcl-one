@@ -21,6 +21,7 @@ import NamesHub from "./NamesHub";
 import NamesPage from "./NamesPage";
 import { interimNameOffer, NameAlreadyRegisteredError } from "./offer";
 import { RESUME_NAME_KEY } from "./resume";
+import { takeTopUpReturn } from "../credits/returns";
 import type { EvmAddress } from "@shop/model/address";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import { nameRegistration } from "@shop/payment/fixtures";
@@ -58,6 +59,8 @@ type Setup = {
   extra?: Record<string, Answer>;
   host?: Record<string, unknown>;
   path?: string;
+  /** The history state the page is opened with, as a navigation to it leaves it. */
+  state?: unknown;
   /** The Shop client's request signer, in place of the stub's (one that waits, to hold a request while it is signed). */
   sign?: ShopSigner["sign"];
   /** The registration's waits and the Across poll, in place of the default (filled at once). */
@@ -68,10 +71,15 @@ type Setup = {
   relayed?: boolean;
 };
 
-/** Where the page left the URL. */
+/** Where the page left the URL, and the history state of that entry. */
 const Where = () => {
-  const { pathname, search } = useLocation();
-  return <output data-testid="location">{pathname + search}</output>;
+  const { pathname, search, state } = useLocation();
+  return (
+    <>
+      <output data-testid="location">{pathname + search}</output>
+      <output data-testid="location-state">{JSON.stringify(state)}</output>
+    </>
+  );
 };
 
 function setup(o: Setup) {
@@ -107,7 +115,7 @@ function setup(o: Setup) {
   // Stable across a re-render (the session ending), as the page's own props are.
   const loadBanned = async () => ["banned"];
   const tree = (session: Setup["session"]) => (
-    <ShopHarness session={session} account={BUYER} provider={session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
+    <ShopHarness session={session} account={BUYER} provider={session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} state={o.state} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
       <>
         <NamesHub client={client} offerSource={offerSource} loadBanned={loadBanned} debounceMs={0} modal={{ readerFor: dialogReader, timing: o.timing ?? timing, ...(o.relayed ? { submitUseCredits: async () => RELAYED_TX } : {}) }} />
         <Where />
@@ -298,6 +306,48 @@ describe("NAME registration search", () => {
     expect(within(await screen.findByRole("dialog", { name: "Buy NAME" })).getByText("Nacho.dcl.eth")).toBeInTheDocument();
     expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
   });
+
+  it("back from the pack checkout a NAME's top-up started: Credits added, and DONE goes on to Confirm the same NAME", async () => {
+    sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
+    setup({ session: "web2", state: { resumeCheckout: true, topUpOrder: "o1", creditsAdded: 500 } });
+    const dialog = await screen.findByRole("dialog", { name: "Purchase complete!" });
+    expect(within(dialog).getByText(/Your purchase was successful!/)).toHaveTextContent("Your purchase was successful! 500 Credits added to your account.");
+    expect(within(dialog).getByTestId("credits-card-art")).toBeInTheDocument();
+    const done = within(dialog).getByRole("button", { name: "Done" });
+    await waitFor(() => expect(done).toHaveFocus());
+    fireEvent.click(done);
+    expect(dialog).toHaveAccessibleName("Buy NAME");
+    expect(within(dialog).getByText("Nacho.dcl.eth")).toBeInTheDocument();
+    const field = within(dialog).getByRole("textbox", { name: "Re-enter the NAME" });
+    expect(field).toHaveValue("");
+    expect(field).toHaveFocus();
+    // The state is taken: a reload of this entry opens nothing.
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/shop\/names$/);
+    expect(screen.getByTestId("location-state")).toHaveTextContent(/^null$/);
+  });
+
+  it("Credits added with no NAME saved (a reload, or Back to the entry): nothing opens", async () => {
+    setup({ session: "web2", state: { resumeCheckout: true, topUpOrder: "o1", creditsAdded: 500 } });
+    await screen.findByRole("textbox", { name: "Search for a NAME" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("a dialog Credits added opened, once closed, opens on Confirm the next time", async () => {
+    sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
+    setup({ session: "web2", state: { creditsAdded: 500 } });
+    const dialog = await screen.findByRole("dialog", { name: "Purchase complete!" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /^Claim/ }));
+    expect(await screen.findByRole("dialog", { name: "Buy NAME" })).toBeInTheDocument();
+  });
+
+  it("a NAME a link names opens on Confirm even with Credits added: only the saved NAME's checkout added them", async () => {
+    sessionStorage.setItem(RESUME_NAME_KEY, "Stashed");
+    setup({ session: "web2", path: "/shop/names?name=Nacho", state: { creditsAdded: 500 } });
+    expect(within(await screen.findByRole("dialog", { name: "Buy NAME" })).getByText("Nacho.dcl.eth")).toBeInTheDocument();
+  });
 });
 
 describe("the NAME buy dialog", () => {
@@ -317,8 +367,10 @@ describe("the NAME buy dialog", () => {
   const toPacks = async (dialog: HTMLElement) => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "Buy Credits" }));
     expect(dialog).toHaveAccessibleName("Buy Credits");
-    return within(dialog).findByRole("group", { name: "Buy Credits" });
+    return within(dialog).findByRole("group", { name: "Choose a Credits pack" });
   };
+  /** The Buy Credits step's own BUY CREDITS (Confirm's opens the step). */
+  const orderPack = async (dialog: HTMLElement) => fireEvent.click(await within(dialog).findByRole("button", { name: "Buy Credits" }));
 
   it("gives a web3 wallet the payment rows, Credits first and selected, Ethereum MANA second", async () => {
     setup({ session: "web3" });
@@ -564,7 +616,7 @@ describe("the NAME buy dialog", () => {
     expect(within(dialog).queryByRole("group", { name: "Payment method" })).toBeNull();
     expect(field(dialog)).toBeInTheDocument();
     const packs = await toPacks(dialog);
-    expect(within(packs).getByRole("radio", { name: /500 Credits/ })).toBeChecked();
+    expect(within(packs).getByRole("radio", { name: /500\s*Credits/ })).toBeChecked();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(dialog).toHaveAccessibleName("Buy NAME");
     expect(within(dialog).getByText("Nacho.dcl.eth")).toBeInTheDocument();
@@ -592,15 +644,58 @@ describe("the NAME buy dialog", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Buying Credits by card is paused for now.");
   });
 
-  it("places the shortfall message, pack grid and checkout button in the same panel", async () => {
+  it("Buy Credits: the shortfall with Learn more, the packs two to a row, the Total, then CANCEL and BUY CREDITS", async () => {
     setup({ session: "web3", balanceCents: 0, ethMana: 0n });
     const dialog = await open();
     const grid = await toPacks(dialog);
-    const panel = within(dialog).getByRole("status");
-    expect(panel.classList).toContain(nameBuyStyles.topUp);
     expect(grid.classList).toContain(nameBuyStyles.packs);
-    expect(within(panel).getByText("Insufficient Credits.").classList).toContain(nameBuyStyles.shortfall);
-    expect(grid.nextElementSibling).toBe(within(panel).getByRole("button", { name: "Buy Credits" }));
+    const warning = within(dialog).getByText(/Insufficient Funds/);
+    expect(warning).toHaveTextContent("Insufficient Funds. You will need to buy 500 Credits to purchase this NAME. Learn more");
+    expect(within(warning).getByRole("link", { name: /Learn more/ })).toHaveAttribute("href", "/shop/credits");
+    expect(within(grid).getAllByRole("radio").map((r) => r.getAttribute("value"))).toEqual(["p1", "p2"]);
+    expect(within(grid).getByRole("radio", { name: /500\s*Credits/ })).toHaveAccessibleDescription("$50.00");
+    const total = within(dialog).getByTestId("namebuy-total");
+    expect(total).toHaveTextContent(/Total.*500.*\$50\.00 USD/);
+    fireEvent.click(within(grid).getByRole("radio", { name: /100\s*Credits/ }));
+    expect(total).toHaveTextContent(/Total.*100.*\$10\.00 USD/);
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(expect.arrayContaining(["Cancel", "Buy Credits"]));
+  });
+
+  it("the Credits order being created: Completing transaction..., with no way to dismiss it", async () => {
+    vi.stubGlobal("location", { ...window.location, assign: vi.fn() });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    let answer = () => {};
+    const answered = new Promise<void>((r) => (answer = r));
+    const order: Answer = async () => {
+      await answered;
+      return { body: { orderId: "o1", url: "https://checkout.stripe.test/o1" } };
+    };
+    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": order } });
+    const dialog = await open();
+    await toPacks(dialog);
+    await orderPack(dialog);
+    const status = await within(dialog).findByText("Completing transaction...");
+    expect(dialog).toHaveAccessibleName("Buy Credits");
+    expect(status).toHaveFocus();
+    expect(within(dialog).getByRole("progressbar", { name: "Purchase progress" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button")).toBeNull();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Buy Credits" })).toBe(dialog);
+    answer();
+  });
+
+  it("an order that fails writes no NAME and no way back, and leaves the title focused over the error", async () => {
+    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": { status: 500, body: { ok: false, message: "boom" } } } });
+    const dialog = await open();
+    await toPacks(dialog);
+    await orderPack(dialog);
+    expect(await within(dialog).findByText(/We couldn't start the Credits checkout/)).toBeInTheDocument();
+    expect(dialog).toHaveAccessibleName("Buy Credits");
+    expect(title(dialog)).toHaveFocus();
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+    expect(takeTopUpReturn(Date.now(), "o1")).toBeNull();
   });
 
   it("lets the buyer change the pack with the keyboard", async () => {
@@ -608,10 +703,10 @@ describe("the NAME buy dialog", () => {
     setup({ session: "web3", balanceCents: 0, ethMana: 0n });
     const dialog = await open();
     const packs = within(await toPacks(dialog));
-    const recommended = await packs.findByRole("radio", { name: /500 Credits/ });
+    const recommended = await packs.findByRole("radio", { name: /500\s*Credits/ });
     recommended.focus();
     await user.keyboard("{ArrowLeft}");
-    expect(packs.getByRole("radio", { name: /100 Credits/ })).toBeChecked();
+    expect(packs.getByRole("radio", { name: /100\s*Credits/ })).toBeChecked();
   });
 
   it("starts a pack checkout for the shortfall and stashes the NAME to resume", async () => {
@@ -623,7 +718,72 @@ describe("the NAME buy dialog", () => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "Buy Credits" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://checkout.stripe.test/o1"));
     expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBe("Nacho");
+    // The way back is this page, for this order only: another order's grant does not bring the buyer back (taking the
+    // hand-off clears it, so the second read is on a copy of the storage as the dialog left it).
+    const left = Object.fromEntries(Object.keys(sessionStorage).map((k) => [k, sessionStorage.getItem(k)!]));
+    expect(takeTopUpReturn(Date.now(), "o2")).toBeNull();
+    for (const [k, v] of Object.entries(left)) sessionStorage.setItem(k, v);
+    expect(takeTopUpReturn(Date.now(), "o1")?.path).toBe("/shop/names");
     vi.unstubAllGlobals();
+  });
+
+  it("an order whose NAME could not be saved opens its checkout, but leaves no way back: there is nothing to reopen", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": { body: { orderId: "o1", url: "https://checkout.stripe.test/o1" } } } });
+    const dialog = await open();
+    await toPacks(dialog);
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === RESUME_NAME_KEY) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    await orderPack(dialog);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://checkout.stripe.test/o1"));
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+    expect(takeTopUpReturn(Date.now(), "o1")).toBeNull();
+  });
+
+  it("back from the checkout through the page cache: the Buy Credits step again, ready to order", async () => {
+    vi.stubGlobal("location", { ...window.location, assign: vi.fn() });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": "pending" } });
+    const dialog = await open();
+    await toPacks(dialog);
+    await orderPack(dialog);
+    await within(dialog).findByText("Completing transaction...");
+    // A page shown fresh (not from the cache) is not the one the buyer left: nothing changes.
+    act(() => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    expect(within(dialog).getByText("Completing transaction...")).toBeInTheDocument();
+    act(() => {
+      const shown = new Event("pageshow") as PageTransitionEvent;
+      Object.defineProperty(shown, "persisted", { value: true });
+      window.dispatchEvent(shown);
+    });
+    expect(within(dialog).getByRole("group", { name: "Choose a Credits pack" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Buy Credits" })).toBeEnabled();
+  });
+
+  it("an order with no id opens its checkout, but leaves no way back to bind", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    setup({ session: "web2", balanceCents: 1_000, extra: { "POST /shop-api/v1/pack-orders": { body: { url: "https://checkout.stripe.test/x" } } } });
+    const dialog = await open();
+    await toPacks(dialog);
+    await orderPack(dialog);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://checkout.stripe.test/x"));
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBe("Nacho");
+    expect(takeTopUpReturn(Date.now())).toBeNull();
   });
 
   it("a top-up whose checkout redirect throws keeps no NAME to resume: no checkout opened", async () => {
@@ -638,6 +798,7 @@ describe("the NAME buy dialog", () => {
     expect(await within(dialog).findByText(/We couldn't start the Credits checkout/)).toBeInTheDocument();
     expect(assign).toHaveBeenCalledWith("https://[");
     expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+    expect(takeTopUpReturn(Date.now(), "o1")).toBeNull();
     vi.unstubAllGlobals();
   });
 
@@ -661,6 +822,7 @@ describe("the NAME buy dialog", () => {
     expect(await within(dialog).findByText(/We couldn't start the Credits checkout/)).toBeInTheDocument();
     expect(assign).toHaveBeenCalledWith("https://[");
     expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBe("Mira");
+    expect(takeTopUpReturn(Date.now(), "o1")).toBeNull();
     vi.unstubAllGlobals();
   });
 
@@ -713,6 +875,8 @@ describe("the NAME buy dialog", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(client.requests.filter((r) => r.url.endsWith("/pack-orders"))).toHaveLength(1);
     expect(assign).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(RESUME_NAME_KEY)).toBeNull();
+    expect(takeTopUpReturn(Date.now(), "o1")).toBeNull();
     vi.unstubAllGlobals();
   });
 
@@ -1173,7 +1337,7 @@ describe("the NAME buy dialog", () => {
       setup({ session: "web3", balanceCents: 0, ethMana: 0n });
       const dialog = await open();
       const packs = await toPacks(dialog);
-      await waitFor(() => expect(within(packs).getByRole("radio", { name: /500 Credits/ })).toHaveFocus());
+      await waitFor(() => expect(within(packs).getByRole("radio", { name: /500\s*Credits/ })).toHaveFocus());
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
       expect(within(dialog).getByRole("button", { name: "Buy Credits" })).toHaveFocus();
     });
