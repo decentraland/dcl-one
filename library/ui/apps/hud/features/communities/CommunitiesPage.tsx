@@ -9,14 +9,15 @@
 
 import { Button, CommunityCard, CountBadge, EmptyState, MaskIcon, Spinner, SwapLabel, Tooltip } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Avatar, Chip, People, Search, SearchField } from '../../design'
-import { nameColor } from '@explorer-core/lib/identity'
+import { Avatar, Chip, ControlButton, Kebab, People, Search, SearchField, VerifiedBadge } from '../../design'
+import { nameColor, splitName } from '@explorer-core/lib/identity'
+import { knownUserColor } from '../session/profileStore'
 import { MainMenuShell } from '../menu/MainMenuShell'
 import { MenuBackdrop } from '../menu/MenuBackdrop'
-import { confirmRejectInvite, MemberRow, openCommunityModal, SECTION_LOAD_ERROR } from './CommunityModal'
+import { confirmRejectInvite, openCommunityModal, SECTION_LOAD_ERROR } from './CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import { roleLabel } from '@explorer-core/features/communities/roles'
-import { RequestRowActions, type RequestAnswer } from './RequestRowActions'
+import type { RequestAnswer } from './RequestRowActions'
 import { openProfileCard } from '../profileCard/ProfileCard'
 import { openPassport } from '../profile/Passport'
 import { openCommunityCreateModal } from './CommunityCreateModal'
@@ -214,6 +215,62 @@ function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, on
   openProfileCard(member.address, r.left + r.width / 2 + 5 * (getHudScale() || 1), r.top + r.height / 2 - 10 * (getHudScale() || 1), { above: true, context: 'community', onClose })
 }
 
+/** One join request in Requests Received, laid out like the community cards beside it: the member's
+ *  picture over their name, REJECT and ACCEPT under them, and the member menu at the top right while
+ *  the card is hovered, focused or its menu is open. Selecting the picture or name opens the passport. */
+function RequestCard({
+  member,
+  self,
+  busy,
+  menuOpen,
+  onAnswer,
+  onView,
+  onMenu
+}: {
+  member: CommunityRequestMember
+  /** The signed-in user's own request, or the user is not known yet: no menu. */
+  self: boolean
+  busy: boolean
+  menuOpen: boolean
+  onAnswer: (intention: RequestAnswer) => void
+  onView: () => void
+  onMenu: (anchor: HTMLElement) => void
+}): React.JSX.Element {
+  const color = knownUserColor(member.address, member.name)
+  const { base, tag } = splitName(member.name)
+  return (
+    <div className={`${styles.requestCard} ${menuOpen ? styles.requestCardActive : ''}`.trim()}>
+      <button type="button" className={styles.requestCardMain} aria-label={`View ${base}'s profile`} onClick={onView}>
+        <Avatar src={member.picture} name={base} color={color} size={50} framed />
+        <span className={styles.requestCardName}>
+          <span className={styles.requestCardBase} style={{ color }}>{base}</span>
+          {member.hasClaimedName === true ? <VerifiedBadge /> : <span className={styles.requestCardTag}>{tag !== '' ? tag : `#${member.address.slice(-4)}`}</span>}
+        </span>
+      </button>
+      <span className={styles.requestCardActions}>
+        <Button size="md" variant="secondaryLight" className={styles.requestCardBtn} disabled={busy} onClick={() => onAnswer('rejected')}>REJECT</Button>
+        <Button size="md" className={styles.requestCardBtn} disabled={busy} onClick={() => onAnswer('accepted')}>ACCEPT</Button>
+      </span>
+      {!self && (
+        <ControlButton
+          shape="circle"
+          size="sm"
+          className={styles.requestCardMenu}
+          aria-label={`More options for ${base}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-pressed={undefined}
+          active={menuOpen}
+          disabled={busy}
+          onClick={(e) => onMenu(e.currentTarget)}
+        >
+          <Kebab vertical />
+        </ControlButton>
+      )}
+    </div>
+  )
+}
+
 function RequestsGroup({
   group,
   me,
@@ -245,13 +302,13 @@ function RequestsGroup({
       </button>
       <div className={styles.requestsGrid}>
         {group.requests.map((m) => (
-          <MemberRow
+          <RequestCard
             key={m.address}
             member={m}
             self={me == null || me.toLowerCase() === m.address.toLowerCase()}
             busy={acting.has(m.address)}
             menuOpen={menuFor === m.address}
-            actions={<RequestRowActions section="requests" busy={acting.has(m.address)} onAnswer={(intention) => manage(m, intention)} />}
+            onAnswer={(intention) => manage(m, intention)}
             onView={() => openPassport(m.address)}
             onMenu={(anchor) => {
               setMenuFor(m.address)
@@ -479,28 +536,30 @@ export function CommunitiesPage({
               <button type="button" className={styles.viewAll} aria-label={showingMine ? '‹ BACK' : 'VIEW ALL ›'} onClick={() => setTab(showingMine ? 'browse' : 'mine')}>
                 {showingMine ? (
                   <>
-                    <MaskIcon className={styles.chevron} src={arrowLeftIcon} size={12} />
+                    <MaskIcon className={styles.chevron} src={arrowLeftIcon} size={13} />
                     <span className={styles.viewAllLabel}>BACK</span>
                   </>
                 ) : (
                   <>
                     <span className={styles.viewAllLabel}>VIEW ALL</span>
-                    <MaskIcon className={styles.chevron} src={arrowRightIcon} size={12} />
+                    <MaskIcon className={styles.chevron} src={arrowRightIcon} size={13} />
                   </>
                 )}
               </button>
             )}
           </div>
-          {mine.map((c) => (
-            <MyCommunityRow
-              key={c.id}
-              c={c}
-              listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
-              listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
-              requests={communities.requestsReceived[c.id] ?? 0}
-              onOpen={() => viewCommunity(c.id)}
-            />
-          ))}
+          <div className={styles.sideList}>
+            {mine.map((c) => (
+              <MyCommunityRow
+                key={c.id}
+                c={c}
+                listening={inCommunityStream(voiceChat?.state ?? null, c.id)}
+                listeners={live(c) ? (voiceChat?.active.find((v) => v.communityId === c.id)?.participantCount ?? c.voiceChatStatus?.participantCount ?? 0) : null}
+                requests={communities.requestsReceived[c.id] ?? 0}
+                onOpen={() => viewCommunity(c.id)}
+              />
+            ))}
+          </div>
           </>
           )}
         </aside>

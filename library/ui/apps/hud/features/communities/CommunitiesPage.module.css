@@ -43,13 +43,14 @@
 }
 
 /* Left column, as unity-explorer lays it out: Create in an 84px band, Invites & Requests in a 60px
-   band between two hairlines, then My Communities. Plates are 12px-round; none fade. */
+   band between two hairlines, then My Communities, whose rows alone scroll. Plates are 12px-round;
+   none fade. */
 .side {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 0 30px 24px;
-  overflow-y: auto;
+  padding: 0 30px;
+  overflow: hidden;
   background: var(--scrim-25);
 }
 /* A dark plate under a 2px white outline, the add icon before its label. */
@@ -99,7 +100,7 @@
 .viewAll {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 100%;
   padding: 0;
   border: none;
@@ -110,15 +111,17 @@
   font-weight: var(--fw-semibold);
   cursor: pointer;
 }
+/* The underline is drawn under the text, out of its box, so the label stays centred on the arrow. */
 .viewAllLabel {
-  padding-bottom: 2px;
-  border-bottom: 1.5px solid transparent;
+  line-height: 17px;
+  text-decoration: underline 1.5px transparent;
+  text-underline-offset: 3px;
 }
 .viewAll:hover .viewAllLabel {
-  border-bottom-color: var(--text);
+  text-decoration-color: var(--text);
 }
 .viewAll:active .viewAllLabel {
-  border-bottom-color: transparent;
+  text-decoration-color: transparent;
 }
 .chevron {
   color: var(--brand);
@@ -127,6 +130,35 @@
   font-size: var(--type-16);
   font-weight: var(--fw-bold);
   color: var(--white);
+}
+/* My Communities' rows, which scroll under a 14px bar 8px from the column's edge: a 40% black
+   thumb with a snow outline and round ends, on no track. The 4px inset keeps a row's focus ring
+   inside the scroller. */
+.sideList {
+  flex: 1;
+  min-height: 0;
+  margin: -4px -22px 0 -4px;
+  padding: 4px 8px 24px 4px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.sideList::-webkit-scrollbar {
+  width: 14px;
+}
+.sideList::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sideList::-webkit-scrollbar-thumb {
+  border: 1px solid var(--text);
+  border-radius: 10px;
+  background: var(--black-40);
+}
+/* Firefox has no ::-webkit-scrollbar: a thin snow bar there. */
+@supports not selector(::-webkit-scrollbar) {
+  .sideList {
+    scrollbar-width: thin;
+    scrollbar-color: var(--text) transparent;
+  }
 }
 /* One of My Communities: an 80px row, clear until hovered or pressed. */
 .sideRow {
@@ -152,6 +184,9 @@
   gap: 2px;
   min-width: 0;
   padding-right: 10px;
+}
+.sideRow:last-child {
+  margin-bottom: 0;
 }
 .sideName {
   overflow: hidden;
@@ -368,7 +403,8 @@
 .viewAll:focus-visible,
 .sideRow:focus-visible,
 .back:focus-visible,
-.requestsGroupHead:focus-visible {
+.requestsGroupHead:focus-visible,
+.requestCardMain:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 2px;
 }
@@ -426,14 +462,15 @@
 }
 
 /* The sidebar's Invites & Requests: opens the section, with the count of what waits on the user.
-   A clear 46px plate, its label inset 22px and its ruby arrow 17px from the right. */
+   A clear 46px plate reaching 15px past the column, its label on the column's left edge (with
+   Create and My Communities) and its ruby arrow 17px from the right. */
 .invitesBtn {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
   height: 46px;
-  padding: 0 17px 0 22px;
+  padding: 0 17px 0 15px;
   border: none;
   border-radius: var(--r-md);
   background: none;
@@ -527,10 +564,85 @@
   font-weight: var(--fw-regular);
   line-height: 17px;
 }
+/* The requests, on the community cards' five tracks, 15px apart. */
 .requestsGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 15px;
+}
+/* A 165px card, 40% black and 12px-round: the member's 50px picture, 10px over their name, and
+   REJECT and ACCEPT side by side, 14px apart, 16px from its edges. */
+.requestCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 165px;
+  padding: 16px;
+  border-radius: var(--r-md);
+  background: var(--black-40);
+}
+.requestCardMain {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.requestCardName {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
+  line-height: 19px;
+}
+.requestCardBase {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.requestCardTag {
+  flex: none;
+  margin-left: 2px;
+  color: var(--text-dim);
+}
+.requestCardActions {
+  display: flex;
+  gap: 14px;
+  width: 100%;
+}
+.requestCardBtn.requestCardBtn {
+  flex: 1;
+  min-width: 0;
+  padding-inline: var(--dcl-space-8);
+}
+/* The member menu: hidden until the card is hovered, focused within or its menu is open. */
+.requestCardMenu {
+  position: absolute;
+  top: 10px;
+  right: 6px;
+  opacity: 0;
+}
+.requestCard:hover .requestCardMenu,
+.requestCard:focus-within .requestCardMenu,
+.requestCardActive .requestCardMenu {
+  opacity: 1;
+}
+.requestCardMenu:disabled {
+  cursor: default;
+  opacity: 0.4;
 }
 
 /* Clear of the section modal's close button, on its 68 px header line. */
@@ -539,6 +651,7 @@
   margin-bottom: 0;
   padding-right: 82px;
 }
-.compact .grid {
+.compact .grid,
+.compact .requestsGrid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
