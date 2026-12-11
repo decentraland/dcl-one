@@ -3,24 +3,14 @@
 //! subjects from its own camera, and lets the host set an item's parameters
 //! (`physics.setSpringBonesParams`) in place of those the item declares in its metadata.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
-use avatar::{
-    spring_bones::{chains::DEFAULT_PARAMS, sim, SpringChains, SpringSimulation},
-    AvatarShape,
-};
-use bevy::{
-    gltf::{Gltf, GltfNode, GltfSkin},
-    prelude::*,
-};
+use avatar::spring_bones::{sim, SpringChains, SpringSimulation};
+use bevy::prelude::*;
 use collectibles::{
-    spring_bones::{spring_bone_models, SpringBoneModel, SpringBoneParams},
+    spring_bones::{spring_bone_models, SpringBoneModel},
     urn::CollectibleUrn,
     wearables::Wearable,
-    CollectibleError, CollectibleManager,
 };
 
 use crate::{
@@ -61,123 +51,44 @@ fn param_key(urn: &str) -> String {
         .unwrap_or_else(|_| urn.to_lowercase())
 }
 
-/// The parameters of a bone of an item under `model`: the bone's own entry, else that of the
-/// nearest bone above it that has one, else the default, as the Explorer resolves a wearable's
-/// declared parameters. The walk goes up through the item's skin joints (`skin_joints`, by name)
-/// and stops at the first node that is not one, as the Explorer's walk ends where the wearable's
-/// joint list does. The wearable's bones hang off the body's bones by then, which carry the names
-/// of the wearable's own copies of them.
-fn resolve(
-    joint: Entity,
-    nodes: &Query<(&Name, Option<&ChildOf>)>,
-    skin_joints: &HashSet<String>,
-    model: &SpringBoneModel,
-) -> SpringBoneParams {
-    let mut next = Some(joint);
-    // a hierarchy is finite, but never walk more than any avatar holds
-    for _ in 0..256 {
-        let Some((name, parent)) = next.and_then(|entity| nodes.get(entity).ok()) else {
-            break;
-        };
-        if !skin_joints.contains(name.as_str()) {
-            break;
-        }
-        if let Some(params) = model.get(name.as_str()) {
-            return *params;
-        }
-        next = parent.map(ChildOf::parent);
-    }
-    DEFAULT_PARAMS
-}
-
 /// Puts the host's parameters on the bones of each item they were set for, in every subject that
-/// wears it: when the call comes, and on every build of a subject (a reload builds afresh). A
-/// subject whose bones changed starts its simulation again from where they stand, with the new
-/// parameters. The item's bones are the joints its model file's skins name; a build waits
-/// here while that file's description loads.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// wears it: when the call comes, and on every build of a subject (a reload builds afresh). Each
+/// chain knows the wearable it came from and the skin its parameters were resolved along, so a
+/// bone takes them as the Explorer resolves a wearable's declared ones, and the bones of other
+/// wearables are left alone whatever their names. A subject whose bones changed starts its
+/// simulation again from where they stand, with the new parameters.
+#[allow(clippy::type_complexity)]
 pub fn apply_spring_bone_params(
     mut commands: Commands,
     host: Res<SpringBonesHost>,
-    subjects: Query<(&AvatarShape, &Children), Or<(With<PreviewAvatar>, With<PreviewItem>)>>,
+    subjects: Query<&Children, Or<(With<PreviewAvatar>, With<PreviewItem>)>>,
     mut builds: Query<(Entity, &mut SpringChains, Has<SpringSimulation>)>,
-    nodes: Query<(&Name, Option<&ChildOf>)>,
-    mut wearables: CollectibleManager<Wearable>,
-    (gltfs, skins, gltf_nodes): (
-        Res<Assets<Gltf>>,
-        Res<Assets<GltfSkin>>,
-        Res<Assets<GltfNode>>,
-    ),
-    mut pending: Local<HashSet<Entity>>,
 ) {
-    for (_, children) in subjects.iter() {
-        for child in children.iter() {
-            // a fresh build is one whose chains were added since this last ran
-            if let Ok((build, chains, _)) = builds.get_mut(child) {
-                if host.is_changed() || chains.is_added() {
-                    pending.insert(build);
-                }
-            }
-        }
-    }
-    if pending.is_empty() || host.params.is_empty() {
-        pending.clear();
+    if host.params.is_empty() {
         return;
     }
-
-    for (shape, children) in subjects.iter() {
-        let body = shape
-            .0
-            .body_shape
-            .as_deref()
-            .and_then(|body| CollectibleUrn::<Wearable>::new(body).ok())
-            .unwrap_or_else(collectibles::base_wearables::default_bodyshape_urn);
+    for children in subjects.iter() {
         for child in children.iter() {
-            if !pending.contains(&child) {
-                continue;
-            }
             let Ok((build, mut chains, simulating)) = builds.get_mut(child) else {
                 continue;
             };
-            let mut waiting = false;
+            // a fresh build is one whose chains were added since this last ran
+            if !host.is_changed() && !chains.is_added() {
+                continue;
+            }
             let mut changed = false;
-            for urn in &shape.0.wearables {
-                let Some(model) = host.params.get(&param_key(urn)) else {
+            // the comparison reads the chains; only a real change counts as one
+            for chain in chains.bypass_change_detection().0.iter_mut() {
+                let Some(model) = chain
+                    .source
+                    .wearable
+                    .as_ref()
+                    .and_then(|urn| host.params.get(&param_key(urn.as_str())))
+                else {
                     continue;
                 };
-                let Ok(urn) = CollectibleUrn::<Wearable>::new(urn) else {
-                    continue;
-                };
-                let gltf = match wearables.get_representation(&urn, body.as_str()) {
-                    Ok(wearable) => wearable.model.as_ref().map(|model| model.gltf.clone()),
-                    Err(CollectibleError::Loading) => {
-                        waiting = true;
-                        continue;
-                    }
-                    Err(_) => None,
-                };
-                let Some(gltf) = gltf else {
-                    continue;
-                };
-                let Some(gltf) = gltfs.get(&gltf) else {
-                    waiting = true;
-                    continue;
-                };
-                let skin_joints = skin_joint_names(gltf, &skins, &gltf_nodes);
-                // the comparison reads the chains; only a real change counts as one
-                for joint in chains
-                    .bypass_change_detection()
-                    .0
-                    .iter_mut()
-                    .flat_map(|chain| chain.joints.iter_mut())
-                {
-                    let Ok((name, _)) = nodes.get(joint.entity) else {
-                        continue;
-                    };
-                    if !skin_joints.contains(name.as_str()) {
-                        continue;
-                    }
-                    let params = resolve(joint.entity, &nodes, &skin_joints, model);
+                for joint in chain.joints.iter_mut() {
+                    let params = chain.source.params(joint.skin_ix, Some(model));
                     if joint.params != params {
                         joint.params = params;
                         changed = true;
@@ -190,29 +101,8 @@ pub fn apply_spring_bone_params(
                     commands.entity(build).try_remove::<SpringSimulation>();
                 }
             }
-            if !waiting {
-                pending.remove(&build);
-            }
         }
     }
-    // a build that went away while it waited
-    pending.retain(|build| builds.contains(*build));
-}
-
-/// The names of the joints of a model file's skins: the nodes a wearable's chains and the
-/// Explorer's parameter walk are made of.
-fn skin_joint_names(
-    gltf: &Gltf,
-    skins: &Assets<GltfSkin>,
-    nodes: &Assets<GltfNode>,
-) -> HashSet<String> {
-    gltf.skins
-        .iter()
-        .filter_map(|skin| skins.get(skin))
-        .flat_map(|skin| &skin.joints)
-        .filter_map(|joint| nodes.get(joint))
-        .map(|node| node.name.clone())
-        .collect()
 }
 
 /// Where the last bone of each chain of the subjects in view stands, in the frame of the bone the
@@ -330,7 +220,9 @@ pub fn answer_spring_bone_poses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use avatar::spring_bones::{chains::DEFAULT_PARAMS, ChainSource, SpringChain, SpringJoint};
     use bevy::ecs::system::RunSystemOnce;
+    use collectibles::spring_bones::SpringBoneParams;
 
     #[test]
     fn host_params_read_as_the_explorer_reads_declared_ones() {
@@ -382,60 +274,88 @@ mod tests {
         assert!(host.params.contains_key(&worn), "{worn}");
     }
 
-    #[derive(Resource)]
-    struct Probe(
-        Entity,
-        SpringBoneModel,
-        HashSet<String>,
-        Option<SpringBoneParams>,
-    );
+    const HAIR: &str = "urn:decentraland:off-chain:base-avatars:preview-hair";
+    const CAPE: &str = "urn:decentraland:off-chain:base-avatars:preview-cape";
 
-    fn probe(mut probe: ResMut<Probe>, nodes: Query<(&Name, Option<&ChildOf>)>) {
-        probe.3 = Some(resolve(probe.0, &nodes, &probe.2, &probe.1));
+    /// a build wearing `wearables`, each with one chain of the same two bones under the head
+    fn build_wearing(world: &mut World, wearables: &[&str]) -> Entity {
+        let head = world.spawn(Name::new("Avatar_Head")).id();
+        let chains = wearables
+            .iter()
+            .map(|urn| {
+                let skin = vec![
+                    ("Avatar_Head".to_owned(), None),
+                    ("Hair_1".to_owned(), Some(0)),
+                    ("Hair_2".to_owned(), Some(1)),
+                ];
+                let source = Arc::new(ChainSource::new(
+                    Some(CollectibleUrn::new(urn).unwrap()),
+                    skin,
+                ));
+                SpringChain {
+                    anchor: head,
+                    joints: [1, 2]
+                        .map(|skin_ix| SpringJoint {
+                            entity: world.spawn_empty().id(),
+                            params: DEFAULT_PARAMS,
+                            rest_rotation: Quat::IDENTITY,
+                            skin_ix,
+                        })
+                        .into(),
+                    source,
+                }
+            })
+            .collect();
+        let build = world.spawn(SpringChains(chains)).id();
+        world.spawn(PreviewAvatar).add_child(build);
+        build
+    }
+
+    fn stiffness(world: &World, build: Entity) -> Vec<Vec<f32>> {
+        world
+            .get::<SpringChains>(build)
+            .unwrap()
+            .0
+            .iter()
+            .map(|chain| chain.joints.iter().map(|j| j.params.stiffness).collect())
+            .collect()
     }
 
     #[test]
-    fn a_bone_takes_its_own_entry_else_the_nearest_above_else_the_default() {
+    fn host_params_reach_only_the_item_they_were_set_for() {
         let mut world = World::new();
-        let root = world.spawn(Name::new("Armature")).id();
-        let head = world.spawn((Name::new("Avatar_Head"), ChildOf(root))).id();
-        let first = world.spawn((Name::new("Hair_1"), ChildOf(head))).id();
-        let second = world.spawn((Name::new("Hair_2"), ChildOf(first))).id();
-        let stiff = SpringBoneParams {
-            stiffness: 4.0,
-            ..default()
-        };
-        let resolved = |world: &mut World, joint, model: &[(&str, SpringBoneParams)]| {
-            let model = model.iter().map(|(n, p)| (n.to_string(), *p)).collect();
-            let joints = ["Avatar_Head", "Hair_1", "Hair_2"].map(String::from).into();
-            world.insert_resource(Probe(joint, model, joints, None));
-            world.run_system_once(probe).unwrap();
-            world.resource::<Probe>().3.unwrap()
-        };
+        world.init_resource::<SpringBonesHost>();
+        // two worn wearables whose bones have the same names
+        let build = build_wearing(&mut world, &[HAIR, CAPE]);
+        world.resource_mut::<SpringBonesHost>().set(
+            HAIR,
+            &serde_json::json!({ "Hair_1": { "stiffness": 4 }, "Hair_2": { "stiffness": 3 } }),
+        );
+        world.run_system_once(apply_spring_bone_params).unwrap();
+        let rest = DEFAULT_PARAMS.stiffness;
+        assert_eq!(stiffness(&world, build), [vec![4.0, 3.0], vec![rest, rest]]);
 
-        assert_eq!(resolved(&mut world, second, &[("Hair_1", stiff)]), stiff);
-        assert_eq!(
-            resolved(
-                &mut world,
-                second,
-                &[("Hair_2", default()), ("Hair_1", stiff)]
-            ),
-            SpringBoneParams::default()
+        // params for the other item too: each keeps its own
+        world.resource_mut::<SpringBonesHost>().set(
+            CAPE,
+            &serde_json::json!({ "Avatar_Head": { "stiffness": 2 } }),
         );
-        // a body bone's entry counts for what hangs off it
-        assert_eq!(
-            resolved(&mut world, first, &[("Avatar_Head", stiff)]),
-            stiff
-        );
-        assert_eq!(
-            resolved(&mut world, first, &[("Tail", stiff)]),
-            DEFAULT_PARAMS
-        );
-        // the walk ends where the skin's joints do: a node above them is not one of its bones
-        assert_eq!(
-            resolved(&mut world, first, &[("Armature", stiff)]),
-            DEFAULT_PARAMS
-        );
+        world.run_system_once(apply_spring_bone_params).unwrap();
+        assert_eq!(stiffness(&world, build), [vec![4.0, 3.0], vec![2.0, 2.0]]);
+    }
+
+    #[test]
+    fn a_new_build_takes_the_params_set_before_it() {
+        let mut world = World::new();
+        world.init_resource::<SpringBonesHost>();
+        world
+            .resource_mut::<SpringBonesHost>()
+            .set(HAIR, &serde_json::json!({ "Hair_1": { "stiffness": 4 } }));
+        world.run_system_once(apply_spring_bone_params).unwrap();
+        // a bone takes the nearest entry above it when it has none of its own
+        let build = build_wearing(&mut world, &[HAIR]);
+        world.run_system_once(apply_spring_bone_params).unwrap();
+        assert_eq!(stiffness(&world, build), [vec![4.0, 4.0]]);
     }
 
     #[test]
