@@ -249,7 +249,7 @@
 /* empty-state (EmptyState lg: the shop/offer glyph at 48px in a 96px White 10 wash), centred in the area under the tabs
    as pdp-activity draws it, without the stand-alone empty state's 96px under it. */
 .empty {
-  --es-pad: 0 var(--dcl-space-20, 20px);
+  --es-pad: 0 calc(var(--dcl-space-16) + var(--dcl-space-4));
   margin-block: auto;
 }
 

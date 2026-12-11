@@ -148,13 +148,17 @@ function OwnersPanel({ contractAddress, itemId }: { contractAddress: string; ite
   );
 }
 
-function OffersPanel({ contractAddress, itemId, network, bidHref }: { contractAddress: string; itemId: string; network: "polygon" | "ethereum"; bidHref: string }) {
+function OffersPanel({ contractAddress, itemId, tokenId, network, bidHref }: { contractAddress: string; itemId: string; tokenId: string | null; network: "polygon" | "ethereum"; bidHref: string }) {
   const [sort, setSort] = useState<ShopOfferSort>("highest");
   const [page, setPage] = useState(0);
   const navigate = useNavigate();
-  const q = useShopQuery(["activity-offers", contractAddress.toLowerCase(), itemId], () => fetchBidsByAsset(shopClient(), { contractAddress, itemId }, { status: "open" }), { staleMs: 60_000 });
+  // A token page's offers are that copy's, as its Make an offer bids on it; an item page's, the item's.
+  const asset = tokenId ? { contractAddress, tokenId } : { contractAddress, itemId };
+  const q = useShopQuery(["activity-offers", contractAddress.toLowerCase(), tokenId ? `token-${tokenId}` : itemId], () => fetchBidsByAsset(shopClient(), asset, { status: "open" }), { staleMs: 60_000 });
   const all = useMemo(() => activityOffers(q.data?.results ?? [], sort), [q.data, sort]);
-  const visible = all.slice(page * ACTIVITY_PAGE, (page + 1) * ACTIVITY_PAGE);
+  // A refetch (a bid cancelled) can leave fewer pages than the one shown: show the last that still has rows.
+  const shownPage = Math.min(page, Math.max(0, Math.ceil(all.length / ACTIVITY_PAGE) - 1));
+  const visible = all.slice(shownPage * ACTIVITY_PAGE, (shownPage + 1) * ACTIVITY_PAGE);
   const profiles = useProfiles(visible.map((b) => b.bidder));
   return (
     <ShopActivityOffers
@@ -163,7 +167,7 @@ function OffersPanel({ contractAddress, itemId, network, bidHref }: { contractAd
       failed={q.error ? { onRetry: q.refetch } : null}
       sort={sort}
       onSort={(v) => (setSort(v), setPage(0))}
-      page={page}
+      page={shownPage}
       total={all.length}
       onPage={setPage}
       network={network}
@@ -179,6 +183,8 @@ function OffersPanel({ contractAddress, itemId, network, bidHref }: { contractAd
 export type ItemActivityProps = {
   contractAddress: string;
   itemId: string;
+  /** On a token page, the token: its Offers are that copy's. */
+  tokenId?: string | null;
   resales: UnifiedListing[];
   classic: ClassicOrder[];
   /** Whether the resales and the classic orders have answered, and the retry when either failed. */
@@ -199,7 +205,7 @@ export default function ItemActivity(props: ItemActivityProps) {
       ) : props.tab === "owners" ? (
         <OwnersPanel contractAddress={props.contractAddress} itemId={props.itemId} />
       ) : (
-        <OffersPanel contractAddress={props.contractAddress} itemId={props.itemId} network={props.network} bidHref={props.bidHref} />
+        <OffersPanel contractAddress={props.contractAddress} itemId={props.itemId} tokenId={props.tokenId ?? null} network={props.network} bidHref={props.bidHref} />
       )}
     </ShopItemActivity>
   );

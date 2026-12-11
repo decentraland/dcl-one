@@ -797,27 +797,25 @@ export default function ItemDetail() {
   const hasResales = resales.length > 0 || (classicQ.data?.length ?? 0) > 0;
   const isLand = current.category === "parcel" || current.category === "estate";
   const canBuyResale = marketplace && !!pageItemId && !isLand;
-  const showActivity = marketplace && validContract && !isLand && !!pageItemId;
-  // Listings has answered once both of its reads have; on a token page whose item can't be named (an Ethereum token
-  // with no item on its row, or a token read that failed) neither read runs, so it answers with the token's read, and a
-  // failed token read is its failure. A retry re-reads only what failed: the buy panel reads the resales too.
-  const listingsRead = saleItemId
-    ? {
-        loaded: !!resalesQ.data && !!classicQ.data,
-        failed:
-          resalesQ.error || classicQ.error
-            ? {
-                onRetry: () => {
-                  if (resalesQ.error) resalesQ.refetch();
-                  if (classicQ.error) classicQ.refetch();
-                },
-              }
-            : null,
-      }
-    : {
-        loaded: tokenSettledEmpty || (!!token && !tokenQ.isLoading),
-        failed: isTokenRoute && tokenQ.error ? { onRetry: tokenQ.refetch } : null,
-      };
+  // The activity reads the item its listings are read under (saleItemId): on a token page that is the token row's item,
+  // never the token ID's collections-v2 decoding, which names another item for an Ethereum collections-v1 token. A token
+  // page whose item can't be named (no item on its row, or a token read that failed) has no item activity to read.
+  const activityItemId = saleItemId;
+  const showActivity = marketplace && validContract && !isLand && !!activityItemId;
+  // Listings has answered once both of its reads have. A retry re-reads only what failed: the buy panel reads the
+  // resales too.
+  const listingsRead = {
+    loaded: !!resalesQ.data && !!classicQ.data,
+    failed:
+      resalesQ.error || classicQ.error
+        ? {
+            onRetry: () => {
+              if (resalesQ.error) resalesQ.refetch();
+              if (classicQ.error) classicQ.refetch();
+            },
+          }
+        : null,
+  };
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const offersResale = canBuyResale && hasResales;
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
@@ -1197,7 +1195,8 @@ export default function ItemDetail() {
       {showActivity ? (
         <ItemActivity
           contractAddress={contractAddress}
-          itemId={pageItemId!}
+          itemId={activityItemId!}
+          tokenId={isTokenRoute ? routeTokenId : null}
           resales={resales}
           classic={classicQ.data ?? []}
           listingsRead={listingsRead}

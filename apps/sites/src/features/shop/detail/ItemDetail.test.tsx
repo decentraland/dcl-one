@@ -931,35 +931,27 @@ describe("the token route (one existing copy)", () => {
     item: { id: `card-${network}-42`, name: "Card Boots", creator: CREATOR, contractAddress: COLLECTION, itemId, tokenId: "42", category: "wearable", rarity: "common", network, chainId, thumbnail: "", priceCredits: 0, gender: null, isSmart: false },
   });
 
-  it("an Ethereum token whose item can't be named: Listings answers once the token has, instead of loading forever", async () => {
+  it("a token page's Offers are that copy's: read by its token, not its item", async () => {
+    onTestFinished(marketplaceOn());
+    const client = catalogClient("ok", { "/v1/bids": { results: [], total: 0 } });
+    tokenPage({ session: "web3", client });
+    const activity = await screen.findByTestId("item-activity");
+    fireEvent.click(within(activity).getByRole("tab", { name: "Offers" }));
+    await waitFor(() => expect(client.calls.some((c) => c.url.includes("/v1/bids"))).toBe(true));
+    const bids = new URL(client.calls.find((c) => c.url.includes("/v1/bids"))!.url, "http://shop.test");
+    expect(bids.searchParams.get("tokenId")).toBe(TOKEN_ID);
+    expect(bids.searchParams.get("itemId")).toBeNull();
+  });
+
+  it("an Ethereum collections-v1 token whose item can't be named shows no item activity, never another item's", async () => {
     onTestFinished(marketplaceOn());
     const { client } = itemlessEthereumToken();
     tokenPage({ tokenId: "42", session: "web3", client, state: tokenCard("ETHEREUM", 1, ITEM_ID) });
-    const activity = await screen.findByTestId("item-activity");
-    expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
-  });
-
-  it("a token whose read failed: Listings says so, with a retry that reads the token again", async () => {
-    onTestFinished(marketplaceOn());
-    let up = false;
-    const row = tokenNft();
-    const nft = { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: null, network: "ETHEREUM", chainId: 1 };
-    const client = catalogClient("ok", {
-      "/v1/nfts": (url: URL) => {
-        if (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner")) {
-          if (!up) throw new Error("index down");
-          return { data: [{ ...row, nft, order: null }], total: 1 };
-        }
-        return { data: [], total: 0 };
-      },
-    });
-    tokenPage({ tokenId: "42", session: "web3", client, state: tokenCard("ETHEREUM", 1, ITEM_ID) });
-    const activity = await screen.findByTestId("item-activity");
-    const alert = await within(activity).findByRole("alert");
-    expect(alert.textContent).toContain("This page could not be loaded.");
-    up = true;
-    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
-    expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
+    await waitFor(() => expect(client.calls.some((c) => c.url.includes("/v1/nfts"))).toBe(true));
+    expect(screen.queryByTestId("item-activity")).toBeNull();
+    // Neither its owners nor its offers are read under the token ID's collections-v2 decoding.
+    expect(client.calls.some((c) => c.url.includes("/v1/owners") || c.url.includes("/v1/bids"))).toBe(false);
   });
 
   it("an Ethereum token with no catalogue item and a Polygon card for the same token ID: the related read waits", async () => {
