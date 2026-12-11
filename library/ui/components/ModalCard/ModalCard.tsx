@@ -5,7 +5,7 @@
 import { Children, Fragment, isValidElement, type HTMLAttributes, type ReactNode, type Ref } from 'react'
 import styles from './ModalCard.module.css'
 
-export interface ModalCardProps {
+export interface ModalCardProps extends Pick<HTMLAttributes<HTMLDivElement>, 'id' | 'aria-labelledby' | 'aria-describedby'> {
   children: ReactNode
   width?: number
   ariaLabel?: string
@@ -13,6 +13,7 @@ export interface ModalCardProps {
   /** `false` sets `aria-modal="false"`. */
   modal?: boolean
   className?: string
+  appearance?: 'default' | 'illustrated'
 }
 
 /**
@@ -25,11 +26,15 @@ export function ModalCard({
   ariaLabel,
   role = 'dialog',
   modal = true,
-  className = ''
+  className = '',
+  appearance = 'default',
+  ...attributes
 }: ModalCardProps) {
   return (
     <div
+      {...attributes}
       className={`${styles.card} ${className}`.trim()}
+      data-appearance={appearance}
       style={{ width }}
       role={role}
       aria-modal={modal}

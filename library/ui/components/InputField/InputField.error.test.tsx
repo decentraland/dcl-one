@@ -97,3 +97,17 @@ describe('when a shared field shows its error', () => {
     expect(shared).toEqual(anatomy(screen.getByText('Bad')))
   })
 })
+
+describe('when the caller marks a field invalid and shows its own message', () => {
+  it('should draw the invalid field without a message of its own', () => {
+    render(<InputExplorerNames label="Password" aria-invalid />)
+    const field = screen.getByLabelText('Password').parentElement!
+    expect(field).toHaveAttribute('data-invalid', 'true')
+    expect(screen.getByLabelText('Password')).not.toHaveAccessibleDescription()
+  })
+
+  it('should draw a valid field when aria-invalid is false', () => {
+    render(<InputExplorerNames label="Password" aria-invalid={false} />)
+    expect(screen.getByLabelText('Password').parentElement).not.toHaveAttribute('data-invalid')
+  })
+})

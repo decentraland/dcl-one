@@ -1,6 +1,8 @@
 // Top-level session orchestration: login → entering (scene loading) → world.
 // Owns the driver and exposes the login flow + scene-loading state + phase.
 
+import { returnToLobby } from '../gate/returnToLobby'
+import type { LinkJump } from '../worldAccess/linkJumps'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
@@ -28,7 +30,7 @@ import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './load
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
-import { REALM_HELD_PARAM } from '@explorer-core/lib/trustedRealm'
+import { isHostedWorld, REALM_HELD_PARAM } from '@explorer-core/lib/trustedRealm'
 import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
@@ -931,11 +933,29 @@ export interface PermissionsState {
   resolve: (id: number, allow: boolean, level: PermissionLevelChoice) => void
 }
 
+export type WorldLinkDenial = { world: string; reason: string }
+
+export type WorldPasswordPrompt = WorldPasswordRequestMessage & {
+  checking?: boolean
+  link?: boolean
+  /** Counts the engine's fresh asks: its re-asks after a refusal keep the number, so one card serves
+   *  an ask and its retries, and a fresh ask gets a fresh card. */
+  ask?: number
+}
+
 export interface WorldPasswordState {
-  /** The engine's open password prompt for the world being travelled to, if any. */
-  pending: WorldPasswordRequestMessage | null
-  /** Answer the prompt: the password, or null to give up (the travel is refused). */
+  /** The engine's open password prompt for the world being travelled to, if any. `link` is set
+   *  for a link's world, which has nowhere to go back to. It stays while its answer is checked, so
+   *  a refusal comes back to the same prompt. */
+  pending: WorldPasswordPrompt | null
+  /** Answer the prompt: the password, or null to give up (the travel is refused). Giving up while
+   *  an answer is checked drops the prompt, and a refusal of that answer is given up for the player. */
   resolve: (password: string | null) => void
+  /** A link's world refused the player, who has nowhere to stay: somewhere else is offered. */
+  denied: WorldLinkDenial | null
+  /** Leave a link's world for another destination. The prompt or refusal stays until the travel
+   *  lands (or the engine withdraws the prompt it supersedes). */
+  jump: (to: LinkJump) => void
 }
 
 /** What a host gives the session that its `@hud-host` module cannot (it would load HUD code with it). */
@@ -1120,6 +1140,8 @@ export interface ChatState {
 
 const MAX_CHAT_LINES = 200
 /** What a /goto is told when another travel took its place. */
+const WORLD_INVITATION_REQUIRED = "you are not on this world's access list"
+const gotoError = (reason: string): string => `🔴 Error: ${reason}`
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
@@ -1643,10 +1665,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the terms (undefined = none): it goes there once the welcome page is done.
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
-  // Native only: the engine holds the world on its own realm rather than enter the launch's, which
-  // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
-  // the realm through by the time a session exists, so it is travelled to, like a link held for the
-  // terms. Captured once per session mount, as the boot flags are.
+  const heldLinkTravel = useRef<number | null>(null)
+  // Native holds the requested destination for consent or World admission. The launch gate has
+  // let it through by the time a session exists, so the HUD travels there once signed in.
   const realmHeld = useRef(new URLSearchParams(location.search).get(REALM_HELD_PARAM) === '1')
   // The engine launches once per page (boot.js), so after that a destination is a runtime travel.
   const launchedRef = useRef(false)
@@ -2057,7 +2078,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // reloads it: a boolean answers the scene's later requests too ('visit'); null does not (a
   // dismissed prompt asks again; an "Always …" answer is the engine's stored rule from here on).
   const answeredPermissions = useRef(new Map<string, boolean | null>())
-  const [worldPassword, setWorldPassword] = useState<WorldPasswordRequestMessage | null>(null)
+  const [worldPassword, setWorldPassword] = useState<WorldPasswordPrompt | null>(null)
+  const worldPasswordRef = useRef<WorldPasswordPrompt | null>(null)
+  const showWorldPassword = useCallback((prompt: WorldPasswordPrompt | null) => {
+    worldPasswordRef.current = prompt
+    setWorldPassword(prompt)
+  }, [])
+  const worldPasswordAsks = useRef(0)
+  const [worldDenied, setWorldDenied] = useState<WorldLinkDenial | null>(null)
+  const worldDeniedRef = useRef<WorldLinkDenial | null>(null)
+  const showWorldDenial = useCallback((denial: WorldLinkDenial | null) => {
+    worldDeniedRef.current = denial
+    setWorldDenied(denial)
+  }, [])
+  const linkJump = useRef<{ travelId: number; world: string; ask?: number } | null>(null)
   const [portables, setPortables] = useState<PortableInfo[]>([])
   // Each portable's last reported state, for the change toasts (null: no list yet). Toasts start
   // once the player is in world from a known baseline: the list the player arrived with, or the
@@ -2992,9 +3026,39 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           }
           if (msg.travelId !== travelSeq.current) break
           setTravellingTo(null)
-          if (!msg.ok) {
+          const heldLink = heldLinkTravel.current === msg.travelId
+          if (heldLink) heldLinkTravel.current = null
+          const heldWorld = heldLink && isHostedWorld(msg.realm, serviceUrl('worldsServer'))
+          const world = worldOfRealm(msg.realm.split(/[?#]/, 1)[0]) ?? msg.realm
+          const prompt = worldPasswordRef.current
+          const jump = linkJump.current?.travelId === msg.travelId ? linkJump.current : null
+          linkJump.current = null
+          const jumpOwnsPrompt = jump != null && (prompt == null || (prompt.world === jump.world && prompt.ask === jump.ask))
+          if (msg.ok) {
+            showWorldDenial(null)
+            if (jumpOwnsPrompt || (prompt?.world === world && prompt.checking)) showWorldPassword(null)
+          } else if (jumpOwnsPrompt || (heldWorld && !banned)) {
+            // A prompt for a newer destination may already have arrived from the engine.
+            if (jumpOwnsPrompt || prompt == null || prompt.world === world) {
+              const reason = msg.message ?? 'Unknown error'
+              showWorldPassword(null)
+              if (heldWorld && reason === WORLD_INVITATION_REQUIRED) {
+                showWorldDenial(null)
+                pushSystemMessageRef.current(gotoError(reason))
+                jumpFromLink('genesis', world)
+              } else {
+                const description = jump == null || banned ? reason : `Couldn't travel to Genesis Plaza. ${reason}`
+                showWorldDenial({ world: jump?.world ?? world, reason: description })
+              }
+            }
+            if (banned) setBanRefusedTravel(true)
+          } else {
             if (banned) setBanRefusedTravel(true)
             else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            if (heldLink) {
+              setLobby(true)
+              setDestinationPicked(false)
+            }
           }
           if (lobbyRef.current) {
             if (msg.ok) setLobby(false)
@@ -3097,7 +3161,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
           }
-          releaseLinkRef.current()
+          const releasedLink = releaseLinkRef.current()
           termsOk.current = true
           setWelcome(null)
           // the profile read for the page (a new account's) still holds the name it offered: the accept
@@ -3110,7 +3174,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             track('profile_finalized')
             // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby. A
             // link's destination was released above; a /hud_login picks its own from the lobby.
-            if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) pickDestinationRef.current(null)
+            if (!releasedLink && hudLoginPending.current == null) pickDestinationRef.current(null)
           }
           welcomeRef.current = null
           break
@@ -3223,10 +3287,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'worldPasswordRequest':
-          setWorldPassword(msg)
+          if (!submittedRef.current) break
+          showWorldDenial(null)
+          if (msg.error == null) worldPasswordAsks.current += 1
+          const link = heldLinkTravel.current === travelSeq.current ? true : undefined
+          showWorldPassword({ ...msg, ...(link && { link }), ask: worldPasswordAsks.current })
           break
         case 'worldPasswordWithdrawn':
-          setWorldPassword(null)
+          showWorldPassword(null)
           break
         case 'itemPurchaseRequest':
           // answered here, on receipt: the engine holds the scene's call until it is. The bridge
@@ -3515,7 +3583,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       if (plan.kind === 'teleport') {
         const travelId = --gotoTeleportSeq.current
         for (const id of gotoReplies.current.keys()) if (id < 0) gotoReplies.current.delete(id)
-        gotoReplies.current.set(travelId, { ok: plan.reply, failed: (reason) => `🔴 Error: ${reason}` })
+        gotoReplies.current.set(travelId, { ok: plan.reply, failed: gotoError })
         driverRef.current?.send({ kind: 'teleport', x: plan.x, y: plan.y, spawnPoint, travelId })
         return
       }
@@ -3528,7 +3596,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (reason.startsWith('superseded')) return GOTO_CANCELED
           // the worlds server has no such world; any other refusal is told in the engine's words
           if (world != null && /\b404\b/.test(reason)) return `🔴 Error: The world ${world} doesn't exist or not reachable!`
-          return `🔴 Error: ${reason}`
+          return gotoError(reason)
         }
       })
     },
@@ -4336,12 +4404,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const stopPortable = useCallback((hash: string) => ownConsoleCommand('stop_portable', [hash]), [ownConsoleCommand])
   const restartSmartWearable = useCallback((urn: string) => ownConsoleCommand('smart_wearable', ['restart', urn]), [ownConsoleCommand])
   const resolveWorldPassword = useCallback((password: string | null) => {
-    setWorldPassword((p) => {
-      if (p == null) return p
-      driverRef.current?.send({ kind: 'worldPasswordResolve', password })
-      return null
-    })
-  }, [])
+    const prompt = worldPasswordRef.current
+    // The engine is already deciding whether this answer admits the player.
+    if (prompt == null || prompt.checking === true) return
+    driverRef.current?.send({ kind: 'worldPasswordResolve', password })
+    showWorldPassword(password == null ? null : { ...prompt, checking: true })
+  }, [showWorldPassword])
+  const jumpFromLink = useCallback(
+    (to: LinkJump, deniedWorld?: string) => {
+      if (to === 'lobby') {
+        returnToLobby()
+        return
+      }
+      const prompt = worldPasswordRef.current
+      const world = deniedWorld ?? worldDeniedRef.current?.world ?? prompt?.world
+      if (world == null) return
+      linkJump.current = { travelId: travelSeq.current + 1, world, ask: prompt?.ask }
+      travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
+    },
+    [travel]
+  )
   // Runs the login captured at Jump In, once the engine is up.
   const runPendingLogin = useCallback((driver: NonNullable<typeof driverRef.current>): void => {
     const login = pendingLogin.current
@@ -4391,6 +4473,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         setBusy(false)
         if (welcomeShown()) askWelcome(driver)
+        else releaseLinkRef.current()
       })
       .catch((e: unknown) => {
         console.error('[login] post-launch login failed:', e)
@@ -4533,7 +4616,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const dest = heldDest.current
     heldDest.current = undefined
     welcomeLink.current = null
-    if (dest !== undefined && !lobbyRef.current) travelFromLobby(dest)
+    if (dest === undefined || lobbyRef.current) return false
+    heldLinkTravel.current = travelSeq.current + 1
+    travelFromLobby(dest)
+    return true
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
   releaseLinkRef.current = releaseLink
@@ -4610,7 +4696,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // A destination launched straight in (a link) holds the world while the terms wait for the page.
   // Not in preview, which refuses the realm change that would release it.
   const holdForTerms = (driver: LoginDriver, dest: Destination): LaunchHostOptions | undefined => {
-    if (!welcomeShown() || new URLSearchParams(location.search).has('preview') || driver.termsAccepted?.() !== false) return undefined
+    const world = dest?.kind === 'world' && isHostedWorld(dest.realm, serviceUrl('worldsServer'))
+    const holdsWorld = world && boot.current.autoLogin !== 'scene-owned' && boot.current.autoLogin !== 'unattended'
+    const holdsForTerms = welcomeShown() && !new URLSearchParams(location.search).has('preview') && driver.termsAccepted?.() === false
+    if (!holdsWorld && !holdsForTerms) return undefined
     heldDest.current = dest
     return { holdWorld: true }
   }
@@ -4656,7 +4745,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // A realm the engine held the world over (realmHeld) it is not in: the welcome answer
       // travels there once the terms allow (heldDest), and with no welcome page (a --guest
       // launch, a hidden HUD) nothing else would, so this does.
-      pickDestination(realmHeld.current && !welcomeShown() ? dest : null)
+      if (realmHeld.current && !welcomeShown()) heldDest.current = dest
+      pickDestination(null)
       return
     }
     // An unattended run skips the pre-flight: the run is the engine's, and an unreachable realm fails
@@ -5199,6 +5289,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // out); without it (Cancel on Verifying, a sign-in that failed) the next visit still finds it.
   const signOut = useCallback((forget: boolean) => {
     signOuts.current += 1
+    linkJump.current = null
+    showWorldDenial(null)
+    showWorldPassword(null)
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
     // the next sign-in starts with the whole UI shown; sent before the logout, while the engine listens
@@ -5239,6 +5332,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setWelcomeError(null)
     welcomeLink.current = null
     heldDest.current = undefined
+    heldLinkTravel.current = null
     visitedTitle.current = ''
     pendingLogin.current = null
     // nothing to put back: a /hud_login's sign-in the engine still holds goes with the rest
@@ -5317,7 +5411,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setBanConfirmed(false)
     travelSeq.current++
     setTravellingTo(null)
-  }, [closeAllPanels, resetEvents, setUiHidden])
+  }, [closeAllPanels, resetEvents, setUiHidden, showWorldDenial, showWorldPassword])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.
@@ -6400,7 +6494,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       resetDefaults: resetPermissions,
       resolve: resolvePermission
     },
-    worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
+    worldPassword: { pending: worldPassword, resolve: resolveWorldPassword, denied: worldDenied, jump: jumpFromLink },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
     editor: { mode: editorMode, setMode: setEditorMode },
     mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },

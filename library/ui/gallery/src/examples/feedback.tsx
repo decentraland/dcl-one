@@ -614,6 +614,26 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'illustrated',
+        title: 'Illustrated World access card',
+        render: () => (
+          <div className={layout.hudHost}>
+            <ModalCard
+              appearance="illustrated"
+              ariaLabel="World entry refused"
+              modal={false}
+              width={480}
+            >
+              <ModalTitle title="World entry refused" centered />
+              <p>This World is unavailable. Choose another destination.</p>
+              <ModalActions align="center">
+                <Button>Jump to Genesis Plaza</Button>
+              </ModalActions>
+            </ModalCard>
+          </div>
+        )
+      },
+      {
         id: 'backdrop',
         title:
           'ModalBackdrop: the blurred scrim over a screen, with the card centred and scaled in',

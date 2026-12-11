@@ -37,7 +37,8 @@ import type { PassportTab } from './features/profile/ProfilePassport'
 import { openWorldVisit } from './components/WorldVisitModal'
 import { confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
 import { openPermissionDialog } from './features/permissions/PermissionDialog'
-import { openWorldPasswordDialog } from './features/worldAccess/WorldPasswordDialog'
+import { useWorldDeniedCard, useWorldPasswordCard } from './features/worldAccess/WorldPasswordDialog'
+import { linkJumps } from './features/worldAccess/linkJumps'
 import { PopupHost, ToastHost, showDialog } from './design'
 import { SessionProvider } from './features/session/SessionContext'
 import type { PurchaseSceneItem } from './features/itemPurchase/answer'
@@ -380,14 +381,12 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   }, [permFrontId])
 
   // A password-protected world being travelled to: the engine holds the travel until the prompt is
-  // answered. Escape / scrim-click gives up (the travel is refused). Re-opens when the engine re-asks
-  // after a refused answer (now with the reason).
-  const worldPasswordPrompt = session.worldPassword.pending
-  useEffect(() => {
-    if (worldPasswordPrompt == null) return
-    return openWorldPasswordDialog(worldPasswordPrompt, session.worldPassword.resolve)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-open only when the prompt changes
-  }, [worldPasswordPrompt])
+  // answered. Escape / scrim-click gives up (the travel is refused), except for a link's world,
+  // which offers jumps elsewhere instead. One card per ask: an answer being checked and the
+  // engine's re-ask after a refused one (now with the reason) update it in place. A link's world
+  // that refused the player offers its first jump.
+  useWorldPasswordCard(session.worldPassword.pending, session.worldPassword.resolve, linkJumps(isNativeHud()), session.worldPassword.jump)
+  useWorldDeniedCard(session.worldPassword.denied, linkJumps(isNativeHud()), session.worldPassword.jump)
 
   // A refused in-world travel (destination missing/unreachable): the player stays put and is told why.
   const travelError = session.travelError

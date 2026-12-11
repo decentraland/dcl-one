@@ -639,6 +639,9 @@ export async function mockPublicReelPage(
 
 // Idempotent: StrictMode runs the HUD's useMemo twice, and a second bridge would answer every message again.
 export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
+  const worldPw = new URLSearchParams(location.search).get('worldpw')
+  const passwordWorld = 'secret-garden.dcl.eth'
+  let passwordTravel: { realm: string; travelId: number } | null = null
   if (running) return running
   const o = { ...DEFAULTS, ...opts }
   const world = mockWorld()
@@ -1172,10 +1175,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       }, 700)
     }
 
-    // ?worldpw=1 → fire a sample world password prompt so the dialog is exercisable in the mock; a
-    // wrong answer (anything but "open-sesame") re-asks with the reason, as the engine does.
-    if (new URLSearchParams(location.search).get('worldpw') === '1') {
-      setTimeout(() => reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth' }), 3000)
+    // A sample in-world password prompt. Link fixtures answer the normal travel below.
+    if (worldPw === '1') {
+      setTimeout(() => reply({ kind: 'worldPasswordRequest', world: passwordWorld }), 3000)
     }
     // ?mockshop=names (or =overview) → a scene asks to open the Shop on that section, as openExplorerUi
     // with EU_SHOP_NAMES or EU_SHOP does: the Shop opens on it where the host has the in-world Shop.
@@ -1604,6 +1606,22 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     // `noexiste…` destination so the travel notice can be tried.
     const travelResult = (realm: string, travelId: number | undefined): void => {
       if (travelId == null) return
+      if (passwordTravel != null) {
+        reply({ kind: 'travelResult', ...passwordTravel, ok: false, message: 'superseded by a later realm change' })
+        reply({ kind: 'worldPasswordWithdrawn' })
+        passwordTravel = null
+      }
+      if (realm === passwordWorld) {
+        if (worldPw === 'denied') {
+          reply({ kind: 'travelResult', travelId, realm, ok: false, message: "you are not on this world's access list" })
+          return
+        }
+        if (worldPw === 'link') {
+          passwordTravel = { realm, travelId }
+          reply({ kind: 'worldPasswordRequest', world: passwordWorld })
+          return
+        }
+      }
       if (realm.startsWith('noexiste')) reply({ kind: 'travelResult', travelId, realm, ok: false, message: 'status: 404 Not Found' })
       else reply({ kind: 'travelResult', travelId, realm, ok: true })
     }
@@ -1618,9 +1636,20 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'worldPasswordResolve') {
-      if (msg.password != null && msg.password !== 'open-sesame') {
-        reply({ kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth', error: 'Incorrect password' })
-      }
+      const travel = passwordTravel
+      setTimeout(() => {
+        if (travel !== passwordTravel) return
+        if (msg.password != null && msg.password !== 'open-sesame') {
+          reply({ kind: 'worldPasswordRequest', world: passwordWorld, error: 'Incorrect password. Please try again.' })
+          return
+        }
+        passwordTravel = null
+        reply({ kind: 'worldPasswordWithdrawn' })
+        if (travel != null) {
+          if (msg.password == null) reply({ kind: 'travelResult', ...travel, ok: false, message: 'this world needs a password to enter' })
+          else reply({ kind: 'travelResult', ...travel, ok: true })
+        }
+      }, 400)
       return
     }
     // no engine to apply the decision in, and no editor in mock mode

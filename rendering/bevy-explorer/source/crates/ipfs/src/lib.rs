@@ -1085,11 +1085,10 @@ pub fn change_realm(
                     .map(|(entity, transform)| LoadingOrigin::now(entity, transform.translation)),
                 held: world_hold.is_some(),
             });
-            // A world is entered only once it says the player may (see world_access). Not on a
-            // server (it hosts, it never enters) and not without an identity (nothing to check
-            // against, and no comms to be kept out of).
+            // Scene servers host Worlds without entering as players.
+            let admission = world_access::admission_world(&new_realm).filter(|_| !server_mode());
             let world = world_access::world_name(&new_realm)
-                .filter(|_| !server_mode())
+                .filter(|_| admission.is_some())
                 .zip(wallet.as_deref().filter(|w| w.address().is_some()).cloned());
             // re-entering the current world: its password is known
             let known_secret = world
@@ -1108,6 +1107,14 @@ pub fn change_realm(
                         // a known platform ban refuses the change before world access
                         if banned {
                             return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
+                        }
+                        if admission.is_some() && world.is_none() {
+                            let reason = if world_access::world_name(&new_realm).is_some() {
+                                "sign in to enter this World"
+                            } else {
+                                "this World is hosted on another Worlds server"
+                            };
+                            return Err(RealmChangeError::Refused(reason.to_owned()));
                         }
                         let secret = match &world {
                             Some((world, wallet)) => {
@@ -1141,11 +1148,22 @@ pub fn change_realm(
 }
 
 pub fn map_realm_name(request: &str) -> String {
-    if common::trusted_realm::is_world_name(request) {
-        common::base_domain::url(
-            common::base_domain::Service::WorldsServer,
-            &format!("/world/{request}"),
-        )
+    use common::{base_domain, base_domain::Service};
+    let world = if common::trusted_realm::is_world_name(request) {
+        Some(request.to_owned())
+    } else if world_access::world_name(request).is_none() {
+        let service = base_domain::service(Service::WorldsServer);
+        match base_domain::decentraland_domain(request) {
+            Some(deployment) if base_domain::decentraland_domain(&service) == Some(deployment) => {
+                world_access::admission_world(request)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(world) = world {
+        base_domain::url(Service::WorldsServer, &format!("/world/{world}"))
     } else {
         request.to_owned()
     }
@@ -3052,6 +3070,27 @@ mod tests {
         assert_eq!(content_url(&app), "https://realm.example/content");
         server.join().unwrap();
         elsewhere_server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn world_admission_refuses_without_an_identity_or_on_another_deployment() {
+        use super::*;
+
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+        assert_eq!(
+            change_realm_and_wait(&mut app, "club.dcl.eth"),
+            Err("sign in to enter this World".to_owned())
+        );
+        assert_eq!(
+            change_realm_and_wait(
+                &mut app,
+                "https://worlds-content-server.decentraland.zone/world/club.dcl.eth",
+            ),
+            Err("this World is hosted on another Worlds server".to_owned())
+        );
+        assert!(app.world().contains_resource::<WorldHold>());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
