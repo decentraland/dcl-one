@@ -79,8 +79,10 @@
     padding: var(--dcl-space-4) var(--dcl-space-16) var(--dcl-space-4) 18px;
   }
 
-  /* Desktop uses the 135px square in the small design. */
+  /* Desktop uses the 135px square in the small design. The cover follows the title in the markup, so it
+     would sit over the card link's hit area: it leaves the pointer to the link. */
   .small .media {
+    pointer-events: none;
     align-self: center;
     width: 135px;
     height: 135px;

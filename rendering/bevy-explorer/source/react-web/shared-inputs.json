@@ -13010,6 +13010,10 @@
           "kind": "regular"
         },
         {
+          "name": "useScrolledMark.ts",
+          "kind": "regular"
+        },
+        {
           "name": "viewportShift.ts",
           "kind": "regular"
         }
@@ -17956,11 +17960,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
-      "sha256": "9eeaac721aedab4c45923890f9d0f64941c192dedf8293e984228239bcd1cb71"
+      "sha256": "6cff3ea0e9d247f50b69f506a93025681cdff3bfbd640ecca0e844e08239e318"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "81e817156faad1265cc61a9119020ae9e28216db2134bb89e0b189bafb57f4cf"
+      "sha256": "8dd02a4f0180b25c6f7a6936cbb8ac55284e8f38c45be5666e2a17a9a847b831"
     },
     {
       "path": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
@@ -20972,7 +20976,7 @@
     },
     {
       "path": "library/ui/apps/sites/index.ts",
-      "sha256": "d18a0198a2ceeb5f08afde6444c8939e4db3ed87d988f62b9fd6a253563f996d"
+      "sha256": "620d6b30c37abbfc84c962fb7c2b4b6bbcdeb44532c7167fd9ac0a95520d913c"
     },
     {
       "path": "library/ui/apps/sites/invite/InviteLanding.module.css",
@@ -21400,7 +21404,7 @@
     },
     {
       "path": "library/ui/components/AppChrome/SectionSubnav.tsx",
-      "sha256": "cc2ee0f876f0f4793f5648d944abbb8474f6f303044155691ee15401afb864f9"
+      "sha256": "38c741131a24c5aa9d80908aeb0def1973ab631bc864c75bbd92998a4be89551"
     },
     {
       "path": "library/ui/components/AppChrome/SiteLayout.module.css",
@@ -21720,7 +21724,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "69a8650b38beb2c8dff23c5480ad1201d9e2aad34a51b92101d8c609c046b6c1"
+      "sha256": "bbb6ff6a37eeef39ce1f509b1a0a446e16a641e563121c4cb37f1ce39efa5465"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
@@ -21892,7 +21896,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
-      "sha256": "d1d534dd9e6df826785600c1bca475f5c20e702967a51518fdf6c94560dea3cd"
+      "sha256": "54ffcdfb0707656c4521fcf33a9f6fa2a7a7aa501f04e3f9d98265f0245643eb"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.navigation.ts",
@@ -21904,7 +21908,7 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.tsx",
-      "sha256": "9e910c7a1960a3ad9cdf0cc5fde1736daa272d4d3abeea7895240f9f3d1afef6"
+      "sha256": "c4149ff4245fafe4ba746cb54f9483bec09310bba4555246230fc4a038d7df59"
     },
     {
       "path": "library/ui/components/NavCreditsBalance/NavCreditsBalance.module.css",
@@ -21912,7 +21916,7 @@
     },
     {
       "path": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
-      "sha256": "d972f84ae79650126fae31b99f9ca3231aab7eca666a4277ed8fc098f1cfafd4"
+      "sha256": "f294a2fe9d23832b390d38f78dcf4228be811027a6d4d56f18b92934371028f3"
     },
     {
       "path": "library/ui/components/NavMenuItem/NavMenuItem.module.css",
@@ -22040,7 +22044,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "52eda8bc5ca5530d7eebaeb58a3323a4375703dfb61e78270cc0e0dbbb58eef6"
+      "sha256": "8a383689be904547e83cff08a74908d7f2b7c1363afbd75bfa17f73b1bd8818d"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -22396,7 +22400,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "0e2639fb377229f6fb1cf799689595d5870c7c7c6a29679bd0a8c01a8b38b9a0"
+      "sha256": "97de865e4ec3c5a30323a1bcac53f3daeffbddf45e76f5e6c3d3e68fc42d5e88"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -22464,7 +22468,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "53f5e37b83cba97c0ac80576ba2dd48a8b644537c25ac153775aa8d3ce94e221"
+      "sha256": "8bce94d8c7aa8c924b77a68738ce3e1aa81b47ba3f50cd22181fd98b8e079bb5"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -22511,12 +22515,16 @@
       "sha256": "dab6984a4d0c4c20a7608af25b1162cc7a7eb1b2eae8cf4a58592e7cc4c8df2a"
     },
     {
+      "path": "library/ui/hooks/useScrolledMark.ts",
+      "sha256": "bf24de515ecf66929df2f47cdb14c954efee78ac643e2383ee1d56b26cc69ddd"
+    },
+    {
       "path": "library/ui/hooks/viewportShift.ts",
       "sha256": "fc405639841e9009d99057a9d8b4b5773a0e4044c9012f24bb15b53e21cfa567"
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "a39b443b8e959afbc6a71f10b705dfff0dddb61498847794b580febe7cdcb252"
+      "sha256": "fadceac45ad4592f87d445c925ce3b60cc6c5b27e4e0cca1e1b58938e60f9903"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -76352,21 +76360,6 @@
     },
     {
       "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/dcl_name.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/dcl_name.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
-      "to": "library/ui/apps/sites/assets/dcl_name.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/index.ts",
       "to": "library/ui/apps/sites/assets/download-steps/macos-brave-step1.webp",
       "kind": "native:runtime"
     },
@@ -80881,6 +80874,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "to": "library/ui/hooks/useScrolledMark.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "to": "library/ui/hooks/useScrolledMark.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/AppChrome/SectionSubnav.tsx",
+      "to": "library/ui/hooks/useScrolledMark.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/AppChrome/SiteLayout.tsx",
       "to": "library/ui/components/AppChrome/SiteLayout.module.css",
       "kind": "native:runtime"
@@ -83638,6 +83646,21 @@
     {
       "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
       "to": "library/ui/components/NavCreditsBalance/NavCreditsBalance.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/NavCreditsBalance/NavCreditsBalance.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87913,6 +87936,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/hooks/useScrolledMark.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/hooks/useScrolledMark.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/hooks/useScrolledMark.ts",
       "kind": "test:runtime"
     },
     {
@@ -94428,6 +94466,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/hooks/useScrolledMark.ts",
       "kind": "type"
     },
     {
