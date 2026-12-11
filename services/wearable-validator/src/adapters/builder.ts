@@ -146,7 +146,9 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
       // downloaded and counted once, as the catalyst counts a deployment's size
       const byHash = new Map<string, Uint8Array>();
       const queue = [...new Set(Object.values(item.contents))];
+      // every download in flight counts here as its chunks arrive, so together they stop at the cap
       let bytes = 0;
+      const tooLarge = () => new Error(`The item's files exceed ${Math.round(maxItemBytes / 1048576)} MB.`);
       // the first failure ends the item: the other downloads in flight are cut, not read to the end
       const failed = new AbortController();
       const cut = signal ? AbortSignal.any([failed.signal, signal]) : failed.signal;
@@ -159,11 +161,22 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
           }
           if (bytes + Number(res.headers.get("content-length") ?? 0) > maxItemBytes) {
             void discard(res);
-            throw new Error(`The item's files exceed ${Math.round(maxItemBytes / 1048576)} MB.`);
+            throw tooLarge();
           }
-          const data = new Uint8Array(await res.arrayBuffer());
-          bytes += data.byteLength;
-          if (bytes > maxItemBytes) throw new Error(`The item's files exceed ${Math.round(maxItemBytes / 1048576)} MB.`);
+          const chunks: Uint8Array[] = [];
+          let size = 0;
+          const reader = res.body?.getReader();
+          for (let chunk = await reader?.read(); chunk && !chunk.done; chunk = await reader!.read()) {
+            bytes += chunk.value.byteLength;
+            if (bytes > maxItemBytes) {
+              void reader!.cancel().catch(() => {});
+              throw tooLarge();
+            }
+            chunks.push(chunk.value);
+            size += chunk.value.byteLength;
+          }
+          const data = new Uint8Array(size);
+          chunks.reduce((at, chunk) => (data.set(chunk, at), at + chunk.byteLength), 0);
           byHash.set(hash, data);
         }
       };

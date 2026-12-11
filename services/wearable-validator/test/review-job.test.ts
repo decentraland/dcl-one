@@ -364,6 +364,63 @@ describe("the review job", () => {
     assert.equal(read, false);
   });
 
+  it("stops reading a body with no declared length once it passes the item's cap", async () => {
+    let pulls = 0;
+    let cancelled = false;
+    const fetch: typeof globalThis.fetch = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull: (controller) => {
+              pulls++;
+              controller.enqueue(new Uint8Array(256 * 1024));
+            },
+            cancel: () => {
+              cancelled = true;
+            }
+          },
+          { highWaterMark: 0 }
+        )
+      );
+    const config = createConfigComponent({ BUILDER_API_URL: API, WEARABLE_VALIDATOR_CALLBACK_SECRET: SECRET, MAX_UPLOAD_BYTES: String(1024 * 1024) });
+    const client = await createBuilderComponent({ config, logs: silentLogs(), fetch });
+    await assert.rejects(client.fetchFiles(parseReviewRequest(request([item(clean, ITEMS[0])])).items[0]), /exceed 1 MB/);
+    // the fifth chunk passes 1 MB; the response may ask one chunk ahead
+    assert.ok(pulls <= 6 && cancelled, `${pulls} chunks read, cancelled: ${cancelled}`);
+  });
+
+  it("counts the files downloaded at once together against the item's cap", async () => {
+    const chunk = 64 * 1024;
+    const declared = 8 * chunk;
+    let started = 0;
+    let pulled = 0;
+    let release = () => {};
+    const allStarted = new Promise<void>((resolve) => (release = resolve));
+    const fetch: typeof globalThis.fetch = async () => {
+      // every download passes its declared-length check before any body is read
+      if (++started === 6) release();
+      await allStarted;
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull: (controller) => {
+            pulled += chunk;
+            controller.enqueue(new Uint8Array(chunk));
+            if ((sent += chunk) === declared) controller.close();
+          }
+        },
+        { highWaterMark: 0 }
+      );
+      return new Response(body, { headers: { "content-length": String(declared) } });
+    };
+    const contents = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`file${i}.glb`, `bafkreifile${i}`]));
+    const config = createConfigComponent({ BUILDER_API_URL: API, WEARABLE_VALIDATOR_CALLBACK_SECRET: SECRET, MAX_UPLOAD_BYTES: String(1024 * 1024) });
+    const client = await createBuilderComponent({ config, logs: silentLogs(), fetch });
+    await assert.rejects(client.fetchFiles(parseReviewRequest(request([item(clean, ITEMS[0], { contents })])).items[0]), /exceed 1 MB/);
+    // the six bodies hold 3 MB; reading stops one chunk per download past the cap
+    assert.ok(started === 6 && pulled <= 1024 * 1024 + 6 * chunk, `${pulled} bytes read`);
+  });
+
   it("reports an item it cannot fetch as undecided and still validates the others", async () => {
     const builder = fakeBuilder([clean]);
     const { reviewJob } = await job(builder);
