@@ -548,7 +548,7 @@ function openCommunityForm(canCreate: boolean, editing: Community | undefined, o
 
 /** Open the create-a-community flow (NAME gate or form) as a popup; returns the close handle.
  *  `canCreate` is a snapshot taken when the button is clicked — matches the other fire-once popups
- *  (WorldVisitModal): the profile's claimed-NAME state isn't expected to change mid-flow.
+ *  (the chat link prompts): the profile's claimed-NAME state isn't expected to change mid-flow.
  *  `onCreated` gets the new community's id (empty if the service sent none) once the form closed. */
 export function openCommunityCreateModal(canCreate: boolean, onCreated: (id: string) => void): () => void {
   return openCommunityForm(canCreate, undefined, onCreated)

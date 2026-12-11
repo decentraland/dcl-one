@@ -37,7 +37,7 @@ export const MACHINE_PATHS: Record<string, string> = {
   EventsPage: "library/ui/apps/hud/features/events/EventsPage.tsx",
   PlacesPage: "library/ui/apps/hud/features/places/PlacesPage.tsx",
   MapPage: "library/ui/apps/hud/features/map/MapPage.tsx",
-  WorldVisitModal: "library/ui/apps/hud/components/WorldVisitModal.tsx",
+  chatLinkPrompts: "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
   "initialize_scene.rs":
     "rendering/bevy-explorer/source/crates/scene_runner/src/initialize_scene.rs",
   "scene_runner/lib.rs":
@@ -572,7 +572,9 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-coords",
             items: [
               click("coordinates in a message"),
-              node("modal", "JUMP TO THIS LOCATION?"),
+              node("modal", "TELEPORT PROMPT", {
+                sub: "the place\u{2019}s picture, name and creator",
+              }),
               click("Jump in"),
               node("jump", "travel", { href: "#go" }),
             ],
@@ -581,8 +583,8 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-world",
             items: [
               click("world link"),
-              node("modal", "VISIT WORLD?", {
-                sub: "\u{201C}Do you want to jump to the following world?\u{201D}",
+              node("modal", "CHANGE REALM?", {
+                sub: "\u{201C}Are you sure you want to enter this World?\u{201D}",
               }),
               click("CONTINUE"),
               node("jump", "travel", { href: "#go", sub: "changeRealm" }),
@@ -592,7 +594,9 @@ export const SECTIONS: FlowSection[] = [
             chain: "chat-url",
             items: [
               click("web link"),
-              node("modal", "OPEN THIS LINK?"),
+              node("modal", "FOLLOW THIS LINK?", {
+                sub: "\u{201C}Are you sure you want to follow this link?\u{201D}",
+              }),
               click("Continue"),
               outcome("new tab"),
             ],
@@ -815,7 +819,7 @@ export const SECTIONS: FlowSection[] = [
     id: "go",
     num: "05",
     title: "Explore & Travel",
-    machines: ["EventsPage", "PlacesPage", "MapPage", "WorldVisitModal"],
+    machines: ["EventsPage", "PlacesPage", "MapPage", "chatLinkPrompts"],
     blurb:
       "Events, Places, the Map and photos travel the same way, with no confirmation step: a parcel is a teleport, a world is a realm change. A realm change shows the scene loader until the destination is ready. Only links clicked in chat ask first.",
     tracks: [

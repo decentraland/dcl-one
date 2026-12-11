@@ -110,9 +110,11 @@ scenario(
     )
     const before = (await explorer.worldState()).arrivals
     await explorer.hud.click({ name: coordinate, role: 'button', index: buttons.length - 1 })
-    // the coordinate asks first, naming the place (chatLinkPrompts.tsx); its Jump in travels
+    // the coordinate asks first, showing the place (chatLinkPrompts.tsx); its Jump in shows once the
+    // place has loaded, and travels
     await explorer.hud.wait(JUMP_PROMPT, { timeoutMs: CONTROL_TIMEOUT_MS })
-    await explorer.hud.click({ name: 'Jump in', role: 'button' })
+    await explorer.hud.wait(JUMP_IN, { timeoutMs: CONTROL_TIMEOUT_MS })
+    await explorer.hud.click(JUMP_IN)
     await waitArrivalAt(explorer, before, target)
     await closeChat(explorer)
   },
@@ -162,3 +164,4 @@ scenario(
 
 /** The question a chat coordinate asks before it travels. */
 const JUMP_PROMPT = { name: 'Jump to this location?', role: 'dialog' } as const
+const JUMP_IN = { name: 'Jump in', role: 'button' } as const
