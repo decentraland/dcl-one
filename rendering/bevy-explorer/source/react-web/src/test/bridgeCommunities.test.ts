@@ -1,7 +1,7 @@
 // The bridge's communities: the form's place picker (the user's own places, the community's linked
 // ones and the ids the places service did not return), the card's places with the user's own marked,
 // the card's place delete, the member menu's actions, the browse grid's pages and the announcements.
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import type { CommunityDetailMessage, CommunityPlaceOptionsMessage, PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 
@@ -70,11 +70,28 @@ const detail = (sent: SceneToPage[]): CommunityDetailMessage | undefined => {
   return m?.kind === 'communityDetail' ? m : undefined
 }
 
+// The lines the domain logged with console.error since the last call. A test reads the lines it
+// expects; a line left unread fails it.
+let errors: MockInstance<typeof console.error>
+const logged = (): string[] => {
+  const lines = errors.mock.calls.map(([line]) => String(line))
+  errors.mockClear()
+  return lines
+}
+const none = { results: [], total: 0 }
+
 beforeEach(() => {
+  errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
   signed.mockReset()
   getCompactProfiles.mockReset()
   getCompactProfiles.mockResolvedValue([{ pointer: '0xme', name: 'Me' }, { pointer: '0xother', name: 'Other' }])
   player = { userId: '0xme', isGuest: false }
+})
+
+afterEach(() => {
+  const unread = logged()
+  errors.mockRestore()
+  expect(unread).toEqual([])
 })
 
 describe('bridge community place options', () => {
@@ -104,6 +121,7 @@ describe('bridge community place options', () => {
     await h.req({ kind: 'getCommunityPlaceOptions' })
     expect(signed).not.toHaveBeenCalled()
     expect(options(h.sent).errors).toEqual(['There was an error getting places. Please try again.'])
+    expect(logged()).toEqual(['[communities] owned places failed'])
   })
 
   it("says so when no owner's name could be read, and lists the places without names", async () => {
@@ -149,6 +167,7 @@ describe('bridge community place options', () => {
     await h.req({ kind: 'getCommunityPlaceOptions', communityId: 'c1' })
     expect(options(h.sent).linkedFailed).toBe(true)
     expect(options(h.sent).errors).toEqual(['There was an error getting the community places. Please try again.'])
+    expect(logged()).toEqual(['[communities] community places failed'])
   })
 })
 
@@ -202,6 +221,7 @@ describe('bridge community card places', () => {
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityDetail', id: 'c1' })
     expect(detail(h.sent)?.places.map((p) => p.title)).toEqual(['Plaza (social)'])
+    expect(logged()).toEqual(['[communities] places details failed'])
   })
 
   it('deletes a place, then sends the card its places again', async () => {
@@ -219,6 +239,7 @@ describe('bridge community card places', () => {
     await h.req({ kind: 'removeCommunityPlace', id: 'c1', placeId: 'land-1' })
     expect(h.sent).toContainEqual({ kind: 'communityActionFailed', id: 'c1', action: 'removePlace', message: 'HTTP 403' })
     expect(detail(h.sent)).toBeUndefined()
+    expect(logged()).toEqual(['[communities] remove place failed'])
   })
 })
 
@@ -227,6 +248,8 @@ describe('bridge community card places', () => {
 describe('bridge community member actions', () => {
   const member = 'https://socialApi.example/v1/communities/c1/members/0xm'
   const members = 'https://socialApi.example/v2/communities/c1/members?limit=100'
+  const memberOf = 'GET https://socialApi.example/v2/communities?onlyMemberOf=true&limit=100&offset=0'
+  const banned = 'GET https://socialApi.example/v2/communities/c1/bans?limit=100&offset=0'
 
   it.each([
     ['promote', 'PATCH', member, { role: 'moderator' }],
@@ -235,7 +258,7 @@ describe('bridge community member actions', () => {
     ['kick', 'DELETE', member, undefined],
     ['ban', 'POST', `${member}/bans`, undefined]
   ] as const)('%s sends %s and reads the members again', async (action, method, url, body) => {
-    serve({ [`GET ${members}`]: { results: [{ memberAddress: '0xm', role: 'moderator' }] } })
+    serve({ [`GET ${members}`]: { results: [{ memberAddress: '0xm', role: 'moderator' }] }, [banned]: none, [memberOf]: none })
     const h = fakeCtx()
     await h.req({ kind: 'communityMemberAction', id: 'c1', address: '0xm', action })
     expect(signed).toHaveBeenCalledWith(url, method, ...(body != null ? [body] : []))
@@ -244,7 +267,7 @@ describe('bridge community member actions', () => {
   })
 
   it('reads the community again after a transfer, since the user is no longer its owner', async () => {
-    serve({ [`GET https://socialApi.example/v2/communities/c1`]: { id: 'c1', name: 'Builders', description: '', membersCount: 2, role: 'moderator' } })
+    serve({ [`GET https://socialApi.example/v2/communities/c1`]: { id: 'c1', name: 'Builders', description: '', membersCount: 2, role: 'moderator' }, [memberOf]: none })
     const h = fakeCtx()
     await h.req({ kind: 'communityMemberAction', id: 'c1', address: '0xm', action: 'transfer' })
     const card = h.sent.find((s) => s.kind === 'community')
@@ -254,7 +277,8 @@ describe('bridge community member actions', () => {
   it.each(['kick', 'ban'] as const)('reads the community again after a %s, for its member count', async (action) => {
     serve({
       [`GET https://socialApi.example/v2/communities/c1`]: { id: 'c1', name: 'Builders', description: '', membersCount: 1, role: 'owner' },
-      [`GET https://socialApi.example/v2/communities?onlyMemberOf=true&limit=100&offset=0`]: { results: [], total: 0 }
+      [banned]: none,
+      [memberOf]: none
     })
     const h = fakeCtx()
     await h.req({ kind: 'communityMemberAction', id: 'c1', address: '0xm', action })
@@ -274,6 +298,7 @@ describe('bridge community member actions', () => {
     const h = fakeCtx()
     await h.req({ kind: 'communityMemberAction', id: 'c1', address: '0xm', action: 'kick' })
     expect(h.sent).toContainEqual({ kind: 'communityActionFailed', id: 'c1', action: 'kick', message: 'no socialApi service' })
+    expect(logged()).toEqual(['[communities] kick failed'])
   })
 
   it('says on the card when the action fails, and reads nothing', async () => {
@@ -282,12 +307,15 @@ describe('bridge community member actions', () => {
     await h.req({ kind: 'communityMemberAction', id: 'c1', address: '0xm', action: 'ban' })
     expect(h.sent).toContainEqual({ kind: 'communityActionFailed', id: 'c1', action: 'ban', message: 'HTTP 401' })
     expect(detail(h.sent)).toBeUndefined()
+    expect(logged()).toEqual(['[communities] ban failed'])
   })
 })
 
 describe('bridge community browse', () => {
   const v2 = 'https://socialApi.example/v2/communities'
   const memberOf = `GET ${v2}?onlyMemberOf=true&limit=100&offset=0`
+  const requests = 'GET https://socialApi.example/v2/members/0xme/requests?type=request_to_join'
+  const invites = 'GET https://socialApi.example/v2/members/0xme/requests?type=invite'
   const raw = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({ id, name: id, description: '', membersCount: 1, role: 'none', ...over })
   const browsed = (sent: SceneToPage[]): Extract<SceneToPage, { kind: 'communityBrowse' }> => {
     const m = sent.find((s) => s.kind === 'communityBrowse')
@@ -304,7 +332,7 @@ describe('bridge community browse', () => {
   })
 
   it("names the first three of the user's friends in each community", async () => {
-    serve({ [`GET ${v2}?search=&onlyMemberOf=false&offset=0&limit=20`]: { results: [raw('b1', { friends: ['0xa', '0xb', '0xc', '0xd'] }), raw('b2')], total: 2 } })
+    serve({ [`GET ${v2}?search=&onlyMemberOf=false&offset=0&limit=20`]: { results: [raw('b1', { friends: ['0xa', '0xb', '0xc', '0xd'] }), raw('b2')], total: 2 }, [requests]: none, [invites]: none })
     const h = fakeCtx()
     await h.req({ kind: 'browseCommunities', search: '', page: 1 })
     const [b1, b2] = browsed(h.sent).communities
@@ -313,17 +341,19 @@ describe('bridge community browse', () => {
   })
 
   it('answers a failed read as failed, so the grid stops loading', async () => {
-    serve({ [`GET ${v2}?search=&onlyMemberOf=false&offset=0&limit=20`]: new Error('HTTP 500') })
+    serve({ [`GET ${v2}?search=&onlyMemberOf=false&offset=0&limit=20`]: new Error('HTTP 500'), [requests]: none, [invites]: none })
     const h = fakeCtx()
     await h.req({ kind: 'browseCommunities', search: '', page: 1 })
     expect(browsed(h.sent)).toEqual({ kind: 'communityBrowse', search: '', page: 1, communities: [], total: 0, failed: true })
+    expect(logged()).toEqual(['[communities] browse failed'])
   })
 
   it('takes an answer without a results list for a failed read', async () => {
-    serve({ [`GET ${v2}?search=&onlyMemberOf=false&offset=0&limit=20`]: { total: 3 } })
+    serve({ [`GET ${v2}?search=&onlyMemberOf=false&offset=0&limit=20`]: { total: 3 }, [requests]: none, [invites]: none })
     const h = fakeCtx()
     await h.req({ kind: 'browseCommunities', search: '', page: 1 })
     expect(browsed(h.sent).failed).toBe(true)
+    expect(logged()).toEqual(['[communities] browse failed'])
   })
 
   it("tells the engine a listened community's new name, and nothing when no name changed", async () => {
@@ -360,7 +390,6 @@ describe('bridge community browse', () => {
     expect(signed.mock.calls.filter((c) => c[0] === memberOf.slice(4))).toHaveLength(1)
   })
 
-  const requests = 'GET https://socialApi.example/v2/members/0xme/requests?type=request_to_join'
   const sentCommunity = (sent: SceneToPage[]): Extract<SceneToPage, { kind: 'community' }>['community'] | undefined => {
     const m = sent.filter((s) => s.kind === 'community').at(-1)
     return m?.kind === 'community' ? m.community : undefined
@@ -369,7 +398,8 @@ describe('bridge community browse', () => {
   it("marks the communities the user asked to join, from the user's own join requests", async () => {
     serve({
       [`GET ${v2}?search=&onlyMemberOf=false&offset=0&limit=20`]: { results: [raw('b1', { privacy: 'private' }), raw('b2', { privacy: 'private' })], total: 2 },
-      [requests]: { results: [{ id: 'r1', communityId: 'B1', type: 'request_to_join', status: 'pending' }], total: 1 }
+      [requests]: { results: [{ id: 'r1', communityId: 'B1', type: 'request_to_join', status: 'pending' }], total: 1 },
+      [invites]: none
     })
     const h = fakeCtx()
     await h.req({ kind: 'browseCommunities', search: '', page: 1 })
@@ -399,7 +429,8 @@ describe('bridge community browse', () => {
   it("reads the user's join requests when a closed community's card opens", async () => {
     serve({
       [`GET ${v2}/p2`]: raw('p2', { privacy: 'private' }),
-      [requests]: { results: [{ id: 'r2', communityId: 'p2' }], total: 1 }
+      [requests]: { results: [{ id: 'r2', communityId: 'p2' }], total: 1 },
+      [invites]: none
     })
     const h = fakeCtx()
     await h.req({ kind: 'getCommunity', id: 'p2' })
@@ -419,6 +450,7 @@ describe('bridge community browse', () => {
     const h = fakeCtx()
     await h.req({ kind: 'joinCommunity', id: 'c1' })
     expect(h.sent.map((s) => s.kind)).toEqual(['community'])
+    expect(logged()).toEqual(['[communities] member-of list failed'])
   })
 })
 
@@ -492,6 +524,7 @@ describe('bridge community invites and requests', () => {
       serviceBase.mockImplementation(async (name: string) => `https://${name}.example`)
     }
     expect(last(h.sent, 'communityInvites')).toMatchObject({ invites: [], failed: ['invites', 'requestsReceived', 'requestsSent'] })
+    expect(logged()).toEqual(['[communities] invites and requests failed'])
   })
 
   it('names the lists it could not read', async () => {
@@ -499,6 +532,8 @@ describe('bridge community invites and requests', () => {
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityInvites' })
     expect(last(h.sent, 'communityInvites')).toMatchObject({ invites: [], requestsReceived: [], requestsSent: [], failed: expect.arrayContaining(['invites', 'requestsReceived']) })
+    // the two reads run together
+    expect(logged().sort()).toEqual(['[communities] invite read failed', '[communities] requests received read failed'])
   })
 
   it("marks a card the user is invited to, read when it opens", async () => {
@@ -578,14 +613,21 @@ describe('bridge community invites and requests', () => {
   })
 
   it('says which answer failed, and reads nothing after it', async () => {
-    serve({ [`PATCH ${s}/v1/communities/c3/requests/inv1`]: new Error('HTTP 500'), [`PATCH ${s}/v1/communities/c8/requests/r`]: new Error('HTTP 500') })
+    serve({
+      [`PATCH ${s}/v1/communities/c3/requests/inv1`]: new Error('HTTP 500'),
+      [`PATCH ${s}/v1/communities/c8/requests/r`]: new Error('HTTP 500'),
+      [`GET ${v2}/c8/requests?type=request_to_join&limit=100&offset=0`]: none,
+      [`GET ${v2}/c8/requests?type=invite&limit=100&offset=0`]: none
+    })
     const h = fakeCtx()
     await h.req({ kind: 'manageCommunityRequest', id: 'c3', requestId: 'inv1', intention: 'rejected' })
     expect(h.sent).toEqual([expect.objectContaining({ kind: 'communityActionFailed', id: 'c3', action: 'rejectInvite' }), { kind: 'communityRequestSettled', id: 'c3', requestId: 'inv1' }])
+    expect(logged()).toEqual(['[communities] rejectInvite failed'])
     await h.req({ kind: 'manageCommunityRequest', id: 'c8', requestId: 'r', intention: 'cancelled', address: '0xa' })
     // a member's row is read again, which releases it
     expect(h.sent.slice(2).map((m) => m.kind)).toEqual(['communityActionFailed', 'communityMemberSection', 'communityMemberSection', 'communityInvitesCount', 'communityRequestSettled'])
     expect(h.sent[2]).toMatchObject({ kind: 'communityActionFailed', action: 'manageRequest' })
+    expect(logged()).toEqual(['[communities] manageRequest failed'])
   })
 
   it("reads the card's banned members, and unbans one", async () => {
@@ -606,6 +648,7 @@ describe('bridge community invites and requests', () => {
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityMemberSection', id: 'c8', section: 'invites' })
     expect(last(h.sent, 'communityMemberSection')).toEqual({ kind: 'communityMemberSection', id: 'c8', section: 'invites', members: [], total: 0, failed: true })
+    expect(logged()).toEqual(['[communities] invites read failed'])
   })
 
   it('lists the communities the user may invite someone to, and invites them', async () => {
@@ -677,6 +720,7 @@ describe('bridge community invites and requests', () => {
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityInvitesCount' })
     expect(h.sent).toEqual([{ kind: 'communityInvitesCount', count: 3 }])
+    expect(logged()).toEqual(['[communities] count read failed'])
   })
 
   it('a failed unban is reported, and the Banned section is read again', async () => {
@@ -685,6 +729,7 @@ describe('bridge community invites and requests', () => {
     await h.req({ kind: 'unbanCommunityMember', id: 'c8', address: '0xbad' })
     expect(h.sent.map((m) => m.kind)).toEqual(['communityActionFailed', 'communityMemberSection'])
     expect(h.sent[0]).toMatchObject({ action: 'unban' })
+    expect(logged()).toEqual(['[communities] unban failed'])
   })
 
   it('reports a failed invitable read and a failed invite', async () => {
@@ -692,8 +737,10 @@ describe('bridge community invites and requests', () => {
     const h = fakeCtx()
     await h.req({ kind: 'getInvitableCommunities', address: '0xfriend' })
     expect(last(h.sent, 'invitableCommunities')).toMatchObject({ communities: [], failed: true })
+    expect(logged()).toEqual(['[communities] invitable communities failed'])
     await h.req({ kind: 'inviteToCommunity', id: 'c8', address: '0xfriend' })
     expect(last(h.sent, 'communityInviteSent')?.ok).toBe(false)
+    expect(logged()).toEqual(['[communities] invite failed'])
   })
 })
 
@@ -726,6 +773,7 @@ describe('bridge community announcements', () => {
     const h = fakeCtx()
     await h.req({ kind: 'getCommunityPosts', id: 'c1', page: 1 })
     expect(h.sent).toEqual([{ kind: 'communityActionFailed', id: 'c1', action: 'fetchPosts', message: 'posts read failed' }])
+    expect(logged()).toEqual(['[communities] posts read failed'])
   })
 
   it('posts the content, then reads the first page again', async () => {
@@ -742,6 +790,7 @@ describe('bridge community announcements', () => {
     const h = fakeCtx()
     await h.req({ kind: 'createCommunityPost', id: 'c1', content: 'Hello' })
     expect(h.sent).toEqual([{ kind: 'communityPostCreated', id: 'c1', ok: false }])
+    expect(logged()).toEqual(['[communities] post failed'])
   })
 
   it('deletes, then reads the first page again; a failed delete is reported', async () => {
@@ -753,6 +802,7 @@ describe('bridge community announcements', () => {
     const f = fakeCtx()
     await f.req({ kind: 'deleteCommunityPost', id: 'c1', postId: 'p1' })
     expect(f.sent).toEqual([{ kind: 'communityActionFailed', id: 'c1', action: 'deletePost', postId: 'p1', message: 'HTTP 403' }])
+    expect(logged()).toEqual(['[communities] post delete failed'])
   })
 
   it('likes with a POST and unlikes with a DELETE, and says how it went', async () => {
@@ -764,6 +814,7 @@ describe('bridge community announcements', () => {
       { kind: 'communityPostLiked', id: 'c1', postId: 'p1', liked: true, ok: true },
       { kind: 'communityPostLiked', id: 'c1', postId: 'p1', liked: false, ok: false }
     ])
+    expect(logged()).toEqual(['[communities] post like failed'])
   })
 })
 
@@ -787,6 +838,7 @@ describe('bridge community notifications', () => {
       { kind: 'communityActionFailed', id: 'c1', action: 'checkNotifications', message: 'HTTP 500' },
       { kind: 'communityNotifications', id: 'c1', subscribed: true }
     ])
+    expect(logged()).toEqual(['[communities] notifications check failed'])
   })
 
   it('turns them off with a POST of the opt-out and on with its DELETE', async () => {
@@ -813,5 +865,6 @@ describe('bridge community notifications', () => {
       { kind: 'communityActionFailed', id: 'c1', action: 'subscribeNotifications', message: 'HTTP 502' },
       { kind: 'communityNotifications', id: 'c1', subscribed: false }
     ])
+    expect(logged()).toEqual(['[communities] unsubscribeNotifications failed', '[communities] subscribeNotifications failed'])
   })
 })

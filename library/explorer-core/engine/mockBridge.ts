@@ -509,7 +509,7 @@ const defaultBindings = (): BindingEntry[] => [
   [{ System: 'PointerDown' }, ['GamepadRight Down']],
   [{ System: 'PointerLeft' }, ['GamepadRight Left']],
   [{ System: 'PointerRight' }, ['GamepadRight Right']],
-  ...Array.from({ length: 10 }, (_, slot): BindingEntry => [{ System: `QuickEmote${slot}` }, [`Numpad${slot}`]]),
+  ...Array.from({ length: 10 }, (_, slot): BindingEntry => [{ System: `QuickEmote${slot}` }, [`Numpad${slot}`, `Digit${slot}`]]),
   [{ System: 'Places' }, ['KeyZ']],
   [{ System: 'Events' }, ['KeyX']],
   [{ System: 'Communities' }, ['KeyO']],
@@ -1350,17 +1350,17 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getBindings') {
-      reply({ kind: 'bindings', bindings: mockBindings })
+      reply({ kind: 'bindings', bindings: mockBindings, defaults: defaultBindings() })
       return
     }
     if (msg.kind === 'setBindings') {
       mockBindings = msg.bindings
-      reply({ kind: 'bindings', bindings: mockBindings })
+      reply({ kind: 'bindings', bindings: mockBindings, defaults: defaultBindings() })
       return
     }
     if (msg.kind === 'resetBindings') {
       mockBindings = defaultBindings()
-      reply({ kind: 'bindings', bindings: mockBindings })
+      reply({ kind: 'bindings', bindings: mockBindings, defaults: defaultBindings() })
       return
     }
     if (msg.kind === 'captureInput') {
