@@ -890,7 +890,7 @@ export const formEntries: GalleryEntry[] = [
       {
         id: 'hud',
         title:
-          'Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control\'s size',
+          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control's size",
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <InputExplorerNames appearance="hud" label="Name" defaultValue="robtfm" />
@@ -1318,7 +1318,8 @@ export const formEntries: GalleryEntry[] = [
   {
     name: 'FieldLabel',
     group: 'Forms',
-    summary: 'A field label with an optional mark, notice and helper line, plain or in small capitals.',
+    summary:
+      'A field label with an optional mark, notice and helper line, plain or in small capitals.',
     components: ['FieldLabel'],
     examples: [
       {
@@ -1426,7 +1427,7 @@ export const formEntries: GalleryEntry[] = [
       },
       {
         id: 'text',
-        title: 'Typed into one field as DD/MM/YYYY, at the Dropdown control\'s size',
+        title: "Typed into one field as DD/MM/YYYY, at the Dropdown control's size",
         surface: 'light',
         render: () => <DateFieldExample initial="1995-11-09" variant="light" entry="text" />
       }
