@@ -11,7 +11,7 @@ use bevy::{
     math::{Affine2, FloatOrd, Mat2},
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::{render_resource::Extent3d, renderer::RenderCapabilities},
+    render::renderer::RenderCapabilities,
     transform::TransformSystem,
     ui::{CameraCursorPosition, FocusPolicy, UiStack, UiSystem},
     window::PrimaryWindow,
@@ -969,13 +969,6 @@ fn create_ui_roots(
     }
 }
 
-/// The size an atlas of `old_size` grows to for `req_size`, at most `max_size` on each axis, or
-/// `None` when it keeps its size. An atlas never shrinks.
-fn plan_canvas_atlas_resize(old_size: UVec2, req_size: UVec2, max_size: UVec2) -> Option<UVec2> {
-    let new_size = req_size.min(max_size).max(old_size);
-    (new_size != old_size).then_some(new_size)
-}
-
 /// After UI layout, grow each scene's atlas image to fit its packed canvases and record
 /// each canvas's slot rectangle (as normalized uv for the material + physical px for the
 /// cursor) into its `UiTextureOutput`.
@@ -998,46 +991,30 @@ fn update_canvas_atlas(
         *entry = entry.max(bottomright);
     }
 
-    // grow atlas images (grow-only; clamp to device max with a warn)
-    let max_size = UVec2::splat(
-        render_device
-            .map(|d| d.limits().max_texture_dimension_2d)
-            .unwrap_or(u32::MAX),
-    );
+    // grow atlas images (grow-only; clamped to the device limit, with a warn)
     for (scene, atlas) in atlases.0.iter_mut() {
-        let Some(image) = images.get(atlas.image.id()) else {
-            continue;
-        };
-        let current = image.size();
         let req = required
             .get(scene)
             .copied()
             .unwrap_or(UVec2::splat(16))
             .max(UVec2::splat(16));
-        if req.cmpgt(max_size).any() && !atlas.warned_truncated {
+        let Some(size) = world_ui::grow_world_ui_view(
+            images.reborrow(),
+            atlas.image.id(),
+            cameras.get_mut(atlas.camera).ok(),
+            req,
+            render_device.as_deref(),
+        ) else {
+            continue;
+        };
+        if req.cmpgt(size).any() && !atlas.warned_truncated {
             atlas.warned_truncated = true;
             warn!(
                 "too many ui canvases, truncating atlas image {} to {}",
-                req, max_size
+                req, size
             );
         }
-        if let Some(new_size) = plan_canvas_atlas_resize(current, req, max_size) {
-            images
-                .get_mut(atlas.image.id())
-                .unwrap()
-                .texture_descriptor
-                .size = Extent3d {
-                width: new_size.x,
-                height: new_size.y,
-                depth_or_array_layers: 1,
-            };
-            if let Ok((mut camera, mut projection)) = cameras.get_mut(atlas.camera) {
-                world_ui::set_camera_target_size(&mut camera, &mut projection, new_size);
-            }
-            atlas.size = new_size;
-        } else {
-            atlas.size = current;
-        }
+        atlas.size = size;
     }
 
     // record each canvas's slot rect, only when it actually moved/resized
@@ -1690,7 +1667,7 @@ fn set_ui_focus(
 
 #[cfg(test)]
 mod tests {
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{ecs::system::RunSystemOnce, render::render_resource::Extent3d};
     use dcl_types::SceneId;
 
     use super::*;
@@ -2308,30 +2285,6 @@ mod tests {
             .unwrap();
         assert!((out.uv_scale - Vec2::new(0.5, 0.5)).length() < 1e-5);
         assert!((out.px_size - Vec2::new(64.0, 48.0)).length() < 1e-4);
-    }
-
-    #[test]
-    fn plan_canvas_atlas_resize_covers_cap_boundaries() {
-        // A request of exactly the cap grows to it.
-        assert_eq!(
-            plan_canvas_atlas_resize(UVec2::new(16, 16), UVec2::new(256, 64), UVec2::splat(256)),
-            Some(UVec2::new(256, 64))
-        );
-        // Capped X with steady Y produces no resize.
-        assert_eq!(
-            plan_canvas_atlas_resize(UVec2::new(256, 64), UVec2::new(512, 64), UVec2::splat(256)),
-            None
-        );
-        // Capped X with growing Y resizes Y.
-        assert_eq!(
-            plan_canvas_atlas_resize(UVec2::new(256, 64), UVec2::new(512, 128), UVec2::splat(256)),
-            Some(UVec2::new(256, 128))
-        );
-        // Existing size already larger than max_size never shrinks.
-        assert_eq!(
-            plan_canvas_atlas_resize(UVec2::new(16, 16), UVec2::new(32, 32), UVec2::splat(8)),
-            None
-        );
     }
 }
 
