@@ -1,5 +1,5 @@
-//! One collection pass: read the sources, write the snapshot and its five
-//! child relations in ONE transaction, refresh the `/current*` memo, roll
+//! One collection pass: sample the population view, write the snapshot and
+//! its five child relations in ONE transaction, refresh the `/current*` memo, roll
 //! completed UTC days up into `daily_stats`, and, when a retention is
 //! configured, delete a bounded batch of expired snapshots. The clock is a
 //! parameter throughout (`taken_at`, the rollup date, the retention cutoff):
@@ -7,16 +7,26 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Timelike, Utc};
-use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
 use tokio_util::sync::CancellationToken;
 
-use super::model::{self, HotScene, Island, Peer};
+use super::model::{HotScene, Island, Peer};
 use super::sources::Sources;
-use super::{PARTICIPANT_FANOUT, PresenceState, RETENTION_SWEEP_LIMIT};
+use super::{PresenceState, RETENTION_SWEEP_LIMIT};
 use crate::jobs::{Fence, JobContext};
 use crate::shared::casts::len_i32 as count;
+
+/// Passes that recorded nothing, by reason (the one reason today: the population view was
+/// unavailable).
+pub const SKIPPED_PASSES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "presence_passes_skipped_total",
+    "Presence collector passes that recorded nothing, by reason.",
+    Some(dcl_metrics::Unit::Count),
+    &["reason"],
+);
+/// The presence collector's metric families, declared for the serve registry.
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[SKIPPED_PASSES.descriptor];
 
 /// The error of a pass cancelled before it recorded its snapshot.
 pub const CANCELLED: &str = "the presence pass was cancelled before it recorded a snapshot";
@@ -44,8 +54,9 @@ pub struct SnapshotData {
     pub hot_scenes: Vec<HotScene>,
     /// `(pointer, scene name, wallets)` per hot scene comms answered for.
     pub occupancy: Vec<(String, Option<String>, Vec<String>)>,
-    /// `(world, wallets, live-data users)` per active world.
-    pub world_rows: Vec<(String, Vec<String>, i32)>,
+    /// `(world, wallets)` per World with members. The count of a World is its
+    /// wallets, stored once as `count` and as `live_users`.
+    pub world_rows: Vec<(String, Vec<String>)>,
     pub worlds_live_total: Option<i32>,
 }
 
@@ -58,85 +69,27 @@ pub fn pass_clock(now: DateTime<Utc>) -> NaiveDateTime {
         .unwrap_or(t)
 }
 
-/// Reads every source: the four list reads together, then the per-scene and
-/// per-world rosters at most [`PARTICIPANT_FANOUT`] at a time, in order,
-/// each roster lowercased and deduplicated ([`model::dedup_lower`]) whatever
-/// the source handed over; the first failure fails the pass (a partial
-/// snapshot would read as a quiet realm).
-pub async fn fetch(
-    sources: &dyn Sources,
-    realm: &str,
-    taken_at: NaiveDateTime,
-) -> Result<SnapshotData> {
-    let (statistics, live) = tokio::try_join!(sources.statistics(), sources.worlds_live_data())?;
-    let super::sources::Statistics {
-        peers,
-        islands,
-        hot_scenes,
-    } = statistics;
-    let (active_worlds, worlds_live_total) = match live {
-        Some(live) => (
-            model::active_worlds(live.per_world),
-            Some(model::clamp_i32(live.total_users)),
-        ),
-        None => (Vec::new(), None),
+/// Reads the population view once. `None` while the view is unavailable:
+/// the pass records nothing, because zero peers would read as a quiet realm.
+/// A failed content lookup or an out-of-range figure fails the pass (a
+/// partial snapshot would read as a quiet realm too).
+pub async fn fetch(sources: &dyn Sources, taken_at: NaiveDateTime) -> Result<Option<SnapshotData>> {
+    let Some(observation) = sources.observe().await? else {
+        return Ok(None);
     };
-
-    let pointers: Vec<(String, Option<String>)> = hot_scenes
-        .iter()
-        .filter_map(|s| model::hot_scene_pointer(s).map(|p| (p, s.name.clone())))
-        .collect();
-    let targets: Vec<(bool, String)> = pointers
-        .iter()
-        .map(|(p, _)| (false, p.clone()))
-        .chain(active_worlds.iter().map(|w| (true, w.world_name.clone())))
-        .collect();
-    let responses: Vec<Option<Vec<String>>> = futures::stream::iter(targets)
-        .map(|(is_world, key)| async move {
-            let roster = if is_world {
-                sources.world_participants(&key).await
-            } else {
-                sources.scene_participants(realm, &key).await
-            };
-            roster.map(|r| {
-                r.map(|addresses| model::dedup_lower(addresses.iter().map(String::as_str)))
-            })
-        })
-        .buffered(PARTICIPANT_FANOUT)
-        .try_collect()
-        .await
-        .context("participant rosters")?;
-    let (scene_resps, world_resps) = responses.split_at(pointers.len());
-
-    let occupancy = pointers
-        .into_iter()
-        .zip(scene_resps)
-        .filter_map(|((pointer, name), resp)| {
-            resp.clone().map(|addresses| (pointer, name, addresses))
-        })
-        .collect();
-    let world_rows = active_worlds
-        .iter()
-        .zip(world_resps)
-        .map(|(w, resp)| {
-            (
-                w.world_name.clone(),
-                resp.clone().unwrap_or_default(),
-                w.users,
-            )
-        })
-        .collect();
-
-    Ok(SnapshotData {
+    // `world_membership.count` and `live_users` are one number: the members the view
+    // places in the World.
+    let world_users: usize = observation.worlds.iter().map(|(_, a)| a.len()).sum();
+    Ok(Some(SnapshotData {
         taken_at,
-        realm: realm.to_string(),
-        peers,
-        islands,
-        hot_scenes,
-        occupancy,
-        world_rows,
-        worlds_live_total,
-    })
+        realm: observation.realm,
+        peers: observation.peers,
+        islands: observation.islands,
+        hot_scenes: observation.hot_scenes,
+        occupancy: observation.occupancy,
+        world_rows: observation.worlds,
+        worlds_live_total: Some(count(world_users)),
+    }))
 }
 
 pub fn summarize(snapshot_id: i64, data: &SnapshotData) -> SnapshotSummary {
@@ -151,10 +104,10 @@ pub fn summarize(snapshot_id: i64, data: &SnapshotData) -> SnapshotSummary {
         active_worlds: count(
             data.world_rows
                 .iter()
-                .filter(|(_, a, _)| !a.is_empty())
+                .filter(|(_, a)| !a.is_empty())
                 .count(),
         ),
-        world_users: data.world_rows.iter().map(|(_, a, _)| count(a.len())).sum(),
+        world_users: data.world_rows.iter().map(|(_, a)| count(a.len())).sum(),
     }
 }
 
@@ -307,14 +260,10 @@ pub async fn store_snapshot_fenced(
         )
         .bind(snapshot_id)
         .bind(data.taken_at)
-        .bind(w.iter().map(|(n, _, _)| n.clone()).collect::<Vec<String>>())
-        .bind(w.iter().map(|(_, a, _)| json!(a)).collect::<Vec<Value>>())
-        .bind(
-            w.iter()
-                .map(|(_, a, _)| count(a.len()))
-                .collect::<Vec<i32>>(),
-        )
-        .bind(w.iter().map(|(_, _, l)| *l).collect::<Vec<i32>>())
+        .bind(w.iter().map(|(n, _)| n.clone()).collect::<Vec<String>>())
+        .bind(w.iter().map(|(_, a)| json!(a)).collect::<Vec<Value>>())
+        .bind(w.iter().map(|(_, a)| count(a.len())).collect::<Vec<i32>>())
+        .bind(w.iter().map(|(_, a)| count(a.len())).collect::<Vec<i32>>())
         .execute(&mut *tx)
         .await
         .context("insert world membership")?;
@@ -433,8 +382,12 @@ pub async fn sweep_retention<'a>(
 
 /// The collector job's body at `now`. Refuses on a node whose data-plane
 /// writes are disabled: the archive is local authority, and a pass recorded
-/// here would be lost with the node.
-pub async fn run_pass(state: &PresenceState, now: DateTime<Utc>) -> Result<SnapshotSummary> {
+/// here would be lost with the node. `None` means the population view was
+/// unavailable and the pass recorded nothing.
+pub async fn run_pass(
+    state: &PresenceState,
+    now: DateTime<Utc>,
+) -> Result<Option<SnapshotSummary>> {
     run_leased_pass(state, now, &CancellationToken::new(), None).await
 }
 
@@ -447,7 +400,7 @@ pub async fn run_leased_pass(
     now: DateTime<Utc>,
     cancel: &CancellationToken,
     fence: Option<&Fence>,
-) -> Result<SnapshotSummary> {
+) -> Result<Option<SnapshotSummary>> {
     collect_and_maintain(state, now, cancel, fence, None).await
 }
 
@@ -462,7 +415,7 @@ async fn collect_and_maintain(
     cancel: &CancellationToken,
     fence: Option<&Fence>,
     report: Option<&JobContext>,
-) -> Result<SnapshotSummary> {
+) -> Result<Option<SnapshotSummary>> {
     if !state.settings.writes_enabled {
         anyhow::bail!(
             "the presence collector records nothing while {}=false",
@@ -474,9 +427,18 @@ async fn collect_and_maintain(
         () = cancel.cancelled() => anyhow::bail!("{CANCELLED}"),
         data = fetch(
             state.sources.as_ref(),
-            &state.settings.genesis_realm,
             pass_clock(now),
         ) => data?,
+    };
+    let Some(data) = data else {
+        // Nothing is known: not an error to back off from, and not a row of
+        // zeros either. The next pass reads the view again.
+        SKIPPED_PASSES.handle(["view_unavailable"]).increment(1);
+        tracing::warn!("presence: the population view is unavailable; nothing recorded");
+        if let Some(report) = report {
+            report.progress("the population view is unavailable; nothing recorded");
+        }
+        return Ok(None);
     };
     let snapshot_id = store_snapshot_fenced(&state.pool, &data, fence).await?;
     let summary = summarize(snapshot_id, &data);
@@ -514,7 +476,7 @@ async fn collect_and_maintain(
             }
         }
     }
-    Ok(summary)
+    Ok(Some(summary))
 }
 
 async fn maintain_archive(

@@ -2671,11 +2671,23 @@ reads `presence.snapshots` (`id`, `taken_at`) and `presence.scene_occupancy`
 neither; the presence collector owns them.
 
 - Input: one occupancy row per hot scene (at most 100) per collector pass,
-  every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default), a few wallets
+  every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (60 s by default), a few wallets
   each; the archive keeps every pass unless `PRESENCE_RETENTION_DAYS` is set.
-  At the default interval thirty days is 8,640 passes, about 864,000
-  occupancy rows and 4.3 million (pointer, wallet) pairs on a busy node with
+  At the default interval thirty days is 43,200 passes, about 4.3 million
+  occupancy rows and 21.6 million (pointer, wallet) pairs on a busy node with
   100 occupied scenes of five wallets; a shorter interval scales all three.
+  The cost figures below were measured at the former 300 s interval, a
+  fifth of these volumes. `presence.peer_snapshots`, the largest table,
+  gets one row per Genesis member per pass: members times 1,440 a day, so
+  about 1.44 million rows a day at 1,000 members.
+- Series continuity: the presence archive's inputs changed meaning at the
+  deploy that moved it onto the population view. `peers_count`,
+  `daily_stats.peak_peers` and `avg_peers` used to count every archipelago
+  peer and now count the Genesis members Pulse reports; occupancy and
+  `peak_scene_users` used to come from LiveKit rooms and now come from the
+  same view; the snapshot interval fell from 300 s to 60 s. Compare a series
+  across that date with care. The `scene_occupancy.realm` label is the node's
+  `REALM_NAME` (default `main`); `PRESENCE_GENESIS_REALM` is no longer read.
 - Update rule: the leased `place-visits` job runs hourly, in one transaction
   that sets its own `statement_timeout` (300 s, instead of the serve pool's
   60 s) and `work_mem` (64 MB). One statement finds the window's first and
@@ -2704,8 +2716,11 @@ neither; the presence collector owns them.
   took up to 27 s, nearly all of it reading occupancy pages. The previous
   form of the statement, a full join on the window's snapshots with a
   sequential scan of the archive, took 29.4 s on the worst case at 4 MB. The
-  300 s bound leaves about ten times the cold worst case; a failure leaves
-  the previous table in place and shows in the job's `last_error`.
+  figures are from the former 300 s interval. At 60 s the volumes are five
+  times larger, so the cold worst case scales to about 135 s against the
+  300 s bound (about two times of headroom) and the 64 MB `work_mem`
+  deduplication spills; measure it on a node with a full window. A failure
+  leaves the previous table in place and shows in the job's `last_error`.
 - Invariants: `place_id` is the primary key, and a row exists only for a
   count above zero (`CHECK`). There is no FK to `explore.place`, because the
   mirror's sweep and the derive delete places. A deleted, disabled or

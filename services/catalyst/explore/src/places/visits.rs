@@ -3,8 +3,8 @@
 //! stored in `explore.place_visits` and read by `rows::USER_VISITS_SQL`.
 //!
 //! The archive (`presence.scene_occupancy`) holds, per collector pass, the
-//! wallets in the scene room of each hot scene, keyed by the scene's base
-//! parcel. A pass of the leased `place-visits` job (hourly) maps each
+//! wallets the population view places on the parcels of each hot scene, keyed
+//! by the scene's base parcel. A pass of the leased `place-visits` job (hourly) maps each
 //! pointer seen in the window to one enabled non-world place, the one whose
 //! base position it is, else one whose positions hold it (the newest
 //! deployment first, then the id), and counts the distinct wallets of every
@@ -13,10 +13,10 @@
 //! or disabled drops out on the next pass. Worlds keep the mirrored figure
 //! (0 upstream): the archive records worlds by name, not by scene place.
 //!
-//! The count covers the population this node observes (its own Pulse and
-//! LiveKit scene rooms, the realm `PRESENCE_GENESIS_REALM`, the top 100 hot
-//! scenes of each collector pass, every `PRESENCE_SNAPSHOT_INTERVAL_SECS`,
-//! 300 s by default), not the whole network. The served value therefore
+//! The count covers the population this node observes (the members of its own
+//! Pulse standing in the Genesis realm, the top 100 hot scenes of each
+//! collector pass, every `PRESENCE_SNAPSHOT_INTERVAL_SECS`, 60 s by default),
+//! not the whole network. The served value therefore
 //! prefers a row's mirrored, network-wide figure and uses this count only for
 //! a row without one (a place derived from this node's content). A node whose
 //! collector never ran has no rows, and such a place answers 0.

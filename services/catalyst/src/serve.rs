@@ -647,8 +647,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let worlds_mirror = worlds::MirrorSettings::from_config(&config, &local_urls)?;
     // The live world presence: ONE map the gatekeeper's LiveKit webhook
-    // feeds, read by its world mints, its own routes, worlds' status and the
-    // presence archive.
+    // feeds, read by its world mints, its own routes and worlds' status.
     let live_presence = Arc::new(comms::presence::Presence::new());
     let worlds = Arc::new(
         worlds::WorldsState::new(
@@ -1470,8 +1469,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     social
         .communities
         .set_world_access_revocation(Arc::new(WorldsCommunityAccess(stage5.core.clone())));
-    // The presence archive reads archipelago, comms and the worlds core as
-    // module calls (the old ARCHIPELAGO_URL / COMMS_URL / WORLDS_SERVER_URL hops).
+    // The presence archive samples the population view in process.
     let presence = Arc::new(presence::PresenceState::new(
         pool.clone(),
         presence::Settings::from_switches(
@@ -1480,7 +1478,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )
         .with_knobs(
             config.presence.presence_snapshot_interval_secs,
-            Some(&config.presence.presence_genesis_realm),
             config.presence.presence_retention_days,
         ),
         presence::sources::ModuleSources::new(
@@ -1490,8 +1487,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 denylist: content.denylist.clone(),
             }),
             statistics_settings.content_url.clone(),
-            comms_stage.gatekeeper.clone(),
-            stage5.core.clone(),
         ),
     ));
     presence.spawn_jobs(&jobs);

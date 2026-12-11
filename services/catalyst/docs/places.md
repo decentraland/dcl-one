@@ -18,7 +18,7 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 ## Player counts
 
-Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population. Both come from the latest presence snapshot, collected every five minutes by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
+Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population; World counts are as trustworthy as Pulse's placement admission, and self-reported where admission is not configured. Both come from the latest presence snapshot, collected every minute by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
 
 ## Like rates
 
@@ -43,7 +43,7 @@ A place derived from this node's scene deployments carries the `poi` category wh
 
 A place's `user_visits` is the mirrored, network-wide figure when the place carries one. A place without one, such as a Genesis place derived from this node's content, answers the number of distinct wallets this node's presence archive saw in it over the last 30 days, or 0 when the archive never saw it. The `user_visits` order sorts on the same value. The `place-visits` job computes the local count every hour from `presence.scene_occupancy` into `explore.place_visits`. Each occupancy pointer counts for one enabled place: the place whose base position it is, or else one whose positions hold it. Ties go to the newest deployment, then to the smallest id. The mapping does not look at whether a place carries a mirrored figure: when a pointer maps to a mirrored place, that place keeps answering the mirrored figure and the local count is not shown, and a derived place on the same parcels gets no count and answers 0.
 
-The local count covers only the population this node observes, not the whole network. That population is the scene rooms of this node's comms in the realm `PRESENCE_GENESIS_REALM` (`main`), for the 100 busiest scenes of each collector pass. A pass runs every `PRESENCE_SNAPSHOT_INTERVAL_SECS`, 300 s by default, so a visit shorter than the interval can fall between two passes. Worlds keep the mirrored figure, which is 0 upstream.
+The local count covers only the population this node observes, not the whole network. That population is the wallets the population view places on the parcels of the 100 busiest Genesis scenes at each collector pass: the members with a live native Pulse session, not the LiveKit scene rooms. A pass runs every `PRESENCE_SNAPSHOT_INTERVAL_SECS`, 60 s by default, so a visit shorter than the interval can fall between two passes. A pass that finds the view unavailable records nothing. Worlds keep the mirrored figure, which is 0 upstream.
 
 The archive is written only while the presence collector runs: `DATA_WRITES_ENABLED`, or `PRESENCE_COLLECTOR_ENABLED` when set. No posture turns it on for a mirror or an island, so by default a derived place answers 0. A mirror can run the collector without changing the figure of any mirrored place. Keep `PRESENCE_RETENTION_DAYS` unset or at 30 or more; a shorter retention shortens the window.
 
