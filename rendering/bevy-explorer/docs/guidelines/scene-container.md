@@ -151,7 +151,9 @@ function back to the interpreter at the instruction it had reached.
 - **Settings.** The guest exports `dcl_set_jit_threshold(n)` (0: compile nothing; 1 to 23:
   at a function's nth call, for tests; 24 and over: the count above) and
   `dcl_set_stack_budget(bytes)`. The web host hands the first on as `setJitThreshold`.
-  Nothing calls either, so every scene runs with the defaults.
+  Nothing calls either, so every scene runs with the defaults. At a threshold of 1, a scene
+  hands over hundreds of megabytes while it starts, so it reaches the 256 MiB a host compiles
+  and runs mostly interpreted from then on.
 - **Tests.** The container's tests play their scenes with the default threshold, so they
   compile only what a few updates make hot. No test yet plays a scene with every function
   compiled.

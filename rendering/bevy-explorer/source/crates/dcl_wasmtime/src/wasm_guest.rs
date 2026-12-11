@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bevy::log::{debug, error, info};
+use bevy::log::{debug, error, info, warn};
 use common::structs::{GlobalCrdtStateUpdate, SceneJsFile};
 use dcl_js::{
     begin_tick, end_start,
@@ -320,7 +320,12 @@ fn rewriter() -> Option<&'static SceneRewrite> {
             .zip(runtime(RuntimeAsset::Library));
         let Some((((module_from, module), (tables_from, tables)), (library_from, library))) = files
         else {
-            info!("javascript scenes run as they are: there is no rewrite with its tables and library (`just scene-runtime` builds them)");
+            // a runtime built before the rewrite was a wasm module has the guest but not this
+            if runtime(RuntimeAsset::Guest).is_some() {
+                warn!("javascript scenes run as they are: the scene runtime has no rewrite with its tables and library, rebuild it with `just scene-runtime`");
+            } else {
+                info!("javascript scenes run as they are: there is no rewrite with its tables and library (`just scene-runtime` builds them)");
+            }
             return None;
         };
         let read = |from: &str, read: std::io::Result<std::borrow::Cow<'static, [u8]>>| {
@@ -335,6 +340,13 @@ fn rewriter() -> Option<&'static SceneRewrite> {
                 library: read(&library_from, library)?,
             })
         })();
+        // tables and library the rewrite refuses are our bug, not a scene's: find out once
+        let opened = opened.and_then(|rewriter| {
+            match rewritten_by(&rewriter, "", MAX_REWRITE_MEMORY_BYTES, MAX_REWRITE_TIME) {
+                Err(Unrewritten::Broken(why) | Unrewritten::Failed(why)) => Err(why),
+                Ok(_) | Err(Unrewritten::Left(_)) => Ok(rewriter),
+            }
+        });
         match opened {
             Ok(rewriter) => {
                 info!("javascript scenes are rewritten onto the native core ({module_from}, {tables_from}, {library_from})");
@@ -355,8 +367,27 @@ struct Rewritten {
     versions: String,
 }
 
+/// Why a bundle runs as it is.
+#[derive(Debug)]
+enum Unrewritten {
+    /// The rewrite left it: not an SDK it knows.
+    Left(String),
+    /// The rewrite trapped, ran out of memory or time on it: the scene's doing.
+    Failed(String),
+    /// The rewrite could not start with its tables and library: ours.
+    Broken(String),
+}
+
+impl std::fmt::Display for Unrewritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Left(why) | Self::Failed(why) | Self::Broken(why)) = self;
+        f.write_str(why)
+    }
+}
+
 /// Rewrite one bundle in a fresh instance of the rewrite, held to `memory` bytes and `time`.
-/// `Err` says why the bundle is to run as it is: the rewrite left it, or failed. Wasm runs on
+/// `Err` says why the bundle is to run as it is: the rewrite left it, failed on it, or could
+/// not start. Wasm runs on
 /// the caller's stack, so call this on a scene thread: one with more stack than the engine's
 /// wasm stack.
 fn rewritten_by(
@@ -364,7 +395,7 @@ fn rewritten_by(
     bundle: &str,
     memory: usize,
     time: Duration,
-) -> Result<Rewritten, String> {
+) -> Result<Rewritten, Unrewritten> {
     let mut store = Store::new(
         &ENGINE,
         StoreLimitsBuilder::new()
@@ -382,14 +413,16 @@ fn rewritten_by(
         }
         Ok(UpdateDeadline::Continue(1))
     });
-    let failed = |error: wasmtime::Error| format!("the rewrite failed: {}", error.root_cause());
-    let instance = wasmtime::Instance::new(&mut store, &rewrite.module, &[]).map_err(failed)?;
+    let why = |error: wasmtime::Error| format!("the rewrite failed: {}", error.root_cause());
+    let broken = |error| Unrewritten::Broken(why(error));
+    let failed = |error| Unrewritten::Failed(why(error));
+    let instance = wasmtime::Instance::new(&mut store, &rewrite.module, &[]).map_err(broken)?;
     let wasm_memory = instance
         .get_memory(&mut store, "memory")
-        .ok_or("the rewrite exports no memory")?;
+        .ok_or_else(|| Unrewritten::Broken("the rewrite exports no memory".to_owned()))?;
     let alloc = instance
         .get_typed_func::<u32, u32>(&mut store, "alloc")
-        .map_err(failed)?;
+        .map_err(broken)?;
     let put = |store: &mut Store<StoreLimits>, bytes: &[u8]| {
         let len = u32::try_from(bytes.len()).map_err(|_| format_err!("too long"))?;
         let ptr = alloc.call(&mut *store, len)?;
@@ -411,16 +444,18 @@ fn rewritten_by(
     };
 
     let (tables, library) = (
-        put(&mut store, &rewrite.tables).map_err(failed)?,
-        put(&mut store, &rewrite.library).map_err(failed)?,
+        put(&mut store, &rewrite.tables).map_err(broken)?,
+        put(&mut store, &rewrite.library).map_err(broken)?,
     );
     let opened = instance
         .get_typed_func::<(u32, u32, u32, u32), i32>(&mut store, "open")
         .and_then(|open| open.call(&mut store, (tables.0, tables.1, library.0, library.1)))
-        .map_err(failed)?;
+        .map_err(broken)?;
     if opened != 0 {
-        let said = text(&mut store, "said_ptr", "said_len").map_err(failed)?;
-        return Err(format!("cannot be rewritten: {said}"));
+        let said = text(&mut store, "said_ptr", "said_len").map_err(broken)?;
+        return Err(Unrewritten::Broken(format!(
+            "the rewrite refused its tables and library: {said}"
+        )));
     }
     let bundle = put(&mut store, bundle.as_bytes()).map_err(failed)?;
     let status = instance
@@ -429,7 +464,7 @@ fn rewritten_by(
         .map_err(failed)?;
     let said = text(&mut store, "said_ptr", "said_len").map_err(failed)?;
     if status != 0 {
-        return Err(said);
+        return Err(Unrewritten::Left(said));
     }
     let versions = text(&mut store, "versions_ptr", "versions_len").map_err(failed)?;
     Ok(Rewritten {
@@ -466,8 +501,22 @@ pub(crate) fn for_the_interpreter(
             );
             (SceneJsFile(std::sync::Arc::new(rewritten.text)), true)
         }
-        Err(why) => {
+        Err(Unrewritten::Left(why)) => {
             info!("[{hash}] {title}: {why} ({:?})", start.elapsed());
+            (scene_js, false)
+        }
+        Err(Unrewritten::Failed(why)) => {
+            warn!(
+                "[{hash}] {title}: runs as built: {why} ({:?})",
+                start.elapsed()
+            );
+            (scene_js, false)
+        }
+        Err(Unrewritten::Broken(why)) => {
+            error!(
+                "[{hash}] {title}: runs as built: {why} ({:?})",
+                start.elapsed()
+            );
             (scene_js, false)
         }
     }
@@ -964,12 +1013,14 @@ fn engine_imports(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         |mut caller: Caller<'_, Host>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
             let len_bytes = len as u32 as usize;
             let host = caller.data_mut();
+            // the store's instance limit enforces this too; counting here skips compiling a
+            // module that could never be instantiated
             if len_bytes > MAX_JIT_MODULE_BYTES || host.jit_modules >= MAX_JIT_MODULES {
                 return Ok(-1);
             }
             if host.jit_bytes + len_bytes > MAX_JIT_BYTES {
                 if !std::mem::replace(&mut host.jit_budget_spent, true) {
-                    info!("the scene's guest has handed over {MAX_JIT_BYTES} bytes to compile: what it asks for next stays interpreted");
+                    warn!("the scene's guest has handed over {MAX_JIT_BYTES} bytes to compile: what it asks for next stays interpreted");
                 }
                 return Ok(-1);
             }
@@ -3057,6 +3108,11 @@ mod tests {
 
     // A module in the rewrite's place: `rewrite` is `body`, and what it says is at `said`.
     fn rewrite_stand_in(body: &str, said: u32) -> SceneRewrite {
+        rewrite_stand_in_opening(body, said, 0)
+    }
+
+    // The same, with `open` answering `opened`.
+    fn rewrite_stand_in_opening(body: &str, said: u32, opened: i32) -> SceneRewrite {
         let wat = format!(
             r#"(module
                 (memory (export "memory") 1)
@@ -3070,7 +3126,7 @@ mod tests {
                     (global.set $next (i32.add (global.get $next) (local.get $len)))
                     (drop (memory.grow (i32.add (i32.shr_u (local.get $len) (i32.const 16)) (i32.const 1))))
                     (local.get $at))
-                (func (export "open") (param i32 i32 i32 i32) (result i32) (i32.const 0))
+                (func (export "open") (param i32 i32 i32 i32) (result i32) (i32.const {opened}))
                 (func (export "rewrite") (param i32 i32) (result i32) {body})
                 (func (export "said_ptr") (result i32) (i32.const {said}))
                 (func (export "said_len") (result i32) (i32.const 9))
@@ -3099,9 +3155,10 @@ mod tests {
             (done.text.as_str(), done.versions.as_str()),
             ("rewritten", "7.24.2")
         );
-        assert_eq!(
-            rewrite("(i32.const 1)", 16, memory, time).err().unwrap(),
-            "rewritten"
+        let left = rewrite("(i32.const 1)", 16, memory, time).err().unwrap();
+        assert!(
+            matches!(&left, Unrewritten::Left(why) if why == "rewritten"),
+            "{left}"
         );
 
         for (body, said, memory, time, why) in [
@@ -3130,8 +3187,31 @@ mod tests {
             ),
         ] {
             let failed = rewrite(body, said, memory, time).err().unwrap();
-            assert!(failed.contains(why), "{body}: {failed}");
+            assert!(
+                matches!(&failed, Unrewritten::Failed(said) if said.contains(why)),
+                "{body}: {failed:?}"
+            );
         }
+    }
+
+    // Tables and library the rewrite refuses are told apart from a scene it fails on.
+    #[test]
+    fn a_rewrite_that_refuses_its_tables_is_broken() {
+        let rewrite = rewrite_stand_in_opening("(i32.const 0)", 16, 1);
+        let why = on_a_scene_thread(move || {
+            rewritten_by(
+                &rewrite,
+                "bundle",
+                MAX_REWRITE_MEMORY_BYTES,
+                MAX_REWRITE_TIME,
+            )
+        })
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&why, Unrewritten::Broken(said) if said.contains("refused its tables")),
+            "{why:?}"
+        );
     }
 
     // The rewrite itself, given bundles nested up to past its parser's stack: each runs as
@@ -3155,8 +3235,8 @@ mod tests {
                 .unwrap();
                 // deep enough, it is the parser's stack that ends it
                 assert!(
-                    depth < 200_000 || why.contains("the rewrite failed"),
-                    "{why}"
+                    depth < 200_000 || matches!(&why, Unrewritten::Failed(_)),
+                    "{why:?}"
                 );
             }
         }
