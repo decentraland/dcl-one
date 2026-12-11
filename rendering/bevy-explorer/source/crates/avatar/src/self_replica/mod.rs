@@ -17,11 +17,13 @@
 //! Each frame, in order: the server model's ticks due and what reached the observer by now are
 //! handed to the ghost as the transports hand a remote player's (`PreUpdate`); the frames
 //! `broadcast_position` sent this frame go into the loopback right after it sends them
-//! (`PostUpdate`); the player and the ghost are recorded as drawn ([`record`], `Last`).
+//! (`PostUpdate`); the ghost's trajectory is traced and drawn while asked ([`gizmos`],
+//! `PostUpdate`); the player and the ghost are recorded as drawn ([`record`], `Last`).
 
 pub(crate) mod loopback;
 pub(crate) mod server;
 
+mod gizmos;
 mod impair;
 mod record;
 mod view;
@@ -46,7 +48,7 @@ use common::{
     },
 };
 use comms::{
-    broadcast_position::{broadcast_position, SentFrames},
+    broadcast_position::{broadcast_position, SentFrame, SentFrames},
     global_crdt::{
         movement_sync, position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
         RemoteAnimState,
@@ -66,6 +68,7 @@ use wallet::Wallet;
 use crate::{
     animate::{ActiveEmote, ActiveEmoteSource, AvatarAnimPlayer},
     foreign_dynamics::{PlaybackTuning, RemoteTimeline, SENDER_CLOCK_EPOCH},
+    link_sim::{LinkSpec, Net, SenderFrames},
     remote_timeline::{buffer::Point, delay::DelayMode},
     AvatarSelection, AvatarShape,
 };
@@ -87,6 +90,7 @@ const HOLDER: &str = "self_replica start";
 const STATUS_FIELDS: &[(&str, &str)] = &[
     ("Running", "running"),
     ("Network conditions", "net.profile"),
+    ("Network conditions described", "net.name"),
     ("Ghost placed", "ghost.placed"),
     ("Ghost playback delay target (s)", "ghost.play.d"),
     ("Ghost playback rate", "ghost.play.rate"),
@@ -107,10 +111,12 @@ const STATUS_FIELDS: &[(&str, &str)] = &[
     ("Past state: reached the server (s)", "ghost.past.t"),
     ("Past state position (X / Y / Z)", "ghost.past.pos"),
     ("Past state velocity (X / Y / Z)", "ghost.past.vel"),
+    ("Past state yaw (degrees)", "ghost.past.yaw"),
     ("Past state movement", "ghost.past.kind"),
     ("Next state: reached the server (s)", "ghost.next.t"),
     ("Next state position (X / Y / Z)", "ghost.next.pos"),
     ("Next state velocity (X / Y / Z)", "ghost.next.vel"),
+    ("Next state yaw (degrees)", "ghost.next.yaw"),
     ("Next state movement", "ghost.next.kind"),
     ("Shift held", "shiftLoss.held"),
     ("Sends lost while Shift was held", "shiftLoss.lost"),
@@ -136,6 +142,22 @@ const INPUTS: &[DebugInput<'static>] = &[
             enable: ("Start", "start"),
             disable: ("Stop", "stop"),
         },
+    },
+    DebugInput {
+        label: "Ghost offset east of where it plays (m)",
+        field: "tuning.offsetEast",
+        command: "/self_replica offset {value}",
+        kind: DebugInputKind::Number {
+            min: -MAX_OFFSET_M,
+            max: MAX_OFFSET_M,
+            step: 0.1,
+        },
+    },
+    DebugInput {
+        label: "Draw the ghost's trajectory: trail, states, path, playhead",
+        field: "view.gizmos",
+        command: "/self_replica gizmos {value}",
+        kind: DebugInputKind::Toggle,
     },
     DebugInput {
         label: "Freeze the camera here",
@@ -237,10 +259,20 @@ const INPUTS: &[DebugInput<'static>] = &[
         kind: DebugInputKind::Toggle,
     },
     DebugInput {
+        label: "While Shift is held",
+        field: "tuning.shiftLossMode",
+        command: "/self_replica shift-loss-mode {value}",
+        kind: DebugInputKind::Select(&[
+            ("Lose by the Loss % and burst fields", "fields"),
+            ("Lose every send (100 %)", "full"),
+        ]),
+    },
+    DebugInput {
         label: "Network conditions",
-        field: "net.profile",
+        field: "net.preset",
         command: "/net_impair {value}",
         kind: DebugInputKind::Select(&[
+            ("Custom: the numbers below", "current"),
             ("Clean", "clean"),
             ("N0: 5 ms", "n0"),
             ("N1: 40 ± 10 ms", "n1"),
@@ -256,6 +288,14 @@ const INPUTS: &[DebugInput<'static>] = &[
             ("N5: Pulse late, non-reordering", "n5-pulse-late-nr"),
             ("N6: 150 ± 30 ms", "n6"),
             ("N6, non-reordering", "n6-nr"),
+            ("N7: bufferbloat, 250 ± 150 ms with a delay tail", "n7"),
+            ("N8: congested Wi-Fi, 20% loss in bursts", "n8"),
+            ("N9: mobile handover, 2 s out every 10 s", "n9"),
+            ("N10: N7, N8 and N9 at once, from a weak sender", "n10"),
+            (
+                "Weak sender: 10-20 sends a second, N1 network",
+                "weak-sender",
+            ),
         ]),
     },
     DebugInput {
@@ -335,12 +375,25 @@ const DEFAULT_FIXED_DELAY_MS: f64 = 180.0;
 /// How far east the ghost is drawn from where it plays by default, metres: beside the player,
 /// not inside it.
 const DEFAULT_OFFSET_EAST: f32 = 1.0;
+/// The furthest the ghost is drawn from where it plays, either way, metres.
+const MAX_OFFSET_M: f64 = 100.0;
 
 pub struct SelfReplicaPlugin;
 
 impl Plugin for SelfReplicaPlugin {
     fn build(&self, app: &mut App) {
         add_replica_systems(app);
+        // drawn where there are gizmos to draw with
+        if app.is_plugin_added::<bevy::gizmos::GizmoPlugin>()
+            && !app
+                .world()
+                .contains_resource::<common::structs::NoRenderApp>()
+        {
+            app.add_systems(
+                PostUpdate,
+                gizmos::draw_trajectory.after(gizmos::trace_ghost),
+            );
+        }
         app.add_console_command::<SelfReplicaCommand, _>(self_replica_command)
             .add_console_command::<NetImpairCommand, _>(net_impair_command)
             .add_debug_section(DebugSection {
@@ -368,6 +421,11 @@ fn add_replica_systems(app: &mut App) {
                 .before(PostUpdateSets::CameraUpdate)
                 .before(VisibilitySystems::VisibilityPropagate),
         )
+        // the ghost's pose as this frame places it
+        .add_systems(
+            PostUpdate,
+            gizmos::trace_ghost.after(TransformSystem::TransformPropagate),
+        )
         .add_systems(Last, record_frame);
 }
 
@@ -393,6 +451,51 @@ struct GhostSettings {
     silence_probe: bool,
     /// What the player sends unreliable is lost on its way while Shift is held.
     shift_loss: bool,
+    /// How it is lost: by the conditions' loss fields, or all of it.
+    shift_loss_mode: ShiftLossMode,
+    /// How far east of where it plays the ghost is drawn, metres; a running ghost moves there as
+    /// it is set.
+    offset_east: f32,
+}
+
+/// How what the player sends is lost while Shift is held, with `shift-loss` on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ShiftLossMode {
+    /// The conditions' Loss % and burst apply only while Shift is held; the rest of the time
+    /// nothing is lost.
+    #[default]
+    Fields,
+    /// Every unreliable send is lost while Shift is held, as a full outage of the player's
+    /// connection; the conditions apply as they are the rest of the time.
+    Full,
+}
+
+impl ShiftLossMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fields => "fields",
+            Self::Full => "full",
+        }
+    }
+
+    fn named(name: &str) -> Result<Self, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "fields" => Ok(Self::Fields),
+            "full" => Ok(Self::Full),
+            other => Err(format!("shift-loss-mode `{other}`: use fields or full")),
+        }
+    }
+}
+
+/// An offset east the ghost takes, metres: within [`MAX_OFFSET_M`] either way.
+fn offset_east(value: &str) -> Result<f32, String> {
+    let metres: f32 = value
+        .parse()
+        .map_err(|_| format!("offset `{value}`: give metres east"))?;
+    if !metres.is_finite() || f64::from(metres.abs()) > MAX_OFFSET_M {
+        return Err(format!("offset {metres} is not within {MAX_OFFSET_M} m"));
+    }
+    Ok(metres)
 }
 
 impl Default for GhostSettings {
@@ -408,6 +511,8 @@ impl Default for GhostSettings {
             linear: shipped.linear,
             silence_probe: true,
             shift_loss: false,
+            shift_loss_mode: ShiftLossMode::default(),
+            offset_east: DEFAULT_OFFSET_EAST,
         }
     }
 }
@@ -435,6 +540,8 @@ impl GhostSettings {
             "linear": self.linear,
             "silenceProbe": self.silence_probe,
             "shiftLoss": self.shift_loss,
+            "shiftLossMode": self.shift_loss_mode.name(),
+            "offsetEast": self.offset_east,
         })
     }
 
@@ -457,6 +564,14 @@ impl GhostSettings {
                 self.fixed_delay_ms = ms;
                 return Ok(());
             }
+            "shift-loss-mode" => {
+                self.shift_loss_mode = ShiftLossMode::named(value)?;
+                return Ok(());
+            }
+            "offset" => {
+                self.offset_east = offset_east(value)?;
+                return Ok(());
+            }
             "adaptive-delay" => &mut self.adaptive_delay,
             "dilation" => &mut self.dilation,
             "spring" => &mut self.spring,
@@ -468,7 +583,8 @@ impl GhostSettings {
                 return Err(format!(
                     "action `{other}`: use start, stop, status, drain, record, save, delay-mode, \
                      adaptive-delay, fixed-delay-ms, dilation, spring, extrapolation, linear, \
-                     silence-probe, shift-loss, freeze-camera, hide-avatar, trim-start or trim-end"
+                     silence-probe, shift-loss, shift-loss-mode, offset, gizmos, freeze-camera, \
+                     hide-avatar, trim-start or trim-end"
                 ))
             }
         };
@@ -609,11 +725,101 @@ struct Run {
     /// The movement scene's clips by urn, named by their files, from the player's requests.
     clip_names: HashMap<String, String>,
     counts: Counts,
+    /// The conditions as they took effect, the observer's stall moved to when they did.
+    net: Net,
+    /// The loopback runs [`Self::net`] without its losses: they wait for Shift
+    /// ([`ShiftLossMode::Fields`]).
+    loss_gated: bool,
+    /// What a weak sender sends of this client's sends ([`Net::sender_fps`]).
+    weak: WeakSender,
+    /// An offset set while the ghost runs, to reach it with the next frame sent.
+    pending_offset: Option<f32>,
+    /// An offset sent with a teleport, taken from the first teleport that reaches the ghost.
+    awaiting_offset: Option<f32>,
+    /// What the trajectory's gizmos keep.
+    trace: gizmos::Trace,
 }
 
 impl Run {
     fn now_ms(&self, real: &Time<Real>) -> f64 {
         (real.elapsed_secs_f64() - self.start_real) * 1000.0
+    }
+
+    /// The conditions the loopback runs under now: [`Self::net`], without its losses while they
+    /// wait for Shift.
+    fn applied_net(&self) -> Net {
+        if self.loss_gated {
+            lossless(&self.net)
+        } else {
+            self.net
+        }
+    }
+}
+
+/// `net` without its losses, on both paths.
+fn lossless(net: &Net) -> Net {
+    Net {
+        pulse: LinkSpec {
+            loss: 0.0,
+            ..net.pulse
+        },
+        livekit: LinkSpec {
+            loss: 0.0,
+            ..net.livekit
+        },
+        ..*net
+    }
+}
+
+/// A weak sender ([`Net::sender_fps`]): this client's sends go out only on the frames the weak
+/// client renders, each one the newest movement sent since the one before, with the newest scene
+/// animation packet among them. Without a weak sender every send goes out as it is made.
+struct WeakSender {
+    fps: Option<(f64, f64)>,
+    frames: SenderFrames,
+    held: Option<SentFrame>,
+}
+
+impl WeakSender {
+    fn new(fps: Option<(f64, f64)>, seed: u64) -> Self {
+        Self {
+            fps,
+            frames: SenderFrames::new(fps, seed),
+            held: None,
+        }
+    }
+
+    /// From now on, a weak sender of `fps`, or none; what it holds still goes out.
+    fn set_fps(&mut self, fps: Option<(f64, f64)>, seed: u64) {
+        if fps != self.fps {
+            let held = self.held.take();
+            *self = Self {
+                held,
+                ..Self::new(fps, seed)
+            };
+        }
+    }
+
+    /// What goes out at `now_ms` of `sent`, the sends this client made this frame.
+    fn pass(&mut self, now_ms: f64, sent: Vec<SentFrame>) -> Vec<SentFrame> {
+        if self.fps.is_none() {
+            return self.held.take().into_iter().chain(sent).collect();
+        }
+        for frame in sent {
+            let earlier = self
+                .held
+                .take()
+                .and_then(|held| held.scene_driven_animation);
+            self.held = Some(SentFrame {
+                movement: frame.movement,
+                scene_driven_animation: frame.scene_driven_animation.or(earlier),
+            });
+        }
+        if self.frames.frame(now_ms) {
+            self.held.take().into_iter().collect()
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -777,8 +983,8 @@ fn set_trim(trim: &mut Trim, action: &str, value: Option<&str>) -> Result<Value,
     Ok(json!({ "trimStart": trim.start, "trimEnd": trim.end }))
 }
 
-/// Hold the camera where it is (`freeze-camera`) or hide the player's avatar (`hide-avatar`), or
-/// stop.
+/// Hold the camera where it is (`freeze-camera`), hide the player's avatar (`hide-avatar`) or draw
+/// the ghost's trajectory (`gizmos`), or stop.
 fn set_view(
     commands: &mut Commands,
     replica: &mut SelfReplica,
@@ -789,9 +995,16 @@ fn set_view(
     let value =
         value.ok_or_else(|| format!("{action}: give its value, /self_replica {action} on"))?;
     let on = switch(action, value)?;
-    let view = &mut replica.view;
+    let SelfReplica { view, run, .. } = replica;
     match action {
         "freeze-camera" => view::freeze_camera(commands, view, camera, on)?,
+        "gizmos" => {
+            view.gizmos = on;
+            // a trace from before is no longer the ghost's last second
+            if let Some(run) = run {
+                run.trace.clear();
+            }
+        }
         _ => view.hide_avatar = on,
     }
     Ok(view.json())
@@ -860,6 +1073,7 @@ fn start(
     if let Some(mode) = options.delay_mode {
         replica.settings.delay_mode = mode;
     }
+    replica.settings.offset_east = options.offset_east;
     let settings = replica.settings;
     let (transform, shape) = player;
     let (_, rotation, translation) = transform.to_scale_rotation_translation();
@@ -907,9 +1121,10 @@ fn start(
         "out": recording.out,
     });
     replica.recording = recording;
+    let net = from_now(&impairment.net, 0.0);
     replica.run = Some(Run {
         ghost,
-        loopback: Loopback::new(&from_now(&impairment.net, 0.0), options.seed, wallet, clock),
+        loopback: Loopback::new(&net, options.seed, wallet, clock),
         start_real,
         // the server's first tick comes a tick after the start
         next_tick_ms: TICK_SECS * 1000.0,
@@ -919,12 +1134,21 @@ fn start(
         io: FrameIo::default(),
         clip_names: HashMap::default(),
         counts: Counts::default(),
+        net,
+        loss_gated: false,
+        weak: WeakSender::new(net.sender_fps, options.seed),
+        pending_offset: None,
+        awaiting_offset: None,
+        trace: gizmos::Trace::default(),
     });
     Ok(reply)
 }
 
 /// Set one of the ghost's settings, as `/self_replica <action> <value>` does: a running ghost
-/// plays by it from the next frame on, and the change is marked in the recording.
+/// plays by it from the next frame on, and the change is marked in the recording. A running ghost
+/// moves to a new offset as a teleport of the player to where it stands, sent with the next frame
+/// ([`send_to_loopback`]): the states from that teleport on are drawn at the new offset, and the
+/// ghost cuts there when its playhead reaches it.
 fn tune(
     commands: &mut Commands,
     replica: &mut SelfReplica,
@@ -943,6 +1167,9 @@ fn tune(
     } = replica;
     if let Some(run) = run {
         commands.entity(run.ghost).try_insert(settings.playback());
+        if action == "offset" {
+            run.pending_offset = Some(settings.offset_east);
+        }
         recording.push(
             json!({
                 "type": "tuning",
@@ -991,19 +1218,24 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
 /// measured delay; off: `fixed-delay-ms`), `fixed-delay-ms`, `dilation` (off: the playhead plays at
 /// rate 1), `spring` (off: corrections snap), `extrapolation` (off: the ghost holds its newest
 /// state), `linear` (on: straight lines between states), `silence-probe` (off: no resync request
-/// when silent in motion) and `shift-loss` (on: the player's unreliable sends are lost while Shift
-/// is held). Each replies the settings. `record` starts recording a part of the running ghost's run
+/// when silent in motion), `shift-loss` (on: the player's unreliable sends are lost while Shift
+/// is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst apply only while Shift
+/// is held, the default; `full`: every unreliable send is lost while it is held) and `offset`
+/// (metres east of where it plays the ghost is drawn, 0 included; a running ghost moves there).
+/// Each replies the settings. `record` starts recording a part of the running ghost's run
 /// and `save` (or `stop`) ends it and saves it as a file, `trim-start` and `trim-end` seconds cut
 /// off its ends (1 each by default): natively to `--out` or `self-replica-<time>.jsonl` in the
 /// working directory, on the web downloaded by the browser; `save` replies the file's name and its
 /// line count, never the lines. `freeze-camera` holds the camera where it is, over any scene's
-/// camera, and `hide-avatar` stops drawing the player's avatar; neither changes input or movement
+/// camera, `hide-avatar` stops drawing the player's avatar and `gizmos` draws the ghost's
+/// trajectory (`on` or `off`); none changes input or movement
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/self_replica")]
 struct SelfReplicaCommand {
     /// `start`, `stop`, `status`, `drain`, `record`, `save`, or a setting
     action: String,
-    /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds
+    /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds, metres
+    #[arg(allow_negative_numbers = true)]
     value: Option<String>,
     /// start: metres east of where it plays the ghost is drawn (1 by default; 0 draws it where
     /// it plays)
@@ -1046,9 +1278,11 @@ fn self_replica_command(
     match command.action.as_str() {
         "start" => {
             let options = (|| {
-                let offset_east = command.offset.unwrap_or(DEFAULT_OFFSET_EAST);
-                if !offset_east.is_finite() || offset_east.abs() > 100.0 {
-                    return Err(format!("--offset {offset_east} is not within 100 m"));
+                let offset_east = command.offset.unwrap_or(replica.settings.offset_east);
+                if !offset_east.is_finite() || f64::from(offset_east.abs()) > MAX_OFFSET_M {
+                    return Err(format!(
+                        "--offset {offset_east} is not within {MAX_OFFSET_M} m"
+                    ));
                 }
                 Ok(StartOptions {
                     offset_east,
@@ -1107,7 +1341,7 @@ fn self_replica_command(
                 Err(e) => input.reply_failed(e),
             }
         }
-        action @ ("freeze-camera" | "hide-avatar") => {
+        action @ ("freeze-camera" | "hide-avatar" | "gizmos") => {
             match set_view(
                 &mut commands,
                 &mut replica,
@@ -1350,14 +1584,18 @@ fn net_conditions(
 }
 
 /// Run a running replica's loopback under `impairment` from now on, an observer stall starting
-/// as long after now as the conditions name, and mark the change in the recording.
+/// as long after now as the conditions name (without their losses while they wait for Shift), and
+/// mark the change in the recording.
 fn change_net(replica: &mut SelfReplica, impairment: &Impairment, real: &Time<Real>) {
     let SelfReplica { run, recording, .. } = replica;
     let Some(run) = run else {
         return;
     };
     let now_ms = run.now_ms(real);
-    run.loopback.set_net(&from_now(&impairment.net, now_ms));
+    run.net = from_now(&impairment.net, now_ms);
+    let net = run.applied_net();
+    run.loopback.set_net(&net);
+    run.weak.set_fps(run.net.sender_fps, run.seed);
     recording.push(
         json!({
             "type": "net",
@@ -1494,6 +1732,12 @@ fn deliver_to_ghost(
             } => {
                 run.io.movements += 1;
                 run.io.teleports += u32::from(teleport);
+                if teleport {
+                    if let Some(offset_east) = run.awaiting_offset.take() {
+                        run.offset_east = offset_east;
+                        run.trace.clear();
+                    }
+                }
                 let movement = offset_movement(&movement, run.offset_east);
                 commands
                     .entity(run.ghost)
@@ -1541,15 +1785,20 @@ fn probe_from_ghost(
 
 /// Put what this client sent this frame into the loopback, as the Pulse and LiveKit transports
 /// take it: the teleport its player made, marked in the recording, then the frames
-/// `broadcast_position` sent. While Shift is held with `shift-loss` on, the frames are lost on the
-/// player's own hop (the teleport, reliable, is not): what reaches other players from a client
-/// whose sends are lost while its player runs.
+/// `broadcast_position` sent, only those a weak sender's frames send ([`WeakSender`]). With
+/// `shift-loss` on, while Shift is held, the frames are lost on the player's own hop
+/// ([`ShiftLossMode::Full`]; the teleport, reliable, is not), or the conditions' losses apply only
+/// then ([`ShiftLossMode::Fields`]): what reaches other players from a client whose sends are lost
+/// while its player runs. An offset set since the last frame goes as a teleport of the player to
+/// where it stands, which the ghost takes the new offset from.
+#[allow(clippy::too_many_arguments)]
 fn send_to_loopback(
     mut replica: ResMut<SelfReplica>,
     tap: Option<ResMut<SentFrames>>,
     real: Res<Time<Real>>,
     mut teleports: EventReader<PlayerTeleported>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    player: Query<&GlobalTransform, With<PrimaryUser>>,
 ) {
     // the latest teleport of the frame, as the client coalesces them
     let teleport = teleports.read().last().map(|teleport| teleport.position);
@@ -1562,8 +1811,33 @@ fn send_to_loopback(
     let (Some(run), Some(mut tap)) = (run.as_mut(), tap) else {
         return;
     };
-    let lost = settings.shift_loss && shift_held(keys.as_deref());
+    let held = shift_held(keys.as_deref());
+    let lost = settings.shift_loss && settings.shift_loss_mode == ShiftLossMode::Full && held;
+    let gated = settings.shift_loss && settings.shift_loss_mode == ShiftLossMode::Fields && !held;
+    if gated != run.loss_gated {
+        run.loss_gated = gated;
+        let net = run.applied_net();
+        run.loopback.set_net(&net);
+    }
     let now_ms = run.now_ms(&real);
+    if let Some(offset_east) = run.pending_offset.take() {
+        if teleport.and_then(teleport_request).is_some() {
+            // the player's own teleport this frame carries it
+            run.awaiting_offset = Some(offset_east);
+        } else if let Some(request) = player
+            .single()
+            .ok()
+            .and_then(|transform| teleport_request(transform.translation()))
+        {
+            // a teleport of the player to where it stands
+            run.loopback.teleport(now_ms, request);
+            run.awaiting_offset = Some(offset_east);
+        } else {
+            // off the Pulse grid nothing goes: from the next state on
+            run.offset_east = offset_east;
+            run.trace.clear();
+        }
+    }
     if let Some(position) = teleport {
         let request = teleport_request(position);
         recording.push(
@@ -1579,7 +1853,8 @@ fn send_to_loopback(
             run.loopback.teleport(now_ms, request);
         }
     }
-    for frame in tap.0.drain(..) {
+    let sent: Vec<SentFrame> = tap.0.drain(..).collect();
+    for frame in run.weak.pass(now_ms, sent) {
         run.io.sent += 1;
         run.io.sent_anims += u32::from(frame.scene_driven_animation.is_some());
         let state = from_movement(&frame.movement, &PulseParcelGrid::default());
@@ -2782,9 +3057,9 @@ mod tests {
         assert!(raised.contains(&TWIN_WALLET), "{raised:?}");
     }
 
-    /// with `shift-loss` on, what the player sends unreliable while Shift is held is lost on its
-    /// own hop, and nothing of it reaches the ghost, though the client sent it; a teleport, which
-    /// goes reliable, still does; off, Shift loses nothing
+    /// with `shift-loss` on and its `full` mode, what the player sends unreliable while Shift is
+    /// held is lost on its own hop, and nothing of it reaches the ghost, though the client sent
+    /// it; a teleport, which goes reliable, still does; off, Shift loses nothing
     #[test]
     fn shift_loses_the_players_unreliable_sends_while_held() {
         let (mut app, player) = app();
@@ -2809,6 +3084,7 @@ mod tests {
         assert_eq!(lost(&app), (0, 0));
 
         set(&mut app, "shift-loss", "on").unwrap();
+        set(&mut app, "shift-loss-mode", "full").unwrap();
         drain_all(&mut app);
         walk_from(&mut app, player, 0.5, 0.0);
         let to = Vec3::new(10.0, 0.0, 0.0);
@@ -3229,5 +3505,275 @@ mod tests {
             .unwrap_err()
             .contains("between"));
         assert!(set_trim(&mut trim, "trim-end", None).is_err());
+    }
+
+    /// Let the frames of `secs` pass, the player as it is.
+    fn stand(app: &mut App, secs: f64) {
+        for _ in 0..(secs / FRAME.as_secs_f64()).round() as usize {
+            app.update();
+        }
+    }
+
+    /// with the gizmos on, the poses the ghost was drawn at over the last second and the states
+    /// that reached it are traced, where the ghost is drawn; the playback's path at the playhead
+    /// and the correction under the pose put the pose where it is drawn; off, nothing is traced
+    #[test]
+    fn the_gizmos_trace_the_ghosts_last_second_and_its_states() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        walk(&mut app, player, 1.0);
+        let traced = |app: &App| {
+            let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+            (run.trace.trail().count(), run.trace.marks().len())
+        };
+        assert_eq!(traced(&app), (0, 0));
+        assert_eq!(view(&mut app, "gizmos", "on").unwrap()["gizmos"], true);
+        walk_from(&mut app, player, 2.0, 0.0);
+
+        let (trail, marks) = traced(&app);
+        // a second of frames at 60 a second
+        assert!((55..=62).contains(&trail), "{trail} poses");
+        assert!(marks >= 10, "{marks} states");
+        let ghost = ghost(&mut app);
+        let world = app.world();
+        let drawn = world.get::<GlobalTransform>(ghost).unwrap().translation();
+        let run = world.resource::<SelfReplica>().run.as_ref().unwrap();
+        assert_eq!(run.trace.trail().last(), Some(drawn));
+        // the states where the ghost is drawn, a metre east of the player's path, behind it
+        let player_x = world.get::<Transform>(player).unwrap().translation.x;
+        let newest = run.trace.marks().back().unwrap().position;
+        assert!(
+            newest.x > player_x && newest.x < player_x + 1.05,
+            "newest state at {newest}, the player at {player_x}"
+        );
+        let timeline = world.get::<RemoteTimeline>(ghost).unwrap();
+        let t_play = timeline.probe().t_play.unwrap();
+        let on_path = timeline.path_at(t_play).unwrap() + timeline.correction_offset().unwrap();
+        assert!(
+            (on_path.x - drawn.x).abs() < 0.05 && (on_path.z - drawn.z).abs() < 0.05,
+            "the path and its correction at {on_path}, the ghost at {drawn}"
+        );
+        assert!(!timeline.points().is_empty());
+
+        assert_eq!(view(&mut app, "gizmos", "off").unwrap()["gizmos"], false);
+        walk_from(&mut app, player, 0.5, 0.0);
+        assert_eq!(traced(&app), (0, 0));
+    }
+
+    /// in its default `fields` mode, Shift loses by the conditions' Loss % and burst only while it
+    /// is held: with Shift up nothing is lost, held some is, and none of it is counted as Shift's
+    /// full outage
+    #[test]
+    fn shift_applies_the_loss_fields_only_while_held() {
+        let (mut app, player) = app();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        let tuning = set(&mut app, "shift-loss", "on").unwrap();
+        assert_eq!(tuning["shiftLossMode"], "fields");
+        let lossy = Net::both(
+            "half lost",
+            LinkSpec {
+                loss: 0.5,
+                ..LinkSpec::delay(5.0)
+            },
+        );
+        start_run(&mut app, lossy, 1.0);
+        let up = |app: &App| {
+            let run = app.world().resource::<SelfReplica>().run.as_ref().unwrap();
+            (run.loopback.stats().pulse_up, run.counts.shift_lost)
+        };
+        walk(&mut app, player, 1.0);
+        let (before, _) = up(&app);
+        assert!(before.sent >= 5 && before.lost == 0, "{before:?}");
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        walk_from(&mut app, player, 2.0, 0.0);
+        let (held, shift_lost) = up(&app);
+        let (sent, lost) = (held.sent - before.sent, held.lost - before.lost);
+        assert!(lost >= 3 && lost < sent, "{lost} of {sent} lost");
+        assert_eq!(shift_lost, 0);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::ShiftLeft);
+        walk_from(&mut app, player, 1.0, 0.0);
+        assert_eq!(up(&app).0.lost, held.lost);
+        assert!(set(&mut app, "shift-loss-mode", "half")
+            .unwrap_err()
+            .contains("fields or full"));
+    }
+
+    /// the offset moves a running ghost: the ghost of a standing player, drawn a metre east of
+    /// it, stands where the player stands once the offset is 0, and the panel shows it; the
+    /// console takes a negative offset and refuses one past 100 m
+    #[test]
+    fn the_offset_moves_the_running_ghost() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N0, 1.0);
+        walk(&mut app, player, 1.0);
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(player)
+            .unwrap()
+            .velocity = Vec3::ZERO;
+        stand(&mut app, 1.5);
+        let player_x = app.world().get::<Transform>(player).unwrap().translation.x;
+        let ghost_x = |app: &mut App| {
+            let ghost = ghost(app);
+            app.world().get::<Transform>(ghost).unwrap().translation.x
+        };
+        let beside = ghost_x(&mut app);
+        assert!(
+            (beside - player_x - 1.0).abs() < 0.05,
+            "{beside}, {player_x}"
+        );
+
+        assert_eq!(set(&mut app, "offset", "0").unwrap()["offsetEast"], 0.0);
+        stand(&mut app, 1.5);
+        let moved = ghost_x(&mut app);
+        assert!((moved - player_x).abs() < 0.1, "{moved}, {player_x}");
+        assert_eq!(status_now(&mut app)["tuning"]["offsetEast"], 0.0);
+        let run_offset = app
+            .world()
+            .resource::<SelfReplica>()
+            .run
+            .as_ref()
+            .unwrap()
+            .offset_east;
+        assert_eq!(run_offset, 0.0);
+
+        let negative =
+            SelfReplicaCommand::try_parse_from(["/self_replica", "offset", "-1.5"]).unwrap();
+        assert_eq!(negative.value.as_deref(), Some("-1.5"));
+        let drain =
+            SelfReplicaCommand::try_parse_from(["/self_replica", "drain", "--max-lines", "5"])
+                .unwrap();
+        assert_eq!(drain.max_lines, Some(5));
+        assert!(set(&mut app, "offset", "101")
+            .unwrap_err()
+            .contains("within"));
+    }
+
+    /// the conditions' select always shows one of its options: the profile that set them, or
+    /// Custom once the numbers changed them; every profile but `custom` is an option, Custom keeps
+    /// the conditions, the select stands above the numbers and reads while the ghost is stopped
+    #[test]
+    fn the_conditions_select_shows_a_preset_or_custom() {
+        let select = INPUTS
+            .iter()
+            .find(|input| input.field == "net.preset")
+            .expect("the conditions' select");
+        let DebugInputKind::Select(options) = &select.kind else {
+            panic!("the conditions are not a select");
+        };
+        let values: Vec<&str> = options.iter().map(|(_, value)| *value).collect();
+        for (name, _) in impair::profiles().filter(|(name, _)| *name != "custom") {
+            assert!(values.contains(&name), "{name} has no option");
+        }
+        let none = Changes::default();
+        let shown = |impairment: &Impairment| {
+            impairment_json(impairment)["preset"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let n2 = impair::impairment("n2", &none).unwrap();
+        assert_eq!(shown(&n2), "n2");
+        let changed = net_conditions(
+            "current",
+            &Changes {
+                delay_ms: Some(100.0),
+                ..Default::default()
+            },
+            &n2,
+        )
+        .unwrap();
+        assert_eq!(shown(&changed), impair::CURRENT);
+        let custom = impair::impairment("custom", &none).unwrap();
+        assert_eq!(shown(&custom), impair::CURRENT);
+        for impairment in [&n2, &changed, &custom, &Impairment::default()] {
+            assert!(values.contains(&shown(impairment).as_str()));
+        }
+        // Custom keeps the conditions as they are
+        assert_eq!(
+            net_conditions(impair::CURRENT, &none, &changed).unwrap(),
+            changed
+        );
+        let at = |field: &str| {
+            INPUTS
+                .iter()
+                .position(|input| input.field == field)
+                .unwrap()
+        };
+        assert!(at("net.preset") < at("net.pulse.oneWayMs"));
+        let (mut app, _) = app();
+        let stopped = status_now(&mut app);
+        assert_eq!(stopped["running"], false);
+        assert_eq!(stopped["net"]["preset"], "clean");
+    }
+
+    /// the states around the playhead carry their heading, in degrees within a turn
+    #[test]
+    fn the_states_around_the_playhead_show_their_yaw() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        walk(&mut app, player, 2.0);
+        let status = status_now(&mut app);
+        assert!(!status["ghost"]["past"].is_null(), "{status}");
+        for side in ["past", "next"] {
+            if status["ghost"][side].is_null() {
+                // past the newest state there is no next one
+                continue;
+            }
+            let yaw = status["ghost"][side]["yaw"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{side}: {status}"));
+            assert!((-180.0..180.0).contains(&yaw), "{side} {yaw}");
+        }
+    }
+
+    /// a weak sender sends on 10 to 20 of its own frames a second, each time the newest movement
+    /// sent since the last one with the newest animation packet among them; without one, every
+    /// send goes as it is made
+    #[test]
+    fn a_weak_sender_sends_the_newest_on_its_own_frames() {
+        let frame = |i: usize, anim: bool| SentFrame {
+            movement: rfc4::Movement {
+                position_x: i as f32,
+                ..Default::default()
+            },
+            scene_driven_animation: anim.then(rfc4::SceneDrivenAnimation::default),
+        };
+        let mut every = WeakSender::new(None, 1);
+        assert_eq!(
+            every
+                .pass(0.0, vec![frame(0, false), frame(1, false)])
+                .len(),
+            2
+        );
+        let mut weak = WeakSender::new(Net::WEAK_SENDER.sender_fps, 1);
+        let mut out = Vec::new();
+        for i in 0..600usize {
+            let now_ms = i as f64 * 1000.0 / 60.0;
+            for sent in weak.pass(now_ms, vec![frame(i, i == 7)]) {
+                out.push((i, sent));
+            }
+        }
+        // 10 s at 10 to 20 frames a second
+        assert!((100..=200).contains(&out.len()), "{}", out.len());
+        assert!(out
+            .iter()
+            .all(|(i, sent)| sent.movement.position_x == *i as f32));
+        let first_after = out.iter().find(|(i, _)| *i >= 7).unwrap();
+        assert!(first_after.1.scene_driven_animation.is_some());
+        let with_anim = out
+            .iter()
+            .filter(|(_, sent)| sent.scene_driven_animation.is_some())
+            .count();
+        assert_eq!(with_anim, 1);
+        // without a weak sender from now on, every send goes
+        weak.set_fps(None, 1);
+        let last = weak.pass(20_000.0, vec![frame(1000, false)]);
+        assert_eq!(last.last().unwrap().movement.position_x, 1000.0);
     }
 }

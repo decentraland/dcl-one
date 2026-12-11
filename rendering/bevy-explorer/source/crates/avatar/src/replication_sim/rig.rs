@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     foreign_dynamics::PlaybackProbe,
+    link_sim::SenderFrames,
     self_replica::{
         loopback::Loopback,
         server::{CLOCK_START_MS, TICK_SECS},
@@ -121,6 +122,8 @@ fn play(
 ) -> (Recording, Probes) {
     let mut tick_t = first_tick(seed);
     let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
+    // a weak sender's client runs its sender only on the frames it renders
+    let mut sender_frames = SenderFrames::new(net.sender_fps, seed);
     let mut loopback = Loopback::new(net, seed, SOURCE_WALLET, Instant::now());
     if lose_stops {
         loopback.lose_stops();
@@ -144,8 +147,10 @@ fn play(
             // past its script the source stands as it ended
             let mut frame = scenario.frames[source_i.min(scenario.frames.len() - 1)].clone();
             frame.t = source_t;
-            if let Some(sent) = sender.frame(&frame) {
-                loopback.send(now_ms, sent.state, sent.anim);
+            if sender_frames.frame(now_ms) {
+                if let Some(sent) = sender.frame(&frame) {
+                    loopback.send(now_ms, sent.state, sent.anim);
+                }
             }
             source.push(Sample {
                 t: source_t,

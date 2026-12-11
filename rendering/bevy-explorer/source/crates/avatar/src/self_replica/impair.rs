@@ -6,12 +6,13 @@ use serde_json::json;
 
 use crate::link_sim::{Jitter, LinkSpec, Net, Tail, TRUNCATION_STD};
 
-/// The conditions by name: `clean`, the replication rig's N0 to N6, and `custom`, which starts
-/// clean with the non-reordering jitter for its parameters to change. The rig's jitter is uniform,
+/// The conditions by name: `clean`, the replication rig's N0 to N6, its very bad networks N7 to
+/// N10 and its weak sender (`weak-sender`), and `custom`, which starts clean with the
+/// non-reordering jitter for its parameters to change. The rig's jitter is uniform,
 /// and its independent draws reorder sends, which the sequenced Pulse channel then drops as stale:
 /// a loss the conditions do not name. [`NON_REORDERING`] gives each rig condition with jitter a
 /// twin without it.
-const PROFILES: [(&str, Net); 10] = [
+const PROFILES: [(&str, Net); 15] = [
     ("clean", Net::CLEAN),
     ("n0", Net::N0),
     ("n1", Net::N1),
@@ -21,6 +22,11 @@ const PROFILES: [(&str, Net); 10] = [
     ("n5-livekit-late", Net::N5_LIVEKIT_LATE),
     ("n5-pulse-late", Net::N5_PULSE_LATE),
     ("n6", Net::N6),
+    ("n7", Net::N7),
+    ("n8", Net::N8),
+    ("n9", Net::N9),
+    ("n10", Net::N10),
+    ("weak-sender", Net::WEAK_SENDER),
     (
         "custom",
         Net::both(
@@ -274,7 +280,7 @@ fn check_non_reordering(path: &str, spec: &LinkSpec) -> Result<(), String> {
 }
 
 /// `net` with its observer stall moved to start that long after `now_ms`, when the conditions
-/// take effect.
+/// take effect; a repeating stall repeats from there.
 pub(super) fn from_now(net: &Net, now_ms: f64) -> Net {
     Net {
         observer_stall: net
@@ -313,16 +319,37 @@ fn percent(share: f64) -> f64 {
     (share * 1e6).round() / 1e4
 }
 
-/// The conditions as `/net_impair` and the recording report them. `stall` is the observer's stall
-/// in milliseconds after the conditions took effect.
+/// The value of the debug panel's select of conditions when no profile names them: `/net_impair
+/// current`, which the select names Custom and which keeps the conditions as they are.
+pub(super) const CURRENT: &str = "current";
+
+/// What the debug panel's select of conditions shows for `impairment`: the profile that set them
+/// while nothing changed them since, else [`CURRENT`]. The `custom` profile, set from the
+/// console, shows as Custom too.
+fn preset(impairment: &Impairment) -> &str {
+    let label = impairment.label.as_str();
+    if label != "custom" && profiles().any(|(name, _)| name == label) {
+        label
+    } else {
+        CURRENT
+    }
+}
+
+/// The conditions as `/net_impair` and the recording report them: `profile` (the profile and the
+/// options that set them), `preset` ([`preset`]), `name` (what the conditions are). `stall` is the
+/// observer's stall in milliseconds after the conditions took effect, `stallEveryMs` how often it
+/// comes back and `senderFps` a weak sender's frame rates.
 pub(super) fn impairment_json(impairment: &Impairment) -> serde_json::Value {
     let net = &impairment.net;
     json!({
         "profile": impairment.label,
+        "preset": preset(impairment),
         "name": net.name,
         "pulse": spec_json(&net.pulse),
         "livekit": spec_json(&net.livekit),
         "stall": net.observer_stall.map(|(start, end)| [start, end]),
+        "stallEveryMs": net.observer_stall_every_ms,
+        "senderFps": net.sender_fps.map(|(low, high)| [low, high]),
     })
 }
 
@@ -347,9 +374,34 @@ mod tests {
             impairment("n2", &none).unwrap().net.pulse.jitter_shape,
             Jitter::Uniform
         );
-        assert!(impairment("n7", &none)
+        assert!(impairment("n99", &none)
             .unwrap_err()
             .contains("n5-livekit-late"));
+    }
+
+    /// the very bad networks and the weak sender are named as the rig names them, and report
+    /// their repeating stall and the sender's frame rates
+    #[test]
+    fn the_very_bad_networks_are_named() {
+        let none = Changes::default();
+        for (name, net) in [
+            ("n7", Net::N7),
+            ("n8", Net::N8),
+            ("n9", Net::N9),
+            ("N10", Net::N10),
+            ("weak-sender", Net::WEAK_SENDER),
+        ] {
+            assert_eq!(impairment(name, &none).unwrap().net, net, "{name}");
+        }
+        let n10 = impairment("n10", &none).unwrap();
+        let reported = impairment_json(&n10);
+        assert_eq!(reported["stallEveryMs"], 10_000.0);
+        assert_eq!(reported["senderFps"], json!([10.0, 20.0]));
+        assert!(reported["name"].as_str().unwrap().contains("N10"));
+        // a handover's outage repeats from when the conditions take effect
+        let n9 = from_now(&Net::N9, 5000.0);
+        assert_eq!(n9.observer_stall, Some((7000.0, 9000.0)));
+        assert_eq!(n9.observer_stall_every_ms, Some(10_000.0));
     }
 
     #[test]

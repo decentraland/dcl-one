@@ -53,10 +53,11 @@ pub struct LoopbackStats {
     pub livekit_down: LinkStats,
 }
 
-/// `spec` as the observer's own connection has it: with its stall.
+/// `spec` as the observer's own connection has it: with its stall, and the stall's repeats.
 fn observer_hop(net: &Net, spec: LinkSpec) -> LinkSpec {
     LinkSpec {
         stall: net.observer_stall,
+        stall_every_ms: net.observer_stall_every_ms,
         ..spec
     }
 }
@@ -612,5 +613,18 @@ mod tests {
         let delivered = loopback.resyncs.deliver(f64::INFINITY);
         assert_eq!(delivered.len(), 1);
         assert!(delivered[0].0 >= stall_end, "{}", delivered[0].0);
+    }
+
+    /// N9's observer hop is out for 2 s every 10 s: nothing reaches the observer inside an
+    /// outage, and what it held arrives right after it
+    #[test]
+    fn a_handover_holds_the_observer_every_ten_seconds() {
+        let (_, arrivals) = run(&Net::N9, 15.0);
+        let at: Vec<f64> = arrivals.iter().map(|(at, _)| *at).collect();
+        for (start, end) in [(2000.0, 4000.0), (12_000.0, 14_000.0)] {
+            assert!(!at.iter().any(|t| (start..end).contains(t)), "{at:?}");
+            assert!(at.iter().any(|t| (end..end + 100.0).contains(t)), "{at:?}");
+        }
+        assert!(at.iter().any(|t| (5000.0..11_000.0).contains(t)));
     }
 }

@@ -75,6 +75,9 @@ pub struct LinkSpec {
     /// The path is blocked from the first time to the second: sends made then, and sends on their
     /// way that would arrive then, wait in it and leave together at its end.
     pub stall: Option<(f64, f64)>,
+    /// The stall comes back this often from its start, milliseconds, as a mobile link's handovers
+    /// do; `None` stalls once.
+    pub stall_every_ms: Option<f64>,
 }
 
 impl LinkSpec {
@@ -90,6 +93,7 @@ impl LinkSpec {
             reorder: 0.0,
             reorder_ms: None,
             stall: None,
+            stall_every_ms: None,
         }
     }
 
@@ -266,13 +270,12 @@ impl<T> Link<T> {
         if reordered {
             delay += self.spec.reorder_delay_ms();
         }
-        let arrival = match self.spec.stall {
-            Some((start, end))
-                if (start..end).contains(&sent_ms) || (start..end).contains(&(sent_ms + delay)) =>
-            {
-                end + delay
-            }
-            _ => sent_ms + delay,
+        let arrival = match self
+            .stall_end(sent_ms)
+            .or_else(|| self.stall_end(sent_ms + delay))
+        {
+            Some(end) => end + delay,
+            None => sent_ms + delay,
         };
         // A reordered send is overtaken: the sends behind it wait neither for it nor, on its
         // account, for each other.
@@ -283,6 +286,21 @@ impl<T> Link<T> {
         } else {
             arrival
         }
+    }
+
+    /// The end of the stall that blocks the path at `at_ms`, if one does: the stall, or the
+    /// repeat of it ([`LinkSpec::stall_every_ms`]) that `at_ms` falls in.
+    fn stall_end(&self, at_ms: f64) -> Option<f64> {
+        let (start, end) = self.spec.stall?;
+        let shift = match self.spec.stall_every_ms {
+            Some(every) if every > end - start && at_ms >= start => {
+                ((at_ms - start) / every).floor() * every
+            }
+            _ => 0.0,
+        };
+        (start + shift..end + shift)
+            .contains(&at_ms)
+            .then_some(end + shift)
     }
 
     /// Make every reliable transmission due by `now_ms`, earliest first, and hand the reliable
@@ -419,6 +437,13 @@ pub struct Net {
     /// milliseconds of the run, and everything on its way that would arrive then, leaves together
     /// at its end (see [`LinkSpec::stall`]).
     pub observer_stall: Option<(f64, f64)>,
+    /// The observer's stall comes back this often from its start, milliseconds
+    /// ([`LinkSpec::stall_every_ms`]).
+    pub observer_stall_every_ms: Option<f64>,
+    /// Not the network's but the sender's: a client that renders only this many frames a second,
+    /// each frame drawn between the two, sends only on those frames ([`SenderFrames`]). `None`
+    /// sends on every frame.
+    pub sender_fps: Option<(f64, f64)>,
 }
 
 impl Net {
@@ -428,6 +453,8 @@ impl Net {
             pulse: spec,
             livekit: spec,
             observer_stall: None,
+            observer_stall_every_ms: None,
+            sender_fps: None,
         }
     }
 
@@ -435,7 +462,10 @@ impl Net {
     #[cfg(test)]
     pub fn clean(&self) -> bool {
         let quiet = |spec: &LinkSpec| spec.jitter_ms <= 10.0 && spec.loss == 0.0;
-        quiet(&self.pulse) && quiet(&self.livekit) && self.observer_stall.is_none()
+        quiet(&self.pulse)
+            && quiet(&self.livekit)
+            && self.observer_stall.is_none()
+            && self.sender_fps.is_none()
     }
 
     /// The mean time the Pulse path takes over both hops, seconds.
@@ -511,6 +541,8 @@ impl Net {
             ..LinkSpec::delay(40.0)
         },
         observer_stall: None,
+        observer_stall_every_ms: None,
+        sender_fps: None,
     };
     /// N6: 150 ± 30 ms each hop.
     pub const N6: Net = Net::both(
@@ -520,6 +552,115 @@ impl Net {
             ..LinkSpec::delay(150.0)
         },
     );
+
+    /// N7, bufferbloat: a queue that fills and drains, 250 ± 150 ms each hop (a non-reordering
+    /// jitter of σ 50 ms, cut at 3σ), and one send in ten held a further 200 ms on average, up to
+    /// a second.
+    pub const N7: Net = Net::both("N7 bufferbloat 250±150 ms, delay tail", BUFFERBLOAT);
+    /// N8, congested Wi-Fi: 60 ± 20 ms each hop and a fifth of the unreliable sends lost, in bursts
+    /// of four on average (15 to 25 % over a few seconds).
+    pub const N8: Net = Net::both("N8 congested Wi-Fi, 20% loss in bursts", CONGESTED_WIFI);
+    /// N9, a mobile handover: N1's good link with the observer's hop out for 2 s every 10 s, from
+    /// 2 s in; what it holds leaves together at the end of each outage.
+    pub const N9: Net = Net {
+        observer_stall: Some((2000.0, 4000.0)),
+        observer_stall_every_ms: Some(10_000.0),
+        ..Net::both(
+            "N9 mobile handover, 2 s out every 10 s",
+            LinkSpec {
+                jitter_ms: 10.0,
+                ..LinkSpec::delay(40.0)
+            },
+        )
+    };
+    /// N10, everything bad at once: N7's queue, N8's losses, N9's outages and a weak sender.
+    pub const N10: Net = Net {
+        name: "N10 bufferbloat, burst loss, handovers, weak sender",
+        observer_stall: Self::N9.observer_stall,
+        observer_stall_every_ms: Self::N9.observer_stall_every_ms,
+        sender_fps: WEAK_SENDER_FPS,
+        ..Net::both(
+            "",
+            LinkSpec {
+                loss: CONGESTED_WIFI.loss,
+                burst_len: CONGESTED_WIFI.burst_len,
+                ..BUFFERBLOAT
+            },
+        )
+    };
+    /// A weak sender: N1's network, from a client that renders 10 to 20 frames a second and so
+    /// sends no more often than that.
+    pub const WEAK_SENDER: Net = Net {
+        sender_fps: WEAK_SENDER_FPS,
+        ..Net::both(
+            "weak sender 10-20 fps, N1 network",
+            LinkSpec {
+                jitter_ms: 10.0,
+                ..LinkSpec::delay(40.0)
+            },
+        )
+    };
+}
+
+/// N7's queue on each hop.
+const BUFFERBLOAT: LinkSpec = LinkSpec {
+    jitter_ms: 50.0,
+    jitter_shape: Jitter::NonReordering,
+    tail: Some(Tail {
+        share: 0.1,
+        mean_ms: 200.0,
+        max_ms: 1000.0,
+    }),
+    ..LinkSpec::delay(250.0)
+};
+
+/// N8's hop.
+const CONGESTED_WIFI: LinkSpec = LinkSpec {
+    jitter_ms: 20.0,
+    loss: 0.2,
+    burst_len: 4.0,
+    ..LinkSpec::delay(60.0)
+};
+
+/// The frame rates of a weak sender: 10 to 20 frames a second.
+const WEAK_SENDER_FPS: Option<(f64, f64)> = Some((10.0, 20.0));
+
+/// When a sender gets to send: every frame of its client, or for a weak sender
+/// ([`Net::sender_fps`]) only on the frames it renders, each one a frame time drawn between its
+/// rates after the one before. Seeded, so the same seed sends on the same frames.
+pub struct SenderFrames {
+    fps: Option<(f64, f64)>,
+    /// When the sender renders its next frame, milliseconds.
+    next_ms: f64,
+    random: u64,
+}
+
+impl SenderFrames {
+    pub fn new(fps: Option<(f64, f64)>, seed: u64) -> Self {
+        Self {
+            fps,
+            next_ms: f64::NEG_INFINITY,
+            random: seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1,
+        }
+    }
+
+    /// Whether the sender renders a frame by `now_ms` that it has not sent on yet: then it sends
+    /// what it has now. Times come in order.
+    pub fn frame(&mut self, now_ms: f64) -> bool {
+        let Some((low, high)) = self.fps else {
+            return true;
+        };
+        if now_ms < self.next_ms {
+            return false;
+        }
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        let draw = (self.random >> 11) as f64 / (1u64 << 53) as f64;
+        let fps = low + (high - low) * draw;
+        self.next_ms = now_ms + 1000.0 / fps;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -983,5 +1124,81 @@ mod tests {
         link.set_spec(LinkSpec::delay(100.0));
         link.send(1.0, Delivery::Unreliable, 1);
         assert_eq!(link.deliver(f64::INFINITY), vec![(10.0, 0), (101.0, 1)]);
+    }
+
+    /// a repeating stall holds what is sent inside each of its repeats and releases it at that
+    /// repeat's end, and leaves the sends between them alone
+    #[test]
+    fn a_repeating_stall_holds_each_repeat_apart() {
+        let spec = LinkSpec {
+            stall: Some((100.0, 300.0)),
+            stall_every_ms: Some(1000.0),
+            ..LinkSpec::delay(20.0)
+        };
+        let mut link = Link::new(spec, 2);
+        let delivered = run(&mut link, Delivery::Unreliable, 50.0, 3000.0);
+        assert_eq!(delivered.len(), 60);
+        for (at, n) in delivered {
+            let sent = n as f64 * 50.0;
+            let phase = sent % 1000.0;
+            let expected = if (100.0..300.0).contains(&phase) {
+                sent - phase + 320.0
+            } else {
+                sent + 20.0
+            };
+            assert_eq!(at, expected, "send {n}");
+        }
+    }
+
+    /// the weak sender's presets hold the network they name: N10 has N7's queue, N8's losses and
+    /// N9's outages, from a weak sender
+    #[test]
+    fn the_worst_network_combines_the_bad_ones() {
+        assert_eq!(Net::N10.pulse.one_way_ms, Net::N7.pulse.one_way_ms);
+        assert_eq!(Net::N10.pulse.tail, Net::N7.pulse.tail);
+        assert_eq!(Net::N10.pulse.loss, Net::N8.pulse.loss);
+        assert_eq!(Net::N10.observer_stall, Net::N9.observer_stall);
+        assert_eq!(
+            Net::N10.observer_stall_every_ms,
+            Net::N9.observer_stall_every_ms
+        );
+        assert_eq!(Net::N10.sender_fps, Net::WEAK_SENDER.sender_fps);
+        for net in [Net::N7, Net::N8, Net::N9, Net::N10, Net::WEAK_SENDER] {
+            assert!(!net.clean(), "{}", net.name);
+            // a non-reordering jitter within a third of its delay
+            for spec in [net.pulse, net.livekit] {
+                assert!(
+                    spec.jitter_shape == Jitter::Uniform
+                        || TRUNCATION_STD * spec.jitter_ms <= spec.one_way_ms,
+                    "{}",
+                    net.name
+                );
+            }
+        }
+    }
+
+    /// every frame sends but a weak sender's, which sends on frames 50 to 100 ms apart, the same
+    /// ones for the same seed
+    #[test]
+    fn a_weak_sender_sends_on_its_own_frames() {
+        let mut every = SenderFrames::new(None, 1);
+        assert!((0..100).all(|i| every.frame(f64::from(i) * 16.0)));
+        let sent = |seed| {
+            let mut weak = SenderFrames::new(Net::WEAK_SENDER.sender_fps, seed);
+            (0..600)
+                .map(|i| f64::from(i) * 1000.0 / 60.0)
+                .filter(|t| weak.frame(*t))
+                .collect::<Vec<f64>>()
+        };
+        let frames = sent(3);
+        assert_eq!(frames, sent(3));
+        // 10 s at 10 to 20 frames a second
+        assert!((100..=200).contains(&frames.len()), "{}", frames.len());
+        let gaps: Vec<f64> = frames.windows(2).map(|w| w[1] - w[0]).collect();
+        // a gap is the frame time drawn, rounded up to the source's next frame
+        assert!(
+            gaps.iter().all(|gap| (49.0..=117.0).contains(gap)),
+            "{gaps:?}"
+        );
     }
 }

@@ -188,14 +188,21 @@ fn point_kind(point: &Point) -> Option<&'static str> {
 }
 
 /// A state of the ghost's path: `t` (when it reached the server model, on the recording's
-/// clock), `pos` (where it plays, `offset_east` taken off as in the frames), `vel` and `kind`.
+/// clock), `pos` (where it plays, `offset_east` taken off as in the frames), `vel`, `yaw` (its
+/// heading, degrees in `[-180, 180)`) and `kind`.
 pub(super) fn point_json(point: &Point, offset_east: f32) -> Value {
     json!({
         "t": round(point.s - CLOCK_START_MS / 1000.0, 4),
         "pos": vec3(point.position - Vec3::X * offset_east),
         "vel": point.velocity.map(vec3),
+        "yaw": round(f64::from(yaw_degrees(point.yaw)), 2),
         "kind": point_kind(point),
     })
+}
+
+/// A heading in radians, as unwrapped as it comes, in degrees within `[-180, 180)`.
+fn yaw_degrees(radians: f32) -> f32 {
+    (radians.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
 }
 
 /// The ghost's playback in a frame: `mode`, `d` (the target delay, s), `tPlay` (the playhead,
@@ -407,6 +414,22 @@ impl Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a heading shows in degrees within a turn about north, however far it was unwrapped
+    #[test]
+    fn a_states_yaw_shows_in_degrees_within_a_turn() {
+        use std::f32::consts::PI;
+        for (radians, degrees) in [
+            (0.25 * PI, 45.0),
+            (1.5 * PI, -90.0),
+            (-2.25 * PI, -45.0),
+            (4.0 * PI + 0.5 * PI, 90.0),
+        ] {
+            let shown = yaw_degrees(radians);
+            assert!((shown - degrees).abs() < 1e-3, "{radians} rad: {shown}");
+            assert!((-180.0..180.0).contains(&shown), "{shown}");
+        }
+    }
 
     fn clip(name: &str, weight: f32, seek: f32, duration: f32) -> PlayingClip {
         PlayingClip {

@@ -1,7 +1,7 @@
 //! What the tester sees while the ghost plays, apart from the ghost: the camera held where it was,
-//! over any scene's camera, and the player's own avatar not drawn. Both are off until the debug
-//! panel or `/self_replica` turns them on, and change nothing else: input, movement, what is sent
-//! and the ghost stay as they are.
+//! over any scene's camera, the player's own avatar not drawn, and the ghost's trajectory drawn
+//! ([`super::gizmos`]). Each is off until the debug panel or `/self_replica` turns it on, and
+//! changes nothing else: input, movement, what is sent and the ghost stay as they are.
 
 use bevy::prelude::*;
 use common::structs::{
@@ -39,6 +39,8 @@ impl HeldCamera {
 pub(super) struct View {
     pub(super) camera: Option<HeldCamera>,
     pub(super) hide_avatar: bool,
+    /// The ghost's trajectory is drawn.
+    pub(super) gizmos: bool,
 }
 
 impl View {
@@ -46,6 +48,7 @@ impl View {
         json!({
             "freezeCamera": self.camera.is_some(),
             "hideAvatar": self.hide_avatar,
+            "gizmos": self.gizmos,
         })
     }
 }

@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use super::{new_sampler, RemoteTimeline};
 use crate::remote_timeline::{
     buffer::Point,
-    curve::{EdgeMode, PoseSampler},
+    curve::{evaluate, EdgeMode, PoseSampler, YawMode},
     delay::{DelayController, DelayMode, NeedPrior, Tier},
 };
 
@@ -80,6 +80,35 @@ impl RemoteTimeline {
             next,
             snaps: self.sampler.snaps(),
         }
+    }
+
+    /// The points of the path kept, oldest first: what the self replica's trajectory draws.
+    pub(crate) fn points(&self) -> &[Point] {
+        self.buffer.points()
+    }
+
+    /// The correction still hidden under this frame's drawn pose, metres: the pose is the path's
+    /// position plus it. `None` before the first pose.
+    pub(crate) fn correction_offset(&self) -> Option<Vec3> {
+        self.pose.map(|pose| pose.offset)
+    }
+
+    /// Where the path through the kept points is at server time `t`, before any correction, as
+    /// this avatar's playback draws it: its segments as tuned, and held at the newest point past
+    /// it when it does not extrapolate. `None` while nothing is kept.
+    pub(crate) fn path_at(&self, t: f64) -> Option<Vec3> {
+        let tuning = self.tuning.unwrap_or_default();
+        let edge = if tuning.linear {
+            EdgeMode::Straight
+        } else {
+            EdgeMode::default()
+        };
+        let points = self.buffer.points();
+        let t = match points.last() {
+            Some(last) if !tuning.extrapolation => t.min(last.s),
+            _ => t,
+        };
+        evaluate(points, t, edge, YawMode::default()).map(|pose| pose.position)
     }
 
     /// A new avatar's playback, tuned as `tuning` says, else as shipped, from its session's

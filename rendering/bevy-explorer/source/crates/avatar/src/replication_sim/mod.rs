@@ -18,11 +18,14 @@
 //! to the thresholds it should meet; a cell lists the measures the current receiver misses, each
 //! with its recorded value, so every cell runs, and a new miss, a fixed one or a listed one grown
 //! worse fails it.
+//! The tests in `bad_network` hold the very bad networks (N7 to N10 and a weak sender) to how
+//! gracefully the avatar degrades instead: no frame jump, a bounded catch-up, no hang in the air.
 //!
 //! The clip player is a stand-in ([`Crossfade`]): it hands the pose from clip to clip linearly
 //! over each selection's transition, as the avatar's animation transitions do, without loading any
 //! clip.
 
+mod bad_network;
 mod cells;
 mod current;
 mod metrics;
