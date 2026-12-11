@@ -31,7 +31,7 @@
     "ignore": "^5.2.4",
     "protobufjs": "7.6.6",
     "qrcode": "^1.5.4",
-    "typescript": "^5.0.2",
+    "typescript": "7.0.2",
     "undici": "^7.16.0",
     "@dcl/asset-packs": "3.1.0"
   },
@@ -63,14 +63,5 @@
     "build": "tsc -p tsconfig.json && rm -rf dist/locales && cp -r src/locales dist/locales && cp src/logic/*.template src/logic/runtime-script.ts dist/logic/",
     "start": "tsc -p tsconfig.json --watch && rm -rf dist/locales && cp -r src/locales dist/locales",
     "postinstall": "node scripts/postinstall.js"
-  },
-  "tsdoc": {
-    "tsdocFlavor": "AEDoc"
-  },
-  "typedoc": {
-    "entryPoint": "./src/index.ts",
-    "readmeFile": "./README.md",
-    "displayName": "SDK",
-    "tsconfig": "./tsconfig.json"
   }
 }

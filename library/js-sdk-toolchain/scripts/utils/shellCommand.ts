@@ -27,11 +27,13 @@ export function runCommand({
 }): Promise<void> {
   const standardOption = fdStandards || FileDescriptorStandardOption.SILENT
   return new Promise((resolve, reject) => {
+    // No shell: each argument reaches the program as it is, a path with a space in it too, and the command is
+    // not held to the length a shell takes (cmd.exe: 8191 characters, fewer than the component files need).
     const child = spawn(command, args, {
-      shell: true,
       cwd: workingDir,
       env: { ...process.env, NODE_ENV: '' }
     })
+    child.on('error', reject)
 
     let stdOut = ''
     let stdErr = ''

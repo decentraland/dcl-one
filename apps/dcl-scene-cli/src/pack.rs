@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub struct PackOptions {
     pub dir: PathBuf,
     pub skip_build: bool,
+    /// `--no-tsconfig-edit` ([`build::BuildOptions::no_tsconfig_edit`]).
+    pub no_tsconfig_edit: bool,
 }
 
 pub const MAX_WEARABLE_SIZE_BYTES: u64 = 2_097_152;
@@ -77,6 +79,7 @@ pub async fn pack(opts: &PackOptions) -> Result<()> {
             skip_type_check: false,
             out_root: Some(root.join(build::RELEASE_OUT)),
             quiet: false,
+            no_tsconfig_edit: opts.no_tsconfig_edit,
         })
         .await?;
     }

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { installPinnedTypescript } from './pinned-typescript.mjs'
 const directory = mkdtempSync(path.join(tmpdir(), 'dcl-environment-contract-'))
 after(() => rmSync(directory, { recursive: true, force: true }))
 const archive = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/vendor/node_modules.zip')
@@ -63,10 +64,10 @@ for (const first of ['@dcl/sdk/ecs', '@dcl/ecs', '@dcl/ecs/dist/components']) {
   })
 }
 
-test('embedded ambient declarations typecheck the public scene and component map', () => {
+test('embedded ambient declarations typecheck the public scene and component map', async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
-  const sdkRequire = createRequire(path.join(root, 'library/js-sdk-toolchain/package.json'))
-  const tsc = sdkRequire.resolve('typescript/lib/tsc.js')
+  // The compiler the CLI installs beside this SDK (typescript-release.lock).
+  const tsc = await installPinnedTypescript(directory)
   const fixture = readFileSync(path.join(root, 'apps/bevy-explorer/e2e/scenes/environment/src/index.ts'), 'utf8')
   writeFileSync(path.join(directory, 'index.ts'), fixture + `
 import { componentDefinitionByName, ColorGradient } from '@dcl/sdk/ecs'

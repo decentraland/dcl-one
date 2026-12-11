@@ -8,10 +8,11 @@ let
   manifest = builtins.fromTOML (builtins.readFile (app + /Cargo.toml));
 
   # The `key = value` lines of a release lock (abgen-release.lock,
-  # livekit-release.lock): the pins build.rs downloads and verifies in a cargo
-  # build. Here the same pins are fetched as fixed-output derivations and laid
-  # out as the cache build.rs looks in first, so the build stays offline and the
-  # binary embeds the same bytes and reports the same versions.
+  # livekit-release.lock, typescript-release.lock, basisu-release.lock): the pins
+  # build.rs downloads and verifies in a cargo build. Here the same pins are
+  # fetched as fixed-output derivations and handed to build.rs, as the cache it
+  # looks in first or as the file it is told to take, so the build stays offline
+  # and the binary embeds the same bytes and reports the same versions.
   lockOf = file: lib.listToAttrs (lib.concatMap
     (line:
       let m = builtins.match "([^#=[:space:]][^=[:space:]]*)[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*" line;
@@ -37,8 +38,8 @@ let
     '';
 
   targets = {
-    x86_64-linux = { abgen = "x86_64-unknown-linux-gnu"; livekit = "linux_amd64.tar.gz"; };
-    aarch64-linux = { abgen = "aarch64-unknown-linux-gnu"; livekit = "linux_arm64.tar.gz"; };
+    x86_64-linux = { abgen = "x86_64-unknown-linux-gnu"; livekit = "linux_amd64.tar.gz"; typescript = "linux-x64"; };
+    aarch64-linux = { abgen = "aarch64-unknown-linux-gnu"; livekit = "linux_arm64.tar.gz"; typescript = "linux-arm64"; };
   }.${stdenv.hostPlatform.system};
   abgenLock = lockOf (app + /abgen-release.lock);
   livekitLock = lockOf (app + /livekit-release.lock);
@@ -55,6 +56,29 @@ let
     key = targets.livekit;
     vars = { asset = targets.livekit; semver = lib.removePrefix "v" livekitLock.version; };
     exe = "livekit-server";
+  };
+  # typescript-release.lock: `typescript` and this platform's package, kept as
+  # the tarballs build.rs verifies, <version>/<file>-<version>.tgz.
+  typescriptLock = lockOf (app + /typescript-release.lock);
+  typescriptCache = pkgs.linkFarm "typescript-embed-cache-${typescriptLock.version}" (map
+    (package:
+      let file = baseNameOf package;
+      in {
+        name = "${typescriptLock.version}/${file}-${typescriptLock.version}.tgz";
+        path = pkgs.fetchurl {
+          url = fill { inherit package file; inherit (typescriptLock) version; } typescriptLock.url;
+          sha256 = typescriptLock.${package};
+          meta.sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+        };
+      })
+    [ "typescript" "@typescript/typescript-${targets.typescript}" ]);
+
+  # basisu-release.lock: the one wasm module, the file build.rs verifies.
+  basisuLock = lockOf (app + /basisu-release.lock);
+  basisuWasm = pkgs.fetchurl {
+    url = fill { inherit (basisuLock) version; } basisuLock.url;
+    sha256 = basisuLock."basisu_st.wasm";
+    meta.sourceProvenance = [ lib.sourceTypes.binaryBytecode ];
   };
 
   src = lib.fileset.toSource {
@@ -94,17 +118,20 @@ let
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
     ABGEN_EMBED_CACHE = "${abgenCache}";
     LIVEKIT_EMBED_CACHE = "${livekitCache}";
+    TYPESCRIPT_EMBED_CACHE = "${typescriptCache}";
+    BASISU_EMBED_WASM = "${basisuWasm}";
   };
   cargoVendorDir = craneLib.vendorCargoDeps (common // vendorGit);
   cargoArtifacts = craneLib.buildDepsOnly (common // { inherit cargoVendorDir; });
 in craneLib.buildPackage (common // {
   inherit cargoArtifacts cargoVendorDir;
   nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.makeWrapper ];
-  # Type checking and the scene host run the scene's own JavaScript in node.
-  # One already on PATH wins; this one is for a machine that has none.
+  # The scene host runs the scene's own JavaScript in node; the type check runs
+  # the compiler the binary embeds, without node. A node already on PATH wins;
+  # this one is for a machine that has none.
   postInstall = ''
     wrapProgram "$out/bin/dcl-scene-cli" --suffix PATH : ${lib.makeBinPath [ pkgs.nodejs ]}
   '';
-  passthru = { inherit cargoArtifacts cargoVendorDir abgenCache livekitCache; };
+  passthru = { inherit cargoArtifacts cargoVendorDir abgenCache livekitCache typescriptCache basisuWasm; };
   meta.mainProgram = "dcl-scene-cli";
 })

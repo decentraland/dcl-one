@@ -1,6 +1,6 @@
 [package]
 name = "dcl-scene-cli"
-version = "0.32.0"
+version = "0.33.0"
 edition = "2024"
 description = "Binary-compatible Rust replacement for @dcl/sdk-commands: bundle (rolldown, in-process), preview-serve, and deploy Decentraland SDK7 scenes"
 # Same dual terms as abgen, so embedding the converter in-process later is a

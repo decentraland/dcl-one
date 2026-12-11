@@ -19,6 +19,7 @@ interface Options {
 export const args = declareArgs({
   '--skip-build': Boolean,
   '--skip-install': Boolean,
+  '--no-tsconfig-edit': Boolean,
   '--dir': String
 })
 
@@ -29,6 +30,7 @@ export function help(options: Options) {
       -h, --help                Displays complete help
       --skip-build              Skip build and use the file defined in scene.json
       --skip-install            Skip installing dependencies
+      --no-tsconfig-edit        Leave the scene's tsconfig.json as it is (no edit for TypeScript 7)
       --dir                     Path to directory to build
 
     Example:
@@ -60,7 +62,14 @@ export async function packSmartWearable(options: Options, project: WearableProje
   }
 
   if (shouldBuild) {
-    await buildScene({ ...options, args: { '--dir': project.workingDirectory, _: [], '--production': true } }, project)
+    const noTsconfigEdit = options.args['--no-tsconfig-edit']
+    const args = {
+      '--dir': project.workingDirectory,
+      '--production': true,
+      '--no-tsconfig-edit': noTsconfigEdit,
+      _: []
+    }
+    await buildScene({ ...options, args }, project)
   }
 
   const files = await getProjectPublishableFilesWithHashes(options.components, project.workingDirectory, async ($) => $)

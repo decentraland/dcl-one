@@ -24,16 +24,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 APP = Path(__file__).resolve().parent
 ROOT = APP.parents[1]
 SOURCE = ROOT / 'rendering/bevy-explorer/source'
 RUNTIME = ROOT / 'rendering/bevy-explorer/scene-runtime'
-SDK = ROOT / 'library/js-sdk-toolchain'
-spec = importlib.util.spec_from_file_location('play_artifact', ROOT / 'tooling/play-artifact.py')
-artifact = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(artifact)
+# Whether the SDK in library/js-sdk-toolchain is installed and built from the sources on disk, and its build. It
+# loads tooling/play-artifact.py, which lists that SDK's inputs beside this build's.
+spec = importlib.util.spec_from_file_location('scene_sdk', APP / 'scene-sdk.py')
+sdk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sdk)
+artifact = sdk.artifact
 
 MANIFEST = 'scene-runtime.json'
 FILES = ('js_guest.wasm', 'tables.txt', 'library.js', 'scene_rewrite.wasm')
@@ -49,12 +50,6 @@ WASM = b'\0asm\x01\0\0\0'
 # 512 MiB: what the hosts hold a guest's memory to (crates/dcl_wasmtime, deploy/web/engine/scene_guest.js).
 # A browser refuses the interpreter guest more only past what its module declares.
 GUEST_MEMORY_PAGES = 8192
-
-
-def run(*args, cwd, env=None):
-    started = time.monotonic()
-    subprocess.run([str(arg) for arg in args], cwd=cwd, env=env, check=True)
-    print(f'{" ".join(map(str, args))}: {time.monotonic() - started:.1f}s', flush=True)
 
 
 def key(root=ROOT):
@@ -126,40 +121,26 @@ def verify(directory, inputs):
     return meta
 
 
-def sdk(env):
-    """The rewrite's library is built from this repository's SDK, with the SDK's own bundler."""
-    run('make', 'install', cwd=SDK, env=env)
-    run('make', 'build', cwd=SDK, env=env)
-
-
-def sdk_lacks():
-    """What the SDK is not, of what the library's build needs: installed (sdk-commands' bundler, in
-    that package's folder or hoisted to the SDK's) and built (the generated components)."""
-    bundler = [SDK / 'packages/@dcl/sdk-commands/node_modules/esbuild', SDK / 'node_modules/esbuild']
-    needed = {'installed': any(path.exists() for path in bundler),
-              'built': (SDK / 'packages/@dcl/ecs/src/components/generated').exists()}
-    return [why for why, there in needed.items() if not there]
-
-
 def build(output, with_sdk):
     env = {**os.environ}
-    if with_sdk and sdk_lacks():
-        sdk(env)
-    for why in sdk_lacks():
-        raise SystemExit(f'The SDK in library/js-sdk-toolchain is not {why} (make install, then make build), '
-                         'or pass --sdk to have that done')
-    run('sh', RUNTIME / 'build_js_guest.sh', '--locked', cwd=RUNTIME, env=env)
+    # The rewrite's library is built from this repository's SDK, with the SDK's own bundler.
+    if with_sdk:
+        sdk.ensure(env, root=ROOT)
+    elif why := sdk.due(env, root=ROOT):
+        raise SystemExit(f'The SDK in library/js-sdk-toolchain is not installed and built from these sources ({why}): '
+                         'pass --sdk to have that done, or run apps/bevy-explorer/scene-sdk.py')
+    sdk.run('sh', RUNTIME / 'build_js_guest.sh', '--locked', cwd=RUNTIME, env=env)
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(RUNTIME / 'built/js_guest.wasm', output / 'js_guest.wasm')
     rewrite = RUNTIME / 'scene_rewrite'
-    run('cargo', 'run', '--release', '--locked', '--', 'pack', rewrite / 'tables', output / 'tables.txt',
-        cwd=rewrite, env=env)
-    run('node', RUNTIME / 'rewrite-library/build.js', cwd=RUNTIME, env=env)
+    sdk.run('cargo', 'run', '--release', '--locked', '--', 'pack', rewrite / 'tables', output / 'tables.txt',
+            cwd=rewrite, env=env)
+    sdk.run('node', RUNTIME / 'rewrite-library/build.js', cwd=RUNTIME, env=env)
     shutil.copy2(RUNTIME / 'rewrite-library/out/library.js', output / 'library.js')
     # Built from its own folder: built from the engine's it would take the engine's wasm flags
     # (threads, a memory handed in).
-    run('cargo', 'build', '--release', '--locked', '--lib', '--target', 'wasm32-unknown-unknown',
-        cwd=rewrite, env=env)
+    sdk.run('cargo', 'build', '--release', '--locked', '--lib', '--target', 'wasm32-unknown-unknown',
+            cwd=rewrite, env=env)
     shutil.copy2(rewrite / 'target/wasm32-unknown-unknown/release/scene_rewrite.wasm', output / 'scene_rewrite.wasm')
 
 
@@ -212,7 +193,8 @@ def main():
     parser.add_argument('--require-cache', action='store_true',
                         help='fail where --cache holds no build for these inputs, instead of building')
     parser.add_argument('--sdk', action='store_true',
-                        help='install and build the SDK in library/js-sdk-toolchain where that has not been done')
+                        help='install and build the SDK in library/js-sdk-toolchain unless it is built from the '
+                             'sources on disk (scene-sdk.py); without it, a build stops where it is not')
     parser.add_argument('--native', action='store_true', help='place for a native client only')
     parser.add_argument('--web', action='store_true', help='place for the web only')
     args = parser.parse_args()

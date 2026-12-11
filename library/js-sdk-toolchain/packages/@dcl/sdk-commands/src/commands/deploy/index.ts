@@ -60,6 +60,7 @@ export const args = declareArgs({
   '--skip-validations': Boolean,
   '--skip-version-checks': Boolean,
   '--skip-build': Boolean,
+  '--no-tsconfig-edit': Boolean,
   '--https': Boolean,
   '--force-upload': Boolean,
   '--yes': Boolean,
@@ -83,6 +84,7 @@ export function help(options: Options) {
       -b, --no-browser          Do not open a new browser window
       --skip-version-checks     Skip the ECS and CLI version checks, avoid the warning message and launch anyway
       --skip-build              Skip build before deploy
+      --no-tsconfig-edit        Leave the scene's tsconfig.json as it is (no edit for TypeScript 7)
       --skip-validations        Skip permissions verifications on the client side when deploying content
       --programmatic            Enable programmatic mode - returns a promise that resolves when deployment completes
       --multi-scene             Deploy alongside existing scenes in a world (additive deploy, no deletion)
@@ -207,7 +209,16 @@ export async function main(options: Options): Promise<ProgrammaticDeployResult |
 
   if (!skipBuild) {
     await buildScene(
-      { ...options, args: { '--dir': projectRoot, '--watch': false, '--production': true, _: [] } },
+      {
+        ...options,
+        args: {
+          '--dir': projectRoot,
+          '--watch': false,
+          '--production': true,
+          '--no-tsconfig-edit': options.args['--no-tsconfig-edit'],
+          _: []
+        }
+      },
       project
     )
   }

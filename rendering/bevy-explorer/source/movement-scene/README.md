@@ -10,20 +10,23 @@ From https://github.com/robtfm/movement-scene at `72751a896fa7a624eef14720085894
 ## Build
 
 The scene installs with pnpm, like the Explorer's other JavaScript projects
-([decision](../../../../docs/adr/2026-11-13-pnpm-default-package-manager.md)):
+([decision](../../../../docs/adr/2026-11-13-pnpm-default-package-manager.md)). It is built with the
+SDK in this repository (`library/js-sdk-toolchain`), which `package.json` links, so that SDK is
+installed and built first:
 
 ```sh
+python3 ../../../../apps/bevy-explorer/scene-sdk.py
 corepack pnpm@12.21.0 install --frozen-lockfile
 corepack pnpm@12.21.0 run build
 ```
 
-`build` bundles `src/index.ts` into `bin/game.js` and type-checks it.
+`build` bundles `src/index.ts` into `bin/game.js` and type-checks it. That SDK uses the native core
+of the engine's scene container itself, so the bundle runs on it as built.
 
-The scene builds with the SDK published from the `experimental-bevy`
-branch of `decentraland/js-sdk-toolchain`, its final build (the version is in `package.json`).
-The SDK in `library/js-sdk-toolchain` does not export `AvatarMovement` or
-`AvatarMovementInfo`, and its `raycastSystem` has no `shape` or `includeWorld` option
-([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)); the scene uses all of them.
+The scene takes everything it uses from that SDK (`@dcl/sdk/ecs`): the two movement components
+(`AvatarMovement` and `AvatarMovementInfo`, which the SDK exports as `@alpha`), and the `shape` and
+`includeWorld` options of the raycast helpers
+([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)).
 
 ## Tests
 

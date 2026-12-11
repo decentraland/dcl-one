@@ -2,6 +2,7 @@ import * as fsUtils from '../../../../packages/@dcl/sdk-commands/src/logic/fs'
 import * as init from '../../../../packages/@dcl/sdk-commands/src/commands/init/index'
 import { initComponents } from '../../../../packages/@dcl/sdk-commands/src/components'
 import * as projectValidations from '../../../../packages/@dcl/sdk-commands/src/logic/project-validations'
+import * as tsconfig from '../../../../packages/@dcl/sdk-commands/src/logic/tsconfig'
 
 afterEach(() => {
   jest.clearAllMocks()
@@ -38,12 +39,18 @@ describe('init command', () => {
     jest.spyOn(components.fs, 'rename').mockImplementation()
     jest.spyOn(components.fs, 'rmdir').mockImplementation()
     const installDependenciesSpy = jest.spyOn(projectValidations, 'installDependencies').mockResolvedValue(undefined)
+    const correctTsconfigSpy = jest.spyOn(tsconfig, 'correctTsconfig').mockResolvedValue(undefined)
     await init.main({ args: { _: [], '--yes': true }, components })
 
     expect(downloadSpy).toHaveBeenCalled()
     expect(extractSpy).toHaveBeenCalled()
     expect(removeSpy).toHaveBeenCalled()
     expect(installDependenciesSpy).toHaveBeenCalled()
+    // the template's tsconfig.json is corrected once the file it extends is installed
+    expect(correctTsconfigSpy).toHaveBeenCalledTimes(1)
+    expect(correctTsconfigSpy.mock.invocationCallOrder[0]).toBeGreaterThan(
+      installDependenciesSpy.mock.invocationCallOrder[0]
+    )
   })
 
   it('main: should move files out of dirs', async () => {

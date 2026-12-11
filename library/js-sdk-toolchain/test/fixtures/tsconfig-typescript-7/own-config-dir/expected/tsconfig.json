@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2020",
+    "strict": true,
+    "paths": {
+      "@lib/*": ["${configDir}/src/lib/*"],
+      "@gen/*": ["./src/generated/*"],
+      "*": ["./src/*"]
+    }
+  },
+  "include": ["src"]
+}

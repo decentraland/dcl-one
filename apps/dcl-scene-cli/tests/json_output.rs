@@ -6,6 +6,7 @@
 #[cfg(unix)]
 mod common {
     pub mod child;
+    pub mod testgate;
     pub mod wait;
 }
 
@@ -14,6 +15,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_dcl-scene-cli");
+/// The eleven packages of node_modules.zip and this build's TypeScript
+/// platform package.
+const TOTAL: usize = match dcl_scene_cli::init::TYPESCRIPT_PLATFORM_PACKAGE {
+    Some(_) => 12,
+    None => 11,
+};
 const SCENE: &str =
     r#"{"main":"bin/index.js","runtimeVersion":"7","scene":{"parcels":["0,0"],"base":"0,0"}}"#;
 
@@ -514,7 +521,12 @@ fn init_node_modules_only_gives_the_document_of_the_full_install() {
     for package in ["@dcl/sdk", "@dcl/ecs", "typescript"] {
         assert!(installed.contains(&package), "{package}: {doc}");
     }
-    assert_eq!(installed.len(), 11, "{doc}");
+    let platform = dcl_scene_cli::init::TYPESCRIPT_PLATFORM_PACKAGE;
+    assert!(
+        platform.is_none_or(|name| installed.contains(&name)),
+        "{doc}"
+    );
+    assert_eq!(installed.len(), TOTAL, "{doc}");
     assert!(installed.is_sorted(), "{doc}");
 
     // Each package of the archive is now a kept package of `--missing-only`.
@@ -532,13 +544,13 @@ fn init_node_modules_only_gives_the_document_of_the_full_install() {
     // Another SDK in a folder that has a record: the packages are written.
     std::fs::write(modules.join("@dcl/sdk/package.json"), OWN).unwrap();
     let doc = document(&run(&args));
-    assert_eq!(doc["installed"].as_array().unwrap().len(), 11, "{doc}");
+    assert_eq!(doc["installed"].as_array().unwrap().len(), TOTAL, "{doc}");
 
     // An empty record: the document says so, and the packages are written.
     std::fs::write(modules.join(".dcl-one-archive"), "").unwrap();
     let doc = document(&run(&args));
     assert_eq!(doc["stoppedExtraction"], true, "{doc}");
-    assert_eq!(doc["installed"].as_array().unwrap().len(), 11, "{doc}");
+    assert_eq!(doc["installed"].as_array().unwrap().len(), TOTAL, "{doc}");
     assert_eq!(document(&run(&args))["stoppedExtraction"], false);
 
     // Without --json: the text line and no document.
@@ -622,7 +634,7 @@ fn init_missing_only_reports_an_entry_that_is_not_a_package_and_a_stopped_extrac
 
     let (doc, stderr) = both();
     let first = doc["installed"].clone();
-    assert_eq!(first.as_array().unwrap().len(), 11, "{doc}");
+    assert_eq!(first.as_array().unwrap().len(), TOTAL, "{doc}");
     assert_eq!(doc["kept"], serde_json::json!([]), "{doc}");
     assert_eq!(doc["stoppedExtraction"], false, "{doc}");
     assert_eq!(
@@ -1202,6 +1214,257 @@ fn rebuild_outputs(preview: &Preview, count: usize) -> Vec<String> {
             preview.stderr.text()
         )
     })
+}
+
+/// A scene from `init` whose tsconfig.json has a setting TypeScript 7
+/// removed, and that tsconfig.json: a build corrects the file.
+#[cfg(unix)]
+fn scene_to_correct(tag: &str) -> (Fixture, String) {
+    let f = scaffolded_scene(tag);
+    let file = f.0.join("tsconfig.json");
+    let options = "\"compilerOptions\": {";
+    let old = std::fs::read_to_string(&file).unwrap().replacen(
+        options,
+        &format!("{options}\n    \"downlevelIteration\": true,"),
+        1,
+    );
+    assert!(old.contains("downlevelIteration"));
+    std::fs::write(&file, &old).unwrap();
+    (f, old)
+}
+
+/// What a test of a file that cannot be written asks of the machine.
+#[cfg(unix)]
+const USER: &str = "a user that file modes stop";
+
+/// The one line of a build that changed tsconfig.json.
+#[cfg(unix)]
+const UPDATED: &str =
+    "\u{2192} tsconfig.json: updated for TypeScript 7 (removed downlevelIteration)\n";
+
+/// A build that corrects tsconfig.json says so on stderr with `--json`:
+/// stdout is empty for `build`, which has no document, and the document
+/// alone for `export-static`, which builds first.
+#[cfg(unix)]
+#[test]
+fn a_build_that_corrects_tsconfig_says_so_on_stderr_and_not_in_the_document() {
+    let (f, old) = scene_to_correct("corrects");
+    let dir = f.0.display().to_string();
+    let file = f.0.join("tsconfig.json");
+    let said = |out: &Output| {
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(stderr.contains(UPDATED), "{stderr}");
+        assert_eq!(stderr.matches("tsconfig.json").count(), 1, "{stderr}");
+        let corrected = std::fs::read_to_string(&file).unwrap();
+        assert!(!corrected.contains("downlevelIteration"), "{corrected}");
+    };
+
+    let out = run(&["build", "--dir", &dir, "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    said(&out);
+    // Nothing to correct, nothing to say.
+    let out = run(&["build", "--dir", &dir, "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+
+    std::fs::write(&file, &old).unwrap();
+    let dest = f.0.join("out").display().to_string();
+    let out = run(&[
+        "export-static",
+        "--dir",
+        &dir,
+        "--destination",
+        &dest,
+        "--json",
+    ]);
+    let doc = document(&out);
+    assert_eq!(doc["entities"].as_array().unwrap().len(), 1, "{doc}");
+    said(&out);
+}
+
+/// `--no-tsconfig-edit`: a build, an export and a build started with
+/// `DCL_NO_TSCONFIG_EDIT=1` leave the file byte for byte and say nothing of
+/// it, also when it could not be written; the type check passes on its
+/// settings as TypeScript 7 takes them. Without the flag the next build
+/// corrects the file.
+#[cfg(unix)]
+#[test]
+fn with_no_tsconfig_edit_a_build_leaves_the_file_and_says_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, old) = scene_to_correct("no-edit");
+    let dir = f.0.display().to_string();
+    let file = f.0.join("tsconfig.json");
+    let left = |out: &Output| {
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+        let mut kept: Vec<_> = std::fs::read_dir(f.0.join(".dcl-cache"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains("tsconfig"))
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["tsconfig.json"], "the configuration and no marker");
+    };
+
+    let build = ["build", "--dir", &dir, "--json", "--no-tsconfig-edit"];
+    let out = run(&build);
+    assert!(out.stdout.is_empty(), "{out:?}");
+    left(&out);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    left(&run(&build));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let dest = f.0.join("out").display().to_string();
+    let out = run(&[
+        "export-static",
+        "--dir",
+        &dir,
+        "--destination",
+        &dest,
+        "--json",
+        "--no-tsconfig-edit",
+    ]);
+    let doc = document(&out);
+    assert_eq!(doc["entities"].as_array().unwrap().len(), 1, "{doc}");
+    left(&out);
+
+    // The variable both tools read.
+    let mut by_env = Command::new(BIN);
+    by_env.args(["build", "--dir", &dir, "--json"]);
+    by_env.env("DCL_NO_TSCONFIG_EDIT", "1");
+    by_env.env("NO_COLOR", "1").env_remove("CI");
+    left(&by_env.output().unwrap());
+
+    let mut edits = Command::new(BIN);
+    edits.args(["build", "--dir", &dir, "--json"]);
+    edits.env("DCL_NO_TSCONFIG_EDIT", "0");
+    edits.env("NO_COLOR", "1").env_remove("CI");
+    let out = edits.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(UPDATED), "{stderr}");
+}
+
+/// A tsconfig.json that needs an edit and cannot be written does not stop
+/// a build, and is not spoken of: the type check passes on the settings the
+/// edit would give. With `--verbose` one line says the file was left, and
+/// why.
+#[cfg(unix)]
+#[test]
+fn a_tsconfig_that_cannot_be_written_is_said_with_verbose_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, old) = scene_to_correct("read-only");
+    let dir = f.0.display().to_string();
+    let file = f.0.join("tsconfig.json");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::File::options().write(true).open(&file).is_ok() {
+        return common::testgate::unavailable(USER, "this one writes a read-only file")
+            .unwrap_or_default();
+    }
+    for _ in 0..2 {
+        let out = run(&["build", "--dir", &dir, "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+    }
+    let out = run(&["build", "--dir", &dir, "--json", "--verbose"]);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = "! tsconfig.json: not updated for TypeScript 7, the build goes on without the edit \
+                (Permission denied)\n";
+    assert_eq!(stderr.matches("not updated").count(), 1, "{stderr}");
+    assert!(stderr.contains(line), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+    // What the scene's cache folder holds: nothing of the refusal.
+    let kept = std::fs::read_dir(f.0.join(".dcl-cache")).unwrap();
+    let mut kept: Vec<_> = kept
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    let all = [".gitignore", "tsbuildinfo", "tscheck.json", "tsconfig.json"];
+    assert_eq!(kept, all);
+}
+
+/// `start --no-tsconfig-edit`: neither the first build nor a rebuild writes
+/// the file or says a line of it.
+#[cfg(unix)]
+#[test]
+fn with_no_tsconfig_edit_a_preview_and_its_rebuilds_leave_the_file() {
+    let (f, old) = scene_to_correct("start-no-edit");
+    let root = f.0.canonicalize().unwrap();
+    let file = root.join("tsconfig.json");
+    let flags = ["--json", "--skip-type-check", "--no-tsconfig-edit"];
+    let preview = Preview::spawn(&f, &flags);
+    preview.event("ready");
+    let source = root.join("src/index.ts");
+    let code = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, format!("{code}\nexport const saved = 1\n")).unwrap();
+    rebuild_outputs(&preview, 1);
+    // The creator's own save of the file is a rebuild, and no edit either.
+    std::fs::write(&file, &old).unwrap();
+    rebuild_outputs(&preview, 2);
+
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+    let stderr = preview.stderr.text();
+    assert!(!stderr.contains("TypeScript 7"), "{stderr}");
+}
+
+/// `start --json`: the correction of tsconfig.json is one line on stderr,
+/// and stdout has the events of any preview. The creator's save of the old
+/// file starts a rebuild, which corrects it again and says so again; a
+/// rebuild of a corrected file writes nothing, so the rebuilds end.
+#[cfg(unix)]
+#[test]
+fn a_preview_that_corrects_tsconfig_says_one_line_for_each_correction() {
+    let (f, old) = scene_to_correct("start-corrects");
+    let root = f.0.canonicalize().unwrap();
+    let file = root.join("tsconfig.json");
+    let preview = Preview::spawn(&f, &["--json", "--skip-type-check"]);
+    preview.event("ready");
+    let corrected = || {
+        !std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("downlevelIteration")
+    };
+    assert!(corrected());
+    let said = || preview.stderr.text().matches(UPDATED).count();
+    assert_eq!(said(), 1, "{}", preview.stderr.text());
+
+    std::fs::write(&file, &old).unwrap();
+    let again = common::wait::until_blocking(common::wait::HANG_GUARD, || {
+        (corrected() && said() == 2).then_some(())
+    });
+    assert!(again.is_some(), "{}", preview.stderr.text());
+    let source = root.join("src/index.ts");
+    let code = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, format!("{code}\nexport const saved = 1\n")).unwrap();
+    let rebuilt = || {
+        let stdout = preview.stdout.text();
+        let events = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok());
+        let rebuilds = events.filter(|event| event["event"] == "rebuild");
+        rebuilds
+            .map(|event| event["changed"].clone())
+            .collect::<Vec<Value>>()
+    };
+    // The rebuild for the source may be the one for the CLI's own write too.
+    let saved = Value::from(source.to_str().unwrap());
+    let found = common::wait::until_blocking(common::wait::HANG_GUARD, || {
+        let mut all = rebuilt().into_iter();
+        let with_source =
+            |changed: Value| changed.as_array().is_some_and(|all| all.contains(&saved));
+        all.any(with_source).then_some(())
+    });
+    assert!(found.is_some(), "{}", preview.stdout.text());
+
+    // The creator's save, at most one rebuild for each write of the CLI's
+    // own, and the source: no rebuild answers a rebuild that wrote nothing.
+    let rebuilds = rebuilt();
+    assert!(rebuilds.len() <= 4, "{rebuilds:?}");
+    assert_eq!(said(), 2, "{}", preview.stderr.text());
+    assert!(corrected());
 }
 
 /// The built-in bundler: the `output` of `rebuild` is the `main` file of

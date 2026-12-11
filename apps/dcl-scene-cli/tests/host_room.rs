@@ -12,6 +12,7 @@
 //! `{eventType: String, timestamp: Int64}` followed by the registered schema,
 //! all little-endian with u32 length-prefixed utf8 strings.
 #![allow(clippy::unwrap_used, reason = "test support")]
+#![recursion_limit = "256"]
 
 mod common {
     pub mod testgate;
@@ -111,6 +112,7 @@ async fn build_flagged_scene() -> PathBuf {
         skip_type_check: false,
         out_root: None,
         quiet: true,
+        no_tsconfig_edit: false,
     })
     .await
     .expect("building the proof scene");

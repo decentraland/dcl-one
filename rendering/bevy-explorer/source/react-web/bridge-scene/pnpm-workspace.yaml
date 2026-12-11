@@ -1,29 +1,7 @@
+# The SDK is the one in this repository (library/js-sdk-toolchain), linked: install and build it first
+# (`python3 apps/bevy-explorer/scene-sdk.py`, from the repository root). Its own dependencies stay in its workspace.
 nodeLinker: hoisted
-packages:
-  - .
-  - ../../../../../library/hashing
-overrides:
-  '@dcl/hashing': workspace:*
-  "protobufjs": "7.6.6"
-  "minimatch@9.0.3": "9.0.7"
-  "cookie": "^0.7.2"
-  # @dcl/asset-packs lists glob for its own build scripts; no published file loads it.
-  '@dcl/asset-packs>glob': '-'
-  '@dcl/asset-packs>@types/glob': '-'
-  # extract-zip 2 has no fixed release. Creator Hub's zip-extract has the same call and makes no link.
-  # No package the pinned SDK brings lists extract-zip; the override holds for one that does.
-  extract-zip: file:../../../../../apps/creator-hub/packages/zip-extract
 minimumReleaseAge: 1440
-# The SDK preview this scene pins: `package.json` names the four packages its code and scripts
-# use, and `@dcl/sdk` brings `@dcl/js-runtime` at the same version. Drop each entry once the
-# version is a day old.
-minimumReleaseAgeExclude:
-  - '@dcl-regenesislabs/ecs@7.35.3-48123900278.commit-7f53e72'
-  - '@dcl-regenesislabs/js-runtime@7.35.3-48123900278.commit-7f53e72'
-  - '@dcl-regenesislabs/react-ecs@7.35.3-48123900278.commit-7f53e72'
-  - '@dcl-regenesislabs/sdk@7.35.3-48123900278.commit-7f53e72'
-  - '@dcl-regenesislabs/sdk-commands@7.35.3-48123900278.commit-7f53e72'
-allowBuilds:
-  '@dcl-regenesislabs/sdk-commands': false
-  esbuild: false
-  protobufjs: false
+# `react` in package.json is the SDK's own copy, the one its react-ecs and reconciler are built for. The SDK's
+# commands bundle a scene with the React they find from the scene's folder upwards, which without it is the HUD's
+# (../node_modules), a later major.

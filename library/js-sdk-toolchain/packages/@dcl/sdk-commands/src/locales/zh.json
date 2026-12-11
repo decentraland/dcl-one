@@ -64,12 +64,29 @@
       "tsconfig_required": "此场景没有必需的文件 {{tsconfig}}",
       "no_input_files": "没有要构建的输入文件：{{entrypointSource}}",
       "rebuild_failed": "无法重新构建包：{{error}}",
-      "type_checker_failed": "类型检查器退出，代码为 {{code}}。"
+      "type_checker_failed": "类型检查器退出，代码为 {{code}}。",
+      "type_checker_missing": "此系统的 TypeScript 编译器未安装：typescript 旁缺少包 {{platform}}。它是可选依赖：请在启用可选依赖的情况下重新安装依赖（不要使用 --no-optional 或 --omit=optional）。",
+      "tsconfig_setting": "{{file}}：TypeScript 7 不接受这些设置。请在 {{file}} 中修改：构建每次运行都会从该文件读取设置。",
+      "sdk_entry_missing": "已安装的 @dcl/sdk {{version}} 没有 \"{{entry}}\" 入口 (@dcl/sdk/{{entry}})：此场景是为包含该入口的 SDK 版本编写的，只能用那个版本构建。"
     },
     "code_to_composite": {
       "build_failed": "构建场景失败：{{error}}",
       "bundle_not_found": "在 {{bundlePath}} 找不到打包的场景",
       "execution_failed": "执行场景代码失败：{{error}}"
     }
+  },
+  "tsconfig": {
+    "updated": "{{file}}：已为 TypeScript 7 更新（{{changes}}）",
+    "summary": {
+      "removed": "已删除 {{name}}",
+      "removed_times": "已删除 {{name}}（{{times}} 次）",
+      "replaced": "已将 {{name}} 替换为 {{to}}",
+      "set": "{{name}} 现在是 {{to}}",
+      "changed": "{{from}} 现在是 {{to}}",
+      "added": "已添加 {{to}}",
+      "added_to": "已在 {{into}} 中添加 {{to}}"
+    },
+    "watch_stale": "{{file}}：其设置未能用于本次构建，构建继续使用原有的设置：无法读取或找不到此文件或它所继承的文件，或者无法写入设置。请修正该文件并重新保存；如果此行仍然出现，请停止此命令并重新启动。",
+    "generated": "由 @dcl/sdk-commands 在每次构建时写入，供类型检查和打包器使用：{{tsconfig}} 及其所继承文件的设置，按 TypeScript 7 的读取方式。请编辑那个文件，而不是这个文件。"
   }
 }

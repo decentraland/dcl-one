@@ -17,12 +17,12 @@
 
 **Technology Stack:**
 
-- Language: TypeScript 5.0.2
+- Language: TypeScript 7.0.2
 - Build: TypeScript compiler (tsc) + esbuild (CLI bundling) + Makefile orchestration
-- Test: Jest 29.5.0 with ts-jest; snapshot/golden-file tests for QuickJS opcode regression
-- Monorepo: npm workspaces under `packages/@dcl/`
-- Linting: ESLint with @dcl/eslint-config, Prettier, syncpack (cross-package dep version sync)
-- Docs: TypeDoc (API docs), ADR links (architecture decisions)
+- Test: Jest 30 with babel-jest (`@babel/preset-typescript`, no type check in tests); snapshot/golden-file tests for QuickJS opcode regression
+- Monorepo: pnpm workspace (`pnpm-workspace.yaml`) of `packages/@dcl/*` and `../hashing`
+- Linting: oxlint (`.oxlintrc.json`), Prettier, syncpack (cross-package dep version sync)
+- Docs: ADR links (architecture decisions)
 - React: react@18.2.0 + react-reconciler@0.29.0 (custom fiber)
 - Bundler: esbuild (sdk-commands), tsc (library packages)
 - Serialization: Custom binary schema system + Protocol Buffers 3.20.1 (RPC definitions)
@@ -70,7 +70,7 @@ All commands accept `--dir <path>` to target a project directory other than the 
 | `--skip-install` | Skip `npm install` after scaffolding |
 | `-y, --yes` | Skip the empty-directory confirmation |
 
-Downloads a ZIP from the official GitHub template, extracts it, then runs `npm install`. Produces `scene.json`, `package.json`, `tsconfig.json`, `src/index.ts`, and `bin/index.js`.
+Downloads a ZIP from the official GitHub template, extracts it, corrects its `tsconfig.json` for TypeScript 7 as `build` does, then runs `npm install`. Produces `scene.json`, `package.json`, `tsconfig.json`, `src/index.ts`, and `bin/index.js`.
 
 **`scene.json` key fields:**
 ```json
@@ -92,8 +92,9 @@ Downloads a ZIP from the official GitHub template, extracts it, then runs `npm i
 | `-w, --watch` | Watch and rebuild incrementally on file changes |
 | `-p, --production` | Minify output and emit external sourcemaps instead of inline |
 | `--skip-install` | Skip `npm install` before build |
+| `--no-tsconfig-edit` | Leave the scene's `tsconfig.json` as it is (no edit for TypeScript 7) |
 
-Uses esbuild with `platform: 'browser'`, `format: 'cjs'`, `target: 'es2020'`, and `treeShaking: true`. Bakes `DEBUG=true` (dev) or `DEBUG=false` (production) into the bundle. Runs TypeScript type-checking in a separate process (`tsc --noEmit`). Generates a virtual entry point that imports the scene's `src/index.ts`, SDK composites, and the `main()` startup system. Output path is taken from `scene.json`'s `main` field.
+Uses esbuild with `platform: 'browser'`, `format: 'cjs'`, `target: 'es2020'`, and `treeShaking: true`. Bakes `DEBUG=true` (dev) or `DEBUG=false` (production) into the bundle. Runs TypeScript type-checking in a separate process (`tsc --noEmit`) with the package's own TypeScript 7.0.2, never the scene's. Before it bundles, on `build`, `start` (and each watch rebuild), `deploy`, `pack-smart-wearable` and `code-to-composite`, it edits the scene's own `tsconfig.json` to what TypeScript 7 accepts (`src/logic/tsconfig.ts`, `correctTsconfig`): it deletes `baseUrl`, `downlevelIteration` and `suppressExcessPropertyErrors`, starts each `paths` target with `./`, always writes the `"*"` `paths` entry for the folder `baseUrl` named (a `"*"` the file has is kept; the sources are not read), and changes `moduleResolution` `node`, `node10` or `classic` to `bundler` when `module` is an ES one. A setting given twice is deleted as many times, in one pass. It keeps comments and formatting, writes through a temporary file and a rename (not when the file changed since it was read), prints one line that says the file changed, and writes nothing when the file needs no edit. What a file the scene extends sets is not edited and prints nothing: the type checker and the bundler then read the effective configuration the build writes to `.dcl-cache/sdk-commands/tsconfig.json` (`effectiveTsconfig`; the folder has its own `.gitignore`), without the settings TypeScript 7 rejects. None of these settings stops a build: a file that cannot be written, or that is not the scene's own, is left as it is and the build goes on. A setting the tool does not handle (`target: es5`, `outFile`, `charset`) is the compiler's to report: its lines name the scene's `tsconfig.json` in the place of the written file, without a line and column (`settingDiagnostic` and `typeCheckerOutput` in `src/logic/bundle.ts`), and one line says to change the settings there. `--no-tsconfig-edit` on those five commands, or `DCL_NO_TSCONFIG_EDIT=1` in the environment (`dcl-scene-cli` sets it for a scene's build script), skips the edit and its line, and the build reads the same effective configuration. The build never creates `node_modules`. An `extends` value is found by path or as a package in `node_modules` (file, `tsconfig` of `package.json`, `tsconfig.json`); one that needs a package's `exports` or `imports`, a chain file over 1 MiB or one with a value of the wrong shape leaves the scene's file to the compiler. The compiler is the native binary of the `@typescript/typescript-<platform>-<arch>` optional dependency, taken only from the `node_modules` tree that holds `typescript` (`typeCheckerCommand`); without it the build fails and names the package. The cases are the shared fixtures in `test/fixtures/tsconfig-typescript-7/`. Generates a virtual entry point that imports the scene's `src/index.ts`, SDK composites, and the `main()` startup system. Output path is taken from `scene.json`'s `main` field.
 
 **esbuild module aliases:**
 - `react` → scene's `node_modules` → SDK's `react` (forces single instance)
@@ -324,7 +325,7 @@ js-sdk-toolchain/
 ├── docs/                        # Architecture notes and ADR summaries
 ├── scripts/                     # Build scripts, code generation, RPC proto compilation
 ├── Makefile                     # Build orchestration (install / build / test / lint)
-└── package.json                 # npm workspaces root
+└── package.json                 # workspace root (pnpm-workspace.yaml lists the packages)
 ```
 
 **Configuration:**
@@ -336,15 +337,15 @@ The monorepo is built and tested via `make`:
 | `make install` | Build the protocol and hashing packages, `pnpm install` from the frozen lockfile + install protobuf binary |
 | `make build` | Full build: tsc all packages, generate types from protocol buffers, run build spec |
 | `make test` | Jest test suite including snapshot/golden tests |
-| `make lint-fix` | ESLint + Prettier auto-fix |
+| `make lint-fix` | oxlint + Prettier auto-fix |
 | `make sync-deps` | Synchronize dependency versions across packages with syncpack |
 | `make update-snapshots` | Regenerate QuickJS opcode golden files |
 
-Internal workspace packages reference each other via `file:../` paths during development, replaced with pinned semver ranges on publish.
+Internal workspace packages reference each other as `workspace:*` during development, replaced with pinned semver ranges on publish.
 
 **Testing:**
 
-- **Unit tests**: Jest with ts-jest; coverage thresholds at 100% for `@dcl/ecs` branches/functions/lines
+- **Unit tests**: Jest with babel-jest; coverage thresholds at 100% for `@dcl/ecs` branches/functions/lines
 - **Snapshot tests** (`test/snapshots.spec.ts`): Compile scene fixtures to QuickJS opcodes and compare against golden files to detect unintended runtime regressions
 - **Build integration tests** (`test/build-ecs/`): Run full `sdk-commands build` against scene fixtures (simple-scene, ecs7-scene, smart-wearable, etc.) and assert output artifacts
-- **CI**: GitHub Actions — lint → docs → test (jest + codecov) → publish (npm to S3 + GitHub release)
+- **CI**: GitHub Actions (`.github/workflows/sdk.yml`) — lint → build → test (jest) → pack; `sdk-release.yml` publishes to npm and creates the GitHub release

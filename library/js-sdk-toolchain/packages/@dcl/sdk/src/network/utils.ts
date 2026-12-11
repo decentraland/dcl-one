@@ -1,3 +1,6 @@
+// the declarations of this file name types of the ~system modules, which @dcl/js-runtime declares: a scene that
+// does not list it in "types" gets it with this line, which the compiler keeps in the .d.ts file
+/// <reference types="@dcl/js-runtime" preserve="true" />
 import { EngineInfo as _EngineInfo, NetworkEntity as _NetworkEntity } from '@dcl/ecs'
 import { componentNumberFromName } from '@dcl/ecs/dist/components/component-number'
 

@@ -631,6 +631,8 @@ pub struct BuiltinWatchSession {
     typecheck: build::BackgroundCheck,
     type_checking: bool,
     built_in: bool,
+    /// `--no-tsconfig-edit` ([`BuildOptions::no_tsconfig_edit`]).
+    no_tsconfig_edit: bool,
 }
 
 impl BuiltinWatchSession {
@@ -730,6 +732,7 @@ impl BuiltinWatchSession {
             typecheck: build::BackgroundCheck::default(),
             type_checking: !opts.skip_type_check,
             built_in: opts.built_in,
+            no_tsconfig_edit: opts.no_tsconfig_edit,
         };
         if session.type_checking && initial_build {
             session.typecheck.restart(session.project.clone());
@@ -807,6 +810,7 @@ impl BuiltinWatchSession {
                     skip_type_check: !self.type_checking,
                     out_root: None,
                     quiet: false,
+                    no_tsconfig_edit: self.no_tsconfig_edit,
                 };
                 let mut steps = ux::Steps::silent();
                 let started = Instant::now();
@@ -847,6 +851,12 @@ impl BuiltinWatchSession {
                         continue;
                     }
                 };
+                // A tsconfig.json the creator saved while the preview runs: the
+                // bundler reads the configuration the type check gets.
+                let edit = !self.no_tsconfig_edit;
+                let config = crate::tsconfig::prepare_and_say(&self.project.root, edit).config;
+                self.split.sdk_opts.tsconfig.clone_from(&config);
+                self.es_opts.tsconfig = config;
                 self.follow_mp_flag(&paths);
                 let regen = match regenerate_composites(
                     &self.project,
@@ -1436,6 +1446,7 @@ mod tests {
         assert!(!under_root("bin/scene.js"));
         assert!(!under_root("node_modules/foo/bar.js"));
         assert!(!under_root(".dcl-one/all-composites.js"));
+        assert!(!under_root(".dcl-cache/tsconfig.json"));
         assert!(!under_root(".git/hooks/pre-commit.ts"));
         assert!(!under_root(".cursor/mcp.json"));
         assert!(!under_root(".dcl-optimized-assets/out/b64-x/mac/model.glb"));
@@ -1696,6 +1707,7 @@ mod tests {
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         };
         let mut steps = super::ux::Steps::silent();
         let session = super::BuiltinWatchSession::create(project.clone(), &opts, false, &mut steps)
@@ -1758,6 +1770,7 @@ mod tests {
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         };
         let mut steps = super::ux::Steps::silent();
         let mut session =

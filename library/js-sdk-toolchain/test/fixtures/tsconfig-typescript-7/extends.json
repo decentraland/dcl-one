@@ -1,0 +1,437 @@
+[
+  {
+    "name": "a path from the folder of the file",
+    "extends": "./configs/base.json",
+    "files": {
+      "configs/base.json": null
+    },
+    "resolves": "configs/base.json"
+  },
+  {
+    "name": "a path without .json",
+    "extends": "./base",
+    "files": {
+      "base.json": null
+    },
+    "resolves": "base.json"
+  },
+  {
+    "name": "a path that is a file as it is, before the one with .json",
+    "extends": "./base",
+    "files": {
+      "base": null,
+      "base.json": null
+    },
+    "resolves": "base"
+  },
+  {
+    "name": "a path with .json is not given another .json",
+    "extends": "./base.json",
+    "files": {
+      "base.json.json": null
+    },
+    "resolves": null
+  },
+  {
+    "name": "a path to a folder is not its tsconfig.json",
+    "extends": "./dir",
+    "files": {
+      "dir/tsconfig.json": null
+    },
+    "resolves": null
+  },
+  {
+    "name": "a package name: its tsconfig.json",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/tsconfig.json"
+  },
+  {
+    "name": "a package name: no package.json is needed",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/tsconfig.json"
+  },
+  {
+    "name": "a package name: the tsconfig of its package.json",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "tsconfig": "./configs/base.json"
+      },
+      "node_modules/pkg/tsconfig.json": null,
+      "node_modules/pkg/configs/base.json": null
+    },
+    "resolves": "node_modules/pkg/configs/base.json"
+  },
+  {
+    "name": "a package name: tsconfig.json when the tsconfig of package.json names no file",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "tsconfig": "./missing.json"
+      },
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/tsconfig.json"
+  },
+  {
+    "name": "a package name: the tsconfig of package.json with .json added, before a folder",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "tsconfig": "./configs"
+      },
+      "node_modules/pkg/configs.json": null,
+      "node_modules/pkg/configs/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/configs.json"
+  },
+  {
+    "name": "a package name: the tsconfig of package.json as a folder",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "tsconfig": "./configs"
+      },
+      "node_modules/pkg/configs/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/configs/tsconfig.json"
+  },
+  {
+    "name": "a package name: main is not read",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "main": "./m.json"
+      },
+      "node_modules/pkg/m.json": null
+    },
+    "resolves": null
+  },
+  {
+    "name": "a package name: a file of that name with .json, before the folder",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg.json": null,
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg.json"
+  },
+  {
+    "name": "a package name: the node_modules of a folder above",
+    "extends": "pkg",
+    "from": "scenes/one/tsconfig.json",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/tsconfig.json"
+  },
+  {
+    "name": "a scoped package and a file of it",
+    "extends": "@scope/pkg/x",
+    "files": {
+      "node_modules/@scope/pkg/package.json": {
+        "name": "@scope/pkg"
+      },
+      "node_modules/@scope/pkg/x.json": null
+    },
+    "resolves": "node_modules/@scope/pkg/x.json"
+  },
+  {
+    "name": "a file of a package",
+    "extends": "pkg/base.json",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/base.json": null
+    },
+    "resolves": "node_modules/pkg/base.json"
+  },
+  {
+    "name": "a file of a package without .json",
+    "extends": "pkg/base",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/base.json": null
+    },
+    "resolves": "node_modules/pkg/base.json"
+  },
+  {
+    "name": "a file of a package without .json is not the file as it is",
+    "extends": "pkg/base",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/base": null
+    },
+    "resolves": null
+  },
+  {
+    "name": "a file of a package: .json in the place of .js",
+    "extends": "pkg/base.js",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/base.json": null,
+      "node_modules/pkg/base.js.json": null
+    },
+    "resolves": "node_modules/pkg/base.json"
+  },
+  {
+    "name": "a file of a package: .json after another extension",
+    "extends": "pkg/tsconfig.ecs7",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/tsconfig.ecs7.json": null
+    },
+    "resolves": "node_modules/pkg/tsconfig.ecs7.json"
+  },
+  {
+    "name": "a folder of a package: its tsconfig.json",
+    "extends": "pkg/sub",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/sub/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/sub/tsconfig.json"
+  },
+  {
+    "name": "a folder of a package: not the tsconfig of the package's package.json",
+    "extends": "pkg/sub",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "tsconfig": "./root.json"
+      },
+      "node_modules/pkg/root.json": null,
+      "node_modules/pkg/sub/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/sub/tsconfig.json"
+  },
+  {
+    "name": "a folder of a package: the tsconfig of its own package.json",
+    "extends": "pkg/sub",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "node_modules/pkg/sub/package.json": {
+        "tsconfig": "./x.json"
+      },
+      "node_modules/pkg/sub/x.json": null,
+      "node_modules/pkg/sub/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/sub/x.json"
+  },
+  {
+    "name": "exports: a package that has them is the compiler's to read",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "exports": {
+          ".": "./configs/x.json"
+        }
+      },
+      "node_modules/pkg/configs/x.json": null,
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": null,
+    "compiler": "node_modules/pkg/configs/x.json"
+  },
+  {
+    "name": "exports: so is a file of that package, also one a file of that name is beside",
+    "extends": "pkg/strict",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "exports": {
+          "./strict": "./configs/strict.json"
+        }
+      },
+      "node_modules/pkg/configs/strict.json": null,
+      "node_modules/pkg/strict.json": null
+    },
+    "resolves": null,
+    "compiler": "node_modules/pkg/configs/strict.json"
+  },
+  {
+    "name": "exports: a member with no value is one too",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "exports": null
+      },
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": null,
+    "compiler": "node_modules/pkg/tsconfig.json"
+  },
+  {
+    "name": "exports: a package that has them ends the search, with the one of a folder above left to the compiler",
+    "extends": "pkg",
+    "from": "a/b/tsconfig.json",
+    "files": {
+      "a/node_modules/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0",
+        "exports": {
+          ".": "./index.js"
+        }
+      },
+      "a/node_modules/pkg/tsconfig.json": null,
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": null,
+    "compiler": "node_modules/pkg/tsconfig.json"
+  },
+  {
+    "name": "the name of the package the file is in, with exports, is the compiler's to read",
+    "extends": "me/base.json",
+    "files": {
+      "package.json": {
+        "name": "me",
+        "exports": {
+          "./base.json": "./configs/self.json"
+        }
+      },
+      "configs/self.json": null,
+      "node_modules/me/base.json": null
+    },
+    "resolves": null,
+    "compiler": "configs/self.json"
+  },
+  {
+    "name": "the name of the package the file is in, with exports that do not have the value, too",
+    "extends": "me/base.json",
+    "files": {
+      "package.json": {
+        "name": "me",
+        "exports": {
+          "./other.json": "./o.json"
+        }
+      },
+      "node_modules/me/base.json": null
+    },
+    "resolves": null,
+    "compiler": "node_modules/me/base.json"
+  },
+  {
+    "name": "the name of the package the file is in, without exports, is a package like any other",
+    "extends": "me/base.json",
+    "files": {
+      "package.json": {
+        "name": "me"
+      },
+      "node_modules/me/base.json": null
+    },
+    "resolves": "node_modules/me/base.json"
+  },
+  {
+    "name": "a # name is the compiler's to read",
+    "extends": "#base",
+    "files": {
+      "package.json": {
+        "name": "me",
+        "imports": {
+          "#base": "./configs/imp.json"
+        }
+      },
+      "configs/imp.json": null
+    },
+    "resolves": null,
+    "compiler": "configs/imp.json"
+  },
+  {
+    "name": "a # name is no package either",
+    "extends": "#x",
+    "files": {
+      "package.json": {
+        "name": "me"
+      },
+      "node_modules/#x/tsconfig.json": null
+    },
+    "resolves": null,
+    "compiler": "node_modules/#x/tsconfig.json"
+  },
+  {
+    "name": "a package that is a link: the file where it really is",
+    "extends": "pkg/base.json",
+    "files": {
+      "store/pkg/package.json": {
+        "name": "pkg",
+        "version": "1.0.0"
+      },
+      "store/pkg/base.json": null
+    },
+    "links": {
+      "node_modules/pkg": "../store/pkg"
+    },
+    "resolves": "store/pkg/base.json"
+  },
+  {
+    "name": "a package.json that does not read is no package.json",
+    "extends": "pkg",
+    "files": {
+      "node_modules/pkg/package.json": "not json",
+      "node_modules/pkg/tsconfig.json": null
+    },
+    "resolves": "node_modules/pkg/tsconfig.json"
+  },
+  {
+    "name": "a name with a colon is no package",
+    "extends": "x:y",
+    "files": {
+      "node_modules/x:y/tsconfig.json": null
+    },
+    "resolves": null
+  }
+]

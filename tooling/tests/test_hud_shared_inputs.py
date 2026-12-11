@@ -140,13 +140,24 @@ class CheckedGraphTests(unittest.TestCase):
                      'assets/movement-scene/MovementScene/about', *MOVEMENT_SCENE_INPUTS):
             self.write(str(source.relative_to(self.root) / name), 'built fixture')
         (source / 'crates/system_api_types').mkdir(parents=True, exist_ok=True)
+        # The SDK both scenes are bundled with: the recipe takes the answer of this script (its exit code).
+        self.write('apps/bevy-explorer/scene-sdk.py', 'import os, pathlib, sys\n'
+                   'pathlib.Path(os.environ["NATIVE_CALLS"] + "-sdk").write_text("\\n".join(sys.argv[1:]))\n'
+                   'sys.exit(int(os.environ.get("SCENE_SDK_ANSWER", "0")))\n')
         stamp = source / 'target/.bundle-native-stamp'
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.touch()
         os.utime(stamp, (time.time() + 30, time.time() + 30))
-        recipe = (Path(__file__).parents[2] / 'rendering/bevy-explorer/source/justfile').read_text()
-        recipe = recipe.split('_bundle-native-if-stale:\n', 1)[1].split('\n# build + run', 1)[0]
+        justfile = (Path(__file__).parents[2] / 'rendering/bevy-explorer/source/justfile').read_text()
+        recipe = justfile.split('_bundle-native-if-stale:\n', 1)[1].split('\n# build + run', 1)[0]
         recipe = '\n'.join(line[4:] for line in recipe.splitlines())
+        # {{python}} is the justfile's one variable for the Python to run: the answer of its command, as just
+        # evaluates a backtick
+        probe = justfile.split('\npython := `', 1)[1].split('`\n', 1)[0]
+        python = subprocess.run(['sh', '-c', probe], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertIn(python, ('python3', 'python'))
+        recipe = recipe.replace('{{python}}', python)
+        self.assertNotIn('{{', recipe)
         recipe = recipe.replace('../../../tooling/hud_shared_inputs.py', shlex.quote(str(Path(__file__).parents[1] / 'hud_shared_inputs.py')))
         env = {**os.environ, 'PATH': str(tools) + os.pathsep + os.environ['PATH'], 'NATIVE_CALLS': str(calls)}
         return source, calls, tools, recipe, env
@@ -178,6 +189,20 @@ class CheckedGraphTests(unittest.TestCase):
                 result = run()
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertFalse(calls.exists())
+
+    def test_native_bundle_follows_the_sdk_the_scenes_are_built_with(self):
+        source, calls, tools, recipe, env = self.native_recipe()
+        run = lambda **answer: subprocess.run(['sh', '-c', recipe], cwd=source, env={**env, **answer}, capture_output=True, text=True)
+        self.assertEqual(run().returncode, 0)
+        self.assertFalse(calls.exists())
+        # it is asked whether the SDK is built from the sources on disk, and before the last bundle
+        self.assertEqual(Path(str(calls) + '-sdk').read_text().splitlines(), ['check', '--newer-than', 'target/.bundle-native-stamp'])
+        # any other answer bundles: 1 where it is not, another code where the question itself failed
+        for answer in ('1', '2'):
+            with self.subTest(answer=answer):
+                self.assertEqual(run(SCENE_SDK_ANSWER=answer).returncode, 0)
+                self.assertEqual(calls.read_text().strip(), 'bundle-native')
+                calls.unlink()
 
     def test_native_movement_scene_edit_deletion_or_missing_export_rebuilds(self):
         source, calls, tools, recipe, env = self.native_recipe()
@@ -226,8 +251,8 @@ class CheckedGraphTests(unittest.TestCase):
         os.utime(source / 'movement-scene/assets', (time.time() - 60, time.time() - 60))
         self.assertEqual(rebuilt(), (0, 'bundle-native'))
 
-    def test_native_bundle_fails_when_the_movement_scene_has_lfs_pointers(self):
-        # A pointer fails the scene's export and with it the bundle, as the shared UI's pointers do.
+    def movement_export(self):
+        """(source, run): the movement scene's export line of `just bundle-native`, on a scene with a stand-in SDK."""
         source, calls, tools, recipe, env = self.native_recipe()
         tree = Path(__file__).parents[2] / 'rendering/bevy-explorer/source'
         shutil.copy(tree / 'scripts/scene-export.mjs', source / 'scripts/scene-export.mjs')
@@ -248,6 +273,11 @@ class CheckedGraphTests(unittest.TestCase):
         export = export.replace('{{pnpm}}', shlex.quote(str(pnpm)))
         run = lambda: subprocess.run(['sh', '-c', export], cwd=source, capture_output=True, text=True,
                                      env={**env, 'SDK_CALLS': str(self.root / 'sdk-calls')})
+        return source, run
+
+    def test_native_bundle_fails_when_the_movement_scene_has_lfs_pointers(self):
+        # A pointer fails the scene's export and with it the bundle, as the shared UI's pointers do.
+        source, run = self.movement_export()
         about = source / 'assets/movement-scene/MovementScene/about'
         clip = str(source.relative_to(self.root) / 'movement-scene/assets/clip.glb')
         self.write(clip, 'version https://git-lfs.github.com/spec/v1\noid sha256:' + 'a' * 64 + '\nsize 1\n')
@@ -257,6 +287,32 @@ class CheckedGraphTests(unittest.TestCase):
         self.assertFalse(about.exists())
         # the same bundle with the files pulled exports the scene
         self.write(clip, 'pulled clip')
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(about.is_file())
+
+    def test_a_scene_is_exported_only_with_the_react_its_react_ecs_loads(self):
+        # sdk-commands bundles a scene with the React found from the scene's folder upwards: the export stops
+        # where that is another copy than the one the scene's @dcl/react-ecs loads.
+        source, run = self.movement_export()
+        about = source / 'assets/movement-scene/MovementScene/about'
+        modules = source.relative_to(self.root) / 'movement-scene/node_modules'
+
+        def package(folder, version):
+            self.write(str(folder / 'package.json'), json.dumps({'version': version, 'main': 'index.js'}))
+            self.write(str(folder / 'index.js'), '')
+        package(modules / '@dcl/react-ecs', '7.0.0')
+        package(modules / '@dcl/react-ecs/node_modules/react', '18.3.1')
+        # a React above the scene, as the HUD's is above the bridge scene
+        package(source.relative_to(self.root) / 'node_modules/react', '19.2.8')
+        about.unlink()
+        result = run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('its @dcl/react-ecs loads', result.stderr)
+        self.assertFalse(about.exists())
+        self.assertFalse((self.root / 'sdk-calls').exists())
+        # the scene names the one its react-ecs loads
+        (self.root / modules / 'react').symlink_to('@dcl/react-ecs/node_modules/react')
         result = run()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(about.is_file())
@@ -982,6 +1038,55 @@ class SceneExportTests(unittest.TestCase):
                                      **env)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertFalse(target.exists())
+
+    def react(self, scene, own):
+        """A scene that links @dcl/react-ecs with the React that package loads (`own`: named by the scene too,
+        or left to the React of a folder above, as the HUD's is above the bridge scene)."""
+        folder = self.source / scene
+        packages = self.source / 'sdk'
+        for name in ('react-ecs', 'react', 'hud-react'):
+            (packages / name).mkdir(parents=True, exist_ok=True)
+            (packages / name / 'package.json').write_text(json.dumps({'name': name, 'main': 'index.js'}))
+            (packages / name / 'index.js').write_text('')
+        (packages / 'react-ecs/node_modules').mkdir(exist_ok=True)
+        os.symlink(packages / 'react', packages / 'react-ecs/node_modules/react')
+        os.symlink(packages / 'react-ecs', folder / 'node_modules/@dcl/react-ecs')
+        (self.source / 'react-web/node_modules').mkdir(parents=True, exist_ok=True)
+        os.symlink(packages / 'hud-react', self.source / 'react-web/node_modules/react')
+        if own:
+            os.symlink(packages / 'react', folder / 'node_modules/react')
+
+    def test_a_scene_that_would_be_bundled_with_another_react_is_neither_exported_nor_passed_for_a_preview(self):
+        scene = 'react-web/bridge-scene'
+        self.react(scene, own=False)
+        export = ('.', 'BevyExplorerUI', '../../deploy/web/bridge-scene/static')
+        earlier = self.source / 'deploy/web/bridge-scene/static/BevyExplorerUI/about'
+        earlier.parent.mkdir(parents=True)
+        earlier.write_text('{}')
+        # the check a live preview asks for: it says why, and touches nothing
+        check = self.export(scene, '.', '--checkReact')
+        self.assertEqual(check.returncode, 1, check.stderr)
+        self.assertIn(f'would be bundled with the React at {self.source / "sdk/hud-react/index.js"}', check.stderr)
+        self.assertIn(f'its @dcl/react-ecs loads {self.source / "sdk/react/index.js"}', check.stderr)
+        self.assertTrue(earlier.is_file())
+        self.assertEqual(self.sdk_calls(), [])
+        # an export stops the same way, and leaves no earlier export
+        result = self.export(scene, *export)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('would be bundled with the React at', result.stderr)
+        self.assertEqual(self.sdk_calls(), [])
+        self.assertFalse(earlier.exists())
+        # with the React its @dcl/react-ecs loads named by the scene, both pass
+        os.symlink(self.source / 'sdk/react', self.source / scene / 'node_modules/react')
+        check = self.export(scene, '.', '--checkReact')
+        self.assertEqual((check.returncode, check.stdout, check.stderr), (0, '', ''))
+        self.assertEqual(self.sdk_calls(), [])
+        self.assertEqual(self.export(scene, *export).returncode, 0)
+        # a scene without @dcl/react-ecs has nothing to compare
+        check = self.export('movement-scene', '.', '--checkReact')
+        self.assertEqual(check.returncode, 0, check.stderr)
+        # the check takes the scene and nothing else
+        self.assertEqual(self.export(scene, '.', 'BevyExplorerUI', '--checkReact').returncode, 2)
 
 
 if __name__ == '__main__':

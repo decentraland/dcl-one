@@ -23,6 +23,11 @@ pub struct BuildOptions {
     /// No progress narration (a page-driven publish tells its own story);
     /// errors and warnings still print.
     pub quiet: bool,
+    /// `--no-tsconfig-edit`: the scene's own tsconfig.json is never written
+    /// nor spoken of ([`crate::tsconfig::prepare_and_say`]); the type check
+    /// and the bundler get its settings as TypeScript 7 takes them all the
+    /// same.
+    pub no_tsconfig_edit: bool,
 }
 
 /// What a build is for, beside its [`BuildOptions`].
@@ -75,6 +80,7 @@ pub fn member_options(opts: &BuildOptions, project: &Project) -> BuildOptions {
             .as_ref()
             .map(|_| project.root.join(RELEASE_OUT)),
         quiet: opts.quiet,
+        no_tsconfig_edit: opts.no_tsconfig_edit,
     }
 }
 
@@ -103,7 +109,10 @@ pub struct Staged {
 pub fn stage(project: &Project, opts: &BuildOptions, art_root: &Path) -> Result<Staged> {
     crate::init::restore_missing_node_modules(&project.root)?;
     let main = project.main_output()?;
-    let tsconfig = project.tsconfig()?;
+    project.tsconfig()?;
+    // Before the bundler and the type check read it: the bundler resolves
+    // with the configuration the type check gets.
+    let tsconfig = crate::tsconfig::prepare_and_say(&project.root, !opts.no_tsconfig_edit).config;
     let paths = split::ChunkPaths::of(&main);
     let generated = entrypoint::generate(project, opts.ignore_composite, opts.custom_entry_point)?;
     split::write_generated(project, &generated.dir, generated.has_scripts)?;
@@ -257,17 +266,26 @@ pub async fn build_as(opts: &BuildOptions, mode: BuildMode) -> Result<Built> {
         false => crate::entity_names::write(&project.root, &entity_names),
     };
 
+    struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            if let Some(handle) = &self.0 {
+                handle.abort();
+            }
+        }
+    }
+
     let checking = match opts.skip_type_check {
         true => None,
         false => {
             let project = project.clone();
-            Some(tokio::spawn(async move {
+            Some(AbortOnDrop(Some(tokio::spawn(async move {
                 let started = Instant::now();
                 (
                     type_check_mode(&project, Reloaded::No, emit_declaration).await,
                     started.elapsed(),
                 )
-            }))
+            }))))
         }
     };
 
@@ -317,8 +335,12 @@ pub async fn build_as(opts: &BuildOptions, mode: BuildMode) -> Result<Built> {
                 ux::note("type check skipped (--skip-type-check)");
             }
         }
-        Some(handle) => {
+        Some(mut guard) => {
             let progress = (!opts.quiet).then(|| ux::Slow::start("type checking"));
+            let handle = guard.0.take();
+            let Some(handle) = handle else {
+                unreachable!("checking handle taken only once");
+            };
             let (checked, took) = handle.await.map_err(|e| match e.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
                 Err(e) => anyhow::anyhow!("type check task: {e}"),
@@ -371,7 +393,8 @@ pub async fn build_single(
     emit_declaration: bool,
 ) -> Result<Vec<PathBuf>> {
     let project = Project::load(&opts.dir)?;
-    let tsconfig = project.tsconfig()?;
+    project.tsconfig()?;
+    let tsconfig = crate::tsconfig::prepare_and_say(&project.root, !opts.no_tsconfig_edit).config;
     let entries = single_entrypoints(&project.root, pattern)?;
     if entries.is_empty() {
         return Err(UserError::new(
@@ -648,14 +671,11 @@ pub fn install_smart_chunk(
 
 /// A type check that runs beside the watch loop rather than in front of it, so
 /// a save reloads immediately. Only the newest edit matters, so starting one
-/// aborts any still waiting. The checks go to one long-lived tsc
-/// ([`crate::check_server`]), which lives as long as this does; where that
-/// cannot serve, each check spawns tsc with `kill_on_drop`, so the abort
-/// reaches the process rather than orphaning it.
+/// aborts any still waiting. Each check spawns tsc with `kill_on_drop`, so the
+/// abort reaches the process rather than orphaning it.
 #[derive(Default)]
 pub struct BackgroundCheck {
     running: Option<tokio::task::JoinHandle<()>>,
-    checker: crate::check_server::Checker,
     /// Did the last COMPLETED check report errors? An aborted one proves
     /// nothing about the newer edit, so only a completed one writes it.
     failing: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -665,11 +685,10 @@ impl BackgroundCheck {
     pub fn restart(&mut self, project: Project) {
         self.abort();
         let failing = self.failing.clone();
-        let checker = self.checker.clone();
         self.running = Some(tokio::spawn(async move {
             use std::sync::atomic::Ordering;
             let started = Instant::now();
-            match type_check_with(&project, Reloaded::Yes, false, Some(&checker)).await {
+            match type_check(&project, Reloaded::Yes).await {
                 Ok(_) => {
                     let was_failing = failing.swap(false, Ordering::Relaxed);
                     ux::resolve(ux::Topic::Types);
@@ -703,13 +722,23 @@ impl Drop for BackgroundCheck {
 
 /// Under a watcher the errors land a second AFTER the reload they describe,
 /// which reads as "my edit was rejected" — so say outright that it was not.
-fn fix_step(reloaded: Reloaded) -> &'static str {
-    match reloaded {
-        Reloaded::Yes => {
-            "fix the type errors above (changes DID take effect \u{2014} the scene already reloaded)"
-        }
-        Reloaded::No => "fix the type errors above",
+const RELOADED: &str = " (changes DID take effect \u{2014} the scene already reloaded)";
+
+/// The steps of a failed check, in order. `config` is one step per rejected
+/// tsconfig setting ([`crate::typescript::config_steps`]) and one for the
+/// other errors placed at the scene's tsconfig.json
+/// ([`crate::typescript::other_config_step`]). A report of rejected settings
+/// alone (`config_only`) has no type error in it, so those steps lead and no
+/// step speaks of type errors.
+fn failure_steps(reloaded: Reloaded, config: Vec<String>, config_only: bool) -> Vec<String> {
+    let mut steps = match config_only && !config.is_empty() {
+        true => config,
+        false => [vec!["fix the type errors above".to_string()], config].concat(),
+    };
+    if reloaded == Reloaded::Yes {
+        steps[0].push_str(RELOADED);
     }
+    steps
 }
 
 /// Offered once per process: under `start` it would otherwise repeat under
@@ -774,130 +803,79 @@ pub async fn type_check_mode(
     reloaded: Reloaded,
     emit_declaration: bool,
 ) -> Result<Checked> {
-    type_check_with(project, reloaded, emit_declaration, None).await
-}
-
-/// One tsc run: did it pass, and its report.
-struct TscRun {
-    passed: bool,
-    report: String,
-}
-
-/// `checker` is a watcher's long-lived tsc ([`crate::check_server`]); without
-/// one, or when it cannot serve, each run spawns node and tsc.
-async fn type_check_with(
-    project: &Project,
-    reloaded: Reloaded,
-    emit_declaration: bool,
-    checker: Option<&crate::check_server::Checker>,
-) -> Result<Checked> {
-    let compiler = crate::typescript::locate(project)?;
-    let unchanged = !emit_declaration && crate::check_stamp::unchanged(project, &compiler.tsc);
-    if unchanged && checker.is_none() {
+    // Off the runtime's workers: the first call of a user unpacks the
+    // compiler.
+    let tsc = tokio::task::spawn_blocking(crate::typescript::locate).await??;
+    // What the compiler reads: the scene's tsconfig.json, or the effective
+    // configuration of its chain when TypeScript 7 does not take the chain.
+    let config = crate::tsconfig::config_file(&project.root);
+    if !emit_declaration && crate::check_stamp::unchanged(project, &tsc, &config) {
         tracing::info!("type check skipped: nothing changed since the last pass");
         return Ok(Checked::Unchanged);
     }
-    let node = require_node(
-        "type checking",
-        "to build without type checking, pass --skip-type-check",
-    )?;
-    let buildinfo = project.root.join(crate::check_stamp::TSBUILDINFO);
-    if let Some(dir) = buildinfo.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    // None when the scene has no cache folder of its own to write to: the
+    // compiler then keeps no build info, and no pass is recorded.
+    let buildinfo = crate::check_stamp::build_info(&project.root);
+    if let (true, Some(buildinfo)) = (emit_declaration, &buildinfo) {
+        let _ = std::fs::remove_file(buildinfo);
     }
-    if emit_declaration {
-        let _ = std::fs::remove_file(&buildinfo);
-    }
-    let args = |extra: &[&str]| {
-        let mut args: Vec<String> = ["-p", "tsconfig.json"]
-            .into_iter()
-            .chain(match emit_declaration {
-                true => ["--declaration", "--emitDeclarationOnly"].iter().copied(),
-                false => ["--noEmit"].iter().copied(),
-            })
-            .chain(["--incremental", "--tsBuildInfoFile"])
-            .map(str::to_string)
-            .collect();
-        args.push(buildinfo.to_string_lossy().into_owned());
-        if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-            args.extend(["--pretty", "false"].map(str::to_string));
-        }
-        args.extend(extra.iter().map(|s| s.to_string()));
-        args
-    };
-    // A tsconfig TypeScript 6.x is known to deprecate options of gets the
-    // flag at once: the run that only fails to say so costs as much as the
-    // check itself.
-    let known = crate::check_stamp::known_deprecations(project, &compiler);
-    let first = match &known {
-        Some(_) => args(&crate::typescript::IGNORE_DEPRECATIONS_6),
-        None => args(&[]),
-    };
-    if unchanged {
-        if let Some(checker) = checker {
-            checker.prime(&node, &compiler.tsc, &project.root, first);
-        }
-        tracing::info!("type check skipped: nothing changed since the last pass");
-        return Ok(Checked::Unchanged);
-    }
-    let run = async |args: Vec<String>| -> Result<TscRun> {
-        if let Some(checker) = checker
-            && let Some(run) = checker
-                .check(&node, &compiler.tsc, &project.root, args.clone())
-                .await
-        {
-            return Ok(TscRun {
-                passed: run.code == 0,
-                report: tsc_report(&run.out, ""),
-            });
-        }
-        let out = tokio::process::Command::new(&node)
-            .arg(&compiler.tsc)
-            .args(&args)
-            .current_dir(&project.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(tsc_start_error)?;
-        Ok(TscRun {
-            passed: out.status.success(),
-            report: tsc_report(
-                &String::from_utf8_lossy(&out.stdout),
-                &String::from_utf8_lossy(&out.stderr),
-            ),
+    let handed = ux::rel_to(&project.root, &config);
+    let mut args: Vec<String> = ["-p", handed.as_str()]
+        .into_iter()
+        .chain(match emit_declaration {
+            true => ["--declaration", "--emitDeclarationOnly"].iter().copied(),
+            false => ["--noEmit"].iter().copied(),
         })
-    };
-    let say = |names: &[String]| {
-        if let Some(note) = deprecation_note(&compiler, names) {
-            ux::note_stderr(note);
-        }
-    };
-    if let Some(names) = &known {
-        say(names);
+        .map(str::to_string)
+        .collect();
+    if let Some(buildinfo) = &buildinfo {
+        args.extend(["--incremental", "--tsBuildInfoFile"].map(str::to_string));
+        args.push(buildinfo.to_string_lossy().into_owned());
     }
-    let mut out = run(first).await?;
-    if known.is_none()
-        && !out.passed
-        && crate::typescript::retry_ignoring_deprecations(&compiler, &out.report)
-    {
-        let names = crate::typescript::deprecated_options(&out.report);
-        say(&names);
-        crate::check_stamp::remember_deprecations(project, &compiler, &names);
-        out = run(args(&crate::typescript::IGNORE_DEPRECATIONS_6)).await?;
+    if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        args.extend(["--pretty", "false"].map(str::to_string));
     }
-    if !out.passed {
+    let out = tokio::process::Command::new(&tsc)
+        .args(&args)
+        .current_dir(&project.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| tsc_start_error(e, crate::private_cache::in_temporary(&tsc)))?;
+    let report = tsc_report(
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    );
+    if !out.status.success() {
         crate::check_stamp::forget(&project.root);
-        let body = out.report.trim();
+        // A setting is the creator's to change in the scene's tsconfig.json:
+        // an error the compiler places in the effective configuration is
+        // reported at that file.
+        let own = match config == crate::tsconfig::effective_file(&project.root) {
+            true => crate::typescript::at_own_config(report.trim(), &handed, &project.root),
+            false => report.trim().to_string(),
+        };
+        let body = own.as_str();
         let count = ts_error_count(body);
         let what = match count {
             0 => "type check failed".to_string(),
             n => format!("type check failed \u{2014} {n} error{}", plural(n as u64)),
         };
-        let mut steps = TrySteps::one(fix_step(reloaded));
-        for step in crate::typescript::config_steps(body) {
+        let chain = crate::tsconfig::chain(&project.root);
+        let mut config = crate::typescript::config_steps(body, &chain.files, &project.root);
+        // A setting the effective configuration leaves out, rejected all the
+        // same: the compiler did not get that configuration.
+        if crate::typescript::rejects_a_neutral_setting(body) {
+            config.extend(crate::tsconfig::not_effective(&project.root));
+        }
+        config.extend(crate::typescript::other_config_step(body));
+        let config_only = crate::typescript::config_only(body);
+        let mut all = failure_steps(reloaded, config, config_only).into_iter();
+        let mut steps = TrySteps::one(all.next().unwrap_or_default());
+        for step in all {
             steps = steps.and(step);
         }
         if let Some(hint) = skip_type_check_hint() {
@@ -905,34 +883,39 @@ async fn type_check_with(
         }
         return Err(UserError::new(what, steps).why(body).into());
     }
-    crate::check_stamp::record(project, &compiler.tsc);
+    crate::check_stamp::record(project, &tsc, &config);
     Ok(Checked::Ran)
 }
 
-fn tsc_start_error(e: std::io::Error) -> anyhow::Error {
-    UserError::new(
-        "could not start the TypeScript compiler (node_modules/typescript)",
-        TrySteps::one(
-            "run dcl-scene-cli init --node-modules-only to restore the vendored node_modules",
-        )
-        .and("to build without type checking, pass --skip-type-check"),
-    )
-    .caused_by(e)
-    .into()
+/// The compiler did not start. `temporary` says that it was unpacked into
+/// the temporary folder of this run ([`crate::private_cache`]): a system
+/// that runs no program from its temp directory, as one mounted `noexec`,
+/// refuses it there, and another directory is the way on.
+fn tsc_start_error(e: std::io::Error, temporary: bool) -> anyhow::Error {
+    let mut steps = TrySteps::one("to build without type checking, pass --skip-type-check");
+    if temporary && e.kind() == std::io::ErrorKind::PermissionDenied {
+        steps = steps.and(runnable_directory_step(cfg!(windows)));
+    }
+    UserError::new("could not start the embedded TypeScript compiler", steps)
+        .caused_by(e)
+        .into()
+}
+
+/// The step for a system that runs no program from the temporary folder, on
+/// Windows or on the other systems: the variable of the cache directory,
+/// then the one the system reads first for its temp directory.
+fn runnable_directory_step(windows: bool) -> String {
+    let cache = crate::private_cache::variable(windows);
+    let temp = match windows {
+        true => "TMP",
+        false => "TMPDIR",
+    };
+    format!("set {cache} (or {temp}) to a directory that allows running programs")
 }
 
 /// stdout then stderr, with tsc's inverse-video highlight turned grey.
 fn tsc_report(stdout: &str, stderr: &str) -> String {
     format!("{stdout}{stderr}").replace("\x1b[7m", "\x1b[90m")
-}
-
-/// Said once per process: under `start` every save would repeat it.
-fn deprecation_note(compiler: &crate::typescript::Compiler, names: &[String]) -> Option<String> {
-    static NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    match NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        true => None,
-        false => Some(crate::typescript::deprecation_message(compiler, names)),
-    }
 }
 
 /// How many `error TSnnnn` diagnostics a tsc report carries. Pretty output
@@ -1101,6 +1084,7 @@ mod tests {
             built_in: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         })
         .await
         else {
@@ -1136,6 +1120,7 @@ mod tests {
             built_in: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         })
         .await
         .unwrap();
@@ -1166,6 +1151,7 @@ mod tests {
             built_in: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         })
         .await
         .unwrap();
@@ -1222,6 +1208,31 @@ mod tests {
         );
     }
 
+    /// A compiler that the system refuses to run from the temporary folder
+    /// of the run, as a temp directory mounted `noexec` does: the error says
+    /// to name another directory. Any other failure to start says what it
+    /// said.
+    #[test]
+    fn a_compiler_refused_in_the_temporary_folder_names_another_directory() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let steps = |kind: std::io::ErrorKind, temporary: bool| {
+            let rendered = ux::render(&tsc_start_error(kind.into(), temporary), false, false);
+            let steps = rendered.lines().filter_map(|line| line.split_once("try: "));
+            steps.map(|(_, step)| step.to_string()).collect::<Vec<_>>()
+        };
+        let skip = "to build without type checking, pass --skip-type-check";
+        // Each system is told the variables it reads.
+        let elsewhere = [
+            "set LOCALAPPDATA (or TMP) to a directory that allows running programs",
+            "set XDG_CACHE_HOME (or TMPDIR) to a directory that allows running programs",
+        ];
+        assert_eq!([true, false].map(runnable_directory_step), elsewhere);
+        let elsewhere = elsewhere[usize::from(!cfg!(windows))];
+        assert_eq!(steps(PermissionDenied, true), [skip, elsewhere]);
+        assert_eq!(steps(PermissionDenied, false), [skip]);
+        assert_eq!(steps(NotFound, true), [skip]);
+    }
+
     #[test]
     fn the_skip_type_check_hint_is_offered_once() {
         assert!(skip_type_check_hint().is_some());
@@ -1231,7 +1242,46 @@ mod tests {
 
     #[test]
     fn a_watched_failure_says_the_change_landed_anyway() {
-        assert!(fix_step(Reloaded::Yes).contains("changes DID take effect"));
-        assert_eq!(fix_step(Reloaded::No), "fix the type errors above");
+        let steps = failure_steps(Reloaded::Yes, vec![], false);
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].starts_with("fix the type errors above (changes DID take effect"));
+        assert_eq!(
+            failure_steps(Reloaded::No, vec![], false),
+            ["fix the type errors above"]
+        );
+    }
+
+    /// A report of rejected tsconfig settings alone has no type error in it:
+    /// the edits of the config lead, and nothing speaks of type errors.
+    #[test]
+    fn a_failure_of_the_config_alone_leads_with_the_config_steps() {
+        let removed = "tsconfig.json(8,5): error TS5102: Option 'outFile' has been removed. Please \
+                       remove it from your configuration.\n";
+        let unknown = "tsconfig.json(9,5): error TS5023: Unknown compiler option 'charset'.\n";
+        let typed = "src/index.ts(3,7): error TS2322: Type 'string' is not assignable to type \
+                     'number'.\n";
+        let steps = |report: &str, reloaded| {
+            let config = crate::typescript::config_steps(report, &[], Path::new(""));
+            failure_steps(reloaded, config, crate::typescript::config_only(report))
+        };
+        let remove = "remove outFile from tsconfig.json: TypeScript 7 removed it";
+        let charset = "remove charset from tsconfig.json, or correct its name: TypeScript 7 has \
+                       no option of that name";
+        let both = format!("{removed}{unknown}");
+        assert_eq!(steps(&both, Reloaded::No), [remove, charset]);
+        let watched = steps(&both, Reloaded::Yes);
+        assert_eq!(watched[0], format!("{remove}{RELOADED}"));
+        assert_eq!(watched[1], charset);
+        assert!(!watched.concat().contains("type errors"));
+
+        // With a type error beside them, that one is still to fix, first.
+        let mixed = format!("{removed}{typed}");
+        assert_eq!(
+            steps(&mixed, Reloaded::No),
+            ["fix the type errors above", remove]
+        );
+        assert_eq!(steps(typed, Reloaded::No), ["fix the type errors above"]);
+        // A failure with no error line (tsc crashed) is not a config failure.
+        assert_eq!(steps("", Reloaded::No), ["fix the type errors above"]);
     }
 }

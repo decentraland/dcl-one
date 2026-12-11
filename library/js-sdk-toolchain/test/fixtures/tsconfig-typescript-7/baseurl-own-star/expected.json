@@ -1,0 +1,29 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (removed baseUrl; \"src/lib/*\" is now \"./src/lib/*\")",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"baseUrl\": \".\"",
+      "to": ""
+    },
+    {
+      "file": "tsconfig.json",
+      "from": "\"src/lib/*\"",
+      "to": "\"./src/lib/*\""
+    }
+  ],
+  "check": {
+    "sameAsFile": true,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "strict": true,
+      "paths": {
+        "*": [
+          "./src/lib/*"
+        ]
+      }
+    }
+  }
+}

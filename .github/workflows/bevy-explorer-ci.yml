@@ -34,6 +34,7 @@
       - .github/actions/bevy-explorer-ci-status/**
       - .github/actions/bevy-explorer-tools/**
       - .github/actions/bevy-explorer-scene-runtime/**
+      - .github/actions/bevy-explorer-scene-sdk/**
       - flake.*
       - rendering/bevy-explorer/**
       - rendering/avatar-preview/**
@@ -47,8 +48,6 @@
       - library/**
       - apps/sites/**
       - apps/bevy-explorer/src/play/**
-      # the bridge scene's install copies it (react-web/bridge-scene/pnpm-workspace.yaml)
-      - apps/creator-hub/packages/zip-extract/**
       - tooling/image-*
       - tooling/ci-publication.py
       - tooling/tests/test_ci_publication.py
@@ -1114,8 +1113,22 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 24.16.0
+      # The web job's pnpm store, and the SDK the scene links (its types, its packages and its commands): in a
+      # pull request the one saved for these sources, else built here (this job runs beside the web job, so a
+      # run that changes the SDK finds none).
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml', 'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml', 'library/js-sdk-toolchain/pnpm-lock.yaml', 'library/protocol/pnpm-lock.yaml') }}
+          restore-keys: |
+            bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-
+      - name: Take or build the SDK the scene is built with
+        uses: ./.github/actions/bevy-explorer-scene-sdk
       - name: Install the movement scene's dependencies
+        env:
+          pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
         run: corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
       - name: Type-check the movement scene
         run: corepack pnpm@12.21.0 run typecheck
@@ -1232,7 +1245,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 24.16.0
       - run: corepack enable
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
         if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
@@ -1324,22 +1337,37 @@ jobs:
           restore-keys: |
             avatar-preview-target-v2-
             avatar-preview-target-v1-
-      # One restore for both targets: a manifest older than the other target's build cannot give a
-      # changed input a time older than that build. A target whose cache was not restored holds no
-      # manifest.
-      - name: Restore the path dependencies' cached file times
-        if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
-        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target
-      # The pnpm store is kept between runs, keyed on the three lockfiles (the CDN package job restores it
+      # The pnpm store is kept between runs, keyed on the lockfiles of the HUD, the two scenes and the SDK they
+      # are built with, which installs the protocol too (the CDN package job restores it
       # under the same key); only main saves it.
       - name: Restore the pnpm store
         id: pnpm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-store
-          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml', 'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml') }}
+          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml', 'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml', 'library/js-sdk-toolchain/pnpm-lock.yaml', 'library/protocol/pnpm-lock.yaml') }}
           restore-keys: |
             bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-
+      # The SDK the two scenes are built with, installed and built (with the protocol and library/hashing it
+      # builds) or, in a pull request, taken from the cache under the key of exactly their sources:
+      # build-web.py keeps it, and a pull request's CDN package and movement scene jobs take what this job
+      # saves. A run on main builds it in each job, since it publishes what it builds. A PR's entry stays in
+      # its own scope until the hourly cleanup. Saved by main's first attempt and by a pull request of this
+      # repository: a run started by hand on another branch would save an entry no run reads, and a run of
+      # main started again one older than main's, which the cleanup would keep as the newest. A PR from a fork
+      # saves none. Before the file times below: this
+      # step writes no tracked file, and the times of the tracked ones are set after everything that restores
+      # into the tree.
+      - name: Take or build the SDK the scenes are built with
+        uses: ./.github/actions/bevy-explorer-scene-sdk
+        with:
+          save: ${{ (github.ref == 'refs/heads/main' && github.run_attempt == '1') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+      # One restore for both targets: a manifest older than the other target's build cannot give a
+      # changed input a time older than that build. A target whose cache was not restored holds no
+      # manifest.
+      - name: Restore the path dependencies' cached file times
+        if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
+        run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target
       - name: Take the scene runtime from its job
         uses: ./.github/actions/bevy-explorer-scene-runtime
         with:
@@ -1463,7 +1491,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 24.16.0
       - run: corepack enable
       - name: Download the tested web app
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1485,16 +1513,19 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-store
-          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml', 'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml') }}
+          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml', 'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml', 'library/js-sdk-toolchain/pnpm-lock.yaml', 'library/protocol/pnpm-lock.yaml') }}
           restore-keys: |
             bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-
+      # The SDK the bridge scene is exported with: in a pull request the one the web job saved; built here
+      # where it saved none (a PR from a fork) and in every run that is no pull request.
+      - name: Take or build the SDK the bridge scene is exported with
+        uses: ./.github/actions/bevy-explorer-scene-sdk
       - name: Install the HUD and bridge scene dependencies
         env:
           pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
         run: |
           corepack pnpm@12.21.0 --dir react-web install --frozen-lockfile --ignore-scripts
           corepack pnpm@12.21.0 --dir react-web/bridge-scene install --frozen-lockfile --ignore-scripts
-          corepack pnpm@12.21.0 --dir react-web/bridge-scene --filter @dcl/hashing build
       - name: Save the pnpm store from main
         if: github.ref == 'refs/heads/main' && steps.pnpm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1551,9 +1582,12 @@ jobs:
       run:
         working-directory: rendering/bevy-explorer/source
         shell: bash
-    # Measured: these steps took 39 seconds in the CI run 42651000698, before its Publish step.
+    # Measured: the job took 54 and 74 seconds in the main runs 47944337342 and 47978317101, which built
+    # no SDK. Estimated, not measured in this job: restoring the web job's SDK adds a download of about
+    # 160 MB, and building it here instead (a run on main, a PR from a fork) adds make install and make
+    # build, which took 107 to 180 seconds in sdk.yml's runs 47930913727, 47968907472 and 47974683672.
     # The limit ends a run that hangs.
-    timeout-minutes: 10
+    timeout-minutes: 15
     needs:
       - build-deploy-web
   publish-web:

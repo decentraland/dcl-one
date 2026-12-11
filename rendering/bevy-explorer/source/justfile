@@ -1,5 +1,6 @@
 # dev entry points. `just --list` for a summary.
-# node recipes assume node 22+ on PATH (nvm users: the interactive shell's PATH is inherited).
+# node recipes assume node 24.16+ on PATH (nvm users: the interactive shell's PATH is inherited): the recipes that
+# bundle a scene install and build the SDK in library/js-sdk-toolchain, which needs it.
 
 # recipe arguments reach the shell as "$@", so a realm url with `&` or spaces stays one argument
 set positional-arguments
@@ -13,6 +14,9 @@ wasm_features := env_var_or_default("WASM_FEATURES", "livekit,social")
 
 # the bridge scene's package manager; a shell with pnpm on its PATH sets PNPM=pnpm (nix develop .#wasm does)
 pnpm := env_var_or_default("PNPM", "corepack pnpm@12.21.0")
+
+# a stock Windows has only a Microsoft Store stub for python3, which runs nothing; its installed Python is `python`
+python := `python3 -c '' >/dev/null 2>&1 && echo python3 || echo python`
 
 # nixos: cef's bundled libvulkan.so.1 can't find the system's vulkan drivers without this
 nixos_vulkan := if path_exists("/run/opengl-driver/share") == "true" { 'XDG_DATA_DIRS="/run/opengl-driver/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"' } else { "" }
@@ -29,7 +33,8 @@ wasm: ts-bindings _web-scene-runtime
     # pkg/sandbox_worker.bundle.js, so this must re-run on every wasm build.
     cd react-web && {{pnpm}} install --frozen-lockfile --ignore-scripts
     node ./react-web/node_modules/esbuild/bin/esbuild ./deploy/web/engine/sandbox_worker.js --bundle --format=esm --log-level=error --outfile=./deploy/web/engine/pkg/sandbox_worker.bundle.js
-    cd react-web/bridge-scene && {{pnpm}} install --frozen-lockfile --ignore-scripts && {{pnpm}} --filter @dcl/hashing build
+    just _scene-sdk
+    cd react-web/bridge-scene && {{pnpm}} install --frozen-lockfile --ignore-scripts
     # the dev server runs the movement scene's live preview beside the bridge scene's
     cd movement-scene && {{pnpm}} install --frozen-lockfile --ignore-scripts
     cd react-web && {{pnpm}} run dev --open
@@ -43,17 +48,25 @@ ts-bindings:
 # ts-bindings first so the TS the page + bridge scene import is regenerated from the Rust structs.
 bundle-native: ts-bindings
     cd react-web && {{pnpm}} install --frozen-lockfile --ignore-scripts
-    cd react-web/bridge-scene && {{pnpm}} install --frozen-lockfile --ignore-scripts && {{pnpm}} --filter @dcl/hashing build
+    just _scene-sdk
+    cd react-web/bridge-scene && {{pnpm}} install --frozen-lockfile --ignore-scripts
     cd react-web && {{pnpm}} run bundle:native
     cd movement-scene && {{pnpm}} install --frozen-lockfile --ignore-scripts && {{pnpm}} run export-native
     mkdir -p target && touch target/.bundle-native-stamp
+
+# the bridge and movement scenes link the SDK in library/js-sdk-toolchain and are bundled with its commands:
+# install and build it, unless the one on disk is built from the sources on disk (the script answers that for
+# this file, build-web.py and build-scene-runtime.py, and says what differs). The SDK's Makefile reads PNPM as
+# this file does, and SDK_PROTOC=protoc takes the protoc on PATH.
+_scene-sdk:
+    PNPM="{{pnpm}}" {{python}} ../../../apps/bevy-explorer/scene-sdk.py
 
 # build what scenes run in on native into assets/scene-runtime/: the interpreter guest
 # (js_guest.wasm), and what a deployed scene is rewritten onto its native core with (tables.txt,
 # library.js). The guest needs the wasm32-unknown-unknown target and a C compiler that targets
 # wasm32 (see ../scene-runtime/build_js_guest.sh); the library needs node and the SDK's packages
-# installed in library/js-sdk-toolchain (see ../scene-runtime/rewrite-library/build.js).
-scene-runtime:
+# installed and built in library/js-sdk-toolchain (see ../scene-runtime/rewrite-library/build.js).
+scene-runtime: _scene-sdk
     sh ../scene-runtime/build_js_guest.sh
     mkdir -p assets/scene-runtime
     cp ../scene-runtime/built/js_guest.wasm assets/scene-runtime/js_guest.wasm
@@ -92,17 +105,17 @@ app_features := if v8 == "true" { "--features inspect" } else { "" }
 # bundle only if react-web, its checked shared dependency graph, the movement scene (its
 # directories too: a deleted file changes only its directory; not main.crdt, which its build
 # writes), its export script or the Rust structs behind its generated types changed since the
-# last successful bundle. A missing movement scene export is made again.
+# last successful bundle, or the SDK both scenes are bundled with is not built from the sources
+# on disk or was built since then. A missing movement scene export is made again.
 _bundle-native-if-stale:
     #!/usr/bin/env sh
     set -eu
     stamp=target/.bundle-native-stamp
     status=0
-    # a stock Windows has only a Microsoft Store stub for python3; its installed Python is `python`
-    python=python3
-    "$python" -c '' >/dev/null 2>&1 || python=python
-    "$python" ../../../tooling/hud_shared_inputs.py --root ../../.. --newer-than "$stamp" || status=$?
+    {{python}} ../../../tooling/hud_shared_inputs.py --root ../../.. --newer-than "$stamp" || status=$?
     [ "$status" -le 1 ] || exit "$status"
+    # (any other answer than "built, and before the stamp" bundles: bundle-native builds the SDK or says why not)
+    {{python}} ../../../apps/bevy-explorer/scene-sdk.py check --newer-than "$stamp" || status=1
     if [ "$status" -eq 0 ] \
        && [ -f "$stamp" ] && [ -f assets/react-hud/app.html ] \
        && [ -f assets/bridge-scene/BevyExplorerUI/about ] \

@@ -6,6 +6,11 @@
 // outside the scenes so their exports never pack it.
 //
 //   node scene-export.mjs <scene> <realm name> <destination> [--baseUrl <url>] [--commsAdapter <adapter>]
+//   node scene-export.mjs <scene> --checkReact
+//
+// --checkReact only says whether the scene would be bundled with the React its @dcl/react-ecs loads (exit 1
+// and why when not): the dev server asks before it starts a scene's live preview, which bundles the scene
+// as an export does. It builds, exports and removes nothing.
 //
 // <scene> and <destination> are paths from the working directory. The realm is
 // `<destination>/<realm name>/about` and names the one scene by its content url, `--baseUrl`
@@ -15,7 +20,8 @@
 // still a pointer it fails and exports nothing, and a failed build or export, or a realm that does
 // not name the scene by that url, removes what it wrote.
 import { spawnSync } from 'node:child_process'
-import { closeSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -24,13 +30,15 @@ const LFS_POINTER = 'version https://git-lfs.github.com/spec/v1'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { baseUrl: { type: 'string' }, commsAdapter: { type: 'string' } }
+  options: { baseUrl: { type: 'string' }, commsAdapter: { type: 'string' }, checkReact: { type: 'boolean' } }
 })
-if (positionals.length !== 3) {
-  console.error('usage: scene-export.mjs <scene> <realm name> <destination> [--baseUrl <url>] [--commsAdapter <adapter>]')
+if (positionals.length !== (values.checkReact ? 1 : 3)) {
+  console.error('usage: scene-export.mjs <scene> <realm name> <destination> [--baseUrl <url>] [--commsAdapter <adapter>]\n' +
+    '       scene-export.mjs <scene> --checkReact')
   process.exit(2)
 }
-const [scene, realm, destination] = [resolve(positionals[0]), positionals[1], resolve(positionals[2])]
+const [scene, realm] = [resolve(positionals[0]), positionals[1]]
+const destination = values.checkReact ? null : resolve(positionals[2])
 const baseUrl = values.baseUrl ?? (process.env.SCENE_BASE_URL || '../')
 
 /** The files under `dir` that are Git LFS pointers, not the bytes they stand for, outside its
@@ -75,16 +83,50 @@ class CommandFailed extends Error {
   }
 }
 
-/** Runs the scene's installed sdk-commands bin with this node: npx is npx.cmd on Windows. */
+/** Runs the scene's sdk-commands bin with this node: npx is npx.cmd on Windows. The scenes link the
+ *  SDK in this repository (library/js-sdk-toolchain), whose commands are there once it is built. */
 function sdk(...args) {
   const commands = join(scene, 'node_modules/@dcl/sdk-commands')
   const { bin } = JSON.parse(readFileSync(join(commands, 'package.json'), 'utf8'))
   const script = join(commands, typeof bin === 'string' ? bin : bin['sdk-commands'])
+  if (!existsSync(script)) {
+    throw new Error(`${script} is missing: install and build the SDK first (python3 apps/bevy-explorer/scene-sdk.py, from the repository root)`)
+  }
   const run = spawnSync(process.execPath, [script, ...args], { cwd: scene, stdio: 'inherit' })
   if (run.error) throw run.error
   if (run.status !== 0) throw new CommandFailed(run.status ?? 1)
 }
 
+/** sdk-commands bundles a scene with the React it finds from the scene's folder upwards. A scene that
+ *  uses @dcl/react-ecs has to be bundled with the React that package loads, which its reconciler is
+ *  built for: this stops an export, or a live preview, that would take another copy (the HUD's sits
+ *  above the bridge scene). */
+function checkReact() {
+  const fromScene = createRequire(join(scene, 'package.json'))
+  let bundled, expected
+  try {
+    bundled = fromScene.resolve('react')
+    expected = createRequire(realpathSync(fromScene.resolve('@dcl/react-ecs'))).resolve('react')
+  } catch (error) {
+    // a scene with no React to find, or without @dcl/react-ecs, has nothing to compare
+    if (error.code === 'MODULE_NOT_FOUND') return
+    throw error
+  }
+  if (realpathSync(bundled) !== realpathSync(expected)) {
+    throw new Error(`the scene would be bundled with the React at ${bundled}, and its @dcl/react-ecs loads ${expected}: ` +
+      'name that one as `react` in the package.json of the scene')
+  }
+}
+
+if (values.checkReact) {
+  try {
+    checkReact()
+  } catch (error) {
+    console.error(error.message)
+    process.exit(1)
+  }
+  process.exit(0)
+}
 rmSync(destination, { recursive: true, force: true })
 // An export of pointers loads as a scene without its animations, sounds or thumbnail.
 const pointers = lfsPointers(scene)
@@ -95,6 +137,7 @@ if (pointers.length > 0) {
   process.exit(1)
 }
 try {
+  checkReact()
   sdk('build', '--production', '--skip-install')
   const comms = values.commsAdapter == null ? [] : ['--commsAdapter', values.commsAdapter]
   sdk('export-static', '--destination', destination, '--realmName', realm, '--baseUrl', baseUrl, ...comms)

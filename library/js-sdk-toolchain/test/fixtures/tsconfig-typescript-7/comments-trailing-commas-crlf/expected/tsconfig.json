@@ -1,0 +1,16 @@
+{
+  // scene settings
+  "compilerOptions": {
+    "module": "esnext", /* keep */
+    "target": "es2020",
+    "strict": true,
+    "moduleResolution": "bundler", // the old resolver
+    "paths": {
+      "@lib/*": ["./src/lib/*"], // a library
+      "*": ["./*"],
+    },
+    "resolvePackageJsonExports": false,
+    "resolvePackageJsonImports": false,
+  },
+  "extends": "pkg/tsconfig.json", // sets downlevelIteration
+}

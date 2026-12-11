@@ -22,6 +22,7 @@ fn main() -> Result<()> {
     generate_abgen_embed()?;
     generate_livekit_embed()?;
     generate_basisu_embed()?;
+    generate_typescript_embed()?;
     generate_skills_embed()?;
     generate_play_embed()?;
     Ok(())
@@ -379,6 +380,28 @@ fn generate_abgen_embed() -> Result<()> {
     std::fs::write(&dest, code)
 }
 
+/// One `private_cache::Entry` of a generated file list.
+fn embedded_entry(rel: &str, raw: &[u8], executable: bool) -> String {
+    format!(
+        "    crate::private_cache::Entry {{ rel: {rel:?}, size: {}, sha256: {:?}, executable: {executable} }},\n",
+        raw.len(),
+        sha256_hex(raw)
+    )
+}
+
+/// The folder name of an embedded tool's tree: its version, as far as that
+/// is fit for a file name, and a hash of its file list.
+fn embedded_key(version: &str, files: &str) -> String {
+    let version: String = version
+        .chars()
+        .map(|c| match c {
+            c if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') => c,
+            _ => '_',
+        })
+        .collect();
+    format!("{version}-{:.16}", sha256_hex(files.as_bytes()))
+}
+
 fn deflate(raw: &[u8]) -> Vec<u8> {
     use std::io::Write;
     let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
@@ -603,7 +626,15 @@ fn generate_basisu_embed() -> Result<()> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .expect("basisu-release.lock pins one file");
     let wasm = match std::env::var("BASISU_EMBED_WASM").unwrap_or_default() {
-        v if v.is_empty() => fetch_pinned_basisu(&lock, &name, &sha)?,
+        v if v.is_empty() => fetch_pinned(&Pinned {
+            what: format!("basisu encoder {}", lock.version),
+            lock: "basisu-release.lock",
+            cache: basisu_cache_dir().join(&lock.version),
+            url: lock.url.replace("{version}", &lock.version),
+            offline: format!("download it yourself and set BASISU_EMBED_WASM=<path>/{name}"),
+            name: &name,
+            sha: &sha,
+        })?,
         v => {
             let p = PathBuf::from(&v);
             if !p.is_file() {
@@ -632,45 +663,216 @@ fn generate_basisu_embed() -> Result<()> {
     std::fs::write(out_dir.join("basisu_embed_data.rs"), code)
 }
 
-fn fetch_pinned_basisu(lock: &ReleaseLock, name: &str, sha: &str) -> Result<PathBuf> {
-    let cache = basisu_cache_dir().join(&lock.version);
+/// One file that a `*-release.lock` pins.
+struct Pinned<'a> {
+    /// What it is and its version, for the build's messages.
+    what: String,
+    /// The lock that pins it.
+    lock: &'a str,
+    /// The folder of the shared cache it is kept in, under `name`.
+    cache: PathBuf,
+    name: &'a str,
+    url: String,
+    sha: &'a str,
+    /// What to do to build without network access.
+    offline: String,
+}
+
+/// A pinned file, from the shared cache or a download, sha256-verified
+/// either way.
+fn fetch_pinned(pinned: &Pinned) -> Result<PathBuf> {
+    let Pinned {
+        what,
+        lock,
+        cache,
+        name,
+        url,
+        sha,
+        offline,
+    } = pinned;
     let cached = cache.join(name);
-    if cached.is_file() && sha256_hex(&std::fs::read(&cached)?) == sha {
+    if cached.is_file() && sha256_hex(&std::fs::read(&cached)?) == *sha {
         return Ok(cached);
     }
-    std::fs::create_dir_all(&cache)?;
-    let url = lock.url.replace("{version}", &lock.version);
+    std::fs::create_dir_all(cache)?;
     let part = cache.join(format!("{name}.{}", std::process::id()));
     println!(
-        "cargo:warning=downloaded pinned basisu {} into {}",
-        lock.version,
+        "cargo:warning=downloaded pinned {what} into {}",
         cache.display()
     );
     let status = std::process::Command::new("curl")
         .args(["-fsSL", "--retry", "3", "--retry-delay", "2", "-o"])
         .arg(&part)
-        .arg(&url)
+        .arg(url)
         .status();
     match status {
         Ok(s) if s.success() => {}
         other => {
             let _ = std::fs::remove_file(&part);
             panic!(
-                "could not download the pinned basisu encoder from {url} ({other:?}).\n\
-                 to build without network access, download it yourself and set \
-                 BASISU_EMBED_WASM=<path>/{name}"
+                "could not download the pinned {what} from {url} ({other:?}).\n\
+                 to build without network access, {offline}"
             );
         }
     }
     let got = sha256_hex(&std::fs::read(&part)?);
-    if got != sha {
+    if got != *sha {
         let _ = std::fs::remove_file(&part);
-        panic!("{url} hashed to {got}, but basisu-release.lock pins {sha}");
+        panic!("{url} hashed to {got}, but {lock} pins {sha}");
     }
-    if std::fs::rename(&part, &cached).is_err() && !cached.is_file() {
-        panic!("could not place {name} into {}", cache.display());
+    if std::fs::rename(&part, &cached).is_err() {
+        let _ = std::fs::remove_file(&part);
+        if !cached.is_file() || sha256_hex(&std::fs::read(&cached)?) != *sha {
+            panic!("could not place {name} into {}", cache.display());
+        }
     }
     Ok(cached)
+}
+
+/// The node_modules archive the binary embeds (src/init.rs): the committed
+/// src/vendor/node_modules.zip, which carries no compiler, plus the TypeScript
+/// pinned in typescript-release.lock — `typescript` and the one platform
+/// package of the build target, each sha256-verified whether it comes from the
+/// shared cache or a download. The check runs the platform package's `lib/tsc`
+/// (src/typescript.rs); a target the lock has no line for gets no compiler,
+/// and its type check says so.
+fn generate_typescript_embed() -> Result<()> {
+    println!("cargo:rerun-if-env-changed=TYPESCRIPT_EMBED_CACHE");
+    println!("cargo:rerun-if-changed=typescript-release.lock");
+    println!("cargo:rerun-if-changed=src/vendor/node_modules.zip");
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let lock = ReleaseLock::read("typescript-release.lock")?;
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let platform = format!(
+        "@typescript/typescript-{}-{}",
+        match os.as_str() {
+            "macos" => "darwin",
+            "windows" => "win32",
+            other => other,
+        },
+        match arch.as_str() {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            other => other,
+        }
+    );
+    let platform = lock.entries.contains_key(&platform).then_some(platform);
+    if platform.is_none() {
+        println!(
+            "cargo:warning=no TypeScript compiler embedded for {os}/{arch}: typescript-release.lock pins no platform package for it, so its type check fails and says so"
+        );
+    }
+
+    let base = std::fs::read("src/vendor/node_modules.zip")?;
+    let mut zip =
+        zip::ZipWriter::new_append(std::io::Cursor::new(base)).map_err(std::io::Error::other)?;
+    // The platform package's files as src/typescript.rs unpacks them: path,
+    // size, SHA-256, executable or not.
+    let mut compiler = String::new();
+    for package in std::iter::once("typescript").chain(platform.as_deref()) {
+        let tarball = fetch_pinned_typescript(&lock, package)?;
+        println!("cargo:rerun-if-changed={}", tarball.display());
+        let raw = std::fs::read(&tarball)?;
+        let expected = lock
+            .entries
+            .get(package)
+            .unwrap_or_else(|| panic!("typescript-release.lock pins no {package}"));
+        let got = sha256_hex(&raw);
+        assert_eq!(
+            &got,
+            expected,
+            "{} hashed to {got}, but typescript-release.lock pins {expected}",
+            tarball.display()
+        );
+        for (rel, executable, bytes) in npm_tarball_files(&raw) {
+            use std::io::Write;
+            if Some(package) == platform.as_deref() {
+                compiler.push_str(&embedded_entry(&rel, &bytes, executable));
+            }
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .last_modified_time(zip::DateTime::default())
+                .unix_permissions(if executable { 0o755 } else { 0o644 });
+            zip.start_file(format!("node_modules/{package}/{rel}"), options)
+                .map_err(std::io::Error::other)?;
+            zip.write_all(&bytes)?;
+        }
+    }
+    let archive = zip.finish().map_err(std::io::Error::other)?.into_inner();
+    let blob = out_dir.join("node_modules.zip");
+    std::fs::write(&blob, &archive)?;
+    let code = format!(
+        "/// src/vendor/node_modules.zip and the pinned TypeScript (build.rs).\nstatic VENDORED_NODE_MODULES: &[u8] = include_bytes!({:?});\nconst VENDORED_NODE_MODULES_SHA256: &str = {:?};\n/// The `typescript` that archive carries (typescript-release.lock).\npub const TYPESCRIPT_VERSION: &str = {:?};\n/// Its package with the native compiler of this build's target, if the lock pins one.\npub const TYPESCRIPT_PLATFORM_PACKAGE: Option<&str> = {platform:?};\n/// The files of that package, as its tarball has them.\npub const TYPESCRIPT_COMPILER_FILES: &[crate::private_cache::Entry] = &[\n{compiler}];\n/// The folder they are unpacked into: the version and a hash of that list.\npub const TYPESCRIPT_COMPILER_KEY: &str = {:?};\n",
+        blob.display().to_string(),
+        sha256_hex(&archive),
+        lock.version,
+        embedded_key(&lock.version, &compiler),
+    );
+    std::fs::write(out_dir.join("vendored_node_modules_data.rs"), code)
+}
+
+/// One npm tarball of typescript-release.lock ([`fetch_pinned`]).
+fn fetch_pinned_typescript(lock: &ReleaseLock, package: &str) -> Result<PathBuf> {
+    let file = package.rsplit('/').next().unwrap_or(package);
+    let name = format!("{file}-{}.tgz", lock.version);
+    let cache =
+        embed_cache_dir("TYPESCRIPT_EMBED_CACHE", "dcl-scene-cli-typescript").join(&lock.version);
+    let url = lock
+        .url
+        .replace("{package}", package)
+        .replace("{file}", file)
+        .replace("{version}", &lock.version);
+    fetch_pinned(&Pinned {
+        what: format!("{package} {}", lock.version),
+        lock: "typescript-release.lock",
+        offline: format!("download it yourself to {}", cache.join(&name).display()),
+        cache,
+        name: &name,
+        url,
+        sha: &lock.entries[package],
+    })
+}
+
+/// The regular files of an npm tarball (gzip over ustar, every path under
+/// `package/`): path below `package/`, executable or not, content. npm writes no links;
+/// anything that is not a file or a directory stops the build.
+fn npm_tarball_files(tgz: &[u8]) -> Vec<(String, bool, Vec<u8>)> {
+    use std::io::Read;
+    let mut tar = Vec::new();
+    flate2::read::GzDecoder::new(tgz)
+        .read_to_end(&mut tar)
+        .expect("gunzip");
+    let text = |field: &[u8]| {
+        let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
+        String::from_utf8_lossy(&field[..end]).trim().to_string()
+    };
+    let octal = |field: &[u8]| usize::from_str_radix(&text(field), 8).expect("tar header number");
+    let mut files = Vec::new();
+    let mut at = 0;
+    while at + 512 <= tar.len() && tar[at..at + 512].iter().any(|b| *b != 0) {
+        let header = &tar[at..at + 512];
+        let size = octal(&header[124..136]);
+        let data = &tar[at + 512..at + 512 + size];
+        at += 512 + size.div_ceil(512) * 512;
+        let name = match text(&header[345..500]) {
+            prefix if prefix.is_empty() => text(&header[..100]),
+            prefix => format!("{prefix}/{}", text(&header[..100])),
+        };
+        match header[156] {
+            b'5' => {}
+            b'0' | 0 => {
+                let rel = name
+                    .strip_prefix("package/")
+                    .filter(|rel| !rel.split('/').any(|part| part.is_empty() || part == ".."))
+                    .unwrap_or_else(|| panic!("npm tarball entry outside package/: {name}"));
+                let executable = octal(&header[100..108]) & 0o111 != 0;
+                files.push((rel.to_string(), executable, data.to_vec()));
+            }
+            other => panic!("npm tarball entry {name} has type {:?}", other as char),
+        }
+    }
+    files
 }
 
 fn livekit_cache_dir() -> PathBuf {

@@ -149,10 +149,10 @@ jobs:
           path: ${{ runner.temp }}/pnpm-store
           key: ${{ steps.pnpm-cache.outputs.cache-primary-key }}
       - name: Test the embedded CLI SDK contracts and declarations
-        run: node --test ../../apps/dcl-scene-cli/scripts/environment-sdk.test.mjs
+        run: node --test ../../apps/dcl-scene-cli/scripts/environment-sdk.test.mjs ../../apps/dcl-scene-cli/scripts/check-environment-sdk.test.mjs
       - name: Build
         id: build
-        # a changed API report fails here; the regenerated files are still uploaded below
+        # a change to the names @dcl/playground-assets exports fails here and prints the lines that differ
         continue-on-error: true
         run: make build
       - name: Test
@@ -169,14 +169,14 @@ jobs:
         run: node_modules/.bin/jest --detectOpenHandles --forceExit --colors --runTestsByPath test/sdk-commands/blackbox/init.spec.ts
         env:
           SDK_INIT_FIXTURE: isolated
-      - name: Upload the regenerated API report and snapshots
-        # what a local `make update-snapshots` would commit, for a reviewer or an author without the toolchain
+      - name: Upload the regenerated snapshots
+        # the snapshot files a local `make update-snapshots` would commit, for a reviewer or an author without
+        # the toolchain; the names file of @dcl/playground-assets is not one: the Build step prints its lines
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdk-generated-${{ github.sha }}
           path: |
-            library/js-sdk-toolchain/packages/@dcl/playground-assets/temp/playground-assets.api.md
             library/js-sdk-toolchain/test/snapshots/**/*.crdt
             library/js-sdk-toolchain/test/snapshots/**/*.ts
             !library/js-sdk-toolchain/test/snapshots/**/node_modules/**
@@ -186,8 +186,14 @@ jobs:
         # also when Test failed first, or a build error hides behind the test failure
         if: ${{ !cancelled() && steps.build.outcome != 'success' }}
         run: |
-          echo 'make build failed (see the Build step); its regenerated API report is in the sdk-generated artifact' >&2
+          echo 'make build failed (see the Build step)' >&2
           exit 1
+      - name: The scene CLI's archive is generated from these SDK sources
+        # apps/dcl-scene-cli/src/vendor/node_modules.zip records the hash of what its environment bindings take
+        # from each generated SDK source: a source that differs there needs refresh-environment-sdk.mjs run again.
+        # Also when Test failed first: a component change fails Test on the snapshots it makes stale.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node ../../apps/dcl-scene-cli/scripts/check-environment-sdk.mjs
       - name: Test the CLI
         run: make test-cli
       - name: Stamp the snapshot version into @dcl/sdk

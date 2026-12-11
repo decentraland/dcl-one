@@ -109,6 +109,10 @@ fn scene_scaffold_is_complete_and_loadable() {
             "{name}={v} is not an exact pin"
         );
     }
+    // The CLI checks with the compiler it embeds: the scene lists none.
+    for section in ["dependencies", "devDependencies"] {
+        assert!(pkg[section].get("typescript").is_none(), "{section}");
+    }
     for script in ["start", "build", "deploy"] {
         assert!(
             pkg["scripts"][script].is_string(),
@@ -218,8 +222,8 @@ fn init_creates_a_missing_target_directory() {
     assert_eq!(scene["display"]["title"], "scene");
 }
 
-/// `node` on PATH, or the gate's refusal: the vendored toolchain type-checks
-/// through it.
+/// `node` on PATH, or the gate's refusal: `code-to-composite` runs its driver
+/// under it. A build and its type check start no `node`.
 #[cfg(unix)]
 fn node_available() -> Option<()> {
     match dcl_scene_cli::build::find_node() {
@@ -240,7 +244,6 @@ fn run_with_path(args: &[&str]) -> Output {
 #[cfg(unix)]
 #[test]
 fn scene_scaffold_builds_with_the_vendored_toolchain() {
-    let Some(()) = node_available() else { return };
     let f = Fixture::new("vendored-build");
     let dir = f.dir_arg();
     let out = run(&["init", "--dir", &dir]);
@@ -269,137 +272,472 @@ fn scene_scaffold_builds_with_the_vendored_toolchain() {
     }
 }
 
-/// A scene tsconfig from before the template moved to `bundler`:
-/// `"moduleResolution": "node"`, which the vendored TypeScript 6 deprecates
-/// as a value (TS5107, reported as `node10`). The build repeats the check
-/// with `--ignoreDeprecations 6.0` and says which value needed it.
+/// What a build prints for a tsconfig.json it changed: one line.
 #[cfg(unix)]
-#[test]
-fn scene_with_a_deprecated_module_resolution_builds_with_the_vendored_toolchain() {
-    let Some(()) = node_available() else { return };
-    let f = Fixture::new("vendored-node10");
-    let dir = f.dir_arg();
-    let out = run(&["init", "--dir", &dir]);
-    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
-    let tsconfig = f.read("tsconfig.json").replace(
-        "\"moduleResolution\": \"bundler\"",
-        "\"moduleResolution\": \"node\"",
-    );
-    assert!(
-        tsconfig.contains("\"moduleResolution\": \"node\""),
-        "{tsconfig}"
-    );
-    std::fs::write(f.path().join("tsconfig.json"), tsconfig).unwrap();
-    let out = run_with_path(&["build", "--dir", &dir]);
-    let (stdout, stderr) = (stdout_of(&out), stderr_of(&out));
-    assert!(
-        out.status.success(),
-        "build failed\nstdout: {stdout}\nstderr: {stderr}"
-    );
-    assert!(stdout.contains("Type check passed"), "{stdout}");
-    assert!(
-        stderr.contains("--ignoreDeprecations 6.0") && stderr.contains("moduleResolution=node10"),
-        "{stderr}"
-    );
-
-    // The next check passes the flag at once, having learnt it is needed,
-    // and says the same.
-    let source = f.read("src/index.ts");
-    std::fs::write(
-        f.path().join("src/index.ts"),
-        format!("{source}\n// edited\n"),
-    )
-    .unwrap();
-    let out = run_with_path(&["build", "--dir", &dir]);
-    let (stdout, stderr) = (stdout_of(&out), stderr_of(&out));
-    assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
-    assert!(stdout.contains("Type check passed ("), "{stdout}");
-    assert!(
-        stderr.contains("--ignoreDeprecations 6.0") && stderr.contains("moduleResolution=node10"),
-        "{stderr}"
-    );
-    // What it learnt still reports this scene's type errors.
-    std::fs::write(
-        f.path().join("src/index.ts"),
-        format!("{source}\nexport const wrong: number = 'text'\n"),
-    )
-    .unwrap();
-    let out = run_with_path(&["build", "--dir", &dir]);
-    let stderr = stderr_of(&out);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("TS2322") && !stderr.contains("TS5107"),
-        "{stderr}"
-    );
-
-    // A tsconfig that no longer needs the flag is checked without it.
-    let fixed = f.read("tsconfig.json").replace(
-        "\"moduleResolution\": \"node\"",
-        "\"moduleResolution\": \"bundler\"",
-    );
-    std::fs::write(f.path().join("tsconfig.json"), fixed).unwrap();
-    std::fs::write(f.path().join("src/index.ts"), source).unwrap();
-    let out = run_with_path(&["build", "--dir", &dir]);
-    let (stdout, stderr) = (stdout_of(&out), stderr_of(&out));
-    assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
-    assert!(stdout.contains("Type check passed ("), "{stdout}");
-    assert!(!stderr.contains("ignoreDeprecations"), "{stderr}");
+fn updated(changes: &str) -> String {
+    format!("  \u{2192} tsconfig.json: updated for TypeScript 7 ({changes})\n")
 }
 
-/// The upstream template's tsconfig sets `baseUrl`, which the vendored
-/// TypeScript 6 deprecates (TS5101): the build knows from the tsconfig and
-/// says so, on the first check and on later ones.
+/// Scene tsconfigs from before the template moved on: `"moduleResolution":
+/// "node"`, the upstream template's `baseUrl` and bare `paths` target, and
+/// two options of the published SDK's base config, each in the scene's own
+/// file. The embedded TypeScript 7 rejects each. The build edits
+/// tsconfig.json itself, says so in one line, and passes; the build after it
+/// edits nothing, says nothing and does not check again.
 #[cfg(unix)]
 #[test]
-fn scene_with_base_url_builds_with_the_vendored_toolchain() {
-    let Some(()) = node_available() else { return };
-    let f = Fixture::new("vendored-baseurl");
+fn scene_with_a_removed_tsconfig_option_is_corrected_and_builds() {
+    let f = Fixture::new("vendored-removed-options");
     let dir = f.dir_arg();
     let out = run(&["init", "--dir", &dir]);
     assert!(out.status.success(), "stderr: {}", stderr_of(&out));
-    let tsconfig = f.read("tsconfig.json").replacen(
+    let tsconfig = f.read("tsconfig.json");
+    let with = |option: &str| {
+        tsconfig.replacen(
+            "\"compilerOptions\": {",
+            &format!("\"compilerOptions\": {{\n    {option},"),
+            1,
+        )
+    };
+    let bundler = "\"moduleResolution\": \"bundler\"";
+    let paths = "\"paths\": { \"@lib/*\": [\"src/lib/*\"] }";
+    let last = "\"skipLibCheck\": true";
+    let as_node = format!(
+        "{last},\n    \"resolvePackageJsonExports\": false,\n    \"resolvePackageJsonImports\": false"
+    );
+    for (old, said, corrected) in [
+        (
+            tsconfig.replace(bundler, "\"moduleResolution\": \"node\""),
+            "moduleResolution is now \"bundler\"; added \"resolvePackageJsonExports\": false; \
+             added \"resolvePackageJsonImports\": false",
+            tsconfig.replace(last, &as_node),
+        ),
+        (
+            with("\"baseUrl\": \".\""),
+            "replaced baseUrl with \"paths\": { \"*\": [\"./*\"] }",
+            with("\"paths\": { \"*\": [\"./*\"] }"),
+        ),
+        (
+            with(paths),
+            "\"src/lib/*\" is now \"./src/lib/*\"",
+            with(&paths.replace("src/lib", "./src/lib")),
+        ),
+        (
+            with("\"downlevelIteration\": true"),
+            "removed downlevelIteration",
+            tsconfig.clone(),
+        ),
+        (
+            with("\"suppressExcessPropertyErrors\": false"),
+            "removed suppressExcessPropertyErrors",
+            tsconfig.clone(),
+        ),
+    ] {
+        assert_ne!(old, tsconfig);
+        assert_ne!(corrected, old);
+        std::fs::write(f.path().join("tsconfig.json"), old).unwrap();
+        let out = run_with_path(&["build", "--dir", &dir]);
+        let (stdout, stderr) = (stdout_of(&out), stderr_of(&out));
+        assert!(out.status.success(), "{said}: {stdout}\n{stderr}");
+        // One line for the file, then the build: no advice, nothing to do.
+        let lines = format!("{}[1/5] ", updated(said));
+        assert!(stdout.starts_with(&lines), "{said}: {stdout}");
+        assert!(stdout.contains("Type check passed"), "{stdout}");
+        assert_eq!(f.read("tsconfig.json"), corrected, "{said}");
+
+        let out = run_with_path(&["build", "--dir", &dir]);
+        let stdout = stdout_of(&out);
+        assert!(out.status.success(), "{said}: {stdout}");
+        assert!(stdout.starts_with("[1/5] "), "a second edit: {stdout}");
+        let once = "Type check passed (unchanged since the last pass)";
+        assert!(stdout.contains(once), "{said}: {stdout}");
+        assert_eq!(f.read("tsconfig.json"), corrected, "{said}");
+    }
+}
+
+/// `"baseUrl": "./src"` and a target relative to it: the build writes the
+/// target as baseUrl resolved it and the `"*"` entry that stands for the
+/// names baseUrl resolved, and the scene checks, an import through `paths`
+/// and one by a path below `src` included. One line says it; `--verbose`
+/// adds a line for each edit.
+#[cfg(unix)]
+#[test]
+fn scene_with_a_base_url_gets_each_paths_edit_and_checks() {
+    let f = Fixture::new("vendored-base-url-src");
+    let dir = f.dir_arg();
+    let out = run(&["init", "--dir", &dir]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    std::fs::create_dir(f.path().join("src/lib")).unwrap();
+    std::fs::write(f.path().join("src/lib/one.ts"), "export const one = 1\n").unwrap();
+    std::fs::write(
+        f.path().join("src/uses.ts"),
+        "import { one } from '@lib/one'\nimport { one as two } from 'lib/one'\n\
+         export const three: number = one + two\n",
+    )
+    .unwrap();
+    let tsconfig = f.read("tsconfig.json");
+    let options = "\"compilerOptions\": {";
+    let old = tsconfig.replacen(
+        options,
+        &format!(
+            "{options}\n    \"baseUrl\": \"./src\",\n    \"paths\": {{ \"@lib/*\": [\"lib/*\"] }},"
+        ),
+        1,
+    );
+    assert_ne!(old, tsconfig);
+    std::fs::write(f.path().join("tsconfig.json"), &old).unwrap();
+    let out = run_with_path(&["build", "--dir", &dir]);
+    let (stdout, stderr) = (stdout_of(&out), stderr_of(&out));
+    assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+    let said = updated(
+        "removed baseUrl; \"lib/*\" is now \"./src/lib/*\"; added \"*\": [\"./src/*\"] to paths",
+    );
+    assert!(stdout.starts_with(&format!("{said}[1/5] ")), "{stdout}");
+    assert!(stdout.contains("Type check passed"), "{stdout}");
+    assert!(!stderr.contains("try:"), "{stderr}");
+
+    let edited = old
+        .replacen("\n    \"baseUrl\": \"./src\",", "", 1)
+        .replacen("\"lib/*\"", "\"./src/lib/*\"", 1)
+        .replacen(
+            "[\"./src/lib/*\"] }",
+            "[\"./src/lib/*\"], \"*\": [\"./src/*\"] }",
+            1,
+        );
+    assert_eq!(f.read("tsconfig.json"), edited);
+
+    // The details, for the person who asks for them.
+    std::fs::write(f.path().join("tsconfig.json"), &old).unwrap();
+    let out = run_with_path(&["build", "--dir", &dir, "--verbose"]);
+    let stdout = stdout_of(&out);
+    assert!(out.status.success(), "{stdout}\n{}", stderr_of(&out));
+    let each = [
+        said.trim_end(),
+        "  \u{2192} tsconfig.json: removed \"baseUrl\": \"./src\"",
+        "  \u{2192} tsconfig.json: changed \"lib/*\" to \"./src/lib/*\"",
+        "  \u{2192} tsconfig.json: added \"*\": [\"./src/*\"] to \"paths\"",
+    ];
+    assert!(stdout.contains(&each.join("\n")), "{stdout}");
+    assert_eq!(f.read("tsconfig.json"), edited);
+}
+
+/// What a file the scene extends sets costs the creator nothing: no edit of
+/// any file, no line of output, no stopped build. So it is for the scene's
+/// own base file and for a package's, the `tsconfig.ecs7.json` of every
+/// published `@dcl/sdk` included, which sets three settings TypeScript 7
+/// rejects. The compiler and the bundler read the effective configuration.
+#[cfg(unix)]
+#[test]
+fn the_settings_of_an_extended_tsconfig_cost_no_edit_no_line_and_no_stop() {
+    let f = Fixture::new("inherited-removed-options");
+    let dir = f.dir_arg();
+    let out = run(&["init", "--dir", &dir]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    let tsconfig = f.read("tsconfig.json");
+    let sdk = "@dcl/sdk/types/tsconfig.ecs7.json";
+    let effective = || -> serde_json::Value {
+        serde_json::from_str(&f.read(".dcl-cache/tsconfig.json")).unwrap()
+    };
+    let quiet = |out: &Output, what: &str| {
+        let (stdout, stderr) = (stdout_of(out), stderr_of(out));
+        assert!(out.status.success(), "{what}: {stdout}\n{stderr}");
+        assert!(stdout.starts_with("[1/5] "), "{what}: {stdout}");
+        assert!(!stdout.contains("tsconfig"), "{what}: {stdout}");
+        assert!(stderr.is_empty(), "{what}: {stderr}");
+        stdout
+    };
+
+    // `extends` as a list, its values without `.json`.
+    std::fs::create_dir(f.path().join("config")).unwrap();
+    let base = r#"{ "compilerOptions": { "baseUrl": ".." } }"#;
+    std::fs::write(f.path().join("config/base.json"), base).unwrap();
+    let listed = tsconfig.replace(
+        &format!("\"{sdk}\""),
+        "[\"@dcl/sdk/types/tsconfig.ecs7\", \"./config/base\"]",
+    );
+    assert_ne!(listed, tsconfig);
+    std::fs::write(f.path().join("tsconfig.json"), &listed).unwrap();
+    quiet(&run_with_path(&["build", "--dir", &dir]), "a base file");
+    assert_eq!(f.read("tsconfig.json"), listed);
+    assert_eq!(f.read("config/base.json"), base);
+    let options = &effective()["compilerOptions"];
+    assert!(options.get("baseUrl").is_none(), "{options}");
+    let root = f.path().canonicalize().unwrap();
+    let star = format!("{}/*", root.display());
+    assert_eq!(options["paths"]["*"], serde_json::json!([star]));
+
+    // What every published @dcl/sdk has in the file the template extends.
+    std::fs::write(f.path().join("tsconfig.json"), &tsconfig).unwrap();
+    let packaged = f.path().join("node_modules").join(sdk);
+    let published = std::fs::read_to_string(&packaged)
+        .unwrap()
+        .replacen(
+            "\"compilerOptions\": {",
+            "\"compilerOptions\": {\n    \"downlevelIteration\": true,\n    \"suppressExcessPropertyErrors\": false,",
+            1,
+        )
+        .replacen("\"moduleResolution\": \"bundler\"", "\"moduleResolution\": \"node\"", 1);
+    assert!(published.contains("\"moduleResolution\": \"node\""));
+    std::fs::write(&packaged, &published).unwrap();
+    let passed = "Type check passed (unchanged since the last pass)";
+    let first = quiet(&run_with_path(&["build", "--dir", &dir]), "first");
+    assert!(
+        first.contains("Type check passed") && !first.contains(passed),
+        "{first}"
+    );
+    let second = quiet(&run_with_path(&["build", "--dir", &dir]), "second");
+    assert!(second.contains(passed), "{second}");
+    assert_eq!(f.read("tsconfig.json"), tsconfig);
+    assert_eq!(std::fs::read_to_string(&packaged).unwrap(), published);
+    let options = &effective()["compilerOptions"];
+    for gone in ["downlevelIteration", "suppressExcessPropertyErrors"] {
+        assert!(options.get(gone).is_none(), "{options}");
+    }
+    // The scene's own file says `bundler`, and it is the nearest.
+    assert_eq!(options["moduleResolution"], "bundler", "{options}");
+
+    // Another setting of the installed file is another configuration for
+    // the compiler: the pass before it does not stand.
+    let stricter = published.replacen(
+        "\"compilerOptions\": {",
+        "\"compilerOptions\": {\n    \"noImplicitOverride\": true,",
+        1,
+    );
+    std::fs::write(&packaged, stricter).unwrap();
+    let third = quiet(&run_with_path(&["build", "--dir", &dir]), "third");
+    assert!(
+        third.contains("Type check passed") && !third.contains(passed),
+        "{third}"
+    );
+    assert_eq!(effective()["compilerOptions"]["noImplicitOverride"], true);
+}
+
+/// A tsconfig.json that cannot be written does not stop the build: the
+/// compiler gets the configuration the edit would give, nothing is said of
+/// the file, and the file and its folder are as they were. `--verbose` says
+/// in one line that the file was not updated, and why.
+#[cfg(unix)]
+#[test]
+fn scene_whose_tsconfig_cannot_be_written_builds_and_says_so_with_verbose() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new("read-only-tsconfig");
+    let dir = f.dir_arg();
+    let out = run(&["init", "--dir", &dir]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    let file = f.path().join("tsconfig.json");
+    let old = f.read("tsconfig.json").replacen(
         "\"compilerOptions\": {",
         "\"compilerOptions\": {\n    \"baseUrl\": \".\",",
         1,
     );
-    assert!(tsconfig.contains("\"baseUrl\""), "{tsconfig}");
-    std::fs::write(f.path().join("tsconfig.json"), &tsconfig).unwrap();
-    let source = f.read("src/index.ts");
-    for edit in ["", "\n// edited\n"] {
-        std::fs::write(f.path().join("src/index.ts"), format!("{source}{edit}")).unwrap();
+    std::fs::write(&file, &old).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::File::options().write(true).open(&file).is_ok() {
+        let user = "a user that file modes stop";
+        return common::testgate::unavailable(user, "this one writes a read-only file")
+            .unwrap_or_default();
+    }
+    for run in ["first", "second"] {
         let out = run_with_path(&["build", "--dir", &dir]);
         let (stdout, stderr) = (stdout_of(&out), stderr_of(&out));
-        assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
-        assert!(stdout.contains("Type check passed ("), "{stdout}");
-        assert!(
-            stderr.contains("tsconfig uses baseUrl, which TypeScript 6.")
-                && stderr.contains("--ignoreDeprecations 6.0"),
-            "{stderr}"
-        );
+        assert!(out.status.success(), "{run}: {stdout}\n{stderr}");
+        assert!(stdout.starts_with("[1/5] "), "{run}: {stdout}");
+        assert!(!stdout.contains("tsconfig.json"), "{run}: {stdout}");
+        assert!(stdout.contains("Type check passed"), "{run}: {stdout}");
+        assert!(!stderr.contains("try:"), "{run}: {stderr}");
     }
-    std::fs::write(
-        f.path().join("src/index.ts"),
-        format!("{source}\nexport const wrong: number = 'text'\n"),
-    )
-    .unwrap();
-    let out = run_with_path(&["build", "--dir", &dir]);
-    let stderr = stderr_of(&out);
-    assert!(!out.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("TS2322") && !stderr.contains("TS5101"),
-        "{stderr}"
-    );
+    let out = run_with_path(&["build", "--dir", &dir, "--verbose"]);
+    let stdout = stdout_of(&out);
+    assert!(out.status.success(), "{stdout}\n{}", stderr_of(&out));
+    let said = "  ! tsconfig.json: not updated for TypeScript 7, the build goes on without the \
+                edit (Permission denied)\n";
+    assert_eq!(stdout.matches("not updated").count(), 1, "{stdout}");
+    assert!(stdout.contains(said), "{stdout}");
+    assert_eq!(f.read("tsconfig.json"), old);
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o444);
+    let names = std::fs::read_dir(f.path()).unwrap();
+    let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    let temporary = |name: &std::ffi::OsString| name.to_string_lossy().ends_with(".tmp");
+    assert!(!names.iter().any(temporary), "{names:?}");
+}
 
+/// The check is the embedded compiler's whatever the scene pins or has
+/// installed: a TypeScript 5 in package.json and node_modules is not run and
+/// is not an error.
+#[cfg(unix)]
+#[test]
+fn scene_that_pins_another_typescript_is_checked_with_the_embedded_one() {
+    let f = Fixture::new("pinned-typescript-5");
+    let dir = f.dir_arg();
+    let out = run(&["init", "--dir", &dir]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    let mut manifest = f.json("package.json");
+    manifest["devDependencies"]["typescript"] = "^5.9.3".into();
+    std::fs::write(f.path().join("package.json"), manifest.to_string()).unwrap();
+    let installed = f.path().join("node_modules/typescript");
     std::fs::write(
-        f.path().join("tsconfig.json"),
-        tsconfig.replace("\"baseUrl\": \".\",", ""),
+        installed.join("package.json"),
+        r#"{ "name": "typescript", "version": "5.9.3" }"#,
     )
     .unwrap();
-    std::fs::write(f.path().join("src/index.ts"), source).unwrap();
+    std::fs::write(
+        installed.join("lib/tsc.js"),
+        "process.stdout.write('the scene tsc ran\\n'); process.exit(1)\n",
+    )
+    .unwrap();
+
     let out = run_with_path(&["build", "--dir", &dir]);
     let (stdout, stderr) = (stdout_of(&out), stderr_of(&out));
     assert!(out.status.success(), "stdout: {stdout}\nstderr: {stderr}");
-    assert!(!stderr.contains("ignoreDeprecations"), "{stderr}");
+    assert!(stdout.contains("Type check passed"), "{stdout}");
+    assert!(!format!("{stdout}{stderr}").contains("the scene tsc ran"));
+
+    std::fs::write(
+        f.path().join("src/wrong.ts"),
+        "export const n: number = 'a'\n",
+    )
+    .unwrap();
+    let out = run_with_path(&["build", "--dir", &dir]);
+    assert!(!out.status.success());
+    assert!(stderr_of(&out).contains("TS2322"), "{}", stderr_of(&out));
+}
+
+/// The compiler is unpacked below the user's cache directory, owner-only. A
+/// directory there that others can write, and a cache directory that cannot
+/// be made, are not used: the build runs the compiler from a temporary folder
+/// of its own, says so in one line that names the directory, and removes the
+/// folder when it ends, also when it is stopped. With nowhere to unpack, the
+/// error names the directory and the ways out, and nothing is run.
+#[cfg(unix)]
+#[test]
+fn the_compiler_is_unpacked_in_the_users_cache_or_in_a_temporary_folder_of_the_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let (f, home) = (Fixture::new("cache-scene"), Fixture::new("cache-home"));
+    let temporary = Fixture::new("cache-temporary");
+    let dir = f.dir_arg();
+    let out = run(&["init", "--dir", &dir]);
+    assert!(out.status.success(), "stderr: {}", stderr_of(&out));
+    // Each build checks again: the stamp of the last check is removed.
+    let build = |cache: Option<&Path>, tmp: &Path, args: &[&str]| {
+        let _ = std::fs::remove_dir_all(f.path().join(".dcl-cache"));
+        let mut cmd = Command::new(BIN);
+        cmd.args(["build", "--dir", &dir]).args(args);
+        match cache {
+            Some(cache) => cmd.env("XDG_CACHE_HOME", cache),
+            None => cmd
+                .env_remove("XDG_CACHE_HOME")
+                .env("HOME", "/nonexistent/home"),
+        };
+        cmd.env("TMPDIR", tmp).env_remove("RUST_LOG");
+        cmd.stdin(Stdio::null()).output().unwrap()
+    };
+    let left_in = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    let out = build(Some(home.path()), temporary.path(), &[]);
+    let stdout = stdout_of(&out);
+    assert!(out.status.success(), "{stdout}\n{}", stderr_of(&out));
+    assert!(stdout.contains("Type check passed"), "{stdout}");
+    assert!(!stdout.contains("temporary folder"), "{stdout}");
+    let ours = home.path().join("dcl-scene-cli");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&ours), 0o700);
+    let trees: Vec<_> = std::fs::read_dir(ours.join("typescript"))
+        .unwrap()
+        .collect();
+    assert_eq!(trees.len(), 1, "{trees:?}");
+    let tsc = trees[0].as_ref().unwrap().path().join("lib/tsc");
+    assert_eq!(mode(&tsc), 0o700);
+    assert_eq!(left_in(temporary.path()), 0);
+
+    // A cache directory others can write: the build goes on, from a folder
+    // of its own that is gone when it ends, and says so once.
+    std::fs::set_permissions(&ours, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let out = build(Some(home.path()), temporary.path(), &[]);
+    let said = format!("{}{}", stdout_of(&out), stderr_of(&out));
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Type check passed"), "{said}");
+    let line = format!(
+        "the embedded TypeScript compiler runs from a temporary folder, unpacked again by every \
+         run: {} can be written by other users",
+        ours.display()
+    );
+    assert_eq!(said.matches(&line).count(), 1, "{said}");
+    assert_eq!(left_in(temporary.path()), 0, "the folder goes with the run");
+
+    // No cache directory that can be made, as in a container with no home.
+    let out = build(None, temporary.path(), &[]);
+    let said = format!("{}{}", stdout_of(&out), stderr_of(&out));
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Type check passed"), "{said}");
+    let line = "runs from a temporary folder, unpacked again by every run: \
+                /nonexistent/home/.cache/dcl-scene-cli could not be made";
+    assert!(said.contains(line), "{said}");
+    assert_eq!(left_in(temporary.path()), 0, "the folder goes with the run");
+
+    // A build that is stopped while the compiler runs from that folder
+    // removes it too.
+    let _ = std::fs::remove_dir_all(f.path().join(".dcl-cache"));
+    let mut cmd = Command::new(BIN);
+    cmd.args(["build", "--dir", &dir]).env_remove("RUST_LOG");
+    cmd.env("XDG_CACHE_HOME", home.path())
+        .env("TMPDIR", temporary.path());
+    let nothing = || Stdio::null();
+    cmd.stdin(nothing()).stdout(nothing()).stderr(nothing());
+    let mut running = cmd.spawn().unwrap();
+    // The tree is whole once its seal is there: the compiler starts then.
+    let sealed = || {
+        let folders = std::fs::read_dir(temporary.path()).unwrap();
+        let trees = folders.flat_map(|folder| {
+            let trees = folder.unwrap().path().join("dcl-scene-cli/typescript");
+            std::fs::read_dir(trees).into_iter().flatten()
+        });
+        trees
+            .flatten()
+            .any(|tree| tree.path().join(".verified").exists())
+    };
+    let started = std::time::Instant::now();
+    while !sealed() {
+        assert!(
+            started.elapsed().as_secs() < 120,
+            "no compiler was unpacked"
+        );
+        assert_eq!(running.try_wait().unwrap(), None, "the build ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let interrupt = Command::new("kill")
+        .args(["-INT", &running.id().to_string()])
+        .status();
+    assert!(interrupt.unwrap().success());
+    assert_eq!(running.wait().unwrap().code(), Some(130), "interrupted");
+    assert_eq!(left_in(temporary.path()), 0, "the folder goes with the run");
+
+    // Nowhere to unpack: the error names the directory and the ways out.
+    let out = build(Some(home.path()), Path::new("/nonexistent/tmp"), &[]);
+    let stderr = stderr_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let what = format!(
+        "Error: the embedded TypeScript compiler has no safe place to be unpacked: {} can be \
+         written by other users",
+        ours.display()
+    );
+    assert!(stderr.contains(&what), "{stderr}");
+    for step in [
+        format!(
+            "try: remove {}: the next run makes it again",
+            ours.display()
+        ),
+        "try: set XDG_CACHE_HOME to a directory only you can write".to_string(),
+        "try: to build without type checking, pass --skip-type-check".to_string(),
+    ] {
+        assert!(stderr.contains(&step), "{step}\n{stderr}");
+    }
+    assert!(!stdout_of(&out).contains("Type check passed"));
+    let out = build(
+        Some(home.path()),
+        Path::new("/nonexistent/tmp"),
+        &["--skip-type-check"],
+    );
+    assert!(out.status.success(), "{}", stderr_of(&out));
 }
 
 /// init, then code-to-composite: it refuses without `--yes`, converts the
@@ -871,7 +1209,6 @@ export function main() {
 #[cfg(unix)]
 #[test]
 fn smart_wearable_scaffold_packs_end_to_end() {
-    let Some(()) = node_available() else { return };
     let f = Fixture::new("vendored-pack");
     let dir = f.dir_arg();
     let out = run(&["init", "--dir", &dir, "--project", "smart-wearable"]);
@@ -1061,7 +1398,6 @@ fn library_scaffold_exports_an_engine_taking_init() {
 #[cfg(unix)]
 #[test]
 fn library_scaffold_bundles_single_files_with_declarations() {
-    let Some(()) = node_available() else { return };
     let f = Fixture::new("library-single");
     let dir = f.dir_arg();
     let out = run(&["init", "--dir", &dir, "--project", "library"]);

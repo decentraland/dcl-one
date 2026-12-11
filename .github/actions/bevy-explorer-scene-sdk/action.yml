@@ -1,0 +1,71 @@
+name: Scene SDK
+description: >-
+  The SDK the Explorer's scenes are built with (library/js-sdk-toolchain, with the protocol it
+  generates and library/hashing), installed and built by apps/bevy-explorer/scene-sdk.py unless
+  the Actions cache holds what that install and build wrote for the same sources. The cached
+  archive holds only files git does not track, and a file of the checkout is never replaced: no
+  tracked file takes its bytes or its time from the cache. A pull request's run takes the
+  archive; a run on main, or one started by hand, installs and builds, and saves where the cache
+  has no entry. A pull request of this repository publishes too (its preview on npm and the CDN),
+  and the web app it builds is what a labelled end-to-end run executes with the accounts: that
+  build takes the archive from the pull request's own cache scope or main's, as the same job
+  takes the compiled engine, the avatar preview and the pnpm store. An entry of a pull request's
+  scope was written by a run of that pull request, whatever the commit it ran on. The job brings
+  Node.js with corepack, and its pnpm store is runner.temp/pnpm-store. Linux jobs only: the steps
+  call python3, which on Windows is missing or the Store stub. A Windows job gets the scene
+  runtime through the scene-runtime action, which reaches this one only where it builds, on Linux.
+inputs:
+  save:
+    description: Save what this job installed and built, for the jobs and runs that read the same sources
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    # The key of the script: the sources, the Node.js the job brings, the script and the list of sources it
+    # reads. Assigned first:
+    # a script that fails must fail the step, not leave a key that ends with the platform.
+    - id: key
+      shell: bash
+      run: |
+        key=$(python3 "$GITHUB_WORKSPACE/apps/bevy-explorer/scene-sdk.py" key)
+        echo "key=bevy-scene-sdk-$RUNNER_OS-$RUNNER_ARCH-$key" >> "$GITHUB_OUTPUT"
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/scene-sdk.tar
+        key: ${{ steps.key.outputs.key }}
+        lookup-only: ${{ github.event_name != 'pull_request' }}
+    # An archive these sources do not accept, or one the script refuses to place, fails the step and names
+    # the entry. The next step would build in its place and, the key being taken, nothing would replace the
+    # entry: every job on the key would build while green.
+    - id: unpack
+      if: steps.cache.outputs.cache-hit == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        KEY: ${{ steps.key.outputs.key }}
+      run: |
+        sdk="$GITHUB_WORKSPACE/apps/bevy-explorer/scene-sdk.py"
+        if ! { python3 "$sdk" unpack "$RUNNER_TEMP/scene-sdk.tar" && python3 "$sdk" check; }; then
+          echo "::error::The cached SDK ($KEY) is not the one these sources build: delete that cache entry and run again"
+          exit 1
+        fi
+        rm "$RUNNER_TEMP/scene-sdk.tar"
+    # Installs and builds where the cache gave nothing; keeps what the step above placed.
+    # (corepack enable: as sdk.yml has it before the SDK's make install)
+    - shell: bash
+      env:
+        pnpm_config_store_dir: ${{ runner.temp }}/pnpm-store
+      run: |
+        corepack enable
+        python3 "$GITHUB_WORKSPACE/apps/bevy-explorer/scene-sdk.py"
+    - if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: python3 "$GITHUB_WORKSPACE/apps/bevy-explorer/scene-sdk.py" pack "$RUNNER_TEMP/scene-sdk.tar"
+    - if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/scene-sdk.tar
+        key: ${{ steps.key.outputs.key }}
+    - if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: rm "$RUNNER_TEMP/scene-sdk.tar"

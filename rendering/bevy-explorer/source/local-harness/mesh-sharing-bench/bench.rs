@@ -433,45 +433,55 @@ struct BuildPlan<'a> {
     rebuild: bool,
 }
 
-/// The native build as the running guide packages it (bindings, the HUD bundle, the scene
-/// sidecar, the client), in the `bench` profile.
+/// From the Explorer's source folder, the script that installs and builds the SDK the bridge
+/// scene links (`library/js-sdk-toolchain`).
+const SCENE_SDK: &str = "../../../apps/bevy-explorer/scene-sdk.py";
+
+/// What a revision's bridge scene needs built besides its install, by whether the revision has
+/// [`SCENE_SDK`]: one that has it links the SDK of its own tree, built before the scene is
+/// installed; one without it installs a published SDK, and `library/hashing` is a member of the
+/// scene's workspace that is built after the install.
+fn bridge_scene_steps(links_sdk: bool) -> Vec<(&'static str, Vec<&'static str>)> {
+    let install = |dir| {
+        let args = vec![
+            PNPM,
+            "--dir",
+            dir,
+            "install",
+            "--frozen-lockfile",
+            "--ignore-scripts",
+        ];
+        ("corepack", args)
+    };
+    let hashing = vec![
+        PNPM,
+        "--dir",
+        "react-web/bridge-scene",
+        "--filter",
+        "@dcl/hashing",
+        "build",
+    ];
+    let mut steps = Vec::new();
+    if links_sdk {
+        steps.push((python(), vec![SCENE_SDK]));
+    }
+    steps.extend([install("react-web"), install("react-web/bridge-scene")]);
+    if !links_sdk {
+        steps.push(("corepack", hashing));
+    }
+    let bundle = vec![PNPM, "--dir", "react-web", "run", "bundle:native"];
+    steps.push(("corepack", bundle));
+    steps
+}
+
+/// The native build as the running guide packages it (bindings, the SDK of the scenes, the HUD
+/// bundle, the scene sidecar, the client), in the `bench` profile.
 fn build_native(source: &Path, toolchain: &str, features: Option<&str>) -> Result<()> {
     let cargo_toolchain = format!("+{toolchain}");
     run_in(source, "bash", &["scripts/gen-ts-bindings.sh"], &[])?;
-    for dir in ["react-web", "react-web/bridge-scene"] {
-        run_in(
-            source,
-            "corepack",
-            &[
-                PNPM,
-                "--dir",
-                dir,
-                "install",
-                "--frozen-lockfile",
-                "--ignore-scripts",
-            ],
-            &[],
-        )?;
+    for (cmd, args) in bridge_scene_steps(source.join(SCENE_SDK).is_file()) {
+        run_in(source, cmd, &args, &[])?;
     }
-    run_in(
-        source,
-        "corepack",
-        &[
-            PNPM,
-            "--dir",
-            "react-web/bridge-scene",
-            "--filter",
-            "@dcl/hashing",
-            "build",
-        ],
-        &[],
-    )?;
-    run_in(
-        source,
-        "corepack",
-        &[PNPM, "--dir", "react-web", "run", "bundle:native"],
-        &[],
-    )?;
     let profile = [
         "--locked",
         "--config",
@@ -1068,5 +1078,41 @@ fn main() -> ExitCode {
             log(error);
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INSTALL: [&str; 3] = ["install", "--frozen-lockfile", "--ignore-scripts"];
+
+    fn position(steps: &[(&str, Vec<&str>)], wanted: &[&str]) -> usize {
+        let found = steps.iter().position(|(_, args)| args.ends_with(wanted));
+        found.unwrap_or_else(|| panic!("no step ends with {wanted:?}: {steps:?}"))
+    }
+
+    /// The bridge scene links the SDK of its tree: the SDK is built before the scene is
+    /// installed, and the scene's workspace is asked for no member.
+    #[test]
+    fn a_revision_that_links_the_sdk_builds_it_before_the_bridge_scene_is_installed() {
+        let steps = bridge_scene_steps(true);
+        assert_eq!(steps[0], (python(), vec![SCENE_SDK]));
+        let bridge = [&["react-web/bridge-scene"][..], &INSTALL[..]].concat();
+        assert!(position(&steps, &[SCENE_SDK]) < position(&steps, &bridge));
+        assert!(steps.iter().all(|(_, args)| !args.contains(&"--filter")));
+        assert_eq!(position(&steps, &["run", "bundle:native"]), steps.len() - 1);
+    }
+
+    /// A revision without the script installs a published SDK and builds `library/hashing`
+    /// between the install and the bundle.
+    #[test]
+    fn a_revision_without_the_script_builds_hashing_after_the_install() {
+        let steps = bridge_scene_steps(false);
+        assert!(steps.iter().all(|(_, args)| !args.contains(&SCENE_SDK)));
+        let bridge = [&["react-web/bridge-scene"][..], &INSTALL[..]].concat();
+        let hashing = position(&steps, &["--filter", "@dcl/hashing", "build"]);
+        assert!(position(&steps, &bridge) < hashing);
+        assert!(hashing < position(&steps, &["run", "bundle:native"]));
     }
 }

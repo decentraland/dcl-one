@@ -20,8 +20,9 @@ const sdkCommonPath = '/pb/decentraland/sdk/components/common'
 const commonPath = '/pb/decentraland/common'
 
 export default function generateTypes(pathDir: string) {
+  // the names sorted by code unit: the file has one order of exports on every file system
   const getFiles = (dir: string, pathname: string) =>
-    fs.readdirSync(dir + pathname).map((file) => {
+    [...fs.readdirSync(dir + pathname)].sort().map((file) => {
       const filename = file.replace('.gen.ts', '')
       return {
         filename,

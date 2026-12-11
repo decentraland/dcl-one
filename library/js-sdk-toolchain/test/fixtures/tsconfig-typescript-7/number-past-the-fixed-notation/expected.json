@@ -1,0 +1,31 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (replaced baseUrl with \"paths\": { \"*\": [\"./src/*\"] })",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"baseUrl\": \"src\"",
+      "to": "\"paths\": { \"*\": [\"./src/*\"] }"
+    }
+  ],
+  "check": {
+    "sameAsFile": true,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "strict": true,
+      "paths": {
+        "*": [
+          "./src/*"
+        ]
+      },
+      "plugins": [
+        {
+          "name": "a-plugin",
+          "most": 1e+21,
+          "least": 1e-7
+        }
+      ]
+    }
+  }
+}

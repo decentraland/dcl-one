@@ -714,6 +714,7 @@ fn launch(st: Arc<AppState>, root: PathBuf, id: u64) {
         port: None,
         signing: crate::linker::SigningBind::LOCAL,
         quiet: true,
+        no_tsconfig_edit: st.no_tsconfig_edit,
         host_signer,
         identity,
         // the project's stored texture setting: what this preview serves

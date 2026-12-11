@@ -93,6 +93,9 @@ def workflow_paths(name, event='pull_request', source=None):
     return paths
 
 
+SCENE_CLI_TESTS = 'scene cli tests (the node on PATH; CI runs 24.16.0)'
+
+
 def triggered(name, changed, event='pull_request'):
     paths = workflow_paths(name, event)
     if paths is None:
@@ -256,6 +259,12 @@ def pre_push_steps(changed):
         steps.append(Step('scene cli clippy', 'cd services/catalyst && cargo clippy --locked '
                           '-p dcl-scene-cli --all-targets -- -D warnings', tools=('cargo',)))
         steps.append(Step('scene cli unused dependencies', SCENE_CLI_MACHETE, tools=('nix',)))
+    if triggered('dcl-scene-cli.yml', changed):
+        # dcl-scene-cli.yml's "Test the scene CLI": no other step runs these tests (NODE_CRATES leaves the crate
+        # out). They start the node on PATH, whatever its version; the workflow gives them 24.16.0, and the step
+        # says so.
+        steps.append(Step(SCENE_CLI_TESTS, 'cd services/catalyst && cargo test --locked -p dcl-scene-cli',
+                          tools=('cargo', 'node')))
     if images:
         system = image_system()
         if system is None:

@@ -176,9 +176,13 @@ describe('exportScene', () => {
     });
 
     it('should add a tsconfig.json and a .dclignore that ignores original-build', () => {
-      expect(JSON.parse(text(entries, 'my-cool-scene/tsconfig.json')!).extends).toBe(
-        '@dcl/sdk/types/tsconfig.ecs7.json',
-      );
+      const tsconfig = JSON.parse(text(entries, 'my-cool-scene/tsconfig.json')!);
+      expect(tsconfig.extends).toBe('@dcl/sdk/types/tsconfig.ecs7.json');
+      // the type checker of sdk-commands, TypeScript 7, rejects baseUrl and a paths target without ./
+      expect(tsconfig.compilerOptions.baseUrl).toBeUndefined();
+      expect(Object.values(tsconfig.compilerOptions.paths).flat()).toEqual([
+        './node_modules/@dcl/inspector/node_modules/@dcl/asset-packs/*',
+      ]);
       expect(text(entries, 'my-cool-scene/.dclignore')!.split('\n')).toContain('original-build');
     });
 

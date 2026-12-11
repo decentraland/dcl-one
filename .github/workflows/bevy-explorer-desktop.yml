@@ -114,18 +114,24 @@ jobs:
         run: python ../../../apps/bevy-explorer/install-protoc.py
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 24.16.0
       - name: Install alsa and udev
         if: runner.os == 'linux'
         run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev
       - name: Generate TS bindings
         run: ./scripts/gen-ts-bindings.sh
         shell: bash
+      - name: Install and build the SDK the two scenes are built with
+        # The bridge and movement scenes link library/js-sdk-toolchain and are bundled and exported
+        # with its commands. Its protocol code is generated with the protoc 3.20.1 its Makefile
+        # downloads and checks on each system, as sdk.yml and Bevy Explorer / CI generate it: SDK_PROTOC
+        # stays unset, so both legs build from the same generated SDK.
+        run: python ../../../apps/bevy-explorer/scene-sdk.py
+        shell: bash
       - name: Bundle react HUD (page + bridge scene -> assets/)
         run: |-
           cd react-web && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
-          cd bridge-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
-          corepack pnpm@12.21.0 --filter @dcl/hashing build && cd ..
+          cd bridge-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && cd ..
           corepack pnpm@12.21.0 run bundle:native
         shell: bash
       - name: Export the movement scene (-> assets/movement-scene)

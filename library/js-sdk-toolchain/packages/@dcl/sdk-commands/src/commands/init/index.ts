@@ -5,6 +5,7 @@ import type { CliComponents } from '../../components'
 import { declareArgs } from '../../logic/args'
 import { CliError } from '../../logic/error'
 import { download, extract, isDirectoryEmpty } from '../../logic/fs'
+import { correctTsconfig } from '../../logic/tsconfig'
 
 import type { Result } from 'arg'
 import { installDependencies, needsDependencies } from '../../logic/project-validations'
@@ -86,6 +87,11 @@ export async function main(options: Options) {
   if (shouldInstallDeps && !options.args['--skip-install']) {
     await installDependencies(options.components, dir)
   }
+
+  // a template made before TypeScript 7 has settings that the build's type checker rejects. They are corrected
+  // once the packages are there: the template extends a file of @dcl/sdk, and "baseUrl" and "paths" are edited
+  // only when every file of the chain is read. Without the packages (--skip-install) the first build does it
+  await correctTsconfig(options.components, path.join(dir, 'tsconfig.json'), dir)
   options.components.analytics.track('Scene created', {
     projectType: githubRepo ? 'github-repo' : requestedTemplateZipUrl ? 'custom-template-url' : projectTemplate,
     url

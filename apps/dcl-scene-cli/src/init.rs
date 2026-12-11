@@ -73,7 +73,7 @@ const LIB_PACKAGE_JSON: &str = include_str!("templates/init/library/package.json
 const LIB_TSCONFIG: &str = include_str!("templates/init/library/tsconfig.json");
 const LIB_INDEX_TS: &str = include_str!("templates/init/library/index.ts");
 const LIB_README: &str = include_str!("templates/init/library/README.md");
-const VENDORED_NODE_MODULES: &[u8] = include_bytes!("vendor/node_modules.zip");
+include!(concat!(env!("OUT_DIR"), "/vendored_node_modules_data.rs"));
 
 const INSTALLED_NOTE: &str = "Installed node_modules from the vendored SDK — no npm needed";
 const KEPT_NOTE: &str = "node_modules was installed by another tool and is kept — nothing to do (remove node_modules, then run this command again, to get the vendored SDK)";
@@ -611,9 +611,9 @@ pub fn restore_missing_node_modules(root: &Path) -> Result<()> {
     Ok(())
 }
 
-type VendoredArchive = zip::ZipArchive<std::io::Cursor<&'static [u8]>>;
+pub(crate) type VendoredArchive = zip::ZipArchive<std::io::Cursor<&'static [u8]>>;
 
-fn open_vendored_archive() -> Result<VendoredArchive> {
+pub(crate) fn open_vendored_archive() -> Result<VendoredArchive> {
     zip::ZipArchive::new(std::io::Cursor::new(VENDORED_NODE_MODULES))
         .context("opening the vendored node_modules")
 }
@@ -634,17 +634,14 @@ fn extraction_stopped(root: &Path) -> bool {
     std::fs::read(root.join(ARCHIVE_MARKER)).is_ok_and(|record| record.is_empty())
 }
 
-/// Where an extraction records the archive it wrote: the SHA-256 of
-/// `node_modules.zip`, which another archive changes and the pin does not.
-/// The record is empty while the extraction runs.
+/// Where an extraction records the archive it wrote: the SHA-256 of the
+/// embedded archive (`node_modules.zip` and this build's TypeScript), which
+/// another archive changes and the pin does not. The record is empty while
+/// the extraction runs.
 pub(crate) const ARCHIVE_MARKER: &str = "node_modules/.dcl-one-archive";
 
 pub(crate) fn vendored_archive_sha256() -> &'static str {
-    static DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DIGEST.get_or_init(|| {
-        use sha2::Digest as _;
-        crate::sdk_cache::hex(sha2::Sha256::digest(VENDORED_NODE_MODULES))
-    })
+    VENDORED_NODE_MODULES_SHA256
 }
 
 /// Writes the archive's packages in place of any that are there and keeps
@@ -1532,7 +1529,7 @@ mod tests {
             };
             manifest("@dcl/sdk", sdk);
             manifest("protobufjs", "7.5.4");
-            manifest("typescript", "5.9.3");
+            manifest("typescript", "7.0.0");
             if let Some(version) = inspector {
                 manifest("@dcl/inspector", version);
                 t.write("node_modules/@dcl/inspector/public/index.html", "editor");
@@ -1745,7 +1742,7 @@ mod tests {
         t.write("node_modules/@dcl/sdk/own.js", "own");
         t.write(
             "node_modules/typescript/package.json",
-            r#"{"name":"typescript","version":"5.0.0"}"#,
+            r#"{"name":"typescript","version":"7.0.0"}"#,
         );
         t.write("node_modules/typescript/lib/own.js", "own");
         t.write("node_modules/my-lib/index.js", "");
@@ -1762,10 +1759,13 @@ mod tests {
         assert_eq!(made.dir, dunce::canonicalize(&t.0).unwrap());
         let mut expected = all_archive_packages();
         expected.retain(|name| name != "@dcl/sdk" && name != "typescript");
-        assert_eq!(expected.len(), 9);
+        assert_eq!(
+            expected.len(),
+            9 + TYPESCRIPT_PLATFORM_PACKAGE.iter().count()
+        );
         assert_eq!(made.installed, expected);
         let compiler = archive_version(&mut open_vendored_archive().unwrap(), "typescript");
-        assert!(compiler.is_some() && compiler.as_deref() != Some("5.0.0"));
+        assert!(compiler.is_some() && compiler.as_deref() != Some("7.0.0"));
         assert_eq!(
             made.kept,
             [
@@ -1776,7 +1776,7 @@ mod tests {
                 },
                 KeptPackage {
                     name: "typescript".to_string(),
-                    version: "5.0.0".to_string(),
+                    version: "7.0.0".to_string(),
                     archive_version: compiler,
                 },
             ]
@@ -2150,26 +2150,52 @@ mod tests {
     }
 
     /// The packages that `init --node-modules-only` replaces; the README
-    /// names the same eleven.
+    /// names the same twelve: eleven on every target and the TypeScript
+    /// platform package of this one.
     #[test]
     fn archive_packages_are_the_top_level_node_modules_entries() {
         let packages = archive_packages(&open_vendored_archive().unwrap());
-        assert_eq!(
-            Vec::from_iter(packages),
-            [
-                "@dcl/ecs",
-                "@dcl/inspector",
-                "@dcl/js-runtime",
-                "@dcl/rpc",
-                "@dcl/sdk",
-                "@protobufjs/utf8",
-                "long",
-                "mitt",
-                "protobufjs",
-                "typescript",
-                "ws",
-            ]
-        );
+        let mut expected = vec![
+            "@dcl/ecs",
+            "@dcl/inspector",
+            "@dcl/js-runtime",
+            "@dcl/rpc",
+            "@dcl/sdk",
+            "@protobufjs/utf8",
+            "long",
+            "mitt",
+            "protobufjs",
+            "typescript",
+            "ws",
+        ];
+        expected.extend(TYPESCRIPT_PLATFORM_PACKAGE);
+        expected.sort();
+        assert_eq!(Vec::from_iter(packages), expected);
+    }
+
+    /// No scaffold lists `typescript`: the CLI checks a scene with the
+    /// compiler it embeds (typescript-release.lock), whatever the scene
+    /// installs. The archive puts that same version in node_modules, for
+    /// editors.
+    #[test]
+    fn the_scaffolds_list_no_typescript() {
+        for raw in [SCENE_PACKAGE_JSON, SW_PACKAGE_JSON, LIB_PACKAGE_JSON] {
+            let scaffold: serde_json::Value = serde_json::from_str(raw).unwrap();
+            for section in ["dependencies", "devDependencies", "peerDependencies"] {
+                assert!(
+                    scaffold[section].get("typescript").is_none(),
+                    "{section} of {raw}"
+                );
+            }
+        }
+        let mut archive = open_vendored_archive().unwrap();
+        for package in std::iter::once("typescript").chain(TYPESCRIPT_PLATFORM_PACKAGE) {
+            assert_eq!(
+                archive_version(&mut archive, package).as_deref(),
+                Some(TYPESCRIPT_VERSION),
+                "{package}"
+            );
+        }
     }
 
     /// Both scaffold pins must name the blob's @dcl line (a manifest naming an

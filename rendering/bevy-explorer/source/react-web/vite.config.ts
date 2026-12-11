@@ -30,6 +30,10 @@ export const SCENE_PREVIEWS = [
   }
 ] as const
 
+// The scenes' export script, which also answers for a preview (a name, not a literal in `new URL`: vite
+// rewrites that form into the URL of an asset).
+const SCENE_EXPORT = '../scripts/scene-export.mjs'
+
 export function scenePreviews(): Plugin {
   return {
     name: 'scene-previews',
@@ -64,6 +68,26 @@ function startScenePreview({ scene, dir, port, unserved }: (typeof SCENE_PREVIEW
       console.warn(
         `[${scene}] cannot start @dcl/sdk-commands (run pnpm install in ${relative(process.cwd(), cwd) || '.'}): ${error}.${unserved}`
       )
+      return
+    }
+    // The scene links the SDK of this repository: installed, its sdk-commands has a package.json and, until
+    // the SDK is built, no file to run.
+    if (!existsSync(script)) {
+      console.warn(
+        `[${scene}] not starting the live preview: the SDK the scene links is not built (run python3 apps/bevy-explorer/scene-sdk.py from the repository root).${unserved}`
+      )
+      return
+    }
+    // The preview bundles the scene as an export does: with the React its @dcl/react-ecs loads, or not
+    // at all (scripts/scene-export.mjs decides, as it does before an export).
+    const react = spawnSync(process.execPath, [fileURLToPath(new URL(SCENE_EXPORT, import.meta.url)), cwd, '--checkReact'], {
+      encoding: 'utf8'
+    })
+    if (react.status !== 0) {
+      // A check that did not start has an error, and one a signal ended has neither words nor a status.
+      const ended = react.signal ? `the check of its React ended on ${react.signal}` : `the check of its React exited with ${react.status}`
+      const why = react.stderr?.trim() || react.error?.message || ended
+      console.warn(`[${scene}] not starting the live preview: ${why}.${unserved}`)
       return
     }
     // Windows has no process group to signal, so the tree is stopped with taskkill.

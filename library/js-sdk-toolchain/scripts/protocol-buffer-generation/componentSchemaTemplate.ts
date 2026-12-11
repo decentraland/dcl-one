@@ -1,3 +1,5 @@
+// serialize: finish() gives a typed array, so `new Uint8Array` copies it and ignores its two other arguments.
+// The cast keeps that code as it is under the typed-array types of TypeScript 7; the scene snapshots count its operations.
 const ecsFileProtocolBuffer = `import { ISchema } from '../../schemas/ISchema'
 import { ByteBuffer } from '../../serialization/ByteBuffer'
 import { PB$\{ComponentName\} } from './pb/decentraland/sdk/components/$\{ComponentFile\}.gen'
@@ -9,7 +11,7 @@ export const $\{ComponentName\}Schema: ISchema<PB$\{ComponentName\}> & { COMPONE
   COMPONENT_ID: $\{ComponentId\},
   serialize(value: PB$\{ComponentName\}, builder: ByteBuffer): void {
     const writer = PB$\{ComponentName\}.encode(value)
-    const buffer = new Uint8Array(writer.finish(), 0, writer.len)
+    const buffer = new Uint8Array(writer.finish() as unknown as ArrayBuffer, 0, writer.len)
     builder.writeBuffer(buffer, false)
   },
   deserialize(reader: ByteBuffer): PB$\{ComponentName\} {

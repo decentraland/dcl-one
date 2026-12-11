@@ -64,12 +64,29 @@
       "tsconfig_required": "This scene does not have the required file {{tsconfig}}",
       "no_input_files": "There are no input files to build: {{entrypointSource}}",
       "rebuild_failed": "Could not rebuild bundle: {{error}}",
-      "type_checker_failed": "Typechecker exited with code {{code}}."
+      "type_checker_failed": "Typechecker exited with code {{code}}.",
+      "type_checker_missing": "The TypeScript compiler for this system is not installed: the package {{platform}} is missing beside typescript. It is an optional dependency: install the packages again with optional dependencies on (no --no-optional, no --omit=optional).",
+      "tsconfig_setting": "{{file}}: TypeScript 7 does not accept these settings. Change them in {{file}}: the build reads its settings from that file on every run.",
+      "sdk_entry_missing": "The installed @dcl/sdk {{version}} has no \"{{entry}}\" entry (@dcl/sdk/{{entry}}): this scene was written for an SDK build that has it, and builds only with that one."
     },
     "code_to_composite": {
       "build_failed": "Failed to build the scene: {{error}}",
       "bundle_not_found": "Could not find the bundled scene at {{bundlePath}}",
       "execution_failed": "Failed to execute scene code: {{error}}"
     }
+  },
+  "tsconfig": {
+    "updated": "{{file}}: updated for TypeScript 7 ({{changes}})",
+    "summary": {
+      "removed": "removed {{name}}",
+      "removed_times": "removed {{name}} ({{times}} times)",
+      "replaced": "replaced {{name}} with {{to}}",
+      "set": "{{name}} is now {{to}}",
+      "changed": "{{from}} is now {{to}}",
+      "added": "added {{to}}",
+      "added_to": "added {{to}} to {{into}}"
+    },
+    "watch_stale": "{{file}}: its settings do not reach this build, which keeps the settings it had: this file, or a file it extends, cannot be read or found, or the settings could not be written. Correct the file and save it again; if this line stays, stop this command and start it again.",
+    "generated": "Written by @dcl/sdk-commands on every build, for the type check and the bundler: the settings of {{tsconfig}} and of the files it extends, as TypeScript 7 reads them. Edit that file, not this one."
   }
 }

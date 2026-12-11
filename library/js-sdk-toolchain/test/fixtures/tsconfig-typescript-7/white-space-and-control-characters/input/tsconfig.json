@@ -1,0 +1,10 @@
+{
+  "compilerOptions":{ // what the scene sets 
+    "module": "esnext",
+    "target": "es2020",
+    "strict": true,
+    "baseUrl": "src",
+    "moduleResolution": "node"
+  },
+  "note": "a tab	here, inside a string"
+}

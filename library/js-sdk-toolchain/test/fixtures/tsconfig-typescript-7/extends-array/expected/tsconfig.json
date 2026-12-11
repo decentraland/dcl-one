@@ -1,0 +1,6 @@
+{
+  "extends": ["pkg/tsconfig.json", "./tsconfig.base.json"],
+  "compilerOptions": {
+    "strict": true,
+  },
+}

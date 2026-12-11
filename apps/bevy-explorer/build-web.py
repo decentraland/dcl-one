@@ -7,9 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
-import time
 import tomllib
 
 ENVIRONMENT = ('environment: WASM_PACK_MODE is passed to wasm-pack as --mode. The value no-install uses the '
@@ -22,26 +20,12 @@ PREVIEW = ROOT / 'rendering/avatar-preview'
 # The largest gzip -9 size an optimized avatar preview module may have: every Shop and creator page
 # that shows an avatar downloads one (the WebGPU module or the WebGL2 one).
 PREVIEW_MAX_WASM_GZIP = 10_000_000
-spec = importlib.util.spec_from_file_location('play_artifact', ROOT / 'tooling/play-artifact.py')
-artifact = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(artifact)
-
-
-def git_bash():
-    # `bash` on a Windows PATH is often WSL's launcher (System32). Git for Windows' own bash sits at
-    # <root>/bin/bash.exe, which puts Git's tools on PATH; `git --exec-path` is under <root>.
-    exec_path = subprocess.run(('git', '--exec-path'), capture_output=True, text=True, check=True).stdout
-    for parent in Path(exec_path.strip()).parents:
-        if (parent / 'bin/bash.exe').is_file():
-            return str(parent / 'bin/bash.exe')
-    raise SystemExit('Git Bash not found: install Git for Windows (scripts/gen-ts-bindings.sh needs bash)')
-
-
-def executable(name):
-    # Windows starts corepack (corepack.cmd) only by its full path, not by the bare name.
-    if os.name != 'nt':
-        return name
-    return git_bash() if name == 'bash' else shutil.which(name) or name
+# Whether the SDK in library/js-sdk-toolchain is installed and built from the sources on disk, and its build. It
+# loads tooling/play-artifact.py, which lists that SDK's inputs beside this build's.
+spec = importlib.util.spec_from_file_location('scene_sdk', APP / 'scene-sdk.py')
+sdk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sdk)
+artifact = sdk.artifact
 
 
 def pnpm():
@@ -50,9 +34,8 @@ def pnpm():
 
 
 def run(*args, cwd=SOURCE, env=None):
-    started = time.monotonic()
-    subprocess.run((executable(str(args[0])), *args[1:]), cwd=cwd, env=env, check=True)
-    print(f'{" ".join(map(str, args))}: {time.monotonic() - started:.1f}s', flush=True)
+    """scene-sdk.py's run (it finds the program Windows starts), in the Explorer's source folder unless told."""
+    sdk.run(*args, cwd=cwd, env=env)
 
 
 def build_environment():
@@ -155,6 +138,20 @@ def prepare_preview(no_opt, preview_cache, shared_build, env):
     return {'inputs': artifact.preview_inputs(ROOT), 'revision': revision, 'optimized': not no_opt}
 
 
+def prepare_node(pool, env):
+    """The pnpm installs, on `pool`: the HUD's beside the SDK's; the two scenes link the SDK's packages
+    and the bridge scene its react, which are in place only once the SDK is installed and built."""
+    def install(folder):
+        run(*pnpm(), '--dir', folder, 'install', '--frozen-lockfile', '--ignore-scripts', env=env)
+
+    def scenes():
+        # the generated protocol, library/hashing and the SDK's packages, with the PNPM a shell sets for the scenes
+        sdk.ensure(env, root=ROOT)
+        for folder in ('react-web/bridge-scene', 'movement-scene'):
+            install(folder)
+    return [pool.submit(install, 'react-web'), pool.submit(scenes)]
+
+
 def web_features(performance_profiler):
     return ['livekit', 'social', *(['performance-profiler'] if performance_profiler else [])]
 
@@ -166,12 +163,10 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
     features = web_features(performance_profiler)
     env = build_environment()
     revision = os.environ.get('GITHUB_SHA', 'local')
+    # An SDK build that is due and cannot start (no make, no SDK_PROTOC file) stops here, not after the Rust compile.
+    sdk.stop_if_unstartable(env, root=ROOT)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        installations = [
-            pool.submit(run, *pnpm(), '--dir', scene,
-                        'install', '--frozen-lockfile', '--ignore-scripts', env=env)
-            for scene in ('react-web', 'react-web/bridge-scene', 'movement-scene')
-        ]
+        installations = prepare_node(pool, env)
         engine = prepare_engine(no_opt, engine_cache, shared_build, features, env)
         preview = prepare_preview(no_opt, preview_cache, shared_build, env)
         for installation in installations:
@@ -192,10 +187,6 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
     # Relative URLs allow the same build at / or a gateway subpath. No upstream CDN stamping.
     web_env = {**env, 'PUBLIC_URL': '', 'SCENE_BASE_URL': '../'}
     run(*pnpm(), '--dir', 'react-web', 'run', 'build', env=web_env)
-    run(*pnpm(), '--dir', 'react-web/bridge-scene',
-        '--filter', '@dcl/hashing', 'build', env=web_env)
-    run('node', str(ROOT / 'tooling/check-local-hashing.mjs'),
-        str(SOURCE / 'react-web/bridge-scene'), env=web_env)
     # Node 25+ ships a localStorage global (empty without --localstorage-file) that
     # vitest keeps over jsdom's; CI runs Node 24, so the tests see it switched off.
     node_options = ' '.join(filter(None, [env.get('NODE_OPTIONS'), '--no-experimental-webstorage']))

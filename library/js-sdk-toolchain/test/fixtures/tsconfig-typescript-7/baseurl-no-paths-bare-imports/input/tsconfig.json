@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2020",
+    "baseUrl": ".",
+    "strict": true
+  }
+}

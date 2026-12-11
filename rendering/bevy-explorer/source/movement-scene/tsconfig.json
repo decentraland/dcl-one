@@ -1,11 +1,9 @@
+// The SDK's options for a scene, from the SDK in this repository (`library/js-sdk-toolchain`, which `package.json`
+// links). The scene sets none of its own.
 {
-	"compilerOptions": {
-		"allowJs": true,
-		"strict": true,
-	},
+	"extends": "@dcl/sdk/types/tsconfig.ecs7.json",
 	"include": [
 		"src/**/*.ts",
 		"src/**/*.tsx"
-	],
-	"extends": "@dcl/sdk/types/tsconfig.ecs7.json"
+	]
 }

@@ -1,0 +1,6 @@
+{
+  "extends": "pkg/tsconfig.json",
+  "compilerOptions": {
+    "strict": true
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "eqeqeq": ["error", "always"],
+    "no-array-constructor": "error",
+    "no-console": "error",
+    "no-param-reassign": "warn",
+    "no-unused-expressions": ["error", { "allowShortCircuit": true, "allowTernary": true }],
+    "no-unused-vars": [
+      "warn",
+      {
+        "ignoreRestSiblings": true,
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_|ReactEcs",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ],
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-rest-params": "error",
+    "prefer-spread": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/consistent-type-imports": [
+      "error",
+      { "prefer": "type-imports", "fixStyle": "separate-type-imports", "disallowTypeAnnotations": false }
+    ],
+    "typescript/no-duplicate-enum-values": "error",
+    "typescript/no-empty-object-type": ["error", { "allowInterfaces": "always" }],
+    "typescript/no-extra-non-null-assertion": "error",
+    "typescript/no-misused-new": "error",
+    "typescript/no-non-null-asserted-optional-chain": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-this-alias": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-declaration-merging": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/no-wrapper-object-types": "error",
+    "typescript/prefer-as-const": "error",
+    "typescript/prefer-namespace-keyword": "error",
+    "typescript/triple-slash-reference": "error"
+  },
+  "overrides": [
+    {
+      "files": [
+        "packages/@dcl/ecs/**/*.ts",
+        "packages/@dcl/sdk/**/*.ts",
+        "scripts/**/*.ts",
+        "scripts/**/*.mts",
+        "test/**/*.ts"
+      ],
+      "rules": { "no-console": "off" }
+    },
+    {
+      "files": ["test/**/*.ts", "test/**/*.tsx"],
+      "rules": { "typescript/no-require-imports": "off", "no-unused-expressions": "off" }
+    }
+  ],
+  "ignorePatterns": [
+    "**/*.gen.ts",
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/*.d.ts",
+    "**/*.js",
+    "**/*.cjs",
+    "**/*.mjs",
+    "packages/@dcl/ecs/src/components/generated",
+    "packages/@dcl/sdk-commands/src/generated",
+    "packages/@dcl/js-runtime",
+    "packages/@dcl/sdk/internal/**",
+    "packages/@dcl/sdk/testing/**",
+    "test/sdk/simple-scene",
+    "tmp"
+  ]
+}

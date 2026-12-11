@@ -1,0 +1,7 @@
+{
+  "compilerOptions": { // what the scene sets    "module": "esnext",
+    "target": "es2020",
+    "strict": true,
+    "paths": { "*": ["./src/*"] }
+  }
+}

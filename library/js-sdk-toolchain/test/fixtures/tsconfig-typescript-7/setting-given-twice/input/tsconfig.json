@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2020",
+    "baseUrl": "lib",
+    "strict": true,
+    "downlevelIteration": false,
+    "baseUrl": "src", // the one that applies
+    "paths": {
+      "@app/*": ["app/*"]
+    },
+    "downlevelIteration": true
+  }
+}

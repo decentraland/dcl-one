@@ -29,9 +29,15 @@ function isGrowOnlyValueSet(component: Component): boolean {
   return GROWN_ONLY_COMPONENTS.includes(component.componentPascalName)
 }
 
+/** The doc comment of a component's exports: the component's own note, when it has one, then its release tag. */
+function releaseDoc(component: Component) {
+  const tag = component.alpha ? '@alpha' : '@public'
+  return component.note ? `/** ${component.note} ${tag} */` : `/** ${tag} */`
+}
+
 function defineComponentDecl(component: Component) {
   if (isGrowOnlyValueSet(component)) {
-    return `/** @public */ export const ${component.componentPascalName}: GSetComponentGetter<GrowOnlyValueSetComponentDefinition<PB${component.componentPascalName}>> = (
+    return `${releaseDoc(component)} export const ${component.componentPascalName}: GSetComponentGetter<GrowOnlyValueSetComponentDefinition<PB${component.componentPascalName}>> = (
       engine
     ) => /* @__PURE__ */
       engine.defineValueSetComponentFromSchema("core::${component.componentPascalName}", ${component.componentPascalName}Schema, {
@@ -39,7 +45,7 @@ function defineComponentDecl(component: Component) {
         maxElements: 100
       })`.trim()
   } else {
-    return `/** @public */ export const ${component.componentPascalName}: LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PB${component.componentPascalName}>> = engine =>
+    return `${releaseDoc(component)} export const ${component.componentPascalName}: LwwComponentGetter<LastWriteWinElementSetComponentDefinition<PB${component.componentPascalName}>> = engine =>
     /* @__PURE__ */ engine.defineComponentFromSchema("core::${component.componentPascalName}", ${component.componentPascalName}Schema);
   `.trim()
   }
@@ -57,14 +63,16 @@ const skipExposeGlobally: string[] = [
 function defineGlobalComponentDecl(component: Component) {
   if (skipExposeGlobally.includes(component.componentPascalName)) return ''
   if (isGrowOnlyValueSet(component)) {
-    return `/** @public */ export const ${component.componentPascalName}: GrowOnlyValueSetComponentDefinition<PB${component.componentPascalName}> = /* @__PURE__ */ components.${component.componentPascalName}(engine)`.trim()
+    return `${releaseDoc(component)} export const ${component.componentPascalName}: GrowOnlyValueSetComponentDefinition<PB${component.componentPascalName}> = /* @__PURE__ */ components.${component.componentPascalName}(engine)`.trim()
   } else {
-    return `/** @public */ export const ${component.componentPascalName}: LastWriteWinElementSetComponentDefinition<PB${component.componentPascalName}> = /* @__PURE__ */ components.${component.componentPascalName}(engine)`.trim()
+    return `${releaseDoc(component)} export const ${component.componentPascalName}: LastWriteWinElementSetComponentDefinition<PB${component.componentPascalName}> = /* @__PURE__ */ components.${component.componentPascalName}(engine)`.trim()
   }
 }
 
+/** An entry of componentDefinitionByName. The entry of an @alpha component has the tag too. */
 function keyNameValueDefinition(component: Component) {
-  return `\t"core::${component.componentPascalName}": ${component.componentPascalName},`
+  const tag = component.alpha ? '/** @alpha */ ' : ''
+  return `\t${tag}"core::${component.componentPascalName}": ${component.componentPascalName},`
 }
 
 const indexTemplate = `import type { IEngine } from '../../engine/types'

@@ -1,0 +1,1 @@
+{ "compilerOptions": { "module": "esnext", "target": "es2020", "baseUrl": ".", "moduleResolution": "node10", "downlevelIteration": false } }

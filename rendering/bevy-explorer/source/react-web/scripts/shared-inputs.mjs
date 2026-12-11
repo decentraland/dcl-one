@@ -584,7 +584,9 @@ export async function generateSharedInputs({ root = REPOSITORY, filteredSource =
   const generated = [
     BINDINGS + '/',
     'rendering/bevy-explorer/source/deploy/web/engine/pkg/',
-    'rendering/bevy-explorer/source/deploy/web/engine/pkg-scene/'
+    'rendering/bevy-explorer/source/deploy/web/engine/pkg-scene/',
+    // the SDK the bridge scene links, as built: that scene's installed packages by another path
+    'library/js-sdk-toolchain/packages/'
   ]
   const include = (file) => {
     // Installed packages and canonical engine producer outputs have separate input contracts.

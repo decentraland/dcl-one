@@ -21,6 +21,8 @@ pub struct ExportStaticOptions {
     /// Public URL the destination is served from, appended to every URN.
     pub base_url: Option<String>,
     pub skip_build: bool,
+    /// `--no-tsconfig-edit` ([`build::BuildOptions::no_tsconfig_edit`]).
+    pub no_tsconfig_edit: bool,
 }
 
 /// One content file of an exported scene.
@@ -103,6 +105,7 @@ pub async fn export_static(opts: &ExportStaticOptions) -> Result<Exported> {
                 ignore_composite: false,
                 custom_entry_point: false,
                 skip_type_check: false,
+                no_tsconfig_edit: opts.no_tsconfig_edit,
                 out_root: Some(project.root.join(build::RELEASE_OUT)),
                 quiet: false,
             })
@@ -288,6 +291,7 @@ mod tests {
             comms_adapter: None,
             base_url: Some("https://cdn.example/static".to_string()),
             skip_build: true,
+            no_tsconfig_edit: false,
         })
         .await
         .unwrap();
@@ -379,6 +383,7 @@ mod tests {
             comms_adapter: None,
             base_url: None,
             skip_build: true,
+            no_tsconfig_edit: false,
         };
         let first = export_static(&opts).await.unwrap();
         let entries = std::fs::read_dir(t.0.join("out")).unwrap().count();
@@ -420,6 +425,7 @@ mod tests {
                 comms_adapter: None,
                 base_url: None,
                 skip_build: true,
+                no_tsconfig_edit: false,
             })
             .await
             .unwrap_err();
@@ -446,6 +452,7 @@ mod tests {
             comms_adapter: Some("ws-room:rooms.example/room".to_string()),
             base_url: base.map(str::to_string),
             skip_build: true,
+            no_tsconfig_edit: false,
         };
         let err = ux::render(
             &export_static(&run("ok", None)).await.unwrap_err(),

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "test support")]
 #![cfg(unix)]
+#![recursion_limit = "256"]
 
 mod common {
     pub mod wait;
@@ -57,6 +58,7 @@ impl Scene {
             skip_type_check: false,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: false,
         }
     }
     fn project(&self) -> Project {
@@ -126,6 +128,19 @@ async fn script_is_told_when_the_caller_narrates_the_build() {
     let built = build::build(&s.opts()).await.unwrap();
     let summary = build_script::summary(&built, Duration::from_millis(1100), "");
     assert_eq!(summary, "bin/index.js (1b, 1.10 sec)");
+}
+
+/// `--no-tsconfig-edit` reaches a tool the script starts: `1` with the
+/// option and `0` without it, under the name `@dcl/sdk-commands` reads too.
+#[tokio::test]
+async fn script_is_told_whether_the_run_edits_tsconfig() {
+    let s = Scene::new("mkdir -p bin && printf '%s' \"$DCL_NO_TSCONFIG_EDIT\" > bin/index.js");
+    let mut opts = s.opts();
+    for (no_edit, expected) in [(true, "1"), (false, "0")] {
+        opts.no_tsconfig_edit = no_edit;
+        let built = build::build(&opts).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&built.outfile).unwrap(), expected);
+    }
 }
 
 #[tokio::test]

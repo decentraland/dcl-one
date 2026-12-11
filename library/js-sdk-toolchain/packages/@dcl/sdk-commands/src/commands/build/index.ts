@@ -25,6 +25,7 @@ export const args = declareArgs({
   '--customEntryPoint': Boolean,
   '-p': '--production',
   '--skip-install': Boolean,
+  '--no-tsconfig-edit': Boolean,
   '--dir': String
 })
 
@@ -36,6 +37,7 @@ export function help(options: Options) {
       -w, --watch               Watch for file changes and build on change
       -p, --production          Build without sourcemaps
       --skip-install            Skip installing dependencies
+      --no-tsconfig-edit        Leave the scene's tsconfig.json as it is (no edit for TypeScript 7)
       --dir                     Path to directory to build
 
     Example:
@@ -77,7 +79,8 @@ export async function buildScene(options: Options, project: SceneProject | Weara
       production: !!options.args['--production'],
       emitDeclaration: !!options.args['--emitDeclaration'],
       ignoreComposite: !!options.args['--ignoreComposite'],
-      customEntryPoint: !!options.args['--customEntryPoint']
+      customEntryPoint: !!options.args['--customEntryPoint'],
+      noTsconfigEdit: !!options.args['--no-tsconfig-edit']
     },
     project.scene
   )

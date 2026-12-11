@@ -54,8 +54,10 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   without serving them (see [Running](running.md#web)). `just wasm` also runs from Git Bash on
   Windows: a wasm build there gets `file!()` paths with backslashes, which the fork's
   `embedded_asset!` normalizes. Use Git Bash for every `just` recipe there: from PowerShell
-  `just` finds no `sh`, and the `bash` on its `PATH` is usually WSL's. Windows has no `make`:
-  `make web` is `python build-web.py` (`--no-opt` for `web-dev`), from any shell.
+  `just` finds no `sh`, and the `bash` on its `PATH` is usually WSL's. `make web` there is
+  `python build-web.py` (`--no-opt` for `web-dev`), from Git Bash too, with GNU make
+  installed: the build installs and builds the SDK the two scenes link with that SDK's
+  Makefile ([what a Windows build needs](../../../../apps/bevy-explorer/README.md)).
 - **Exit work runs before `Last`.** On `AppExit`, `close_rooms_on_app_exit` blocks in `Last`
   (`comms`), so on web a system in `Last` may never run again. Anything that must reach the page
   at exit, such as the benchmark stream's final bytes, runs in `Update`.

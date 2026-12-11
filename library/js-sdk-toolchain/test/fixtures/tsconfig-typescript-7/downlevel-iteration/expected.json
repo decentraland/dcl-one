@@ -1,0 +1,19 @@
+{
+  "changed": true,
+  "line": "tsconfig.json: updated for TypeScript 7 (removed downlevelIteration)",
+  "edits": [
+    {
+      "file": "tsconfig.json",
+      "from": "\"downlevelIteration\": true",
+      "to": ""
+    }
+  ],
+  "check": {
+    "sameAsFile": true,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "strict": true
+    }
+  }
+}

@@ -23,15 +23,6 @@
     "build": "tsc -p tsconfig.json",
     "start": "tsc -p tsconfig.json && tsc -p tsconfig.json --watch"
   },
-  "tsdoc": {
-    "tsdocFlavor": "AEDoc"
-  },
-  "typedoc": {
-    "entryPoint": "./src/index.ts",
-    "readmeFile": "./README.md",
-    "displayName": "SDK",
-    "tsconfig": "./tsconfig.json"
-  },
   "types": "./index.d.ts",
   "typings": "./index.d.ts"
 }

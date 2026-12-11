@@ -21,11 +21,16 @@ pnpm run typecheck          # tsc, the app and the shared HUD UI (library/ui/app
 pnpm test                   # tier 1 — the unit tests present at this revision, the shared HUD UI's included
 # With the authorized visual suite and configuration present:
 pnpm run test:visual        # tier 1.5 — visual regression (headless, no engine)
-(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + eslint (must be 0 errors)
+(cd bridge-scene && pnpm run build && pnpm run lint)   # the SDK's type check + oxlint (must be 0 errors)
 ```
 
-The bridge scene is type-checked by `sdk-commands build`, not bare `tsc` — its tsconfig trips
-TypeScript's deprecation errors under the installed compiler.
+The bridge scene has no TypeScript of its own: `sdk-commands build` type-checks it with the SDK's
+TypeScript 7.0.2. It links the SDK in `library/js-sdk-toolchain`, so install and build that first
+(`python3 ../../../../apps/bevy-explorer/scene-sdk.py` from here), then run
+`pnpm install --frozen-lockfile` in `bridge-scene`. Everything the scene uses comes from that SDK
+(`@dcl/sdk/ecs`), `PostProcessing` and its `Tonemapping` enum among it, which the SDK exports as
+`@alpha` ([decision](../../../../docs/adr/2026-10-26-sdk-in-dcl-one.md)): the scene sets it with
+`TONEMAP_NONE` on the cameras of its avatar cut-outs.
 
 `test:visual` reuses whatever is already serving `:5173` (and `pnpm run dev` reuses `:8100` and `:8101`), so in a
 worktree make sure those aren't another checkout's servers, or run your own on other ports

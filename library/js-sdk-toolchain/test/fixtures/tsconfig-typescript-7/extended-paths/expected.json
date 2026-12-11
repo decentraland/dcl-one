@@ -1,0 +1,22 @@
+{
+  "changed": false,
+  "line": null,
+  "edits": [],
+  "check": {
+    "sameAsFile": false,
+    "compilerOptions": {
+      "module": "esnext",
+      "target": "es2020",
+      "paths": {
+        "@lib/*": [
+          "./src/lib/*"
+        ],
+        "@answer": [
+          "./src/lib/answer",
+          "./src/lib/answer.ts"
+        ]
+      },
+      "strict": true
+    }
+  }
+}

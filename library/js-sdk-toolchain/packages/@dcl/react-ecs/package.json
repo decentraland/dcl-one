@@ -34,11 +34,5 @@
     "build": "tsc -p tsconfig.json",
     "start": "tsc -p tsconfig.json --watch"
   },
-  "typedoc": {
-    "entryPoint": "./src/index.ts",
-    "readmeFile": "./README.md",
-    "displayName": "React ECS",
-    "tsconfig": "./tsconfig.json"
-  },
   "types": "./dist/index.d.ts"
 }

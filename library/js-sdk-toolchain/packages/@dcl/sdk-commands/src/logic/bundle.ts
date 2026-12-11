@@ -8,6 +8,7 @@ import { future } from './future'
 import { globSync } from 'fs'
 import fs from 'fs'
 import path from 'path'
+import { StringDecoder } from 'string_decoder'
 import { pathToFileURL } from 'url'
 import i18next from 'i18next'
 
@@ -19,6 +20,7 @@ import { getAllComposites, type Script } from './composite'
 import { isEditorScene } from './project-validations'
 import { watch } from 'chokidar'
 import { debounce } from './debounce'
+import { prepareTsconfig } from './tsconfig'
 
 export type BundleComponents = Pick<CliComponents, 'logger' | 'fs'>
 
@@ -42,12 +44,12 @@ export type CompileOptions = {
 
   ignoreComposite: boolean
   customEntryPoint: boolean
+
+  // leave the scene's tsconfig.json as it is: no edit, no line about it
+  noTsconfigEdit?: boolean
 }
 
 const MAX_STEP = 2
-
-// Keep only the last 10KB of output to prevent memory leaks in watch mode
-const MAX_OUTPUT_SIZE = 10 * 1024
 
 /**
  * Generate the entry-point code for a given original entry-point
@@ -125,6 +127,14 @@ export async function bundleProject(components: BundleComponents, options: Compi
     throw new CliError('BUNDLE_TSCONFIG_REQUIRED', i18next.t('errors.bundle.tsconfig_required', { tsconfig }))
   }
 
+  // the type checker is always this package's TypeScript 7: what the scene's own tsconfig.json sets is edited to
+  // what it accepts, and what the files it extends set is left out of the configuration the build reads
+  const { config } = await prepareTsconfig(components, tsconfig, {
+    project: options.workingDirectory,
+    always: options.watch,
+    edit: !options.noTsconfigEdit
+  })
+
   const entrypointSource = options.single || 'src/index.ts'
   const entrypoints = globSync(entrypointSource, { cwd: options.workingDirectory }).map((entry) =>
     path.resolve(options.workingDirectory, entry)
@@ -144,6 +154,7 @@ export async function bundleProject(components: BundleComponents, options: Compi
     await bundleSingleProject(components, {
       ...options,
       tsconfig,
+      config,
       ...input
     })
   }
@@ -152,7 +163,9 @@ export async function bundleProject(components: BundleComponents, options: Compi
 }
 
 type SingleProjectOptions = CompileOptions & {
+  // the scene's own tsconfig.json, and the file that the type checker and the bundler read (see prepareTsconfig)
   tsconfig: string
+  config: string
   entrypoint: string
   outputFile: string
 }
@@ -269,7 +282,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
       'process.env.NODE_ENV': JSON.stringify(options.production ? 'production' : 'development'),
       DCL_MAX_COMPOSITE_ENTITY: String(maxCompositeEntity)
     },
-    tsconfig: options.tsconfig,
+    tsconfig: options.config,
     supported: {
       'import-assertions': false,
       'import-meta': false,
@@ -300,17 +313,18 @@ export async function bundleSingleProject(components: BundleComponents, options:
 
     const debouncedRebuild = debounce(async () => {
       try {
+        await refreshTsconfig(components, options)
         await rebuildToDisk(context)
         printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
       } catch (err: any) {
         /* istanbul ignore next */
-        components.logger.error(err.toString())
+        components.logger.error(rebuildFailure(err, options.workingDirectory))
       }
     }, 100)
 
     watcher.on('all', async (event, filePath) => {
-      // Rebuild for TypeScript, JavaScript, and composite files
-      if (/\.(ts|tsx|js|jsx|composite)$/.test(filePath)) {
+      // Rebuild for TypeScript, JavaScript, and composite files, and for the tsconfig files of the scene
+      if (/\.(ts|tsx|js|jsx|composite)$/.test(filePath) || /^tsconfig\b.*\.json$/.test(path.basename(filePath))) {
         printProgressInfo(components.logger, `File ${filePath} changed, rebuilding...`)
         debouncedRebuild()
       }
@@ -327,7 +341,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
       printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
     } catch (err: any) {
       /* istanbul ignore next */
-      components.logger.error(err.toString())
+      components.logger.error(rebuildFailure(err, options.workingDirectory))
     }
     printProgressInfo(components.logger, `The compiler is watching for changes`)
   } else {
@@ -336,7 +350,7 @@ export async function bundleSingleProject(components: BundleComponents, options:
       printProgressInfo(components.logger, `Bundle saved ${colors.bold(options.outputFile)}`)
     } catch (err: any) {
       /* istanbul ignore next */
-      throw new CliError('BUNDLE_REBUILD_FAILED', i18next.t('errors.bundle.rebuild_failed', { error: err.toString() }))
+      throw new CliError('BUNDLE_REBUILD_FAILED', rebuildFailure(err, options.workingDirectory))
     }
     await context.dispose()
   }
@@ -345,6 +359,31 @@ export async function bundleSingleProject(components: BundleComponents, options:
   if (options.watch) printProgressInfo(components.logger, `The compiler is watching for changes`)
 
   await runTypeChecker(components, options)
+}
+
+/**
+ * What a build that watches does with the scene's tsconfig.json before each rebuild: the file is corrected as on
+ * the first build, and the file that the compiler and the bundler read is written again. A corrected file gets no
+ * second write. The compiler and the bundler read one file from the start of the command to its end. When the
+ * file to read is now another one (the saved tsconfig.json or a file it extends does not read, the written file
+ * cannot be written, or the chain that did not read at the start reads now), they go on with the settings they
+ * had: that is said as an error, since neither of them reports a file it was not given.
+ */
+export async function refreshTsconfig(
+  components: BundleComponents,
+  options: Pick<SingleProjectOptions, 'tsconfig' | 'config' | 'workingDirectory' | 'noTsconfigEdit'>
+) {
+  const { tsconfig, workingDirectory } = options
+  const { config } = await prepareTsconfig(components, tsconfig, {
+    project: workingDirectory,
+    always: true,
+    edit: !options.noTsconfigEdit
+  })
+  if (config !== options.config) {
+    const file = path.relative(workingDirectory, tsconfig).split(path.sep).join('/')
+    components.logger.error(i18next.t('tsconfig.watch_stale', { file }))
+  }
+  return config
 }
 
 /**
@@ -363,11 +402,171 @@ export async function rebuildToDisk(context: esbuild.BuildContext<{ write: false
   }
 }
 
-function runTypeChecker(components: BundleComponents, options: CompileOptions) {
-  const tsBin = require.resolve('typescript/lib/tsc')
+/**
+ * What to say for a build that esbuild could not make. esbuild has printed each error with its file and line.
+ * An import of an entry of `@dcl/sdk` that the installed package does not have, such as `@dcl/sdk/server`, is a
+ * scene written for another line of the SDK: one line names that cause, since no edit to the scene corrects it.
+ * It is said here because the build of such a scene fails at this step with any compiler, and esbuild's own line
+ * reads as a missing file of the scene.
+ */
+export function rebuildFailure(error: unknown, workingDirectory: string): string {
+  const entries = new Set<string>()
+  // the errors of esbuild, when the failure is a build of its own
+  const reported = typeof error === 'object' && error !== null ? (error as { errors?: unknown }).errors : undefined
+  for (const each of Array.isArray(reported) ? reported : []) {
+    const text: unknown = typeof each === 'object' && each !== null ? (each as { text?: unknown }).text : undefined
+    const entry = /^Could not resolve "(?:[^"]*[\\/])?@dcl[\\/]sdk[\\/]([^"]+)"/.exec(
+      typeof text === 'string' ? text : ''
+    )?.[1]
+    if (entry) entries.add(entry.replace(/\\/g, '/'))
+  }
+  if (!entries.size) return i18next.t('errors.bundle.rebuild_failed', { error: String(error) })
+  let version = ''
+  try {
+    version = JSON.parse(
+      fs.readFileSync(require.resolve('@dcl/sdk/package.json', { paths: [workingDirectory] }), 'utf-8')
+    ).version
+  } catch {}
+  return [...entries]
+    .map((entry) => i18next.t('errors.bundle.sdk_entry_missing', { entry, version }).replace(/\s+/g, ' '))
+    .join('\n')
+}
+
+const ANSI = /\x1b\[[0-9;]*m/g
+// the place the compiler gives after a file: `(line,column)`, `:line:column` or `:line`
+const PLACE = /^(?:\(\d+,\d+\)|:\d+(?::\d+)?)/
+// the line that ends the diagnostics of one check
+const SUMMARY = /\bFound \d+ errors?\b/
+// a character of a file name: a name between two of them is a part of a longer one
+const IN_NAME = /[\w\-/\\]/
+
+/**
+ * A line of the type checker with the scene's own tsconfig.json wherever it names the configuration this tool
+ * wrote for it, which the next build writes again: at the start of a diagnostic, in the summary of the errors
+ * and in a message that quotes the file. The place in the written file goes with its name: the line and column
+ * of that file are not those of the scene's. Nothing when the line does not name the written file.
+ */
+export function settingDiagnostic(
+  line: string,
+  options: Pick<SingleProjectOptions, 'tsconfig' | 'config' | 'workingDirectory'>
+): string | undefined {
+  if (options.config === options.tsconfig) return
+  const posix = (file: string) => file.split(path.sep).join('/')
+  const written = path.relative(options.workingDirectory, options.config)
+  const own = posix(path.relative(options.workingDirectory, options.tsconfig))
+  // the absolute path first: it has the relative one at its end
+  const names: [string, string][] = [
+    [options.config, options.tsconfig],
+    [posix(options.config), posix(options.tsconfig)],
+    [written, own],
+    [posix(written), own]
+  ]
+  const clean = line.replace(ANSI, '')
+  // the name is whole: no character of a name before it, and none after it, nor an extension
+  const whole = (at: number, name: string) => {
+    const [before, after] = [clean[at - 1] ?? '', clean.slice(at + name.length, at + name.length + 2)]
+    return !IN_NAME.test(before) && before !== '.' && !IN_NAME.test(after[0] ?? '') && !/^\.\w/.test(after)
+  }
+  let [text, at, found] = ['', 0, false]
+  while (at < clean.length) {
+    const name = names.find(([each]) => clean.startsWith(each, at) && whole(at, each))
+    if (!name) {
+      text += clean[at++]
+      continue
+    }
+    found = true
+    at += name[0].length
+    at += PLACE.exec(clean.slice(at))?.[0].length ?? 0
+    text += name[1]
+  }
+  return found ? text : undefined
+}
+
+/**
+ * The native compiler of this package's TypeScript 7, to start by itself: the process that is started is the
+ * compiler, so stopping it stops the type check on every Node and every system. It is the `lib/tsc` of the
+ * package of this platform, an optional dependency of `typescript`, and it is taken only from the `node_modules`
+ * tree that holds `typescript`: the folders from the package up to the first `node_modules` of its path. A
+ * `node_modules` of a folder above that tree is not this installation's, and nothing is started from it. Without
+ * the package there is no compiler to start: the error names the package to install.
+ */
+export function typeCheckerCommand(typescript = path.dirname(require.resolve('typescript/package.json'))): string {
+  const platform = `@typescript/typescript-${process.platform}-${process.arch}`
+  const parts = typescript.split(path.sep)
+  const tree = parts.indexOf('node_modules')
+  // without a `node_modules` in its path, the package's own folder is the tree
+  const top = tree === -1 ? typescript : parts.slice(0, tree + 1).join(path.sep)
+  for (let folder = typescript; ; folder = path.dirname(folder)) {
+    const modules = path.basename(folder) === 'node_modules' ? folder : path.join(folder, 'node_modules')
+    let native = path.join(modules, platform, 'lib', 'tsc')
+    if (process.platform === 'win32') native = `${native.length >= 244 ? '\\\\?\\' : ''}${native}.exe`
+    if (fs.existsSync(native)) return native
+    if (folder === top || path.dirname(folder) === folder) break
+  }
+  throw new CliError('BUNDLE_TYPE_CHECKER_MISSING', i18next.t('errors.bundle.type_checker_missing', { platform }))
+}
+
+/**
+ * The output of a process as lines, each given to `line` once, with its line end, as soon as it is whole. The
+ * bytes of a character may come in two chunks: they are decoded when the last one is there. `end` gives what is
+ * left without a line end.
+ */
+export function outputLines(line: (text: string) => void) {
+  const decoder = new StringDecoder('utf8')
+  let pending = ''
+  const take = (text: string) => {
+    const all = pending + text
+    const end = all.lastIndexOf('\n') + 1
+    for (const each of all.slice(0, end).split(/(?<=\n)/)) if (each) line(each)
+    pending = all.slice(end)
+  }
+  return {
+    write: (data: Buffer) => take(decoder.write(data)),
+    end: () => {
+      take(decoder.end())
+      if (pending) line(pending)
+      pending = ''
+    }
+  }
+}
+
+/**
+ * What the build prints of the type checker's output, given as it comes (`write`, then `end`): each line once.
+ * The lines about the written configuration name the scene's tsconfig.json (see settingDiagnostic), and one line
+ * says what to do, once for a check: before the compiler's summary of the errors, which ends the check of a
+ * compiler that watches, or at the end of the output.
+ */
+export function typeCheckerOutput(
+  options: Pick<SingleProjectOptions, 'tsconfig' | 'config' | 'workingDirectory'>,
+  print: (text: string) => void
+) {
+  const file = path.relative(options.workingDirectory, options.tsconfig).split(path.sep).join('/')
+  let settings = false
+  const settingsAdvice = () => {
+    if (!settings) return
+    settings = false
+    print(`${i18next.t('errors.bundle.tsconfig_setting', { file })}\n`)
+  }
+  const output = outputLines((line) => {
+    const setting = settingDiagnostic(line, options)
+    // a diagnostic of the written configuration starts with the file; the summary names it further on
+    if (setting?.startsWith(file)) settings = true
+    else if (SUMMARY.test(line.replace(ANSI, ''))) settingsAdvice()
+    print(setting ?? line)
+  })
+  return {
+    write: output.write,
+    end: () => {
+      output.end()
+      settingsAdvice()
+    }
+  }
+}
+
+function runTypeChecker(components: BundleComponents, options: SingleProjectOptions) {
   const args = [
     '-p',
-    'tsconfig.json',
+    path.relative(options.workingDirectory, options.config) || 'tsconfig.json',
     '--preserveWatchOutput',
     options.emitDeclaration ? '--emitDeclarationOnly' : '--noEmit'
   ]
@@ -376,49 +575,53 @@ function runTypeChecker(components: BundleComponents, options: CompileOptions) {
   if (options.watch) args.push('--watch')
 
   printProgressStep(components.logger, `Running type checker`, 2, MAX_STEP)
-  const ts = child_process.fork(tsBin, args, {
-    stdio: 'pipe',
+  const ts = child_process.spawn(typeCheckerCommand(), args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: process.env,
     cwd: options.workingDirectory
   })
   const typeCheckerFuture = future<number>()
 
-  let stdOutput = ''
-  ts.stdout?.on('data', (data: string) => {
-    stdOutput = (stdOutput + data.toString()).slice(-MAX_OUTPUT_SIZE)
-  })
-
-  ts.stdout?.pipe(process.stdout)
+  const output = typeCheckerOutput(options, (text) => process.stdout.write(text))
+  ts.stdout?.on('data', output.write)
   ts.stderr?.pipe(process.stderr)
 
   const cleanup = () => {
     if (!ts.killed) ts.kill('SIGTERM')
+  }
+  const detachCleanup = () => {
+    process.off('SIGTERM', cleanup)
+    process.off('SIGINT', cleanup)
+    process.off('exit', cleanup)
   }
 
   process.on('SIGTERM', cleanup)
   process.on('SIGINT', cleanup)
   process.on('exit', cleanup)
 
+  ts.on('error', (error) => {
+    detachCleanup()
+    if (options.watch) {
+      components.logger.error(String(error))
+    }
+    typeCheckerFuture.reject(new CliError('BUNDLE_TYPE_CHECKER_FAILED', String(error)))
+  })
+
   ts.on('close', (code) => {
     // Remove listeners after process exits to prevent memory leaks
-    process.off('SIGTERM', cleanup)
-    process.off('SIGINT', cleanup)
-    process.off('exit', cleanup)
+    detachCleanup()
+    output.end()
 
     /* istanbul ignore else */
     if (code === 0) {
       printProgressInfo(components.logger, `Type checking completed without errors`)
       typeCheckerFuture.resolve(code)
     } else {
+      // the errors are on the screen already: the failure does not repeat them
       typeCheckerFuture.reject(
-        new CliError(
-          'BUNDLE_TYPE_CHECKER_FAILED',
-          `${stdOutput.replace(/\x1b\[[0-9;]*m/g, '')}\n
-          ${i18next.t('errors.bundle.type_checker_failed', { code })}`
-        )
+        new CliError('BUNDLE_TYPE_CHECKER_FAILED', i18next.t('errors.bundle.type_checker_failed', { code }))
       )
     }
-    stdOutput = ''
   })
 
   /* istanbul ignore if */
@@ -753,7 +956,13 @@ export async function generateInitializeScriptsModule(
  * Creator Hub links into `.claude/skills` and `.agents/skills`, would otherwise rebuild the scene
  * on every sync. Other dot-named folders stay watched, since scene code may import from them.
  */
-export const BUNDLE_WATCH_IGNORED_FOLDERS: ReadonlySet<string> = new Set(['.git', '.claude', '.agents', '.editor'])
+export const BUNDLE_WATCH_IGNORED_FOLDERS: ReadonlySet<string> = new Set([
+  '.git',
+  '.claude',
+  '.agents',
+  '.editor',
+  '.dcl-cache'
+])
 
 /**
  * The bundle watcher's `ignored` test: dependencies, build output, generated files and the

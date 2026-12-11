@@ -164,6 +164,7 @@ fn check(name: &str, sources: &Path, staged: &[(PathBuf, &str)], production: boo
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .unwrap_or_else(|e| panic!("{name}.{mode}: dcl-scene-cli failed: {e:#}"));
 
@@ -196,6 +197,8 @@ fn check(name: &str, sources: &Path, staged: &[(PathBuf, &str)], production: boo
         ".dcl-one/script-utils.js",
         ".dcl-one/composite-slot.js",
         ".dcl-one/sdk-runtime-entry.js",
+        ".dcl-cache/.gitignore",
+        ".dcl-cache/tsconfig.json",
     ] {
         want.remove(rel);
     }
@@ -319,6 +322,7 @@ fn ignore_composite_keeps_editor_asset_packs_and_drops_smart_chunk_for_script_on
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .unwrap();
         build(
@@ -549,6 +553,7 @@ fn symlink_escaping_scene_root_is_rejected_by_both_builders() {
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .unwrap();
 
@@ -643,6 +648,7 @@ fn assert_both_builders_reject_script_escape(native: &Path, ours: &Path, composi
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .err()
         .expect("dcl-scene-cli must reject escaping script import");
@@ -922,6 +928,7 @@ fn ancestor_browser_above_root_is_rejected_and_unrelated_browser_entry_keeps_val
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .unwrap();
     let report = build(
@@ -1037,6 +1044,7 @@ fn sibling_dir_unprefixed_browser_key_and_js_vs_ts_key_behave_like_oxc_resolver(
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .unwrap();
     let report = build(
@@ -1276,6 +1284,7 @@ fn scene_directory_containing_hash_builds_cleanly_in_both_builders() {
             built_in: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         },
     ))
     .unwrap();
@@ -1336,6 +1345,7 @@ fn script_filename_containing_hash_builds_cleanly_in_both_builders() {
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .unwrap();
     let report = build(
@@ -1399,6 +1409,7 @@ fn symlinked_src_index_ts_outside_root_builds_in_both_builders() {
             skip_type_check: true,
             out_root: None,
             quiet: true,
+            no_tsconfig_edit: true,
         }))
         .unwrap();
     build(

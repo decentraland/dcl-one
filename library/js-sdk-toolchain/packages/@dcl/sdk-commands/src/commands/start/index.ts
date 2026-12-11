@@ -52,6 +52,7 @@ export const args = declareArgs({
   '-b': '--no-browser',
   '-w': '--no-watch',
   '--skip-build': Boolean,
+  '--no-tsconfig-edit': Boolean,
   '--data-layer': Boolean,
   '--explorer-alpha': Boolean,
   '--hub': Boolean,
@@ -89,6 +90,7 @@ export async function help(options: Options) {
       -c, --ci                          Run the parcel previewer on a remote unix server
       --web3                            (deprecated) No effect. Kept for backwards compatibility
       --skip-build                      Skip build and only serve the files in preview mode
+      --no-tsconfig-edit                Leave the scene's tsconfig.json as it is (no edit for TypeScript 7)
       --debug                           Enables Debug panel mode inside DCL Explorer (default=true)
       --dclenv                          Decentraland Environment. Which environment to use for the content. This determines the catalyst server used, asset-bundles, etc. Possible values: org, zone, today. (default=org)
       --realm                           Realm used to serve the content. (default=Localhost)
@@ -152,7 +154,14 @@ export async function main(options: Options) {
       // first run `npm run build`, this can be disabled with --skip-build
       // then start the embedded compiler, this can be disabled with --no-watch
       if (watch || build) {
-        await buildScene({ ...options, args: { '--dir': project.workingDirectory, '--watch': watch, _: [] } }, project)
+        const noTsconfigEdit = options.args['--no-tsconfig-edit']
+        const args = {
+          '--dir': project.workingDirectory,
+          '--watch': watch,
+          '--no-tsconfig-edit': noTsconfigEdit,
+          _: []
+        }
+        await buildScene({ ...options, args }, project)
         await startValidations(options.components, project.workingDirectory)
       }
 

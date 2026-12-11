@@ -17,6 +17,8 @@ pub struct CodeToCompositeOptions {
     pub dir: PathBuf,
     /// Convert without the confirmation prompt.
     pub yes: bool,
+    /// `--no-tsconfig-edit` ([`BuildOptions::no_tsconfig_edit`]).
+    pub no_tsconfig_edit: bool,
 }
 
 /// Upstream's marker: a file carrying it is already converted and is left
@@ -75,7 +77,7 @@ pub async fn code_to_composite(opts: &CodeToCompositeOptions) -> Result<()> {
             );
             continue;
         }
-        convert(project).await?;
+        convert(project, opts.no_tsconfig_edit).await?;
     }
     Ok(())
 }
@@ -115,11 +117,11 @@ fn confirm(yes: bool) -> Result<bool> {
     ))
 }
 
-async fn convert(project: &Project) -> Result<()> {
+async fn convert(project: &Project, no_tsconfig_edit: bool) -> Result<()> {
     let root = &project.root;
     let mut steps = ux::Steps::new(4);
 
-    build::build(&build_options(root, true)).await?;
+    build::build(&build_options(root, true, no_tsconfig_edit)).await?;
     steps.done("Scene built without its composite");
 
     let converted = run_driver(root).await?;
@@ -156,7 +158,7 @@ async fn convert(project: &Project) -> Result<()> {
         build::plural(originals.len() as u64)
     ));
 
-    if let Err(e) = build::build(&build_options(root, false)).await {
+    if let Err(e) = build::build(&build_options(root, false, no_tsconfig_edit)).await {
         match restore_sources(&originals) {
             true => tracing::warn!(
                 "the scene does not build from its composite: src/ is restored, assets/scene/main.composite and main.crdt are kept"
@@ -177,7 +179,7 @@ async fn convert(project: &Project) -> Result<()> {
     Ok(())
 }
 
-fn build_options(root: &Path, ignore_composite: bool) -> BuildOptions {
+fn build_options(root: &Path, ignore_composite: bool, no_tsconfig_edit: bool) -> BuildOptions {
     BuildOptions {
         built_in: true,
         dir: root.to_path_buf(),
@@ -187,6 +189,7 @@ fn build_options(root: &Path, ignore_composite: bool) -> BuildOptions {
         skip_type_check: false,
         out_root: None,
         quiet: true,
+        no_tsconfig_edit,
     }
 }
 

@@ -4,9 +4,8 @@
 import { beforeAll, describe, it, expect, vi } from 'vitest'
 import { act, render, renderHook, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-// the bridge scene's tree has it: this file is out of `tsc` (tsconfig.json), which runs before that install
-import { Authenticator, type AuthChain } from '../../bridge-scene/node_modules/@dcl/crypto'
-import { createUnsafeIdentity } from '../../bridge-scene/node_modules/@dcl/crypto/dist/crypto'
+import { Authenticator, type AuthChain } from '@dcl/crypto'
+import { createUnsafeIdentity } from '@dcl/crypto/dist/crypto'
 import { PopupHost } from '@hud/design'
 import { useEditorHost } from '@hud/features/editorHost/EditorHost'
 import type { DclEditorHostV1 } from '@explorer-core/features/editorHost/host/host'

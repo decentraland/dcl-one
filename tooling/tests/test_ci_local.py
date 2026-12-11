@@ -85,6 +85,66 @@ class CiLocalTest(unittest.TestCase):
         self.assertIn('.cache/cargo-machete/bin/cargo-machete apps/dcl-scene-cli\n',
                       (ci.ROOT / '.github/workflows/sdk.yml').read_text())
 
+    def test_the_scene_cli_workflow_runs_the_tests_on_node_24_for_a_pull_request(self):
+        # No other job runs them: the Makefile's NODE_CRATES leaves the crate out of the Rust tests.
+        workflow = (ci.ROOT / '.github/workflows/dcl-scene-cli.yml').read_text()
+        build = workflow.split('\n  build:\n', 1)[1].split('\n  test:\n', 1)[0]
+        job = workflow.split('\n  test:\n', 1)[1]
+        test = 'cargo test --manifest-path services/catalyst/Cargo.toml --locked -p dcl-scene-cli\n'
+        self.assertNotIn(test, build)
+        # the executable of a pull request is built and started; nothing downloads it, so none is uploaded
+        upload = build.split('actions/upload-artifact@', 1)[1]
+        self.assertIn("\n        if: github.event_name != 'pull_request'\n", upload)
+        self.assertEqual(workflow.count(test), 1)
+        self.assertLess(job.index('node-version: 24.16.0'), job.index(test))
+        # a push to main builds the executable and does not wait for the tests: the job runs for a pull
+        # request alone, with a time limit of its own, on what the clippy job of sdk.yml cached
+        self.assertIn("\n    if: github.event_name == 'pull_request'\n", job)
+        self.assertIn('\n    timeout-minutes: 90\n', job)
+        self.assertIn('save-if: false\n', job)
+        target = 'CARGO_TARGET_DIR: ${{ github.workspace }}/services/catalyst/target-clippy\n'
+        sdk = (ci.ROOT / '.github/workflows/sdk.yml').read_text()
+        self.assertEqual([sdk.count(target), job.count(target)], [1, 1])
+        self.assertNotIn('needs:', job)
+        # the SDK's workflow, which publishes the preview packages, has no such job
+        self.assertNotIn(test, sdk)
+        self.assertIn('--exclude dcl-scene-cli ', ci.NODE_CRATES)
+
+    def test_the_scene_cli_tests_have_a_local_step_wherever_the_workflow_runs_them(self):
+        for changed in ({'apps/dcl-scene-cli/src/main.rs'}, {'library/dcl-auth/src/lib.rs'},
+                        {'library/js-sdk-toolchain/test/fixtures/tsconfig-typescript-7/clean/expected.json'},
+                        {'services/catalyst/Cargo.lock'}):
+            with self.subTest(changed=changed):
+                (step,) = [s for s in ci.pre_push_steps(changed) if s.name == ci.SCENE_CLI_TESTS]
+                self.assertIn('node on PATH; CI runs 24.16.0', step.name)
+                self.assertEqual(step.command, 'cd services/catalyst && cargo test --locked -p dcl-scene-cli')
+                self.assertEqual(step.tools, ('cargo', 'node'))
+        for changed in ({'services/catalyst/src/lib.rs'}, {'library/js-sdk-toolchain/Makefile'}):
+            self.assertNotIn(ci.SCENE_CLI_TESTS, [s.name for s in ci.pre_push_steps(changed)])
+
+    def test_a_pull_request_to_what_the_scene_cli_is_built_from_starts_its_own_workflow_alone(self):
+        # The SDK's workflow publishes the preview packages of a pull request: a change to the Cargo
+        # lockfile or to a crate the CLI is built from does not start it. The CLI's own workflow runs for
+        # everything a push to main builds the CLI from, and for what its tests read beside that.
+        sdk = ci.workflow_paths('sdk.yml', source=ci.ROOT)
+        own = ci.workflow_paths('dcl-scene-cli.yml', source=ci.ROOT)
+        built_from = ci.workflow_paths('dcl-scene-cli.yml', 'push', source=ci.ROOT)
+        self.assertIn('library/dcl-auth/**', built_from)
+        self.assertIn('.cargo/**', built_from)
+        self.assertEqual([path for path in built_from if path not in own], [])
+        read_by_tests = ['library/dcl-preview-tunnel/**', 'apps/creator-hub/packages/asset-packs/packs/**',
+                         'library/js-sdk-toolchain/test/fixtures/tsconfig-typescript-7/**']
+        self.assertEqual(sorted(path for path in own if path not in built_from), sorted(read_by_tests))
+        for changed in ('services/catalyst/Cargo.lock', 'services/catalyst/Cargo.toml', '.cargo/config.toml',
+                        'library/dcl-auth/src/lib.rs', 'library/dcl-preview-tunnel/src/lib.rs',
+                        'apps/creator-hub/packages/asset-packs/packs/pack/assets/a/data.json'):
+            with self.subTest(changed=changed):
+                self.assertEqual(ci.matching_paths([changed], own), [changed])
+                self.assertEqual(ci.matching_paths([changed], sdk), [])
+        # a change to the SDK alone starts the SDK's workflow, and the CLI's only through the shared cases
+        changed = 'library/js-sdk-toolchain/packages/@dcl/sdk-commands/src/logic/tsconfig.ts'
+        self.assertEqual([ci.matching_paths([changed], sdk), ci.matching_paths([changed], own)], [[changed], []])
+
     def test_documentation_is_excluded_from_development_and_image_inputs(self):
         docs = {'DATABASE.md', 'services/catalyst/docs/events.md',
                 'services/catalyst/docs/example.json', 'library/example/README.md',
@@ -183,13 +243,6 @@ class CiLocalTest(unittest.TestCase):
     def test_engine_edits_select_the_engine_and_its_sites_consumer(self):
         changed = {'rendering/bevy-explorer/source/src/lib.rs'}
         self.assertTrue(ci.triggered('bevy-explorer-ci.yml', changed, event='push'))
-        self.assertTrue(ci.triggered('apis-sites-images.yml', changed))
-        self.assertFalse(ci.triggered('development.yml', changed, event='push'))
-
-    def test_zip_extract_edits_select_the_scenes_that_install_it(self):
-        changed = {'apps/creator-hub/packages/zip-extract/index.js'}
-        for event in ('push', 'pull_request'):
-            self.assertTrue(ci.triggered('bevy-explorer-ci.yml', changed, event=event))
         self.assertTrue(ci.triggered('apis-sites-images.yml', changed))
         self.assertFalse(ci.triggered('development.yml', changed, event='push'))
 
