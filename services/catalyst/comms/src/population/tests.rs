@@ -76,6 +76,13 @@ fn classification_table() {
         ("localhost:8000", "main", None),
         ("two words", "main", None),
         ("", "main", None),
+        // A bare `.eth` names no World, here and in `Realm::world`.
+        (".eth", "main", None),
+        (".ETH", "main", None),
+        // Whitespace is never trimmed from a published name, so it makes it no World.
+        (" foo", "main", None),
+        ("foo ", "main", None),
+        (" ", "main", None),
     ];
     for (raw, genesis, expected) in table {
         assert_eq!(classify(raw, genesis), *expected, "{raw:?} on {genesis:?}");
@@ -110,6 +117,8 @@ fn realm_world_normalises_names() {
     }
     assert_eq!(Realm::world("a.eth"), Some(Realm::World("a.eth".into())));
     assert_eq!(Realm::world("a/b"), None);
+    assert_eq!(Realm::world(".eth"), None);
+    assert_eq!(Realm::world(" .ETH "), None);
     assert_eq!(Realm::world(""), None);
 }
 
@@ -492,5 +501,143 @@ fn bench_rebuild_of_eight_thousand_members() {
     assert!(
         rebuild < Duration::from_millis(10),
         "rebuild took {rebuild:?}"
+    );
+}
+
+/// A realm string `classify` accepts as a World is one `Realm::world` names the same way,
+/// and a name `Realm::world` refuses is no World to `classify`.
+#[test]
+fn classify_and_realm_world_agree() {
+    for name in [".eth", ".ETH", "alice.eth", "Foo.dcl.eth", "foo", "a/b", ""] {
+        assert_eq!(classify(name, "main"), Realm::world(name), "{name:?}");
+    }
+}
+
+#[test]
+fn a_checkpoint_of_the_applied_revision_rebuilds_nothing() {
+    let clock = ManualClock::new();
+    let (reader, bus) = reader_with_clock(clock.clone());
+    let view = reader.population();
+    let mut feed = Feed::new(bus, &reader);
+    feed.snapshot(4, vec![member(1, Some("main"), Some((0, 0)))], 10);
+    let before = view.read();
+    clock.advance(Duration::from_secs(8));
+    assert!(before.received_age().unwrap() >= Duration::from_secs(8));
+
+    feed.snapshot(4, vec![member(1, Some("main"), Some((0, 0)))], 15);
+    let after = view.read();
+    assert!(
+        Arc::ptr_eq(&before.index, &after.index),
+        "indexes were rebuilt"
+    );
+    assert_eq!(after.as_of(), 15);
+    assert_eq!(after.received_age(), Some(Duration::ZERO));
+    assert_eq!(reader.snapshot().taken_at_ms, 15);
+    assert_eq!(after.total(), 1);
+
+    // Changes continue from that revision.
+    feed.members(5, 16, vec![member(2, Some("main"), None)], &[]);
+    assert_eq!(view.total(), 2);
+}
+
+#[test]
+fn a_checkpoint_closes_a_gap() {
+    let clock = ManualClock::new();
+    let (reader, bus) = reader_with_clock(clock);
+    let view = reader.population();
+    let mut feed = Feed::new(bus, &reader);
+    feed.snapshot(0, vec![member(1, Some("main"), None)], 10);
+    feed.members(2, 12, vec![member(2, Some("main"), None)], &[]);
+    assert!(view.read().gap());
+    feed.snapshot(
+        2,
+        vec![member(1, Some("main"), None), member(2, Some("main"), None)],
+        13,
+    );
+    assert!(!view.read().gap());
+    assert_eq!(view.total(), 2);
+}
+
+#[test]
+fn peer_islands_and_discovery_changes_refresh_the_receipt_time() {
+    use crate::protocol::bus::statistics::Peer;
+    let clock = ManualClock::new();
+    let (reader, bus) = reader_with_clock(clock.clone());
+    let view = reader.population();
+    let mut feed = Feed::new(bus, &reader);
+    feed.snapshot(0, vec![member(1, Some("main"), None)], 10);
+    let changes = [
+        Change::Peer(Peer {
+            address: wallet(1),
+            position: [0.0; 3],
+            time: 1,
+        }),
+        Change::Islands(vec![]),
+        Change::Discovery(vec![]),
+    ];
+    for (revision, change) in (1_u64..).zip(changes) {
+        clock.advance(Duration::from_secs(9));
+        assert_eq!(view.received_age(), Some(Duration::from_secs(9)));
+        feed.send(Update::Change { revision, change });
+        assert_eq!(view.received_age(), Some(Duration::ZERO));
+        assert_eq!(view.state(), State::Fresh);
+    }
+    // None of them touches the members.
+    assert_eq!(view.total(), 1);
+    assert_eq!(view.as_of(), 10);
+}
+
+#[test]
+fn publish_metrics_sets_state_age_and_member_classes() {
+    use dcl_metrics::PrometheusBuilder;
+    let clock = ManualClock::new();
+    let view = View::with_clock("main", clock.clone());
+    let render = |view: &View| {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        dcl_metrics::with_local_recorder(&recorder, || view.publish_metrics());
+        handle.render()
+    };
+
+    let before_any = render(&view);
+    assert!(
+        before_any.contains("comms_population_state{state=\"unavailable\"} 1"),
+        "{before_any}"
+    );
+    assert!(before_any.contains("comms_population_state{state=\"fresh\"} 0"));
+    assert!(
+        !before_any.contains("comms_population_age_seconds "),
+        "{before_any}"
+    );
+
+    view.replace(&snapshot(
+        vec![
+            member(1, Some("main"), None),
+            member(2, Some("foo"), None),
+            member(3, Some("bar.dcl.eth"), None),
+            member(4, Some("my-custom-realm"), None),
+            member(5, None, None),
+        ],
+        1,
+    ));
+    clock.advance(Duration::from_secs(12));
+    let out = render(&view);
+    assert!(
+        out.contains("comms_population_state{state=\"stale\"} 1"),
+        "{out}"
+    );
+    assert!(out.contains("comms_population_state{state=\"fresh\"} 0"));
+    assert!(out.contains("comms_population_age_seconds 12"), "{out}");
+    assert!(
+        out.contains("comms_population_members{realm_class=\"genesis\"} 1"),
+        "{out}"
+    );
+    assert!(
+        out.contains("comms_population_members{realm_class=\"world\"} 2"),
+        "{out}"
+    );
+    assert!(
+        out.contains("comms_population_members{realm_class=\"other\"} 2"),
+        "{out}"
     );
 }

@@ -229,3 +229,29 @@ fn the_member_pass_hands_the_members_to_the_population_publisher_and_to_nothing_
     assert_eq!(wallets(&passes[0].1), [A]);
     assert_eq!(passes[1].1[0].updated_ms, 12);
 }
+
+#[test]
+fn a_record_the_readers_would_refuse_is_never_published() {
+    let mut srv = PulseServer::new();
+    placed(&mut srv, 1, A, Some("genesis"), (0, 0), (1.0, 1.0));
+    placed(&mut srv, 2, B, Some(""), (0, 0), (1.0, 1.0));
+    placed(
+        &mut srv,
+        3,
+        "0x00000000000000000000000000000000000000c3",
+        Some("genesis"),
+        (0, 0),
+        (f32::NAN, 1.0),
+    );
+    let members = srv.member_records(1);
+    assert_eq!(
+        wallets(&members),
+        [A],
+        "empty realm and NaN position dropped"
+    );
+    assert!(
+        members
+            .iter()
+            .all(crate::protocol::bus::statistics::Member::valid)
+    );
+}

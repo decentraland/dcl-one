@@ -140,6 +140,18 @@ impl Reader {
                     replica.gap = true;
                     return;
                 }
+                // The view copies its indexes: do that before taking the lock that
+                // `snapshot()` callers wait on.
+                if let Change::Members {
+                    taken_at_ms,
+                    upserts,
+                    removes,
+                } = &change
+                {
+                    reader
+                        .population
+                        .apply_members(*taken_at_ms, upserts, removes);
+                }
                 let mut visible = reader.visible.write();
                 let state = Arc::make_mut(&mut visible);
                 match change {
@@ -178,9 +190,6 @@ impl Reader {
                         upserts,
                         removes,
                     } => {
-                        reader
-                            .population
-                            .apply_members(taken_at_ms, &upserts, &removes);
                         replica.apply_members(state, upserts, &removes);
                         state.taken_at_ms = taken_at_ms;
                     }
