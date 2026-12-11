@@ -1,0 +1,28 @@
+{
+ "status": "Accepted starting bars. A value here changes only by the owner's decision; a wider bar for one run comes from the noise rule, not from editing this file.",
+ "about": "A metric's bar is the largest |Bevy - Unity| it may have: max(abs, rel x |Unity|), by the metric's name after its last dot. noise_factor: the bar judged against is max(that bar, noise_factor x the Unity noise), the noise being the spread of the metric over two or more Unity traces of the same scenario. band: how far either side of a bar, or of a listed miss's recorded value, a value may land without changing the verdict. A metric without abs or rel is reported and not judged.",
+ "band": 0.15,
+ "noise_factor": 2,
+ "metrics": {
+  "gain": { "rel": 0.05, "row": "Turn gain (degrees per pointer unit, steady): 5 %" },
+  "dir": { "rel": 0.05, "row": "Turn gain: its sign" },
+  "t99_in": { "abs": 0.017, "rel": 0.1, "row": "Turn ease in and out (time to 1 % left): max(1 frame at 60 fps = 17 ms, 10 %)" },
+  "t99_out": { "abs": 0.017, "rel": 0.1, "row": "Turn ease in and out (time to 1 % left): max(1 frame at 60 fps = 17 ms, 10 %)" },
+  "limit": { "abs": 0.5, "row": "Pitch braking at the end of its range (last 10 % of the range): 0.5 degrees" },
+  "brake_zone": { "abs": 0.5, "row": "Pitch braking at the end of its range (last 10 % of the range): 0.5 degrees" },
+  "fov_max": { "abs": 0.5, "row": "Field of view while running: the widest, 0.5 degrees" },
+  "fov_gain": { "abs": 0.5, "row": "Field of view while running: the widest, 0.5 degrees" },
+  "fov_rise_rate": { "rel": 0.1, "row": "Field of view while running: rate of widening and narrowing, 10 %" },
+  "fov_fall_rate": { "rel": 0.1, "row": "Field of view while running: rate of widening and narrowing, 10 %" },
+  "coast": { "row": "not in the table: reported only" },
+  "brake_s": { "row": "not in the table: reported only" },
+  "brake_ratio": { "row": "not in the table: reported only" },
+  "fov_base": { "row": "not in the table: reported only" },
+  "fov_rise_start": { "row": "not in the table: reported only" }
+ },
+ "not_measured_yet": {
+  "aim_return": { "abs": 0.5, "row": "Aim after switching first person to drone and back: 0.5 degrees of yaw and pitch" },
+  "vcam_cut_blend_frames": { "abs": 0, "row": "A scene's virtual camera without a transition: 0 frames of blend (a cut)" },
+  "vcam_tween_path": { "rel": 0.02, "row": "A scene camera's tween against smoothstep: 2 % of the path" }
+ }
+}

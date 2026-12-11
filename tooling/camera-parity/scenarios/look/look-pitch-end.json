@@ -1,0 +1,32 @@
+{
+ "format": 2,
+ "id": "look-pitch-end",
+ "seed": 3301,
+ "fps": 60,
+ "camera_yaw": 0,
+ "settle": 1.5,
+ "duration": 35.5,
+ "events": [
+  {
+   "t": 0.0,
+   "fwd": 0,
+   "right": 0,
+   "walk": false,
+   "sprint": false
+  }
+ ],
+ "look": [
+  {
+   "t0": 0.5,
+   "t1": 12.0,
+   "dx_per_s": 0,
+   "dy_per_s": 120
+  },
+  {
+   "t0": 13.0,
+   "t1": 34.0,
+   "dx_per_s": 0,
+   "dy_per_s": -120
+  }
+ ]
+}

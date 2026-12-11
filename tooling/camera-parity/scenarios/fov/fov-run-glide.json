@@ -1,0 +1,75 @@
+{
+ "format": 1,
+ "id": "fov-run-glide",
+ "seed": 4103,
+ "fps": 60,
+ "camera_yaw": 0,
+ "settle": 1.5,
+ "duration": 6.0,
+ "events": [
+  {
+   "t": 0.0,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true,
+   "jump": false
+  },
+  {
+   "t": 2.0,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true,
+   "jump": true
+  },
+  {
+   "t": 2.1,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true,
+   "jump": false
+  },
+  {
+   "t": 2.35,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true,
+   "jump": true
+  },
+  {
+   "t": 2.45,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true,
+   "jump": false
+  },
+  {
+   "t": 2.5,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true,
+   "jump": true
+  },
+  {
+   "t": 4.0,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true,
+   "jump": false
+  },
+  {
+   "t": 5.0,
+   "fwd": 0,
+   "right": 0,
+   "walk": false,
+   "sprint": false,
+   "jump": false
+  }
+ ]
+}

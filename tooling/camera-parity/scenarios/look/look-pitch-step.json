@@ -1,0 +1,32 @@
+{
+ "format": 2,
+ "id": "look-pitch-step",
+ "seed": 3201,
+ "fps": 60,
+ "camera_yaw": 0,
+ "settle": 1.5,
+ "duration": 4.5,
+ "events": [
+  {
+   "t": 0.0,
+   "fwd": 0,
+   "right": 0,
+   "walk": false,
+   "sprint": false
+  }
+ ],
+ "look": [
+  {
+   "t0": 0.5,
+   "t1": 1.3,
+   "dx_per_s": 0,
+   "dy_per_s": 150
+  },
+  {
+   "t0": 2.5,
+   "t1": 3.3,
+   "dx_per_s": 0,
+   "dy_per_s": -150
+  }
+ ]
+}

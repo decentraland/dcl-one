@@ -1,0 +1,26 @@
+{
+ "format": 2,
+ "id": "look-yaw-step-left-600",
+ "seed": 3103,
+ "fps": 60,
+ "camera_yaw": 0,
+ "settle": 1.5,
+ "duration": 3.5,
+ "events": [
+  {
+   "t": 0.0,
+   "fwd": 0,
+   "right": 0,
+   "walk": false,
+   "sprint": false
+  }
+ ],
+ "look": [
+  {
+   "t0": 0.5,
+   "t1": 2.0,
+   "dx_per_s": -600,
+   "dy_per_s": 0
+  }
+ ]
+}

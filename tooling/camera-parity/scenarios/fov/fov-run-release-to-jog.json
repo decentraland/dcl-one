@@ -1,0 +1,32 @@
+{
+ "format": 1,
+ "id": "fov-run-release-to-jog",
+ "seed": 4102,
+ "fps": 60,
+ "camera_yaw": 0,
+ "settle": 1.5,
+ "duration": 5.0,
+ "events": [
+  {
+   "t": 0.0,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": true
+  },
+  {
+   "t": 2.5,
+   "fwd": 1,
+   "right": 0,
+   "walk": false,
+   "sprint": false
+  },
+  {
+   "t": 4.0,
+   "fwd": 0,
+   "right": 0,
+   "walk": false,
+   "sprint": false
+  }
+ ]
+}
