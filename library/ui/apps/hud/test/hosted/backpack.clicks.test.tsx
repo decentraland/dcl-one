@@ -44,6 +44,36 @@ function renderBackpack(over: Partial<BackpackState> = {}, modal = false, emoteL
 }
 
 describe('backpack page clicks', () => {
+  // The HUD sits over the game: a section a pointer clicked keeps no focus for Space to press again, and a press of
+  // the section already shown keeps the search and the selection.
+  it('a pointer click on a section switches to it and leaves no focus on it', async () => {
+    renderBackpack()
+    const emotes = screen.getByRole('button', { name: 'Emotes' })
+    await userEvent.click(emotes)
+    expect(emotes).toHaveAttribute('aria-current', 'true')
+    expect(emotes).not.toHaveFocus()
+  })
+
+  it('a keyboard press on a section keeps the focus on it', () => {
+    renderBackpack()
+    const emotes = screen.getByRole('button', { name: 'Emotes' })
+    emotes.focus()
+    // Enter and Space click the focused button with no click count (`detail` 0)
+    fireEvent.click(emotes, { detail: 0 })
+    expect(emotes).toHaveAttribute('aria-current', 'true')
+    expect(emotes).toHaveFocus()
+  })
+
+  it('a press of the section already shown keeps the selected item', async () => {
+    renderBackpack()
+    await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    expect(screen.queryByText('No item selected')).not.toBeInTheDocument()
+    const wearables = screen.getByRole('button', { name: 'Wearables' })
+    wearables.focus()
+    fireEvent.click(wearables, { detail: 0 })
+    expect(screen.queryByText('No item selected')).not.toBeInTheDocument()
+  })
+
   it('clicking a wearable card selects it (shows detail; does not equip or preview)', async () => {
     const backpack = renderBackpack()
     expect(screen.getByText('No item selected')).toBeInTheDocument()

@@ -48,16 +48,19 @@ import type { AvatarColorTarget, EngineViewportRegion, Emote, Outfit, Wearable }
 import type { BackpackState, EmotesState, OutfitHistory, ProfileState } from '../session/useEngineSession'
 import styles from './BackpackPage.module.css'
 import { withUtm } from '@explorer-core/lib/utm'
+import { releasePointerFocus } from '../../lib/pressedWith'
 import { siteUrl } from '@hud-host'
 
 const NAMES_URL = siteUrl('/marketplace/names/claim')
 const WORLDS_URL = siteUrl('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space')
 
 type BackpackTab = 'wearables' | 'emotes'
-// The switch selects a view, so it sounds as a tab: tabSelect, and nothing on the section already shown.
+// The switch selects a view, so it sounds as a tab: tabSelect, and nothing on the section already shown. A pointer
+// click keeps no focus on a section (Space would press it again over the game), and a press of the section shown
+// changes nothing.
 const BACKPACK_TABS: TitleBarSection[] = [
-  { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={wearablesIcon} size={20} />, 'data-ui-sound': 'tab' },
-  { id: 'emotes', label: 'Emotes', icon: <MaskIcon src={emotesIcon} size={20} />, 'data-ui-sound': 'tab' }
+  { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={wearablesIcon} size={20} />, 'data-ui-sound': 'tab', onClick: releasePointerFocus },
+  { id: 'emotes', label: 'Emotes', icon: <MaskIcon src={emotesIcon} size={20} />, 'data-ui-sound': 'tab', onClick: releasePointerFocus }
 ]
 
 const PAGE_SIZE = 16
@@ -610,7 +613,9 @@ export function BackpackPage({
           sectionsLabel="Backpack sections"
           sections={BACKPACK_TABS}
           activeId={tab}
-          onSelect={(id) => switchTab(id as BackpackTab)}
+          onSelect={(id) => {
+            if (id !== tab) switchTab(id as BackpackTab)
+          }}
           controls={{
             filters: (
               <div className={styles.filterWrap}>
