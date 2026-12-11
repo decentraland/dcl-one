@@ -540,7 +540,7 @@ const slice = createSlice({
       state.recorder = payload;
     },
     // Seed the composer from elsewhere in the editor (the Trigger Area "describe a reaction"
-    // buttons). Bumps a nonce so clicking the same button twice re-seeds. EditorPage opens the
+    // buttons, the Local Assets document buttons). Bumps a nonce so clicking the same button twice re-seeds. EditorPage opens the
     // panel on this; ChatView copies `text` into the composer and calls consumeDraftPrompt.
     setDraftPrompt: (
       state,

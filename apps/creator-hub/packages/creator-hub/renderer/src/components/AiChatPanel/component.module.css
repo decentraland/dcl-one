@@ -347,6 +347,64 @@
   background-color: var(--fill-3);
 }
 
+/* The quick actions under the composer field: a label and two equal buttons that write a prompt
+   into the field. */
+.quickActions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.quickActionsTitle {
+  color: var(--dcl-silver);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.quickActionsRow {
+  display: flex;
+  gap: 10px;
+}
+
+.quickAction {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background-color: var(--white-10);
+  color: var(--text-tone-primary);
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.quickAction:hover:not(:disabled) {
+  background-color: var(--palette-whiteTransparent-soft);
+}
+
+.quickAction:focus-visible {
+  outline: 2px solid var(--white);
+  outline-offset: 2px;
+}
+
+.quickAction:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.quickActionIcon {
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
 /* A drop hint shown over the composer while a file is dragged over it. */
 .dropHint {
   position: absolute;

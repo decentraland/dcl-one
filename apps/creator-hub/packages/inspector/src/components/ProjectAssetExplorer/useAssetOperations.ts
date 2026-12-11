@@ -5,7 +5,6 @@ import { useSnackbar } from '../../hooks/useSnackbar';
 import { useAppDispatch } from '../../redux/hooks';
 import { getAssetCatalog, getDataLayerInterface, saveThumbnail } from '../../redux/data-layer';
 import { getStorage } from '../../lib/data-layer/client/storage';
-import { withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import {
   removeAssetFiles,
   removeEmptyFolders,
@@ -13,16 +12,16 @@ import {
 } from '../../lib/data-layer/remove-assets';
 import { copyToClipboard } from '../../lib/utils/clipboard';
 import { getGltfResourceUris } from '../../lib/utils/gltf';
-import { getThumbnailHashNameForAsset } from '../../lib/utils/hash';
+import { getAssetsRelativePath } from '../../lib/logic/project-files';
 import type { TreeNode } from './tree';
 import { ROOT } from './tree';
-import { isReadOnlyPath } from './utils';
+import { getModelThumbnailName, isLockedPath, isReadOnlyPath } from './utils';
 import {
   createPathMapper,
   getBaseName,
   getParentPath,
   getUniqueCopyName,
-  isOutsideAssets,
+  isOutsideScene,
   joinPath,
   namesBelow,
   normalizePath,
@@ -47,9 +46,10 @@ class TransferError extends Error {}
 /** A transfer's written paths, plus what went wrong after: sources not removed, references not updated. */
 type TransferOutcome = { written: string[]; leftBehind: string[]; staleReferences: boolean };
 
-const READ_ONLY_HINT = 'the scene folder and the built-in animations are read only';
+const READ_ONLY_HINT =
+  'the scene data, the files and folders the build reads by name, dot files and built-in animations stay where they are';
 
-/** File and folder operations of the Local Assets tab. Paths are relative to `assets/`. */
+/** File and folder operations of the Local Assets tab. Paths are relative to the scene folder. */
 export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options) {
   const dispatch = useAppDispatch();
   const sdk = useSdk();
@@ -74,21 +74,20 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     const entries = new Map<string, Uint8Array>();
     const parentLength = getParentPath(path) ? getParentPath(path).length + 1 : 0;
     if (isFolder) {
-      const { files } = await dataLayer.getFiles({ path: withAssetDir(path), ignore: [] });
-      const prefix = withAssetDir().length + 1;
-      for (const file of files) entries.set(file.path.slice(prefix + parentLength), file.content);
+      const { files } = await dataLayer.getFiles({ path, ignore: [] });
+      for (const file of files) entries.set(file.path.slice(parentLength), file.content);
     } else {
-      const { content } = await dataLayer.getFile({ path: withAssetDir(path) });
+      const { content } = await dataLayer.getFile({ path });
       entries.set(path.slice(parentLength), content);
     }
     return entries;
   }, []);
 
-  /** The file at `path` (relative to `assets/`), or undefined when there is none. */
+  /** The file at `path`, or undefined when there is none. */
   const readIfExists = useCallback(async (path: string): Promise<Uint8Array | undefined> => {
     const dataLayer = getDataLayerInterface();
     if (!dataLayer) throw new Error('Data layer is not available');
-    const { files } = await dataLayer.getFilesList({ paths: [withAssetDir(path)] });
+    const { files } = await dataLayer.getFilesList({ paths: [path] });
     const file = files[0];
     return file?.success ? file.content : undefined;
   }, []);
@@ -102,9 +101,9 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
           const target = normalizePath(joinPath(getParentPath(to), uri));
           const source = normalizePath(joinPath(getParentPath(from), uri));
           if (content.has(target)) continue;
-          if (isOutsideAssets(target) || isOutsideAssets(source)) {
+          if (isOutsideScene(target) || isOutsideScene(source)) {
             throw new TransferError(
-              `"${getBaseName(to)}" references "${uri}", which is outside the assets folder`,
+              `"${getBaseName(to)}" references "${uri}", which is outside the scene folder`,
             );
           }
           if (await readIfExists(target)) continue;
@@ -118,9 +117,11 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
 
   const copyThumbnail = useCallback(
     async (fromSrc: string, toSrc: string) => {
-      const fromHash = await getThumbnailHashNameForAsset(fromSrc);
+      const fromHash = await getModelThumbnailName(fromSrc);
       const thumbnail = thumbnails.find($ => $.path.endsWith(fromHash));
-      if (thumbnail) dispatch(saveThumbnail({ content: thumbnail.content, path: toSrc }));
+      if (thumbnail) {
+        dispatch(saveThumbnail({ content: thumbnail.content, path: getAssetsRelativePath(toSrc) }));
+      }
     },
     [thumbnails, dispatch],
   );
@@ -179,7 +180,7 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
       }
       await addGltfResources(files, content);
 
-      await dataLayer.importAsset({ content, basePath: withAssetDir(), assetPackageName: '' });
+      await dataLayer.importAsset({ content, basePath: '', assetPackageName: '' });
 
       for (const { from, to } of files) void copyThumbnail(from, to);
 
@@ -189,16 +190,14 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
         staleReferences: false,
       };
       if (removeSource) {
-        const sources = files.map(({ from }) => withAssetDir(from));
+        const sources = files.map(({ from }) => from);
         const { removed, error } = await removeAssetFiles(dataLayer, sources);
         if (error) console.error(`Failed to remove the sources of ${fromPath}`, error);
         outcome.leftBehind = sources.filter(source => !removed.includes(source));
         const storage = getStorage();
-        if (isFolder && storage) await removeEmptyFolders(storage, [withAssetDir(fromPath)]);
+        if (isFolder && storage) await removeEmptyFolders(storage, [fromPath]);
         try {
-          const updated = await updateSceneReferences(
-            createPathMapper(withAssetDir(fromPath), withAssetDir(toPath)),
-          );
+          const updated = await updateSceneReferences(createPathMapper(fromPath, toPath));
           if (!updated) outcome.staleReferences = true;
         } catch (referencesError) {
           console.error(`Failed to update the scene references to ${fromPath}`, referencesError);
@@ -225,7 +224,7 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     async (path: string, newName: string): Promise<string | undefined> => {
       const node = tree.get(path);
       if (!node) return undefined;
-      if (isReadOnlyPath(path)) {
+      if (isLockedPath(path)) {
         notifyError(`"${getBaseName(path)}" can't be renamed: ${READ_ONLY_HINT}`);
         return undefined;
       }
@@ -284,7 +283,8 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
         const node = tree.get(path);
         if (!node) continue;
         const name = getBaseName(path);
-        if (isReadOnlyPath(path)) {
+        // A fixed file can be copied (a copy is free to move), never moved.
+        if (move ? isLockedPath(path) : isReadOnlyPath(path)) {
           readOnly.push(name);
           continue;
         }
@@ -347,10 +347,7 @@ export function useAssetOperations({ tree, thumbnails, virtualFolders }: Options
     [notifyError],
   );
 
-  const copyRelativePath = useCallback(
-    (paths: string[]) => copyLines(paths.map(path => withAssetDir(path))),
-    [copyLines],
-  );
+  const copyRelativePath = useCallback((paths: string[]) => copyLines(paths), [copyLines]);
 
   const copyFileName = useCallback(
     (paths: string[]) => copyLines(paths.map(getBaseName)),

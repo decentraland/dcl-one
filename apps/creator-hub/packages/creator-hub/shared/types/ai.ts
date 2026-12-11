@@ -310,7 +310,12 @@ export interface AiMirrorState {
   assetMentions: AiAssetMention[];
   recording: AiPendingRecording | null;
   recorder?: AiRecorderState;
-  draftPrompt?: { text: string; nonce: number; mode: 'append' | 'replace'; send?: boolean } | null;
+  draftPrompt?: {
+    text: string;
+    nonce: number;
+    mode: 'append' | 'replace' | 'quick_action';
+    send?: boolean;
+  } | null;
   billingDismissed: boolean;
   sessions: { id: string; title: string; updatedAt: number }[];
   currentSessionId: string;

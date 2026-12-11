@@ -50,8 +50,11 @@ export interface AiSessionMeta {
   shareExcluded?: boolean;
 }
 
-/** How a seeded draft meets what the composer already holds. */
-export type DraftPromptMode = 'append' | 'replace';
+/**
+ * How a seeded draft meets what the composer already holds. `quick_action` puts a quick action's
+ * prompt before it, as the quick action buttons do.
+ */
+export type DraftPromptMode = 'append' | 'replace' | 'quick_action';
 
 export interface AiState {
   // Backends reported by main (Claude/Codex), with availability + reason.

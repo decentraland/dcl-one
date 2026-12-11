@@ -1,5 +1,6 @@
 export { ArrowDownIcon } from './ArrowDownIcon';
 export { AssistantIcon } from './AssistantIcon';
+export { BookIcon } from './BookIcon';
 export { CalendarIcon } from './CalendarIcon';
 export { ChevronDownIcon } from './ChevronDownIcon';
 export { ClockIcon } from './ClockIcon';
@@ -12,6 +13,7 @@ export { LayersIcon } from './LayersIcon';
 export { LayoutOutlineIcon } from './LayoutOutlineIcon';
 export { LinkIcon } from './LinkIcon';
 export { MapPinIcon } from './MapPinIcon';
+export { MegaphoneIcon } from './MegaphoneIcon';
 export { MicrophoneIcon } from './MicrophoneIcon';
 export { PublicIcon } from './PublicIcon';
 export { ScenesIcon } from './ScenesIcon';

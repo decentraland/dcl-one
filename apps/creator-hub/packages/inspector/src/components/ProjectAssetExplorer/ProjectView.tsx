@@ -11,6 +11,8 @@ import {
   MdChevronRight as ChevronIcon,
   MdUnfoldLess as CollapseAllIcon,
   MdUnfoldMore as ExpandAllIcon,
+  MdOutlineCloudOff as LeaveOutIcon,
+  MdOutlineCloudUpload as IncludeIcon,
 } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
 import { cx } from '../../lib/utils/cx';
@@ -22,17 +24,24 @@ import type { DropType } from '../Tree/utils';
 import { Modal } from '../Modal';
 import { Button } from '../Button';
 import FolderIcon from '../Icons/Folder';
-import { PanelToggleIcon } from '../Icons/AssetsPanel';
+import { BookIcon, MegaphoneIcon, PanelToggleIcon } from '../Icons/AssetsPanel';
 import { CopyPathIcon, NewFolderIcon } from '../Icons/ContextMenu';
 import { getStorage } from '../../lib/data-layer/client/storage';
+import { DIRECTORY } from '../../lib/data-layer/host/fs-utils';
 import { AssetSearchField } from '../AssetSearchField';
-import { withAssetDir } from '../../lib/data-layer/host/fs-utils';
 import { removeEmptyFolders } from '../../lib/data-layer/remove-assets';
 import { getSceneClient } from '../../lib/rpc/scene';
 import { copyBuiltInEmoteName } from '../../lib/logic/built-in-emotes';
-import { getDataLayerInterface, removeAssets } from '../../redux/data-layer';
-import { selectThumbnailsLoaded } from '../../redux/app';
+import { getAssetCatalog, getDataLayerInterface, removeAssets } from '../../redux/data-layer';
+import {
+  selectIsUnpublished,
+  selectProjectFiles,
+  selectThumbnailsLoaded,
+  updatePublishRules,
+} from '../../redux/app';
+import { getPublishRulesWith } from '../../lib/logic/project-files';
 import { useAppDispatch, useAppSelector } from '../../redux/hooks';
+import { getLocalAssetsView, setLocalAssetsView } from '../../redux/ui';
 import { useContextMenu } from '../../hooks/sdk/useContextMenu';
 import {
   ARROW_DOWN,
@@ -57,25 +66,30 @@ import {
   useHotkey,
 } from '../../hooks/useHotkey';
 import { determineAssetType, extractFileExtension } from '../ImportAsset/utils';
-import { getThumbnailHashNameForAsset } from '../../lib/utils/hash';
 import { useAssetSelection } from '../AssetBrowserPreview';
 import {
   findAssetThumbnails,
   getFilterFromTree,
   getFullNodePath,
+  getModelThumbnailName,
+  getOpenTarget,
   isBuiltInPath,
   isEmoteAsset,
+  isLockedPath,
   isWearableAsset,
   isReadOnlyPath,
 } from './utils';
-import type { AssetNodeFolder, AssetNodeItem } from './types';
+import type { AiQuickAction } from '../../lib/rpc/scene/client';
+import type { AssetNode, AssetNodeFolder, AssetNodeItem } from './types';
 import { Tile } from './Tile';
+import type { PublishAction } from './Tile/types';
 import {
   countMatches,
   generateAssetTree,
   getEmptiedFolders,
   isMatch,
   getChildren as _getChildren,
+  getUnpublishedNodes,
   TreeNode,
   ROOT,
   getTiles,
@@ -146,8 +160,17 @@ function isFilteringBy(search: string, activeFilter: Filter): boolean {
   return !!search || (activeFilter !== Filter.All && activeFilter !== Filter.Recents);
 }
 
+// What the AI assistant's quick actions write. Their buttons open the file once it exists.
+const DESIGN_DOCUMENT = 'design/gdd.md';
+const PROMOTION_PAGE = 'promote/index.html';
+
+/** Opens a scene file outside the editor: a page in the browser, anything else in the code editor. */
+function openProjectFile(path: string) {
+  void getSceneClient()?.openProjectFile(path).catch(console.error);
+}
+
 function getBreadcrumbs(path: string): { label: string; path: string }[] {
-  const crumbs = [{ label: 'Assets', path: ROOT }];
+  const crumbs = [{ label: 'Scene', path: ROOT }];
   if (path === ROOT) return crumbs;
   const parts = path.split('/');
   parts.forEach((part, index) =>
@@ -157,7 +180,8 @@ function getBreadcrumbs(path: string): { label: string; path: string }[] {
 }
 
 type Props = {
-  folders: AssetNodeFolder[];
+  /** The top-level folders and files of the scene folder; paths are relative to it. */
+  nodes: AssetNode[];
   thumbnails: { path: string; content: Uint8Array }[];
 };
 
@@ -175,19 +199,25 @@ export const DRAG_N_DROP_ASSET_KEY = 'local-asset';
 
 const FilesTree = Tree<string>();
 
-function ProjectView({ folders, thumbnails }: Props) {
+function ProjectView({ nodes, thumbnails }: Props) {
   const sdk = useSdk();
   const dispatch = useAppDispatch();
   const thumbnailsLoaded = useAppSelector(selectThumbnailsLoaded);
+  const isUnpublished = useAppSelector(selectIsUnpublished);
+  const projectFiles = useAppSelector(selectProjectFiles);
   const { handleAction } = useContextMenu();
   const containerRef = useRef<HTMLDivElement>(null);
   const { select: selectPreview } = useAssetSelection();
   const [showTree, setShowTree] = useState(true);
   const [treeWidth, setTreeWidth] = useState(readTreeWidth);
-  const [open, setOpen] = useState(new Set<string>([ROOT]));
+  // Back from another tab, the panel shows the folder it had; a project opens on `assets` (below).
+  const savedView = useAppSelector(getLocalAssetsView);
+  const [open, setOpen] = useState(() => new Set<string>([ROOT, ...(savedView?.open ?? [])]));
   const [modal, setModal] = useState<ModalState | undefined>(undefined);
-  const [lastSelected, setLastSelected] = useState<string>(ROOT);
-  const [selection, setSelection] = useState<string[]>([]);
+  const [lastSelected, setLastSelected] = useState<string>(() => savedView?.folder ?? ROOT);
+  const [selection, setSelection] = useState<string[]>(() =>
+    savedView && savedView.folder !== ROOT ? [savedView.folder] : [],
+  );
   const [focusItem, setFocusItem] = useState<string>('');
   const [anchor, setAnchor] = useState<string>('');
   const [search, setSearch] = useState<string>('');
@@ -204,7 +234,7 @@ function ProjectView({ folders, thumbnails }: Props) {
 
   // The tree is a map of the whole project: searching and filtering never remove folders from
   // it, they only decide which files the folder view lists.
-  const generated = useMemo(() => generateAssetTree(folders, new Set()), [folders]);
+  const generated = useMemo(() => generateAssetTree(nodes, new Set()), [nodes]);
   const realTree = generated.tree;
   const filters = useMemo(() => getFilterFromTree(generated.filters), [generated]);
   const fullTree = useMemo(
@@ -285,7 +315,31 @@ function ProjectView({ folders, thumbnails }: Props) {
 
   const clearSelection = useCallback(() => selectOnly(''), [selectOnly]);
 
+  // The panel opens on the assets folder, where creators keep what goes into the scene, unless
+  // they picked something before the project was listed.
+  const openedOnAssets = useRef(!!savedView);
+  useEffect(() => {
+    if (openedOnAssets.current || !realTree.has(DIRECTORY.ASSETS)) return;
+    openedOnAssets.current = true;
+    if (lastSelected !== ROOT || selection.length) return;
+    setOpen(current => new Set([...current, DIRECTORY.ASSETS]));
+    setLastSelected(DIRECTORY.ASSETS);
+    selectOnly(DIRECTORY.ASSETS);
+  }, [realTree, lastSelected, selection, selectOnly]);
+
+  // Kept for when the panel comes back from another tab; folders a search opened don't count.
+  useEffect(() => {
+    const folders = openBeforeFiltering.current ?? open;
+    dispatch(
+      setLocalAssetsView({
+        folder: lastSelected,
+        open: [...folders].filter(folder => folder !== ROOT),
+      }),
+    );
+  }, [lastSelected, open, dispatch]);
+
   // The preview pane follows the focused item: a file previews, a folder (or nothing) clears it.
+  // Code and pages have nothing to preview, so they hide the pane.
   useEffect(() => {
     const node = tree.get(focusItem);
     if (node?.type === 'asset') {
@@ -295,6 +349,7 @@ function ProjectView({ folders, thumbnails }: Props) {
         name: node.name,
         path: focusItem,
         builtInEmote: (node as AssetNodeItem).asset.builtInEmote,
+        previewless: !!getOpenTarget(focusItem),
       });
     } else {
       selectPreview(undefined);
@@ -348,10 +403,10 @@ function ProjectView({ folders, thumbnails }: Props) {
     async (path: string): Promise<string[]> => {
       const node = fullTree.get(path);
       if (!node) return [];
-      if (node.type === 'asset') return [withAssetDir(path)];
+      if (node.type === 'asset') return [path];
       const dataLayer = getDataLayerInterface();
       if (!realTree.has(path) || !dataLayer) return [];
-      const { files } = await dataLayer.getFilesSizes({ path: withAssetDir(path), ignore: [] });
+      const { files } = await dataLayer.getFilesSizes({ path, ignore: [] });
       if (!files.length) throw new Error(`Could not list the files of ${path}`);
       return files.map(file => file.path);
     },
@@ -368,7 +423,7 @@ function ProjectView({ folders, thumbnails }: Props) {
   /** Drops the empty folder an explorer-only rename or move left on disk, if there is one. */
   const removeFromDisk = useCallback((folder: string) => {
     const storage = getStorage();
-    if (storage) void removeEmptyFolders(storage, [withAssetDir(folder)]);
+    if (storage) void removeEmptyFolders(storage, [folder]);
   }, []);
 
   const keepFolders = useCallback((folders: string[]) => {
@@ -380,10 +435,12 @@ function ProjectView({ folders, thumbnails }: Props) {
   const handleRemoveMany = useCallback(
     async (values: string[]) => {
       const candidates = values.filter(value => value !== ROOT);
-      const targets = pruneNestedPaths(candidates.filter(value => !isReadOnlyPath(value)));
+      const targets = pruneNestedPaths(candidates.filter(value => !isLockedPath(value)));
       if (!targets.length) {
         if (candidates.length) {
-          operations.notifyError("The scene folder and the built-in animations can't be deleted");
+          operations.notifyError(
+            "The scene data, the files the build reads by name and the built-in animations can't be deleted",
+          );
         }
         return;
       }
@@ -404,7 +461,7 @@ function ProjectView({ folders, thumbnails }: Props) {
       removeVirtualFolders(folders);
       keepFolders(emptied);
       if (paths.length || folders.length) {
-        dispatch(removeAssets({ paths, folders: folders.map(folder => withAssetDir(folder)) }));
+        dispatch(removeAssets({ paths, folders }));
       }
       clearSelection();
     },
@@ -431,7 +488,7 @@ function ProjectView({ folders, thumbnails }: Props) {
     dispatch(
       removeAssets({
         paths: modal.values,
-        folders: modal.folders.map(folder => withAssetDir(folder)),
+        folders: modal.folders,
       }),
     );
     setModal(undefined);
@@ -443,9 +500,7 @@ function ProjectView({ folders, thumbnails }: Props) {
   const mentionAsset = useCallback((node: TreeNode, path: string) => {
     const builtInEmote = (node as AssetNodeItem).asset.builtInEmote;
     void getSceneClient()
-      ?.mentionAsset(
-        builtInEmote ? { builtInEmote: builtInEmote.name } : { path: withAssetDir(path) },
-      )
+      ?.mentionAsset(builtInEmote ? { builtInEmote: builtInEmote.name } : { path })
       .catch(console.error);
   }, []);
 
@@ -462,7 +517,7 @@ function ProjectView({ folders, thumbnails }: Props) {
     (node: TreeNode) => () => {
       const path = getFullNodePath(node).slice(1);
       if (node.type === 'asset') return mentionAsset(node, path);
-      open.add(path);
+      setOpen(current => new Set(current).add(path));
       setLastSelected(path);
       selectOnly(path);
     },
@@ -498,6 +553,7 @@ function ProjectView({ folders, thumbnails }: Props) {
     (value: string, clickType: 'single' | 'ctrl' | 'shift' = 'single') => {
       if (clickType === 'ctrl') return toggleSelected(value);
       if (clickType === 'shift') return selectRange(value, getVisibleNodes());
+      if (tree.get(value)?.type === 'asset' && getOpenTarget(value)) openProjectFile(value);
       open.add(value);
       // keep the folder's cards on screen when a file is picked, so its neighbours stay visible
       setLastSelected(tree.get(value)?.type === 'asset' ? getParentPath(value) || ROOT : value);
@@ -508,7 +564,7 @@ function ProjectView({ folders, thumbnails }: Props) {
 
   const getAnimatedThumbnail = useCallback(
     async (value: AssetNodeItem) => {
-      const name = await getThumbnailHashNameForAsset(value.asset.src, 'webp');
+      const name = await getModelThumbnailName(value.asset.src, 'webp');
       return thumbnails.find($ => $.path.endsWith(name))?.content;
     },
     [thumbnails],
@@ -693,6 +749,52 @@ function ProjectView({ folders, thumbnails }: Props) {
     [operations, getTargets],
   );
 
+  /**
+   * The menu action that leaves `val` (and the rest of the selection in the same state) out of the
+   * published scene, or brings it back, by editing `.dclignore`. Undefined when no edit can do it
+   * (files a publish always leaves out, files inside a folder that is left out) or with no host to
+   * save the file.
+   */
+  const getPublishAction = useCallback(
+    (val: string): PublishAction | undefined => {
+      const dclIgnore = projectFiles?.dclIgnore;
+      if (!getSceneClient() || dclIgnore === undefined || !tree.has(val) || isBuiltInPath(val)) {
+        return undefined;
+      }
+      const asRule = (path: string) => (tree.get(path)?.type === 'folder' ? `${path}/` : path);
+      const published = isUnpublished(asRule(val));
+      let content: string | null = dclIgnore;
+      let changed = false;
+      for (const path of getTargets(val)) {
+        if (!tree.has(path) || isBuiltInPath(path)) continue;
+        const next = getPublishRulesWith(content, asRule(path), published);
+        if (next === null) continue;
+        content = next;
+        changed = true;
+      }
+      if (!changed || content === null) return undefined;
+      const rules = content;
+      return {
+        published,
+        label: published ? 'Include when publishing' : 'Leave out when publishing',
+        run: async () => {
+          try {
+            const client = getSceneClient();
+            if (!client) return;
+            await client.savePublishRules(rules);
+            dispatch(updatePublishRules(rules));
+            dispatch(getAssetCatalog());
+          } catch (error) {
+            operations.notifyError(
+              `Could not ${published ? 'include' : 'leave out'} it: ${(error as Error).message}`,
+            );
+          }
+        },
+      };
+    },
+    [projectFiles, tree, isUnpublished, getTargets, dispatch, operations],
+  );
+
   const getExtraContextMenu = useCallback(
     (val: string) => {
       if (isBuiltInPath(val)) {
@@ -709,8 +811,18 @@ function ProjectView({ folders, thumbnails }: Props) {
         );
       }
       const isMultiple = getTargets(val).length > 1;
+      const publishAction = getPublishAction(val);
       return (
         <>
+          {publishAction && (
+            <MenuItem
+              id="publish-toggle"
+              onClick={handleAction(() => void publishAction.run())}
+            >
+              {publishAction.published ? <IncludeIcon size={16} /> : <LeaveOutIcon size={16} />}
+              {publishAction.label}
+            </MenuItem>
+          )}
           <MenuItem
             id="copy-relative-path"
             onClick={handleAction(() => copyRelativePaths(val))}
@@ -728,11 +840,11 @@ function ProjectView({ folders, thumbnails }: Props) {
         </>
       );
     },
-    [tree, getTargets, copyRelativePaths, copyFileNames, handleAction],
+    [tree, getTargets, copyRelativePaths, copyFileNames, handleAction, getPublishAction],
   );
 
   const isEditableNode = useCallback(
-    (val: string) => val !== ROOT && !isReadOnlyPath(val) && tree.has(val),
+    (val: string) => val !== ROOT && !isLockedPath(val) && tree.has(val),
     [tree],
   );
   const canRenameNode = useCallback(
@@ -745,9 +857,19 @@ function ProjectView({ folders, thumbnails }: Props) {
     (val: string) => getTargets(val).some(isEditableNode),
     [isEditableNode, getTargets],
   );
+  // A fixed folder (`assets`, `src`) keeps its name and place but takes new folders.
   const canAddChild = useCallback(
-    (val: string) => isEditableNode(val) && tree.get(val)?.type === 'folder',
-    [isEditableNode, tree],
+    (val: string) => val !== ROOT && !isReadOnlyPath(val) && tree.get(val)?.type === 'folder',
+    [tree],
+  );
+
+  const unpublishedNodes = useMemo(
+    () => getUnpublishedNodes(tree, isUnpublished),
+    [tree, isUnpublished],
+  );
+  const isNodeUnpublished = useCallback(
+    (val: string) => unpublishedNodes.has(val),
+    [unpublishedNodes],
   );
 
   const moveFocus = useCallback(
@@ -842,10 +964,30 @@ function ProjectView({ folders, thumbnails }: Props) {
     (path: string) => (event: React.MouseEvent) => {
       if (event.metaKey || event.ctrlKey) toggleSelected(path);
       else if (event.shiftKey) selectRange(path, tileIds);
-      else selectOnly(path);
+      else {
+        selectOnly(path);
+        if (tree.get(path)?.type === 'asset' && getOpenTarget(path)) openProjectFile(path);
+      }
     },
-    [toggleSelected, selectRange, selectOnly, tileIds],
+    [toggleSelected, selectRange, selectOnly, tileIds, tree],
   );
+
+  // The AI assistant's quick actions write these files; once one exists, its button opens it.
+  const openOrWrite = useCallback(
+    (path: string, action: AiQuickAction) => {
+      if (realTree.has(path)) openProjectFile(path);
+      else void getSceneClient()?.runAiQuickAction(action).catch(console.error);
+    },
+    [realTree],
+  );
+  const hasDesignDocument = realTree.has(DESIGN_DOCUMENT);
+  const hasPromotionPage = realTree.has(PROMOTION_PAGE);
+  const designDocumentLabel = hasDesignDocument
+    ? `Open the game design document (${DESIGN_DOCUMENT})`
+    : 'Plan your game with the AI assistant';
+  const promotionPageLabel = hasPromotionPage
+    ? `Open the social media posts (${PROMOTION_PAGE})`
+    : 'Write social media posts with the AI assistant';
 
   const modelSources = useMemo(
     () =>
@@ -1001,7 +1143,6 @@ function ProjectView({ folders, thumbnails }: Props) {
           style={{ width: treeWidth }}
         >
           <div className="Tree-View-header">
-            <span>Folders</span>
             <button
               className="Assets-iconButton small"
               onClick={handleToggleAll}
@@ -1009,6 +1150,23 @@ function ProjectView({ folders, thumbnails }: Props) {
               aria-label={allExpanded ? 'Collapse all folders' : 'Expand all folders'}
             >
               {allExpanded ? <CollapseAllIcon /> : <ExpandAllIcon />}
+            </button>
+            <span>Folders</span>
+            <button
+              className="Assets-iconButton small"
+              onClick={() => openOrWrite(DESIGN_DOCUMENT, 'plan_game')}
+              title={designDocumentLabel}
+              aria-label={designDocumentLabel}
+            >
+              <BookIcon />
+            </button>
+            <button
+              className="Assets-iconButton small"
+              onClick={() => openOrWrite(PROMOTION_PAGE, 'social_posts')}
+              title={promotionPageLabel}
+              aria-label={promotionPageLabel}
+            >
+              <MegaphoneIcon />
             </button>
           </div>
           <FilesTree
@@ -1030,6 +1188,8 @@ function ProjectView({ folders, thumbnails }: Props) {
             isOpen={isOpen}
             isSelected={(val: string) => selectionSet.has(val)}
             isHidden={(val: string) => val === ROOT}
+            isDimmed={isNodeUnpublished}
+            showGuides
             canRename={canRenameNode}
             canRemove={canRemoveNode}
             canDrag={canDragNode}
@@ -1136,7 +1296,10 @@ function ProjectView({ folders, thumbnails }: Props) {
                     onCopyRelativePath={copyRelativePaths}
                     onCopyFileName={copyFileNames}
                     selected={selectionSet.has(valueId)}
-                    readOnly={isReadOnlyPath(valueId)}
+                    readOnly={isLockedPath(valueId)}
+                    acceptsDrops={!isReadOnlyPath(valueId)}
+                    unpublished={isNodeUnpublished(valueId)}
+                    getPublishAction={getPublishAction}
                     actionCount={getTargets(valueId).length}
                     thumbnail={src ? thumbnailMap?.get(src) : undefined}
                     thumbnailPending={!!src && thumbnailQueue.includes(src)}

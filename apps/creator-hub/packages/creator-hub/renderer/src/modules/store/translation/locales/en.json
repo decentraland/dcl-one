@@ -117,6 +117,18 @@
       "detached_dock": "Bring it back here",
       "new_chat": "New chat",
       "placeholder": "Ask Assistant",
+      "quick_actions": {
+        "title": "Quick actions",
+        "turn_on": "Turn on the AI assistant in Settings → AI to plan your game or write social media posts.",
+        "plan_game": {
+          "label": "Plan your game",
+          "prompt": "Help me plan my game and write its design doc (GDD). Don't build anything yet. Ask me any missing info, one question at a time.\n- The idea, in my own words:\n- What the player does most of the time:\n- Goal, and how you win or lose:\n- Solo or with others:\n- The feeling I want:\n- Who it's for:\n- Games like it:"
+        },
+        "social_posts": {
+          "label": "Social media posts",
+          "prompt": "Make social media posts for my scene using the promote-scene skill. Write the posts first, and ask me before making images or video.\n- Who it's for, and where they hang out online:\n- Games or films it's like (say if posts can name them):\n- Already published or coming soon? (date):\n- Event to promote? (day and time, UTC):\n- Keep secret (ending, twist, solution):"
+        }
+      },
       "send": "Send",
       "stop": "Stop",
       "thinking": "Thinking…",

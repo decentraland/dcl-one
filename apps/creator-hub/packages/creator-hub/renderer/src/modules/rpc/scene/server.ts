@@ -1,7 +1,7 @@
 import type { Transport } from '@dcl/mini-rpc';
 import { RPC } from '@dcl/mini-rpc';
 
-import { fs, editor, consoleWindow, misc, pkg } from '#preload';
+import { ai, fs, editor, consoleWindow, misc, pkg } from '#preload';
 
 import { type Project } from '/shared/types/projects';
 import type { AiAssetMention } from '/shared/types/ai';
@@ -14,6 +14,7 @@ import { getOpenProject } from '/@/lib/open-project';
 import { actions as aiActions } from '../../store/ai';
 import { actions as snackbarActions } from '../../store/snackbar';
 import { createGenericNotification } from '../../store/snackbar/utils';
+import { t } from '../../store/translation/utils';
 import { actions as workspaceActions } from '../../store/workspace';
 import { actions as optimizerActions } from '../../store/optimizer';
 import { forwardRecordedEvents } from '../../recording/session';
@@ -29,6 +30,9 @@ type NotificationRequest = {
 
 export enum Method {
   OPEN_FILE = 'open_file',
+  OPEN_PROJECT_FILE = 'open_project_file',
+  RUN_AI_QUICK_ACTION = 'run_ai_quick_action',
+  SAVE_PUBLISH_RULES = 'save_publish_rules',
   OPEN_DIRECTORY = 'open_directory',
   PUSH_NOTIFICATION = 'push_notification',
   BROADCAST_MOBILE_DEBUG_COMMAND = 'broadcast_mobile_debug_command',
@@ -49,6 +53,9 @@ export enum Method {
 
 export type Params = {
   [Method.OPEN_FILE]: { path: string };
+  [Method.OPEN_PROJECT_FILE]: { path: string };
+  [Method.RUN_AI_QUICK_ACTION]: { id: AiQuickAction };
+  [Method.SAVE_PUBLISH_RULES]: { content: string };
   [Method.OPEN_DIRECTORY]: { path: string; createIfNotExists?: boolean };
   [Method.PUSH_NOTIFICATION]: { notification: NotificationRequest };
   [Method.BROADCAST_MOBILE_DEBUG_COMMAND]: { cmd: string; args: Record<string, unknown> };
@@ -69,6 +76,9 @@ export type Params = {
 
 export type Result = {
   [Method.OPEN_FILE]: void;
+  [Method.OPEN_PROJECT_FILE]: void;
+  [Method.RUN_AI_QUICK_ACTION]: void;
+  [Method.SAVE_PUBLISH_RULES]: void;
   [Method.OPEN_DIRECTORY]: void;
   [Method.PUSH_NOTIFICATION]: void;
   [Method.BROADCAST_MOBILE_DEBUG_COMMAND]: {
@@ -89,6 +99,15 @@ export type Result = {
   [Method.NOTIFY_SCENE_EDITED]: void;
   [Method.RECORD_EVENTS]: void;
 };
+
+// The AI assistant's quick actions (its "Plan your game" and "Social media posts" buttons).
+type AiQuickAction = 'plan_game' | 'social_posts';
+const isAiQuickAction = (id: unknown): id is AiQuickAction =>
+  id === 'plan_game' || id === 'social_posts';
+
+const DCL_IGNORE_FILE = '.dclignore';
+// A publish list is a few dozen lines; anything near this is not one the editor wrote.
+const MAX_PUBLISH_RULES_LENGTH = 64 * 1024;
 
 export type SceneRpcServerCallbacks = {
   // The inspector's scene RPC server is up and can take pushes (fires again for every
@@ -145,6 +164,47 @@ export class SceneRpcServer extends RPC<Method, Params, Result> {
     this.handle('open_file', async ({ path }) => {
       const resolvedPath = await getPath(path, project);
       await editor.openCode(resolvedPath);
+    });
+
+    // A Local Assets file with nothing to preview: a web page opens in the browser, anything else
+    // in the code editor. Main resolves the path inside the scene the editor has open.
+    this.handle('open_project_file', async ({ path }) => {
+      if (typeof path !== 'string' || path.trim() === '') return;
+      await ai.openProjectFile(path);
+    });
+
+    // The Local Assets "design document" and "social media posts" buttons, before their file
+    // exists: they do what the assistant's quick action buttons do.
+    this.handle('run_ai_quick_action', async ({ id }) => {
+      if (!isAiQuickAction(id)) return;
+      if (store.getState().workspace.settings?.aiAssistant !== true) {
+        store.dispatch(
+          snackbarActions.pushSnackbar(
+            createGenericNotification('info', t('editor.ai.quick_actions.turn_on')),
+          ),
+        );
+        return;
+      }
+      store.dispatch(
+        aiActions.setDraftPrompt({
+          text: t(`editor.ai.quick_actions.${id}.prompt`),
+          mode: 'quick_action',
+        }),
+      );
+    });
+
+    // The Local Assets "leave out / include when publishing" actions. The editor may not write dot
+    // files, so this one is written here: always the `.dclignore` at the scene root, never another.
+    this.handle('save_publish_rules', async ({ content }) => {
+      if (
+        typeof content !== 'string' ||
+        content.length > MAX_PUBLISH_RULES_LENGTH ||
+        content.includes('\0')
+      ) {
+        throw new Error('Invalid publish rules');
+      }
+      const resolvedPath = await fs.resolveWithin(project.path, DCL_IGNORE_FILE);
+      await fs.writeFile(resolvedPath, content);
     });
 
     this.handle('open_directory', async ({ path, createIfNotExists }) => {

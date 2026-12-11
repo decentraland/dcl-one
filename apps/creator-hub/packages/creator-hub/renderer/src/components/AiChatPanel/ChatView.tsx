@@ -1,4 +1,12 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   StopIcon,
   ArrowUpwardIcon,
@@ -54,7 +62,7 @@ import type {
   AiSessionMeta,
   DraftPromptMode,
 } from '/@/modules/store/ai/types';
-import { MicrophoneIcon, WarningCircleIcon } from '../Icons';
+import { BookIcon, MegaphoneIcon, MicrophoneIcon, WarningCircleIcon } from '../Icons';
 import { MicButton, RecordingBar, TranscribingBar } from '../SessionRecorder';
 import { SignInCodeField } from '../SignInCodeField';
 import { toolChipLabel } from './labels';
@@ -66,13 +74,50 @@ import {
 } from './SharingConsent';
 import styles from './component.module.css';
 
+const WEB_LINK = /^(https?|mailto|decentraland):/i;
+
+// A link in a reply. A web link opens in the default browser (the Electron security layer only
+// lets allowlisted origins through, blocking the rest — no navigation of the app). Any other
+// target is a file the assistant wrote in the scene (design/gdd.md, promote/index.html): main
+// opens it in the browser or the code editor, and refuses a path outside the scene.
+function ReplyLink({ href = '', children }: { href?: string; children?: ReactNode }) {
+  if (WEB_LINK.test(href)) {
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {children}
+      </a>
+    );
+  }
+  return (
+    <a
+      href={href}
+      onClick={event => {
+        event.preventDefault();
+        void aiPreload.openProjectFile(href).catch(() => undefined);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
 // Render assistant replies as markdown. Raw HTML is disabled so nothing the model emits
-// can inject markup, and links open in the default browser (the Electron security layer
-// only lets allowlisted origins through, blocking the rest — no navigation of the app).
+// can inject markup.
 const MARKDOWN_OPTIONS: MarkdownToJSX.Options = {
   disableParsingRawHTML: true,
-  overrides: { a: { props: { target: '_blank', rel: 'noopener noreferrer' } } },
+  overrides: { a: ReplyLink },
 };
+
+// The buttons under the composer. Each one writes a prompt with blanks to fill into the composer
+// and sends nothing.
+const QUICK_ACTIONS = [
+  { id: 'plan_game', Icon: BookIcon },
+  { id: 'social_posts', Icon: MegaphoneIcon },
+] as const;
 
 // Compact "last used" label for a session in the history menu.
 function formatWhen(ts: number): string {
@@ -450,9 +495,28 @@ export function ChatView(props: ChatViewProps) {
     [],
   );
 
+  // Text already typed stays, after the prompt. The caret goes to the first blank: the end of
+  // the line after the request.
+  const applyQuickAction = useCallback((prompt: string) => {
+    setInput(current => (current.trim() === '' ? prompt : `${prompt}\n${current}`));
+    requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (el === null) return;
+      const firstBlank = prompt.indexOf('\n', prompt.indexOf('\n') + 1);
+      const caret = firstBlank === -1 ? prompt.length : firstBlank;
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    });
+  }, []);
+
   useEffect(() => {
     if (!draftPrompt || draftPrompt.nonce === appliedDraftNonce.current) return;
     appliedDraftNonce.current = draftPrompt.nonce;
+    if (draftPrompt.mode === 'quick_action') {
+      applyQuickAction(draftPrompt.text);
+      onDraftConsumed?.();
+      return;
+    }
     const append = draftPrompt.mode === 'append';
     const wasInChat = panelRef.current?.contains(document.activeElement) ?? false;
     setInput(current =>
@@ -942,6 +1006,14 @@ export function ChatView(props: ChatViewProps) {
       </>
     );
   };
+
+  // Offered only to start a conversation: gone once a message is sent.
+  const showQuickActions =
+    available &&
+    messages.length === 0 &&
+    !busy &&
+    recorder?.status !== 'recording' &&
+    recorder?.status !== 'stopping';
 
   const panelStyle =
     width !== undefined ? ({ '--panel-width': `${width}px` } as CSSProperties) : undefined;
@@ -1434,6 +1506,37 @@ export function ChatView(props: ChatViewProps) {
                 </span>
               }
             />
+          )}
+          {showQuickActions && (
+            <div
+              className={styles.quickActions}
+              role="group"
+              aria-labelledby="ai-quick-actions-title"
+            >
+              <span
+                id="ai-quick-actions-title"
+                className={styles.quickActionsTitle}
+              >
+                {t('editor.ai.quick_actions.title')}
+              </span>
+              <div className={styles.quickActionsRow}>
+                {QUICK_ACTIONS.map(({ id, Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={styles.quickAction}
+                    title={t(`editor.ai.quick_actions.${id}.label`)}
+                    disabled={autoSend}
+                    onClick={() => applyQuickAction(t(`editor.ai.quick_actions.${id}.prompt`))}
+                  >
+                    <Icon className={styles.quickActionIcon} />
+                    <span className={styles.ellipsis}>
+                      {t(`editor.ai.quick_actions.${id}.label`)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </>

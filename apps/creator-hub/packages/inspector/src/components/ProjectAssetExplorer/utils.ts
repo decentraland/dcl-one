@@ -3,7 +3,8 @@ import type { RiggedModel } from '../../lib/logic/wearable-models';
 import { getAnimatedPreviewUrl, getBuiltInEmote, getContentsUrl } from '../../lib/logic/catalog';
 import { isSceneWearablePath } from '../../lib/logic/wearables';
 import { getThumbnailHashNameForAsset } from '../../lib/utils/hash';
-import { getBaseName, isProtectedPath } from './file-ops';
+import { getAssetsRelativePath } from '../../lib/logic/project-files';
+import { getBaseName, isFixedPath, isProtectedPath } from './file-ops';
 import { Filter } from './Filters/types';
 import type { TreeNode } from './ProjectView';
 import type { AssetNode, AssetNodeFolder, AssetNodeItem, IAsset } from './types';
@@ -138,6 +139,18 @@ export function getFilterFromTree(filters: Set<Filter>): Filter[] {
   return [...DEFAULT_FILTERS, ...FILTERS_IN_ORDER.filter($ => filters.has($))];
 }
 
+// Files with nothing to preview: a click opens them in the creator's code editor or, for a web
+// page, in the browser.
+const CODE_FILE = /(\.(ts|tsx|js|jsx|mjs|cjs|json|md|txt)|(^|\/)\.(gitignore|dclignore))$/i;
+const WEB_PAGE = /\.html?$/i;
+
+/** Where a click opens the file at `path`, or undefined for one the editor previews itself. */
+export function getOpenTarget(path: string): 'editor' | 'browser' | undefined {
+  if (WEB_PAGE.test(path)) return 'browser';
+  if (CODE_FILE.test(path)) return 'editor';
+  return undefined;
+}
+
 export const BUILT_IN_ANIMATIONS_FOLDER = 'Built-in animations';
 
 /** The built-in animations folder and its entries, which exist only in the explorer. */
@@ -145,9 +158,14 @@ export function isBuiltInPath(path: string): boolean {
   return path === BUILT_IN_ANIMATIONS_FOLDER || path.startsWith(BUILT_IN_ANIMATIONS_FOLDER + '/');
 }
 
-/** Paths the explorer never renames, moves, duplicates or deletes, nor accepts drops into. */
+/** Paths whose contents the explorer never changes: nothing is renamed, deleted or dropped there. */
 export function isReadOnlyPath(path: string): boolean {
   return isProtectedPath(path) || isBuiltInPath(path);
+}
+
+/** Paths the explorer never renames, moves, duplicates or deletes (a fixed folder takes drops). */
+export function isLockedPath(path: string): boolean {
+  return isFixedPath(path) || isBuiltInPath(path);
 }
 
 // A read-only folder listing the built-in avatar animations from the catalog, so creators see
@@ -180,6 +198,15 @@ export function buildBuiltInAnimationsFolder(assets: Asset[]): AssetNodeFolder {
 }
 
 /**
+ * The name of the thumbnail saved for the model at `src` (relative to the scene folder): the hash
+ * of its path relative to `assets/`, as every thumbnail was named before the explorer listed the
+ * whole scene folder.
+ */
+export function getModelThumbnailName(src: string, extension?: 'webp'): Promise<string> {
+  return getThumbnailHashNameForAsset(getAssetsRelativePath(src), extension);
+}
+
+/**
  * The saved thumbnail of each model in `sources` (asset paths as the tree lists them), keyed by
  * source. A thumbnail is named after its model's path hash; older scenes name it after the file.
  */
@@ -188,7 +215,7 @@ export async function findAssetThumbnails(
   thumbnails: readonly { path: string; content: Uint8Array }[],
 ): Promise<Map<string, Uint8Array>> {
   const map = new Map<string, Uint8Array>();
-  const hashedNames = await Promise.all(sources.map(src => getThumbnailHashNameForAsset(src)));
+  const hashedNames = await Promise.all(sources.map(src => getModelThumbnailName(src)));
   sources.forEach((src, index) => {
     const legacyName = getBaseName(src).split('.')[0] + '.png';
     const thumbnail =

@@ -1,0 +1,54 @@
+.UnpublishedAssetModal {
+  min-width: 460px;
+  max-width: 560px;
+  padding: 32px;
+}
+
+.UnpublishedAssetModalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.UnpublishedAssetModalHeader h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.UnpublishedAssetModalHeader .CloseButton {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  color: var(--base-01);
+  height: 32px;
+}
+
+.UnpublishedAssetModalBody p {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--base-08);
+}
+
+.UnpublishedAssetModalBody code {
+  font-family: monospace;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.UnpublishedAssetModalFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.UnpublishedAssetModalFooter button {
+  padding: 8px 22px;
+  height: 40px;
+  font-weight: 600;
+}

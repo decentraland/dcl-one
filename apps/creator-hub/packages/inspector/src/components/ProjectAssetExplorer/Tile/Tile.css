@@ -23,6 +23,11 @@
   background-color: var(--selected-item);
 }
 
+/* Left out of the published scene by .dclignore; still clickable and draggable. */
+.Tile.unpublished > :not(.overlay) {
+  opacity: 0.45;
+}
+
 .Tile .rename-input {
   width: 100%;
   padding: 0 4px;

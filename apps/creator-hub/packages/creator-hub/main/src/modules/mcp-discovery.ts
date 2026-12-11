@@ -119,6 +119,11 @@ export function removeMcpDiscoveryFile(file: string): void {
 
 // The scene open in the editor window, reported by the renderer (ai.sceneOpened/sceneClosed).
 let openProjectDir: string | null = null;
+
+export function getOpenProjectDir(): string | null {
+  return openProjectDir;
+}
+
 // Every scene that got a `.mcp.json` this run, so turning access off (or quitting) removes
 // all of them, not only the one open right now.
 const scenesWithConfig = new Set<string>();
