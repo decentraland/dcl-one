@@ -25,8 +25,9 @@ const cardAccess = {
 type Travel = (place: DiscoverPlace) => boolean
 
 /** `signedRow`: the row came from a signed read, so it already holds the player's votes, and a
- *  World's access is read at once rather than when the pointer first reaches the card. */
-export function PlaceCard({ place, onClick, onTravel, signedRow = false }: { place: DiscoverPlace; onClick: () => void; onTravel?: Travel; signedRow?: boolean }): React.JSX.Element {
+ *  World's access is read at once rather than when the pointer first reaches the card.
+ *  `keepDetails`: the creator, rating and coordinates stay shown while the actions are. */
+export function PlaceCard({ place, onClick, onTravel, signedRow = false, keepDetails = false }: { place: DiscoverPlace; onClick: () => void; onTravel?: Travel; signedRow?: boolean; keepDetails?: boolean }): React.JSX.Element {
   const session = useOptionalSession()
   const creator = useCreatorName(placeCreator(place))
   const card: ComponentProps<typeof SharedPlaceCard> = {
@@ -39,7 +40,8 @@ export function PlaceCard({ place, onClick, onTravel, signedRow = false }: { pla
     coords: placeCoords(place),
     rating: placeRating(place),
     featured: placeIsFeatured(place),
-    players: placePlayers(place)
+    players: placePlayers(place),
+    keepDetails
   }
   return session && onTravel ? <BrowsablePlace place={place} card={card} onTravel={onTravel} signedRow={signedRow} /> : <SharedPlaceCard {...card} />
 }

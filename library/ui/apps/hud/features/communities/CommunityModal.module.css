@@ -235,12 +235,14 @@
   flex: 1;
   min-height: 0;
   display: flex;
+  /* the scroll thumb sits in the column's right padding, beside the 1100px content */
+  margin-right: -36px;
 }
 .tabBody {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 18px 18px 0;
+  padding: 18px 36px 18px 0;
   scrollbar-width: none;
 }
 .tabBody::-webkit-scrollbar {

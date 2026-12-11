@@ -294,7 +294,7 @@ function LinkedPlaceCard({ detail: row, likeRate, onTravelled }: { detail: Disco
     return true
   }
   // the row came from a signed read, so it already carries the user's votes and favourite
-  return <BrowsePlaceCard place={detail} signedRow onClick={() => openPlaceDetail({ place: detail, onJumpIn: travel })} onTravel={travel} />
+  return <BrowsePlaceCard place={detail} signedRow keepDetails onClick={() => openPlaceDetail({ place: detail, onJumpIn: travel })} onTravel={travel} />
 }
 
 /** The first tile in the card's Places grid for owners and moderators: opens the
