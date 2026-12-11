@@ -56,6 +56,6 @@ describe('packaging the Windows Node runtime', () => {
     await expect(
       downloadNode({ appDir, arch: 'x64', electronPlatformName: 'win32' }),
     ).rejects.toThrow('Not a zip archive');
-    await expect(fs.access(path.join(appDir, 'node-bin/node.exe'))).rejects.toThrow();
+    expect(await fs.readdir(path.join(appDir, 'node-bin')).catch(() => [])).toEqual([]);
   });
 });
