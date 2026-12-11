@@ -29,8 +29,8 @@ fn wallet(n: u64) -> String {
 }
 fn member(n: u64, realm: Option<&str>, parcel: Option<(i32, i32)>) -> Member {
     Member {
-        wallet: wallet(n),
-        realm: realm.map(str::to_string),
+        wallet: wallet(n).into(),
+        realm: realm.map(Into::into),
         position: [0.0; 3],
         parcel,
         updated_ms: 1,
@@ -735,7 +735,7 @@ fn incremental_indexes_match_a_rebuild_after_random_changes() {
             })
             .collect();
         // A wallet is in at most one list of a change.
-        let upserted: HashSet<String> = upserts.iter().map(|m| m.wallet.clone()).collect();
+        let upserted: HashSet<String> = upserts.iter().map(|m| m.wallet.to_string()).collect();
         let removes: Vec<String> = (0..next(4))
             .map(|_| wallet(next(40)))
             .filter(|w| !upserted.contains(w))

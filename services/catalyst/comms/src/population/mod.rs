@@ -157,13 +157,13 @@ impl Clock for SystemClock {
 #[derive(Clone, Default)]
 struct RealmEntry {
     count: usize,
-    parcels: HashMap<(i32, i32), HashSet<String>>,
+    parcels: HashMap<(i32, i32), HashSet<Arc<str>>>,
 }
 
 /// The member indexes. Shared between states until a member change copies them.
 #[derive(Clone, Default)]
 struct Index {
-    by_wallet: HashMap<String, Member>,
+    by_wallet: HashMap<Arc<str>, Member>,
     /// Shared between a checkpoint and the state before it when no member changed place.
     realms: Arc<HashMap<Realm, RealmEntry>>,
     genesis: usize,
@@ -274,7 +274,7 @@ impl Population {
             .into_iter()
             .filter_map(|parcel| entry.parcels.get(parcel))
             .flatten()
-            .cloned()
+            .map(|wallet| wallet.to_string())
             .collect();
         wallets.sort_unstable();
         wallets
