@@ -15,9 +15,11 @@
 //! than serving cosmetics nobody proved or stripping items their owners
 //! hold: `POST /lambdas/profiles` answers `[]`, `GET /lambdas/profiles/:id`
 //! 404 and `GET /lambdas/profile/:id` an empty profile, each failure counted
-//! in `profiles_lookup_failures_total`. The one exception is a linked
-//! third-party item whose chain read failed: only that profile's linked
-//! items are left out.
+//! in `profiles_lookup_failures_total`. Two exceptions: a linked
+//! third-party item whose chain read failed leaves out only that profile's
+//! linked items, and while the nft walk holds its fold for a collection it
+//! took in late (`nft_index`), that collection's items are left out until
+//! its backfill folds.
 //!
 //! `POST /lambdas/profiles/metadata` serves the compact projection of the same
 //! processed profiles, as asset-bundle-registry's `/profiles/metadata`.

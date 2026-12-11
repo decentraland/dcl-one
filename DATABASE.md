@@ -13461,10 +13461,12 @@ commits in between is never half-seen:
   count of owed backfills is read in it, and the cursor's update is its last
   statement), so those rows are never read as complete, whatever stops the
   pass afterwards; the pass that finishes the backfill folds and publishes
-  again. While a backfill is owed the pass leaves its fold to that pass
-  (`ChainIndex::holds_fold`), so the standing publication, which never held
-  the late collection, keeps serving; a lane window that writes rows clears
-  the marker in its own transaction. A fold that owes nothing leaves the
+  again. While a backfill is owed the pass leaves its fold to the pass that
+  finishes the backfill (`ChainIndex::holds_fold`), so the standing
+  publication, which never held the late collection, keeps serving, until it
+  is older than the ready window: the pass then folds, which clears the
+  marker. A lane window that writes rows clears the marker in its own
+  transaction. A fold that owes nothing leaves the
   marker to the pass, which sets it, or clears it when the pass is held
   short of the head or past the publish lag, in a later statement after it
   reads the chain head again.

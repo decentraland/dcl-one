@@ -26,7 +26,8 @@
 //! backfill lane (`nft_contract.backfill_from_block`), walked before the
 //! main range and refolded whole when it completes. While a backfill is
 //! owed the walk holds its fold (`ChainIndex::holds_fold`), so the standing
-//! publication, which never held that collection, keeps serving. A lane
+//! publication, which never held that collection, keeps serving while it is
+//! within `READY_WINDOW`. A lane
 //! window that writes rows clears the publish marker in its transaction, as
 //! does a fold that still owes a backfill: a network publishes only with no
 //! backfill owed.
@@ -582,6 +583,17 @@ fn backfills_owed_sql() -> sqlx::AssertSqlSafe<String> {
     ))
 }
 
+/// Clears `net`'s publish marker on `conn`, with the rows that are not yet a
+/// complete index.
+async fn withdraw_publication(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<()> {
+    sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL WHERE indexer = $1 AND network = $2")
+        .bind(INDEXER_NFT)
+        .bind(net.db_name())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FoldCounts {
     pub nfts: u64,
@@ -627,7 +639,8 @@ async fn fold_settings(conn: &mut PgConnection) -> sqlx::Result<()> {
 /// whole history; `land_data` reads only the window. While a contract
 /// still owes its backfill the fold is unpublishable, and the same
 /// transaction clears the network's publish marker, so no reader takes
-/// these rows for a complete index.
+/// these rows for a complete index. The close holds such a fold
+/// (`ChainIndex::holds_fold`); the clear covers a fold run past that hold.
 pub async fn fold(
     pool: &PgPool,
     net: ChainNet,
@@ -696,11 +709,7 @@ pub async fn fold(
         .fetch_one(&mut *tx)
         .await?;
     if backfills_owed > 0 {
-        sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL WHERE indexer = $1 AND network = $2")
-            .bind(INDEXER_NFT)
-            .bind(net.db_name())
-            .execute(&mut *tx)
-            .await?;
+        withdraw_publication(&mut tx, net).await?;
     }
     tx.commit().await?;
     Ok(FoldCounts {
@@ -1450,13 +1459,10 @@ impl ChainIndex for NftIndex {
                         .await?;
                 }
                 owner.check(&mut tx).await?;
-                // Rows below the published block are not served before their fold.
+                // Rows below the published block would read as published
+                // before their fold: withdraw it in this transaction.
                 if insert_events(&mut tx, self.net, &rows).await? > 0 {
-                    sqlx::query("UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL WHERE indexer = $1 AND network = $2")
-                        .bind(INDEXER_NFT)
-                        .bind(self.net.db_name())
-                        .execute(&mut *tx)
-                        .await?;
+                    withdraw_publication(&mut tx, self.net).await?;
                 }
                 sqlx::query(
                     "UPDATE shop.nft_contract SET backfilled_to_block = $3, refold_owed = ($3 >= walked_from_block - 1) \

@@ -5571,7 +5571,7 @@ async fn a_rewind_fails_profile_ownership_until_the_refill_publishes() {
 
 /// A published matic index with collection c1 (t1 minted to Alice) and a
 /// chain holding a late collection's tokens `early` (below the published
-/// block) and `recent` (past it); then the mirror learns that collection
+/// block) and `recent` (past it) and the first collection's `t2` past it; then the mirror learns that collection
 /// after the walk passed its creation, and the head moves on.
 struct LateAdmission {
     db: ScratchDb,
@@ -5580,6 +5580,7 @@ struct LateAdmission {
     ix: NftIndex,
     late: &'static str,
     t1: U256,
+    t2: U256,
     early: U256,
     recent: U256,
     published: chain_walk::Cursor,
@@ -5601,7 +5602,12 @@ impl LateAdmission {
             "Pirates",
         )
         .await;
-        let (t1, early, recent) = (v2_token(0, 1), v2_token(0, 7), v2_token(0, 8));
+        let (t1, t2, early, recent) = (
+            v2_token(0, 1),
+            v2_token(0, 2),
+            v2_token(0, 7),
+            v2_token(0, 8),
+        );
         let head = s + 2_000;
         let chain = FakeChain::new(
             head,
@@ -5609,6 +5615,7 @@ impl LateAdmission {
                 transfer(Self::C1, ZERO, ALICE, t1, s + 100, 0),
                 transfer(late, ZERO, ALICE, early, s + 500, 0),
                 transfer(late, ZERO, ALICE, recent, head + 10, 0),
+                transfer(Self::C1, ZERO, ALICE, t2, head + 20, 0),
             ],
             1_000_000,
             100,
@@ -5639,6 +5646,7 @@ impl LateAdmission {
             ix,
             late,
             t1,
+            t2,
             early,
             recent,
             published,
@@ -5738,11 +5746,45 @@ async fn a_pass_that_admits_a_late_collection_holds_its_fold_and_the_next_publis
     assert!(next.folded && next.published, "{next:?}");
     assert_eq!(t.owed().await, 0);
     let owned = t.read(super::owned_items::Rule::Complete).await.unwrap();
-    assert_eq!(owned[ALICE][&c1_urn], vec![t.t1.to_string()]);
+    assert_eq!(
+        owned[ALICE][&c1_urn],
+        vec![t.t2.to_string(), t.t1.to_string()],
+        "the fold covers the held pass"
+    );
     assert_eq!(
         owned[ALICE][&late_urn],
         vec![t.recent.to_string(), t.early.to_string()]
     );
+    t.db.drop().await;
+}
+
+/// A hold ends once the standing publication is older than the ready window:
+/// the pass folds, and that fold withdraws the publication.
+#[tokio::test]
+async fn a_held_fold_is_withdrawn_once_its_publication_is_past_the_ready_window() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET folded_at = folded_at - interval '31 minutes' \
+         WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .execute(&t.db.pool)
+    .await
+    .unwrap();
+    let stale = pass(&t.st, &t.url, &t.ix).await;
+    assert!(stale.folded && !stale.published, "{stale:?}");
+    let c = t.cursor().await;
+    assert_eq!(
+        (c.folded_block, c.folded_at),
+        (None, None),
+        "the publication is withdrawn: {c:?}"
+    );
+    assert_eq!(c.fold_through, Some(c.last_block));
+    assert!(matches!(
+        t.read(super::owned_items::Rule::Complete).await,
+        Err(super::owned_items::ReadError::NotReady(..))
+    ));
     t.db.drop().await;
 }
 
@@ -5785,7 +5827,11 @@ async fn a_fold_that_owes_a_backfill_clears_the_marker_in_its_transaction() {
 
     assert!(publish_nft(&t.st, &t.url, &t.ix).await.published);
     let owned = t.read(super::owned_items::Rule::Complete).await.unwrap();
-    assert_eq!(owned[ALICE][&c1_urn], vec![t.t1.to_string()]);
+    assert_eq!(
+        owned[ALICE][&c1_urn],
+        vec![t.t2.to_string(), t.t1.to_string()],
+        "the fold covers the held pass"
+    );
     assert_eq!(
         owned[ALICE][&late_urn],
         vec![t.recent.to_string(), t.early.to_string()]

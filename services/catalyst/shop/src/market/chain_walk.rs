@@ -1547,6 +1547,8 @@ pub trait ChainIndex: Send + Sync {
     /// Whether the close leaves the fold to a later pass (the nft walk owing
     /// a backfill): nothing is folded, recorded or withdrawn, so the standing
     /// publication serves and the next fold's `since` covers this pass too.
+    /// The close holds only while that publication is within
+    /// [`READY_WINDOW`].
     async fn holds_fold(&self, _pool: &PgPool) -> anyhow::Result<bool> {
         Ok(false)
     }
@@ -2727,7 +2729,10 @@ pub struct Close {
 /// withdrawal is logged with its reason. A publish the index holds back
 /// ([`ChainIndex::publish`]) withdraws nothing: the standing publication
 /// serves until a later pass publishes. Neither does a fold the index holds
-/// ([`ChainIndex::holds_fold`]), which the close leaves undone.
+/// ([`ChainIndex::holds_fold`]), which the close leaves undone, without
+/// reading the heads: the stop block, safe head and publish lag withdraw
+/// nothing in a held pass. A hold ends once the standing publication is
+/// older than [`READY_WINDOW`]: the close then folds, and that fold withdraws.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -2743,13 +2748,27 @@ pub(crate) async fn close(
         .await
         .context("whether the fold is held")?
     {
-        tracing::info!(
+        let published_at = cursor(pool, ix.indexer(), net)
+            .await?
+            .and_then(|c| c.folded_at);
+        let stale = published_at
+            .is_some_and(|at| Utc::now().naive_utc().signed_duration_since(at) > READY_WINDOW);
+        if !stale {
+            tracing::info!(
+                indexer = ix.indexer(),
+                network = net.db_name(),
+                block = out.indexed_to,
+                "marketplace index: the fold is held for owed work; the standing publication stays"
+            );
+            return Ok(());
+        }
+        tracing::warn!(
             indexer = ix.indexer(),
             network = net.db_name(),
             block = out.indexed_to,
-            "marketplace index: the fold is held for owed work; the standing publication stays"
+            ?published_at,
+            "marketplace index: the fold was held past the ready window; its publication is withdrawn"
         );
-        return Ok(());
     }
     let stop = settings.stop_block(net);
     let may_publish = ix
