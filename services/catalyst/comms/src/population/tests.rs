@@ -425,7 +425,9 @@ fn a_reader_sees_the_old_state_or_the_new_one_never_a_mix() {
             let (view, stop) = (view.clone(), stop.clone());
             std::thread::spawn(move || {
                 let mut reads = 0_u64;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                // At least one read, even if the writer has already finished on a loaded
+                // machine.
+                loop {
                     let population = view.read();
                     let counts = population.parcel_counts(&Realm::Genesis);
                     assert_eq!(counts.len(), 1, "members on two parcels: {counts:?}");
@@ -436,6 +438,9 @@ fn a_reader_sees_the_old_state_or_the_new_one_never_a_mix() {
                     assert_eq!(population.wallets_in(&Realm::Genesis, &[parcel]).len(), 200);
                     assert_eq!(population.as_of() % 2 == 0, parcel == (0, 0));
                     reads += 1;
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
                 }
                 reads
             })
@@ -646,17 +651,59 @@ fn peer_islands_and_discovery_changes_refresh_the_receipt_time() {
     assert_eq!(view.as_of(), 10);
 }
 
+/// Renders what `f` recorded on a recorder built from the comms families, so the declared
+/// histogram buckets apply.
+fn render_recorded<T>(f: impl FnOnce() -> T) -> String {
+    use dcl_metrics::{PrometheusBuilder, Registry};
+    let recorder = Registry::new(&[crate::metrics::FAMILIES])
+        .unwrap()
+        .builder(PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    dcl_metrics::with_local_recorder(&recorder, f);
+    handle.render()
+}
+
+#[test]
+fn a_gap_counts_once_and_only_a_full_rebuild_is_timed() {
+    let view = View::new("main");
+    let rendered = render_recorded(|| {
+        view.replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))], 1));
+        view.open_gap();
+        view.open_gap();
+        view.open_gap();
+    });
+    assert!(
+        rendered.contains("comms_population_gap_total 1"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("comms_population_rebuild_seconds_count 1"),
+        "{rendered}"
+    );
+    // Repairing the gap, then a checkpoint where nobody moved, rebuilds only the wallet table.
+    let rendered = render_recorded(|| {
+        view.replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))], 2));
+        view.replace(&snapshot(vec![member(1, Some("main"), Some((0, 0)))], 3));
+        view.open_gap();
+        view.open_gap();
+    });
+    assert!(
+        rendered.contains("comms_population_gap_total 1"),
+        "a second gap counts once more: {rendered}"
+    );
+    assert!(
+        !rendered.contains("comms_population_rebuild_seconds_count"),
+        "the unmoved checkpoints are not timed: {rendered}"
+    );
+}
+
 #[test]
 fn publish_metrics_sets_state_age_and_member_classes() {
-    use dcl_metrics::PrometheusBuilder;
     let clock = ManualClock::new();
     let view = View::with_clock("main", clock.clone());
-    let render = |view: &View| {
-        let recorder = PrometheusBuilder::new().build_recorder();
-        let handle = recorder.handle();
-        dcl_metrics::with_local_recorder(&recorder, || view.publish_metrics());
-        handle.render()
-    };
+    let render = |view: &View| render_recorded(|| view.publish_metrics());
 
     let before_any = render(&view);
     assert!(
@@ -699,6 +746,22 @@ fn publish_metrics_sets_state_age_and_member_classes() {
         out.contains("comms_population_members{realm_class=\"other\"} 2"),
         "{out}"
     );
+
+    // Past the stale window the member series read 0, and the state series says why.
+    clock.advance(Duration::from_secs(30));
+    let out = render(&view);
+    assert!(
+        out.contains("comms_population_state{state=\"unavailable\"} 1"),
+        "{out}"
+    );
+    for class in ["genesis", "world", "other"] {
+        assert!(
+            out.contains(&format!(
+                "comms_population_members{{realm_class=\"{class}\"}} 0"
+            )),
+            "{out}"
+        );
+    }
 }
 
 /// Applies a long seeded sequence of member changes and checks, after each, that the

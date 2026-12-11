@@ -438,8 +438,10 @@ rebuilds only the wallet table. Series on the serve process: `comms_population_s
 state the view is in, 0 for the other two), `comms_population_age_seconds` (since the last
 applied update; unset before the first), `comms_population_members{realm_class}` (`genesis`,
 `world`, `other`), `comms_population_gap_total` (gaps opened, once each) and
-`comms_population_rebuild_seconds` (histogram: index rebuild from a complete snapshot). Gauges
-refresh every second.
+`comms_population_rebuild_seconds` (histogram: a full index rebuild from a complete snapshot; a
+checkpoint that moved no one rebuilds only the wallet table and is not recorded). Gauges refresh
+every second. While the view is `Unavailable` the member gauges read 0, and the state series
+says the answer is unknown.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics every 15 seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 

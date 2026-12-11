@@ -393,7 +393,8 @@ impl View {
     }
 
     /// Sets the Genesis realm name (this node's `REALM_NAME`) and reclassifies what is
-    /// held. Called once at startup, before members are expected.
+    /// held. `serve` calls it once at startup; it is safe at any time, since it swaps in a
+    /// reclassified state like any other update (and does nothing for an unchanged name).
     pub fn set_genesis_realm(&self, genesis_realm: &str) {
         let _writer = self.writer.lock();
         let previous = self.read();
@@ -413,14 +414,13 @@ impl View {
     /// realm or parcel, the realm and parcel indexes are reused.
     pub(crate) fn replace(&self, snapshot: &Snapshot) {
         let _writer = self.writer.lock();
-        let genesis = self.read().genesis.clone();
         let previous = self.read();
+        let genesis = previous.genesis.clone();
         // Pulse repeats a checkpoint every few seconds with fresh positions and times, but
         // the places members stand in rarely change. When every wallet is still in the
         // same realm and parcel, only the wallet table is rebuilt and the realm and
         // parcel indexes stay shared. A snapshot holds one record per wallet, so equal
         // size and every wallet present with the same place is the same placement.
-        let started = Instant::now();
         let same_places = previous.index.by_wallet.len() == snapshot.members.len()
             && snapshot.members.iter().all(|member| {
                 previous
@@ -441,9 +441,13 @@ impl View {
                 world: previous.index.world,
             })
         } else {
-            Arc::new(Index::build(&snapshot.members, &genesis))
+            // Only a full rebuild is timed: the fast path above is not the cost the series
+            // watches.
+            let started = Instant::now();
+            let index = Arc::new(Index::build(&snapshot.members, &genesis));
+            metrics::rebuild_seconds(started.elapsed());
+            index
         };
-        metrics::rebuild_seconds(started.elapsed());
         let next = Population {
             index,
             genesis,
