@@ -33,11 +33,8 @@ export function updateVerticalVelocity() {
     setGrounded(pushLaunched ? false : prevGrounded);
     updateSlope(0);
     applyJumpAndGravity(true);
-    // no drop from before the placement, nor from the placement, stuns: only one from above it (placedY)
-    vstate.topY = -Infinity; placedY = playerPosition.y;
-    // the hold ends with the engine's move: where the casts find no ground under the avatar, the next tick does not
-    // take it as on the ground the tick before, so no ground snap pulls it down to the ground below
-    heldOffGround = grounded && !castGrounded;
+    heldOffGround = endEngineMove(vstate, grounded, castGrounded);
+    placedY = playerPosition.y;
     return;
   }
   if (heldOffGround) setPrevGrounded(false);
@@ -482,6 +479,16 @@ export function placeModel(s: VState, feetY: number) {
   s.y = feetY;
 }
 
+// After the steps of a tick the engine moved the avatar itself, with the grounded state held at `grounded` and the casts
+// finding the ground under it or not (`castGrounded`). Left on the ground the casts find (a carry, a move onto the
+// ground), the stun's top is the ground the steps stood on. Otherwise no drop from before the move, nor from where it
+// left the avatar, stuns: only one from above that. Returns whether the hold leaves the avatar off the ground, where the
+// next tick does not take it as on the ground the tick before, so no ground snap pulls it down to the ground below.
+export function endEngineMove(s: VState, grounded: boolean, castGrounded: boolean): boolean {
+  if (!grounded || !castGrounded) s.topY = -Infinity;
+  return grounded && !castGrounded;
+}
+
 function applyJumpAndGravity(noGravity: boolean) {
   const pressed = inputSystem.isPressed(InputAction.IA_JUMP);
   const running = inputSystem.isPressed(InputAction.IA_MODIFIER) && (
@@ -724,8 +731,8 @@ const slideOut = { x: 0, z: 0 };
 export function recordSlideReply(v: Vector3) {
   expectSlide(vstate, slope, v.x, v.y, v.z);
 }
-// Height the engine last placed the avatar at, while it has not touched the ground since (a landing stun's top ignores
-// heights up to it).
+// Height the engine last moved the avatar to itself (a placement, a timed move's frame, a carry), while it has not
+// touched the ground since (a landing stun's top ignores heights up to it).
 var placedY = -Infinity;
 
 // An upward push stronger than gravity is meant to lift the avatar, so like a jump it leaves the ground rather than being

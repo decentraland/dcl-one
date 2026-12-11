@@ -640,8 +640,9 @@ fn finite_push(vector: Option<Vector3>) -> Vector3 {
 
 // Whether scene-driven movement should be suppressed this frame: either an explicit
 // suppression is held (e.g. movePlayerTo interpolation), OR the active AvatarMovement
-// was initiated before the most recent movePlayerTo-imposed facing — such a tick read a
-// pre-teleport transform, so applying its orientation would clobber the imposed facing.
+// was initiated before the most recent movePlayerTo placement — such a tick read a
+// pre-teleport transform: its velocity was for where the player was, and applying its
+// orientation would clobber an imposed facing.
 // Strict `>` (here as `<=` to suppress) treats a same-frame dispatch as stale, since
 // `last_sent` is captured before the restricted-action runs and shares the frame's timestamp.
 fn movement_suppressed(
