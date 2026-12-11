@@ -51,12 +51,27 @@ LAND/Estate rentals listings.
   as they are, and an older upstream `open` or `cancelled` leaves a target
   row that the node's `rentals` fold moved to `executed` or `claimed` as it
   is.
-- Skipped: a signature that the node holds under another id, and a second
-  `open` listing for an asset (the node allows one open listing per asset;
-  of two in one batch, the latest `updated_at` lands).
+- Skipped: a signature that the node holds under another id (except a
+  sync-made row, below), and a second `open` listing for an asset (the node
+  allows one open listing per asset; of two in one batch, the latest
+  `updated_at` lands).
   Periods of skipped listings are skipped too. Listings leaving `open` are
   closed before any insert, so a batch carrying both a cancelled listing and
   its open replacement lands the replacement.
+- Duplicate signatures: upstream can hold one signature on several rows, a
+  listing plus rows its sync made for a rent it did not match to it, or sync
+  rows alone. The node's `signature` is unique. A sync-made row is told apart
+  by its epoch `expiration`: the sync writes `new Date(0)`, and both the
+  upstream and the node refuse to post a listing already expired. Of the
+  rows of a batch sharing a signature one lands: a listing over a sync-made
+  row, then the row the node already holds, then the earliest
+  `(updated_at, id)`. The others are skipped, with their listing rows and
+  periods, and reported in a NOTICE. A listing new to the node replaces a
+  sync-made row holding its signature under another id (the row and its
+  listing row are deleted, then the listing is inserted), whatever that
+  row's `updated_at`, when the listing passes the other rules. A sync-made
+  row never replaces anything, and a row the node holds that is not
+  sync-made is never replaced.
 - `timestamp` columns hold UTC.
 
 ## Not migrated

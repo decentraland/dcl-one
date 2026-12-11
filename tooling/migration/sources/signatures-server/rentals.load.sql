@@ -1,6 +1,29 @@
--- Upstream ids kept. Skipped: a signature the node holds under another id,
--- an asset the previous step did not land, and a second open listing of an
--- asset (the node's one-open-per-asset rule; within a batch the latest wins).
+-- Upstream ids kept. Skipped: a signature the node holds under another id
+-- (unless that row is one the upstream sync made, which a real listing
+-- replaces), a second row of the batch with the signature, an asset the
+-- previous step did not land, and a second open listing of an asset (the
+-- node's one-open-per-asset rule; within a batch the latest wins).
+
+-- Rows the upstream sync made carry an epoch `expiration`. Of the batch's
+-- rows sharing a signature one lands: a real listing, then the row the node
+-- holds, then the earliest (updated_at, id).
+CREATE TEMP TABLE rental_duplicate AS
+SELECT id FROM (
+    SELECT s.id, row_number() OVER (
+             PARTITION BY s.signature
+             ORDER BY s.expiration AT TIME ZONE 'UTC' < '1970-01-02',
+                      EXISTS (SELECT 1 FROM signatures.rentals r
+                              WHERE r.id = s.id AND r.signature = s.signature) DESC,
+                      s.updated_at, s.id) AS rn
+    FROM stage s) k
+WHERE rn > 1;
+
+DO $duplicates$ DECLARE n bigint; ids text; BEGIN
+  SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
+    FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM rental_duplicate) k;
+  IF n > 0 THEN RAISE NOTICE
+    'signatures-server/rentals: % rentals share their signature with another of the batch and are skipped, first: %', n, ids;
+  END IF; END $duplicates$;
 
 -- Listings leaving `open` first, so the open-per-asset check below sees them
 -- closed when the same batch carries their open replacement. Only open rows
@@ -9,7 +32,36 @@ UPDATE signatures.rentals r
    SET status = s.status::signatures.rental_status, updated_at = s.updated_at AT TIME ZONE 'UTC'
   FROM stage s
  WHERE r.id = s.id AND r.signature = s.signature AND r.status = 'open' AND s.status <> 'open'
-   AND r.updated_at <= s.updated_at AT TIME ZONE 'UTC';
+   AND r.updated_at <= s.updated_at AT TIME ZONE 'UTC'
+   AND s.id NOT IN (SELECT id FROM rental_duplicate);
+
+-- A real listing new to the node replaces a sync-made row holding its
+-- signature, when the insert below takes it; never the reverse.
+DO $replaced$ DECLARE n bigint; ids text; BEGIN
+  WITH gone AS (
+    DELETE FROM signatures.rentals h
+     USING stage s
+     JOIN signatures.rental_assets a ON a.contract_address = s.contract_address AND a.token_id = s.token_id
+     WHERE h.signature = s.signature AND h.id <> s.id
+       AND h.expiration < '1970-01-02' AND s.expiration AT TIME ZONE 'UTC' >= '1970-01-02'
+       AND s.id NOT IN (SELECT id FROM rental_duplicate)
+       AND NOT EXISTS (SELECT 1 FROM signatures.rentals x WHERE x.id = s.id)
+       -- the open-listing checks of the insert
+       AND NOT (s.status = 'open' AND EXISTS (
+             SELECT 1 FROM signatures.rentals r
+             WHERE r.contract_address = s.contract_address AND r.token_id = s.token_id
+               AND r.status = 'open' AND r.id <> s.id))
+       AND NOT (s.status = 'open' AND EXISTS (
+             SELECT 1 FROM stage o
+             WHERE o.contract_address = s.contract_address AND o.token_id = s.token_id
+               AND o.status = 'open' AND (o.updated_at, o.id) > (s.updated_at, s.id)
+               AND o.id NOT IN (SELECT id FROM rental_duplicate)))
+    RETURNING h.id)
+  SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
+    FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM gone) k;
+  IF n > 0 THEN RAISE NOTICE
+    'signatures-server/rentals: % sync-made rentals replaced by the listing of their signature, first: %', n, ids;
+  END IF; END $replaced$;
 
 WITH accepted AS (
 INSERT INTO signatures.rentals
@@ -21,7 +73,8 @@ SELECT s.id, s.contract_address, s.token_id, s.network, s.chain_id, s.expiration
        s.started_at AT TIME ZONE 'UTC'
 FROM stage s
 JOIN signatures.rental_assets a ON a.contract_address = s.contract_address AND a.token_id = s.token_id
-WHERE NOT EXISTS (SELECT 1 FROM signatures.rentals r WHERE r.signature = s.signature AND r.id <> s.id)
+WHERE s.id NOT IN (SELECT id FROM rental_duplicate)
+  AND NOT EXISTS (SELECT 1 FROM signatures.rentals r WHERE r.signature = s.signature AND r.id <> s.id)
   AND NOT (s.status = 'open' AND EXISTS (
         SELECT 1 FROM signatures.rentals r
         WHERE r.contract_address = s.contract_address AND r.token_id = s.token_id
@@ -30,7 +83,8 @@ WHERE NOT EXISTS (SELECT 1 FROM signatures.rentals r WHERE r.signature = s.signa
   AND NOT (s.status = 'open' AND EXISTS (
         SELECT 1 FROM stage o
         WHERE o.contract_address = s.contract_address AND o.token_id = s.token_id
-          AND o.status = 'open' AND (o.updated_at, o.id) > (s.updated_at, s.id)))
+          AND o.status = 'open' AND (o.updated_at, o.id) > (s.updated_at, s.id)
+          AND o.id NOT IN (SELECT id FROM rental_duplicate)))
 ON CONFLICT (id) DO UPDATE
    SET expiration = EXCLUDED.expiration, nonces = EXCLUDED.nonces,
        rental_contract_address = EXCLUDED.rental_contract_address, status = EXCLUDED.status,
@@ -56,3 +110,5 @@ FROM stage s
 JOIN accepted r ON r.id = s.id AND r.signature = s.signature
 ON CONFLICT (id) DO UPDATE
    SET lessor = EXCLUDED.lessor, tenant = COALESCE(EXCLUDED.tenant, signatures.rental_listings.tenant);
+
+DROP TABLE rental_duplicate;
