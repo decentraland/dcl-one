@@ -364,6 +364,11 @@
   -webkit-mask-image: linear-gradient(to bottom, transparent 1%, #000 4%, #000 96%, transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 1%, #000 4%, #000 96%, transparent 100%);
 }
+/* An open dropdown's list is not faded: the fade goes while it is open (the form's script keeps the list inside). */
+.scroll:has([aria-expanded='true']) {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
 .scroll::-webkit-scrollbar {
   display: none;
 }

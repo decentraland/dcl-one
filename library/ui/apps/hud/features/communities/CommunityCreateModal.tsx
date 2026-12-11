@@ -175,6 +175,27 @@ export function CommunityCreateModal({
     setPlaces(placeOptions.linked)
     initialPlaceIds.current = placeOptions.linked.map((p) => p.id)
   }, [placeOptions])
+  // An open list shows in full. The shared Dropdown draws its list inside the field, so the scroller would cut
+  // it at its edges: on opening, the scroller moves just enough to hold the whole list, and the CSS drops the
+  // fade while a list is open. The list stays with its field when the form scrolls.
+  useEffect(() => {
+    const area = scroller.current
+    if (area == null) return
+    const reveal = (list: HTMLElement) => {
+      const box = area.getBoundingClientRect()
+      const at = list.getBoundingClientRect()
+      // the popup layer scales the form, and scrollTop counts unscaled pixels
+      const scale = area.offsetHeight > 0 ? box.height / area.offsetHeight : 1
+      if (at.bottom > box.bottom) area.scrollTop += Math.min(at.bottom - box.bottom, at.top - box.top) / scale
+      else if (at.top < box.top) area.scrollTop -= (box.top - at.top) / scale
+    }
+    const watch = new MutationObserver((changes) => {
+      for (const { target } of changes)
+        if (target instanceof HTMLElement && target.getAttribute('role') === 'listbox' && !target.hidden) reveal(target)
+    })
+    watch.observe(area, { subtree: true, attributes: true, attributeFilter: ['hidden'] })
+    return () => watch.disconnect()
+  }, [loadingPlaces])
   const isEdit = editing != null
   // as unity-explorer: on edit only the owner may change the name, membership and discoverability
   const ownerFields = !isEdit || editing.role === 'owner'
