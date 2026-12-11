@@ -5,7 +5,6 @@ Only the export command runs in a PR checkout. All other commands run from the
 default branch, and never execute a program, hook or container from an artifact.
 """
 import argparse
-import base64
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -140,67 +139,77 @@ def source(repo, run_id):
     return pr, artifact
 
 
-def extract(archive, directory):
+def extract(archive, directory, names=FILES):
     with zipfile.ZipFile(archive) as zipped:
         entries = zipped.infolist()
-        if (sorted(e.filename for e in entries) != sorted(FILES)
+        if (sorted(e.filename for e in entries) != sorted(names)
                 or any(e.is_dir() or (e.external_attr >> 16) & 0o170000 not in (0, 0o100000)
                        or e.flag_bits & 1 for e in entries)
                 or sum(e.file_size for e in entries) > MAX_ARCHIVE):
             raise Refuse('Unexpected preview archive entries or size')
-        if zipped.getinfo('metadata.json').file_size > 4096:
+        if any(zipped.getinfo(name).file_size > 8192 for name in names if name.endswith('.json')):
             raise Refuse('Preview metadata exceeds its budget')
         directory.mkdir(parents=True, exist_ok=True)
         # Fixed names, no extractall, no paths or links chosen by the PR.
-        for name in FILES:
+        for name in names:
             with zipped.open(name) as incoming, (directory / name).open('wb') as output:
                 shutil.copyfileobj(incoming, output, 1024 * 1024)
 
 
-def scan(directory, key):
-    (directory / 'checked.json').unlink(missing_ok=True)
-    if not key or len(key) < 8:
-        raise Refuse('The preview scan requires the configured Figma file key')
-    patterns = [key.encode(), base64.b64encode(key.encode()),
-                ''.join(f'%{b:02X}' for b in key.encode()).encode(),
-                ''.join(f'\\u{ord(c):04x}' for c in key).encode()]
-    overlap = max(map(len, patterns)) - 1
-    total = 0
+def decode(directory, target):
+    """Materialize bounded scan chunks; never unpack a PR-selected path or link.
 
-    def read(stream):
-        nonlocal total
+    Raw metadata, archives and gzip payloads are all covered. Overlap preserves
+    encoded keys and ordinary URL tokens across chunk boundaries. No key is
+    present in this job. The trusted key job treats these files only as data.
+    """
+    target.mkdir(parents=True, exist_ok=False)
+    total, count = 0, 0
+
+    def chunks(stream):
+        nonlocal total, count
         tail = b''
-        while chunk := stream.read(1024 * 1024):
+        while chunk := stream.read(4 * 1024 * 1024):
             total += len(chunk)
             if total > MAX_SCAN:
                 raise Refuse('Image scan exceeded its decompression budget')
-            body = tail + chunk
-            if any(pattern in body for pattern in patterns):
-                raise Refuse('The private design key was found in a preview image')
-            tail = body[-overlap:]
+            (target / f'{count:06d}').write_bytes(tail + chunk)
+            count += 1
+            tail = chunk[-4096:]
 
     for name in FILES:
         path = directory / name
         with path.open('rb') as stream:
-            read(stream)
+            chunks(stream)
         if name.endswith('.tar'):
             with tarfile.open(path, 'r:') as archive:
-                count = 0
+                members = 0
                 for entry in archive:
-                    count += 1
-                    if count > 100000 or entry.size > MAX_ARCHIVE:
+                    members += 1
+                    if members > 100000 or entry.size > MAX_ARCHIVE:
                         raise Refuse('Unexpected image archive member')
                     if entry.isdir():
                         continue
                     if not entry.isfile():
                         raise Refuse('Unexpected image archive member')
-                    member = archive.extractfile(entry)
-                    prefix = member.read(2)
-                    member.seek(0)
-                    if prefix == b'\x1f\x8b':
-                        with gzip.GzipFile(fileobj=member) as uncompressed:
-                            read(uncompressed)
-    (directory / 'checked.json').write_text(json.dumps({name: sha256(directory / name) for name in FILES}))
+                    with archive.extractfile(entry) as member:
+                        prefix = member.read(6)
+                        member.seek(0)
+                        if prefix.startswith(b'\x1f\x8b'):
+                            with gzip.GzipFile(fileobj=member) as uncompressed:
+                                chunks(uncompressed)
+                        elif prefix.startswith((b'\x28\xb5\x2f\xfd', b'BZh', b'\xfd7zXZ')):
+                            raise Refuse('Unsupported image layer compression')
+
+
+def seal(directory):
+    # Called only after the separate key job succeeds, in a job without a key.
+    checked = {name: sha256(directory / name) for name in FILES}
+    (directory / 'checked.json').write_text(json.dumps(checked))
+    if (directory / 'producer.json').exists():
+        (directory / 'clearance.json').write_text(json.dumps({
+            'metadata': json.loads((directory / 'metadata.json').read_text()),
+            'producer': json.loads((directory / 'producer.json').read_text()), 'checked': checked}))
 
 
 def output(**values):
@@ -230,21 +239,6 @@ def comment(repo, number, text):
 def prepare(directory, repo, run_id):
     environment_ready(repo)
     output(configured=True)
-    if not run_id:
-        # Schedules retry queued builds, one per run, oldest first. Ready
-        # comments suppress recreation of a deliberately expired same revision.
-        runs = gh(f'repos/{repo}/actions/workflows/bevy-explorer-ci.yml/runs?event=pull_request&status=success&per_page=100')
-        for run in reversed(runs['workflow_runs']):
-            try:
-                pr, artifact = source(repo, run['id'])
-            except Refuse:
-                continue
-            stamp = f'<!-- sites-preview-ready:{pr["head"]["sha"]} -->'
-            if not any(stamp in c['body'] for c in comments(repo, pr['number'])):
-                run_id = run['id']
-                break
-        else:
-            return
     try:
         pr, artifact = source(repo, run_id)
     except Refuse:
@@ -265,7 +259,96 @@ def prepare(directory, repo, run_id):
     meta = json.loads((directory / 'checked/metadata.json').read_text())
     if not metadata_valid(meta, repo, pr['number'], pr['head']['sha']):
         raise Refuse('Preview metadata does not identify the current tested PR')
+    (directory / 'checked/producer.json').write_text(json.dumps({
+        'run': int(run_id), 'artifact': artifact['id'], 'digest': artifact['digest']}))
     output(artifact=True)
+
+
+SCAN_WORKFLOW = '.github/workflows/sites-preview-key-scan.yml'
+CLEARED_ARTIFACT = 'sites-preview-cleared'
+CLEARED_FILES = FILES + ('checked.json', 'producer.json')
+
+
+def cleared_source(repo, run_id):
+    run = gh(f'repos/{repo}/actions/runs/{run_id}')
+    if (run.get('path') != SCAN_WORKFLOW or run.get('event') != 'workflow_run'
+            or run.get('status') != 'completed' or run.get('conclusion') != 'success'
+            or (run.get('head_repository') or {}).get('full_name') != repo):
+        raise Refuse('Only the successful trusted whole-image scan can clear a preview')
+    artifacts = gh(f'repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100')['artifacts']
+    result = []
+    for name, limit in ((CLEARED_ARTIFACT, MAX_ARCHIVE), ('sites-preview-clearance', 65536)):
+        items = [a for a in artifacts if a['name'] == name and not a['expired']]
+        if (len(items) != 1 or items[0]['size_in_bytes'] > limit
+                or not re.fullmatch('sha256:[0-9a-f]{64}', items[0].get('digest', ''))
+                or items[0].get('workflow_run', {}).get('id') != run['id']):
+            raise Refuse('No unique bounded clearance artifact belongs to the trusted scan')
+        result.append(items[0])
+    return result
+
+
+def download(artifact, repo, archive, target, names):
+    with archive.open('wb') as stream:
+        done = subprocess.run(['gh', 'api', f'repos/{repo}/actions/artifacts/{artifact["id"]}/zip'],
+                              stdout=stream, stderr=subprocess.PIPE)
+    if done.returncode or archive.stat().st_size > min(MAX_ARCHIVE, artifact['size_in_bytes'] + 65536):
+        raise Refuse('Cleared artifact download failed its size check')
+    if 'sha256:' + sha256(archive) != artifact['digest']:
+        raise Refuse('Cleared artifact download failed its digest check')
+    extract(archive, target, names)
+    archive.unlink()
+
+
+def prepare_cleared(directory, repo, run_id):
+    environment_ready(repo)
+    output(configured=True)
+    if run_id:
+        candidates = [run_id]
+    else:
+        runs = gh(f'repos/{repo}/actions/workflows/sites-preview-key-scan.yml/runs?event=workflow_run&status=success&per_page=100')
+        candidates = [r['id'] for r in reversed(runs['workflow_runs'])]
+    for candidate in candidates:
+        try:
+            artifact, receipt = cleared_source(repo, candidate)
+        except Refuse:
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / 'summary'
+        if target.exists():
+            shutil.rmtree(target)
+        # Only a small attestation is read while selecting a queued candidate.
+        # Image archives are downloaded once a current unpublished PR is chosen.
+        download(receipt, repo, directory / 'summary.zip', target, ('clearance.json',))
+        clearance = json.loads((target / 'clearance.json').read_text())
+        producer = clearance['producer']
+        try:
+            pr, original = source(repo, producer['run'])
+        except Refuse:
+            continue
+        if original['id'] != producer['artifact'] or original['digest'] != producer['digest']:
+            raise Refuse('Clearance does not identify the exact tested producer artifact')
+        meta = clearance['metadata']
+        if not metadata_valid(meta, repo, pr['number'], pr['head']['sha']):
+            raise Refuse('Cleared metadata does not identify the current PR')
+        stamp = f'<!-- sites-preview-ready:{pr["head"]["sha"]} -->'
+        if not run_id and any(stamp in c['body'] for c in comments(repo, pr['number'])):
+            continue
+        target = directory / 'checked'
+        download(artifact, repo, directory / 'cleared.zip', target, CLEARED_FILES)
+        if (json.loads((target / 'producer.json').read_text()) != producer
+                or json.loads((target / 'metadata.json').read_text()) != meta
+                or json.loads((target / 'checked.json').read_text()) != clearance['checked']):
+            raise Refuse('Cleared archives do not match their producer attestation')
+        verify_receipt(target)
+        output(artifact=True)
+        return
+    print('::notice::No current cleared website preview build')
+
+
+def verify_receipt(directory):
+    checked = json.loads((directory / 'checked.json').read_text())
+    if set(checked) != set(FILES) or any(sha256(directory / name) != checked[name] for name in FILES):
+        raise Refuse('The publisher received different bytes than the trusted scan')
 
 
 def active_stacks():
@@ -320,9 +403,7 @@ def probe(url, revision):
 
 
 def publish(directory, repo, config, now):
-    checked = json.loads((directory / 'checked.json').read_text())
-    if set(checked) != set(FILES) or any(sha256(directory / name) != checked[name] for name in FILES):
-        raise Refuse('The publisher received different bytes than the trusted scan')
+    verify_receipt(directory)
     meta = json.loads((directory / 'metadata.json').read_text())
     number, head = meta['pr'], meta['head']
     pr = gh(f'repos/{repo}/pulls/{number}')
@@ -406,7 +487,7 @@ def publish(directory, repo, config, now):
             f'Website and backend for `{head[:12]}` (tested build `{meta["revision"][:12]}`). '
             'Includes Home, Shop, events and Create. Public catalogues can take time to warm up. '
             'Uses disposable test data; updates and restarts can clear it. '
-            'Do not use a wallet with funds or approve real payments. '
+            'Sign in only with a throwaway wallet: a sign-in here also works on live Decentraland services, and this PR code can access that identity. Do not approve real payments. '
             'Game networking and external integrations without preview credentials are unavailable. '
             f'Expires at {expiry_text}.\n\n'
             f'<!-- sites-preview-ready:{head} -->')
@@ -414,7 +495,7 @@ def publish(directory, repo, config, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('export', 'prepare', 'scan', 'deploy', 'test-template'))
+    parser.add_argument('command', choices=('export', 'prepare', 'decode', 'seal', 'prepare-cleared', 'deploy', 'test-template'))
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--run', default='')
     args = parser.parse_args()
@@ -425,8 +506,14 @@ def main():
         if args.run and not re.fullmatch('[1-9][0-9]*', args.run):
             raise Refuse('Invalid producer run id')
         prepare(args.directory, repo, args.run)
-    elif args.command == 'scan':
-        scan(args.directory, os.environ.get('FIGMA_FILE_KEY', ''))
+    elif args.command == 'decode':
+        decode(args.directory, args.directory.parent / 'chunks')
+    elif args.command == 'seal':
+        seal(args.directory)
+    elif args.command == 'prepare-cleared':
+        if args.run and not re.fullmatch('[1-9][0-9]*', args.run):
+            raise Refuse('Invalid scan run id')
+        prepare_cleared(args.directory, repo, args.run)
     elif args.command == 'test-template':
         args.directory.mkdir(parents=True, exist_ok=True)
         (args.directory / 'template.json').write_text(json.dumps(stack_template.template(), indent=2))

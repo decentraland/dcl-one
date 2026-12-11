@@ -12,6 +12,9 @@ can clear it. It has no production service credentials. The existing Explorer
 preview handles game-specific review separately; website-only edits reuse a
 qualifying Explorer build rather than rebuilding it.
 
+Sign in only with a throwaway wallet. A sign-in on this preview also works on
+live Decentraland services, and the PR code can access that identity.
+
 ## Enable publication
 
 The hosting repository owns the dedicated preview resources and outputs. Apply
@@ -40,11 +43,34 @@ three days without a new deployed revision. Closing the PR or converting it to
 draft triggers cleanup. AWS expiry also works independently of GitHub. Resource
 deletion may take several minutes; the slot remains occupied until it completes.
 
-Scheduled retries consider the latest 100 successful PR workflow runs whose
-artifacts remain available. When a PR falls outside that window, or its artifact
+Scheduled retries consider the latest 100 successful whole-image scan runs
+whose cleared artifacts remain available. When a PR falls outside that window, or its artifact
 has expired, rerun its producer or update the PR. A failed current build leaves
 the previous ready link labelled with its actual revision. An expired same
 revision is not automatically recreated.
+
+## Publication trust
+
+`sites-preview-key-scan.yml` runs only after a producer workflow completes. Its
+preparation job holds no private key: it verifies the producer artifact and
+materializes bounded overlapping chunks of the metadata, every archive byte and
+decoded gzip layers. A fresh key-holding job uses pinned actions and the exact
+step recorded in `library/ui/figma/test/key-step.ts`. It runs the trusted
+`key-guard.mjs` URL/key checks and rejects the additional key encodings covered
+by the image scanner. Image chunks carry no source-path URL allowances.
+
+Only after that job succeeds does a separate job without the key seal the
+original archive hashes, producer run and producer artifact digest. The
+publisher accepts only this successful workflow's cleared artifacts. It checks
+the current PR and verifies the exact hashes again before pushing any image.
+A UI gallery receipt alone never authorizes an image.
+
+Only the deployment job joins the fleet queue, retaining all pending writers.
+No-artifact completion events do not enter it. The credential-bearing job is a
+reusable workflow, `sites-preview-deploy.yml`, which admits only the main
+publisher as its caller and supplies the documented reusable-workflow token
+identity. Preview-only gateway and publisher inputs do not expand production
+application-image selection on main.
 
 ## Checks
 

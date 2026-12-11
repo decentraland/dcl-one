@@ -92,7 +92,6 @@ IMAGES_INPUTS = (
     'rust-toolchain*',
     'infra/packages/**',
     'infra/containers/**',
-    'infra/gateway/**',
     'services/catalyst/**',
     'schemas/**',
     'library/**',
@@ -108,9 +107,11 @@ IMAGES_INPUTS = (
     'tooling/tests/test_image_publish.py',
     '.github/workflows/apis-sites-images.yml',
     '.github/workflows/apis-sites-compile.yml',
-    'tooling/sites-preview*.py',
-    '.github/workflows/sites-preview-publish.yml',
 )
+# Only opted-in PR previews consume the gateway and publisher inputs. Main's
+# application image publication keeps its own input contract.
+PREVIEW_INPUTS = ('infra/gateway/**', 'tooling/sites-preview*',
+                  '.github/workflows/sites-preview*.yml')
 # How the images are built and published, and what the fixed dependency hashes in infra/packages
 # follow (manifests, lockfiles, toolchain). A PR builds the images only for these; main builds
 # them for every input above. The architecture choice in apis-sites-images.yml reads a subset.
@@ -672,7 +673,8 @@ def consumer_plan(event, base, head, repo, preview=False):
             raise ValueError('Unknown image selection event')
         ensure_commit(base)
         ensure_commit(head)
-        changed = changed_inputs(base, head, IMAGES_INPUTS if event == 'push' or preview else IMAGES_PACKAGING)
+        inputs = IMAGES_INPUTS + PREVIEW_INPUTS if preview else (IMAGES_INPUTS if event == 'push' else IMAGES_PACKAGING)
+        changed = changed_inputs(base, head, inputs)
         return {'images': bool(changed), 'reason': 'Image consumer inputs changed' if changed else 'Image consumer inputs unchanged'}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         print(f'Conservative image build: {exc}')

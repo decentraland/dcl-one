@@ -1,0 +1,125 @@
+name: Website preview image scan
+
+on:
+  workflow_run:
+    workflows: ['Bevy Explorer / CI']
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'decentraland/dcl-one' && vars.SITES_PREVIEW_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      artifact: ${{ steps.prepare.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: python3 tooling/sites-preview.py prepare --directory "$RUNNER_TEMP/preview" --run "$SOURCE_RUN"
+      - name: Decode bounded image data without a key
+        if: steps.prepare.outputs.artifact == 'true'
+        run: python3 tooling/sites-preview.py decode --directory "$RUNNER_TEMP/preview/checked"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.prepare.outputs.artifact == 'true'
+        with:
+          name: sites-preview-originals
+          overwrite: true
+          path: ${{ runner.temp }}/preview/checked/*
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.prepare.outputs.artifact == 'true'
+        with:
+          name: sites-preview-chunks
+          overwrite: true
+          path: ${{ runner.temp }}/preview/chunks/*
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  key-scan:
+    needs: prepare
+    if: needs.prepare.outputs.artifact == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sites-preview-chunks
+          path: ${{ runner.temp }}/preview-chunks
+      - name: Scan every image byte with the trusted guard
+        env:
+          FIGMA_FILE_KEY: ${{ secrets.FIGMA_FILE_KEY }}
+          TRUSTED_SHA: ${{ github.workflow_sha }}
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_NO_REPLACE_OBJECTS: '1'
+        run: |
+          set -o pipefail
+          git -C trusted --no-replace-objects cat-file blob "$TRUSTED_SHA:library/ui/figma/key-guard.mjs" > "$RUNNER_TEMP/key-guard.mjs"
+          git -C trusted --no-replace-objects cat-file blob "$TRUSTED_SHA:tooling/sites-preview-key-scan.mjs" > "$RUNNER_TEMP/sites-preview-key-scan.mjs"
+          node "$RUNNER_TEMP/sites-preview-key-scan.mjs" trusted "$RUNNER_TEMP/preview-chunks" "$TRUSTED_SHA" "$RUNNER_TEMP/key-guard.mjs" | tee "$RUNNER_TEMP/key-scan.txt"
+          grep -qx 'check key: ran' "$RUNNER_TEMP/key-scan.txt"
+
+  seal:
+    needs: [prepare, key-scan]
+    if: needs.prepare.outputs.artifact == 'true' && needs.key-scan.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sites-preview-originals
+          path: ${{ runner.temp }}/preview
+      - run: python3 tooling/sites-preview.py seal --directory "$RUNNER_TEMP/preview"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sites-preview-cleared
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/preview/metadata.json
+            ${{ runner.temp }}/preview/apis.tar
+            ${{ runner.temp }}/preview/sites.tar
+            ${{ runner.temp }}/preview/gateway.tar
+            ${{ runner.temp }}/preview/checked.json
+            ${{ runner.temp }}/preview/producer.json
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sites-preview-clearance
+          overwrite: true
+          path: ${{ runner.temp }}/preview/clearance.json
+          retention-days: 7
+          if-no-files-found: error

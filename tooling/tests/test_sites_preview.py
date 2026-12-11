@@ -1,6 +1,13 @@
 """The preview publisher treats PR output as data, and bounds fleet growth."""
 from datetime import datetime, timedelta, timezone
 import gzip
+import base64
+import os
+import re
+import shutil
+import subprocess
+import textwrap
+from types import SimpleNamespace
 import importlib.util
 import io
 import json
@@ -54,7 +61,7 @@ class PreviewTest(unittest.TestCase):
         (self.directory / 'metadata.json').write_text(json.dumps(meta))
         for name in preview.FILES[1:]:
             (self.directory / name).write_bytes(tar())
-        preview.scan(self.directory, 'EXAMPLE_PRIVATE_DESIGN_KEY')
+        preview.seal(self.directory)
 
     def test_only_organization_members_with_local_open_heads_are_eligible(self):
         self.assertTrue(preview.eligible(pull(), REPO))
@@ -124,27 +131,93 @@ class PreviewTest(unittest.TestCase):
         with patch.object(preview, 'MAX_ARCHIVE', 200), self.assertRaises(preview.Refuse):
             preview.extract(archive, self.directory / 'out')
 
-    def test_scan_catches_key_in_raw_and_compressed_layers_without_running_images(self):
-        self.checked()
-        key = b'EXAMPLE_PRIVATE_DESIGN_KEY'
-        for data in (key, gzip.compress(b'content ' + key)):
-            (self.directory / 'apis.tar').write_bytes(tar(data))
-            with self.subTest(compressed=data != key), self.assertRaises(preview.Refuse):
-                preview.scan(self.directory, key.decode())
+    def scan_images(self):
+        target = self.directory / 'chunks'
+        if target.exists():
+            shutil.rmtree(target)
+        preview.decode(self.directory, target)
+        root = Path(__file__).resolve().parents[2]
+        result = subprocess.run(['node', str(root / 'tooling/sites-preview-key-scan.mjs'),
+                                 str(root), str(target), 'HEAD', str(root / 'library/ui/figma/key-guard.mjs')],
+                                env={**os.environ, 'FIGMA_FILE_KEY': 'EXAMPLE_PRIVATE_DESIGN_KEY'},
+                                capture_output=True, text=True)
+        self.assertNotIn('EXAMPLE_PRIVATE_DESIGN_KEY', result.stdout + result.stderr)
+        return result.returncode
 
-    def test_missing_key_decompression_bombs_and_tampering_fail_closed(self):
+    def test_whole_image_guard_refuses_keys_and_urls_in_each_image(self):
+        key = b'EXAMPLE_PRIVATE_DESIGN_KEY'
+        encoded = (key, base64.b64encode(key),
+                   ''.join(f'%{b:02X}' for b in key).encode(),
+                   ''.join(f'\\u{chr(b).encode().hex().zfill(4)}' for b in key).encode(),
+                   b'https://' + b'figma' + b'.com/design/NOT_ALLOWLISTED/example')
+        for name in preview.FILES[1:]:
+            for body in encoded:
+                for compressed in (False, True):
+                    self.checked()
+                    (self.directory / name).write_bytes(tar(gzip.compress(body) if compressed else body))
+                    with self.subTest(image=name, body=body, compressed=compressed):
+                        self.assertNotEqual(self.scan_images(), 0)
         self.checked()
-        with self.assertRaises(preview.Refuse):
-            preview.scan(self.directory, '')
+        self.assertEqual(self.scan_images(), 0)
+
+    def test_exact_key_step_uses_committed_tools_and_rejects_compressed_secrets(self):
+        self.checked()
+        root = Path(__file__).resolve().parents[2]
+        trusted = self.directory / 'trusted'
+        trusted.mkdir()
+        for name in ('library/ui/figma/key-guard.mjs', 'library/ui/figma/key-guard-allow.json',
+                     'tooling/sites-preview-key-scan.mjs'):
+            target = trusted / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / name, target)
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(trusted), *args], stderr=subprocess.DEVNULL, text=True).strip()
+        git('init', '-q')
+        git('add', '.')
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
+        revision = git('rev-parse', 'HEAD')
+        # The approved step reads blobs by trusted object ID, not editable files.
+        (trusted / 'tooling/sites-preview-key-scan.mjs').write_text('throw new Error("worktree must not run")')
+        source = (root / '.github/workflows/sites-preview-key-scan.yml').read_text()
+        block = source.split('      - name: Scan every image byte with the trusted guard', 1)[1]
+        script = textwrap.dedent(block.split('        run: |\n', 1)[1].split('\n  seal:', 1)[0])
+        for secret, expected in ((False, 0), (True, 1)):
+            target = self.directory / 'preview-chunks'
+            if target.exists(): shutil.rmtree(target)
+            if secret:
+                (self.directory / 'gateway.tar').write_bytes(tar(gzip.compress(b'EXAMPLE_PRIVATE_DESIGN_KEY')))
+            preview.decode(self.directory, target)
+            result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script], cwd=self.directory,
+                env={**os.environ, 'RUNNER_TEMP': str(self.directory), 'TRUSTED_SHA': revision,
+                     'FIGMA_FILE_KEY': 'EXAMPLE_PRIVATE_DESIGN_KEY', 'GIT_CONFIG_NOSYSTEM': '1',
+                     'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_NO_REPLACE_OBJECTS': '1'}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            self.assertNotIn('EXAMPLE_PRIVATE_DESIGN_KEY', result.stdout + result.stderr)
+
+    def test_scan_covers_key_split_across_a_chunk_boundary(self):
+        self.checked()
+        (self.directory / 'apis.tar').write_bytes(tar(b'x' * (4 * 1024**2 - 520) + b'EXAMPLE_PRIVATE_DESIGN_KEY'))
+        self.assertNotEqual(self.scan_images(), 0)
+
+    def test_decompression_bombs_unsupported_compression_and_tampering_fail_closed(self):
+        self.checked()
         (self.directory / 'apis.tar').write_bytes(tar(gzip.compress(b'x' * 100000)))
         with patch.object(preview, 'MAX_SCAN', 50000), self.assertRaises(preview.Refuse):
-            preview.scan(self.directory, 'EXAMPLE_PRIVATE_DESIGN_KEY')
-        self.assertFalse((self.directory / 'checked.json').exists())
+            preview.decode(self.directory, self.directory / 'bomb')
+        (self.directory / 'apis.tar').write_bytes(tar(b'\x28\xb5\x2f\xfdother'))
+        with self.assertRaises(preview.Refuse):
+            preview.decode(self.directory, self.directory / 'unsupported')
         self.checked()
         (self.directory / 'sites.tar').write_bytes(b'tampered')
         with patch.object(preview, 'aws') as cloud, self.assertRaises(preview.Refuse):
             preview.publish(self.directory, REPO, {}, NOW)
         cloud.assert_not_called()
+
+    def test_gallery_only_receipt_cannot_authorize_any_image(self):
+        self.checked()
+        (self.directory / 'checked.json').write_text(json.dumps({'gallery': 'clean'}))
+        with self.assertRaises(preview.Refuse):
+            preview.verify_receipt(self.directory)
 
     def test_capacity_is_not_reused_while_a_stack_is_deleting(self):
         self.checked()
@@ -212,6 +285,9 @@ class PreviewTest(unittest.TestCase):
                          (NOW + timedelta(days=3)).isoformat())
         probe.assert_called_once()
         self.assertIn('Open website preview', comment.call_args.args[2])
+        self.assertIn('throwaway wallet', comment.call_args.args[2])
+        self.assertIn('live Decentraland services', comment.call_args.args[2])
+        self.assertIn(f'<!-- sites-preview-ready:{HEAD} -->', comment.call_args.args[2])
         self.assertFalse((self.directory / 'registry-auth.json').exists())
 
     def test_registry_budget_stops_upload_before_login(self):
@@ -274,11 +350,101 @@ class PreviewTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('bevy_preview_selection', Path(__file__).parents[1] / 'bevy-ci.py')
         ci = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ci)
-        with patch.object(ci, 'ensure_commit'), patch.object(ci, 'changed_inputs', return_value={'apps/sites/src/page.tsx'}) as changed:
+        with patch.object(ci, 'ensure_commit'), patch.object(ci, 'api', return_value={'workflow_runs': []}), patch.object(ci, 'changed_inputs', return_value={'apps/sites/src/page.tsx'}) as changed:
             ci.consumer_plan('pull_request', HEAD, REVISION, REPO, preview=True)
-            self.assertEqual(changed.call_args.args[2], ci.IMAGES_INPUTS)
+            self.assertEqual(changed.call_args.args[2], ci.IMAGES_INPUTS + ci.PREVIEW_INPUTS)
             ci.consumer_plan('pull_request', HEAD, REVISION, REPO)
             self.assertEqual(changed.call_args.args[2], ci.IMAGES_PACKAGING)
+            ci.consumer_plan('push', HEAD, REVISION, REPO)
+            self.assertEqual(changed.call_args.args[2], ci.IMAGES_INPUTS)
+        for path in ('infra/gateway/**', 'tooling/sites-preview*', '.github/workflows/sites-preview*.yml'):
+            self.assertNotIn(path, ci.IMAGES_INPUTS)
+            self.assertIn(path, ci.PREVIEW_INPUTS)
+
+    def test_preview_export_steps_skip_drafts_and_accept_ready_members(self):
+        workflow = (Path(__file__).parents[2] / '.github/workflows/apis-sites-images.yml').read_text()
+        conditions = re.findall(r'- name: (?:Build and test the preview gateway|Upload the tested website preview)\n        if: >-\n(.*?)\n        (?:run:|uses:)', workflow, re.S)
+        self.assertEqual(len(conditions), 2)
+        for draft, state, expected in ((True, 'open', False), (False, 'open', True), (False, 'closed', False)):
+            pr = pull(draft=draft, state=state)
+            context = {
+                'github': SimpleNamespace(event_name='pull_request', repository=REPO,
+                    event=SimpleNamespace(pull_request=SimpleNamespace(**{**pr,
+                        'head': SimpleNamespace(repo=SimpleNamespace(full_name=REPO))}))),
+                'matrix': SimpleNamespace(arch='amd64'),
+                'vars': SimpleNamespace(SITES_PREVIEW_ENABLED='true'),
+                'contains': lambda items, value: value in items, 'fromJSON': json.loads}
+            for condition in conditions:
+                expression = re.sub(r'!(?!=)', ' not ', condition).replace('&&', ' and ').replace('||', ' or ')
+                self.assertEqual(bool(eval(' '.join(expression.split()), {'__builtins__': {}}, context)), expected)
+            self.assertEqual(preview.eligible(pr, REPO), expected)
+
+    def test_only_successful_whole_image_scan_runs_can_supply_clearance(self):
+        run = {'id': 77, 'path': preview.SCAN_WORKFLOW, 'event': 'workflow_run',
+               'status': 'completed', 'conclusion': 'success', 'head_repository': {'full_name': REPO}}
+        artifact = {'name': preview.CLEARED_ARTIFACT, 'id': 88, 'expired': False,
+                    'size_in_bytes': 100, 'digest': 'sha256:' + 'c' * 64, 'workflow_run': {'id': 77}}
+        receipt = {**artifact, 'id': 89, 'name': 'sites-preview-clearance'}
+        with patch.object(preview, 'gh', side_effect=[run, {'artifacts': [artifact, receipt]}]):
+            self.assertEqual(preview.cleared_source(REPO, 77)[0]['id'], 88)
+        for change in ({'event': 'pull_request'}, {'conclusion': 'failure'}, {'path': preview.WORKFLOW}):
+            with patch.object(preview, 'gh', return_value={**run, **change}), self.assertRaises(preview.Refuse):
+                preview.cleared_source(REPO, 77)
+        for change in ({'expired': True}, {'workflow_run': {'id': 99}}, {'digest': ''}):
+            with patch.object(preview, 'gh', side_effect=[run, {'artifacts': [{**artifact, **change}, receipt]}]), self.assertRaises(preview.Refuse):
+                preview.cleared_source(REPO, 77)
+
+
+    def test_clearance_binds_producer_digest_and_every_published_archive(self):
+        for alteration in ('none', 'producer', 'archive'):
+            with self.subTest(alteration=alteration):
+                self.checked()
+                original = {'id': 34, 'digest': 'sha256:' + 'd' * 64}
+                producer = {'run': 12, 'artifact': 34, 'digest': original['digest']}
+                (self.directory / 'producer.json').write_text(json.dumps(producer))
+                preview.seal(self.directory)
+                source_dir = self.directory
+                destination = self.directory / 'prepared'
+                if destination.exists():
+                    shutil.rmtree(destination)
+                def transfer(artifact, repo, archive, target, names):
+                    target.mkdir(parents=True)
+                    for name in names:
+                        shutil.copyfile(source_dir / name, target / name)
+                    if alteration == 'archive' and 'apis.tar' in names:
+                        (target / 'apis.tar').write_bytes(b'changed after scan')
+                expected = {**original, 'digest': 'sha256:' + 'e' * 64} if alteration == 'producer' else original
+                with patch.object(preview, 'environment_ready'), \
+                     patch.object(preview, 'cleared_source', return_value=({}, {})), \
+                     patch.object(preview, 'download', side_effect=transfer), \
+                     patch.object(preview, 'source', return_value=(pull(), expected)), \
+                     patch.object(preview, 'output') as output:
+                    if alteration == 'none':
+                        preview.prepare_cleared(destination, REPO, 77)
+                        self.assertIn(unittest.mock.call(artifact=True), output.call_args_list)
+                    else:
+                        with self.assertRaises(preview.Refuse):
+                            preview.prepare_cleared(destination, REPO, 77)
+                        self.assertNotIn(unittest.mock.call(artifact=True), output.call_args_list)
+
+    def test_deploy_retains_every_writer_and_ignores_no_artifact_completion(self):
+        root = Path(__file__).parents[2]
+        publisher = (root / '.github/workflows/sites-preview-publish.yml').read_text()
+        deploy = (root / '.github/workflows/sites-preview-deploy.yml').read_text()
+        self.assertNotIn('\nconcurrency:', publisher)
+        self.assertIn('queue: max', deploy)
+        self.assertIn("if: github.workflow_ref == 'decentraland/dcl-one/.github/workflows/sites-preview-publish.yml@refs/heads/main'", deploy)
+        self.assertIn('workflow_call:', deploy)
+        condition = re.search(r'  deploy:\n    needs: prepare\n    if: >-\n(.*?)\n    permissions:', publisher, re.S).group(1)
+        for event, artifact, expected in (('workflow_run', False, False), ('workflow_run', True, True),
+                                          ('workflow_run', True, True), ('pull_request_target', False, True),
+                                          ('schedule', False, True), ('workflow_dispatch', False, True)):
+            context = {'cancelled': lambda: False, 'contains': lambda xs, x: x in xs, 'fromJSON': json.loads,
+                'github': SimpleNamespace(event_name=event), 'needs': SimpleNamespace(prepare=SimpleNamespace(
+                    result='success', outputs=SimpleNamespace(configured='true', artifact=str(artifact).lower())))}
+            expression = re.sub(r'!(?!=)', ' not ', condition).replace('&&', ' and ').replace('||', ' or ')
+            self.assertEqual(bool(eval(' '.join(expression.split()), {'__builtins__': {}}, context)), expected)
+
 
 
 if __name__ == '__main__':
