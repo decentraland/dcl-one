@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useContext, useEffect, useState, type FormEvent } from 'react'
 import {
   chromeLinkProps,
   useChromeNav,
@@ -6,6 +6,7 @@ import {
 } from '../../../components/AppChrome/chrome-nav'
 import { Button } from '../../../components/Button/Button'
 import { InputWebCreatorTools } from '../../../components/InputWebCreatorTools/InputWebCreatorTools'
+import { LanguageDropdown } from '../../../components/LanguageDropdown/LanguageDropdown'
 import wordmark from '../assets/dcl_name.svg'
 import { sitesFooterCopy, type SitesFooterCopy } from './footer-copy'
 import {
@@ -197,8 +198,6 @@ export default function SitesFooter({
   const lang = sitesLanguage(preference?.locale ?? storedLocale)
   const copy = footerCopy
   const columns = footerColumns(docsUrl, copy)
-  const [langOpen, setLangOpen] = useState(false)
-  const langRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (preference) return
@@ -208,22 +207,6 @@ export default function SitesFooter({
       // Locale selection also works in documents where storage is unavailable.
     }
   }, [preference])
-
-  useEffect(() => {
-    if (!langOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (langRef.current && !langRef.current.contains(e.target as Node)) setLangOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLangOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [langOpen])
 
   const pickLang = (locale: SitesLocale) => {
     if (preference) {
@@ -236,7 +219,6 @@ export default function SitesFooter({
         // Locale selection also works in documents where storage is unavailable.
       }
     }
-    setLangOpen(false)
     saveSitesLocale(locale)
   }
 
@@ -331,37 +313,12 @@ export default function SitesFooter({
 
       <div className={styles.footbar}>
         <div className={styles.footbarleft}>
-          <div className={styles.langwrap} ref={langRef}>
-            <button
-              type="button"
-              className={styles.lang}
-              aria-label={`${copy.language.change}: ${lang.label}`}
-              aria-haspopup="listbox"
-              aria-expanded={langOpen}
-              onClick={() => setLangOpen((o) => !o)}
-            >
-              <img className={styles.flag} src={lang.flag} alt="" width="16" height="16" />
-              {lang.label}
-              <FootChevron />
-            </button>
-            {langOpen && (
-              <div className={styles.langmenu} role="listbox" aria-label={copy.language.label}>
-                {SITES_LANGUAGES.map((l) => (
-                  <button
-                    key={l.code}
-                    type="button"
-                    role="option"
-                    aria-selected={l.code === lang.code}
-                    className={styles.langopt}
-                    onClick={() => pickLang(l.code)}
-                  >
-                    <img className={styles.flag} src={l.flag} alt="" width="16" height="16" />
-                    {l.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <LanguageDropdown
+            languages={SITES_LANGUAGES}
+            value={lang.code}
+            label={(current) => `${copy.language.change}: ${current}`}
+            onChange={pickLang}
+          />
           <div className={styles.legal}>
             {LEGAL.map(([key, href]) => (
               <a key={key} href={href} className={styles.legallink}>
