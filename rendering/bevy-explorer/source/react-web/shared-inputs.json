@@ -15005,7 +15005,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "c30adf0d4f0f13d048e734f3bfc009ff2b36dce45e7117538a18fa39f236fdba"
+      "sha256": "33432cc79edeedf66f2ceb076780ea11ae2a5bdab65d122fc534f8b064b7ffff"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -19385,7 +19385,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopIndexNotice.tsx",
-      "sha256": "f81829ec537f3dc5e0664721ebaca3cb736eb1208095d3f171ab344b99a596a2"
+      "sha256": "2d0e8d804059666eff1640fbfd99b3c06667fbbe7b89d435331d62c6f658077a"
     },
     {
       "path": "library/ui/apps/shop/ShopInventory.tsx",
