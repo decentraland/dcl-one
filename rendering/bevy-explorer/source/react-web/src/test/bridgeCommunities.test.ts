@@ -224,6 +224,60 @@ describe('bridge community card places', () => {
     expect(logged()).toEqual(['[communities] places details failed'])
   })
 
+  // A list that could not be read is named, so the card offers to read again instead of showing it empty.
+  describe('lists that could not be read', () => {
+    const cardMembers = 'https://socialApi.example/v2/communities/c1/members?limit=100'
+    const photos = 'https://cameraReel.example/api/places/images?limit=30&offset=0'
+
+    it('names none when every list was read, an empty one too', async () => {
+      serve({ [`GET ${cardMembers}`]: { results: [] }, [`GET ${cardPlaces}`]: { results: [] } })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toMatchObject({ members: [], places: [], events: [], photos: [] })
+      expect(detail(h.sent)).not.toHaveProperty('failed')
+    })
+
+    it('names the members and the photos when their reads fail, and keeps the places it read', async () => {
+      serve({
+        [`GET ${cardMembers}`]: new Error('HTTP 500'),
+        [`GET ${cardPlaces}`]: { results: [{ id: 'land-1' }] },
+        [`POST ${DESTINATIONS}`]: [land],
+        [`POST ${photos}`]: new Error('HTTP 502')
+      })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)?.failed).toEqual(['members', 'photos'])
+      expect(detail(h.sent)?.places.map((p) => p.id)).toEqual(['land-1'])
+      expect(logged()).toEqual(['[communities] members failed', '[communities] photos failed'])
+    })
+
+    it('names the places and their photos when the places cannot be read', async () => {
+      serve({ [`GET ${cardMembers}`]: { results: [] }, [`GET ${cardPlaces}`]: new Error('HTTP 500') })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)?.failed).toEqual(['places', 'photos'])
+      expect(logged()).toEqual(['[communities] places failed'])
+    })
+
+    it('names the events when their read fails', async () => {
+      const { getJson } = await import('../../bridge-scene/src/http')
+      vi.mocked(getJson).mockRejectedValueOnce(new Error('HTTP 500'))
+      serve({ [`GET ${cardPlaces}`]: { results: [] } })
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)?.failed).toEqual(['events'])
+      expect(logged()).toEqual(['[communities] events failed'])
+    })
+
+    it('names every list when the read fails as a whole', async () => {
+      serviceBase.mockRejectedValueOnce(new Error('no realm'))
+      const h = fakeCtx()
+      await h.req({ kind: 'getCommunityDetail', id: 'c1' })
+      expect(detail(h.sent)).toEqual({ kind: 'communityDetail', id: 'c1', members: [], places: [], events: [], photos: [], failed: ['members', 'places', 'events', 'photos'] })
+      expect(logged()).toEqual(['[communities] detail failed'])
+    })
+  })
+
   it('deletes a place, then sends the card its places again', async () => {
     serve({ ['DELETE https://socialApi.example/v1/communities/c1/places/land-1']: undefined, [`GET ${cardPlaces}`]: { results: [] } })
     const h = fakeCtx()

@@ -1978,6 +1978,8 @@ export interface GetCommunityDetailRequest {
   kind: 'getCommunityDetail'
   id: string
 }
+/** A list of the card's detail. */
+export type CommunityDetailPart = 'members' | 'places' | 'events' | 'photos'
 export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
@@ -1985,6 +1987,9 @@ export interface CommunityDetailMessage {
   places: CommunityPlace[]
   events: CommunityEvent[]
   photos: CommunityPhoto[]
+  /** The lists that could not be read: each is empty here, and the card offers to read again
+   *  instead of saying there is nothing in it. */
+  failed?: CommunityDetailPart[]
 }
 
 /** The failures of the card's Notifications toggle, each with its own text: the read of whether the
