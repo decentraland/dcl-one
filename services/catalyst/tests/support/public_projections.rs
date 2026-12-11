@@ -84,10 +84,6 @@ impl Projection {
             None,
             state.gatekeeper.clone(),
         ));
-        state
-            .gatekeeper
-            .presence
-            .attach_topology(state.feed.topology.clone());
         social.start_topology(&jobs, state.feed.topology.clone());
         let files = std::env::temp_dir().join(format!(
             "catalyst-public-projections-{}",
@@ -160,7 +156,7 @@ impl Projection {
         let public_port = listener.local_addr().unwrap().port();
         let public_task = tokio::spawn(async move { axum::serve(listener, public).await.unwrap() });
         Self::advertised_at(public_port, false, 0, 0).await;
-        let world = pulse_tracker::World::with_options(NatsFeedOptions {
+        let mut world = pulse_tracker::World::with_options(NatsFeedOptions {
             url: broker.url(),
             capacity: 64,
             discovery_interval_ms: 100,
@@ -169,6 +165,9 @@ impl Projection {
             statistics_only: false,
         });
         world.enable_control_positions("projection-test");
+        // The simulated Pulse also runs the member pass: online status reads the members
+        // it publishes into the statistics stream, not the control positions or the sockets.
+        world.publish_population();
         eprintln!(
             "projection fixture: v3_adapter=ws://127.0.0.1:{port}/ws native_Pulse_listener=absent backend=real_tracker_feed NATS={} audience=projection-test discovery_ms=100 outbox_capacity=64 max_sockets={} handshake_ms={} dedup_ms={} remote_flags=not_started limiter=not_started probes=/core-status,/stats/health,CommsCore",
             broker.url(),
@@ -245,8 +244,14 @@ impl Projection {
     }
 
     async fn bridge(&mut self, socket: &mut WsStream, wallet: &str) {
+        // The wallet's native session; the socket's heartbeats still feed island assignment.
+        self.world.list_member(wallet);
         tokio::time::timeout(Duration::from_secs(12), async {
-            while !self.social.ctx.is_online(wallet) {
+            // Online on the native session alone; the heartbeats go on a little longer so
+            // the control position reaches the tracker too, which assigns the island.
+            let mut heartbeats = 0;
+            while heartbeats < 5 || !self.social.ctx.is_online(wallet) {
+                heartbeats += 1;
                 socket.send(WsMessage::Binary(packet(client_packet::Message::Heartbeat(
                     catalyst::comms::protocol::archipelago::archipelago::Heartbeat {
                         position: Some(catalyst::comms::protocol::archipelago::decentraland::common::Position {
@@ -256,7 +261,7 @@ impl Projection {
                 self.world.pass();
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-        }).await.expect("signed heartbeat -> configured control NATS -> real Pulse -> social");
+        }).await.expect("native session -> member pass -> statistics stream -> population -> social");
         self.world.pass();
     }
 
@@ -270,6 +275,19 @@ impl Projection {
                 _ = tick.tick() => self.world.pass(),
             }
         }
+    }
+
+    /// Ends the bridged wallet's native session and waits until social says offline.
+    async fn unbridge(&mut self, wallet: &str) {
+        self.world.unlist_member(wallet);
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while self.social.ctx.is_online(wallet) {
+                self.world.pass();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("a member that left the population goes offline");
     }
 
     async fn finish(self) {
@@ -341,29 +359,22 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
     fixture.advertised(true, 0, 1).await;
     // Close drains the configured owner/session rather than manufacturing a board removal.
+    // Online status follows the native session, which ends on its own, not the socket.
     socket.close(None).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(12), async {
-        while fixture.social.ctx.is_online(&address) {
-            fixture.world.pass();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("configured socket close removes bridge membership");
+    assert!(
+        fixture.social.ctx.is_online(&address),
+        "closing the legacy socket does not end the native session"
+    );
+    fixture.unbridge(&address).await;
     let (mut reconnected, next_session) = assigned_socket(fixture.port, &wallet).await;
     assert_ne!(session, next_session);
     fixture.bridge(&mut reconnected, &address).await;
     // No successor credential may be delivered under unsafe configured removal;
-    // heartbeat membership itself is independent of LiveKit takeover policy.
-    // Stop sending heartbeats while keeping the authenticated socket open.
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while fixture.social.ctx.is_online(&address) {
-            fixture.world.pass();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("heartbeat expiry removes stationary legacy membership");
+    // membership itself is independent of LiveKit takeover policy.
+    // Stop sending heartbeats while keeping the authenticated socket open: the native
+    // session decides, so the wallet stays online until Pulse stops listing it.
+    assert!(fixture.social.ctx.is_online(&address));
+    fixture.unbridge(&address).await;
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
     drop((socket, reconnected));
     fixture.finish().await;
@@ -385,21 +396,21 @@ async fn baseline_livekit_only_client_has_expected_online_projection() {
     fixture.bridge(&mut socket, &address).await;
     assert!(
         fixture.social.ctx.is_online(&address),
-        "positional legacy client is bridged"
+        "a wallet with a native Pulse session is online"
     );
     assert!(
-        fixture
+        !fixture
             .social
             .ctx
             .is_online("0x00000000000000000000000000000000000000aa"),
-        "inside a World counts as online"
+        "a LiveKit World roster does not make a wallet online: Pulse does not list it"
     );
     assert!(
         !fixture
             .social
             .ctx
             .is_online("0x00000000000000000000000000000000000000bb"),
-        "a Genesis scene room alone is not: Genesis presence comes from Pulse"
+        "a Genesis scene room alone is not online either"
     );
     assert_eq!(
         fixture
@@ -469,8 +480,8 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         }
     })
     .await
-    .expect("valid produced empty clears before receipt TTL");
-    assert!(empty_started.elapsed() < catalyst::comms::topology::TOPOLOGY_RECEIPT_TTL);
+    .expect("a produced empty member set clears within the social deadline");
+    assert!(empty_started.elapsed() < catalyst::comms::topology::STATUS_DELIVERY_DEADLINE);
     tokio::time::timeout(Duration::from_secs(5), async {
         while !catalyst::comms::stats::render::public_islands(&fixture.state.statistics.snapshot())
             .is_empty()
@@ -488,8 +499,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         catalyst::shared::test_wait::until(async || fixture.social.ctx.is_online(wallet)).await
     );
     // Hold the real feed alive but stop tracker passes: its independent discovery
-    // timer stays healthy while no replacement topology reaches the subscriber.
-    let received = fixture.state.feed.topology.snapshot().received_at;
+    // timer stays healthy while no replacement member set reaches the subscriber.
     // Subscribe after passes stop and flush before choosing a source-time floor:
     // neither the HTTP cache nor queued older discovery can satisfy this proof.
     let observer = async_nats::connect(fixture._broker.url()).await.unwrap();
@@ -517,18 +527,15 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     }
     let stopped_at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let advancing_before_expiry = advancing_discovery(&mut discovery, stopped_at).await;
+    // Social holds the last state while the population is silent (five minutes at most),
+    // so the wallet stays online here.
     assert!(fixture.social.ctx.is_online(wallet));
-    assert_eq!(fixture.state.feed.topology.snapshot().received_at, received);
-    assert!(
-        catalyst::shared::test_wait::until(async || !fixture.social.ctx.is_online(wallet)).await
-    );
     let expired_at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let advancing_after_expiry = advancing_discovery(&mut discovery, expired_at).await;
     assert!(advancing_after_expiry > advancing_before_expiry);
     eprintln!(
-        "independent discovery source times: stopped_floor={stopped_at} before_expiry={advancing_before_expiry} expired_floor={expired_at} after_expiry={advancing_after_expiry}; topology receipt unchanged"
+        "independent discovery source times: stopped_floor={stopped_at} before_expiry={advancing_before_expiry} expired_floor={expired_at} after_expiry={advancing_after_expiry}; social holds the last state"
     );
-    assert_eq!(fixture.state.feed.topology.snapshot().received_at, received);
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
     assert_eq!(
         fixture.get("/core-status").await["userCount"],

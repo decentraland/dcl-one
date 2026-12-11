@@ -29,9 +29,10 @@
 use crate::protocol::bus::statistics::{Member, Snapshot};
 use crate::world_identity::{WorldName, bare_world, is_world_realm_name};
 use parking_lot::{Mutex, RwLock};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 mod metrics;
 #[cfg(test)]
@@ -45,6 +46,14 @@ pub const FRESH_WITHIN: Duration = Duration::from_secs(10);
 /// old (or while a gap is open and it is not older). Past it the view is
 /// [`State::Unavailable`].
 pub const STALE_WITHIN: Duration = Duration::from_secs(30);
+
+/// How long a consumer that must not flip anyone offline holds the last state while the
+/// view is `Unavailable`; after it the state is too old to call anyone online.
+pub const UNAVAILABLE_HOLD: Duration = Duration::from_secs(5 * 60);
+
+/// After a producer replacement, how long the wallets that were members before it may be
+/// held beside the new producer's members.
+pub const PRODUCER_GRACE: Duration = Duration::from_secs(30);
 
 /// How current the view is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,9 +226,31 @@ pub struct Population {
     /// Local receipt time of the last applied update.
     received: Option<Instant>,
     gap: bool,
+    /// The last producer replacement, with who was a member just before it.
+    replaced: Option<Replacement>,
     clock: Arc<dyn Clock>,
 }
+/// A Pulse restart: the reader took a snapshot from a new producer.
+#[derive(Clone)]
+struct Replacement {
+    at: Instant,
+    /// The wallets held when the replacement happened (and, within a repeated
+    /// replacement, those held before the earlier one).
+    previous: Arc<BTreeSet<String>>,
+}
 impl Population {
+    /// Time since the last producer replacement and the wallets that were members just
+    /// before it, by this process's clock; `None` if the producer never changed. The new
+    /// producer's first snapshot is near-empty but fresh while clients reconnect, so a
+    /// consumer that must not flip anyone offline for that moment can hold these.
+    pub fn replacement(&self) -> Option<(Duration, &BTreeSet<String>)> {
+        self.replaced.as_ref().map(|replacement| {
+            (
+                self.clock.now().saturating_duration_since(replacement.at),
+                &*replacement.previous,
+            )
+        })
+    }
     /// Distinct wallets with a live native Pulse session, in any realm.
     pub fn total(&self) -> usize {
         self.index.by_wallet.len()
@@ -299,6 +330,9 @@ pub struct View {
     /// Serialises writers (the reader's handler and `set_genesis_realm`).
     writer: Mutex<()>,
     clock: Arc<dyn Clock>,
+    /// Counts the updates that replaced or changed the member set. Bumped after the new
+    /// state is in place, so a reader that sees a count also sees a state at least that new.
+    revision: watch::Sender<u64>,
 }
 impl Default for View {
     fn default() -> Self {
@@ -316,13 +350,25 @@ impl View {
             taken_at_ms: 0,
             received: None,
             gap: false,
+            replaced: None,
             clock: clock.clone(),
         };
         Self {
             current: RwLock::new(Arc::new(current)),
             writer: Mutex::new(()),
             clock,
+            revision: watch::channel(0).0,
         }
+    }
+    /// Wakes when the member set was replaced or changed; the value is a revision that only
+    /// grows. Receipts that leave the members as they were (`touch`) do not wake it.
+    pub fn members_changed(&self) -> watch::Receiver<u64> {
+        self.revision.subscribe()
+    }
+    /// The revision [`Self::members_changed`] carries now. Read it before [`Self::read`]
+    /// to know the state is at least that new.
+    pub fn members_revision(&self) -> u64 {
+        *self.revision.borrow()
     }
     /// The current state. Cheap: one `Arc` clone. Take it once and ask it everything the
     /// answer needs: it is the only way to get facts that agree with each other.
@@ -428,8 +474,44 @@ impl View {
             taken_at_ms: snapshot.taken_at_ms,
             received: Some(self.clock.now()),
             gap: false,
+            replaced: self.read().replaced.clone(),
             clock: self.clock.clone(),
         };
+        *self.current.write() = Arc::new(next);
+        self.revision.send_modify(|revision| *revision += 1);
+    }
+
+    /// The reader is about to replace the state with a snapshot from a different producer
+    /// (a Pulse restart). Records who is a member now and when, so that a consumer can
+    /// hold them through the reconnect. Call it before [`Self::replace`].
+    pub(crate) fn producer_replaced(&self) {
+        let _writer = self.writer.lock();
+        let mut next = (*self.read()).clone();
+        let Some(age) = next.received_age() else {
+            return;
+        };
+        let now = self.clock.now();
+        if age > STALE_WITHIN + UNAVAILABLE_HOLD {
+            // The state is already past the hold: consumers serve nobody for it, so none
+            // of it may come back as a member of the grace.
+            next.replaced = None;
+            *self.current.write() = Arc::new(next);
+            return;
+        }
+        let mut previous: BTreeSet<String> = next.index.by_wallet.keys().cloned().collect();
+        // A second restart inside the grace of the first keeps what the first held, which
+        // is still within its grace; an older replacement no longer holds anyone.
+        if let Some(earlier) = next
+            .replaced
+            .as_ref()
+            .filter(|earlier| now.saturating_duration_since(earlier.at) <= PRODUCER_GRACE)
+        {
+            previous.extend(earlier.previous.iter().cloned());
+        }
+        next.replaced = Some(Replacement {
+            at: now,
+            previous: Arc::new(previous),
+        });
         *self.current.write() = Arc::new(next);
     }
 
@@ -451,6 +533,7 @@ impl View {
         next.taken_at_ms = taken_at_ms;
         next.received = Some(self.clock.now());
         *self.current.write() = Arc::new(next);
+        self.revision.send_modify(|revision| *revision += 1);
     }
 
     /// Another applied change (islands, discovery): the stream is alive.

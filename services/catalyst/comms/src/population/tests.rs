@@ -290,6 +290,83 @@ fn a_new_producer_replaces_the_members_and_the_old_one_is_ignored() {
     assert_eq!(view.parcel_counts(&Realm::Genesis), vec![((5, 5), 1)]);
 }
 
+/// Takes a new producer's snapshot of `members` into `view` through `reader`, as a Pulse
+/// restart does after the old producer went quiet.
+fn restart(bus: &Arc<InProcessBus>, reader: &Arc<Reader>, members: Vec<Member>) -> Feed {
+    // Each restart is quiet for longer than the one before, so that it follows the previous
+    // producer's last frame by more than the quiet window.
+    static RESTARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let nth = RESTARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut feed = Feed::new(bus.clone(), reader);
+    feed.skew = crate::protocol::bus::statistics::PRODUCER_QUIET * (2 * nth);
+    feed.snapshot(0, members, 20);
+    feed.skew = Duration::ZERO;
+    feed
+}
+fn held(view: &View) -> Option<Vec<String>> {
+    view.read()
+        .replacement()
+        .map(|(_, previous)| previous.iter().cloned().collect())
+}
+
+#[test]
+fn the_reader_records_a_restart_with_the_members_held_before_it() {
+    let clock = ManualClock::new();
+    let (reader, bus) = reader_with_clock(clock);
+    let view = reader.population();
+    let mut first = Feed::new(bus.clone(), &reader);
+    first.snapshot(
+        0,
+        vec![
+            member(1, Some("main"), Some((0, 0))),
+            member(2, Some("main"), Some((0, 0))),
+        ],
+        10,
+    );
+    assert!(
+        held(&view).is_none(),
+        "the first producer is no replacement"
+    );
+    restart(&bus, &reader, vec![member(2, Some("main"), Some((0, 0)))]);
+    assert_eq!(held(&view), Some(vec![wallet(1), wallet(2)]));
+    assert_eq!(view.total(), 1, "the members are the new producer's");
+}
+
+#[test]
+fn a_restart_long_after_the_last_one_holds_only_who_was_a_member_then() {
+    let clock = ManualClock::new();
+    let (reader, bus) = reader_with_clock(clock.clone());
+    let view = reader.population();
+    let mut first = Feed::new(bus.clone(), &reader);
+    first.snapshot(0, vec![member(1, Some("main"), Some((0, 0)))], 10);
+    restart(&bus, &reader, vec![member(2, Some("main"), Some((0, 0)))]);
+    assert_eq!(held(&view), Some(vec![wallet(1)]));
+    // Wallet 1 left long ago; a later restart must not bring it back.
+    clock.advance(PRODUCER_GRACE + Duration::from_secs(1));
+    restart(&bus, &reader, vec![member(3, Some("main"), Some((0, 0)))]);
+    assert_eq!(held(&view), Some(vec![wallet(2)]));
+    // A restart inside the grace of the previous one keeps what that one held.
+    clock.advance(Duration::from_secs(5));
+    restart(&bus, &reader, vec![member(4, Some("main"), Some((0, 0)))]);
+    assert_eq!(held(&view), Some(vec![wallet(2), wallet(3)]));
+}
+
+#[test]
+fn a_restart_after_the_hold_ended_holds_nobody() {
+    let clock = ManualClock::new();
+    let (reader, bus) = reader_with_clock(clock.clone());
+    let view = reader.population();
+    let mut first = Feed::new(bus.clone(), &reader);
+    first.snapshot(0, vec![member(1, Some("main"), Some((0, 0)))], 10);
+    clock.advance(STALE_WITHIN + UNAVAILABLE_HOLD + Duration::from_secs(1));
+    restart(&bus, &reader, vec![member(2, Some("main"), Some((0, 0)))]);
+    assert!(
+        held(&view).is_none(),
+        "a state that consumers already stopped serving does not come back"
+    );
+    assert_eq!(view.total(), 1);
+}
+
 fn hand_built() -> View {
     let view = View::new("main");
     view.replace(&snapshot(

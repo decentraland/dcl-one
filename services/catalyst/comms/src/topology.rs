@@ -1,237 +1,69 @@
-//! Complete wallet topology for social consumers: Pulse islands (Genesis) united with
-//! World room presence. A wallet is online while either source holds it.
-//! Pulse receipt age is local liveness, not proof of source age: the existing wire has no
-//! source timestamp/incarnation. Deploy one Pulse publisher per node; snapshots replace,
-//! never union publisher state. World presence applies every replica's LiveKit room
-//! events as they arrive; this replica's complete LiveKit reads correct missed ones.
+//! Social's online view: a wallet is online when the population view holds it as a member.
+//!
+//! The population view (`comms::population`) is fed by Pulse's statistics stream and holds
+//! one record per wallet with a live native Pulse session. This module answers "is this
+//! wallet online" from it and nothing else: LiveKit room membership, World or Genesis, no
+//! longer counts, so a participant that is not a Pulse member (a Cast watcher, a voice-only
+//! identity, a bot) is not online. The wallet is the identity, so a wallet that holds several
+//! sessions, or stands in a World, is online once; it is offline once Pulse no longer lists it.
+//!
+//! # When the view is not fresh, and when Pulse restarts
+//!
+//! `ConnectivityStatus` is online, offline or away: it has no "unknown", so social never
+//! says unknown. It holds the last state instead, as the ADR for Pulse as the online
+//! authority records:
+//!
+//! - **Fresh**: the members are served as they are.
+//! - **Stale** (a gap is open, or the last update is at most 30 s old): the last state is
+//!   served.
+//! - **Unavailable** (no update for more than 30 s): the last known state is still served.
+//!   Nobody is flipped to offline and no event is sent, so an outage between this process
+//!   and Pulse does not turn every friend offline and back online. The hold ends after
+//!   [`UNAVAILABLE_HOLD`] (5 minutes) of unavailability, when the state is too old to call
+//!   anyone online: then everyone is offline. When the view recovers, ordinary transitions
+//!   follow. A view that never received anything serves nobody.
+//! - **After a producer replacement** (a Pulse restart) the new snapshot is near-empty but
+//!   fresh while clients reconnect. For [`PRODUCER_GRACE`] (30 s) the wallets that were
+//!   members just before the restart stay online alongside the new members, so a wallet
+//!   that is still reconnecting is not flipped offline. Wallets that are members of the new
+//!   producer appear at once; anyone who has not come back when the grace ends goes offline.
+//!
+//! All of it is a function of one read of the population view and its (injectable) clock.
+//! The former 5 s receipt expiry of island frames is gone with the frames.
+//!
+//! # Known limit: Worlds outside Pulse's parcel grid
+//!
+//! Pulse places members on parcels from -150..163 by -150..158. The Bevy client does not stop
+//! at that edge: out of the grid it still holds its Pulse session, states its realm in a
+//! teleport clamped to the nearest edge parcel, and sends no further positions there. Such
+//! a member counts as online (and in its World's total) but is placed on an edge parcel of
+//! the grid, not on its scene's real parcels. Online status reads membership only, so it is
+//! not affected.
+//!
+//! The island frames of `engine.islands` no longer feed this view; the connector still reads
+//! them for island assignment.
 
-use crate::metrics::declarations;
+pub use crate::population::{PRODUCER_GRACE, UNAVAILABLE_HOLD};
+use crate::population::{STALE_WITHIN, View};
 
 use parking_lot::Mutex;
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::protocol::bus::{
-    BusError, room_events::MAX_PARTICIPANT_SID_BYTES, topology::decode_islands, wallet_token,
-};
-
-pub const TOPOLOGY_RECEIPT_TTL: Duration = Duration::from_secs(5);
-/// A World session no event or complete read confirmed for this long stops counting.
-pub const WORLD_OCCUPANCY_TTL: Duration = crate::presence::PUBLIC_TTL;
-/// How long an event leave is remembered, so a delayed join cannot revive it.
-const WORLD_LEFT_TTL: Duration = Duration::from_secs(300);
-/// Live sessions held at once; joins past it are dropped and counted.
-const MAX_WORLD_LIVE: usize = 200_000;
-/// Remembered leaves; the oldest is forgotten first.
-const MAX_WORLD_LEFT: usize = 200_000;
-
-/// Match the LiveKit participant SID limit enforced by the webhook parser.
-fn valid_world_sid(sid: &str) -> bool {
-    (1..=MAX_PARTICIPANT_SID_BYTES).contains(&sid.len())
-}
-
-/// One live LiveKit participant session (keyed by its sid) in a World room.
-struct LiveSession {
-    wallet: String,
-    /// The last event or complete read that confirmed it.
-    confirmed: Instant,
-    /// When the session was first observed; a read started before then cannot end it.
-    changed: Instant,
-    /// Tells this session's expiry entries from a reused sid's.
-    incarnation: u64,
-}
-
-/// World sessions. A sid joins at most once, so an event leave is final; a session a read
-/// missed or that expired is simply forgotten and comes back when listed or joined again.
-#[derive(Default)]
-struct WorldSessions {
-    live: HashMap<String, LiveSession>,
-    /// Live sessions per wallet; only a 0 <-> 1 move changes the wallet's presence.
-    per_wallet: HashMap<String, u32>,
-    /// Entries are re-armed lazily after confirmation. Entries left by ended
-    /// sessions are cleared at their deadlines or compacted on insertion.
-    expiry: BinaryHeap<Reverse<(Instant, u64, String)>>,
-    left: HashSet<String>,
-    left_order: VecDeque<(Instant, String)>,
-    incarnations: u64,
-}
-
-/// A wallet whose World presence started (`true`) or ended.
-type Transition = (String, bool);
-
-impl WorldSessions {
-    fn add(&mut self, sid: &str, wallet: String, at: Instant, out: &mut Vec<Transition>) {
-        if self.live.len() >= MAX_WORLD_LIVE {
-            declarations::WORLD_PRESENCE_DROPPED
-                .handle(["live_cap"])
-                .increment(1);
-            return;
-        }
-        // Churn can leave future deadlines for ended sessions. Compact when
-        // at least half the entries are stale, with slack for small sets.
-        if self.expiry.len() >= (2 * self.live.len()).max(64) {
-            let live = &self.live;
-            self.expiry.retain(|Reverse((_, incarnation, sid))| {
-                live.get(sid)
-                    .is_some_and(|session| session.incarnation == *incarnation)
-            });
-        }
-        self.incarnations += 1;
-        let incarnation = self.incarnations;
-        self.expiry.push(Reverse((
-            at + WORLD_OCCUPANCY_TTL,
-            incarnation,
-            sid.to_owned(),
-        )));
-        let count = self.per_wallet.entry(wallet.clone()).or_insert(0);
-        *count += 1;
-        if *count == 1 {
-            out.push((wallet.clone(), true));
-        }
-        let session = LiveSession {
-            wallet,
-            confirmed: at,
-            changed: at,
-            incarnation,
-        };
-        self.live.insert(sid.to_owned(), session);
-    }
-
-    fn end(&mut self, sid: &str, out: &mut Vec<Transition>) {
-        let Some(session) = self.live.remove(sid) else {
-            return;
-        };
-        let count = self.per_wallet.get_mut(&session.wallet).expect("counted");
-        *count -= 1;
-        if *count == 0 {
-            self.per_wallet.remove(&session.wallet);
-            out.push((session.wallet, false));
-        }
-    }
-
-    fn remember_left(&mut self, sid: &str, now: Instant) {
-        if !self.left.insert(sid.to_owned()) {
-            return;
-        }
-        self.left_order.push_back((now, sid.to_owned()));
-        while self.left.len() > MAX_WORLD_LEFT {
-            let Some((_, oldest)) = self.left_order.pop_front() else {
-                break;
-            };
-            self.left.remove(&oldest);
-            declarations::WORLD_PRESENCE_DROPPED
-                .handle(["left_cap"])
-                .increment(1);
-        }
-    }
-
-    /// Ends sessions past their TTL and forgets old leaves.
-    fn collect(&mut self, now: Instant, out: &mut Vec<Transition>) {
-        loop {
-            let Some(top) = self.expiry.peek_mut() else {
-                break;
-            };
-            if top.0.0 > now {
-                break;
-            }
-            let Reverse((_, incarnation, sid)) = std::collections::binary_heap::PeekMut::pop(top);
-            let Some(session) = self.live.get(&sid).filter(|s| s.incarnation == incarnation) else {
-                continue;
-            };
-            let until = session.confirmed + WORLD_OCCUPANCY_TTL;
-            if until > now {
-                self.expiry.push(Reverse((until, incarnation, sid)));
-            } else {
-                self.end(&sid, out);
-            }
-        }
-        while self
-            .left_order
-            .front()
-            .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= WORLD_LEFT_TTL)
-            && let Some((_, sid)) = self.left_order.pop_front()
-        {
-            self.left.remove(&sid);
-        }
-    }
-
-    fn apply(
-        &mut self,
-        sid: &str,
-        wallet: String,
-        joined: bool,
-        now: Instant,
-        out: &mut Vec<Transition>,
-    ) {
-        self.collect(now, out);
-        if self.left.contains(sid) {
-            return;
-        }
-        if !joined {
-            self.end(sid, out);
-            self.remember_left(sid, now);
-        } else if !self.live.contains_key(sid) {
-            self.add(sid, wallet, now, out);
-        }
-    }
-
-    /// One read that started at `started` and listed `seen`: confirms and adds what it
-    /// listed; when `complete`, also ends live sessions it missed that no event changed
-    /// after it started.
-    fn observe(
-        &mut self,
-        started: Instant,
-        seen: Vec<(String, String)>,
-        complete: bool,
-        now: Instant,
-        out: &mut Vec<Transition>,
-    ) {
-        self.collect(now, out);
-        let mut listed = HashSet::with_capacity(seen.len());
-        for (sid, wallet) in seen {
-            if self.left.contains(&sid) {
-                continue;
-            }
-            match self.live.get_mut(&sid) {
-                Some(session) => session.confirmed = session.confirmed.max(started),
-                None => self.add(&sid, wallet, started, out),
-            }
-            listed.insert(sid);
-        }
-        if complete {
-            let missed: Vec<String> = self
-                .live
-                .iter()
-                .filter(|(sid, s)| s.changed <= started && !listed.contains(*sid))
-                .map(|(sid, _)| sid.clone())
-                .collect();
-            for sid in missed {
-                self.end(&sid, out);
-            }
-        }
-        self.collect(now, out);
-    }
-
-    fn next_expiry(&self) -> Option<Instant> {
-        self.expiry.peek().map(|Reverse((at, _, _))| *at)
-    }
-}
+/// How long one social operation may take (the deadline social gives a status delivery, and
+/// the age at which the island feed's pending frame expires).
+pub const STATUS_DELIVERY_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct WalletTopology {
-    /// Every wallet either source holds, at snapshot time.
+    /// Every wallet that counts as online, lower-case.
     pub wallets: Arc<BTreeSet<String>>,
-    /// The last Pulse islands receipt.
-    pub received_at: Option<Instant>,
+    /// Counts changes of `wallets`.
     pub generation: u64,
-    islands: Arc<BTreeSet<String>>,
-    islands_expires_at: Option<Instant>,
-    world: Arc<BTreeSet<String>>,
-    world_expires_at: Option<Instant>,
+    expires_at: Option<Instant>,
 }
 
 impl WalletTopology {
@@ -243,219 +75,97 @@ impl WalletTopology {
         generation <= self.generation && self.is_online(wallet) == online
     }
 
-    /// The earliest expiry in this snapshot. A deadline that has passed wakes the worker.
+    /// The next moment `wallets` changes without any update arriving: the end of a
+    /// producer grace, or the end of the unavailable hold. A deadline that has passed wakes
+    /// the worker; a later update moves it later.
     pub fn expires_at(&self) -> Option<Instant> {
-        [self.islands_expires_at, self.world_expires_at]
-            .into_iter()
-            .flatten()
-            .min()
+        self.expires_at
     }
 }
 
-struct State {
+struct Current {
     view: WalletTopology,
-    islands_live: bool,
-    world: WorldSessions,
+    /// The view revision, whether the unavailable hold had ended and whether a producer
+    /// grace was running, which `view.wallets` was built for.
+    built_for: Option<(u64, bool, bool)>,
 }
 
 pub struct Topology {
-    current: Mutex<State>,
-    changed: watch::Sender<u64>,
+    population: Arc<View>,
+    current: Mutex<Current>,
 }
 
 impl Default for Topology {
     fn default() -> Self {
-        Self {
-            current: Mutex::new(State {
-                view: WalletTopology {
-                    wallets: Arc::default(),
-                    received_at: None,
-                    generation: 0,
-                    islands: Arc::default(),
-                    islands_expires_at: None,
-                    world: Arc::default(),
-                    world_expires_at: None,
-                },
-                islands_live: false,
-                world: WorldSessions::default(),
-            }),
-            changed: watch::channel(0).0,
-        }
+        Self::new(Arc::default())
     }
 }
 
 impl Topology {
+    pub fn new(population: Arc<View>) -> Self {
+        Self {
+            population,
+            current: Mutex::new(Current {
+                view: WalletTopology {
+                    wallets: Arc::default(),
+                    generation: 0,
+                    expires_at: None,
+                },
+                built_for: None,
+            }),
+        }
+    }
+
+    /// Wakes when the population's member set changed. Use [`Self::snapshot`] to see the
+    /// wallets; a snapshot also notices the grace and the hold ending, at `expires_at`.
     pub fn changes(&self) -> watch::Receiver<u64> {
-        self.changed.subscribe()
+        self.population.members_changed()
     }
 
-    fn bump(&self, view: &mut WalletTopology) {
-        view.generation += 1;
-        self.changed.send_replace(view.generation);
-    }
-
-    /// Reschedule expiry when a source advances the deadline without changing membership.
-    fn wake_for_earlier_expiry(&self, previous: Option<Instant>, view: &WalletTopology) {
-        if view
-            .expires_at()
-            .is_some_and(|next| previous.is_none_or(|previous| next < previous))
-        {
-            self.changed.send_replace(view.generation);
-        }
-    }
-
-    /// Applies World presence transitions to the World set and, where the islands do
-    /// not already hold the wallet, to the union.
-    fn apply_transitions(&self, state: &mut State, transitions: Vec<Transition>) {
-        let view = &mut state.view;
-        let previous_expiry = view.expires_at();
-        view.world_expires_at = state.world.next_expiry();
-        let mut changed = false;
-        for (wallet, online) in transitions {
-            let world = Arc::make_mut(&mut view.world);
-            if online {
-                world.insert(wallet.clone());
-            } else {
-                world.remove(&wallet);
+    /// Brings the cached wallet set in line with the view. One state of the view answers
+    /// its age, its members and its last producer replacement. The generation moves only
+    /// when the set does.
+    fn refresh(&self, current: &mut Current) {
+        let revision = self.population.members_revision();
+        let population = self.population.read();
+        let age = population.received_age();
+        // Never received: nobody. Received, but silent for the stale window and the hold:
+        // too old to call anyone online.
+        let cut_off = age.is_none_or(|age| age > STALE_WITHIN + UNAVAILABLE_HOLD);
+        let grace = population
+            .replacement()
+            .filter(|(since, _)| *since <= PRODUCER_GRACE && !cut_off);
+        if current.built_for != Some((revision, cut_off, grace.is_some())) {
+            let mut wallets: BTreeSet<String> = BTreeSet::new();
+            if !cut_off {
+                wallets.extend(population.members().map(|member| member.wallet.clone()));
+                if let Some((_, previous)) = grace {
+                    wallets.extend(previous.iter().cloned());
+                }
             }
-            if state.islands_live && view.islands.contains(&wallet) {
-                continue;
+            if *current.view.wallets != wallets {
+                current.view.wallets = Arc::new(wallets);
+                current.view.generation += 1;
             }
-            let wallets = Arc::make_mut(&mut view.wallets);
-            changed |= if online {
-                wallets.insert(wallet)
-            } else {
-                wallets.remove(&wallet)
-            };
+            current.built_for = Some((revision, cut_off, grace.is_some()));
         }
-        declarations::WORLD_PRESENCE_SESSIONS
-            .handle([])
-            .set(crate::casts::usize_f64(state.world.live.len()));
-        declarations::WORLD_PRESENCE_WALLETS
-            .handle([])
-            .set(crate::casts::usize_f64(view.world.len()));
-        if changed {
-            self.bump(view);
-        } else {
-            self.wake_for_earlier_expiry(previous_expiry, view);
-        }
-    }
-
-    /// Expires due World sessions and, when the islands changed or crossed their expiry,
-    /// rebuilds the union; bumps the generation only when the wallet set changed.
-    fn settle(&self, state: &mut State, islands_changed: bool) {
+        // One millisecond past each bound: at exactly the bound the old state still holds.
         let now = Instant::now();
-        if state.view.world_expires_at.is_some_and(|at| at <= now) {
-            let mut transitions = Vec::new();
-            state.world.collect(now, &mut transitions);
-            self.apply_transitions(state, transitions);
-        }
-        let view = &mut state.view;
-        let previous_expiry = view.expires_at();
-        view.islands_expires_at = view
-            .received_at
-            .map(|at| at + TOPOLOGY_RECEIPT_TTL)
-            .filter(|&deadline| deadline > now && !view.islands.is_empty());
-        let islands_live = view.islands_expires_at.is_some();
-        if !islands_changed && islands_live == state.islands_live {
-            return;
-        }
-        state.islands_live = islands_live;
-        let wallets = match (islands_live, view.world.is_empty()) {
-            (false, _) => view.world.clone(),
-            (true, true) => view.islands.clone(),
-            (true, false) => Arc::new(view.islands.union(&view.world).cloned().collect()),
-        };
-        if wallets != view.wallets {
-            view.wallets = wallets;
-            self.bump(view);
-        } else {
-            view.wallets = wallets;
-            self.wake_for_earlier_expiry(previous_expiry, view);
-        }
-    }
-
-    pub fn receive(&self, payload: &[u8]) -> Result<(), BusError> {
-        let received_at = Instant::now();
-        let message = decode_islands(payload)?;
-        let islands = Arc::new(
-            message
-                .data
-                .into_iter()
-                .flat_map(|island| island.peers)
-                .filter_map(|peer| wallet_token(&peer))
-                .collect::<BTreeSet<_>>(),
-        );
-        if received_at.elapsed() >= TOPOLOGY_RECEIPT_TTL {
-            return Ok(());
-        }
-        let mut current = self.current.lock();
-        if current.view.received_at.is_some_and(|at| at > received_at) {
-            return Ok(());
-        }
-        // Expiry is an effective transition even when the next frame repeats the set.
-        self.settle(&mut current, false);
-        current.view.islands = islands;
-        current.view.received_at = Some(received_at);
-        self.settle(&mut current, true);
-        Ok(())
-    }
-
-    /// Applies one LiveKit join or leave of participant session `sid` in a World room.
-    /// Duplicates are no-ops, and a leave stays final if its join arrives later.
-    pub fn apply_world_event(&self, sid: &str, identity: &str, joined: bool) {
-        if !valid_world_sid(sid) {
-            return;
-        }
-        let Some(wallet) = wallet_token(identity) else {
-            return;
-        };
-        let mut current = self.current.lock();
-        let mut transitions = Vec::new();
-        current
-            .world
-            .apply(sid, wallet, joined, Instant::now(), &mut transitions);
-        self.apply_transitions(&mut current, transitions);
-    }
-
-    /// One read of World rooms, started at `started`, listing each participant as
-    /// `(sid, identity)`. It confirms and adds what it listed (never what an event left).
-    /// A `complete` read of every World room also ends the live sessions it missed,
-    /// unless an event changed them after it started.
-    pub fn observe_world<'a>(
-        &self,
-        started: Instant,
-        participants: impl IntoIterator<Item = (&'a str, &'a str)>,
-        complete: bool,
-    ) {
-        let seen = participants
+        let hold_ends = age
+            .filter(|_| !cut_off)
+            .map(|age| (STALE_WITHIN + UNAVAILABLE_HOLD).saturating_sub(age));
+        let grace_ends = grace.map(|(since, _)| PRODUCER_GRACE.saturating_sub(since));
+        current.view.expires_at = hold_ends
             .into_iter()
-            .filter(|(sid, _)| valid_world_sid(sid))
-            .filter_map(|(sid, identity)| Some((sid.to_owned(), wallet_token(identity)?)))
-            .collect();
-        let mut current = self.current.lock();
-        let mut transitions = Vec::new();
-        current
-            .world
-            .observe(started, seen, complete, Instant::now(), &mut transitions);
-        self.apply_transitions(&mut current, transitions);
-    }
-
-    /// Tests: `wallets` online for the test's length, with no receipt to expire on a
-    /// slow run. A later frame older than this hold is ignored, as any stale frame is.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn hold_for_tests<'a>(&self, wallets: impl IntoIterator<Item = &'a str>) {
-        let mut current = self.current.lock();
-        current.view.islands = Arc::new(wallets.into_iter().filter_map(wallet_token).collect());
-        current.view.received_at = Some(Instant::now() + Duration::from_secs(24 * 60 * 60));
-        self.settle(&mut current, true);
-        let view = &mut current.view;
-        self.bump(view);
+            .chain(grace_ends)
+            .min()
+            .filter(|_| !current.view.wallets.is_empty())
+            .map(|left| now + left + Duration::from_millis(1));
     }
 
     pub fn snapshot(&self) -> WalletTopology {
         let mut current = self.current.lock();
-        self.settle(&mut current, false);
+        self.refresh(&mut current);
         current.view.clone()
     }
 
@@ -469,7 +179,7 @@ impl Topology {
         deliver: impl FnOnce(),
     ) -> bool {
         let mut current = self.current.lock();
-        self.settle(&mut current, false);
+        self.refresh(&mut current);
         if !current.view.status_is_current(generation, wallet, online) {
             return false;
         }
@@ -481,421 +191,57 @@ impl Topology {
     /// Compare its generation and current status again at queue consumption.
     pub fn queued_status_is_current(&self, generation: u64, wallet: &str, online: bool) -> bool {
         let mut current = self.current.lock();
-        self.settle(&mut current, false);
+        self.refresh(&mut current);
         current.view.status_is_current(generation, wallet, online)
+    }
+
+    /// Tests: a topology over its own view whose clock is tokio's, so a test that pauses and
+    /// advances tokio time ages the view with it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on_tokio_clock_for_tests() -> Self {
+        struct TokioClock;
+        impl crate::population::Clock for TokioClock {
+            fn now(&self) -> std::time::Instant {
+                tokio::time::Instant::now().into_std()
+            }
+        }
+        Self::new(Arc::new(View::with_clock(
+            crate::world_identity::GENESIS_CITY_REALM,
+            Arc::new(TokioClock),
+        )))
+    }
+
+    /// Tests: Pulse restarted and its new producer's first snapshot holds exactly `wallets`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replace_producer_for_tests<'a>(&self, wallets: impl IntoIterator<Item = &'a str>) {
+        self.population.producer_replaced();
+        self.set_members_for_tests(wallets);
+    }
+
+    /// Tests: exactly `wallets` are the population's members now, as one complete Pulse
+    /// snapshot would make them. Wallets that are not valid addresses are dropped.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_members_for_tests<'a>(&self, wallets: impl IntoIterator<Item = &'a str>) {
+        use crate::protocol::bus::statistics::{Member, Snapshot};
+        let members = wallets
+            .into_iter()
+            .filter_map(crate::protocol::bus::wallet_token)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|wallet| Member {
+                wallet,
+                realm: Some("main".into()),
+                position: [0.0; 3],
+                parcel: None,
+                updated_ms: 0,
+            })
+            .collect();
+        self.population.replace(&Snapshot {
+            members,
+            ..Snapshot::default()
+        });
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::protocol::pulse::decentraland::kernel::comms::v3::{
-        IslandData, IslandStatusMessage,
-    };
-    use prost::Message;
-    fn frame(peers: &[&str]) -> Vec<u8> {
-        IslandStatusMessage {
-            data: vec![IslandData {
-                peers: peers.iter().map(|s| s.to_string()).collect(),
-                ..Default::default()
-            }],
-        }
-        .encode_to_vec()
-    }
-    const A: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    #[tokio::test]
-    async fn initial_friend_remains_eligible_when_unrelated_topology_changes_during_profile_wait() {
-        let state = Arc::new(Topology::default());
-        state.receive(&frame(&[A])).unwrap();
-        let initial = state.snapshot();
-        let (resume, pending_profile) = tokio::sync::oneshot::channel();
-        let reader = state.clone();
-        let pending = tokio::spawn(async move {
-            pending_profile.await.unwrap();
-            reader.queued_status_is_current(initial.generation, A, true)
-        });
-        state
-            .receive(&frame(&[A, "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]))
-            .unwrap();
-        resume.send(()).unwrap();
-        assert!(
-            pending.await.unwrap(),
-            "unrelated wallet changes cannot discard stable initial ONLINE"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn complete_replacement_invalid_retention_and_quiet_expiry() {
-        let state = Topology::default();
-        state
-            .receive(&frame(&[A, &A.to_uppercase(), "not-a-wallet"]))
-            .unwrap();
-        let first = state.snapshot();
-        assert_eq!(first.wallets.len(), 1);
-        assert!(first.is_online(A));
-        state.receive(&frame(&[A])).unwrap();
-        assert_eq!(state.snapshot().generation, first.generation);
-        let receipt = state.snapshot().received_at;
-        assert!(state.receive(&[0xff]).is_err());
-        assert!(
-            state
-                .receive(&vec![
-                    0;
-                    crate::protocol::bus::topology::MAX_ISLANDS_BYTES + 1
-                ])
-                .is_err()
-        );
-        assert_eq!(state.snapshot().received_at, receipt);
-        tokio::time::advance(TOPOLOGY_RECEIPT_TTL).await;
-        assert!(!state.snapshot().is_online(A));
-        assert!(state.receive(&[0xff]).is_err());
-        assert!(
-            !state.snapshot().is_online(A),
-            "invalid data cannot revive an expired receipt"
-        );
-        assert!(!state.deliver_if_current(first.generation, A, true, || panic!("stale delivery")));
-        state.receive(&frame(&[A])).unwrap();
-        assert!(state.snapshot().is_online(A));
-        let online_generation = state.snapshot().generation;
-        state
-            .receive(&frame(&["0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]))
-            .unwrap();
-        assert!(
-            !state.snapshot().is_online(A),
-            "valid nonempty omission clears immediately"
-        );
-        assert!(!state.queued_status_is_current(online_generation, A, true));
-        state.receive(&[]).unwrap();
-        assert!(state.snapshot().wallets.is_empty());
-        assert!(state.snapshot().received_at.is_some());
-    }
-
-    const B: &str = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-    #[tokio::test(start_paused = true)]
-    async fn a_held_snapshot_keeps_the_same_pulse_membership_after_expiry() {
-        let state = Topology::default();
-        state.receive(&frame(&[A])).unwrap();
-        state.apply_world_event("PA_world", B, true);
-        let held = state.snapshot();
-        tokio::time::advance(TOPOLOGY_RECEIPT_TTL).await;
-        assert!(held.wallets.contains(A));
-        assert!(held.is_online(A));
-        let current = state.snapshot();
-        assert!(!current.is_online(A));
-        assert!(current.is_online(B));
-        assert!(!state.queued_status_is_current(held.generation, A, true));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_snapshot_deadline_still_wakes_the_worker_after_it_passes() {
-        let state = Topology::default();
-        state.apply_world_event("PA_world", A, true);
-        let deadline = Instant::now() + WORLD_OCCUPANCY_TTL;
-        tokio::time::advance(WORLD_OCCUPANCY_TTL - Duration::from_millis(1)).await;
-        let held = state.snapshot();
-        tokio::time::advance(Duration::from_millis(1)).await;
-        assert!(held.is_online(A));
-        assert_eq!(held.expires_at(), Some(deadline));
-        let current = state.snapshot();
-        assert!(!current.is_online(A));
-        assert_eq!(current.expires_at(), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_duplicate_join_does_not_supersede_a_complete_read() {
-        let state = Topology::default();
-        state.apply_world_event("PA_old", A, true);
-        tokio::time::advance(Duration::from_millis(1)).await;
-        let started = Instant::now();
-        tokio::time::advance(Duration::from_millis(1)).await;
-        state.apply_world_event("PA_old", A, true);
-        state.apply_world_event("PA_new", B, true);
-
-        state.observe_world(started, [], true);
-
-        let current = state.snapshot();
-        assert!(
-            !current.is_online(A),
-            "the duplicate did not change the session"
-        );
-        assert!(
-            current.is_online(B),
-            "the first join is newer than the read"
-        );
-    }
-
-    fn online(state: &Topology, wallet: &str) -> bool {
-        state.snapshot().is_online(wallet)
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn publication_uses_the_wallet_status_after_unrelated_changes() {
-        let state = Topology::default();
-        state.apply_world_event("PA_actor", A, true);
-        let generation = state.snapshot().generation;
-        state.apply_world_event("PA_other", B, true);
-        let current = state.snapshot().generation;
-        assert!(current > generation);
-
-        let mut delivered = false;
-        assert!(state.deliver_if_current(generation, A, true, || delivered = true));
-        assert!(delivered);
-        assert!(!state.deliver_if_current(current + 1, A, true, || panic!("future delivery")));
-
-        state.apply_world_event("PA_actor", A, false);
-        assert!(!state.deliver_if_current(generation, A, true, || panic!("stale delivery")));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn world_events_and_reads_limit_the_sid_length() {
-        let state = Topology::default();
-        let event_sid = format!("PA_{}", "a".repeat(125));
-        let read_sid = format!("PA_{}", "b".repeat(125));
-        let oversized_sid = format!("{event_sid}a");
-
-        state.apply_world_event(&oversized_sid, A, true);
-        assert!(!online(&state, A));
-        state.observe_world(Instant::now(), [(oversized_sid.as_str(), B)], false);
-        assert!(!online(&state, B));
-        state.apply_world_event(&oversized_sid, A, false);
-        assert!(state.current.lock().world.left.is_empty());
-
-        state.apply_world_event(&event_sid, A, true);
-        state.observe_world(Instant::now(), [(read_sid.as_str(), B)], false);
-        assert!(online(&state, A));
-        assert!(online(&state, B));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn world_expiry_entries_stay_bounded_during_join_and_leave_churn() {
-        let state = Topology::default();
-        state.apply_world_event("PA_stable", A, true);
-        for number in 0..256 {
-            let sid = format!("PA_{number}");
-            state.apply_world_event(&sid, B, true);
-            state.apply_world_event(&sid, B, false);
-        }
-        assert!(state.current.lock().world.expiry.len() <= 64);
-        assert!(online(&state, A));
-        tokio::time::advance(WORLD_OCCUPANCY_TTL).await;
-        assert!(!online(&state, A));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn wallet_in_an_island_and_a_world_is_online_once_until_it_is_in_neither() {
-        let state = Topology::default();
-        state.receive(&frame(&[A])).unwrap();
-        state.apply_world_event("PA_a", A, true);
-        state.apply_world_event("PA_b", B, true);
-        let both = state.snapshot();
-        assert_eq!(both.wallets.iter().collect::<Vec<_>>(), [A, B]);
-        state.apply_world_event("PA_a", A, false);
-        assert!(online(&state, A));
-        assert_eq!(
-            state.snapshot().generation,
-            both.generation,
-            "leaving the World while still in an island is no transition"
-        );
-        state.apply_world_event("PA_a2", A, true);
-        state.receive(&frame(&[])).unwrap();
-        assert!(online(&state, A), "still inside the World");
-        assert_eq!(state.snapshot().generation, both.generation);
-        state.apply_world_event("PA_a2", A, false);
-        assert!(!online(&state, A));
-        assert!(state.snapshot().generation > both.generation);
-        assert!(!state.queued_status_is_current(both.generation, A, true));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn duplicates_change_nothing_and_a_late_join_never_revives_a_left_session() {
-        let state = Topology::default();
-        state.apply_world_event("PA_1", &A.to_uppercase().replace("0X", "0x"), true);
-        let joined = state.snapshot().generation;
-        state.apply_world_event("PA_1", A, true);
-        assert_eq!(state.snapshot().generation, joined, "a duplicate join");
-        state.apply_world_event("PA_1", A, false);
-        state.apply_world_event("PA_1", A, false);
-        state.apply_world_event("PA_1", A, true);
-        assert!(!online(&state, A), "a redelivered join after the leave");
-        // The leave arrives before its join.
-        state.apply_world_event("PA_2", B, false);
-        state.apply_world_event("PA_2", B, true);
-        assert!(!online(&state, B));
-        state.apply_world_event("PA_3", "authoritative-server", true);
-        state.apply_world_event("PA_4", "stream:room:1", true);
-        state.apply_world_event("", B, true);
-        assert!(state.snapshot().wallets.is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_wallet_in_several_world_rooms_is_online_until_its_last_leave() {
-        let state = Topology::default();
-        state.apply_world_event("PA_lobby", A, true);
-        state.apply_world_event("PA_scene", A, true);
-        state.apply_world_event("PA_lobby", A, false);
-        assert!(online(&state, A));
-        state.apply_world_event("PA_scene", A, false);
-        assert!(!online(&state, A));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_complete_read_corrects_drift_but_loses_to_newer_events() {
-        let state = Topology::default();
-        state.apply_world_event("PA_missed_leave", A, true);
-        let started = Instant::now();
-        tokio::time::advance(Duration::from_millis(10)).await;
-        // Events applied while the read was in flight.
-        state.apply_world_event("PA_new", B, true);
-        state.apply_world_event("PA_restarted", A, false);
-        state.observe_world(
-            started,
-            [
-                ("PA_restarted", A),
-                ("PA_unseen", "0xcccccccccccccccccccccccccccccccccccccccc"),
-            ],
-            true,
-        );
-        let view = state.snapshot();
-        assert!(
-            !view.is_online(A),
-            "the missed leave ends; the newer leave stays"
-        );
-        assert!(view.is_online(B), "a join newer than the read stays");
-        assert!(view.is_online("0xcccccccccccccccccccccccccccccccccccccccc"));
-        // A later read without B, started after B's join, ends it.
-        tokio::time::advance(Duration::from_millis(10)).await;
-        state.observe_world(Instant::now(), [], true);
-        assert!(!online(&state, B));
-        assert!(state.snapshot().wallets.is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_unconfirmed_session_expires_while_reads_keep_failing() {
-        let state = Topology::default();
-        state.apply_world_event("PA_1", A, true);
-        tokio::time::advance(WORLD_OCCUPANCY_TTL / 2).await;
-        state.apply_world_event("PA_2", B, true);
-        assert_eq!(
-            state.snapshot().expires_at(),
-            Some(Instant::now() + WORLD_OCCUPANCY_TTL / 2)
-        );
-        // A quiet Pulse never drops World-only wallets.
-        state.receive(&frame(&[])).unwrap();
-        tokio::time::advance(TOPOLOGY_RECEIPT_TTL * 2).await;
-        assert!(online(&state, A));
-        tokio::time::advance(WORLD_OCCUPANCY_TTL / 2).await;
-        assert!(!online(&state, A), "no read confirmed it for the whole TTL");
-        assert!(online(&state, B), "B's own TTL has not passed");
-        // A read that lists it confirms it again.
-        state.observe_world(Instant::now(), [("PA_2", B)], true);
-        tokio::time::advance(WORLD_OCCUPANCY_TTL / 2 + Duration::from_secs(1)).await;
-        assert!(online(&state, B));
-    }
-
-    #[tokio::test]
-    async fn a_world_change_wakes_listeners() {
-        let state = Topology::default();
-        let mut changes = state.changes();
-        state.apply_world_event("PA_1", A, true);
-        assert!(changes.has_changed().unwrap());
-        changes.mark_unchanged();
-        state.observe_world(Instant::now(), [("PA_1", A)], true);
-        assert!(!changes.has_changed().unwrap(), "same set, no transition");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_earlier_pulse_expiry_wakes_the_worker_without_a_wallet_change() {
-        let state = Topology::default();
-        state.apply_world_event("PA_world", A, true);
-        let initial = state.snapshot();
-        let mut changes = state.changes();
-
-        state.receive(&frame(&[A])).unwrap();
-        state.apply_world_event("PA_world", A, false);
-
-        let handoff = state.snapshot();
-        assert!(handoff.is_online(A));
-        assert_eq!(handoff.generation, initial.generation);
-        assert!(
-            changes.has_changed().unwrap(),
-            "the worker needs an earlier timer"
-        );
-        assert!(handoff.expires_at() < initial.expires_at());
-        changes.mark_unchanged();
-        tokio::time::sleep_until(handoff.expires_at().unwrap()).await;
-        let expired = state.snapshot();
-        assert!(!expired.is_online(A));
-        assert!(expired.generation > handoff.generation);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_session_a_read_missed_comes_back_when_a_later_read_lists_it() {
-        let state = Topology::default();
-        state.apply_world_event("PA_1", A, true);
-        tokio::time::advance(Duration::from_millis(10)).await;
-        state.observe_world(Instant::now(), [], true);
-        assert!(!online(&state, A), "the read missed it");
-        tokio::time::advance(Duration::from_millis(10)).await;
-        state.observe_world(Instant::now(), [("PA_1", A)], true);
-        assert!(online(&state, A), "only an event leave is final");
-        state.apply_world_event("PA_1", A, false);
-        tokio::time::advance(Duration::from_millis(10)).await;
-        state.observe_world(Instant::now(), [("PA_1", A)], true);
-        assert!(!online(&state, A));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_join_refreshing_an_expired_session_brings_it_back() {
-        let state = Topology::default();
-        state.apply_world_event("PA_1", A, true);
-        tokio::time::advance(WORLD_OCCUPANCY_TTL).await;
-        state.apply_world_event("PA_1", A, true);
-        assert!(online(&state, A));
-        tokio::time::advance(WORLD_OCCUPANCY_TTL - Duration::from_secs(1)).await;
-        assert!(online(&state, A), "the refresh restarted its TTL");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_partial_read_confirms_what_it_listed_and_ends_nothing() {
-        let state = Topology::default();
-        state.apply_world_event("PA_a", A, true);
-        state.apply_world_event("PA_b", B, true);
-        tokio::time::advance(WORLD_OCCUPANCY_TTL / 2).await;
-        state.observe_world(Instant::now(), [("PA_a", A)], false);
-        assert!(online(&state, B), "a partial read ends nothing");
-        tokio::time::advance(WORLD_OCCUPANCY_TTL / 2).await;
-        assert!(online(&state, A), "confirmed by the partial read");
-        assert!(!online(&state, B), "nothing confirmed it");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn only_the_first_live_session_and_the_last_leave_move_the_published_set() {
-        let state = Topology::default();
-        state.apply_world_event("PA_1", A, true);
-        let first = state.snapshot();
-        state.apply_world_event("PA_2", A, true);
-        state.apply_world_event("PA_1", A, false);
-        assert!(Arc::ptr_eq(&state.snapshot().wallets, &first.wallets));
-        assert_eq!(state.snapshot().generation, first.generation);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_world_transition_updates_unshared_sets_in_place() {
-        let state = Topology::default();
-        state.apply_world_event("PA_1", A, true);
-        state.apply_world_event("PA_2", B, true);
-        let held = state.snapshot();
-        let (wallets, world) = (Arc::as_ptr(&held.wallets), Arc::as_ptr(&held.world));
-        drop(held);
-        state.apply_world_event("PA_2", B, false);
-        let after = state.snapshot();
-        assert_eq!(
-            Arc::as_ptr(&after.wallets),
-            wallets,
-            "no copy once no snapshot is held"
-        );
-        assert_eq!(Arc::as_ptr(&after.world), world);
-        assert!(!after.is_online(B));
-    }
-}
+mod tests;

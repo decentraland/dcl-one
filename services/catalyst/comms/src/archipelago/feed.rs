@@ -1,7 +1,6 @@
 //! The connector's side of the island feed. Over `serve`'s one NATS link, the gatekeeper's
 //! (`gatekeeper::bus`, core NATS, no JetStream or durable consumer acknowledgement), inbound
-//! carries the independent social topology and validates discovery messages
-//! ([`dispatch`]) and outbound its realm owners' control positions ([`Outbox`]).
+//! validates the island and discovery messages ([`dispatch`]) and outbound its realm owners' control positions ([`Outbox`]).
 //!
 //! The island subscriber lives in the same process, so the rest is calls: it hands each minted
 //! assignment to the sockets ([`IslandSockets`], [`route_island`]), and the connector announces
@@ -104,10 +103,10 @@ pub enum Routed {
     Ignored,
 }
 
-/// Social topology and delivery counters; statistical population lives in Pulse.
+/// Social online status and delivery counters; the population lives in Pulse.
 #[derive(Default)]
 pub struct FeedCache {
-    /// Shared complete-wallet view; fed by this existing subscription on every replica.
+    /// Who is online, answered from the population view (`comms::population`).
     pub topology: Arc<crate::topology::Topology>,
     delivered: AtomicU64,
     no_session_socket: AtomicU64,
@@ -125,6 +124,14 @@ pub struct FeedCache {
 }
 
 impl FeedCache {
+    /// A cache whose online status reads `population`.
+    pub fn new(population: Arc<crate::population::View>) -> Self {
+        Self {
+            topology: Arc::new(crate::topology::Topology::new(population)),
+            ..Self::default()
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn restoration_complete(&self) -> bool {
         self.restoration_complete.load(Ordering::Acquire)
@@ -200,12 +207,7 @@ impl FeedCache {
 /// payload costs its own message and nothing else.
 pub fn dispatch(state: &AppState, subject: &str, data: &[u8]) -> Routed {
     match subject {
-        ISLANDS_SUBJECT => match state
-            .feed
-            .topology
-            .receive(data)
-            .and_then(|_| decode_islands_report(data))
-        {
+        ISLANDS_SUBJECT => match decode_islands_report(data) {
             Ok(_) => Routed::Topology,
             Err(e) => undecodable(state, subject, &e),
         },
@@ -693,9 +695,9 @@ mod tests {
     }
 
     /// On the gatekeeper's link readers and lazy registration observe statistics separately;
-    /// topology remains unqueued and carries no session announcements.
+    /// the island feed remains unqueued and carries no session announcements.
     #[tokio::test]
-    async fn the_connector_uses_one_bus_for_statistics_and_social_topology() {
+    async fn the_connector_uses_one_bus_for_statistics_and_the_island_feed() {
         let bus = Arc::new(Recorded::default());
         let _state = state_over(Settings::for_tests(), bus.clone()).await;
         assert_eq!(
@@ -716,7 +718,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn social_replica_uses_existing_unqueued_subscription_independently_of_primary_mounts() {
+    async fn social_online_status_follows_the_statistics_stream_not_the_island_frames() {
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         use crate::protocol::pulse::decentraland::kernel::comms::v3::{
             IslandData, IslandStatusMessage,
         };
@@ -737,8 +740,8 @@ mod tests {
         .encode_to_vec();
         bus.bus.inject(ISLANDS_SUBJECT, &bytes);
         assert!(
-            state.feed.topology.snapshot().is_online(WALLET),
-            "centerless membership is still social truth"
+            !state.feed.topology.snapshot().is_online(WALLET),
+            "an island frame is no longer a source of online status"
         );
         assert_eq!(
             bus.subscribed
@@ -748,13 +751,24 @@ mod tests {
                 .count(),
             1
         );
-        tokio::time::advance(crate::topology::TOPOLOGY_RECEIPT_TTL).await;
-        // Healthy discovery cannot renew stopped topology.
-        bus.bus.inject(
-            DISCOVERY_SUBJECT,
-            &crate::protocol::bus::topology::encode_discovery("pulse", "pin", 1, 1),
+        let snapshot = Snapshot {
+            members: vec![Member {
+                wallet: WALLET.into(),
+                realm: Some("main".into()),
+                position: [0.0; 3],
+                parcel: None,
+                updated_ms: 1,
+            }],
+            taken_at_ms: 1,
+            ..Snapshot::default()
+        };
+        for frame in frames(&snapshot, uuid::Uuid::new_v4(), 1, 64 * 1024).unwrap() {
+            bus.bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
+        assert!(
+            state.feed.topology.snapshot().is_online(WALLET),
+            "a Pulse member is online"
         );
-        assert!(!state.feed.topology.snapshot().is_online(WALLET));
     }
 
     const WALLET: &str = "0x000000000000000000000000000000000000000a";

@@ -932,7 +932,7 @@ async fn drain<S: FeedSink + Sync>(shared: &Arc<Shared>, options: &NatsFeedOptio
                 shared.statistics.lock().discovery(payload.clone());
                 shared.statistics_pending.notify_one();
                 let error = match tokio::time::timeout(
-                    crate::topology::TOPOLOGY_RECEIPT_TTL, sink.send(DISCOVERY_SUBJECT.to_string(), payload)
+                    crate::topology::STATUS_DELIVERY_DEADLINE, sink.send(DISCOVERY_SUBJECT.to_string(), payload)
                 ).await {
                     Ok(error) => error,
                     Err(_) => { crate::pulse::metrics::nats_publish_failed(); return; }

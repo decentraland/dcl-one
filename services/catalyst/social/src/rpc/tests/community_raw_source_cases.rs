@@ -510,13 +510,15 @@ async fn raw_start_preserves_source_metadata_and_online_audience_in_native_inbox
         Arc::new(FakeVoiceRooms::new(pool.clone())),
     );
     ctx.set_communities(state.clone());
-    ctx.topology()
-        .receive(&pulse_frame(vec![
+    ctx.topology().set_members_for_tests(
+        pulse_members(vec![
             caller.into(),
             member.into(),
             "0x5555555555555555555555555555555555555555".into(),
-        ]))
-        .unwrap();
+        ])
+        .iter()
+        .map(String::as_str),
+    );
     ops::start_community_voice_chat(&ctx, caller, raw, false)
         .await
         .unwrap();

@@ -247,24 +247,6 @@ pub(crate) const PRESENCE_REHOMED_ROOMS: CounterFamily<1> = CounterFamily::new(
     Some(Unit::Count),
     &["result"],
 );
-pub(crate) const WORLD_PRESENCE_DROPPED: CounterFamily<1> = CounterFamily::new(
-    "comms_world_presence_dropped_total",
-    "World presence updates discarded at a capacity limit.",
-    Some(Unit::Count),
-    &["reason"],
-);
-pub(crate) const WORLD_PRESENCE_SESSIONS: GaugeFamily<0> = GaugeFamily::new(
-    "comms_world_presence_sessions",
-    "Live world presence sessions in the local topology.",
-    None,
-    &[],
-);
-pub(crate) const WORLD_PRESENCE_WALLETS: GaugeFamily<0> = GaugeFamily::new(
-    "comms_world_presence_wallets",
-    "Distinct wallets present in the world topology view.",
-    None,
-    &[],
-);
 pub(crate) const POPULATION_STATE: GaugeFamily<1> = GaugeFamily::new(
     "comms_population_state",
     "Currency of the population view: 1 for the state it is in (fresh, stale, unavailable), 0 for the others.",
@@ -405,9 +387,6 @@ pub const FAMILIES: &[Descriptor] = &[
     PRESENCE_REFUSED_ROOMS.descriptor,
     PRESENCE_RECOVERY_PASSES.descriptor,
     PRESENCE_REHOMED_ROOMS.descriptor,
-    WORLD_PRESENCE_DROPPED.descriptor,
-    WORLD_PRESENCE_SESSIONS.descriptor,
-    WORLD_PRESENCE_WALLETS.descriptor,
     ISLAND_CLEANUP_UNCERTAIN.descriptor,
     POPULATION_STATE.descriptor,
     POPULATION_AGE_SECONDS.descriptor,

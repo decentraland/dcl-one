@@ -357,16 +357,10 @@ pub struct Presence {
     admission_flight: tokio::sync::Semaphore,
     waiters: tokio::sync::Semaphore,
     dirty: tokio::sync::Notify,
-    // Social's online view: World room events and every read's World participants.
-    topology: std::sync::OnceLock<Arc<crate::topology::Topology>>,
-    // The World participants the background read in flight has listed so far.
-    partial: Mutex<Option<PartialRead>>,
     // Listed rooms the last background read found no node answering for.
     unanswered: Mutex<Vec<crate::shared::livekit::OccupancyRoom>>,
 }
 
-/// A read's start and the `(sid, identity)` World participants it has listed.
-type PartialRead = (Instant, Vec<(String, String)>);
 impl Default for Presence {
     fn default() -> Self {
         Self {
@@ -376,8 +370,6 @@ impl Default for Presence {
             admission_flight: tokio::sync::Semaphore::new(1),
             waiters: tokio::sync::Semaphore::new(64),
             dirty: tokio::sync::Notify::new(),
-            topology: std::sync::OnceLock::new(),
-            partial: Mutex::new(None),
             unanswered: Mutex::new(Vec::new()),
         }
     }
@@ -409,47 +401,18 @@ impl Presence {
         self.dirty.notify_one();
     }
 
-    /// Feeds World room events and every complete observation's World participants
-    /// to `topology` (once).
-    pub fn attach_topology(&self, topology: Arc<crate::topology::Topology>) {
-        if self.topology.set(topology).is_ok() {
-            let complete = self.complete();
-            if let Some(observed) = &complete.observed {
-                self.observe_world(&complete.rooms, observed.mono, true);
-            }
-        }
-    }
-
-    /// One verified World join or leave, from this replica's webhook or another's.
-    /// Genesis presence comes from Pulse islands, so other rooms are ignored.
+    /// One verified join or leave, from this replica's webhook or another's. The event
+    /// invalidates the room's occupancy read; it says nothing about who is online, which
+    /// only the population view answers.
     pub fn apply_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent) {
-        use crate::protocol::bus::room_events::{RoomEventKind, RoomType};
-        let joined = match RoomEventKind::try_from(event.kind) {
-            Ok(RoomEventKind::Joined) => true,
-            Ok(RoomEventKind::Left) => false,
-            _ => return,
-        };
-        self.invalidate_room(&event.room);
-        let Some(topology) = self.topology.get() else {
+        use crate::protocol::bus::room_events::RoomEventKind;
+        if !matches!(
+            RoomEventKind::try_from(event.kind),
+            Ok(RoomEventKind::Joined | RoomEventKind::Left)
+        ) {
             return;
-        };
-        if event.room_type == RoomType::World as i32 && counts_as_player(&event.identity) {
-            topology.apply_world_event(&event.participant_sid, &event.identity, joined);
         }
-    }
-
-    /// A complete read of every World room that started at `started`.
-    fn observe_world(&self, rooms: &[RecoveredRoom], started: Instant, complete: bool) {
-        let Some(topology) = self.topology.get() else {
-            return;
-        };
-        let participants = rooms
-            .iter()
-            .filter(|r| r.is_world && !r.legacy)
-            .flat_map(|r| &r.participants)
-            .filter(|p| counts_as_player(&p.identity))
-            .map(|p| (p.sid.as_str(), p.identity.as_str()));
-        topology.observe_world(started, participants, complete);
+        self.invalidate_room(&event.room);
     }
 
     fn complete(&self) -> Arc<Complete> {
@@ -690,9 +653,6 @@ impl Presence {
         view.started = Some(observed.mono);
         view.observed = Some(observed);
         state.generations.entry(room.into()).or_insert(0);
-        let complete = state.complete.clone();
-        drop(state);
-        self.observe_world(&complete.rooms, Instant::now(), true);
     }
     #[cfg(test)]
     pub(crate) fn peer_joined_with_grant(
@@ -723,11 +683,6 @@ impl Presence {
             if r.name == room {
                 r.participants.retain(|p| p.identity != identity);
             }
-        }
-        let complete = state.complete.clone();
-        drop(state);
-        if complete.observed.is_some() {
-            self.observe_world(&complete.rooms, Instant::now(), true);
         }
     }
 }
