@@ -3519,6 +3519,15 @@ impl ServerConfiguration {
             .as_ref()
             .is_some_and(|urns| !urns.is_empty())
     }
+
+    /// The parcels of a project being developed (see [`CurrentRealm::is_local`]).
+    pub fn local_parcels(&self) -> impl Iterator<Item = IVec2> + '_ {
+        self.local_scene_parcels
+            .iter()
+            .flatten()
+            .filter_map(|parcel| IVec2Arg::from_str(parcel).ok())
+            .map(|IVec2Arg(parcel)| parcel)
+    }
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
