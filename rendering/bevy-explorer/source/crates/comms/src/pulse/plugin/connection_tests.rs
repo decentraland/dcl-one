@@ -2486,3 +2486,45 @@ fn silence_probes_go_ten_a_second() {
     assert_eq!(all.len(), 15);
     assert!(send_at(&mut harness, 10.0).is_empty());
 }
+
+/// The player's movement goes to the server in the frame it was taken in: the frame
+/// `broadcast_position` sends at the end of a frame is drained in that frame, not the next.
+#[test]
+fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
+    let mut app = crate::broadcast_position::tests::app_moving_the_player();
+    let (sink, _updates) = mpsc::channel(64);
+    let (sender, outbox) = mpsc::channel(8);
+    let routing = app
+        .world_mut()
+        .spawn((
+            Transport {
+                transport_type: TransportType::Pulse,
+                sender,
+                control: None,
+                context: Entity::PLACEHOLDER,
+            },
+            PulseOutbox(outbox),
+            PulseSink(sink.clone()),
+        ))
+        .id();
+    let (mut session, mut driver) = session_with_link(PulseRole::Player(PlayerRole {
+        context: Entity::PLACEHOLDER,
+        sink,
+        routing_transport: Some(routing),
+        routing_realm: Some(HOME.to_owned()),
+        replay_pending: false,
+    }));
+    session.state = Connection::Established;
+    app.insert_resource(session);
+    // The drain in `Update`, as the plugin runs it.
+    app.add_systems(Update, drain_pulse_outbox);
+    drain_after_broadcast(&mut app);
+
+    for frame in 1..=5 {
+        app.update();
+        let inputs = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+            .filter(|sent| sent.kind == FrameKind::Input)
+            .count();
+        assert_eq!(inputs, 1, "frame {frame}");
+    }
+}

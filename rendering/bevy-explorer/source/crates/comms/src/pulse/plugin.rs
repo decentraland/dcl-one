@@ -55,6 +55,7 @@ use super::transport::{
     PulseTransportConfig,
 };
 use super::{LocalEmote, PulseCtx, PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
+use crate::broadcast_position::broadcast_position;
 use crate::global_crdt::{
     process_transport_updates, CrdtContexts, GlobalCrdtState, NetworkUpdate, PlayerMessage,
     PlayerUpdate, SceneRealms,
@@ -676,6 +677,7 @@ impl Plugin for PulsePlugin {
                 // the new realm is never the one that sweep despawns.
                 .after(crate::process_realm_change),
         );
+        drain_after_broadcast(app);
         // After the pump, so a probe sees what came in this frame. The playback that raises the
         // probes runs before it.
         app.add_systems(
@@ -963,6 +965,13 @@ fn follow_realm(
         session.state = Connection::Down { respawn_at: 0.0 };
         session.policy.reset();
     }
+}
+
+/// Drains the outbox again after [`broadcast_position`], which sends the player's frame at the end
+/// of the frame, once its pose is final: the movement goes to the server in the frame it was taken
+/// in. The drain in `Update` takes what the rest of the engine sends.
+fn drain_after_broadcast(app: &mut App) {
+    app.add_systems(PostUpdate, drain_pulse_outbox.after(broadcast_position));
 }
 
 /// Drain the Pulse routing entity's channel each frame and convert each queued message to a Pulse

@@ -16,8 +16,8 @@
 //!
 //! Each frame, in order: the server model's ticks due and what reached the observer by now are
 //! handed to the ghost as the transports hand a remote player's (`PreUpdate`); the frames
-//! `broadcast_position` sent this frame go into the loopback (`PostUpdate`); the player and the
-//! ghost are recorded as drawn ([`record`], `Last`).
+//! `broadcast_position` sent this frame go into the loopback right after it sends them
+//! (`PostUpdate`); the player and the ghost are recorded as drawn ([`record`], `Last`).
 
 pub(crate) mod loopback;
 pub(crate) mod server;
@@ -41,7 +41,7 @@ use common::{
     },
 };
 use comms::{
-    broadcast_position::SentFrames,
+    broadcast_position::{broadcast_position, SentFrames},
     global_crdt::{
         movement_sync, position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
         RemoteAnimState,
@@ -152,7 +152,10 @@ fn add_replica_systems(app: &mut App) {
         .init_resource::<Impairment>()
         .add_event::<PlayerTeleported>()
         .add_systems(PreUpdate, deliver_to_ghost)
-        .add_systems(PostUpdate, (probe_from_ghost, send_to_loopback))
+        .add_systems(
+            PostUpdate,
+            (probe_from_ghost, send_to_loopback.after(broadcast_position)),
+        )
         .add_systems(Last, record_frame);
 }
 
@@ -1602,6 +1605,22 @@ mod tests {
         assert!(frames
             .iter()
             .any(|f| f["io"]["movements"].as_u64() > Some(0)));
+    }
+
+    /// what the player sends goes into the loopback in the frame it was sent, stamped with that
+    /// frame's time
+    #[test]
+    fn a_sent_frame_enters_the_loopback_in_its_own_frame() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N1, 1.0);
+        for frame in 0..30 {
+            walk(&mut app, player, FRAME.as_secs_f64());
+            let left = app.world().resource::<SentFrames>().0.len();
+            assert_eq!(
+                left, 0,
+                "frame {frame}: {left} sent frames wait for the next frame"
+            );
+        }
     }
 
     /// the playhead's send time is when the player sent what it plays: an uplink hop of N1

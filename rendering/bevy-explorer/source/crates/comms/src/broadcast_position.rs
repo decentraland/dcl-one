@@ -29,7 +29,12 @@ pub struct BroadcastPositionPlugin;
 
 impl Plugin for BroadcastPositionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, broadcast_position);
+        // The player's movement writes its pose and velocity in `PostUpdate`; once they have
+        // propagated, the frame goes out with that pose, velocity and time stamp, of one frame.
+        app.add_systems(
+            PostUpdate,
+            broadcast_position.after(TransformSystem::TransformPropagate),
+        );
     }
 }
 
@@ -329,7 +334,9 @@ impl PositionSender {
     }
 }
 
-fn broadcast_position(
+/// Sends the local player's frame, at the end of the frame, when the pacing lets it go. Other
+/// systems that take what it sent order after it.
+pub fn broadcast_position(
     player: Query<
         (
             &GlobalTransform,
@@ -436,8 +443,10 @@ fn broadcast_position(
 }
 
 #[cfg(test)]
-mod tests {
-    use bevy::time::TimePlugin;
+pub(crate) mod tests {
+    use std::time::Duration;
+
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::SceneDrivenAnimationRequest;
     use prost::Message as _;
     use tokio::sync::mpsc;
@@ -483,6 +492,57 @@ mod tests {
                 _ => None,
             })
             .expect("the scene animation goes out")
+    }
+
+    /// A player that moves 1 m every frame, as the player's movement moves it: in `PostUpdate`,
+    /// before the transforms propagate. Frames last 100 ms, so each one has a regular slot.
+    pub(crate) fn app_moving_the_player() -> App {
+        let mut app = App::new();
+        app.add_plugins((TimePlugin, TransformPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .init_resource::<Wallet>()
+            .init_resource::<SentFrames>()
+            .add_plugins(BroadcastPositionPlugin)
+            .add_systems(
+                PostUpdate,
+                move_the_player.before(TransformSystem::TransformPropagate),
+            );
+        app.world_mut().spawn((
+            PrimaryUser::default(),
+            Transform::default(),
+            AvatarDynamicState::default(),
+        ));
+        app
+    }
+
+    /// Puts the player at x = the number of the frame.
+    fn move_the_player(
+        mut player: Query<&mut Transform, With<PrimaryUser>>,
+        mut frame: Local<f32>,
+    ) {
+        *frame += 1.0;
+        for mut transform in &mut player {
+            transform.translation.x = *frame;
+        }
+    }
+
+    /// A frame goes out with the pose the player's movement wrote in that frame, not the frame
+    /// before's: the pose, the velocity and the time stamp are of one frame.
+    #[test]
+    fn a_sent_frame_carries_the_pose_of_its_own_frame() {
+        let mut app = app_moving_the_player();
+        let mut sent = 0;
+        for frame in 1..=10 {
+            app.update();
+            let tapped = std::mem::take(&mut app.world_mut().resource_mut::<SentFrames>().0);
+            for out in &tapped {
+                assert_eq!(out.movement.position_x, frame as f32, "frame {frame}");
+            }
+            sent += tapped.len();
+        }
+        assert!(sent >= 9, "{sent} of 10 frames went out");
     }
 
     /// a frame that goes out is copied to the tap while the tap exists, as it went out
