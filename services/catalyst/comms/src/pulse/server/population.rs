@@ -47,17 +47,22 @@ impl PulseServer {
                     .filter(|snapshot| self.encoder.is_valid_index(snapshot.parcel))
                     .map(|snapshot| self.encoder.decode(snapshot.parcel));
                 let member = Member {
-                    wallet,
+                    wallet: wallet.into(),
                     realm: snapshot
                         .and_then(|snapshot| snapshot.realm.as_deref())
-                        .map(str::to_owned),
+                        .map(Into::into),
                     position,
                     parcel,
                     updated_ms: now_ms,
                 };
                 // A record the readers would refuse must never reach the stream: one bad record
                 // would stop every `serve` from applying it.
-                member.valid().then_some(member)
+                if member.valid() {
+                    Some(member)
+                } else {
+                    tracing::warn!("a member record readers would refuse was left out of the pass");
+                    None
+                }
             })
             .collect()
     }
