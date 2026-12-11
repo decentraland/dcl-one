@@ -11,14 +11,15 @@ use crate::protocol::pulse::decentraland::pulse::{
     SceneListenerHandshakeRequest, SceneListenerUpdate, ServerMessage, client_message,
     server_message,
 };
+use crate::protocol::realm::{DEFAULT_MAX_REALM_LENGTH, realm_length};
 use crate::pulse::handshake::{VerifiedHandshake, verify_handshake_bytes};
 use crate::pulse::hardening::{
     BanList, CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
     DEFAULT_INPUT_BURST, DEFAULT_INPUT_MAX_HZ, DEFAULT_MAX_CONCURRENT_PRE_AUTH_PER_IP,
-    DEFAULT_MAX_EMOTE_DURATION_MS, DEFAULT_MAX_HANDSHAKE_ATTEMPTS, DEFAULT_MAX_REALM_LENGTH,
-    DEFAULT_PRE_AUTH_BUDGET, DEFAULT_SCENE_LISTENER_MAX_PARCELS, DisconnectReason,
-    GameplayRateLimiter, HandshakeAttemptPolicy, HandshakeReplayPolicy, PreAuthAdmission,
-    ReplayRejection, SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, SCENE_LISTENER_REALM_BUDGET_COST,
+    DEFAULT_MAX_EMOTE_DURATION_MS, DEFAULT_MAX_HANDSHAKE_ATTEMPTS, DEFAULT_PRE_AUTH_BUDGET,
+    DEFAULT_SCENE_LISTENER_MAX_PARCELS, DisconnectReason, GameplayRateLimiter,
+    HandshakeAttemptPolicy, HandshakeReplayPolicy, PreAuthAdmission, ReplayRejection,
+    SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, SCENE_LISTENER_REALM_BUDGET_COST,
 };
 use crate::pulse::interest::{
     ParcelEncoder, ParcelEncoderOptions, SPATIAL_GRID_CELL_SIZE, SceneListenerCellMapper,
@@ -194,8 +195,6 @@ pub(crate) mod validate {
             && encoder.is_valid_index(req.parcel_index)
             && req.are_quantized_fields_in_range()
     }
-
-    pub use crate::protocol::realm::realm_length;
 
     pub fn emote_duration(duration_ms: Option<u32>, max_duration_ms: u32) -> bool {
         max_duration_ms == 0 || duration_ms.is_none_or(|duration| duration <= max_duration_ms)
@@ -930,7 +929,7 @@ impl PulseServer {
         for realm_aoi in aoi {
             let realm = &realm_aoi.realm;
             if realm.is_empty()
-                || !validate::realm_length(realm, self.max_realm_length)
+                || !realm_length(realm, self.max_realm_length)
                 || !realms.insert(realm.as_str())
                 || realm_aoi.parcel_rects.is_empty()
             {
@@ -992,7 +991,7 @@ impl PulseServer {
         state_ok
             && !init.realm.is_empty()
             && validate::emote_duration(init.emote_duration_ms, self.max_emote_duration_ms)
-            && validate::realm_length(&init.realm, self.max_realm_length)
+            && realm_length(&init.realm, self.max_realm_length)
     }
 
     fn is_authenticated(&self, peer: u32) -> bool {
@@ -1062,7 +1061,7 @@ impl PulseServer {
                 Action::Applied
             }
             client_message::Message::Teleport(t) => {
-                if !validate::realm_length(&t.realm, self.max_realm_length) {
+                if !realm_length(&t.realm, self.max_realm_length) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidTeleportField);
                 }
                 if !validate::teleport(&t, &self.encoder) {

@@ -483,7 +483,7 @@ fn duplicate_wallets_keep_the_first_and_an_upsert_overrides_its_removal() {
 
 #[test]
 fn realms_must_be_non_empty_but_have_no_length_rule() {
-    use crate::pulse::hardening::DEFAULT_MAX_REALM_LENGTH;
+    use crate::protocol::realm::DEFAULT_MAX_REALM_LENGTH;
     let with_realm = |realm: Option<&str>| Member {
         realm: realm.map(Into::into),
         ..member(1)

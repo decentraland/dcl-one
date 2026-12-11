@@ -493,11 +493,11 @@ impl Assembler {
         let completed = slot.take()?;
         let mut update: Update = serde_json::from_slice(&completed.bytes).ok()?;
         let dropped = update.sanitize();
-        if dropped > 0 {
-            report_dropped(dropped);
-        }
         if !update.valid() || (!active && !matches!(update, Update::Snapshot { .. })) {
             return None;
+        }
+        if dropped > 0 {
+            report_dropped(dropped);
         }
         if !active {
             if let Some(previous) = self.producer.replace(producer) {
