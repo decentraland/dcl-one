@@ -20,7 +20,9 @@ const traps: HTMLElement[] = []
  *  restore focus to the previously-focused element on deactivate. No-op while `ref` is unmounted.
  *  Only focus on the element or inside it is cycled: an upper dialog (a popup over it) keeps its own.
  *  A focus that fell to the page (a pointer press that released it, a control that went away) belongs to
- *  no trap, so the top one takes that Tab: to its first control, Shift+Tab to its last. */
+ *  no trap, so the top one watches that Tab: the browser moves on from where the focus was, which is
+ *  usually inside the trap, and a move that lands outside it goes to its first control (Shift+Tab, its
+ *  last). */
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean): void {
   useEffect(() => {
     const root = ref.current
@@ -31,8 +33,18 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Tab') return
       const at = document.activeElement
-      const dropped = at == null || at === document.body
-      if (dropped ? traps.at(-1) !== root : at !== root && !(at instanceof Node && root.contains(at))) return
+      if (at == null || at === document.body) {
+        if (traps.at(-1) !== root) return
+        const back = e.shiftKey
+        setTimeout(() => {
+          const now = document.activeElement
+          if (now instanceof Node && root.contains(now)) return
+          const f = tabbable(root)
+          ;((back ? f.at(-1) : f[0]) ?? root).focus()
+        })
+        return
+      }
+      if (at !== root && !(at instanceof Node && root.contains(at))) return
       const f = tabbable(root)
       if (!f.length) {
         e.preventDefault()
@@ -41,11 +53,11 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
       }
       const first = f[0]
       const last = f[f.length - 1]
-      // From the element itself (where it starts) or the page, Shift+Tab goes to the last control, Tab to the first.
-      if (e.shiftKey && (dropped || at === first || at === root)) {
+      // From the element itself (where it starts) Shift+Tab goes to the last control, Tab to the first.
+      if (e.shiftKey && (at === first || at === root)) {
         e.preventDefault()
         last.focus()
-      } else if (!e.shiftKey && (dropped || at === last || at === root)) {
+      } else if (!e.shiftKey && (at === last || at === root)) {
         e.preventDefault()
         first.focus()
       }

@@ -1,6 +1,7 @@
 // KebabMenu — the shared KebabMenu. While open it is a cancel layer, so the engine's Cancel action closes it. A
-// pointer press on its button keeps no focus there, as for every HUD control (lib/pressedWith.ts): the next key is the
-// game's. A keyboard press keeps it, and the menu's own rules move it.
+// pointer press on its button keeps no focus there, as for every HUD control (lib/pressedWith.ts), so the next key is
+// the game's; a keyboard press keeps it, and the menu's own rules move it. The menu opens right after its button, so a
+// Tab after a pointer press still enters it: the browser moves on from where the released focus was.
 
 import { KebabMenu as SharedKebabMenu, type KebabMenuProps } from '@dcl/one-ui'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'

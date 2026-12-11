@@ -16720,7 +16720,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/KebabMenu.tsx",
-      "sha256": "f7bf8c614428be2358df4a843de81a066fd92097315baf52f41069c839c54434"
+      "sha256": "aeae27af6ab6228824c2076b7a1acf4d2b19e21e50f487ac61f9d9defbe30769"
     },
     {
       "path": "library/ui/apps/hud/design/LogoPattern.module.css",
@@ -18260,7 +18260,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/useFocusTrap.ts",
-      "sha256": "cedd51b8a169725f64e5c64a7b4902a0f77a5332507cf5f9f3c8f435833e3f48"
+      "sha256": "ac7f622a1946424b79356b746c119b44bdc230c79b6832be6d89cacf0fec617d"
     },
     {
       "path": "library/ui/apps/hud/lib/useFps.ts",
@@ -19020,7 +19020,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/kebabMenu.test.tsx",
-      "sha256": "18755dcc8af8bebd7cc83c2e2b22639a32c061c82248a81292a80a10eb08db89"
+      "sha256": "75839536e568f8c32497801a994d1f9990f750a0ad1199aa0802328e48cc3191"
     },
     {
       "path": "library/ui/apps/hud/test/launchQuestions.test.ts",
@@ -19072,7 +19072,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
-      "sha256": "dadbe94ca91fdf208626da2de3f01444b9792ecb5db5198bf168b9f4602f6534"
+      "sha256": "5817cc62f4947da451351957be3898bf9054b6564df032f8555ee465f39de12f"
     },
     {
       "path": "library/ui/apps/hud/test/popups.test.tsx",

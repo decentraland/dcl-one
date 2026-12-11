@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { KebabMenu } from '../design'
 
@@ -16,7 +16,7 @@ describe('when the HUD KebabMenu is opened', () => {
     const { button } = renderMenu()
     await userEvent.click(button)
     expect(screen.getByRole('menu', { name: 'Participant options' })).toBeInTheDocument()
-    expect(button).not.toHaveFocus()
+    await waitFor(() => expect(button).not.toHaveFocus())
     expect(document.activeElement).toBe(document.body)
   })
 
