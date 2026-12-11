@@ -46,11 +46,16 @@ LAND/Estate rentals listings.
   `executed`) and the listing's periods therefore compare against the
   upstream time, and an upstream version older than the one applied stays
   skipped.
+- The rule holds the other way too: an upstream `open` or `cancelled` of any
+  age leaves the rent of a target row of its id that is `executed` or
+  `claimed`, and a listing takes the rent of a sync-made row of its
+  signature (below). The row then lands with that rent's status,
+  `started_at`, `rented_days` and tenant, and the upstream `updated_at`, so
+  a spent signature never lands `open` and the listing's periods still
+  match.
 - No other older upstream status replaces a newer target row. An older
   upstream `open` or `cancelled` leaves a node cancellation and its reason
-  as they are, and an older upstream `open` or `cancelled` leaves a target
-  row that the node's `rentals` fold moved to `executed` or `claimed` as it
-  is.
+  as they are.
 - Skipped: a signature that the node holds under another id (except a
   sync-made row, below), and a second `open` listing for an asset (the node
   allows one open listing per asset; of two in one batch, the latest
@@ -62,16 +67,21 @@ LAND/Estate rentals listings.
   listing plus rows its sync made for a rent it did not match to it, or sync
   rows alone. The node's `signature` is unique. A sync-made row is told apart
   by its epoch `expiration`: the sync writes `new Date(0)`, and both the
-  upstream and the node refuse to post a listing already expired. Of the
-  rows of a batch sharing a signature one lands: a listing over a sync-made
-  row, then the row the node already holds, then the earliest
-  `(updated_at, id)`. The others are skipped, with their listing rows and
+  upstream and the node refuse to post a listing already expired. A listing
+  that is neither `executed` nor `claimed` takes the rent of a sync-made row
+  of its signature, in the node or in the batch (`claimed` first), before
+  any other rule. Of the rows of a batch sharing a signature one lands: one
+  the other rules take (asset landed, signature free or held by a
+  sync-made row it may replace, open slot free), then a listing over a
+  sync-made row, then the row the node already holds, then the earliest
+  `(updated_at, id)`. So a refused listing does not hold back the node's
+  row of its signature. The others are skipped, with their listing rows and
   periods, and reported in a NOTICE. A listing new to the node replaces a
   sync-made row holding its signature under another id (the row and its
-  listing row are deleted, then the listing is inserted), whatever that
-  row's `updated_at`, when the listing passes the other rules. A sync-made
-  row never replaces anything, and a row the node holds that is not
-  sync-made is never replaced.
+  listing row are deleted, then the listing is inserted with the rent it
+  took), whatever that row's `updated_at`, when the listing passes the
+  other rules. A sync-made row never replaces anything, and a row the node
+  holds that is not sync-made is never replaced.
 - `timestamp` columns hold UTC.
 
 ## Not migrated

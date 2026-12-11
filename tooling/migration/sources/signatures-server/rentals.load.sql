@@ -4,14 +4,65 @@
 -- previous step did not land, and a second open listing of an asset (the
 -- node's one-open-per-asset rule; within a batch the latest wins).
 
--- Rows the upstream sync made carry an epoch `expiration`. Of the batch's
--- rows sharing a signature one lands: a real listing, then the row the node
--- holds, then the earliest (updated_at, id).
+-- Rows the upstream sync made carry an epoch `expiration`. A rent wins over an
+-- `open` or `cancelled`: a row not rented takes the rent recorded for its
+-- signature by a sync-made row (the node's or the batch's) or by the node's
+-- row of its id, claimed first. Its `updated_at` stays upstream's, which the
+-- periods step matches.
+UPDATE stage s
+   SET status = rent.status, started_at = rent.started_at, rented_days = rent.rented_days,
+       tenant = COALESCE(rent.tenant, s.tenant)
+  FROM (SELECT DISTINCT ON (s.id) s.id, src.status, src.started_at, src.rented_days, src.tenant
+          FROM stage s
+          JOIN (SELECT n.id, n.signature, n.expiration < '1970-01-02' AS synced, n.status::text AS status,
+                       n.started_at AT TIME ZONE 'UTC' AS started_at, n.rented_days, l.tenant,
+                       n.updated_at AT TIME ZONE 'UTC' AS updated_at
+                  FROM signatures.rentals n LEFT JOIN signatures.rental_listings l ON l.id = n.id
+                UNION ALL
+                SELECT t.id, t.signature, t.expiration AT TIME ZONE 'UTC' < '1970-01-02', t.status, t.started_at,
+                       t.rented_days, t.tenant, t.updated_at
+                  FROM stage t) src
+            ON src.signature = s.signature AND src.status IN ('executed', 'claimed')
+           AND (src.synced OR src.id = s.id)
+         WHERE s.status NOT IN ('executed', 'claimed')
+         ORDER BY s.id, src.status = 'claimed' DESC, src.updated_at DESC) rent
+ WHERE s.id = rent.id;
+
+-- Listings leaving `open` first, so the checks below see them closed when the
+-- same batch carries their open replacement. Only open rows match, so the
+-- rent-over-cancellation rule of the upsert has no case here. A node open row
+-- is a listing its staged row keeps, so the ranking below always chooses it.
+UPDATE signatures.rentals r
+   SET status = s.status::signatures.rental_status, updated_at = s.updated_at AT TIME ZONE 'UTC'
+  FROM stage s
+ WHERE r.id = s.id AND r.signature = s.signature AND r.status = 'open' AND s.status <> 'open'
+   AND r.updated_at <= s.updated_at AT TIME ZONE 'UTC';
+
+-- Of the batch's rows sharing a signature one lands: one the filters below
+-- take, then a real listing, then the row the node holds, then the earliest
+-- (updated_at, id). The batch's open-per-asset check counts a newer open row
+-- whether or not it lands itself.
 CREATE TEMP TABLE rental_duplicate AS
 SELECT id FROM (
     SELECT s.id, row_number() OVER (
              PARTITION BY s.signature
-             ORDER BY s.expiration AT TIME ZONE 'UTC' < '1970-01-02',
+             ORDER BY NOT EXISTS (SELECT 1 FROM signatures.rental_assets a
+                                  WHERE a.contract_address = s.contract_address AND a.token_id = s.token_id)
+                      OR EXISTS (SELECT 1 FROM signatures.rentals x
+                                 WHERE x.signature = s.signature AND x.id <> s.id
+                                   AND NOT (x.expiration < '1970-01-02'
+                                            AND s.expiration AT TIME ZONE 'UTC' >= '1970-01-02'
+                                            AND NOT EXISTS (SELECT 1 FROM signatures.rentals y WHERE y.id = s.id)))
+                      OR (s.status = 'open' AND EXISTS (
+                            SELECT 1 FROM signatures.rentals r
+                            WHERE r.contract_address = s.contract_address AND r.token_id = s.token_id
+                              AND r.status = 'open' AND r.id <> s.id))
+                      OR (s.status = 'open' AND EXISTS (
+                            SELECT 1 FROM stage o
+                            WHERE o.contract_address = s.contract_address AND o.token_id = s.token_id
+                              AND o.status = 'open' AND o.signature <> s.signature
+                              AND (o.updated_at, o.id) > (s.updated_at, s.id))),
+                      s.expiration AT TIME ZONE 'UTC' < '1970-01-02',
                       EXISTS (SELECT 1 FROM signatures.rentals r
                               WHERE r.id = s.id AND r.signature = s.signature) DESC,
                       s.updated_at, s.id) AS rn
@@ -24,16 +75,6 @@ DO $duplicates$ DECLARE n bigint; ids text; BEGIN
   IF n > 0 THEN RAISE NOTICE
     'signatures-server/rentals: % rentals share their signature with another of the batch and are skipped, first: %', n, ids;
   END IF; END $duplicates$;
-
--- Listings leaving `open` first, so the open-per-asset check below sees them
--- closed when the same batch carries their open replacement. Only open rows
--- match, so the rent-over-cancellation rule of the upsert has no case here.
-UPDATE signatures.rentals r
-   SET status = s.status::signatures.rental_status, updated_at = s.updated_at AT TIME ZONE 'UTC'
-  FROM stage s
- WHERE r.id = s.id AND r.signature = s.signature AND r.status = 'open' AND s.status <> 'open'
-   AND r.updated_at <= s.updated_at AT TIME ZONE 'UTC'
-   AND s.id NOT IN (SELECT id FROM rental_duplicate);
 
 -- A real listing new to the node replaces a sync-made row holding its
 -- signature, when the insert below takes it; never the reverse.

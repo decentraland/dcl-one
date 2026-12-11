@@ -765,13 +765,14 @@ class FinancialMigrationCases:
         rentals = self.financial_step('signatures-server', 'rentals')
         periods = self.financial_step('signatures-server', 'rental_periods')
 
-        def row(rental_id, kind, updated, signature='sig', status=None, tenant="'tenant'"):
+        def row(rental_id, kind, updated, signature='sig', status=None, tenant="'tenant'", days='NULL',
+                started='NULL'):
             # A listing has a future expiration; a sync-made row the epoch and created_at = updated_at.
             expiration = "'2027-01-01'" if kind == 'real' else "'1970-01-01'"
             status = status or 'executed'
             created = "'2026-01-01 10:00:00.123456'" if kind == 'real' else f"'{updated}'"
             return (f"INSERT INTO stage VALUES ('{rental_id}','asset',1,'ethereum',1,{expiration},ARRAY['0','0','0'],"
-                    f"'{signature}','contract','{status}','target',NULL,NULL,{created},'{updated}',NULL,"
+                    f"'{signature}','contract','{status}','target',{days},NULL,{created},'{updated}',{started},"
                     f"'lessor',{tenant});")
 
         def load(*rows):
@@ -789,6 +790,10 @@ class FinancialMigrationCases:
             return self.sql(db, """SELECT r.id, r.status, (l.id IS NOT NULL), (SELECT count(*) FROM signatures.rental_periods p
                 WHERE p.rental_id = r.id) FROM signatures.rentals r LEFT JOIN signatures.rental_listings l USING (id)
                 ORDER BY r.id;\n""").strip().splitlines()
+        state.rent = lambda: self.sql(db, f"""SELECT r.id, r.status, coalesce(r.rented_days::text, '-'),
+            coalesce(r.started_at::date::text, '-'), coalesce(l.tenant, '-'), r.updated_at::date
+            FROM signatures.rentals r JOIN signatures.rental_listings l USING (id)
+            WHERE r.id = '{self.REAL}';\n""").strip().split('\t')
         return db, row, load, load_period, state
 
     def test_when_a_batch_carries_a_listing_and_a_sync_made_row_of_one_signature_it_should_land_the_listing(self):
@@ -812,7 +817,7 @@ class FinancialMigrationCases:
         self.assertEqual(state(), [f'{self.SYNC}\texecuted\tt\t0'])
 
     def test_when_a_listing_arrives_after_its_sync_made_row_it_should_replace_it(self):
-        for status in ('claimed', 'executed', 'cancelled'):
+        for status in ('claimed', 'executed'):
             with self.subTest(status=status):
                 db, row, load, load_period, state = self.rental_duplicate_fixture('financial_rental_dup_replace')
                 load(row(self.SYNC, 'sync', '2026-01-05'))
@@ -827,6 +832,37 @@ class FinancialMigrationCases:
                 # The sync-made row arriving again is skipped.
                 load(row(self.SYNC, 'sync', '2026-01-05'))
                 self.assertEqual(state(), [f'{self.REAL}\t{status}\tt\t1'])
+
+    def test_when_a_listing_not_rented_replaces_a_rented_sync_made_row_it_should_keep_the_rent(self):
+        for status in ('cancelled', 'open'):
+            for synced in ('claimed', 'executed'):
+                with self.subTest(status=status, synced=synced):
+                    db, row, load, load_period, state = self.rental_duplicate_fixture('financial_rental_dup_keep_rent')
+                    load(row(self.SYNC, 'sync', '2026-01-05', status=synced, tenant="'renter'", days='7',
+                             started="'2026-01-04'"))
+                    self.sql(db, "UPDATE signatures.rentals SET updated_at='2026-06-01';")
+                    load(row(self.REAL, 'real', '2026-02-01', status=status, tenant='NULL'))
+                    load_period(self.REAL, '2026-02-01')
+                    # The rent, its tenant and the listing's periods land; the time stays upstream's.
+                    expected = [self.REAL, synced, '7', '2026-01-04', 'renter', '2026-02-01']
+                    self.assertEqual(state.rent(), expected)
+                    self.assertEqual(state(), [f'{self.REAL}\t{synced}\tt\t1'])
+                    # A spent signature takes no open slot: the asset's next listing lands.
+                    load(row(self.OTHER, 'real', '2026-03-01', signature='sig-next', status='open'))
+                    self.assertEqual(state()[1], f'{self.OTHER}\topen\tt\t0')
+                    # Upstream's listing again, alone, leaves the rent.
+                    load(row(self.REAL, 'real', '2026-02-01', status=status, tenant='NULL'))
+                    self.assertEqual(state.rent(), expected)
+
+    def test_when_a_batch_carries_a_listing_not_rented_and_its_rented_sync_made_row_it_should_land_the_rent(self):
+        for status in ('cancelled', 'open'):
+            with self.subTest(status=status):
+                db, row, load, load_period, state = self.rental_duplicate_fixture('financial_rental_dup_batch_rent')
+                load(row(self.SYNC, 'sync', '2026-03-01', status='claimed', tenant="'renter'", days='7',
+                         started="'2026-01-04'"),
+                     row(self.REAL, 'real', '2026-02-01', status=status, tenant='NULL'))
+                load_period(self.REAL, '2026-02-01')
+                self.assertEqual(state.rent(), [self.REAL, 'claimed', '7', '2026-01-04', 'renter', '2026-02-01'])
 
     def test_when_a_sync_made_row_arrives_after_its_listing_it_should_be_skipped(self):
         db, row, load, load_period, state = self.rental_duplicate_fixture('financial_rental_dup_late_sync')
@@ -852,14 +888,35 @@ class FinancialMigrationCases:
         for reason in ('open listing', 'missing asset'):
             with self.subTest(reason=reason):
                 db, row, load, _, state = self.rental_duplicate_fixture('financial_rental_dup_refused')
-                load(row(self.SYNC, 'sync', '2026-01-05'))
                 if reason == 'open listing':
+                    # A sync-made row with no rent gives an open listing nothing to carry.
+                    load(row(self.SYNC, 'sync', '2026-01-05', status='cancelled'))
                     load(row(self.OTHER, 'real', '2026-01-06', signature='sig-other', status='open'))
                     load(row(self.REAL, 'real', '2026-02-01', status='open'))
-                    self.assertEqual(state(), [f'{self.SYNC}\texecuted\tt\t0', f'{self.OTHER}\topen\tt\t0'])
+                    self.assertEqual(state(), [f'{self.SYNC}\tcancelled\tt\t0', f'{self.OTHER}\topen\tt\t0'])
                 else:
+                    load(row(self.SYNC, 'sync', '2026-01-05'))
                     load(row(self.REAL, 'real', '2026-02-01').replace("'asset',1,", "'asset',2,"))
                     self.assertEqual(state(), [f'{self.SYNC}\texecuted\tt\t0'])
+
+    def test_when_the_chosen_row_of_a_signature_cannot_land_it_should_apply_the_node_held_row(self):
+        for reason in ('open listing', 'missing asset'):
+            with self.subTest(reason=reason):
+                db, row, load, _, state = self.rental_duplicate_fixture('financial_rental_dup_chosen_refused')
+                if reason == 'open listing':
+                    load(row(self.SYNC, 'sync', '2026-01-05', status='cancelled'))
+                    load(row(self.OTHER, 'real', '2026-01-06', signature='sig-other', status='open'))
+                    real, synced = row(self.REAL, 'real', '2026-02-01', status='open'), 'cancelled'
+                else:
+                    load(row(self.SYNC, 'sync', '2026-01-05'))
+                    real = row(self.REAL, 'real', '2026-02-01').replace("'asset',1,", "'asset',2,")
+                    synced = 'claimed'
+                # The listing is refused, so the node-held row's newer version lands instead of being skipped.
+                notice = load(real, row(self.SYNC, 'sync', '2026-03-01', status=synced))
+                self.assertIn(f'1 rentals share their signature with another of the batch and are skipped, first: '
+                              f'{self.REAL}', notice)
+                self.assertEqual(self.sql(db, f"SELECT status, updated_at::date FROM signatures.rentals "
+                                              f"WHERE id = '{self.SYNC}';\n").strip(), f'{synced}\t2026-03-01')
 
     def test_when_upstream_holds_duplicate_signatures_it_should_import_and_dry_run(self):
         src, tgt = self.fresh_db('signatures_dup_src'), self.catalyst_db('signatures_dup_tgt')
