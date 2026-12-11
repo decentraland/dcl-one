@@ -108,7 +108,14 @@ impl RemoteTimeline {
             Some(last) if !tuning.extrapolation => t.min(last.s),
             _ => t,
         };
-        evaluate(points, t, edge, YawMode::default()).map(|pose| pose.position)
+        evaluate(
+            points,
+            t,
+            edge,
+            YawMode::default(),
+            self.buffer.floor_behind(),
+        )
+        .map(|pose| pose.position)
     }
 
     /// A new avatar's playback, tuned as `tuning` says, else as shipped, from its session's

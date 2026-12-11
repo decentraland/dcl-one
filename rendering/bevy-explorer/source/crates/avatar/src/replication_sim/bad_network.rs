@@ -217,14 +217,11 @@ macro_rules! bad_network_cells {
 // Each cell lists no miss, so each is held to the bounds. A start after a gap (jog, zigzag and
 // jump under N7, N8 and N10) runs the travel the gap hid no faster than 1.7 times the sender's
 // speed by its packets, the gap's chord over its length at least, and starts no earlier than the
-// gap began (`buffer::start_secs`), so the path keeps to the bound corrections keep to. The
-// receiver still misses the bounds one way, and the cell that shows it fails until the receiver
-// is fixed rather than list the miss:
-// - an avatar in the air through an outage hangs (`jump_n9`): with no collider under it the
-//   descent comes down to the last grounded point (`curve::last_floor`), which the buffer drops
-//   once the playhead is 0.6 s past the newest states and keeps only the three newest, all in
-//   the air, so the avatar rises back to the extrapolation's height and stays there until states
-//   come again.
+// gap began (`buffer::start_secs`), so the path keeps to the bound corrections keep to. An
+// avatar in the air through an outage (`jump_n9`) with no collider under it comes down to the
+// height it last stood at, which the buffer keeps when pruning drops every point it stood on
+// (`SampleBuffer::floor_behind`), so it does not hang at the extrapolation's height until states
+// come again.
 bad_network_cells! {
     jog_n7: Scenario::jog_start_stop(false), Net::N7 => [];
     jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];

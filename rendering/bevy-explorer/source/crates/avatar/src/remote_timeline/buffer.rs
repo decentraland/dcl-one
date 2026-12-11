@@ -108,6 +108,9 @@ pub(crate) struct SampleBuffer {
     /// Server time of the newest sample dropped from the front; nothing at or before it is
     /// taken in again.
     horizon: f64,
+    /// Height of the newest grounded sample dropped from the front, unless a snap lies between
+    /// it and the first kept one ([`Self::floor_behind`]).
+    floor_behind: Option<f32>,
     revision: u64,
 }
 
@@ -118,6 +121,7 @@ impl SampleBuffer {
             entries: Vec::with_capacity(CAPACITY + 1),
             points: Vec::with_capacity(2 * CAPACITY),
             horizon: f64::NEG_INFINITY,
+            floor_behind: None,
             revision: 0,
         }
     }
@@ -128,6 +132,7 @@ impl SampleBuffer {
         self.tier = tier;
         self.entries.clear();
         self.horizon = f64::NEG_INFINITY;
+        self.floor_behind = None;
         self.rebuild();
     }
 
@@ -147,6 +152,14 @@ impl SampleBuffer {
     /// Changes whenever the points do.
     pub(crate) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The height the avatar last stood at before the first point: that of the newest grounded
+    /// sample the buffer dropped, `None` when a snap lies between it and the first point or none
+    /// was dropped on this clock. An avatar left in the air comes down to it once pruning has
+    /// dropped every point it stood on.
+    pub(crate) fn floor_behind(&self) -> Option<f32> {
+        self.floor_behind
     }
 
     /// Whether the path holds still between the server times `a` and `b`, in either order: every
@@ -186,6 +199,7 @@ impl SampleBuffer {
         {
             self.entries.clear();
             self.horizon = f64::NEG_INFINITY;
+            self.floor_behind = None;
         }
         if sample.server_secs <= self.horizon {
             return Inserted::Stale;
@@ -222,15 +236,15 @@ impl SampleBuffer {
             self.entries[k].resolved = self.resolve(k);
         }
         if self.entries.len() > CAPACITY {
-            let dropped = self.entries.remove(0);
-            self.horizon = dropped.sample.server_secs;
+            self.drop_front(1);
         }
         self.rebuild();
         outcome
     }
 
     /// Drops the samples the playhead at `t_play` no longer needs: all but the newest one at or
-    /// before it and [`KEPT_BEHIND`] more. The path from that sample on does not change.
+    /// before it and [`KEPT_BEHIND`] more. The path from that sample on does not change, nor does
+    /// the height it last stood at ([`Self::floor_behind`]).
     pub(crate) fn prune(&mut self, t_play: f64) {
         let passed = self
             .entries
@@ -239,9 +253,46 @@ impl SampleBuffer {
         if drop == 0 {
             return;
         }
+        self.drop_front(drop);
+        self.rebuild();
+    }
+
+    /// Drops the `drop` oldest samples, keeping at least one, and keeps the height the newest
+    /// grounded one of them stood at, unless a snap lies after it: newest first, as the path's
+    /// own floor is read, each sample's height when it is grounded, else none past a snap that
+    /// ends at it. Without either among them the floor behind them stays.
+    fn drop_front(&mut self, drop: usize) {
+        for k in (0..drop).rev() {
+            if self.snaps(k + 1) {
+                self.floor_behind = None;
+                break;
+            }
+            let Entry { sample, resolved } = self.entries[k];
+            if sample.pose.grounded {
+                self.floor_behind = Some(resolved.y);
+                break;
+            }
+        }
         self.horizon = self.entries[drop - 1].sample.server_secs;
         self.entries.drain(..drop);
-        self.rebuild();
+    }
+
+    /// Whether the pair of samples ending at entry `k` is a discontinuity: a teleport, or a jump
+    /// longer than [`SNAP_DISTANCE`] whose velocities leave more than that unexplained.
+    fn snaps(&self, k: usize) -> bool {
+        let (previous, entry) = (&self.entries[k - 1], &self.entries[k]);
+        let jump = entry.resolved - previous.resolved;
+        let gap = entry.sample.server_secs - previous.sample.server_secs;
+        entry.sample.kind == SampleKind::Teleport
+            || (jump.length() > SNAP_DISTANCE
+                && unexplained(
+                    jump,
+                    previous.sample.pose.velocity,
+                    entry.sample.pose.velocity,
+                    gap,
+                )
+                .length()
+                    > SNAP_DISTANCE)
     }
 
     /// The position of entry `k` after its quantization box.
@@ -312,10 +363,7 @@ impl SampleBuffer {
                 let gap = sample.server_secs - previous.s;
                 let jump = resolved - previous.position;
                 point.yaw = previous.yaw + wrap_angle(sample.pose.yaw - previous.yaw);
-                point.snap = point.teleport
-                    || (jump.length() > SNAP_DISTANCE
-                        && unexplained(jump, previous.velocity, point.velocity, gap).length()
-                            > SNAP_DISTANCE);
+                point.snap = self.snaps(k);
                 point.continuous = gap <= interval_cap;
                 if !point.snap && !point.continuous && self.rests_before_pause(k - 1) {
                     // The sender's speed by its packets: the points before, this one's velocity
