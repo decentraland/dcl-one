@@ -404,6 +404,10 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
             .env("JOBS_FIRST_PASS_NOW", "true")
             .env("NATS_URL", &nats_url)
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", "jobs-standby-fixture")
+            .env("LIVEKIT_HOST", "http://127.0.0.1:1")
+            .env("LIVEKIT_LIVE_PARTICIPANTS_API_URL", "http://127.0.0.1:1")
+            .env("LIVEKIT_API_KEY", "jobs-standby-fixture")
+            .env("LIVEKIT_API_SECRET", "jobs-standby-test-secret")
             .env("JOB_LEASE_NAMESPACE", db.name())
             .env("JOB_LEASE_KEEPALIVE_MS", "3000")
             .env("JOB_LEASE_POLL_MS", "3000");
@@ -433,12 +437,12 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
         let namespace = db.name().to_owned();
         async move {
             sqlx::query_scalar::<_, i64>(
-                "SELECT count(*) FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted
+                "SELECT objid::bigint FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND granted
                  AND objsubid=2 AND classid=hashtext($2)::oid",
             )
             .bind(pid)
             .bind(namespace)
-            .fetch_one(&pool)
+            .fetch_all(&pool)
             .await
             .unwrap()
         }
@@ -461,7 +465,6 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     })
     .await
     .expect("the primary holds the general leases");
-    let on_primary = leases(original).await;
     let (mut standby, standby_url) = start("standby");
     wait_for(
         &mut standby,
@@ -491,6 +494,9 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     // The standby polls for the leases the primary holds and takes none of these.
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(holder().await, Some((original, generation)));
+    // By lock key: every lease the primary holds once it has run for a while.
+    let on_primary = leases(original).await;
+    assert!(on_primary.len() > jobs.len());
 
     let started = tokio::time::Instant::now();
     primary.kill().await.unwrap();
@@ -532,12 +538,16 @@ async fn fleet_jobs_standby_takes_the_general_leases_after_primary_loss() {
     );
     // Every lease the primary held, not only the cleanup leases, is taken here.
     tokio::time::timeout(Duration::from_secs(60), async {
-        while leases(successor).await < on_primary {
+        loop {
+            let held = leases(successor).await;
+            if on_primary.iter().all(|lease| held.contains(lease)) {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     })
     .await
-    .expect("the standby holds as many leases as the primary held");
+    .expect("the standby holds every lease the primary held");
     assert_eq!(
         ws(&standby_url).await.unwrap().status(),
         StatusCode::NOT_FOUND

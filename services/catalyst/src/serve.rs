@@ -319,6 +319,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     if config.node.fleet_jobs_standby {
         tracing::info!(
+            comms_cleanup_standby = config.node.comms_cleanup_standby,
             "FLEET_JOBS_STANDBY=true: this API replica contends for every fleet job lease and runs the jobs it holds"
         );
     } else if !config.node.fleet_jobs_enabled {
@@ -327,9 +328,10 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "general fleet jobs stand down on this API replica"
         );
     }
-    let jobs = crate::settings::jobs_from_config(&config, &pool)?.with_standby_jobs(
-        comms::gatekeeper::standby_cleanup_jobs(config.node.comms_cleanup_standby),
-    );
+    let jobs = crate::settings::jobs_from_config(&config, &pool, config.node.runs_fleet_jobs())?
+        .with_standby_jobs(comms::gatekeeper::standby_cleanup_jobs(
+            config.node.comms_cleanup_standby,
+        ));
     let jobs = Arc::new(jobs);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());

@@ -147,16 +147,26 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         realm_name: non_empty(&config.node.realm_name),
     })
     .context("LIVEKIT_* / COMMS_* configuration")?;
-    if config.node.comms_cleanup_standby {
+    // A process that can hold the Comms cleanup leases without LiveKit would
+    // delete expired voice rows and skip their rooms, and hold the ban-removal
+    // lease while removing nobody.
+    let standby = if config.node.fleet_jobs_standby {
+        Some("FLEET_JOBS_STANDBY")
+    } else if config.node.comms_cleanup_standby {
+        Some("COMMS_CLEANUP_STANDBY")
+    } else {
+        None
+    };
+    if let Some(standby) = standby {
         anyhow::ensure!(
             config.node.job_leases_enabled,
-            "COMMS_CLEANUP_STANDBY requires JOB_LEASES_ENABLED=true"
+            "{standby} requires JOB_LEASES_ENABLED=true"
         );
         let api = reqwest::Url::parse(&settings.livekit.api_url);
         anyhow::ensure!(
             settings.livekit.configured
                 && api.is_ok_and(|url| url.has_host() && matches!(url.scheme(), "http" | "https")),
-            "COMMS_CLEANUP_STANDBY requires configured LiveKit credentials and an HTTP(S) API host"
+            "{standby} requires configured LiveKit credentials and an HTTP(S) API host"
         );
     }
     settings.validate_webhook_startup(config.writes.social_writes_enabled)?;
@@ -413,22 +423,45 @@ mod tests {
     }
 
     #[test]
-    fn fleet_jobs_standby_is_a_leased_replica_with_a_broker() {
-        for (primary, leases, broker, expected) in [
+    fn fleet_jobs_standby_is_a_leased_replica_with_a_broker_and_livekit() {
+        let host = "http://localhost";
+        let broker = "nats://localhost";
+        let key = "standby-test-key";
+        for (primary, leases, api_key, host, broker, expected) in [
             (
                 "true",
                 "true",
-                "nats://localhost",
+                key,
+                host,
+                broker,
                 Some("FLEET_JOBS_ENABLED=false"),
             ),
             (
                 "false",
                 "false",
-                "nats://localhost",
+                key,
+                host,
+                broker,
                 Some("JOB_LEASES_ENABLED"),
             ),
-            ("false", "true", "  ", Some("NATS_URL")),
-            ("false", "true", "nats://localhost", None),
+            ("false", "true", key, host, "  ", Some("NATS_URL")),
+            (
+                "false",
+                "true",
+                "",
+                host,
+                broker,
+                Some("FLEET_JOBS_STANDBY requires configured LiveKit"),
+            ),
+            (
+                "false",
+                "true",
+                key,
+                "",
+                broker,
+                Some("FLEET_JOBS_STANDBY requires configured LiveKit"),
+            ),
+            ("false", "true", key, host, broker, None),
         ] {
             let config = Config::parse_env_for_tests([
                 ("DATABASE_URL", "postgres:///catalyst"),
@@ -436,12 +469,20 @@ mod tests {
                 ("FLEET_JOBS_STANDBY", "true"),
                 ("JOB_LEASES_ENABLED", leases),
                 ("NATS_URL", broker),
+                ("LIVEKIT_ALLOW_DEV_CREDS", "true"),
+                ("LIVEKIT_API_KEY", api_key),
+                ("LIVEKIT_API_SECRET", "standby-test-secret"),
+                ("LIVEKIT_HOST", host),
+                ("LIVEKIT_LIVE_PARTICIPANTS_API_URL", host),
             ])
             .unwrap();
-            match (config.validate_serve_messaging(), expected) {
+            let settings = config
+                .validate_serve_messaging()
+                .and_then(|()| comms_settings(&config));
+            match (settings, expected) {
                 (Err(error), Some(key)) => assert!(format!("{error:#}").contains(key), "{error:#}"),
-                (Ok(()), None) => {}
-                (result, expected) => panic!("{result:?}, expected {expected:?}"),
+                (Ok(_), None) => {}
+                (result, expected) => panic!("{:?}, expected {expected:?}", result.map(|_| ())),
             }
         }
     }
