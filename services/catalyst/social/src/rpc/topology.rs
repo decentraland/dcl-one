@@ -2,7 +2,7 @@
 //! be in flight, each paged and deadline bounded. No task/recipient queue per frame.
 use super::State;
 use super::context::ConnectivityCursor;
-use crate::comms::topology::TOPOLOGY_RECEIPT_TTL;
+use crate::comms::topology::STATUS_DELIVERY_DEADLINE;
 use crate::comms::topology::Topology;
 use crate::jobs::Jobs;
 use futures::{StreamExt, stream};
@@ -112,7 +112,7 @@ where
             }
             let operation = fan(wallet.clone(), online, generation, cursor.clone());
             async move {
-                let outcome = tokio::time::timeout(TOPOLOGY_RECEIPT_TTL, operation).await;
+                let outcome = tokio::time::timeout(STATUS_DELIVERY_DEADLINE, operation).await;
                 let (cursor, completed) = outcome.unwrap_or((cursor, false));
                 (wallet, cursor, completed)
             }
@@ -356,7 +356,7 @@ mod tests {
             present(&topology, &[format!("0x{n:040x}")]);
         }
         present(&topology, &[]);
-        tokio::time::advance(TOPOLOGY_RECEIPT_TTL).await;
+        tokio::time::advance(STATUS_DELIVERY_DEADLINE).await;
         settle().await;
         tokio::time::advance(std::time::Duration::from_millis(250)).await;
         settle().await;

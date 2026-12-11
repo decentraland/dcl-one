@@ -597,7 +597,7 @@ impl Context {
     /// Administrative broadcasts also cannot publish a status contrary to current topology.
     pub async fn fan_connectivity(&self, address: &str, status: ConnectivityStatus) {
         let generation = self.topology().snapshot().generation;
-        let _ = tokio::time::timeout(crate::comms::topology::TOPOLOGY_RECEIPT_TTL, async {
+        let _ = tokio::time::timeout(crate::comms::topology::STATUS_DELIVERY_DEADLINE, async {
             let mut cursor = ConnectivityCursor::default();
             loop {
                 if !self.topology().deliver_if_current(

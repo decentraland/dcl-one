@@ -47,6 +47,14 @@ pub const FRESH_WITHIN: Duration = Duration::from_secs(10);
 /// [`State::Unavailable`].
 pub const STALE_WITHIN: Duration = Duration::from_secs(30);
 
+/// How long a consumer that must not flip anyone offline holds the last state while the
+/// view is `Unavailable`; after it the state is too old to call anyone online.
+pub const UNAVAILABLE_HOLD: Duration = Duration::from_secs(5 * 60);
+
+/// After a producer replacement, how long the wallets that were members before it may be
+/// held beside the new producer's members.
+pub const PRODUCER_GRACE: Duration = Duration::from_secs(30);
+
 /// How current the view is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -479,12 +487,25 @@ impl View {
     pub(crate) fn producer_replaced(&self) {
         let _writer = self.writer.lock();
         let mut next = (*self.read()).clone();
-        if next.received.is_none() {
+        let Some(age) = next.received_age() else {
+            return;
+        };
+        let now = self.clock.now();
+        if age > STALE_WITHIN + UNAVAILABLE_HOLD {
+            // The state is already past the hold: consumers serve nobody for it, so none
+            // of it may come back as a member of the grace.
+            next.replaced = None;
+            *self.current.write() = Arc::new(next);
             return;
         }
-        let now = self.clock.now();
         let mut previous: BTreeSet<String> = next.index.by_wallet.keys().cloned().collect();
-        if let Some(earlier) = &next.replaced {
+        // A second restart inside the grace of the first keeps what the first held, which
+        // is still within its grace; an older replacement no longer holds anyone.
+        if let Some(earlier) = next
+            .replaced
+            .as_ref()
+            .filter(|earlier| now.saturating_duration_since(earlier.at) <= PRODUCER_GRACE)
+        {
             previous.extend(earlier.previous.iter().cloned());
         }
         next.replaced = Some(Replacement {

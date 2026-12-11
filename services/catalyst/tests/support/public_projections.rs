@@ -481,7 +481,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     })
     .await
     .expect("a produced empty member set clears within the social deadline");
-    assert!(empty_started.elapsed() < catalyst::comms::topology::TOPOLOGY_RECEIPT_TTL);
+    assert!(empty_started.elapsed() < catalyst::comms::topology::STATUS_DELIVERY_DEADLINE);
     tokio::time::timeout(Duration::from_secs(5), async {
         while !catalyst::comms::stats::render::public_islands(&fixture.state.statistics.snapshot())
             .is_empty()

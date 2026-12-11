@@ -43,6 +43,7 @@
 //! The island frames of `engine.islands` no longer feed this view; the connector still reads
 //! them for island assignment.
 
+pub use crate::population::{PRODUCER_GRACE, UNAVAILABLE_HOLD};
 use crate::population::{STALE_WITHIN, View};
 
 use parking_lot::Mutex;
@@ -54,14 +55,7 @@ use tokio::time::Instant;
 
 /// How long one social operation may take (the deadline social gives a status delivery, and
 /// the age at which the island feed's pending frame expires).
-pub const TOPOLOGY_RECEIPT_TTL: Duration = Duration::from_secs(5);
-
-/// How long the last state is held while the population view is `Unavailable`.
-pub const UNAVAILABLE_HOLD: Duration = Duration::from_secs(5 * 60);
-
-/// After a producer replacement, how long the wallets that were members before it stay
-/// online beside the new producer's members.
-pub const PRODUCER_GRACE: Duration = Duration::from_secs(30);
+pub const STATUS_DELIVERY_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct WalletTopology {
