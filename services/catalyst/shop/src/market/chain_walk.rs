@@ -237,7 +237,8 @@ pub struct IndexSettings {
     /// `MARKETPLACE_INDEX_STOP_BLOCK_{ETHEREUM,MATIC}`: index no further (never published).
     pub stop_block_ethereum: Option<u64>,
     pub stop_block_matic: Option<u64>,
-    /// `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (21,600): between two rebuilds of the item neighbours.
+    /// `MARKETPLACE_NEIGHBOURS_INTERVAL_SECS` (86,400): from one build of the item neighbours to the
+    /// next, counted from the last build's `built_at`.
     pub neighbours_interval: Duration,
     /// `MARKETPLACE_COUPON_REFRESH_INTERVAL_SECS` (300): between two coupon state reads.
     pub coupon_refresh_interval: Duration,
@@ -270,7 +271,7 @@ impl Default for IndexSettings {
             start_block_matic: None,
             stop_block_ethereum: None,
             stop_block_matic: None,
-            neighbours_interval: Duration::from_secs(6 * 3600),
+            neighbours_interval: Duration::from_secs(24 * 3600),
             coupon_refresh_interval: Duration::from_secs(300),
             chain_id_ethereum: ChainNet::Ethereum.chain_id(),
             chain_id_matic: ChainNet::Matic.chain_id(),
@@ -1000,6 +1001,45 @@ pub(crate) async fn withdraw(
     Ok(())
 }
 
+/// Folds a close left to a later pass ([`ChainIndex::holds_fold`]) by
+/// outcome: `held` under a standing publication, `expired` when that
+/// publication aged past [`READY_WINDOW`] and was withdrawn.
+pub const FOLD_HOLDS: dcl_metrics::CounterFamily<3> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_fold_holds_total",
+    "Folds held for owed work, by indexer, network and outcome (held, expired).",
+    Some(dcl_metrics::Unit::Count),
+    &["indexer", "network", "outcome"],
+);
+/// Publications a backfill lane withdrew because its window wrote rows.
+pub const BACKFILL_WITHDRAWALS: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "catalyst_index_nft_backfill_withdrawals_total",
+    "Publications withdrawn by a backfill lane window that wrote rows, by network.",
+    Some(dcl_metrics::Unit::Count),
+    &["network"],
+);
+pub const FAMILIES: &[dcl_metrics::Descriptor] =
+    &[FOLD_HOLDS.descriptor, BACKFILL_WITHDRAWALS.descriptor];
+
+/// Whether the publication of `indexer` on `net` is within [`READY_WINDOW`]
+/// at the database's clock, which stamped it; `None` when nothing is
+/// published.
+pub(crate) async fn standing_publication(
+    pool: &PgPool,
+    indexer: &str,
+    net: ChainNet,
+) -> sqlx::Result<Option<bool>> {
+    let fresh: Option<Option<bool>> = sqlx::query_scalar(
+        "SELECT folded_at >= timezone('UTC', now()) - make_interval(secs => $3) \
+         FROM shop.chain_cursor WHERE indexer = $1 AND network = $2 AND folded_block IS NOT NULL",
+    )
+    .bind(indexer)
+    .bind(net.db_name())
+    .bind(READY_WINDOW.as_seconds_f64())
+    .fetch_optional(pool)
+    .await?;
+    Ok(fresh.flatten())
+}
+
 /// Records the block a completed fold covered (the next fold's `since`),
 /// on the row still at that block; a publish is [`mark_folded`]'s.
 pub async fn record_fold(pool: &PgPool, owner: &Owner, block: i64) -> anyhow::Result<()> {
@@ -1280,6 +1320,7 @@ pub async fn ready_cursor_on(
         Ok(Some(c)) if is_ready_on(&c, chain_id, now) => Some(c),
         Ok(_) => None,
         Err(e) => {
+            crate::db::read_scope::observe(&e);
             tracing::warn!(error = %e, indexer, network = net.db_name(), "cannot read shop.chain_cursor; treating the index as not ready");
             None
         }
@@ -1540,6 +1581,14 @@ pub trait ChainIndex: Send + Sync {
     /// Whether this pass must walk alone, with its lanes (the nft walk owing
     /// a backfill): a shared walk runs no lanes.
     async fn walks_alone(&self, _pool: &PgPool) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+    /// Whether the close leaves the fold to a later pass (the nft walk owing
+    /// a backfill): nothing is folded, recorded or withdrawn, so the standing
+    /// publication serves and the next fold's `since` covers this pass too.
+    /// The close holds only under a publication within [`READY_WINDOW`]:
+    /// with none standing it folds, since there is nothing to keep serving.
+    async fn holds_fold(&self, _pool: &PgPool) -> anyhow::Result<bool> {
         Ok(false)
     }
 }
@@ -2718,7 +2767,12 @@ pub struct Close {
 /// that read and the pass's own safe head ([`Close::safe_head`]). Every
 /// withdrawal is logged with its reason. A publish the index holds back
 /// ([`ChainIndex::publish`]) withdraws nothing: the standing publication
-/// serves until a later pass publishes.
+/// serves until a later pass publishes. Neither does a fold the index holds
+/// ([`ChainIndex::holds_fold`]), which the close leaves undone, without
+/// reading the heads: the stop block, safe head and publish lag withdraw
+/// nothing in a held pass. The close holds only under a standing publication
+/// within [`READY_WINDOW`]: past it the close folds, and that fold withdraws;
+/// with nothing published it folds as any pass.
 pub(crate) async fn close(
     pool: &PgPool,
     source: &dyn LogSource,
@@ -2729,6 +2783,39 @@ pub(crate) async fn close(
     out: &mut PassOutcome,
 ) -> anyhow::Result<()> {
     let net = ix.net();
+    if ix
+        .holds_fold(pool)
+        .await
+        .context("whether the fold is held")?
+    {
+        match standing_publication(pool, ix.indexer(), net).await? {
+            Some(true) => {
+                FOLD_HOLDS
+                    .handle([ix.indexer(), net.db_name(), "held"])
+                    .increment(1);
+                tracing::info!(
+                    indexer = ix.indexer(),
+                    network = net.db_name(),
+                    block = out.indexed_to,
+                    "marketplace index: the fold is held for owed work; the standing publication stays"
+                );
+                return Ok(());
+            }
+            Some(false) => {
+                FOLD_HOLDS
+                    .handle([ix.indexer(), net.db_name(), "expired"])
+                    .increment(1);
+                tracing::warn!(
+                    indexer = ix.indexer(),
+                    network = net.db_name(),
+                    block = out.indexed_to,
+                    "marketplace index: the fold was held past the ready window; its publication is withdrawn"
+                );
+            }
+            // Nothing is published: the fold withdraws nothing.
+            None => {}
+        }
+    }
     let stop = settings.stop_block(net);
     let may_publish = ix
         .fold(pool, close.fold_since, out.indexed_to, owner)

@@ -61,6 +61,8 @@
     --action-gap: var(--dcl-space-12);
     --dcl-place-reveal: 0;
     position: relative;
+    /* Keeps the cover link and the revealed actions (z-index 2 and 3) inside the card, under the host's rail arrows. */
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -172,6 +174,15 @@
 
   .card:has(.liveSkeleton) {
     min-block-size: 0;
+  }
+
+  .loadingHeading {
+    align-items: center;
+    min-block-size: 1lh;
+  }
+
+  .loadingActions {
+    height: var(--dcl-space-48);
   }
 
   .skeletonBody {
@@ -444,7 +455,9 @@
       --cover-difference: calc(var(--travel-height) - var(--meta-height) + var(--action-gap) - var(--rest-gap));
     }
 
-    .card:has(.reveal):is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) {
+    /* A menu an action opened (its button expanded) takes the pointer outside the card: the actions stay shown. */
+    .card:has(.reveal):is(:hover, :focus-within):not(:has(.nameLink:focus-visible)),
+    .card:has(.reveal [aria-expanded='true']) {
       --dcl-place-reveal: 1;
     }
 
@@ -477,11 +490,13 @@
       pointer-events: none;
     }
 
-    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .meta:has(+ .reveal) {
+    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .meta:has(+ .reveal),
+    .card:has(.reveal [aria-expanded='true']) .meta:has(+ .reveal) {
       pointer-events: none;
     }
 
-    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .reveal {
+    .card:is(:hover, :focus-within):not(:has(.nameLink:focus-visible)) .reveal,
+    .card:has(.reveal [aria-expanded='true']) .reveal {
       pointer-events: auto;
     }
   }
@@ -540,6 +555,7 @@
      Sizes are cqw of the reference's 405.25 px card, each capped at its design px. */
   .liveCard {
     position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -715,6 +731,7 @@
     .liveCard:focus-within .liveBy:has(+ .liveJump) {
       position: static;
       opacity: 1;
+      pointer-events: auto;
     }
 
     .liveJump {

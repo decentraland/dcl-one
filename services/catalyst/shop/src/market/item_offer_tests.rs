@@ -1856,25 +1856,43 @@ async fn every_leg_the_drains_write_keys_its_network_in_lower_case() {
             let off = fx
                 .count("SELECT count(*) FROM shop.trade_listing_legs WHERE network_key IS DISTINCT FROM lower(network)")
                 .await;
-            assert_eq!(off, 0, "{label}: legs whose network_key isn't lower(network)");
+            assert_eq!(
+                off, 0,
+                "{label}: legs whose network_key isn't lower(network)"
+            );
             for (spelling, id) in trades {
                 let legs = fx
-                    .count(&format!("SELECT count(*) FROM shop.trade_listing_legs WHERE trade_id = '{id}'"))
+                    .count(&format!(
+                        "SELECT count(*) FROM shop.trade_listing_legs WHERE trade_id = '{id}'"
+                    ))
                     .await;
                 let expected = i64::from(spelling != "MATİC" || folds);
-                assert_eq!(legs, expected, "{label}: legs of the trade spelled {spelling}");
+                assert_eq!(
+                    legs, expected,
+                    "{label}: legs of the trade spelled {spelling}"
+                );
             }
         }
     };
 
     let rebuilt = spelled().await;
-    let drained = trade_listing::drain(&fx.pool, ChainNet::Matic).await.unwrap();
-    assert!(matches!(drained, trade_listing::Drained::Rebuilt { .. }), "{drained:?}");
+    let drained = trade_listing::drain(&fx.pool, ChainNet::Matic)
+        .await
+        .unwrap();
+    assert!(
+        matches!(drained, trade_listing::Drained::Rebuilt { .. }),
+        "{drained:?}"
+    );
     check("rebuild", rebuilt.clone()).await;
 
     let journaled = spelled().await;
-    let drained = trade_listing::drain(&fx.pool, ChainNet::Matic).await.unwrap();
-    assert!(matches!(drained, trade_listing::Drained::Trades { .. }), "{drained:?}");
+    let drained = trade_listing::drain(&fx.pool, ChainNet::Matic)
+        .await
+        .unwrap();
+    assert!(
+        matches!(drained, trade_listing::Drained::Trades { .. }),
+        "{drained:?}"
+    );
     check("journaled trades", journaled).await;
     check("journaled trades, the rebuilt ones", rebuilt).await;
     fx.drop().await;
@@ -1907,7 +1925,9 @@ async fn the_whole_decision_reads_the_accepted_legs_through_their_index() {
     for net in ChainNet::ALL {
         trade_listing::drain(&fx.pool, net).await.unwrap();
     }
-    let legs = fx.count("SELECT count(*) FROM shop.trade_listing_legs").await;
+    let legs = fx
+        .count("SELECT count(*) FROM shop.trade_listing_legs")
+        .await;
     assert_eq!(legs, 2 * (ACCEPTED + RESALES));
     fx.sql("ANALYZE").await;
     let cutoff = clock(fx.now - 10 * MINUTE);
@@ -1936,14 +1956,19 @@ async fn the_whole_decision_reads_the_accepted_legs_through_their_index() {
         plan_nodes(&plan[0]["Plan"], &mut nodes);
         let legs: Vec<String> = nodes
             .iter()
-            .filter(|n| n.relation == "trade_listing_legs" || n.index.starts_with("trade_listing_legs") || n.kind == "BitmapAnd")
+            .filter(|n| {
+                n.relation == "trade_listing_legs"
+                    || n.index.starts_with("trade_listing_legs")
+                    || n.kind == "BitmapAnd"
+            })
             .map(|n| format!("{} {} {} [{}]", n.kind, n.relation, n.index, n.cond))
             .collect();
-        if !nodes
-            .iter()
-            .any(|n| n.index == "trade_listing_legs_offer_item" && n.cond.contains("lower(network)"))
-        {
-            wrong.push(format!("{mode}: the accepted legs aren't read by lower(network) on their index: {legs:#?}"));
+        if !nodes.iter().any(|n| {
+            n.index == "trade_listing_legs_offer_item" && n.cond.contains("lower(network)")
+        }) {
+            wrong.push(format!(
+                "{mode}: the accepted legs aren't read by lower(network) on their index: {legs:#?}"
+            ));
         }
         if nodes.iter().any(|n| n.kind == "BitmapAnd") {
             wrong.push(format!("{mode}: a BitmapAnd: {legs:#?}"));
@@ -1954,9 +1979,13 @@ async fn the_whole_decision_reads_the_accepted_legs_through_their_index() {
             n.index.starts_with("trade_listing_legs_")
                 && n.index != "trade_listing_legs_offer_item"
                 && n.cond.contains("network_key")
-                && !["asset_id", "token_num"].iter().any(|probe| n.cond.contains(probe))
+                && !["asset_id", "token_num"]
+                    .iter()
+                    .any(|probe| n.cond.contains(probe))
         }) {
-            wrong.push(format!("{mode}: another legs index read across a network: {legs:#?}"));
+            wrong.push(format!(
+                "{mode}: another legs index read across a network: {legs:#?}"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -1976,3 +2005,6 @@ fn the_decision_is_pinned_to_its_version() {
         )
     );
 }
+
+#[path = "item_offer_reader_tests.rs"]
+mod reader;

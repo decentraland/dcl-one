@@ -15,7 +15,7 @@ separate from the current runtime described here.
 - Services talk over core NATS, at most once; it was kept over gRPC, Zenoh and Postgres NOTIFY because it alone covers per-key events, snapshots, fan-out and request/reply.
 - The gatekeeper runs inside the primary `catalyst serve`; only the primary serves `/ws`. Pulse runs as `catalyst pulse`. The community chat message router runs as its own binary, `catalyst-message-router` (crate `services/catalyst/message-router`), outside `catalyst`, so a libwebrtc fault cannot stop `serve`.
 - The shared vocabulary lives in comms; ban status has one answer, comms moderation; the MLS delivery service stays in social.
-- Friends' and community co-members' online status comes from Pulse's islands snapshot united with World presence: room joins and leaves applied on every replica as they arrive, corrected by each replica's complete LiveKit reads ([ADR](../../../../docs/adr/2026-11-21-world-presence-counts-as-online.md)). LiveKit supplies room occupancy. [World player admission](../../../../docs/adr/2026-12-03-world-player-capacity.md) also accounts for outstanding player tokens in PostgreSQL. Pulse is the target occupancy authority.
+- Friends' and community co-members' online status comes from Pulse's islands snapshot united with World presence: room joins and leaves applied on every replica as they arrive, corrected by each replica's complete LiveKit reads ([ADR](../../../../docs/adr/2026-11-21-world-presence-counts-as-online.md)). LiveKit supplies room occupancy; after a complete read finds listed rooms no LiveKit node answers for, the gatekeeper re-homes them ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)). [World player admission](../../../../docs/adr/2026-12-03-world-player-capacity.md) also accounts for outstanding player tokens in PostgreSQL. Pulse is the target occupancy authority.
 - Pulse retains unfinished takeover work in memory; gatekeeper alone applies LiveKit cleanup, confirms completion and mints under the authoritative token floor.
 - Pulse and the native Bevy client use one pinned, patched ENet source in `library/vendor/rusty_enet`. Each keeps its own transport driver; channel 1 explicitly bypasses local sender throttling while retaining sequenced-unreliable semantics. Pulse implements the opt-in 8192 payload/65536 charged queued bytes/256 command native receive boundary, with typed terminal early reason 16 and exact release; shared Explorer defaults/outgoing limits remain. Ordinary/connected event adapters preserve session ownership. No service/process/channel is added. Check current acceptance evidence in the task report before making runtime claims.
 - Public Pulse V4 and Archipelago native/negotiated V4 authentication are separate proposed capabilities, deferred pending a separate user verdict. Ordinary signed `/ws` and its configured ownership remain supported. Profile announcements require nonnegative, strictly increasing versions but do not consume the teleport/emote budget; emote IDs follow the baseline without a separate 512-character cap.
@@ -29,6 +29,7 @@ separate from the current runtime described here.
 | `archipelago` | primary `serve` | `/ws`, authenticated observations, socket registrations and enforcement room assignments |
 | `stats` | every `serve` | complete read-only Pulse statistics snapshots, HTTP projections, `CommsCore` and archive views; uncached enrichment through the existing content pool |
 | `gatekeeper::admission` | `serve` | scene, server-scene, world (`world_mint`) and island tokens; the Pulse room authority (`relay_authority`) |
+| `gatekeeper::admission::avatar_policy` | `serve` | Live World policy and session-bound password proof for Pulse avatar admission through the moderator-authenticated `/comms-gatekeeper/internal/pulse/avatar-admission/v1` route |
 | `gatekeeper::message_router` | `serve` | the message router's join token, `POST /internal/message-router/token/v1` |
 | `gatekeeper::moderation`, `removal`, `removed_places` | `serve` | bans, warnings, scene admins, durable ban kicks, disabled-place cleanup (reading Explore's removal feed by shared SQL, `DATABASE.md` "Place removal feed"), moderation policy for metadata projection |
 | `gatekeeper::room_metadata` | every `serve` | SQL presenter authority scoped to room SID, logical World lobby moderation delivery facts with one-time bootstrap and removal sealing, manual-edit/session guards, full owned-field metadata projection and recurring readback; successor adoption requires an authenticated RM/exact ACTIVE PA plus projection/session SQL guards, never stored inventory alone; the existing pool and short cooperative SQL claims, no SQL transaction across provider calls. Cast commands query membership through `cast_presenter::bot::Rooms` for the SID in cast-bot's private `ready` message. See `DATABASE.md` "Room presenter authority and projection workload" |
@@ -64,13 +65,20 @@ the player report routes under the gatekeeper's own mount (the intake is the
 | `presence::Presence::session_observed_at` | root `serve` passes it to the Shop seasonal goal worker | fresh, complete roster evidence of a specific room, wallet and participant session |
 | `interfaces::PulseGeneration` | root `pulse_generation`, using `jobs::Leases` | immutable committed audience/epoch/source UUID and local lease-loss cancellation; no assignment persistence |
 
+The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It must point at the same deployment's Gatekeeper with the avatar admission route. Pulse withholds World avatar placement and observation until the decision, and clears both on denial or expiry. It classifies `main`, the configured `REALM_NAME`, and the developer preview prefix locally. The Worlds catalogue reserves those names. Unknown or ambiguous World labels remain ineligible. A client must supply a destination in its initial state or teleport before receiving World avatars. The legacy client packet format stays unchanged. This is independent of the application relay's room leases.
+
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants` | explore live counts, the presence archive |
+| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants`: reads only rooms one shared `ListRooms` (kept 3 s, a failure too) lists, whatever count it reports, and is unknown when that listing or a listed room's read fails. A room created after a listing reads empty for up to about 33 s (the 3 s listing plus Explore's 30 s cache) | explore live counts |
+| `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
+
+Known gap: `handlers::participants` (the presence archive and `GET /scene-participants`) does not
+ask `ListRooms` first, so a read of a room no node hosts still waits about 3 s for LiveKit's 503,
+and it answers that failure as an empty room.
 
 ## Placement
 
@@ -642,6 +650,15 @@ cleanup and takeover obligations keep their existing owners. Wallets present in 
 sorted complete current view keep their exact predecessors until reseeding; absent
 old wallets can still retire to free capacity.
 
+Fenced recovery first asks LiveKit whether the wallet already holds its island room:
+`ListRooms` names the room, and only a listed room's participant is read. An orphaned room,
+left listed by a node that stopped without closing it, answers that read 503 after about 3 s
+until presence recovery re-homes it ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)). The listing and the read together are cut at
+4 s, inside the 10 s recovery budget. A recovery reads the occupant again after minting; when the budget ends during that second read it is dropped without a report, after the first read already reported. A failed or cut read delays that wallet's next
+reconciliation 10 s, then 20 s, then 30 s for each further failure, well inside the realm row's
+90 s lapse; a successful read or a new desire resets the delay, and a read begun before a new
+desire sets none. The failure is logged with LiveKit's status.
+
 Discovery runs as a cooperative future inside the existing subscriber job. It
 retains one complete bounded target vector and rotates through 128-target batches,
 reclaims eligible obsolete slots and seeds ordinary reconciliation. This reconstructs
@@ -812,10 +829,12 @@ with two replicas and the right to create pods in the scenes namespace only.
   for Genesis City, or `*`), empty by default, so nothing is hosted until realms are listed. `*`
   hosts every realm and is for development only while scenes on one node share a kernel; a
   realm dropped from the allow-list or added to the deny list has its pods stopped on the next
-  pass. `MULTIPLAYER_MAX_SCENE_PARCELS` mirrors `PULSE_SCENE_LISTENER_MAX_PARCELS` (default 4096);
-  Pulse charges 4 of it for the realm, so the largest hosted scene is that value minus 4, 4092
-  parcels by default. A scene with a parcel off Pulse's map (x −152 to 165, y −152 to 160) or a
-  grant over 1536 bytes is not hosted either.
+  pass. `MULTIPLAYER_MAX_SCENE_PARCELS` is the largest scene hosted, in parcels (default 4096).
+  Pulse bounds a pod's listener by its grant, not by `PULSE_SCENE_LISTENER_MAX_PARCELS`, so the
+  two are set independently. Pulse has no limit of its own on a grant's area below the map, so
+  this cap also sizes what each pod's listener costs Pulse: the work per update and the cells
+  walked each tick grow with it. A scene with a parcel off Pulse's map (x −152 to 165,
+  y −152 to 160) or a grant over 1536 bytes is not hosted either.
 - It serves only the credentials endpoint, `/metrics` and `/health/*`: the legacy `/debug/*`
   routes are not carried over, and local preview is not hosted. `/health/ready` fails once no
   pass has completed for 3 reconcile intervals plus 5 minutes. It refuses to start when it cannot
@@ -905,7 +924,7 @@ legacy TypeScript service is not deployed.
   (3). `AUTHORITATIVE_SERVER_ADDRESS` both signs grants and listens as the shared scene host. An
   engine started with `--require-pulse-grant` opens its listener only with a grant from
   `add-scene`. Verify this requirement through the private acceptance review.
-- For an authenticated authoritative host or a trusted source IP, Pulse waives the parcel budget on handshakes and updates with an encoded area of interest up to 4096 bytes. Additional listener wallets use the configured parcel budget.
+- For an authenticated authoritative host, a granted listener or a trusted source IP, Pulse waives the parcel budget on handshakes and updates with an encoded area of interest up to 4096 bytes. A granted listener is bounded by its grant instead: an announcement whose rectangles cover more granted parcels than the grant names, counted per rectangle, is refused with 19. Additional listener wallets use the configured parcel budget.
 
 The current socket host independently rechecks bounded batches of local
 connections even when its optional scene-maintenance sweep is disabled. It reads

@@ -91,13 +91,22 @@ export function managedShopProvider(account: string, sign: (typedData: TypedData
 }
 
 /**
+ * Whether a managed (in-app) signer can sign for `account` on this page: its thirdweb session, or a recorded Magic
+ * sign-in whose signing key is here. The web Shop's host and the in-world Shop's wallet both read it.
+ */
+export function managedSignerFor(account: string): boolean {
+  if (inAppSessionFor(account)) return true;
+  return signInKindFor(account) === "managed" && !!magicSigningKeyFor(account);
+}
+
+/**
  * The in-world Shop offers a purchase only when the login can sign on this page. A managed login
  * needs its own session even when a browser wallet is installed.
  */
 export function playShopWallet(): ShellShopWallet {
   const kind = (account: string): WalletKind | null => {
-    if (inAppSessionFor(account)) return "managed";
-    if (signInKindFor(account) === "managed") return magicSigningKeyFor(account) ? "managed" : null;
+    if (managedSignerFor(account)) return "managed";
+    if (signInKindFor(account) === "managed") return null;
     return hasWallet() ? "web3" : null;
   };
   return {

@@ -369,24 +369,29 @@ pub struct ActiveScene {
     pub base: Option<String>,
 }
 
-/// Every active scene, ordered by id. The scene ids come from
-/// `active_pointers` by its type index, so the scan covers the active pointers
-/// of scenes, not every scene deployment ever made; the join re-checks type
-/// and activity on the deployment row.
+/// Every active scene, ordered by id ([`active_scenes`]). The scene ids come
+/// from `active_pointers` by its type index, so the scan covers the active
+/// pointers of scenes, not every scene deployment ever made; the join re-checks
+/// type and activity on the deployment row.
+///
+/// `entity_metadata` is `json`, stored as text, so every operator on it parses
+/// the whole document again: the list's cost is mostly that parsing. `base` is
+/// read with one path extraction per row (`#>`), kept as its own value by the
+/// `OFFSET 0` lateral so that its type check and its text do not each parse the
+/// metadata again.
+pub(crate) const ACTIVE_SCENES_SQL: &str = "SELECT dep.entity_id, dep.entity_pointers,
+        date_part('epoch', dep.entity_timestamp) * 1000 AS entity_timestamp,
+        CASE WHEN json_typeof(b.base) = 'string' THEN b.base #>> '{}' END AS base
+ FROM (SELECT DISTINCT entity_id FROM content.active_pointers
+       WHERE entity_type = 'scene') ap
+ INNER JOIN content.deployments dep ON dep.entity_id = ap.entity_id
+ CROSS JOIN LATERAL (SELECT dep.entity_metadata #> '{v,scene,base}' AS base OFFSET 0) b
+ WHERE dep.entity_type = 'scene' AND dep.deleter_deployment IS NULL
+ ORDER BY dep.entity_id COLLATE \"C\"";
+
+/// Every active scene, ordered by id ([`ACTIVE_SCENES_SQL`]).
 pub async fn active_scenes(pool: &PgPool) -> Result<Vec<ActiveScene>, sqlx::Error> {
-    let rows: Vec<ActiveSceneRow> = sqlx::query_as(
-        "SELECT dep.entity_id, dep.entity_pointers,
-                date_part('epoch', dep.entity_timestamp) * 1000 AS entity_timestamp,
-                CASE WHEN json_typeof(dep.entity_metadata -> 'v' -> 'scene' -> 'base') = 'string'
-                     THEN dep.entity_metadata -> 'v' -> 'scene' ->> 'base' END AS base
-         FROM (SELECT DISTINCT entity_id FROM content.active_pointers
-               WHERE entity_type = 'scene') ap
-         INNER JOIN content.deployments dep ON dep.entity_id = ap.entity_id
-         WHERE dep.entity_type = 'scene' AND dep.deleter_deployment IS NULL
-         ORDER BY dep.entity_id COLLATE \"C\"",
-    )
-    .fetch_all(pool)
-    .await?;
+    let rows: Vec<ActiveSceneRow> = sqlx::query_as(ACTIVE_SCENES_SQL).fetch_all(pool).await?;
     Ok(rows
         .into_iter()
         .map(|row| ActiveScene {
@@ -396,6 +401,48 @@ pub async fn active_scenes(pool: &PgPool) -> Result<Vec<ActiveScene>, sqlx::Erro
             base: row.base,
         })
         .collect())
+}
+
+/// The scene active at one Genesis City parcel, as a scene reward is judged
+/// on it (`shop::credits::scene_rewards`, through `serve`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewardScene {
+    pub entity_id: String,
+    /// Lowercased.
+    pub deployer: String,
+    pub base: Option<String>,
+    pub pointers: Vec<String>,
+}
+
+/// The scene active at `pointer` (`x,y`) on the caller's connection, or
+/// `None` when none is, or when the operator or a remote source denied it:
+/// a denied scene pays nobody.
+pub async fn reward_scene_on(
+    conn: &mut sqlx::PgConnection,
+    pointer: &str,
+) -> Result<Option<RewardScene>, sqlx::Error> {
+    let row: Option<(String, String, Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT dep.entity_id, lower(dep.deployer_address),
+                CASE WHEN json_typeof(dep.entity_metadata -> 'v' -> 'scene' -> 'base') = 'string'
+                     THEN dep.entity_metadata -> 'v' -> 'scene' ->> 'base' END,
+                dep.entity_pointers
+         FROM content.active_pointers ap
+         INNER JOIN content.deployments dep ON dep.entity_id = ap.entity_id
+         WHERE ap.pointer = $1 AND dep.entity_type = 'scene' AND dep.deleter_deployment IS NULL
+           AND NOT EXISTS (SELECT 1 FROM content.denylist d WHERE lower(d.id) = lower(dep.entity_id))
+           AND NOT EXISTS (SELECT 1 FROM content.denylist_remote d WHERE d.id = dep.entity_id)",
+    )
+    .bind(pointer)
+    .fetch_optional(conn)
+    .await?;
+    Ok(
+        row.map(|(entity_id, deployer, base, pointers)| RewardScene {
+            entity_id,
+            deployer,
+            base,
+            pointers,
+        }),
+    )
 }
 
 /// Active selection with the metadata order retained by the stored JSON text.

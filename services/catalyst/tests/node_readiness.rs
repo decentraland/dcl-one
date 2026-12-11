@@ -96,7 +96,8 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
             "details": {
                 "server": {"required": true, "status": "pass"},
                 "postgres": {"required": false, "status": "pass"},
-                "social-rpc": {"required": true, "status": "pass"}
+                "social-rpc": {"required": true, "status": "pass"},
+                "storage": {"required": false, "status": "pass"}
             }
         });
         if !standalone {

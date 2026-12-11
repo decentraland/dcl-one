@@ -137,7 +137,10 @@ describe('shop request domain', () => {
 
   it('refuses as busy while input is locked', async () => {
     const h = await world()
-    const unlock = lockInput()
+    let unlock!: () => void
+    act(() => {
+      unlock = lockInput()
+    })
     try {
       h.driver.emit(NAMES)
       expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
@@ -190,5 +193,36 @@ describe('shop request domain', () => {
     h.driver.emit(NAMES)
     expect(h.session().shop.open).toBe(true)
     expect(refusals(h.driver)).toEqual([])
+  })
+})
+
+// Another HUD surface (the passport's SHOP) opening the Shop on an item: the session opens the Shop
+// with the item for it, and drops the item once that Shop closes.
+describe('shop opened on an item', () => {
+  const HAT = 'urn:decentraland:matic:collections-v2:0x1111111111111111111111111111111111111111:3'
+
+  it('opens the Shop with the item asked for, and clears it on close', async () => {
+    const h = await world()
+    act(() => h.session().shop.openItem?.(HAT))
+    await waitFor(() => expect(h.driver.last('uiFocus')).toMatchObject({ kind: 'uiFocus', covered: true, menu: 'Shop' }))
+    expect(h.session().shop).toMatchObject({ open: true, item: { urn: HAT }, request: null })
+    act(() => h.session().shop.toggle())
+    await waitFor(() => expect(h.session().shop).toMatchObject({ open: false, item: null }))
+  })
+
+  it('makes each ask a new one, the same item included', async () => {
+    const h = await world()
+    act(() => h.session().shop.openItem?.(HAT))
+    const first = h.session().shop.item
+    act(() => h.session().shop.openItem?.(HAT))
+    expect(h.session().shop.item).toEqual(first)
+    expect(h.session().shop.item).not.toBe(first)
+    expect(h.session().shop.open).toBe(true)
+  })
+
+  it('offers no opener where the host has no in-world Shop', async () => {
+    host.inWorldShop = false
+    const h = await world()
+    expect(h.session().shop.openItem).toBeUndefined()
   })
 })

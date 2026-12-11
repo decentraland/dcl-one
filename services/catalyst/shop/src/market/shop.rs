@@ -33,10 +33,13 @@ pub(crate) use queries::coupon_pairings;
 pub(crate) use queries::trades_read_by;
 pub use queries::{
     FeedClock, build_importable_listings_sql, build_items_by_keys_sql, build_legacy_listings_sql,
-    build_related_items_sql, build_shop_listings_sql, build_unified_items_sql,
-    build_unified_listings_sql,
+    build_related_items_sql, build_shop_listings_sql, build_unified_items_offers_sql,
+    build_unified_items_sql, build_unified_listings_sql,
 };
-pub(crate) use queries::{TRADE_ITEM_AVAILABLE, TRADE_ITEM_KEY, store_items_predicate};
+pub(crate) use queries::{
+    TRADE_ITEM_AVAILABLE, TRADE_ITEM_KEY, item_offer_cursor_cte_sql, store_items_predicate,
+    stored_trade_served_sql,
+};
 #[cfg(test)]
 use queries::{
     id_contracts, named_contracts, related_rarity_sort_key, unified_branch, unified_selection,
@@ -74,10 +77,11 @@ use super::catalog::{
     Builder, ITEM_ID_SHIFT, MAX_NUMERIC_NUMBER, escape_like, unified_trades_cte_for_items,
 };
 use super::catalogue::CatalogueRead;
+use super::item_offer;
 use super::items::{
     USD_WEI_PER_CREDIT, mana_usd_rate, priced_preflight, priced_read, rate_to_numeric_string,
 };
-use super::readers::{self, Ttl, memoized_holding};
+use super::readers::{self, Ttl};
 use super::search::{self, CreatorProfile};
 use super::trending_sales::{self, SignalSale};
 use super::wire::{
@@ -1149,14 +1153,51 @@ pub async fn unified_items(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
 ) -> Result<(Vec<UnifiedItem>, i64), ApiError> {
-    let (rows, total) = counted_page(
-        fetch(
-            &mut read.tx,
-            build_unified_items_sql(f, rate, FeedClock::of(state, read.now)),
-        )
-        .await?,
-    );
+    let clock = FeedClock::of(state, read.now);
+    let (path, sql) = match item_offers_read(read, f, rate, clock).await? {
+        (path, Some(sql)) => (path, sql),
+        (path, None) => (path, build_unified_items_sql(f, rate, clock)),
+    };
+    let (rows, total) = counted_page(fetch(&mut read.tx, sql).await?);
+    item_offer::count_read(path);
     Ok((rows.iter().map(map_unified_item).collect(), total))
+}
+
+/// The grouped read on the stored item offers
+/// ([`build_unified_items_offers_sql`]) when they serve it on the read's
+/// snapshot (`item_offer::gate`), else `None`, and the read is today's
+/// statement; with the path the read takes, which the caller counts once
+/// the read has answered.
+async fn item_offers_read(
+    read: &mut CatalogueRead,
+    f: &UnifiedCatalogFilters,
+    rate: ManaUsdRate,
+    clock: FeedClock,
+) -> Result<(item_offer::ReadPath, Option<Builder>), ApiError> {
+    use item_offer::ReadPath;
+    if !item_offer::reads_served() {
+        return Ok((ReadPath::Off, None));
+    }
+    if f.include_legacy_secondary {
+        return Ok((ReadPath::LegacySecondary, None));
+    }
+    Ok(match item_offer::gate(&mut read.tx, clock.now).await? {
+        item_offer::Gate::Live(reason) => (ReadPath::Live(reason), None),
+        item_offer::Gate::Serve { live } => {
+            // The builder answers `None` only for a read of legacy MANA
+            // resales, which returned above. Were it to answer `None` here,
+            // the read would take today's statement, which is always right.
+            let sql = build_unified_items_offers_sql(f, rate, clock, &live);
+            debug_assert!(
+                sql.is_some(),
+                "only a legacy resales read has no offers statement"
+            );
+            match sql {
+                Some(sql) => (ReadPath::Offers, Some(sql)),
+                None => (ReadPath::LegacySecondary, None),
+            }
+        }
+    })
 }
 
 /// The unified rows of `keys`, each item on its own network
@@ -1354,7 +1395,7 @@ pub async fn top_creators(
     }
     let ranked = match key {
         Some(key) => {
-            let value = memoized_holding(
+            let value = readers::memoized_holding_response(
                 state,
                 Ttl::M15,
                 key,

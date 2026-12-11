@@ -10,6 +10,7 @@ import {
 import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './Tooltip.module.css'
+import { useModalEscape } from './ModalPortalContext'
 
 export type TooltipSide = 'right' | 'left' | 'top' | 'bottom'
 export type TooltipAlign = 'start' | 'center' | 'end'
@@ -230,6 +231,8 @@ export function Tooltip({
   const open = !!portalBody && !disabled && (controlled ? openProp : openState)
 
   const hovered = useRef(false)
+  // Keyboard focus asked for the tip, and it has not been dismissed or left since.
+  const focusHeld = useRef(false)
   const previousDisabled = useRef(disabled)
   const wanted = useRef(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -254,6 +257,7 @@ export function Tooltip({
     (next: boolean) => {
       clearTimeout(closeTimer.current)
       clearTimeout(openTimer.current)
+      if (!next) focusHeld.current = false
       if (wanted.current === next || (next && disabled)) return
       wanted.current = next
       if (!controlled) setOpen(next)
@@ -278,6 +282,11 @@ export function Tooltip({
   }, [disabled, enter])
   const leave = useCallback(() => {
     hovered.current = false
+    // A tip that keyboard focus asked for stays while that focus remains, as `:focus-within` kept it.
+    if (focusHeld.current) {
+      clearTimeout(openTimer.current)
+      return
+    }
     if (!interactive) return request(false)
     clearTimeout(closeTimer.current)
     clearTimeout(openTimer.current)
@@ -289,8 +298,10 @@ export function Tooltip({
         target instanceof Element &&
         target.matches(':focus-visible') &&
         !document.pointerLockElement
-      )
+      ) {
         request(true)
+        focusHeld.current = true
+      }
     },
     [request]
   )
@@ -343,14 +354,21 @@ export function Tooltip({
     return () => target.removeAttribute(attribute)
   }, [labelChild, disabled, anchored, anchor, rich, label, inPage, id])
 
+  // An open tip always reports its dismissal, also when the parent opened it with no hover.
+  const closeFloatingTip = useCallback(() => {
+    hovered.current = false
+    wanted.current = true
+    request(false)
+  }, [request])
+  const modal = useModalEscape(
+    floating && open && (!controlled || onOpenChange != null),
+    closeFloatingTip
+  )
+  const portalTarget = modal?.portal ?? portalBody
+
   useEffect(() => {
     if (!floating || !open) return
-    // An open tip always reports its dismissal, also when the parent opened it with no hover.
-    const close = () => {
-      hovered.current = false
-      wanted.current = true
-      request(false)
-    }
+    const close = closeFloatingTip
     const outside = (event: Event) => {
       const target = event.target
       if (!(target instanceof Node)) return
@@ -364,7 +382,7 @@ export function Tooltip({
     document.addEventListener('pointerdown', outside, true)
     document.addEventListener('focusin', outside, true)
     document.addEventListener('pointerlockchange', close)
-    document.addEventListener('keydown', key)
+    if (!modal) document.addEventListener('keydown', key)
     window.addEventListener('blur', close)
     if (closeOnScroll) window.addEventListener('scroll', close, true)
     return () => {
@@ -375,7 +393,7 @@ export function Tooltip({
       window.removeEventListener('blur', close)
       if (closeOnScroll) window.removeEventListener('scroll', close, true)
     }
-  }, [floating, open, anchored, anchor, closeOnScroll, request])
+  }, [floating, open, anchored, anchor, closeOnScroll, closeFloatingTip, modal])
   useEffect(() => {
     if (!floating || !open) return
     const measure = () => {
@@ -409,7 +427,7 @@ export function Tooltip({
         setPosition({ ...place, left, top, arrowOffset, scale })
         return
       }
-      setPosition(
+      const point =
         side === 'right'
           ? { left: rect.right + scaledGap, top: rect.top + rect.height / 2, scale }
           : side === 'left'
@@ -419,7 +437,7 @@ export function Tooltip({
                 top: side === 'top' ? rect.top - scaledGap : rect.bottom + scaledGap,
                 scale
               }
-      )
+      setPosition({ ...point, ready: true })
     }
     measure()
     // A host may scale the anchor on resize in the next frame, as the Explorer HUD writes --ui-scale
@@ -445,7 +463,7 @@ export function Tooltip({
       window.removeEventListener('resize', resized)
       if (frame != null) cancelAnimationFrame(frame)
       resize?.disconnect()
-      if (keepInViewport) setPosition(UNPLACED)
+      setPosition(UNPLACED)
     }
   }, [floating, open, side, align, anchored, anchor, keepInViewport, snap, gap])
 
@@ -490,7 +508,8 @@ export function Tooltip({
           bottom: 'auto',
           transform: scale === 1 ? transform : `scale(${scale}) ${transform}`,
           ...scaled,
-          opacity: 1
+          opacity: 1,
+          visibility: position.ready ? undefined : 'hidden'
         }
   // The tip in the page (not floating) is placed by the stylesheet, which reads the gap from `--tt-gap`.
   // A tip shifted inside the viewport keeps its dark-bold pointer on the anchor's centre.
@@ -506,6 +525,7 @@ export function Tooltip({
         } as CSSProperties)
   const tipClass = [
     styles.tip,
+    floating && modal?.portal && styles.modalTip,
     styles[placed],
     HOOK_TIP,
     `${HOOK_TIP}--${placed}`,
@@ -542,7 +562,7 @@ export function Tooltip({
     return (
       <>
         {children}
-        {open && anchor && portalBody ? createPortal(tip, portalBody) : null}
+        {open && anchor && portalTarget ? createPortal(tip, portalTarget) : null}
       </>
     )
   return (
@@ -558,7 +578,7 @@ export function Tooltip({
       onBlur={floating && !manual ? (event) => blur(event.relatedTarget) : undefined}
     >
       {children}
-      {floating ? open && portalBody && createPortal(tip, portalBody) : disabled ? null : tip}
+      {floating ? open && portalTarget && createPortal(tip, portalTarget) : disabled ? null : tip}
     </span>
   )
 }
