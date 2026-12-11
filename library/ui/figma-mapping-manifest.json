@@ -20257,6 +20257,46 @@
       ]
     },
     {
+      "setId": "17122:328",
+      "name": "item-category-tag",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "icon-swap#17122:5": {
+          "type": "INSTANCE_SWAP",
+          "default": "8759:530"
+        },
+        "label#17122:0": {
+          "type": "TEXT",
+          "default": "handwear"
+        },
+        "viewport": {
+          "type": "VARIANT",
+          "default": "desktop",
+          "options": [
+            "desktop",
+            "mobile"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "17122:310",
+          "name": "viewport=desktop",
+          "props": {
+            "viewport": "desktop"
+          }
+        },
+        {
+          "id": "17122:319",
+          "name": "viewport=mobile",
+          "props": {
+            "viewport": "mobile"
+          }
+        }
+      ]
+    },
+    {
       "setId": "17135:296",
       "name": "community-card",
       "page": "Communities",
