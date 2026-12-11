@@ -659,8 +659,8 @@ async fn drive(
                     // goes on servicing ENet meanwhile. Unreliable ones are superseded anyway.
                     // Stamped here, in the pass that read it off the socket: this thread is not
                     // held up by the engine's frames, so the stamp is the arrival time.
-                    let inbound = PulseInbound::now(packet.data().to_vec());
                     let reliable = channel_id == CHANNEL_RELIABLE;
+                    let inbound = PulseInbound::now(packet.data().to_vec(), reliable);
                     if backlog
                         .deliver(&channels.inbound, inbound, reliable)
                         .is_err()

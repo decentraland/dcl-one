@@ -10,8 +10,9 @@
 //!
 //! The playback raises a [`SilenceProbe`] every frame while the silence lasts, only at a nearer
 //! tier's cadence (the far tier sends no velocity). Comms decides which go: once a silence, one a
-//! second for an avatar, ten a second for the client, and while the whole connection is silent,
-//! none until it has been for a second (`send_silence_probes` in `comms::pulse::plugin`).
+//! second for an avatar, ten a second on average for the client, in bursts of up to ten, and while
+//! the whole connection is silent, none until it has been for a second (`send_silence_probes` in
+//! `comms::pulse::plugin`).
 
 use bevy::prelude::*;
 use common::structs::PlayerAddress;

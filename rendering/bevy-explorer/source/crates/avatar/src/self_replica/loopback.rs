@@ -76,15 +76,17 @@ const PUBLISHED_KEPT: usize = 1024;
 
 /// What reaches the observer on one of its connections.
 enum Delivered {
-    Pulse(pulse::ServerMessage),
+    /// A Pulse message, and whether it went reliably.
+    Pulse(pulse::ServerMessage, bool),
     LiveKit(rfc4::SceneDrivenAnimation),
 }
 
 pub struct Loopback {
     /// The sender's inputs, each with the time it was sent.
     inputs: Link<(f64, Input)>,
-    /// The server's messages on the observer's connection, whose channels share its losses.
-    down: Link<pulse::ServerMessage>,
+    /// The server's messages on the observer's connection, whose channels share its losses, each
+    /// with whether it goes reliably.
+    down: Link<(pulse::ServerMessage, bool)>,
     /// The observer's resync requests, back up that same connection.
     resyncs: Link<pulse::ResyncRequest>,
     livekit_up: Link<rfc4::SceneDrivenAnimation>,
@@ -249,7 +251,7 @@ impl Loopback {
             } else {
                 Delivery::UnreliableSequenced
             };
-            self.down.send(now_ms, delivery, message);
+            self.down.send(now_ms, delivery, (message, reliable));
         }
     }
 
@@ -265,7 +267,7 @@ impl Loopback {
             .down
             .deliver(now_ms)
             .into_iter()
-            .map(|(at, message)| (at, Delivered::Pulse(message)))
+            .map(|(at, (message, reliable))| (at, Delivered::Pulse(message, reliable)))
             .chain(
                 self.livekit_down
                     .deliver(now_ms)
@@ -276,14 +278,15 @@ impl Loopback {
         arrived.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut arrivals = Vec::with_capacity(arrived.len());
         for (at_ms, delivered) in arrived {
-            let message = match delivered {
+            let (message, reliable) = match delivered {
                 Delivered::LiveKit(anim) => {
                     arrivals.push((at_ms, Arrival::SceneAnim(anim)));
                     continue;
                 }
-                Delivered::Pulse(message) => message,
+                Delivered::Pulse(message, reliable) => (message, reliable),
             };
-            for event in self.decoder.handle_at(message, self.instant(at_ms)) {
+            let at = self.instant(at_ms);
+            for event in self.decoder.handle_received(message, at, at, reliable) {
                 match event {
                     PulseEvent::Movement {
                         movement,

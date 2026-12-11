@@ -289,7 +289,13 @@ async fn read_stream(
                 // Waits for room rather than dropping: the decoder must see every reliable message
                 // (each `PlayerLeft` above all), and holding the stream back is just flow control.
                 Ok(Some(bytes)) => {
-                    let _ = inbound.send(PulseInbound { bytes, received_at }).await;
+                    let _ = inbound
+                        .send(PulseInbound {
+                            bytes,
+                            received_at,
+                            reliable: true,
+                        })
+                        .await;
                 }
                 Ok(None) => break,
                 Err(err) => {
@@ -317,7 +323,7 @@ async fn read_datagrams(
     while !stop.load(Ordering::Relaxed) {
         match read_chunk(&reader).await {
             Ok(Some(chunk)) => {
-                let _ = inbound.try_send(PulseInbound::now(chunk));
+                let _ = inbound.try_send(PulseInbound::now(chunk, false));
             }
             Ok(None) | Err(_) => break,
         }

@@ -332,7 +332,8 @@ struct Subject {
     /// so recovery requests it after the nearest missing link has been supplied.
     latest_pending_seq: u32,
     /// When a [`PulseDecoder::probe_at`] request went out, while no state has come in since: the next delta
-    /// within [`PROBE_REPLY_WINDOW`] is its reply. A full state answers it too, newer or not.
+    /// within [`PROBE_REPLY_WINDOW`], if it came reliably, is its reply. A full state answers it
+    /// too, newer or not.
     probed_at: Option<Instant>,
     /// When the last probe for the subject went ([`PulseDecoder::probe_sent`]), and the sequence
     /// it asked from: a silence is probed once, and probes of one subject go
@@ -577,6 +578,8 @@ pub struct PulseDecoder {
     /// carries, and nothing else. Scheduling from it would make a message read long before its
     /// drain retry its first `Resync` at once.
     received_at: Instant,
+    /// The message being handled came on the reliable stream, as a probe's reply does.
+    received_reliable: bool,
     next_resync_order: u64,
     /// Server ticks are `u32` milliseconds since the Pulse server started, so they roll over after
     /// ~49.7 days of server uptime. The newest raw tick seen, and the number of milliseconds to
@@ -597,6 +600,7 @@ impl PulseDecoder {
             pending_resync: HashMap::new(),
             resync_now: Instant::now(),
             received_at: Instant::now(),
+            received_reliable: false,
             next_resync_order: 0,
             newest_tick: None,
             tick_epoch_ms: 0,
@@ -605,7 +609,8 @@ impl PulseDecoder {
     }
 
     /// Decode one server message, advancing per-subject state and emitting downstream events.
-    /// Received now: the connection pump hands the transport's own stamp to `handle_at`.
+    /// Received now, as a datagram: the connection pump hands the transport's own stamp and
+    /// channel to [`Self::handle_received`].
     pub fn handle(&mut self, msg: pulse::ServerMessage) -> Vec<PulseEvent> {
         self.handle_at(msg, Instant::now())
     }
@@ -613,19 +618,22 @@ impl PulseDecoder {
     /// [`Self::handle`] at `now` on the connection's monotonic clock, which schedules any resync
     /// the message starts, for a caller that keeps its own clock.
     pub fn handle_at(&mut self, msg: pulse::ServerMessage, now: Instant) -> Vec<PulseEvent> {
-        self.handle_received(msg, now, now)
+        self.handle_received(msg, now, now, false)
     }
 
     /// [`Self::handle_at`] for a message the transport read at `received_at`, which only the
-    /// receipts of its states carry.
-    pub(crate) fn handle_received(
+    /// receipts of its states carry, off the reliable stream or as a datagram: only a delta that
+    /// came reliably answers a probe.
+    pub fn handle_received(
         &mut self,
         msg: pulse::ServerMessage,
         now: Instant,
         received_at: Instant,
+        reliable: bool,
     ) -> Vec<PulseEvent> {
         self.resync_now = now;
         self.received_at = received_at;
+        self.received_reliable = reliable;
         use pulse::server_message::Message;
 
         let Some(message) = msg.message else {
@@ -963,13 +971,16 @@ impl PulseDecoder {
         }
 
         // Back on track, whether this is the next in line or the reply to the resync. Taken as
-        // the reply while a request or a recent probe is out: either way it did not come in the
-        // regular stream.
+        // the reply while a request is out, or while a recent probe is out and it came reliably:
+        // either way it did not come in the regular stream. The regular stream's deltas come as
+        // datagrams, so one late for this subject alone, arriving after the probe went, stays
+        // regular.
         let now = self.resync_now;
         let probed = subject
             .probed_at
             .take()
-            .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_REPLY_WINDOW);
+            .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_REPLY_WINDOW)
+            && self.received_reliable;
         let answers_resync = self.pending_resync.remove(&delta.subject_id).is_some() || probed;
         subject.apply_delta(&delta);
         subject.heard_at = self.received_at;
@@ -1077,7 +1088,7 @@ impl PulseDecoder {
 
     /// One `Resync` for `wallet`'s subject from the state held, to learn whether a silent subject
     /// has a newer state the unreliable stream lost: the server answers with a delta when it has
-    /// one, and that delta, if within [`PROBE_REPLY_WINDOW`], comes out as a
+    /// one, sent reliably, and that delta, if within [`PROBE_REPLY_WINDOW`], comes out as a
     /// [`PulseSampleKind::ResyncReply`]; otherwise with its current full state. No retry is
     /// scheduled: unlike a gap, nothing is known to be missing.
     ///

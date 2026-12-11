@@ -423,6 +423,7 @@ impl Harness {
             .try_send(PulseInbound {
                 bytes,
                 received_at: read_at,
+                reliable: true,
             })
             .unwrap();
     }

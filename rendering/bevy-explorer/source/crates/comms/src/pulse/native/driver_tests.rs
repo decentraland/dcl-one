@@ -3,9 +3,9 @@ use tokio::sync::mpsc::error::TryRecvError;
 use super::*;
 use crate::pulse::transport::pulse_channels;
 
-/// `bytes`, as the driver reads them now.
+/// `bytes`, as the driver reads them now off the reliable stream.
 fn read(bytes: Vec<u8>) -> PulseInbound {
-    PulseInbound::now(bytes)
+    PulseInbound::now(bytes, true)
 }
 
 /// The bytes of the next message the protocol layer would take.
@@ -117,6 +117,7 @@ fn a_held_message_keeps_the_time_it_was_read() {
     let held = PulseInbound {
         bytes: vec![2],
         received_at: read_at,
+        reliable: true,
     };
     backlog.deliver(&tx, held, true).unwrap();
     rx.try_recv().unwrap();

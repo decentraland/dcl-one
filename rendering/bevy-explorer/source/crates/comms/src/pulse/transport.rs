@@ -82,14 +82,17 @@ pub(crate) struct PulseInbound {
     pub bytes: Vec<u8>,
     /// The monotonic clock `Time<Real>` also reads.
     pub received_at: Instant,
+    /// Read off the reliable stream rather than as a datagram.
+    pub reliable: bool,
 }
 
 impl PulseInbound {
-    /// `bytes`, read now.
-    pub fn now(bytes: Vec<u8>) -> Self {
+    /// `bytes`, read now, off the reliable stream or not.
+    pub fn now(bytes: Vec<u8>, reliable: bool) -> Self {
         Self {
             bytes,
             received_at: Instant::now(),
+            reliable,
         }
     }
 }

@@ -619,9 +619,10 @@ pub struct SilenceProbe {
     pub seq: u32,
 }
 
-/// Silence probes the client sends at most a second, and at once after a quiet spell: the server
-/// does not limit resync requests, so the client does. A probe over the limit is dropped, and the
-/// playback raises it again the next frame while its silence lasts.
+/// Silence probes the client sends a second on average, in bursts of up to this many after a
+/// quiet spell, so a burst and the refill after it can put up to about twice this many into one
+/// second: the server does not limit resync requests, so the client does. A probe over the limit is dropped, and the playback raises it
+/// again the next frame while its silence lasts.
 pub(crate) const SILENCE_PROBES_PER_SECOND: usize = 10;
 
 /// The client's silence probes, paced on the frame clock as the teleports and emotes are.
@@ -1610,11 +1611,12 @@ fn drain_inbound(
         let events = match pulse::ServerMessage::decode(inbound.bytes.as_slice()) {
             // The driver's stamp goes into the receipts, not this frame's time: a frame spent
             // elsewhere is not network. Recovery is scheduled from now.
-            Ok(message) => {
-                session
-                    .decoder
-                    .handle_received(message, Instant::now(), inbound.received_at)
-            }
+            Ok(message) => session.decoder.handle_received(
+                message,
+                Instant::now(),
+                inbound.received_at,
+                inbound.reliable,
+            ),
             Err(err) => {
                 warn!("pulse: failed to decode ServerMessage: {err}");
                 continue;

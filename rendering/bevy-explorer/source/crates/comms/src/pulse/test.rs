@@ -2138,8 +2138,9 @@ fn a_delta_answering_a_resync_is_marked_as_its_reply() {
     assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 10));
 
     // a probe, and its reply
-    assert!(send_probe(&mut decoder, 10, Instant::now() + LINK_SILENCE_HOLD).is_some());
-    let events = decoder.handle(delta(SUBJECT, 10, 11, 1600, 8.0));
+    let probed = Instant::now() + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 10, probed).is_some());
+    let events = reliably(&mut decoder, delta(SUBJECT, 10, 11, 1600, 8.0), probed);
     assert_eq!(kind_and_seq(events), (PulseSampleKind::ResyncReply, 11));
     let events = decoder.handle(delta(SUBJECT, 11, 12, 1700, 9.0));
     assert_eq!(kind_and_seq(events), (PulseSampleKind::Delta, 12));
@@ -2174,15 +2175,53 @@ fn a_delta_long_after_a_probe_is_regular() {
     let probed = now + LINK_SILENCE_HOLD;
     assert!(send_probe(&mut decoder, 5, probed).is_some());
     let at = probed + PROBE_REPLY_WINDOW + Duration::from_millis(1);
-    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 5, 6, 1200, 4.0), at));
+    let receipt = only_receipt(&reliably(&mut decoder, delta(SUBJECT, 5, 6, 1200, 4.0), at));
     assert_eq!(receipt.kind, PulseSampleKind::Delta);
 
     // inside the window it is the reply
     let probed = at + LINK_SILENCE_HOLD;
     assert!(send_probe(&mut decoder, 6, probed).is_some());
     let reply_at = probed + PROBE_REPLY_WINDOW;
-    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 6, 7, 1300, 5.0), reply_at));
+    let receipt = only_receipt(&reliably(
+        &mut decoder,
+        delta(SUBJECT, 6, 7, 1300, 5.0),
+        reply_at,
+    ));
     assert_eq!(receipt.kind, PulseSampleKind::ResyncReply);
+}
+
+/// The subject's own regular delta, late for it alone, can arrive after its probe went and before
+/// the reply. It came as a datagram, in the regular stream, so it stays regular and feeds the
+/// clock floor and the delay statistics; the reply comes reliably.
+#[test]
+fn a_regular_delta_arriving_after_a_probe_is_no_reply() {
+    let now = Instant::now();
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    decoder.handle_at(server_msg(joined(5, (1.0, 2.0, 3.0), 0)), now);
+
+    let probed = now + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 5, probed).is_some());
+    let late = probed + Duration::from_millis(50);
+    let receipt = only_receipt(&decoder.handle_at(delta(SUBJECT, 5, 6, 1200, 4.0), late));
+    assert_eq!((receipt.kind, receipt.seq), (PulseSampleKind::Delta, 6));
+
+    let probed = late + LINK_SILENCE_HOLD;
+    assert!(send_probe(&mut decoder, 6, probed).is_some());
+    let reply = reliably(&mut decoder, delta(SUBJECT, 6, 7, 1300, 5.0), probed);
+    let receipt = only_receipt(&reply);
+    assert_eq!(
+        (receipt.kind, receipt.seq),
+        (PulseSampleKind::ResyncReply, 7)
+    );
+}
+
+/// `message` handled at `at`, read off the reliable stream as a resync's answer is.
+fn reliably(
+    decoder: &mut PulseDecoder,
+    message: pulse::ServerMessage,
+    at: Instant,
+) -> Vec<PulseEvent> {
+    decoder.handle_received(message, at, at, true)
 }
 
 /// A probe asks once and leaves nothing to retry: `retry_resyncs` keeps only subjects with a
