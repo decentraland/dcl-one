@@ -1343,10 +1343,25 @@ describe("latest sales and owners", () => {
     expect(seen.sales[0]!.searchParams.get("tokenId")).toBeNull();
   });
 
-  it("a web2 account holding no MANA still sees the sales: they are public, not the Marketplace's purchases", async () => {
+  it("a web2 account holding no MANA, or a signed-out visitor, sees the owners and the sales, but no listings or offers to act on", async () => {
+    for (const session of ["web2", "signedOut"] as const) {
+      const seen = { sales: [] as URL[], owners: [] as URL[] };
+      const view = itemPage({ session, overrides: answers(seen) });
+      const activity = await screen.findByTestId("item-activity");
+      expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Owners"]);
+      expect(within(activity).getByRole("tab", { name: "Owners" })).toHaveAttribute("aria-selected", "true");
+      expect(await within(activity).findAllByTestId("activity-owner")).toHaveLength(2);
+      expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
+      view.unmount();
+      invalidateShopQueries();
+    }
+  });
+
+  it("a session that can trade sees Listings, Owners and Offers", async () => {
     const seen = { sales: [] as URL[], owners: [] as URL[] };
-    itemPage({ session: "web2", overrides: answers(seen) });
-    expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
+    itemPage({ overrides: answers(seen) });
+    const activity = await screen.findByTestId("item-activity");
+    expect(within(activity).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Listings", "Owners", "Offers"]);
   });
 
   it("the offers tab says there are none yet and links to making one on the item", async () => {

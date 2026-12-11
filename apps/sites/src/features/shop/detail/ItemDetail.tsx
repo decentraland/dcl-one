@@ -811,7 +811,8 @@ export default function ItemDetail() {
   // never the token ID's collections-v2 decoding, which names another item for an Ethereum collections-v1 token. A token
   // page whose item can't be named (no item on its row, or a token read that failed) has no item activity to read.
   const activityItemId = saleItemId;
-  const showActivity = marketplace && validContract && !isLand && !!activityItemId;
+  // The activity is anyone's (its Owners tab); its Listings and Offers only for who can trade (`marketplace`).
+  const showActivity = marketplacePublic && validContract && !isLand && !!activityItemId;
   // Listings has answered once both of its reads have. A retry re-reads only what failed: the buy panel reads the
   // resales too.
   const listingsRead = {
@@ -1223,6 +1224,7 @@ export default function ItemDetail() {
           bidHref={bidHref}
           tab={activityTab}
           onTab={setActivityTab}
+          trades={marketplace}
         />
       ) : null}
 
