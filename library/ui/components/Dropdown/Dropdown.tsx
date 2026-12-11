@@ -47,8 +47,10 @@ type DropdownCommon<T extends string> = Omit<
    * panel whose chosen option has a check) under it.
    * `white` is Figma's dropdown-field (Top layout) over a White dropdown-trigger: the title above, a 48px white
    * trigger with its chevron, and the White dropdown-panel 8px under it.
+   * `semiTransparent` is Figma's dropdown-trigger in its Semi-transparent theme (a 48px White 5 field in a White 40
+   * border), over a dark or blurred surface; its list is the dark variant's.
    */
-  variant?: 'light' | 'dark' | 'secondary' | 'white'
+  variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
   /** `white` only: the description under the title, as Figma's Show description shows it. */
   description?: ReactNode
   /**
@@ -385,6 +387,10 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         ) : variant === 'dark' ? (
           <svg className={styles.caret} viewBox="0 0 10 5" aria-hidden="true" focusable="false">
             <path d="M0 0h10L5 5z" />
+          </svg>
+        ) : variant === 'semiTransparent' ? (
+          <svg className={styles.chevron} viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M4.10929 5.98338L4.69217 5.43597C4.83789 5.29912 5.07104 5.29912 5.21676 5.43597L7.73771 7.80352C7.88342 7.94037 8.11658 7.94037 8.26229 7.80352L10.7832 5.44966C10.929 5.31281 11.1621 5.31281 11.3078 5.44966L11.8907 5.99707C12.0364 6.13392 12.0364 6.35288 11.8907 6.48974L8.26229 9.89736C8.11658 10.0342 7.88342 10.0342 7.73771 9.89736L4.10929 6.48974C3.96357 6.35288 3.96357 6.13392 4.10929 5.98338Z" />
           </svg>
         ) : variant === 'secondary' ? (
           <svg className={styles.secondaryChevron} viewBox="0 0 16 16" aria-hidden="true" focusable="false">

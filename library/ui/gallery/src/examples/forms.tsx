@@ -157,7 +157,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark' | 'secondary' | 'white'
+  variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -1168,6 +1168,12 @@ export const formEntries: GalleryEntry[] = [
         title: 'White (the Explorer dropdown-field)',
         note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
         render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent (the item page activity sort)',
+        note: "Figma's dropdown-trigger in its Semi-transparent theme: a White 5 field in a White 40 border, over the dark list.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="semiTransparent" />
       },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {

@@ -68,8 +68,8 @@ import ItemPreview from "./components/ItemPreview";
 import NotifyMe from "./components/NotifyMe";
 import { pdpText } from "@shop/detail/lib/copy";
 import PaymentPanel from "./components/PaymentPanel";
-import ResaleOffers from "./components/ResaleOffers";
-import { ItemOwners, LatestSales } from "./components/TradeHistory";
+import ItemActivity, { type ActivityTab } from "./components/ItemActivity";
+import { LatestSales } from "./components/TradeHistory";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { railIdentity } from "./lib/railIdentity";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
@@ -587,7 +587,7 @@ export default function ItemDetail() {
   // Figma pdp-buy-section, type=secondary: with no creator's sale left (the item page's listing prefers one), its offer is
   // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
   const openResales = () => {
-    setResaleListOpen(true);
+    setActivityTab("listings");
     requestAnimationFrame(() => {
       const list = document.getElementById("shop-resales");
       if (!list) return;
@@ -632,7 +632,8 @@ export default function ItemDetail() {
   const saleActive = useSaleActive({ priceCredits: current.priceCredits, compareAtCredits: current.compareAtCredits, saleEndsAt: current.saleEndsAt });
   const [rarityAnchor, setRarityAnchor] = useState<HTMLElement | null>(null);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
-  const [resaleListOpen, setResaleListOpen] = useState(false);
+  // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
+  const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
@@ -796,7 +797,25 @@ export default function ItemDetail() {
   const hasResales = resales.length > 0 || (classicQ.data?.length ?? 0) > 0;
   const isLand = current.category === "parcel" || current.category === "estate";
   const canBuyResale = marketplace && !!pageItemId && !isLand;
-  const showResales = canBuyResale && ((hasResales && !isTokenRoute) || resaleListOpen);
+  // The activity reads the item its listings are read under (saleItemId): on a token page that is the token row's item,
+  // never the token ID's collections-v2 decoding, which names another item for an Ethereum collections-v1 token. A token
+  // page whose item can't be named (no item on its row, or a token read that failed) has no item activity to read.
+  const activityItemId = saleItemId;
+  const showActivity = marketplace && validContract && !isLand && !!activityItemId;
+  // Listings has answered once both of its reads have. A retry re-reads only what failed: the buy panel reads the
+  // resales too.
+  const listingsRead = {
+    loaded: !!resalesQ.data && !!classicQ.data,
+    failed:
+      resalesQ.error || classicQ.error
+        ? {
+            onRetry: () => {
+              if (resalesQ.error) resalesQ.refetch();
+              if (classicQ.error) classicQ.refetch();
+            },
+          }
+        : null,
+  };
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const offersResale = canBuyResale && hasResales;
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
@@ -1172,13 +1191,25 @@ export default function ItemDetail() {
         ) : null
       ) : null}
 
-      {showResales ? (
-        <ResaleOffers contractAddress={contractAddress} resales={resales} classic={classicQ.data ?? []} network={network} currentTokenId={routeTokenId ?? undefined} viewer={account} />
+      {/* Figma pdp-activity: the item's listings, owners and offers, with the Marketplace (LAND has its own). */}
+      {showActivity ? (
+        <ItemActivity
+          contractAddress={contractAddress}
+          itemId={activityItemId!}
+          tokenId={isTokenRoute ? routeTokenId : null}
+          resales={resales}
+          classic={classicQ.data ?? []}
+          listingsRead={listingsRead}
+          network={network}
+          viewer={account}
+          bidHref={bidHref}
+          tab={activityTab}
+          onTab={setActivityTab}
+        />
       ) : null}
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}
-      {marketplace && validContract && !isTokenRoute && !isLand && pageItemId ? <ItemOwners contractAddress={contractAddress} itemId={pageItemId} /> : null}
       {marketplace && validContract && !isLand && (isTokenRoute ? routeTokenId && token : pageItemId) ? (
         <LatestSales contractAddress={contractAddress} tokenId={isTokenRoute ? routeTokenId! : undefined} itemId={isTokenRoute ? undefined : pageItemId!} />
       ) : null}
