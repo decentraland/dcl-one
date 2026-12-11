@@ -9429,6 +9429,10 @@
           "kind": "regular"
         },
         {
+          "name": "PlacesSearch.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "cards",
           "kind": "directory"
         },
@@ -12072,6 +12076,10 @@
         },
         {
           "name": "SearchBarSemiTransparent.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "useSearchOptions.ts",
           "kind": "regular"
         }
       ]
@@ -20157,7 +20165,7 @@
     },
     {
       "path": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
-      "sha256": "2a339fa514485e55e23a368379d2f692a767ae08beb71bae6854dd876c37da5c"
+      "sha256": "7c4c6af8318e198a7a963a909b58c13886cb5518e2d37bf0f6e01535f06b72e4"
     },
     {
       "path": "library/ui/apps/sites/blog/BlogShare.module.css",
@@ -20669,11 +20677,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/ExploreBand.module.css",
-      "sha256": "b984cabb10b6b15374426d3fc9c53cf6bafecbb2363ca21efed068d6ff7dd886"
+      "sha256": "dd38ef4efa31c614a855d25cb3b89febb37e2eae2438f98c56549926c966b538"
     },
     {
       "path": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "sha256": "853def88c516327164a1df9a327e5c7128edd15cc26575e1b86aa7806a3cab9d"
+      "sha256": "f364d68eb54dc08b8ae04a50ed1939da0df7d733be71644663ab6d0c0292df6d"
     },
     {
       "path": "library/ui/apps/sites/places/JumpInModal.module.css",
@@ -20714,6 +20722,10 @@
     {
       "path": "library/ui/apps/sites/places/PlacesPage.tsx",
       "sha256": "2aa60773e88f33cb93c394ca7aad34779aef7e8fc472de022e7accdc633939da"
+    },
+    {
+      "path": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "sha256": "1b2b1498efd9092d50cb12bbe0b3213c10d6785472db51e98749cbee685d1344"
     },
     {
       "path": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
@@ -21770,6 +21782,10 @@
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
       "sha256": "0fee168d7dd68dad6369d0ed9e479fbd6a989ad80cf03adc54b4598dfde8c16e"
+    },
+    {
+      "path": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "sha256": "481426fedb5b45ef6f14754f8a73b17229d83efca3d8e71708fdbab60d36b29c"
     },
     {
       "path": "library/ui/components/SegmentedSwitch/SegmentedSwitch.module.css",
@@ -70016,6 +70032,21 @@
     },
     {
       "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
+      "to": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/blog/BlogSearchForm.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
       "kind": "native:runtime"
     },
@@ -76571,6 +76602,21 @@
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.module.css",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.module.css",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.module.css",
+      "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
     },
@@ -76601,6 +76647,21 @@
     },
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
+      "to": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
+      "to": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
+      "to": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
@@ -76642,21 +76703,6 @@
     {
       "from": "library/ui/apps/sites/places/ExploreBand.tsx",
       "to": "library/ui/components/Modal/Modal.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/SearchBar/SearchBar.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/SearchBar/SearchBar.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/ExploreBand.tsx",
-      "to": "library/ui/components/SearchBar/SearchBar.tsx",
       "kind": "test:runtime"
     },
     {
@@ -77107,6 +77153,96 @@
     {
       "from": "library/ui/apps/sites/places/PlacesPage.tsx",
       "to": "library/ui/apps/sites/places/PlacesPage.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/apps/sites/places/ExploreBand.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/apps/sites/places/ExploreBand.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/apps/sites/places/ExploreBand.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/Panel/Panel.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/Panel/Panel.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/Panel/Panel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/ResultsBlogEntry/ResultsBlogEntry.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/components/SearchBar/useSearchOptions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -91056,6 +91192,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/sites/places/PlacesSearch.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
       "kind": "type"
     },
@@ -91737,6 +91878,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/SearchBar/SearchBar.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/SearchBar/useSearchOptions.ts",
       "kind": "type"
     },
     {
