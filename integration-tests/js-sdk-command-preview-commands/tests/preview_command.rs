@@ -118,6 +118,101 @@ async fn adding_new_glb_file() {
     };
 }
 
+/// Adding a txt file should send UpdateScene
+#[tokio::test]
+async fn updating_txt_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt"],
+            &[FileModifications::Update("assets/a.txt")],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Adding a png file should send UpdateScene
+#[tokio::test]
+async fn updating_png_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.png"],
+            &[FileModifications::Update("assets/a.png")],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Adding a glb file should send UpdateModel with type UmtChange
+#[tokio::test]
+async fn updating_glb_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+        let PreviewMessage::UpdateModel(update_model) = first_message else {
+            log::error!("First message was not a `UpdateModel`.");
+            return false;
+        };
+
+        let first_message_res = update_model.r#type() == UpdateModelType::UmtChange
+            && update_model.src == "assets/a.glb";
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.gbl"],
+            &[FileModifications::Update("assets/a.glb")],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
 /// Removing a txt file should send UpdateScene
 #[tokio::test]
 async fn removing_txt_file() {
@@ -264,7 +359,14 @@ async fn runner<F>(
                     panic!("Failed to create new file in test folder");
                 }
             }
-            FileModifications::Update(path) => todo!(),
+            FileModifications::Update(path) => {
+                if test_folder.update_file(Path::new(path)).is_err() {
+                    drop(test_websocket);
+                    test_server.kill().await;
+                    drop(test_folder);
+                    panic!("Failed to update file in test folder");
+                }
+            }
             FileModifications::Remove(path) => {
                 if test_folder.remove_file(Path::new(path)).is_err() {
                     drop(test_websocket);

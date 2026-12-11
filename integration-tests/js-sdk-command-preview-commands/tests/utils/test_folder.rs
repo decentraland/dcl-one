@@ -2,6 +2,7 @@ use std::{
     env::current_dir,
     fmt::Display,
     fs::{create_dir_all, read_dir, read_to_string, remove_dir_all},
+    io::Write,
     ops::Deref,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -43,6 +44,13 @@ impl TestFolder {
         let full_path = self.0.join(file_path);
         log::debug!("Touching file {}", full_path.display());
         std::fs::File::create_new(full_path)?;
+        Ok(())
+    }
+
+    pub fn update_file(&self, file_path: &Path) -> Result<(), anyhow::Error> {
+        let full_path = self.0.join(file_path);
+        let mut file = std::fs::File::open(full_path)?;
+        write!(&mut file, "a")?;
         Ok(())
     }
 
