@@ -151,6 +151,12 @@ pub(crate) const FEED_INVALID_SUBJECT: CounterFamily<0> = CounterFamily::new(
     Some(Unit::Count),
     &[],
 );
+pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFamily::new(
+    "comms_statistics_member_records_dropped_total",
+    "Member records dropped from statistics updates because they were malformed.",
+    Some(Unit::Count),
+    &[],
+);
 pub(crate) const WS_PENDING_EVICTED: CounterFamily<0> = CounterFamily::new(
     "comms_ws_pending_evictions_total",
     "Pending connector handshakes evicted to admit newer sockets.",
@@ -356,6 +362,7 @@ pub const FAMILIES: &[Descriptor] = &[
     WORK_QUEUED.descriptor,
     FEED_OVERSIZED.descriptor,
     FEED_INVALID_SUBJECT.descriptor,
+    STATISTICS_MEMBER_RECORDS_DROPPED.descriptor,
     WS_PENDING_EVICTED.descriptor,
     WS_PENDING_HELD.descriptor,
     WS_UNATTRIBUTED.descriptor,

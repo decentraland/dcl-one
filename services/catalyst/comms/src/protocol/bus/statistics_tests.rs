@@ -387,7 +387,7 @@ fn a_5000_member_checkpoint_transfers_in_chunks() {
 }
 
 #[test]
-fn a_snapshot_from_a_producer_without_members_decodes_with_none() {
+fn a_snapshot_from_a_producer_without_members_decodes_with_an_empty_member_table() {
     let old = r#"{"Snapshot":{"revision":3,"state":{"peers":[],"islands":[],"discovery":[]}}}"#;
     let Update::Snapshot { revision, state } = serde_json::from_str(old).unwrap() else {
         panic!()
@@ -482,6 +482,50 @@ fn duplicate_wallets_keep_the_first_and_an_upsert_overrides_its_removal() {
 }
 
 #[test]
+fn a_malformed_upsert_still_overrides_the_removal_of_its_wallet() {
+    let mut bad = member(1);
+    bad.realm = Some("".into());
+    let (change, dropped) = sanitized(&members_change(vec![bad], vec![wallet(1), wallet(2)]));
+    assert_eq!(
+        dropped, 2,
+        "the malformed upsert and the overridden removal"
+    );
+    assert!(kept_upserts(&change).is_empty());
+    assert_eq!(
+        kept_removes(&change),
+        vec![wallet(2)],
+        "the wallet keeps its last good record instead of being removed"
+    );
+}
+
+#[test]
+fn dropped_member_records_are_counted_and_the_warning_is_rate_limited() {
+    let mut bad = member(5);
+    bad.realm = Some("".into());
+    let mut last_warning = None;
+    let mut first_warning = None;
+    let rendered = crate::pulse::metrics::render_recorded(|| {
+        let out = deliver(
+            &snapshot_update(Snapshot::default()),
+            &members_change(vec![bad, member(6)], vec![]),
+        );
+        assert_eq!(kept_upserts(&out.unwrap()), vec![member(6)]);
+        report_dropped(2, &mut last_warning);
+        first_warning = last_warning;
+        report_dropped(3, &mut last_warning);
+    });
+    assert!(first_warning.is_some());
+    assert_eq!(
+        last_warning, first_warning,
+        "the second drop does not warn again"
+    );
+    assert!(
+        rendered.contains("comms_statistics_member_records_dropped_total 6"),
+        "{rendered}"
+    );
+}
+
+#[test]
 fn realms_must_be_non_empty_but_have_no_length_rule() {
     use crate::protocol::realm::DEFAULT_MAX_REALM_LENGTH;
     let with_realm = |realm: Option<&str>| Member {
@@ -498,26 +542,17 @@ fn realms_must_be_non_empty_but_have_no_length_rule() {
 }
 
 #[test]
-fn the_realm_length_rule_counts_utf16_units_and_zero_is_unlimited() {
-    use crate::protocol::realm::{DEFAULT_MAX_REALM_LENGTH, realm_length};
-    assert!(realm_length(
-        &"r".repeat(DEFAULT_MAX_REALM_LENGTH),
-        DEFAULT_MAX_REALM_LENGTH
-    ));
-    assert!(!realm_length(
-        &"r".repeat(DEFAULT_MAX_REALM_LENGTH + 1),
-        DEFAULT_MAX_REALM_LENGTH
-    ));
-    // 128 astral characters are 256 UTF-16 units.
-    assert!(!realm_length(
-        &"\u{1F600}".repeat(128),
-        DEFAULT_MAX_REALM_LENGTH
-    ));
-    assert!(realm_length(
-        &"\u{1F600}".repeat(127),
-        DEFAULT_MAX_REALM_LENGTH
-    ));
-    assert!(realm_length(&"r".repeat(5000), 0));
+fn a_member_has_a_pinned_wire_form() {
+    let member = Member {
+        wallet: "0x00000000000000000000000000000000000000a1".into(),
+        realm: Some("main".into()),
+        position: [1.0, 2.0, 0.0],
+        parcel: Some((3, -4)),
+        updated_ms: 1_700_000_000_000,
+    };
+    let wire = r#"{"wallet":"0x00000000000000000000000000000000000000a1","realm":"main","position":[4607182418800017408,4611686018427387904,0],"parcel":[3,-4],"updated_ms":1700000000000}"#;
+    assert_eq!(serde_json::to_string(&member).unwrap(), wire);
+    assert_eq!(serde_json::from_str::<Member>(wire).unwrap(), member);
 }
 
 #[test]

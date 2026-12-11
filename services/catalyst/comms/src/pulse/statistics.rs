@@ -251,6 +251,16 @@ impl Statistics {
         }
     }
 }
+/// What a member record's JSON adds to its wallet and realm text: the field names, the three
+/// position values as `u64` bits (up to 20 digits each), the parcel pair, the timestamp and the
+/// separators, at their widest. A typical record encodes to about 190 bytes in all, so this is
+/// an upper bound on the fixed part and the backlog budget never under-counts it.
+///
+/// A realm is counted at its byte length. JSON escaping only grows the text for quotes,
+/// backslashes and control characters, which a realm name does not carry in practice, and the
+/// frame size bounds any one record on the wire.
+const MEMBER_JSON_OVERHEAD: usize = 176;
+
 fn change_bytes(change: &Change) -> usize {
     match change {
         Change::Peer(peer) => peer.address.len() + 64,
@@ -262,7 +272,9 @@ fn change_bytes(change: &Change) -> usize {
             upserts
                 .iter()
                 .map(|member| {
-                    member.wallet.len() + member.realm.as_ref().map_or(0, |realm| realm.len()) + 96
+                    member.wallet.len()
+                        + member.realm.as_ref().map_or(0, |realm| realm.len())
+                        + MEMBER_JSON_OVERHEAD
                 })
                 .sum::<usize>()
                 + removes.iter().map(String::len).sum::<usize>()

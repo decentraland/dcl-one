@@ -37,11 +37,13 @@ impl Replica {
                 .or_insert(index);
         }
     }
-    /// A snapshot carries one record per wallet (`Update::sanitize` drops repeats).
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {
-            self.member_indexes.insert(member.wallet.clone(), index);
+            // The first record of a wallet wins, as in `index_peers`.
+            self.member_indexes
+                .entry(member.wallet.clone())
+                .or_insert(index);
         }
     }
     /// Removals first, then upserts; a change never names one wallet in both lists.
