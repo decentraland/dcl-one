@@ -1,6 +1,9 @@
 mod utils;
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use dcl_component::proto_components::sdk::development::{
     UpdateModelType, ws_scene_message::Message as PreviewMessage,
@@ -454,6 +457,7 @@ async fn runner<F>(
         panic!("Failed to connect websocket.");
     };
 
+    let start = Instant::now();
     for file_modification in file_modifications {
         match file_modification {
             FileModifications::Create(path) => {
@@ -485,6 +489,10 @@ async fn runner<F>(
             }
         }
     }
+    log::debug!(
+        "Modifications took {}ms",
+        (Instant::now() - start).as_millis()
+    );
 
     tokio::time::sleep(Duration::from_millis(DEBOUNCE_DURATION)).await;
 
