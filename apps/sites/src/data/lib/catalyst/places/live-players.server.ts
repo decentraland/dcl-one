@@ -1,14 +1,12 @@
 import { getJSON } from "../client";
 import type { Place } from "../schema";
 import { LiveDataSchema, WCS_LIVE_DATA_PATH, wcsBase } from "../wcs";
-import { HOT_SCENES_PATH, HotScene, hotSceneRows } from "./hot-scenes";
+import { fetchDestinations } from "./destinations";
 
-/** The count needs no title: a scene without one still has its players. */
-const SceneCount = HotScene.pick({ baseCoords: true, usersTotalCount: true });
-
-/** Players in a place now, as decentraland.org gates its live view: a hot scene counts only
-    when its base parcel is one of the place's parcels; a world reads the worlds live data.
-    A read failure is unknown (null); the page then shows the jump-in card. */
+/** Players in a place now: a Genesis City place reads its destinations row's `user_count`, the server's live count
+    of everyone in the place (every parcel of a multi-parcel scene); a world reads the worlds live data.
+    A read failure, or a place the destinations feed does not return, is unknown (null); the page then shows the
+    jump-in card. */
 export async function loadLivePlayers(place: Place, opts: { signal?: AbortSignal } = {}): Promise<number | null> {
   try {
     if (place.world) {
@@ -17,11 +15,8 @@ export async function loadLivePlayers(place: Place, opts: { signal?: AbortSignal
       const name = place.world_name?.toLowerCase();
       return live.data.perWorld.find((w) => w.worldName.toLowerCase() === name)?.users ?? 0;
     }
-    const raw = await getJSON<unknown>(HOT_SCENES_PATH, { signal: opts.signal });
-    if (!Array.isArray(raw)) return 0;
-    const parcels = new Set([...place.positions, place.base_position]);
-    const scene = hotSceneRows(SceneCount, raw).find((s) => parcels.has(`${s.baseCoords[0]},${s.baseCoords[1]}`));
-    return scene?.usersTotalCount ?? 0;
+    const { data } = await fetchDestinations({ ids: place.id, limit: 1 }, { signal: opts.signal });
+    return data.find((row) => row.id === place.id)?.user_count ?? null;
   } catch {
     return null;
   }
