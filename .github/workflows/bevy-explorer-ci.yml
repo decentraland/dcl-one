@@ -148,7 +148,7 @@ jobs:
         if: steps.guards.outputs.provenance == 'true'
         run: python3 tooling/vendor-provenance.py
       - name: Verify the vendored texture decoder bytes and patch replay
-        run: python3 rendering/bevy-explorer/source/vendor/basisu/verify.py
+        run: python3 library/vendor/basisu/verify.py
   changes:
     # It reads nothing from the guards, so it runs beside them. The build jobs need only this job; stop-builds ends
     # them when a guard or a format check fails.
@@ -412,9 +412,9 @@ jobs:
       # Every cargo call of a native job writes its messages to target/cargo-messages: the prune keeps only the units they name.
       - name: Test the texture decoder boundaries
         run: |
-          cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target \
+          cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target \
             --no-run --message-format=json-render-diagnostics > target/cargo-messages/basisu.jsonl
-          cargo test --manifest-path vendor/basisu/Cargo.toml --locked --lib --target-dir target
+          cargo test --manifest-path ../../../library/vendor/basisu/Cargo.toml --locked --lib --target-dir target
       # the patched Bevy crates are git dependencies, not workspace members, so `cargo test --all`
       # never compiles their tests, and cargo tests a non-member with dev-dependencies only from
       # its own workspace. Only this job rebuilds that workspace, at ../bevy. It has no lock file:
@@ -513,6 +513,12 @@ jobs:
           cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
             > target/cargo-messages/avatar-render.jsonl
           cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked
+      - name: Test the satellite renderer binary
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/satellite-capture.jsonl
+          cargo test -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --profile ci-test --locked
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -959,6 +965,9 @@ jobs:
       # set apps/bevy-explorer/build-avatar-render.py ships.
       - name: Avatar renderer binary with its feature
         run: cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
+        shell: bash
+      - name: Windowless satellite renderer with its shipping feature
+        run: cargo clippy --locked -p decentra-bevy --no-default-features --features=satellite_capture --bin satellite_capture --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/satellite-capture.jsonl
         shell: bash
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target

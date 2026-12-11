@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProfilePassport, type PassportEditing } from '../features/profile/ProfilePassport'
 import { isValidLinkUrl, isValidName } from '@explorer-core/features/profile/profileFields'
@@ -37,6 +37,15 @@ const openEditor = async (edit: PassportEditing, p: Profile = profile): Promise<
 }
 
 describe('passport edit mode', () => {
+  it('the form keeps its own grid of inputs, apart from the read-only field grid', async () => {
+    render(<ProfilePassport profile={profile} isSelf editing={editing()} onClose={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    const form = screen.getByRole('region', { name: 'Edit profile' })
+    const grid = within(form).getByRole('heading', { name: 'Info' }).nextElementSibling!
+    expect(grid.className).toMatch(/_fields_/)
+    expect(grid.className).not.toMatch(/infoGrid/)
+  })
+
   it('is offered on your own passport only', () => {
     const { unmount } = render(<ProfilePassport profile={profile} isSelf editing={editing()} onClose={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeInTheDocument()

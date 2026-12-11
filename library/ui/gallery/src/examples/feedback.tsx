@@ -11,6 +11,7 @@ import {
   eventEntryBadge,
   FriendEntry,
   ItemLabel,
+  ItemThumb,
   Modal,
   ModalActions,
   ModalBackdrop,
@@ -321,6 +322,55 @@ export const feedbackEntries: GalleryEntry[] = [
             />
           </div>
         )
+      }
+    ]
+  },
+  {
+    name: 'ItemThumb',
+    group: 'Feedback',
+    components: ['ItemThumb'],
+    summary:
+      "An item's image on its rarity's glow, as Figma's small item-card draws it: the search row's 56px thumbnail and the product page's 32px collection picture.",
+    examples: [
+      {
+        id: 'rarities',
+        title: 'Every rarity, at 56px and 32px',
+        render: () => (
+          <div style={{ display: 'grid', gap: 12 }}>
+            {[56, 32].map((size) => (
+              <div
+                key={size}
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}
+              >
+                {(
+                  [
+                    undefined,
+                    'common',
+                    'uncommon',
+                    'rare',
+                    'epic',
+                    'legendary',
+                    'exotic',
+                    'mythic',
+                    'unique'
+                  ] as const
+                ).map((rarity) => (
+                  <ItemThumb
+                    key={rarity ?? 'base'}
+                    image={covers.wearable}
+                    rarity={rarity}
+                    size={size}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'missing',
+        title: 'Without an image',
+        render: () => <ItemThumb image={null} rarity="rare" />
       }
     ]
   },

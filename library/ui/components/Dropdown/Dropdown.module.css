@@ -658,3 +658,97 @@
     background: var(--dcl-brand-orange);
   }
 }
+
+/* `white`: Figma's dropdown-field (Top) over a White dropdown-trigger, and the White dropdown-panel. The panel's
+   50% black shadow has no token. */
+@layer dcl.components {
+  /* The field fills its container's width, as the design's form fields do. */
+  .root[data-variant='white'] {
+    display: flex;
+    width: 100%;
+    gap: var(--dcl-space-8);
+  }
+  .root[data-variant='white'] .label {
+    line-height: 1.5;
+    color: var(--dcl-text-primary);
+  }
+  .description {
+    composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
+    min-width: 0;
+    color: var(--dcl-text-primary);
+    line-height: 20px;
+  }
+  .root[data-variant='white'] .control {
+    height: 48px;
+    margin-top: var(--dcl-space-4);
+    padding: var(--dcl-space-8) var(--dcl-space-12);
+    color: var(--dcl-neutrals-shadow);
+  }
+  @media (hover: hover) {
+    .root[data-variant='white'] .control:hover:not(:disabled) {
+      background: var(--dcl-neutrals-pearl);
+    }
+  }
+  .root[data-variant='white'] .control:disabled {
+    opacity: 1;
+    background: var(--dcl-neutrals-gray);
+    color: var(--dcl-text-disabled);
+  }
+  .root[data-variant='white'] .value[data-placeholder] {
+    color: inherit;
+  }
+  .detail {
+    font-size: var(--dcl-font-size-body-xs);
+    font-weight: 400;
+    line-height: 1.5;
+  }
+  .chevron {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+  }
+  .control[aria-expanded='true'] .chevron {
+    transform: rotate(180deg);
+  }
+  .root[data-variant='white'] .list {
+    top: calc(100% + var(--dcl-space-8));
+    gap: 2px;
+    width: 100%;
+    max-width: none;
+    padding: var(--dcl-space-8);
+    border-radius: var(--dcl-radius-md);
+    background: var(--dcl-neutrals-snow);
+    box-shadow: 0 4px 16px color-mix(in srgb, var(--dcl-neutrals-black) 50%, transparent);
+    backdrop-filter: blur(12.5px);
+    color: var(--dcl-neutrals-shadow);
+  }
+  .root[data-variant='white'] .list[data-side='top'] {
+    top: auto;
+    bottom: calc(48px + var(--dcl-space-8));
+  }
+  .root[data-variant='white'] .option {
+    min-height: 40px;
+    padding: var(--dcl-space-8) var(--dcl-space-12);
+    border-radius: var(--dcl-radius-sm);
+  }
+  .root[data-variant='white'] .option[data-active] {
+    background: var(--dcl-neutrals-pearl);
+  }
+  .root[data-variant='white'] .option[aria-selected='true'] {
+    color: var(--dcl-action-secondary);
+  }
+  .root[data-variant='white'] .option[aria-disabled='true'] {
+    opacity: 1;
+    color: var(--dcl-text-disabled);
+  }
+  .whiteCheck {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    visibility: hidden;
+  }
+  .option[aria-selected='true'] .whiteCheck {
+    visibility: visible;
+  }
+}

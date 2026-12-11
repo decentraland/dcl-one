@@ -530,6 +530,45 @@ class PlayImportTests(unittest.TestCase):
         self.write(crate, 'pub fn layout_sliced() {}\n')
         self.assertNotEqual(key, contract.engine_inputs(self.root))
 
+    def test_the_library_path_crates_are_engine_and_artifact_inputs_in_git_and_in_the_nix_contract(self):
+        # The engine, the web build included, compiles basisu and the satellite map tiles from library/.
+        crates = ['library/vendor/basisu/src/lib.rs', 'library/dcl-satellite-tiles/src/lib.rs']
+        for crate in crates:
+            self.write(crate, 'pub fn tile() {}\n')
+        def git(*args):
+            return subprocess.check_output(['git', '-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid', '-c', 'commit.gpgsign=false',
+                                            *args], cwd=self.root, text=True).strip()
+        git('init', '-q')
+        git('config', 'maintenance.auto', 'false')
+        git('config', 'gc.auto', '0')
+        git('add', '.')
+        git('commit', '-qm', 'fixture')
+        engine, artifact = contract.engine_inputs(self.root), contract.inputs(self.root)
+        self.assertEqual(engine, contract.engine_inputs(self.root, git('rev-parse', 'HEAD')))
+        self.assertEqual(artifact, contract.inputs(self.root, git('rev-parse', 'HEAD')))
+        filtered = self.root / 'nix-contract'
+        for name in git('ls-files').splitlines():
+            target = filtered / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / name, target)
+        self.assertEqual(engine, contract.engine_inputs(filtered))
+        self.assertEqual(artifact, contract.inputs(filtered))
+        for crate in crates:
+            with self.subTest(crate=crate):
+                self.assertIn(crate, contract.input_files(self.root, engine_only=True))
+                for tree in (self.root, filtered):
+                    (tree / crate).write_text('pub fn tile_changed() {}\n')
+                git('commit', '-qam', f'change {crate}')
+                head = git('rev-parse', 'HEAD')
+                for changed in (contract.engine_inputs(self.root, head), contract.engine_inputs(filtered)):
+                    self.assertNotEqual(engine, changed)
+                for changed in (contract.inputs(self.root, head), contract.inputs(filtered)):
+                    self.assertNotEqual(artifact, changed)
+                for tree in (self.root, filtered):
+                    (tree / crate).write_text('pub fn tile() {}\n')
+                git('commit', '-qam', f'restore {crate}')
+                self.assertEqual(engine, contract.engine_inputs(filtered))
+
     def test_an_in_tree_crate_edit_invalidates_the_artifact(self):
         # bevy_dui and rpc-rust are compiled from tracked bytes. No .git here: the walk Nix's
         # filtered contract takes.

@@ -745,6 +745,35 @@ export const cardEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'large-flap-status',
+        title: 'Large flap and a status price',
+        note: 'flapSize="large" and priceStatus, as the in-world Shop grid draws its 187px cards: the 74px flap, and a status beside the tags, on two lines beside the widest.',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              name="Common, not for sale"
+              image={covers.wearable}
+              rarity="common"
+              categoryIcon={<BackpackUpperBody size={26} aria-hidden="true" />}
+              flapSize="large"
+              price="Not for sale"
+              priceStatus
+              href="#item"
+            />
+            <ShopCard
+              name="Legendary, not for sale"
+              image={covers.emote}
+              rarity="legendary"
+              categoryIcon={<BackpackUpperBody size={26} aria-hidden="true" />}
+              flapSize="large"
+              price="Not for sale"
+              priceStatus
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
         id: 'catalogue',
         title: 'Catalogue variant and toggle selection',
         render: () => (

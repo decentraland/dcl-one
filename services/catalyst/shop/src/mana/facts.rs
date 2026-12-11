@@ -532,7 +532,9 @@ mod store_tests {
             assert_eq!(line.sale(), SaleKind::PrimaryMint);
             let choices = eligibility(&line);
             assert_eq!(choices.allowed.first(), Some(&PaymentMethod::Credits));
-            if matches!(session, Session::Web3 { .. }) {
+            // A Polygon store mint: MANA second for a web3 wallet and for a web2
+            // account alike (a gasless, relayed payment).
+            {
                 assert_eq!(
                     choices.allowed,
                     vec![PaymentMethod::Credits, PaymentMethod::Mana]

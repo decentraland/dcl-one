@@ -29,6 +29,7 @@ separate from the current runtime described here.
 | `archipelago` | primary `serve` | `/ws`, authenticated observations, socket registrations and enforcement room assignments |
 | `stats` | every `serve` | complete read-only Pulse statistics snapshots, HTTP projections, `CommsCore` and archive views; uncached enrichment through the existing content pool |
 | `gatekeeper::admission` | `serve` | scene, server-scene, world (`world_mint`) and island tokens; the Pulse room authority (`relay_authority`) |
+| `gatekeeper::admission::avatar_policy` | `serve` | Live World policy and session-bound password proof for Pulse avatar admission through the moderator-authenticated `/comms-gatekeeper/internal/pulse/avatar-admission/v1` route |
 | `gatekeeper::message_router` | `serve` | the message router's join token, `POST /internal/message-router/token/v1` |
 | `gatekeeper::moderation`, `removal`, `removed_places` | `serve` | bans, warnings, scene admins, durable ban kicks, disabled-place cleanup (reading Explore's removal feed by shared SQL, `DATABASE.md` "Place removal feed"), moderation policy for metadata projection |
 | `gatekeeper::room_metadata` | every `serve` | SQL presenter authority scoped to room SID, logical World lobby moderation delivery facts with one-time bootstrap and removal sealing, manual-edit/session guards, full owned-field metadata projection and recurring readback; successor adoption requires an authenticated RM/exact ACTIVE PA plus projection/session SQL guards, never stored inventory alone; the existing pool and short cooperative SQL claims, no SQL transaction across provider calls. Cast commands query membership through `cast_presenter::bot::Rooms` for the SID in cast-bot's private `ready` message. See `DATABASE.md` "Room presenter authority and projection workload" |
@@ -64,13 +65,20 @@ the player report routes under the gatekeeper's own mount (the intake is the
 | `presence::Presence::session_observed_at` | root `serve` passes it to the Shop seasonal goal worker | fresh, complete roster evidence of a specific room, wallet and participant session |
 | `interfaces::PulseGeneration` | root `pulse_generation`, using `jobs::Leases` | immutable committed audience/epoch/source UUID and local lease-loss cancellation; no assignment persistence |
 
+The opt-in `PULSE_AVATAR_ADMISSION_URL` uses the existing moderator bearer. It must point at the same deployment's Gatekeeper with the avatar admission route. Pulse withholds World avatar placement and observation until the decision, and clears both on denial or expiry. It classifies `main`, the configured `REALM_NAME`, and the developer preview prefix locally. The Worlds catalogue reserves those names. Unknown or ambiguous World labels remain ineligible. A client must supply a destination in its initial state or teleport before receiving World avatars. The legacy client packet format stays unchanged. This is independent of the application relay's room leases.
+
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants` | explore live counts, the presence archive |
+| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants`: reads only rooms one shared `ListRooms` (kept 3 s, a failure too) lists, whatever count it reports, and is unknown when that listing or a listed room's read fails. A room created after a listing reads empty for up to about 33 s (the 3 s listing plus Explore's 30 s cache) | explore live counts |
+| `admission::handlers::participants`, the room read of `GET /scene-participants` | the presence archive (`src/presence/sources.rs`) |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
+
+Known gap: `handlers::participants` (the presence archive and `GET /scene-participants`) does not
+ask `ListRooms` first, so a read of a room no node hosts still waits about 3 s for LiveKit's 503,
+and it answers that failure as an empty room.
 
 ## Placement
 
@@ -641,6 +649,15 @@ UUIDs stay retained; UUID inequality alone proves no supersession. Independent
 cleanup and takeover obligations keep their existing owners. Wallets present in the
 sorted complete current view keep their exact predecessors until reseeding; absent
 old wallets can still retire to free capacity.
+
+Fenced recovery first asks LiveKit whether the wallet already holds its island room:
+`ListRooms` names the room, and only a listed room's participant is read. An orphaned room,
+left listed by a node that stopped without closing it, answers that read 503 after about 3 s
+until presence recovery re-homes it ([ADR](../../../../docs/adr/2026-12-09-rehome-orphaned-livekit-rooms.md)). The listing and the read together are cut at
+4 s, inside the 10 s recovery budget. A recovery reads the occupant again after minting; when the budget ends during that second read it is dropped without a report, after the first read already reported. A failed or cut read delays that wallet's next
+reconciliation 10 s, then 20 s, then 30 s for each further failure, well inside the realm row's
+90 s lapse; a successful read or a new desire resets the delay, and a read begun before a new
+desire sets none. The failure is logged with LiveKit's status.
 
 Discovery runs as a cooperative future inside the existing subscriber job. It
 retains one complete bounded target vector and rotates through 128-target batches,

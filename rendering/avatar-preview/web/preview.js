@@ -26,7 +26,18 @@ async function loadModule() {
   const cache = await import(new URL('content_cache.js', dir).href);
   cache.installContentCachePageFunctions();
   const module = await import(new URL('dcl_avatar_preview.js', dir).href);
-  await module.default(new URL('dcl_avatar_preview_bg.wasm', dir));
+  const wasm = new URL('dcl_avatar_preview_bg.wasm', dir);
+  try {
+    await module.default(wasm);
+  } catch (first) {
+    // any failure is retried once: an aborted download can also surface as a compile error
+    console.warn('avatar preview: module failed to load, retrying once without the cache', first);
+    // Two frames downloading the same module at once can make the browser fail one of them
+    // (net::ERR_CACHE_WRITE_FAILURE with an in-memory cache). A failure before instantiation leaves
+    // the glue without an instance, so a second call starts clean; bypassing the cache avoids the
+    // failed write.
+    await module.default(fetch(wasm, { cache: 'no-store' }));
+  }
   ({ start, preview_command } = module);
 }
 
@@ -122,10 +133,15 @@ const state = {
   overrides: {},
   engineReady: false,
   applying: null,
+  // `apply` runs not yet settled: until they have sent their commands the engine still shows the
+  // earlier options, so a metrics read would count the earlier item
+  applyRuns: 0,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
   heldEvents: [],
+  // the view picked on the switcher: { urn, type (the page's `type` then), item }
+  picked: null,
   pending: new Map(), // request id -> { resolve, reject }
   camera: { alpha: 0, beta: DEFAULT_BETA, radius: DEFAULT_RADIUS, target: [0, DEFAULT_TARGET_Y, 0] },
   log: () => {},
@@ -144,13 +160,15 @@ function command(cmd) {
 function request(op, extra = {}) {
   // the Unity renderer's answer before the preview has loaded
   if (!state.engineReady) return Promise.reject(new Error('The preview is reloading'));
+  // and while an update is being applied; from its commands on, the engine refuses until `load`
+  if (op === 'metrics' && state.applyRuns > 0) return Promise.reject(new Error('The preview is reloading'));
   const id = nextId();
   return new Promise((resolve, reject) => {
-    state.pending.set(id, { resolve, reject });
-    command({ op, id, ...extra });
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (state.pending.delete(id)) reject(new Error(`${op} timed out`));
     }, 15000);
+    state.pending.set(id, { resolve, reject, timer });
+    command({ op, id, ...extra });
   });
 }
 
@@ -213,6 +231,7 @@ function onEngineEvent(json) {
       const pending = state.pending.get(event.id);
       if (!pending) break;
       state.pending.delete(event.id);
+      clearTimeout(pending.timer);
       if (event.type === 'requestFailed') pending.reject(new Error(event.message));
       else pending.resolve(event);
       break;
@@ -618,6 +637,7 @@ function sendCamera() {
 async function apply() {
   if (!state.engineReady) return;
   const o = options();
+  state.applyRuns += 1;
   const run = (async () => {
     state.loadSent = false;
     state.heldEvents = [];
@@ -627,8 +647,10 @@ async function apply() {
     state.solo = solo;
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
-    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens
-    const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false : !savedAvatarShown()));
+    // the view picked on the switcher for this item while the page still asks for the same `type`, else the view the
+    // page asks for (`type`), else the one last picked, else the item, as Unity opens
+    const picked = state.picked && solo && state.picked.urn === solo.urn && state.picked.type === o.type ? state.picked.item : null;
+    const itemView = !!solo && (locked || (picked ?? (o.type === 'wearable' ? true : o.type === 'avatar' ? false : !savedAvatarShown())));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -659,10 +681,14 @@ async function apply() {
     if (urn) {
       state.emote.urn = urn;
       command({ op: 'emote', urn, loop: false });
+    } else if (state.emote.urn) {
+      // an update that no longer names an emote: the engine keeps playing the last one until told
+      state.emote.urn = null;
+      command({ op: 'stopEmote' });
     }
   })();
   state.applying = run;
-  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); }
+  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); } finally { state.applyRuns -= 1; }
 }
 
 // --- controller ---
@@ -761,17 +787,23 @@ const ui = (() => {
   });
   const mute = $('mute');
   mute?.addEventListener('click', () => { state.muted = !state.muted; api.sound(); });
+  const switcherGroup = $('switcher');
   const showItem = $('show-item');
   const showAvatar = $('show-avatar');
+  // the view picked here holds for this item until the page asks for another (`type`): a later update that leaves
+  // `type` as it was (a new profile, say) applies again without turning the view back
+  const pick = (item) => {
+    state.picked = { urn: state.solo?.urn ?? null, type: options().type, item };
+    saveAvatarShown(!item);
+    showView(options(), item);
+  };
   showItem?.addEventListener('click', () => {
     if (state.view === 'item') return;
-    saveAvatarShown(false);
-    showView(options(), true);
+    pick(true);
   });
   showAvatar?.addEventListener('click', () => {
     if (state.view === 'avatar' || state.locked) return;
-    saveAvatarShown(true);
-    showView(options(), false);
+    pick(false);
   });
 
   const api = {
@@ -796,12 +828,14 @@ const ui = (() => {
     },
     switcher(o) {
       body.classList.toggle('switcher', !!state.solo && !o.disableSwitcher);
-      showItem?.classList.toggle('selected', state.view === 'item');
-      showAvatar?.classList.toggle('selected', state.view === 'avatar');
+      switcherGroup?.setAttribute('data-view', state.view);
+      showItem?.setAttribute('aria-checked', String(state.view === 'item'));
+      showAvatar?.setAttribute('aria-checked', String(state.view === 'avatar'));
       if (showAvatar) {
         showAvatar.disabled = !!state.locked;
         const shape = /female/i.test(state.lastBodyShape || '') ? 'Female' : 'Male';
-        showAvatar.title = state.locked ? `This wearable does not have a ${shape} representation` : 'Try On';
+        if (state.locked) showAvatar.title = `This wearable does not have a ${shape} representation`;
+        else showAvatar.removeAttribute('title');
       }
     },
     sound() {
@@ -816,7 +850,9 @@ window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
-    state.overrides = { ...state.overrides, ...data.payload.options };
+    // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
+    // key sent as undefined clears it
+    state.overrides = data.payload.options;
     apply();
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it

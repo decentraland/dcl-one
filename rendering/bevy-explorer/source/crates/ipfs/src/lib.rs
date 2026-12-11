@@ -1163,6 +1163,7 @@ pub struct IpfsEntity {
 
 #[derive(Default)]
 pub struct IpfsContext {
+    require_content_map: bool,
     about_url: String,
     base_url: String,
     entities: HashMap<String, IpfsEntity>,
@@ -1414,6 +1415,12 @@ impl IpfsIo {
     /// The request slots themselves, for callers that queue their own tickets (tests).
     pub fn request_slots(&self) -> &Arc<PriorityGate> {
         &self.request_slots
+    }
+
+    /// Require deployed scene files even when the guest runs in client mode.
+    /// Call before starting any scene so a URL miss cannot reach the cache or network.
+    pub fn require_scene_content_map(&self) {
+        self.context.blocking_write().require_content_map = true;
     }
 
     pub fn set_concurrent_remote_count(&self, count: usize) {

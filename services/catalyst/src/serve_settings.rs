@@ -268,6 +268,17 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
     if config.explore.asset_bundles_dir.is_none() {
         paths.push(std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir));
     }
+    // The JPEG cache can have its own mount, even with shared bundles.
+    let tiles = config
+        .ab_cdn
+        .satellite_maps_upstream_url
+        .trim()
+        .trim_end_matches('/');
+    if config.ab_cdn.ab_cdn_enabled && !tiles.is_empty() {
+        paths.push(
+            std::path::PathBuf::from(&config.explore.ab_cdn_cache_dir).join("satellite-maps"),
+        );
+    }
     if config.imposters.imposters_dir.is_none() {
         paths.push(std::path::PathBuf::from(
             &config.imposters.bvimposters_store_root,
@@ -286,6 +297,7 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
                 .as_ref()
                 .map(std::path::PathBuf::from),
             config.explore.asset_bundles_dir.clone(),
+            config.explore.satellite_maps_published_dir.clone(),
             config.imposters.imposters_dir.clone(),
         ]
         .into_iter()
@@ -363,6 +375,41 @@ mod tests {
                 "{kept}"
             );
         }
+    }
+
+    #[test]
+    fn strict_generators_protect_the_tile_cache_with_shared_bundles() {
+        let mut config = Config::parse_env_for_tests([
+            ("DATABASE_URL", "postgres:///catalyst"),
+            ("GENERATOR_CONFINEMENT", "strict"),
+            (
+                "SATELLITE_MAPS_UPSTREAM_URL",
+                "https://example.org/SatelliteMaps",
+            ),
+        ])
+        .unwrap();
+        let root = std::env::temp_dir();
+        config.explore.asset_bundles_dir = Some(root.join("published"));
+        let photos = root.join("bevy-photos");
+        config.explore.satellite_maps_published_dir = Some(photos.clone());
+        config.explore.ab_cdn_cache_dir = root.join("local").display().to_string();
+        let tiles = root.join("local/satellite-maps");
+        let protected = |config: &Config| {
+            super::generator_confinement(config)
+                .unwrap()
+                .contains(&tiles)
+        };
+        assert!(protected(&config));
+        config.ab_cdn.ab_cdn_enabled = false;
+        assert!(!protected(&config));
+        assert!(
+            super::generator_confinement(&config)
+                .unwrap()
+                .contains(&photos)
+        );
+        config.ab_cdn.ab_cdn_enabled = true;
+        config.ab_cdn.satellite_maps_upstream_url = "  ".into();
+        assert!(!protected(&config));
     }
 
     #[test]

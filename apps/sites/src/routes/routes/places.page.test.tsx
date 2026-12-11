@@ -3,7 +3,7 @@ import { focusManager, type InfiniteData, QueryClient, QueryClientProvider } fro
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
-import { createRoutesStub, useLocation, Outlet, RouterContextProvider } from "react-router";
+import { createRoutesStub, useLocation, useNavigate, Outlet, RouterContextProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadPlaceRating, loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
@@ -62,6 +62,11 @@ function SessionFrame() {
   return <Outlet />;
 }
 
+function DestinationPage() {
+  const navigate = useNavigate();
+  return <><p>Place page</p><Location /><button onClick={() => navigate(-1)}>Back to Places</button></>;
+}
+
 function renderPage(url = "/places", platform: object = DESKTOP, unavailable = false, loaderSid: string | null = "sid", liveMinUsers?: number) {
   const Stub = createRoutesStub([
     {
@@ -84,7 +89,8 @@ function renderPage(url = "/places", platform: object = DESKTOP, unavailable = f
         },
       ],
     },
-    { path: "/places/:id", Component: () => <p>Place page</p> },
+    { path: "/places/:id", Component: DestinationPage },
+    { path: "/places/world/:name", Component: DestinationPage },
   ]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -748,19 +754,128 @@ describe("Places page", () => {
       });
 
       describe("and typing pauses", () => {
+        const plazaOption = () => screen.findByRole("option", { name: /Plaza/ }, { timeout: 5_000 });
+
         beforeEach(async () => {
           await screen.findByRole("heading", { name: "Live Now" });
-          await user.type(screen.getByRole("searchbox", { name: "Search places" }), "plaza");
+          await user.type(screen.getByRole("combobox", { name: "Search places" }), "plaza");
         });
 
         it("should put the search in ?search", async () => {
           await waitFor(() => expect(location()).toBe("/places?search=plaza"));
         });
 
+        it("should open a keyboard-selected suggestion and restore the filtered list on Back", async () => {
+          const option = await plazaOption();
+          expect(option.getAttribute("href")).toBe("/places/plaza");
+          await user.keyboard("{ArrowDown}");
+          expect(screen.getByRole("combobox", { name: "Search places" }).getAttribute("aria-activedescendant")).toBe(option.id);
+          await user.keyboard("{Enter}");
+          expect((await screen.findByText("Place page")).textContent).toBe("Place page");
+          expect(location()).toBe("/places/plaza");
+          await user.click(screen.getByRole("button", { name: "Back to Places" }));
+          await waitFor(() => expect(location()).toBe("/places?search=plaza"));
+          expect(screen.getByRole("combobox", { name: "Search places" })).toHaveProperty("value", "plaza");
+        });
+
+        it("should dismiss suggestions with Escape and keep the filtered grid", async () => {
+          await plazaOption();
+          await user.keyboard("{Escape}");
+          expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+          expect(location()).toBe("/places?search=plaza");
+          expect(screen.getByRole("list", { name: "Explore all" })).toBeTruthy();
+        });
+
+        describe("and the visitor clicks the focused field after Escape", () => {
+          beforeEach(async () => {
+            await plazaOption();
+            await user.keyboard("{Escape}");
+            await user.click(screen.getByRole("combobox", { name: "Search places" }));
+          });
+
+          it("should reopen suggestions for the current query", () => {
+            expect(screen.getByRole("option", { name: /Plaza/ })).toBeTruthy();
+          });
+        });
+
+        describe("and the visitor tabs from a highlighted suggestion to Clear search", () => {
+          beforeEach(async () => {
+            await plazaOption();
+            await user.keyboard("{ArrowDown}");
+            await user.tab();
+          });
+
+          it("should dismiss the suggestions as focus leaves the field", () => {
+            expect(document.activeElement).toBe(screen.getByRole("button", { name: "Clear search" }));
+            expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+          });
+        });
+
+        it("should keep a modified suggestion click in the browser's hands", async () => {
+          const option = await plazaOption();
+          const event = new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true });
+          fireEvent(option, event);
+          expect(event.defaultPrevented).toBe(false);
+          expect(option.getAttribute("href")).toBe("/places/plaza");
+          expect(location()).toBe("/places?search=plaza");
+        });
+
+        it("should remove stale options immediately while the next search is waiting", async () => {
+          await waitFor(() => expect(location()).toBe("/places?search=plaza"));
+          await plazaOption();
+          fireEvent.change(screen.getByRole("combobox", { name: "Search places" }), { target: { value: "plazas" } });
+          expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+        });
+
         it("should search the feed and collapse Live Now", async () => {
           await waitFor(() => expect(fetchDestinations).toHaveBeenCalledWith(expect.objectContaining({ search: "plaza" }), expect.anything()));
           expect(screen.queryByRole("heading", { name: "Live Now" })).toBeNull();
         });
+      });
+    });
+
+    describe("and a later page of search results fails", () => {
+      beforeEach(async () => {
+        serve({ browse: pageOf("p"), total: 100 });
+        ({ user } = renderPage("/places?search=place"));
+        const more = await screen.findByRole("button", { name: "Load more places" });
+        serve({ browse: new Error("timeout") });
+        await user.click(more);
+        await screen.findByRole("alert", { name: "" });
+        await user.click(screen.getByRole("combobox", { name: "Search places" }));
+      });
+
+      it("should offer suggestions from the loaded page", () => {
+        expect(screen.getByRole("option", { name: /Place 0/ })).toBeTruthy();
+      });
+    });
+
+    describe("and the search has no matches", () => {
+      beforeEach(async () => {
+        serve({ browse: [] });
+        ({ user } = renderPage("/places?search=missing"));
+        await screen.findByText("No places match your filters.");
+        await user.click(await screen.findByRole("combobox", { name: "Search places" }));
+        await user.keyboard("{ArrowDown}{Enter}");
+      });
+
+      it("should keep the search in place without offering a destination", () => {
+        expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+        expect(location()).toBe("/places?search=missing");
+      });
+    });
+
+    describe("and a matching World is selected", () => {
+      beforeEach(async () => {
+        serve({ browse: [destination({ id: "not-the-world-name", title: "Studio", world: true, world_name: "studio.dcl.eth" })] });
+        ({ user } = renderPage("/places?search=studio", { kind: "mobile" }));
+        await user.click(await screen.findByRole("combobox", { name: "Search places" }));
+      });
+
+      it("should open the canonical World detail from the suggestion", async () => {
+        await user.click(await screen.findByRole("option", { name: /Studio/ }));
+        await screen.findByText("Place page");
+        expect(location()).toBe("/places/world/studio.dcl.eth");
       });
     });
 
@@ -772,7 +887,7 @@ describe("Places page", () => {
       });
 
       it("should keep it in the search box", () => {
-        expect(screen.getByRole("searchbox", { name: "Search places" })).toHaveProperty("value", "ab");
+        expect(screen.getByRole("combobox", { name: "Search places" })).toHaveProperty("value", "ab");
       });
 
       it("should not send it", () => {

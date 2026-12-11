@@ -179,7 +179,7 @@ describe('announcements tab', () => {
   it('says there are none to a member, but not when the read failed', () => {
     renderCard('member', posts([]))
     expect(screen.getByText(NO_ANNOUNCEMENTS)).toBeInTheDocument()
-    resetPopups()
+    act(() => resetPopups())
     document.body.innerHTML = ''
     renderCard('member', posts([], { failed: true }))
     expect(screen.queryByText(NO_ANNOUNCEMENTS)).toBeNull()
@@ -203,7 +203,7 @@ describe('announcements tab', () => {
     renderCard('moderator', posts([post(1)]))
     expect(screen.getByRole('textbox', { name: 'New announcement' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete announcement' })).toBeNull()
-    resetPopups()
+    act(() => resetPopups())
     document.body.innerHTML = ''
     renderCard('owner', posts([post(1)]))
     expect(screen.getByRole('button', { name: 'Delete announcement' })).toBeInTheDocument()
@@ -321,7 +321,7 @@ describe('a private community', () => {
 
   it('reads them for a member, and for anyone on a public one', () => {
     expect(open('member', 'private')).toHaveBeenCalledWith('c1')
-    resetPopups()
+    act(() => resetPopups())
     document.body.innerHTML = ''
     expect(open('none', 'public')).toHaveBeenCalledWith('c1')
   })

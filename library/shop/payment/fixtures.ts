@@ -131,10 +131,12 @@ export function serverOffer(spec: Spec, session: Session): PurchaseOffer {
     settlement,
     available: spec.available ?? null,
     quotedAt: 0,
-    // As the node's `split_price`: a MANA price, no NAME, no bundle, and a session that may pay both ways.
+    // As the node's `split_price`: a MANA price, no NAME, no bundle, and a session that may pay both ways and leave a MANA
+    // remainder: a web3 wallet's only (`policy::mana_remainder_allowed`), a web2 account that may pay MANA pays it alone.
     ...("manaWei" in spec.price &&
     spec.sale !== "primaryNameRegistration" &&
     !bundle &&
+    session.kind === "web3" &&
     eligibility.allowed.includes("credits") &&
     eligibility.allowed.includes("mana")
       ? { splittable: true }
@@ -223,6 +225,22 @@ export function nameResale(session: Session): PurchaseOffer {
       price: ONE_USD,
       venues: { mana: BOOK.ethMarketplace },
       call: { kind: "accept" },
+    },
+    session,
+  );
+}
+
+/** A wearable token on an order of the legacy Polygon marketplace: the buyer's own `executeOrder`, in MANA. */
+export function legacyOrder(session: Session): PurchaseOffer {
+  const asset = tokenAsset(CHAIN.POLYGON, BOOK.collection, TOKEN);
+  return serverOffer(
+    {
+      asset,
+      kind: "wearable",
+      sale: "secondary",
+      price: { manaWei: manaFromWhole(12) },
+      venues: { mana: BOOK.legacy },
+      call: { kind: "one", asset },
     },
     session,
   );

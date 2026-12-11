@@ -2483,7 +2483,12 @@ export interface PreviewStageRequest {
   kind: 'previewStage'
   rect: { x: number; y: number; width: number; height: number } | null
   framing?: PreviewStageFraming
+  theme?: PreviewStageTheme
 }
+
+/** The stage image a campaign's theme puts behind the avatar: `holidays` is the night stage (the scene's
+ *  images/shop-stage-holidays.jpg, the in-world Shop's assets/stage-holidays.jpg). Absent, the Shop's own stage. */
+export type PreviewStageTheme = 'holidays'
 
 /** How the Shop's page draws its avatar: the catalogue's whole body, or Names' (smaller and lower, with room
  *  over the head for the nametag). */
@@ -2521,9 +2526,10 @@ export interface PreviewRotateRequest {
   stage?: 'lobby'
 }
 
-/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, up to
- *  PREVIEW_MAX_ZOOM), keeping what is at `anchor` where it is: a height in the camera's view, 0 its top and 1
- *  its bottom (the pointer's, as the page's wheel over the avatar asks). The view stays inside the framing. */
+/** Zoom the preview avatar's camera: `zoom` × the framing in use (1 is the framing as it is, PREVIEW_MIN_ZOOM to
+ *  PREVIEW_MAX_ZOOM). Zoomed in, what is at `anchor` stays where it is: a height in the camera's view, 0 its top and
+ *  1 its bottom (the pointer's, as the page's wheel over the avatar asks), and the view stays inside the framing.
+ *  Zoomed out, the view widens about the avatar's feet, which stay on the stage's floor where the framing puts them. */
 export interface PreviewZoomRequest {
   kind: 'previewZoom'
   zoom: number
@@ -2600,6 +2606,9 @@ export interface PassportPreviewStateMessage {
 
 /** The furthest the preview avatar's camera zooms in: the head framing is 2.5× the whole body. */
 export const PREVIEW_MAX_ZOOM = 2.5
+
+/** The furthest it zooms out: a view 2.5× the whole body's, for an emote whose props reach well past the avatar. */
+export const PREVIEW_MIN_ZOOM = 0.4
 
 /** What one notch of the wheel counts for in previewScroll's `delta`. */
 export const PREVIEW_SCROLL_PER_NOTCH = 6
@@ -2836,10 +2845,12 @@ export interface SystemActionMessage {
   pressed: boolean
 }
 
-/** The engine's full binding table (sent on request and after every set/reset). */
+/** The engine's full binding table (sent on request and after every set/reset), and its default
+ *  table (`InputMap::default()`), which Settings reads for the inputs two actions share on purpose. */
 export interface BindingsMessage {
   kind: 'bindings'
   bindings: BindingEntry[]
+  defaults: BindingEntry[]
 }
 
 /** Result of a CaptureInputRequest: the input that was pressed, tagged with the request id. */

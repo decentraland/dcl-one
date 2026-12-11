@@ -589,3 +589,47 @@ describe('Dropdown', () => {
     })
   })
 })
+
+describe('when the Dropdown is the white dropdown-field', () => {
+  const MEMBERSHIP: DropdownOption[] = [
+    { value: 'public', label: 'Public', detail: 'Anyone can become a member' },
+    { value: 'private', label: 'Private', detail: 'Membership by request' }
+  ]
+
+  it('should name the trigger with an element label and describe it with the description', () => {
+    render(
+      <Dropdown
+        variant="white"
+        label={
+          <span>
+            Membership <span aria-hidden="true">*</span>
+          </span>
+        }
+        description="Who can join"
+        options={MEMBERSHIP}
+        value="public"
+        onChange={() => {}}
+      />
+    )
+    const trigger = screen.getByRole('combobox', { name: 'Membership' })
+    expect(trigger).toHaveAccessibleDescription('Who can join')
+    expect(trigger).toHaveTextContent('Public Anyone can become a member')
+  })
+
+  it('should list each option with its detail and choose one', async () => {
+    const onChange = vi.fn()
+    render(<Dropdown variant="white" label="Membership" options={MEMBERSHIP} value="public" onChange={onChange} />)
+    await userEvent.click(screen.getByRole('combobox', { name: 'Membership' }))
+    const list = screen.getByRole('listbox')
+    const option = within(list).getByRole('option', { name: /^Private/ })
+    expect(option).toHaveTextContent('Private Membership by request')
+    expect(option).toHaveAttribute('aria-selected', 'false')
+    await userEvent.click(option)
+    expect(onChange).toHaveBeenCalledWith('private')
+  })
+
+  it('should leave the detail out of every other variant', () => {
+    render(<Dropdown label="Membership" options={MEMBERSHIP} value="public" onChange={() => {}} />)
+    expect(screen.getByRole('combobox', { name: 'Membership' })).toHaveTextContent(/^Public$/)
+  })
+})

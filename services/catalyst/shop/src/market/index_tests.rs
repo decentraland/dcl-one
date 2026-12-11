@@ -3990,7 +3990,8 @@ async fn the_land_name_time_step_adds_its_columns_without_a_rewrite() {
 /// the time of the rows that lack their position's: the rows written before
 /// step 0135 and a row an older binary moved. It leaves a row whose log has
 /// no time, and finds nothing on its second run. Through the projection it
-/// runs after the first fold of an index only.
+/// runs after the first fold of an index only. A row the fold stored while
+/// its log had no time is filled once the log has one.
 #[tokio::test]
 async fn land_name_times_are_stored_by_the_fold_and_filled_once_per_index() {
     let Some(db) = ScratchDb::create().await else {
@@ -4094,6 +4095,21 @@ async fn land_name_times_are_stored_by_the_fold_and_filled_once_per_index() {
         .await
         .unwrap();
     assert_eq!(rows().await.unwrap(), filled, "a new index fills again");
+
+    // Token 3 as the fold stored it while its log had no time: filled only
+    // once the log has one.
+    set("UPDATE shop.land_data SET updated_time = 0, updated_time_block = updated_block WHERE token_id = 3")
+        .await
+        .unwrap();
+    assert_eq!(nft_index::fill_land_data_times(&db.pool).await.unwrap(), 0);
+    set("UPDATE shop.nft_event SET block_time = 1020 WHERE network = 'ethereum' AND block_number = 102")
+        .await
+        .unwrap();
+    assert_eq!(nft_index::fill_land_data_times(&db.pool).await.unwrap(), 1);
+    assert_eq!(
+        rows().await.unwrap()[2],
+        ("3".to_owned(), 102, Some(1_020), Some(102))
+    );
     db.drop().await;
 }
 

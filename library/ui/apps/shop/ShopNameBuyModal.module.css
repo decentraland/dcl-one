@@ -182,7 +182,7 @@
     color: var(--dcl-text-primary);
   }
 
-  .txLink > svg {
+  .txLinkMark {
     flex: none;
   }
 

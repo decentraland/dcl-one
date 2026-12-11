@@ -10,13 +10,12 @@ import {
   type ReactNode
 } from 'react'
 import {
-  GeneralFavorites,
-  GeneralFavoritesFilled,
   GeneralMana,
   GeneralPolygonMana
 } from '../../foundations/icons/general'
 import { ShopCredits } from '../../foundations/icons/shop'
 import { imageSource } from '../../link.helpers'
+import { FavoriteCounter } from '../FavoriteCounter/FavoriteCounter'
 import thumbShadow from '../../assets/thumb-shadow.svg'
 import styles from './ShopCard.module.css'
 
@@ -75,6 +74,12 @@ export type ShopCardProps = {
   rarityDescription?: string
   /** The glyph in the rarity's corner flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
+  /**
+   * The corner flap's size. `large` is the design's size=large CategoryFlap, as the in-world Shop's grid draws its
+   * explorer-shop-card: about 74px, its glyph 26px (give it a glyph that size). `regular` (45px, a 16px glyph) by
+   * default; the catalogue variant picks its own by the viewport.
+   */
+  flapSize?: 'regular' | 'large'
   /** A sale's tag over the thumbnail, e.g. "-20%", drawn as the design system's discount-badge. */
   discount?: string
   creator?: ShopCardCreator
@@ -84,6 +89,11 @@ export type ShopCardProps = {
   price?: ReactNode
   /** `start` puts the price at the start of its row, as the NAMEs card (no tags beside it) draws it. `end` by default. */
   priceAlign?: 'start' | 'end'
+  /**
+   * The price is a status (Not for sale, Sold out) rather than an amount: a smaller grey label that keeps to the tags'
+   * row, wrapping inside its own box when they leave it little room, rather than dropping under them.
+   */
+  priceStatus?: boolean
   /** Shown in place of the creator, the label and the price while the card is hovered or holds focus. */
   actions?: ReactNode
   /** The item's page: the whole card links to it. */
@@ -150,11 +160,13 @@ export function ShopCard({
   rarityLabel,
   rarityDescription,
   categoryIcon,
+  flapSize = 'regular',
   discount,
   creator,
   badges,
   price,
   priceAlign = 'end',
+  priceStatus = false,
   actions,
   href,
   linkLabel,
@@ -227,6 +239,7 @@ export function ShopCard({
       data-testid={testId}
       data-disabled={onSelect && selectDisabled || undefined}
       data-rarity={tint}
+      data-flap={flapSize === 'large' ? 'large' : undefined}
       data-compact={compactAction != null || undefined}
     >
       {hit}
@@ -301,6 +314,7 @@ export function ShopCard({
           className={styles.meta}
           data-chips={actions != null || undefined}
           data-price-align={priceAlign === 'start' ? 'start' : undefined}
+          data-price-status={priceStatus || undefined}
         >
           <span className={styles.tags}>
             {rarity != null && (
@@ -382,7 +396,11 @@ export function ShopDiscountBadge({ label, size = 'sm', className, testId }: Sho
   )
 }
 
-/** A separately focusable save action overlay for a catalogue or favorites card. */
+/**
+ * A separately focusable save action overlay for a catalogue or favorites card: Figma's favorite-counter light/sm
+ * (FavoriteCounter), hidden until the card is hovered or focused on a pointer that hovers, unless it is saved. `label`
+ * names the heart and the count it shows.
+ */
 export function ShopCardFavorite({
   saved,
   label,
@@ -396,25 +414,21 @@ export function ShopCardFavorite({
   onClick: MouseEventHandler<HTMLButtonElement>
   testId?: string
 }) {
-  const Heart = saved ? GeneralFavoritesFilled : GeneralFavorites
   return (
-    <button
-      type="button"
-      className={styles.favorite}
-      data-on={saved || undefined}
-      data-count={count}
-      data-testid={testId}
-      aria-label={label}
-      aria-pressed={saved}
-      onClick={onClick}
-    >
-      <Heart size={16} aria-hidden="true" />
-      {count !== undefined && (
-        <span className={styles.favoriteCount} data-testid={testId && `${testId}-count`}>
-          {count.toLocaleString('en-US')}
-        </span>
-      )}
-    </button>
+    <span className={styles.favorite} data-on={saved || undefined} data-testid={testId}>
+      <FavoriteCounter
+        theme="light"
+        size="sm"
+        selected={saved}
+        aria-label={label}
+        onToggle={onClick}
+        count={
+          count === undefined
+            ? undefined
+            : { text: count.toLocaleString('en-US'), 'data-testid': testId && `${testId}-count` }
+        }
+      />
+    </span>
   )
 }
 

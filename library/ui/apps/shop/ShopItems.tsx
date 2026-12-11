@@ -105,8 +105,12 @@ export function ShopCard({
       rarity={item.rarity ?? 'base'}
       creator={{ name: creatorName, picture: creator?.picture }}
       price={<PriceTag price={price} size={16} network={manaNetwork(item)} />}
+      // Not for sale, sold out or unpriced: a status, not an amount (MANA at checkout keeps its mark, as an amount does).
+      priceStatus={price.kind === 'notForSale' || price.kind === 'soldOut' || price.kind === 'creditsUnavailable'}
       discount={tag}
-      categoryIcon={item.category === 'emote' || item.wearableCategory != null ? itemIcon(item, 16) : undefined}
+      // The design's large flap (explorer-shop-card), its glyph 26px.
+      categoryIcon={item.category === 'emote' || item.wearableCategory != null ? itemIcon(item, 26) : undefined}
+      flapSize="large"
       // The ring and aria-pressed are the panel's selection alone: a wearable tried on and an emote playing can both be on
       // while one card is open. Being tried on shows in the action (TAKE OFF, STOP).
       selected={selected}
@@ -146,7 +150,8 @@ export function LandCard({ land, onSelect, onJumpIn }: { land: ShopLand; onSelec
       artwork={land.image != null ? <LandMap key={land.image} src={land.image} /> : undefined}
       creator={{ name: owner?.name || shortAddr(land.owner), picture: owner?.picture }}
       price={land.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: land.priceWei, reasons: [] }} size={16} network={land.network} /> : undefined}
-      categoryIcon={<GeneralMapPin size={16} aria-hidden="true" />}
+      categoryIcon={<GeneralMapPin size={26} aria-hidden="true" />}
+      flapSize="large"
       onSelect={onSelect}
       actions={<ShopLandActions onJumpIn={onJumpIn} onBuy={onSelect} onSale={land.priceWei != null} />}
     />

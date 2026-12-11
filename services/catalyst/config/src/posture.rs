@@ -636,6 +636,12 @@ const ROWS: &[Row] = &[
         "ABGEN_UPSTREAM_AB_CDN",
         "https://ab-cdn.decentraland.org",
     ),
+    // The satellite map's KTX2 tiles, which /satellite-maps serves as JPEG.
+    upstream(
+        "upstreams",
+        "SATELLITE_MAPS_UPSTREAM_URL",
+        "https://abgen-cdn.decentraland.org/SatelliteMaps",
+    ),
     // Temporary: imposter tiles the /bvimposters store lacks, read through
     // from the community CDN the explorer's tiles were baked into, until this
     // node bakes its own (decentraland/dcl-one#1711); then this row goes.

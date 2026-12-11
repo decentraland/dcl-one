@@ -18,8 +18,11 @@ export const SHOP_NAMES_FRAMING: Framing = { range: 5.33, centerY: 2.26 }
  *  (54.066 / 942) / (31.78 × 0.00075) ≈ 2.41. */
 export const SHOP_NAMETAG_SCALE = 2.41
 
-/** The view's centre moved `shift` metres up at zoom `z`, kept inside the framing (none at zoom 1). */
-export function shiftWithin(f: { range: number }, z: number, shift: number): number {
+/** The view's centre moved `shift` metres up at zoom `z`: kept inside the framing zoomed in (none at zoom 1); zoomed
+ *  out (`z` under 1), wherever keeps the feet (height 0) where the framing shows them, so the avatar shrinks onto the
+ *  stage's floor and the wider view gains room above and beside it. */
+export function shiftWithin(f: Framing, z: number, shift: number): number {
+  if (z < 1) return f.centerY / z - f.centerY
   const room = (f.range - f.range / z) / 2
   return Math.max(-room, Math.min(room, shift))
 }

@@ -26,6 +26,11 @@ name = "avatar_render"
 path = "src/bin/avatar_render.rs"
 required-features = ["avatar_render"]
 
+[[bin]]
+name = "satellite_capture"
+path = "src/bin/satellite_capture.rs"
+required-features = ["satellite_capture"]
+
 # to build wasm lib:
 # - copy ./assets to deploy/web/assets
 # - copy ./crates/dcl_js/src/modules to deploy/web/modules
@@ -63,6 +68,7 @@ headless = ["bevy/configurable_error_handler", "remote"]
 # The avatar renderer's bin and what it needs: media decoding, the scene inspector and the social
 # service client, no HUD.
 avatar_render = ["ffmpeg", "inspect", "social"]
+satellite_capture = []
 # POC: render the react-web HUD via CEF offscreen rendering into an in-engine texture (desktop).
 # The CEF framework loads bundle-relative (Contents/Frameworks) with a dev fallback at
 # ~/.local/share/cef; the render-process helper builds as the sibling binary `decentra-bevy-cef`
@@ -117,7 +123,10 @@ members = [
   "local-harness/benchmark",
   "local-harness/presence/harness-util",
 ]
-exclude = ["../../../library/vendor/rusty_enet", "vendor/basisu"]
+exclude = [
+  "../../../library/vendor/rusty_enet",
+  "../../../library/vendor/basisu",
+]
 
 [workspace.dependencies]
 analytics = { path = "crates/analytics" }
@@ -235,7 +244,9 @@ rusty_enet = { path = "../../../library/vendor/rusty_enet", version = "0.4.0" }
 # Basis Universal transcoder for KTX2 (KHR_texture_basisu) textures: pure Rust, so native and web
 # share it. Vendored with local patches that bound sizes read from untrusted files; provenance
 # and the patches live beside it.
-basisu = { path = "vendor/basisu", version = "=0.1.0" }
+basisu = { path = "../../../library/vendor/basisu", version = "=0.1.0" }
+# Satellite map tile paths and their KTX2 to JPEG conversion, shared with the catalyst node.
+dcl-satellite-tiles = { path = "../../../library/dcl-satellite-tiles" }
 # Zstandard decoding of KTX2 levels; the same version and features the vendored basisu uses.
 ruzstd = { version = "0.9.1", default-features = false }
 # enables naga_oil function overrides on non-`virtual` bevy_pbr functions (e.g.
@@ -474,7 +485,6 @@ wallet = { workspace = true }
 nft = { workspace = true }
 tween = { workspace = true }
 scene_material = { workspace = true }
-world_ui = { workspace = true }
 collectibles = { workspace = true }
 ban_block = { workspace = true }
 social = { workspace = true }

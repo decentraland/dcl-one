@@ -519,7 +519,12 @@ pub(super) async fn comms_states(
         Some(market.index.clone()),
         eip1654,
         policy.clone() as Arc<dyn AccessPolicy>,
-        Arc::new(worlds::rooms::SceneResolver::new(pool.clone())),
+        Arc::new(
+            worlds::rooms::SceneResolver::new(pool.clone()).with_avatar_realm_settings(
+                &worlds::node_realm_name(config),
+                config.worlds_content.worlds_realm_name_strip_ens,
+            ),
+        ),
         presence,
         social_directory,
     )

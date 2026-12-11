@@ -98,7 +98,6 @@ use user_input::{avatar_movement::GroundCollider, UserInputPlugin};
 use uuid::Uuid;
 use visuals::VisualsPlugin;
 use wallet::WalletPlugin;
-use world_ui::WorldUiPlugin;
 
 use crate::commands::{
     change_location, lock_preview, run_overrides, scene_distance, scene_threads, session_graphics,
@@ -846,7 +845,6 @@ impl DecentralandApp {
             .add_plugins(NftShapePlugin)
             .add_plugins(TweenPlugin)
             .add_plugins(CollectiblesPlugin)
-            .add_plugins(WorldUiPlugin)
             .add_plugins(TextureCameraPlugin)
             .add_plugins(CameraReelPlugin)
             .add_plugins(SystemBridgePlugin { bare: false })

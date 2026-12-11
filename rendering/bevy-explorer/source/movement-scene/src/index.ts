@@ -10,6 +10,7 @@ import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, 
 import { settings } from './settings';
 import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
+import { StartBlend } from './start-blend';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
@@ -126,6 +127,8 @@ const animationParameters = new AnimationParameters();
 const animator = new Animator(CHARACTER_ANIMATOR);
 // The movement sounds (sounds.ts), from the same tick.
 const avatarSounds = new AvatarSounds();
+// The transitions that take the pose out of standing, a playing emote included (start-blend.ts).
+const startBlend = new StartBlend();
 
 // --- Glide turn rate ---
 // Smoothed avatar turn rate (deg/s), used to pick the left/right glide lean.
@@ -248,6 +251,7 @@ function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: Lo
 function writeMovement() {
   const animation = selectAnimation();
   endEmoteOnInput(animation, engineMoveVelocity !== undefined);
+  startBlend.update(animation, tickTime);
   AvatarMovement.createOrReplace(engine.PlayerEntity, {
     velocity,
     orientation: -orientation,
