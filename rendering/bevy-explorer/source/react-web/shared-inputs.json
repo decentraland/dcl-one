@@ -9276,6 +9276,10 @@
           "kind": "regular"
         },
         {
+          "name": "Upcoming.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "Upcoming.tsx",
           "kind": "regular"
         },
@@ -20768,7 +20772,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/AllEvents.tsx",
-      "sha256": "bdc880db1bb06d7dd892b413b42dc1d3d4244a50e72913cd4462d86db0b7e62a"
+      "sha256": "4f813b562741b63ce8babf7bd9860c249e52f4af9338deb9f7fcfe1371b29c4e"
     },
     {
       "path": "library/ui/apps/sites/events/Busy.module.css",
@@ -20860,7 +20864,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/Upcoming.tsx",
-      "sha256": "445a754c2c1f78e320d1d0ceead096edaa65ddf481b9eb0458c439c0b79abe20"
+      "sha256": "58c120e2b08a011e50caa696dfb236a7ec6fb9e91670e41a7b470cfbf02ceeb9"
     },
     {
       "path": "library/ui/apps/sites/events/UsersTable.module.css",
@@ -20880,7 +20884,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/cards.tsx",
-      "sha256": "23c171a84e11e1ffc23624984ccbfdaa4b63f9aa920d1bf3c7520941edab1b0d"
+      "sha256": "051482e336dfdd759069090653f279af9b6fd20ec4c34d2bcee845bfc670ccb9"
     },
     {
       "path": "library/ui/apps/sites/events/ldsubmithangoutview.css",
@@ -21748,11 +21752,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "bbb6ff6a37eeef39ce1f509b1a0a446e16a641e563121c4cb37f1ce39efa5465"
+      "sha256": "0157af5bacf94fafcb9343286e5773f77e49af298dba55056c2e1fbd81178512"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "a87ecc87ea17e13731cd723f568d0ac07254da748a72c42f57f8a8e5e41ce635"
+      "sha256": "5cd60b56c764b3e89d9a4a909e74e8cdf13f9e2edea47907a80ec0e2aa453cd1"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",

@@ -183,6 +183,10 @@
     background: var(--dcl-transparencies-white-20);
   }
 
+  .small .action[aria-pressed='true'] {
+    color: var(--dcl-brand-ruby);
+  }
+
   /* Live: the design's Event Live surface (#680d4a) under two Event Live glows (#e00061) rising from
      below the card, and a 5px live bar on the leading edge in the design's feedback/live red. None of
      the three has a foundations token (the HUD keeps the surface as its own --events-card-live, outside
@@ -295,8 +299,10 @@
   }
 
   /* Remind Me uses its Figma palette. See a11y exception eventcard-reminder-on-contrast
-     (docs/ui-standards.md), pending Design sign-off. */
-  .card:not(.isLive):has(.action[aria-pressed='true']) {
+     (docs/ui-standards.md), pending Design sign-off. A small card takes it only with `reminderSurface`
+     (Sites Events), and with the day card's glow geometry, so both sizes read as the same state. */
+  .day:not(.isLive):has(.action[aria-pressed='true']),
+  .reminderSurface:not(.isLive):has(.action[aria-pressed='true']) {
     background:
       radial-gradient(33% 25% at 50% 115%, rgb(227 85 255 / 0.35), rgb(227 85 255 / 0.105) 60%, transparent),
       radial-gradient(53% 37% at 50% 115%, rgb(227 85 255 / 0.5), rgb(227 85 255 / 0.125) 60%, transparent),
@@ -625,7 +631,8 @@
   }
 
   /* The pressed reminder turns the whole card to the Remind Me surface, so its glyph stays white. */
-  .card .action[aria-pressed='true'] {
+  .day .action[aria-pressed='true'],
+  .reminderSurface .action[aria-pressed='true'] {
     color: var(--dcl-neutrals-snow);
   }
 

@@ -109,6 +109,11 @@ export type EventCardDetailProps = EventCardPresentation & {
   headingLevel?: 2 | 3 | 4 | 5 | 6
   /** Fades the cover alone (an event still in review); the text keeps its contrast. */
   dimmed?: boolean
+  /**
+   * A small card turns to the Remind Me surface, as the day card does, while its pressed reminder action
+   * is inside it. Sites Events sets it; other hosts of the small card keep the plain one.
+   */
+  reminderSurface?: boolean
 }
 
 function Anchor(props: EventCardLinkProps) {
@@ -167,7 +172,8 @@ function DetailCard({
   showAnnouncement = false,
   linkComponent: Link = Anchor,
   headingLevel = 3,
-  dimmed = false
+  dimmed = false,
+  reminderSurface = false
 }: EventCardDetailProps) {
   const Heading = `h${headingLevel}` as const
   const hasActions = actions !== undefined && actions !== null && actions !== false
@@ -205,6 +211,7 @@ function DetailCard({
           styles.card,
           styles.small,
           live ? styles.isLive : undefined,
+          reminderSurface ? styles.reminderSurface : undefined,
           hasActions ? styles.hasActions : undefined
         ]
           .filter(Boolean)

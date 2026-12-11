@@ -688,10 +688,26 @@ describe('EventCard motion', () => {
   })
 
   describe('when a non-live card has its reminder on', () => {
-    it('should take the Remind Me surface while its reminder action is pressed', () => {
-      expect(blockOf(css, ".card:not(.isLive):has(.action[aria-pressed='true'])")).toContain(
-        '#b02eeb'
+    const surface =
+      ".day:not(.isLive):has(.action[aria-pressed='true']),\n  .reminderSurface:not(.isLive):has(.action[aria-pressed='true'])"
+
+    it('should take the Remind Me surface on a day card or a small card with reminderSurface', () => {
+      expect(blockOf(css, surface)).toContain('#b02eeb')
+      expect(blockOf(css, ".day .action[aria-pressed='true'],\n  .reminderSurface .action[aria-pressed='true']")).toContain(
+        'var(--dcl-neutrals-snow)'
       )
+    })
+
+    it('should keep a plain small card on its own surface with a ruby glyph', () => {
+      expect(css).not.toMatch(/\.(card|small)(:not\(\.isLive\))?:has\(\.action\[aria-pressed/)
+      expect(blockOf(css, ".small .action[aria-pressed='true']")).toContain('var(--dcl-brand-ruby)')
+    })
+
+    it('should mark only a small card given reminderSurface', () => {
+      const { container, rerender } = setup()
+      expect(container.querySelector('article')?.classList.contains('reminderSurface')).toBe(false)
+      rerender(<EventCard {...event} reminderSurface />)
+      expect(container.querySelector('article')?.classList.contains('reminderSurface')).toBe(true)
     })
   })
 

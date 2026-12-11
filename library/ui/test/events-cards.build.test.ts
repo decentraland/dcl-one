@@ -608,6 +608,8 @@ describe('when Events cards reveal their controls', () => {
           `document.querySelector(${JSON.stringify(selector)}).querySelector('button[aria-pressed]').click()`
         )
 
+      // `control` and `icon` read the same pressed or not; they check that both sizes match. `surface`
+      // is the field that shows the change.
       const neutral = await appearance(UPCOMING)
       await toggle(large)
       const selected = await appearance(large)
