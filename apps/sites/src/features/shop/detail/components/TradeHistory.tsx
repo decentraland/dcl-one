@@ -71,4 +71,3 @@ export function LatestSales({ contractAddress, tokenId, itemId }: { contractAddr
     />
   );
 }
-

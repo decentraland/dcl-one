@@ -391,6 +391,8 @@ export function ShopActivityOwners({
           <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noOwners')} />
         ) : null
       }
+      // A page that failed over the rows kept from the last one: they show, and the notice says this page didn't load.
+      notice={failed && rows.length > 0 ? <ActivityFailed onRetry={failed.onRetry} /> : null}
       footer={
         <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.owners')} />
       }
@@ -485,6 +487,7 @@ export function ShopActivityOffers({
           />
         ) : null
       }
+      notice={failed && rows.length > 0 ? <ActivityFailed onRetry={failed.onRetry} /> : null}
       footer={
         total ? (
           <ShopActivityFooter page={page} total={total} onPage={onPage} label={pdpText('activity.offers')} />

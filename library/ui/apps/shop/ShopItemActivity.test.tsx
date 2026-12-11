@@ -148,6 +148,15 @@ describe('ShopActivityOwners', () => {
     expect(screen.getByText('No one owns this item yet.')).toBeInTheDocument()
   })
 
+  it("should say a page failed over the rows kept from the last one, with a retry", () => {
+    const onRetry = vi.fn()
+    owners({ rows: [{ key: '1000', owner: SELLER, issuedId: '3', href: '/shop/token/0xc0/1000' }], total: 7, failed: { onRetry } })
+    expect(screen.getByTestId('activity-owner')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
   it('should say a failed read failed, with a retry, instead of an empty table', () => {
     const onRetry = vi.fn()
     owners({ loaded: false, failed: { onRetry } })
@@ -183,6 +192,26 @@ describe('ShopActivityOffers', () => {
     )
     expect(screen.getByText('There are no offers yet')).toBeInTheDocument()
     expect(screen.getByTestId('activity-make-offer')).toHaveAttribute('href', '/shop/item/0xc0/1/bid')
+  })
+
+  it('should say a refresh failed over the offers it already shows, with a retry', () => {
+    const onRetry = vi.fn()
+    render(
+      <ShopActivityOffers
+        rows={[{ key: 'b1', bidder: SELLER, mana: mana(2), expires: 'in 3 days' }]}
+        loaded
+        failed={{ onRetry }}
+        sort="highest"
+        onSort={() => undefined}
+        total={1}
+        network="polygon"
+        bidHref="/shop/item/0xc0/1/bid"
+        {...paging}
+        {...routing}
+      />
+    )
+    expect(screen.getByTestId('activity-offer')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
   })
 
   it('should say a failed read failed, with a retry, instead of the empty state', () => {

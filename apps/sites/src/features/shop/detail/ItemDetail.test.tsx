@@ -1373,6 +1373,30 @@ describe("latest sales and owners", () => {
     expect(screen.queryByTestId("history-error")).toBeNull();
   });
 
+  it("Owners says a page failed, with a retry, over the rows kept from the page before", async () => {
+    const seen = { sales: [] as URL[], owners: [] as URL[] };
+    const overrides = answers(seen, { sales: 0, owners: 7 });
+    const real = overrides["/v1/owners"] as (url: URL) => unknown;
+    let fail = true;
+    overrides["/v1/owners"] = (url: URL) => {
+      if (url.searchParams.get("skip") === "5" && fail) throw new Error("owners down");
+      return real(url);
+    };
+    itemPage({ overrides });
+    const activity = await screen.findByTestId("item-activity");
+    fireEvent.click(within(activity).getByRole("tab", { name: "Owners" }));
+    expect(await within(activity).findAllByTestId("activity-owner")).not.toHaveLength(0);
+    fireEvent.click(within(activity).getByRole("button", { name: "Next page" }));
+    const alert = await within(activity).findByRole("alert");
+    expect(alert.textContent).toContain("This page could not be loaded.");
+    // The failed page's read keeps no rows from the page before (useShopQuery keeps them only while loading).
+    expect(within(activity).queryAllByTestId("activity-owner")).toHaveLength(0);
+    fail = false;
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(within(activity).queryByRole("alert")).toBeNull());
+    expect(within(activity).getByText("Showing 6-7 of 7")).toBeTruthy();
+  });
+
   it("shows no sales section while there are no sales, and says so in the activity's owners tab", async () => {
     const seen = { sales: [] as URL[], owners: [] as URL[] };
     itemPage({ overrides: answers(seen, { sales: 0, owners: 0 }) });
