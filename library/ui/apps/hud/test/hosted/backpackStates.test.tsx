@@ -21,7 +21,7 @@ describe('backpack empty and loading states', () => {
 
   it('an empty search has its own message', async () => {
     renderBackpack()
-    fireEvent.change(screen.getByPlaceholderText('Search item'), { target: { value: 'zzqq' } })
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zzqq' } })
     expect(await screen.findByText(/meets this category or search criteria/, {}, { timeout: 2000 })).toBeInTheDocument()
   })
 
@@ -39,7 +39,7 @@ describe('backpack empty and loading states', () => {
     renderBackpack({ list: [{ urn: 'urn:t', name: 'Blue Shirt', rarity: 'base', category: 'upper_body', equipped: false }], total: 1 })
     const catalog = screen.getByRole('region', { name: 'Catalog' })
     expect(catalog).toHaveAttribute('aria-busy', 'false')
-    fireEvent.change(screen.getByPlaceholderText('Search item'), { target: { value: 'Shirt' } })
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'Shirt' } })
     expect(catalog).toHaveAttribute('aria-busy', 'true')
     expect(screen.getByRole('button', { name: 'Blue Shirt' })).toBeInTheDocument()
     await waitFor(() => expect(catalog).toHaveAttribute('aria-busy', 'false'), { timeout: 2000 })
@@ -88,7 +88,7 @@ describe('backpack tabs', () => {
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Blue Shirt' }))
     expect(screen.queryByText('No item selected')).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: /emotes/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByText('No item selected')).toBeInTheDocument()
   })
 })

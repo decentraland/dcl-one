@@ -56,12 +56,9 @@
 /* In the lobby's modal the page is 1600px wide and the close button takes the header's right edge:
    a narrower search, the avatar's column 576px wide with the avatar framed in 576×886 of the preview, and the card without the
    detail column's 380px. The detail panel has no room beside the grid there, so the modal has none. */
-.inModal .searchWrap {
-  right: 82px;
-  --search-light-width: 334px;
-}
-.inModal .filterWrap {
-  right: 430px;
+/* In the lobby's modal the close button sits at the header's end (BackpackModal's .close: 42px, 20px in). */
+.headModal {
+  padding-right: 82px;
 }
 .inModal .backdrop {
   /* continues the engine's backdrop past the preview; the glow fades out before the preview's edge */
@@ -121,41 +118,10 @@
 .head {
   position: relative;
   z-index: 2;
-  height: 68px;
-  background: var(--scrim-head);
   pointer-events: auto;
 }
-.title {
-  position: absolute;
-  left: 20px;
-  top: 12px;
-  margin: 0;
-  height: 44px;
-  font-size: var(--type-36);
-  font-weight: var(--fw-semibold);
-  line-height: 44px;
-  color: var(--text);
-}
-.tabs {
-  position: absolute;
-  left: 214px;
-  top: 13px;
-}
-/* the pills: 16px apart, Emotes 116px wide */
-.tabs.tabs {
-  gap: 16px;
-}
-.tabs [role='tab']:nth-child(2) {
-  box-sizing: border-box;
-  width: 116px;
-  padding-left: 0;
-  padding-right: 0;
-  justify-content: center;
-}
 .filterWrap {
-  position: absolute;
-  right: 430px;
-  top: 13px;
+  position: relative;
 }
 .filterBtn {
   width: 190px;
@@ -166,9 +132,8 @@
   pointer-events: none;
 }
 .searchWrap {
-  position: absolute;
-  right: 20px;
-  top: 13px;
+  width: 100%;
+  --search-light-width: 100%;
 }
 
 .stage {

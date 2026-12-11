@@ -22,7 +22,7 @@ describe('avatar preview focus', () => {
     expect(backpack.focus).toHaveBeenLastCalledWith('head')
     fireEvent.click(screen.getByRole('button', { name: 'Feet' }))
     expect(backpack.focus).toHaveBeenLastCalledWith('shoes')
-    fireEvent.click(screen.getByRole('tab', { name: /emotes/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(backpack.focus).toHaveBeenLastCalledWith('body')
   })
 
@@ -41,7 +41,7 @@ describe('avatar preview focus', () => {
     await waitFor(() => expect(backpack.scroll).toHaveBeenCalledWith(6))
     expect(backpack.pan).toHaveBeenCalledWith(10)
 
-    fireEvent.click(screen.getByRole('tab', { name: /emotes/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     fireEvent.wheel(surface, { deltaY: -100 })
     drag()
     await new Promise((r) => setTimeout(r, 40))

@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Tooltip } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -53,9 +53,9 @@ import { siteUrl } from '@hud-host'
 const NAMES_URL = siteUrl('/marketplace/names/claim')
 
 type BackpackTab = 'wearables' | 'emotes'
-const BACKPACK_TABS: TabItem<BackpackTab>[] = [
-  { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={wearablesIcon} /> },
-  { id: 'emotes', label: 'Emotes', icon: <MaskIcon src={emotesIcon} /> }
+const BACKPACK_TABS: TitleBarSection[] = [
+  { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={wearablesIcon} size={20} /> },
+  { id: 'emotes', label: 'Emotes', icon: <MaskIcon src={emotesIcon} size={20} /> }
 ]
 
 const PAGE_SIZE = 16
@@ -624,30 +624,41 @@ export function BackpackPage({
   return shell(
       <div ref={pageBox} className={`${styles.page} ${modal ? styles.inModal : ''}`.trim()}>
         <div className={`${styles.backdrop} ${previewReady ? '' : styles.backdropShut}`.trim()} aria-hidden="true" />
-        <header className={`${styles.head} ${styles.headIn}`}>
-          <h1 className={styles.title}>Backpack</h1>
-          <Tabs variant="section" className={styles.tabs} items={BACKPACK_TABS} value={tab} onChange={switchTab} aria-label="Backpack sections" />
-          <div className={styles.filterWrap}>
-            <Button appearance="hud" variant="light" className={styles.filterBtn} aria-expanded={showFilter} disabled={inOutfits} onClick={() => setShowFilter((s) => !s)}>
-              <MaskIcon src={filterIcon} size={20} />
-              FILTER &amp; SORT
-              <MaskIcon src={arrowDownIcon} size={12} />
-            </Button>
-            {showFilter && (
-              <OptionMenu
-                className={styles.filterMenu}
-                onClose={() => setShowFilter(false)}
-                sections={[
-                  { label: 'Sort by', options: SORTS, value: sortKey, onChange: (id) => setSortKey(id as SortKey) },
-                  { label: 'View', options: VIEWS, value: view, onChange: (id) => setView(id as ViewKey) }
-                ]}
-              />
-            )}
-          </div>
-          <div className={`${styles.searchWrap} ${inOutfits ? styles.disabled : ''}`.trim()} aria-disabled={inOutfits}>
-            <SearchField variant="light" value={query} onChange={(v) => { setQuery(v); setPage(0) }} placeholder="Search item" />
-          </div>
-        </header>
+        <TitleBar
+          variant="backpack"
+          headingLevel={1}
+          className={`${styles.head} ${modal ? styles.headModal : ''} ${styles.headIn}`.trim()}
+          sectionsLabel="Backpack sections"
+          sections={BACKPACK_TABS}
+          activeId={tab}
+          onSelect={(id) => switchTab(id as BackpackTab)}
+          controls={{
+            filters: (
+              <div className={styles.filterWrap}>
+                <Button appearance="hud" variant="light" className={styles.filterBtn} aria-expanded={showFilter} disabled={inOutfits} onClick={() => setShowFilter((s) => !s)}>
+                  <MaskIcon src={filterIcon} size={20} />
+                  FILTER &amp; SORT
+                  <MaskIcon src={arrowDownIcon} size={12} />
+                </Button>
+                {showFilter && (
+                  <OptionMenu
+                    className={styles.filterMenu}
+                    onClose={() => setShowFilter(false)}
+                    sections={[
+                      { label: 'Sort by', options: SORTS, value: sortKey, onChange: (id) => setSortKey(id as SortKey) },
+                      { label: 'View', options: VIEWS, value: view, onChange: (id) => setView(id as ViewKey) }
+                    ]}
+                  />
+                )}
+              </div>
+            ),
+            search: (
+              <div className={`${styles.searchWrap} ${inOutfits ? styles.disabled : ''}`.trim()} aria-disabled={inOutfits}>
+                <SearchField variant="light" value={query} onChange={(v) => { setQuery(v); setPage(0) }} placeholder="Search" />
+              </div>
+            )
+          }}
+        />
 
         <div className={styles.stage}>
           <div className={`${styles.frame} ${styles.fadeIn}`}>

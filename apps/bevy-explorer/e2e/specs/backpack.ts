@@ -61,7 +61,7 @@ export const CATEGORIES = [
 ] as const
 export type Category = (typeof CATEGORIES)[number]
 
-export const SEARCH: Selector = { name: 'Search item', role: 'textbox' }
+export const SEARCH: Selector = { name: 'Search', role: 'textbox' }
 /** The pager shows only past one page. Its `Pages` landmark is a bare `nav`, which the HUD matcher
  *  gives no role, so the pager is known by its next arrow. */
 export const PAGER: Selector = { name: 'Next page', role: 'button' }
@@ -385,7 +385,7 @@ export async function waitForOutfitSlots(explorer: Explorer, timeoutMs = 20_000)
  *  changed them starts again from here. */
 export async function showWearableGrid(explorer: Explorer): Promise<void> {
   const { hud } = explorer
-  await hud.click({ name: 'Wearables', role: 'tab' })
+  await hud.click({ name: 'Wearables', role: 'button' })
   await hud.click({ name: 'Categories', role: 'tab' })
   // A search that found nothing hides the breadcrumb, and with it the `All` chip, so empty the search first.
   await searchFor(explorer, '')
@@ -405,13 +405,13 @@ export async function openBackpack(explorer: Explorer, view: BackpackView): Prom
   if (view === 'wearables') {
     await showWearableGrid(explorer)
   } else if (view === 'emotes') {
-    await hud.click({ name: 'Emotes', role: 'tab' })
+    await hud.click({ name: 'Emotes', role: 'button' })
     await searchFor(explorer, '')
     await waitForCards(explorer, emoteCards)
     await firstPage(explorer)
     await waitForCards(explorer, emoteCards)
   } else {
-    await hud.click({ name: 'Wearables', role: 'tab' })
+    await hud.click({ name: 'Wearables', role: 'button' })
     await hud.click({ name: 'Saved Outfits', role: 'tab' })
     await waitForOutfitSlots(explorer)
   }

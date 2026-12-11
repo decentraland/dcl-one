@@ -103,8 +103,9 @@ scenario(
   'the Backpack shows its three tabs and the Saved Outfits slots',
   async ({ explorer }) => {
     await openWithKey(explorer, 'backpack')
-    for (const tab of ['Wearables', 'Emotes', 'Saved Outfits']) {
-      assert.ok(await explorer.hud.isVisible({ name: tab, role: 'tab' }), `${tab} tab button should be visible`)
+    // Wearables and Emotes are the title bar's section buttons; Saved Outfits is a tab of the Wearables card.
+    for (const [tab, role] of [['Wearables', 'button'], ['Emotes', 'button'], ['Saved Outfits', 'tab']] as const) {
+      assert.ok(await explorer.hud.isVisible({ name: tab, role }), `${tab} button should be visible`)
     }
     await explorer.hud.click({ name: 'Saved Outfits', role: 'tab' })
     await until(() => outfitSlots(explorer), (slots) => slots.some(([slot]) => slot === 1), { timeoutMs: 20_000, what: 'the first outfit slot to show' })

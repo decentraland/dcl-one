@@ -192,7 +192,7 @@ scenario(
 scenario('a search nothing matches empties the grid and links to the Marketplace', async ({ explorer, restore }) => {
   await openBackpack(explorer, 'wearables')
   restore(async () => {
-    if (await explorer.hud.isVisible({ name: 'Search item', role: 'textbox' })) {
+    if (await explorer.hud.isVisible({ name: 'Search', role: 'textbox' })) {
       await searchFor(explorer, '')
       await closePage(explorer, 'backpack')
     }

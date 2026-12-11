@@ -158,19 +158,19 @@ describe('backpack page clicks', () => {
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).toHaveBeenCalledTimes(1)
   })
 
   it('switching to the Emotes tab shows the equipped emotes', async () => {
     renderBackpack()
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByText('Wave')).toBeInTheDocument()
   })
 
   it("the detail panel shows an emote's description, and says so when it has none", async () => {
     renderBackpack({}, false, [WAVE, { urn: 'urn:clap', name: 'Clap', description: 'A slow, sincere clap.' }])
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     await userEvent.click(screen.getByRole('button', { name: 'Clap' }))
     expect(screen.getByText('A slow, sincere clap.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Wave' }))
