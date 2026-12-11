@@ -16,14 +16,17 @@ import blueWildflowersArt from './scatter/blue-wildflowers.jpg';
 import bushArt from './scatter/bush.jpg';
 import dandelionArt from './scatter/dandelion.jpg';
 import fernPlantArt from './scatter/fern-plant.jpg';
+import greenOakTreeArt from './scatter/green-oak-tree.jpg';
 import greyBoulderArt from './scatter/grey-boulder.jpg';
 import moodyDeadTreeArt from './scatter/moody-dead-tree.jpg';
 import palmTreeArt from './scatter/palm-tree.jpg';
 import pinkWildflowersArt from './scatter/pink-wildflowers.jpg';
 import shoreGrassArt from './scatter/shore-grass.jpg';
+import stylizedPineTreeArt from './scatter/stylized-pine-tree.jpg';
+import wildMushroomArt from './scatter/wild-mushroom.jpg';
 import yellowWildflowersArt from './scatter/yellow-wildflowers.jpg';
 
-// Pictures of the tools' own output in the editor, like `presets/`: 240×180 jpg.
+// 240×180 jpg, like `presets/`. Water and biomes are the tools' own output in the editor.
 
 export const WATER_ART: Record<WaterStyle, string> = {
   lake: lakeArt,
@@ -40,9 +43,9 @@ export const BIOME_ART: Record<BiomeId, string> = {
 };
 
 /**
- * A patch of each biome model scattered on the ground, by its asset-pack name. The rest show
- * their asset-pack picture: a tree too wide or too tall for a one-parcel picture, a model too
- * small to read in one.
+ * Each biome model on a patch of the grass ground, by its asset-pack name: one model, or a few
+ * of a small plant, framed to its size from the same three-quarter angle. Any other model shows
+ * its asset-pack picture, when it has one.
  */
 export const SCATTER_ART: Record<string, string> = {
   'Beach Rock': beachRockArt,
@@ -52,10 +55,13 @@ export const SCATTER_ART: Record<string, string> = {
   Bush: bushArt,
   Dandelion: dandelionArt,
   'Fern Plant': fernPlantArt,
+  'Green Oak Tree': greenOakTreeArt,
   'Grey Boulder': greyBoulderArt,
   'Moody Dead Tree': moodyDeadTreeArt,
   'Palm Tree': palmTreeArt,
   'Pink Wildflowers': pinkWildflowersArt,
   'Shore Grass': shoreGrassArt,
+  'Stylized Pine Tree': stylizedPineTreeArt,
+  'Wild Mushroom': wildMushroomArt,
   'Yellow Wildflowers': yellowWildflowersArt,
 };
