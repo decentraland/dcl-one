@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, RarityTag, Skeleton, Slot, Tag, TitleBar, Tooltip, type RarityTagRarity, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, RarityTag, Skeleton, Slot, Tag, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -200,9 +200,6 @@ function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: bo
   )
 }
 
-const RARITY_TAGS = new Set<string>(['base', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'exotic', 'mythic', 'unique'])
-const asRarityTag = (rarity: string): RarityTagRarity => (RARITY_TAGS.has(rarity.toLowerCase()) ? rarity.toLowerCase() : 'base') as RarityTagRarity
-
 function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Element {
   if (!item) {
     return (
@@ -225,7 +222,7 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
           <span>{item.name}</span>
         </div>
         <div className={styles.detailRarity}>
-          <RarityTag rarity={asRarityTag(rarity)} label={rarity} />
+          <RarityTag rarity={asRarity(rarity)} label={rarity} />
         </div>
         <div className={styles.detailDescLabel}>DESCRIPTION</div>
         <div className={styles.detailDesc}>
