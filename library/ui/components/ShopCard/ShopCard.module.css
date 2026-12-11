@@ -987,6 +987,21 @@
     }
   }
 
+  /* A skeleton for cards with a note keeps the note's room wherever the note shows at rest (no hover, or a phone):
+     its line in body/xs and the info's 8px gap, over the 112px info (114px on a phone, where the note takes two lines). Where the card can be hovered, the note waits
+     for hover and the rail's cell keeps that room instead. */
+  @media (hover: none), (max-width: 720px) {
+    .skeletonCatalogue[data-note] .skeletonInfo {
+      flex-basis: calc(112px + var(--dcl-space-8) + 1.43 * var(--dcl-font-size-body-xs));
+    }
+  }
+
+  @media (max-width: 720px) {
+    .skeletonCatalogue[data-note] .skeletonInfo {
+      flex-basis: calc(114px + var(--dcl-space-8) + 2 * 1.43 * var(--dcl-font-size-body-xs));
+    }
+  }
+
   @keyframes shop-card-sweep {
     from {
       background-position-x: 100%;
