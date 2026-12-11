@@ -999,6 +999,36 @@ describe('PagedRail', () => {
       expect(button('Previous')).toHaveFocus()
     })
 
+    it("should draw the controls' pill in reveal, its arrows shown only while the row is hovered or holds focus", async () => {
+      const { container } = await renderSettled(
+        <PagedRail perPage={3} gap={8} pagination="reveal" dotsLabel="Outfits pages">
+          {cards(20)}
+        </PagedRail>
+      )
+      expect(container.firstElementChild!.classList.contains('reveal')).toBe(true)
+      // The same pill as controls: previous, the dots, next, the arrows disabled at their ends.
+      const pill = button('Previous')!.parentElement!
+      expect(pill.firstElementChild).toBe(button('Previous'))
+      expect(pill.lastElementChild).toBe(button('Next'))
+      expect(pill.contains(screen.getByRole('group', { name: 'Outfits pages' }))).toBe(true)
+      expect(button('Previous')).toBeDisabled()
+      expect(button('Next')).toBeEnabled()
+      for (const arrow of [button('Previous')!, button('Next')!]) expect(arrow.classList.contains('pillArrow')).toBe(true)
+      const sheet = readFileSync(join(__dirname, 'PagedRail.module.css'), 'utf8')
+      const rule = (selector: string, from = 0) => {
+        const at = sheet.indexOf(`${selector} {`, from)
+        return at < 0 ? null : sheet.slice(at, sheet.indexOf('}', at))
+      }
+      expect(rule('.reveal .pillArrow')).toMatch(/visibility: hidden;\s*opacity: 0;/)
+      expect(rule('.reveal .pill')).toContain('background: transparent')
+      expect(sheet).toMatch(/\.reveal:hover \.pillArrow,\s*\.reveal:focus-within \.pillArrow \{\s*visibility: visible;\s*opacity: 1;/)
+      expect(sheet).toMatch(/\.reveal:hover \.pill,\s*\.reveal:focus-within \.pill \{\s*background: var\(--dcl-transparencies-black-60\);/)
+      // A screen with no hover always shows the controls.
+      const noHover = sheet.indexOf('@media (hover: none)')
+      expect(noHover).toBeGreaterThan(0)
+      expect(rule('.reveal .pillArrow', noHover)).toMatch(/visibility: visible;\s*opacity: 1;/)
+    })
+
     it('should draw neither arrows nor dots when every card fits', async () => {
       layout(194, 600, 600)
       await renderSettled(
