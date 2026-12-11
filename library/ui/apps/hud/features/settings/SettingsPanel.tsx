@@ -3,7 +3,7 @@
 // (light Select / ruby Switch / arrow Slider). Data + actions via the bridge relay
 // of BevyApi.getSettings / setSetting.
 
-import { GeneralAudio, GeneralChat, GeneralControls, GeneralGraphics, GeneralLobby, Slider, Switch, Tooltip } from '@dcl/one-ui'
+import { Button, GeneralAudio, GeneralChat, GeneralControls, GeneralGraphics, GeneralLobby, Slider, Switch, Tooltip } from '@dcl/one-ui'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { Select, Tabs, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -18,6 +18,8 @@ import { PING_MODES, clearPingMode, setPingDefault, usePingPrefs, type PingMode 
 import { Mark } from '../../design/Glyphs'
 import { CAN_ASK_BEFORE_LEAVING } from '@hud-host'
 import { setAskBeforeLeaving, useAskBeforeLeaving } from './askBeforeLeaving'
+import { useAllowedLaunchValues } from './allowedLaunchValues'
+import { forgetLaunchValues } from '@explorer-core/lib/launchAllowed'
 import styles from './SettingsPanel.module.css'
 
 // The Controls tab holds the engine's Controls rows and, in a card of its own under them, the key
@@ -293,6 +295,32 @@ function AskBeforeLeavingField(): React.JSX.Element {
   )
 }
 
+/** The launch values the gate no longer asks about (features/gate/UntrustedLaunchGate.tsx), in the
+ *  Gameplay tab while there are any: what they are, and forgetting them so each asks again. */
+function AllowedLaunchValuesField(): React.JSX.Element | null {
+  const allowed = useAllowedLaunchValues()
+  if (allowed.length === 0) return null
+  return (
+      <div className={styles.field}>
+        <div className={styles.fieldHead}>
+          <span className={styles.label}>Launch Values You Always Allow</span>
+        </div>
+        <ul className={styles.allowed} aria-label="Launch values you always allow">
+          {allowed.map(([name, value]) => (
+            <li key={`${name}=${value}`}>
+              {name} = <span className={styles.allowedValue}>{value}</span>
+            </li>
+          ))}
+        </ul>
+        <div className={styles.control}>
+          <Button appearance="hud" variant="secondary" onClick={forgetLaunchValues}>
+            Forget All
+          </Button>
+        </div>
+      </div>
+  )
+}
+
 // The full page and the lobby's compact Settings open on the tab last picked in either.
 let lastTab: string | null = null
 
@@ -345,7 +373,8 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
   const items = settings.list.filter((s) => s.category === activeTab)
   const isControls = activeTab.toLowerCase() === CONTROLS_TAB.toLowerCase()
   const isChat = activeTab.toLowerCase() === CHAT_TAB.toLowerCase()
-  const asksHere = CAN_ASK_BEFORE_LEAVING && activeTab.toLowerCase() === 'gameplay'
+  const isGameplay = activeTab.toLowerCase() === 'gameplay'
+  const asksHere = CAN_ASK_BEFORE_LEAVING && isGameplay
   const resetAll = (): void => {
     items.forEach((s) => settings.set(s.name, s.default))
     if (isControls) {
@@ -357,6 +386,8 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
     }
     if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: NO_STAGE_CHOICE })
     if (asksHere) setAskBeforeLeaving(false)
+    // asking every time is the default
+    if (isGameplay) forgetLaunchValues()
     if (isChat) {
       setAutoTranslateDefault(false)
       clearAutoTranslate()
@@ -403,6 +434,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
                     ))}
                     {isChat && i === all.length - 1 && <AutoTranslateField />}
                     {asksHere && i === all.length - 1 && <AskBeforeLeavingField />}
+                    {isGameplay && i === all.length - 1 && <AllowedLaunchValuesField />}
                   </div>
                 </section>
               ))
