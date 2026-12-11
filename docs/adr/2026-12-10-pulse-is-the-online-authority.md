@@ -50,17 +50,19 @@ connect to Pulse, so no filter is needed for them. Where a member is means the
 realm string its session stated and the parcel of its last accepted position.
 
 **Which realm is which.** Both sides use one canonical form: the realm string
-lower-cased, with a trailing `.dcl.eth` removed (a World `swissverse.dcl.eth` and
-`swissverse` are the same realm). Pulse applies it to the realm a session states, and
-the World lookup applies it to the realm name the World states in its `/about`: the
-override when one is set (used as stated), otherwise the World's name. Members of a
-World with an override therefore match it, because clients state that string. An
-override that equals Genesis is read as Genesis. An override that equals another
-World's stated realm name makes both ambiguous: their members count in the node
-total and on no World, and the collision is logged. A session that
-states no realm is read as Genesis: clients state none exactly when `/about`
-carries no realm name, which is a node on the default Genesis realm. Genesis is
-this node's `REALM_NAME`, defaulting to `main` as the gatekeeper does. Place counts
+lower-cased. Pulse applies it to the realm a session states, and the World lookup
+applies it to the realm name the World states in its `/about`, which is the override
+rather than the name when one is set. Members of a World with an override therefore
+match it, because clients state that string. Worlds keep the alias set they have
+today (`SceneIdentity::avatar_world` is the single realm-to-World mapping, shared by
+admission and counts, so the two cannot diverge); this ADR adds no new suffix
+stripping. An override that equals Genesis is read as Genesis. A legacy duplicate
+override goes to the oldest World and a canonical World name beats any override, as
+admission already decides; a member counts on the World admission gave it, and the
+collision is logged. A session that states no realm is read as Genesis: clients
+state none exactly when `/about` carries no realm name, which is a node on the
+default Genesis realm. Genesis is this node's `REALM_NAME`, defaulting to `main` as
+the gatekeeper does. Place counts
 key on the pair (realm, parcel), so a member in a World realm never counts on a
 Genesis place even when its parcel coordinates coincide, and a World place is the
 members of that World's realm (a World scene place, the members on its parcels in
@@ -125,8 +127,8 @@ row says so; those are the only places a zero or an empty list stands for unknow
 | Surface | Answer |
 |---|---|
 | Places `connected_addresses` and `user_count` | `connected_addresses: null`, `user_count: null` where the shape allows it |
-| Events `connected_addresses` | `[]`, as today (the shape is always an array); `user_count` 0 |
-| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (pinned shapes, no `null`) | status 200 with the shape's empty form, as they answer before the first snapshot today. This is the exception: the pinned shapes cannot carry unknown, and a status-code change on them would break pinned clients. `/core-status` `healthy` follows the same 90 s rule as `/about` |
+| Events `connected_addresses` | `[]`, as today (the shape is always an array) |
+| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (pinned shapes, no `null`) | status 200 with the shape's empty form, as they answer before the first snapshot today. This is the exception: the pinned shapes cannot carry unknown, and a status-code change on them would break pinned clients. `/core-status` `healthy` follows the same 90 s rule, measured on the same view update, so the two cannot split |
 | `/about`, `/realms`, `/main/about`, `bff.userCount` | `usersCount` 0 (a required integer, the other exception). `comms.healthy` keeps the 90 s rule, now measured on the view's last update instead of the discovery beacon. `acceptingUsers` is false while the view is `Unavailable`, so a realm never advertises capacity it cannot count |
 | `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (the shape has no health field; the exception) |
 | Social online status | the last known state stands through `Stale` and `Unavailable`: nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. When the view recovers, ordinary transitions follow. After a producer replacement (a Pulse restart) the new snapshot is near-empty but `Fresh`, so social holds its transitions for a 30 s grace window, which lets reconnecting clients appear before anyone is flipped to offline |
@@ -136,8 +138,9 @@ row says so; those are the only places a zero or an empty list stands for unknow
 **Public shapes stay.** HTTP shapes, the `/ws` protocol and the Pulse client
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
 byte. What changes is what the numbers mean: the legacy statistics routes list
-native Pulse members instead of heartbeat peers, with lower-cased ids (the 2026-11-10 ADR keeps exact peer identifiers) and in no
-guaranteed order (it keeps insertion order), with positions up to five seconds old,
+native Pulse members instead of heartbeat peers, with lower-cased ids (the
+2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed order (it keeps
+insertion order), with positions up to five seconds old,
 and a place's count is the number of distinct wallets on its parcels now.
 
 **Readers that are not online status.** These keep their sources and are not
@@ -166,7 +169,8 @@ exceptions to the rule, because none of them answers who is online:
 - `userParcels` in `/lambdas/explore/realms` reads the parcel counts of the view
   instead of heartbeat peers, in the same response as `usersCount`.
 - The Explore parity contract's rule that the mirrored headcount stands in when no
-  presence snapshot exists ([Explore API parity contract](2026-11-05-explore-api-parity-contract.md))
+  presence snapshot exists
+  ([Explore API parity contract](2026-11-05-explore-api-parity-contract.md))
   is removed: the view's `Unavailable` answer above replaces the stand-in.
 
 **The named exception.** World admission and capacity stay on LiveKit occupancy
@@ -201,10 +205,15 @@ throughout.
   frame magic and decodes. An old reader that meets an unknown change type drops the
   frame, sees a revision gap and waits for the next checkpoint, and it ignores an
   unknown snapshot field. The new fields therefore carry `serde(default)`, so new
-  readers still accept an old Pulse's snapshots. Pulse and `serve` ship as one
-  binary and image, so the setting `PULSE_PUBLISH_MEMBERS`, off by default, holds Pulse back from
-  publishing members until every `serve` replica runs a reader that decodes them;
-  surfaces read members only after Pulse publishes them.
+  readers still accept an old Pulse's snapshots. A missing member table must not
+  read as an empty one: `Snapshot.members` is optional (`Option<Vec<Member>>`), and
+  a snapshot that carries none, whether from an old Pulse or from one with the
+  setting below off, leaves the view `Unavailable` for member reads, never a `Fresh`
+  zero. Pulse and `serve` ship as one binary and image, so the setting
+  `PULSE_PUBLISH_MEMBERS`, off by default, holds Pulse back from publishing members
+  until every `serve` replica runs a reader that decodes them. Turning it off again,
+  or rolling Pulse back, makes the next snapshot carry no table, so every surface
+  that has moved answers its `Unavailable` form until it is turned on again.
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients
