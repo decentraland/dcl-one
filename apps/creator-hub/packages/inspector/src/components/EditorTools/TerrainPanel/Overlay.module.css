@@ -195,7 +195,6 @@
 .tile,
 .swatch,
 .model,
-.sphereTile,
 .preset {
   position: relative;
   display: flex;
@@ -223,7 +222,6 @@
 .tile:hover,
 .swatch:hover,
 .model:hover,
-.sphereTile:hover,
 .preset:hover {
   background: var(--palette-whiteTransparent-soft);
 }
@@ -232,7 +230,6 @@
 .swatch[aria-checked="true"],
 .swatch[aria-pressed="true"],
 .model[aria-pressed="true"],
-.sphereTile[aria-checked="true"],
 .preset[aria-checked="true"] {
   border-color: var(--ui-designer-text);
   background: var(--selected-item);
@@ -282,11 +279,7 @@
 }
 
 .swatchAuto {
-  background: repeating-linear-gradient(
-    135deg,
-    var(--white-10) 0 6px,
-    transparent 6px 12px
-  );
+  background: repeating-linear-gradient(135deg, var(--white-10) 0 6px, transparent 6px 12px);
 }
 
 .swatchAdd {
@@ -319,6 +312,13 @@
   object-fit: contain;
 }
 
+.model img.modelPicture {
+  width: 100%;
+  height: 44px;
+  border-radius: var(--shape-borderRadiusMedium);
+  object-fit: cover;
+}
+
 .model[aria-pressed="false"] img {
   opacity: 0.55;
 }
@@ -327,25 +327,18 @@
   border-color: var(--error-main);
 }
 
-.spheres {
-  display: flex;
-  gap: 10px;
+.waterStyles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
-.sphereTile {
-  flex: 1;
-  padding: 10px 0 8px;
-  gap: 6px;
+.waterStyles .preset {
   font-size: 12px;
 }
 
-.sphere {
-  width: 54px;
-  height: 54px;
-  border-radius: 50%;
-  box-shadow:
-    inset -6px -8px 14px rgba(0, 0, 0, 0.35),
-    0 4px 12px rgba(0, 0, 0, 0.4);
+.waterStyles .preset img {
+  height: 60px;
 }
 
 .presets {
@@ -784,12 +777,6 @@
   background-position: center;
 }
 
-.previewSphere {
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-}
-
 .previewImage {
   width: 100%;
   height: 100%;
@@ -875,26 +862,10 @@
 }
 
 .biomeArt {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
+  width: 100%;
   height: 52px;
-  overflow: hidden;
   border-radius: var(--shape-borderRadiusMedium, 6px);
-  background-size: 64px;
-}
-
-.biomeArt img,
-.previewSwatch img {
-  width: 34px;
-  height: 34px;
-  margin: 0 -4px;
-  object-fit: contain;
-}
-
-.previewSwatch img {
-  width: 44px;
-  height: 44px;
+  object-fit: cover;
 }
 
 .biomeMore {

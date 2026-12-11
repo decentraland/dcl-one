@@ -25,6 +25,7 @@ import islandArt from './presets/island.jpg';
 
 import { SculptProfile, usePreview } from './preview';
 import { SCULPT_ICONS } from './sculptIcons';
+import { SCATTER_ART, WATER_ART } from './pictures';
 
 import styles from './Overlay.module.css';
 
@@ -365,6 +366,7 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
   };
   const thumbnail = (name: string) =>
     state.catalogModels?.find(model => model.name === name)?.thumbnail;
+  const picture = (name: string) => SCATTER_ART[name];
   return (
     <>
       <div
@@ -429,7 +431,8 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
             aria-label="Models in the brush"
           >
             {state.scatter.map((m, i) => {
-              const art = thumbnail(m.name);
+              const scene = picture(m.name);
+              const art = scene ?? thumbnail(m.name);
               return (
                 <button
                   key={m.id}
@@ -443,7 +446,11 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
                       <img
                         src={art}
                         alt=""
-                        className={`${styles.previewImage} ${styles.previewModel}`}
+                        className={
+                          scene
+                            ? styles.previewImage
+                            : `${styles.previewImage} ${styles.previewModel}`
+                        }
                       />
                     ) : (
                       <TbTree size={40} />
@@ -459,6 +466,7 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
                       src={art}
                       alt=""
                       draggable={false}
+                      className={scene ? styles.modelPicture : undefined}
                     />
                   ) : (
                     <TbTree size={30} />
@@ -513,12 +521,6 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
   );
 };
 
-const SPHERES: Record<WaterStyle, string> = {
-  lake: 'radial-gradient(circle at 35% 30%, #cfeaff, #3a86d1 55%, #163f78)',
-  tropical: 'radial-gradient(circle at 35% 30%, #e0fff8, #29c4b4 55%, #0d6b73)',
-  swamp: 'radial-gradient(circle at 35% 30%, #d8e3a8, #7a8c45 55%, #2f3a18)',
-};
-
 const WATER_LINES: Record<WaterStyle, string> = {
   lake: 'Clear blue water, for lakes and ponds',
   tropical: 'Bright turquoise, clear in the shallows',
@@ -530,7 +532,7 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform }) => {
   return (
     <>
       <div
-        className={styles.spheres}
+        className={styles.waterStyles}
         role="radiogroup"
         aria-label="Water style"
       >
@@ -540,22 +542,24 @@ export const WaterCard: React.FC<CardProps> = ({ state, perform }) => {
             type="button"
             role="radio"
             aria-checked={state.brush.waterStyle === style}
-            className={styles.sphereTile}
+            className={styles.preset}
             {...hover({
               id: `water-${style}`,
               art: (
-                <span
-                  className={styles.previewSphere}
-                  style={{ background: SPHERES[style] }}
+                <img
+                  src={WATER_ART[style]}
+                  alt=""
+                  className={styles.previewImage}
                 />
               ),
               line: WATER_LINES[style],
             })}
             onClick={() => void perform({ type: 'setBrush', brush: { waterStyle: style } })}
           >
-            <span
-              className={styles.sphere}
-              style={{ background: SPHERES[style] }}
+            <img
+              src={WATER_ART[style]}
+              alt=""
+              draggable={false}
             />
             {STYLE_LABELS[style]}
           </button>

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 
 import { BIOMES, biomeById } from '../../../lib/tools/terrain/biomes';
 import type { Biome } from '../../../lib/tools/terrain/biomes';
@@ -7,38 +7,21 @@ import type { TerrainState } from '../../../lib/tools/terrain/session';
 import type { Props } from './controls';
 import { BrushSliders } from './cards';
 import { usePreview } from './preview';
+import { BIOME_ART } from './pictures';
 
 import styles from './Overlay.module.css';
 
 type CardProps = Props & { busy: boolean; openMore(): void };
 
-/** The biome's ground with a few of its models standing on it. */
-const BiomeArt: React.FC<{ biome: Biome; state: TerrainState; big?: boolean }> = ({
-  biome,
-  state,
-  big,
-}) => {
-  const texture = BUILTIN_TEXTURES.find(t => t.id === biome.texture);
-  const thumbs = biome.models
-    .map(m => state.catalogModels?.find(c => c.name === m.name)?.thumbnail)
-    .filter((t): t is string => !!t)
-    .slice(0, 3);
-  return (
-    <span
-      className={big ? styles.previewSwatch : styles.biomeArt}
-      style={{ backgroundImage: texture ? `url("${texture.url}")` : undefined }}
-    >
-      {thumbs.map(src => (
-        <img
-          key={src}
-          src={src}
-          alt=""
-          draggable={false}
-        />
-      ))}
-    </span>
-  );
-};
+/** A patch of ground the biome brush painted. */
+const BiomeArt: React.FC<{ biome: Biome; big?: boolean }> = ({ biome, big }) => (
+  <img
+    src={BIOME_ART[biome.id]}
+    alt=""
+    draggable={false}
+    className={big ? styles.previewImage : styles.biomeArt}
+  />
+);
 
 /** Whether the terrain has the biome's layer and every one of its models yet. */
 const ready = (state: TerrainState, biome: Biome) => {
@@ -52,12 +35,6 @@ const ready = (state: TerrainState, biome: Biome) => {
 
 export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy }) => {
   const hover = usePreview();
-  const performRef = useRef(perform);
-  performRef.current = perform;
-  // The asset packs' pictures, for the biomes' models.
-  useEffect(() => {
-    void performRef.current({ type: 'listModels' });
-  }, []);
   const current = biomeById(state.brush.biome);
   return (
     <>
@@ -80,17 +57,13 @@ export const BiomeCard: React.FC<CardProps> = ({ state, perform, busy }) => {
               art: (
                 <BiomeArt
                   biome={biome}
-                  state={state}
                   big
                 />
               ),
               line: biome.line,
             })}
           >
-            <BiomeArt
-              biome={biome}
-              state={state}
-            />
+            <BiomeArt biome={biome} />
             <span>{biome.label}</span>
             <kbd className={styles.key}>{i + 1}</kbd>
           </button>
