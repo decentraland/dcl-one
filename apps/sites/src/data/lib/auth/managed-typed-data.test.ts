@@ -26,6 +26,10 @@ type Address = `0x${string}`;
 const approve = (spender: string, amount: bigint) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as Address, amount] });
 const MANA_PRICE = approve(POLYGON_MARKETPLACE_V3, 25n * 10n ** 18n);
 const SAFE_TRANSFER_WITH_DATA = parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]);
+const BATCH_TRANSFERS = parseAbi([
+  "function batchTransferFrom(address from, address to, uint256[] tokenIds)",
+  "function safeBatchTransferFrom(address from, address to, uint256[] tokenIds, bytes data)",
+]);
 
 const SALTED = [
   { name: "name", type: "string" },
@@ -127,6 +131,14 @@ describe("the typed data an email account's in-app wallet signs", () => {
       }
     });
 
+    it("signs a revocation to any address: a zero allowance grants nothing", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const forwarder = getContract(ContractName.Forwarder, 137).address;
+      for (const spender of [STRANGER, ACCOUNT, forwarder]) {
+        await expect(check(metaTx(mana, SALTED, approve(spender, 0n)))).resolves.toBeUndefined();
+      }
+    });
+
     it("refuses MANA approved to anyone else, a Decentraland contract that spends none included", async () => {
       const check = managedTypedDataCheck(node().rpc);
       const forwarder = getContract(ContractName.Forwarder, 137).address;
@@ -202,8 +214,24 @@ describe("the typed data an email account's in-app wallet signs", () => {
         encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [ACCOUNT, FRIEND, 7n] }),
         encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [ACCOUNT, POLYGON_BIDS, 7n] }),
         encodeFunctionData({ abi: SAFE_TRANSFER_WITH_DATA, functionName: "safeTransferFrom", args: [ACCOUNT, POLYGON_BIDS, 7n, "0x01"] }),
+        // A token's approval cleared: it grants nothing, whoever had it.
+        encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: ["0x0000000000000000000000000000000000000000", 7n] }),
       ];
       for (const call of calls) await expect(check(metaTx(collection, SALTED, call))).resolves.toBeUndefined();
+    });
+
+    it("reads the collection's batch transfers: only the account's own items pass here (the in-app wallet binds them further)", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const own = [
+        encodeFunctionData({ abi: BATCH_TRANSFERS, functionName: "batchTransferFrom", args: [ACCOUNT, FRIEND, [7n, 8n]] }),
+        encodeFunctionData({ abi: BATCH_TRANSFERS, functionName: "safeBatchTransferFrom", args: [ACCOUNT, FRIEND, [7n], "0x"] }),
+      ];
+      for (const call of own) await expect(check(metaTx(collection, SALTED, call))).resolves.toBeUndefined();
+      const others = [
+        encodeFunctionData({ abi: BATCH_TRANSFERS, functionName: "batchTransferFrom", args: [FRIEND, STRANGER, [7n]] }),
+        encodeFunctionData({ abi: BATCH_TRANSFERS, functionName: "safeBatchTransferFrom", args: [FRIEND, STRANGER, [7n], "0x"] }),
+      ];
+      for (const call of others) await expect(check(metaTx(collection, SALTED, call))).rejects.toEqual(refused(/only the account's own items/));
     });
 
     it("refuses an NFT approved to anyone else, or moved from another address, before asking the chain", async () => {
@@ -212,6 +240,8 @@ describe("the typed data an email account's in-app wallet signs", () => {
       const calls = [
         encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [STRANGER, true] }),
         encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [STRANGER, 7n] }),
+        // Token #0 approved to a stranger: a zero here is a token id, not a revocation.
+        encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [STRANGER, 0n] }),
         encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [FRIEND, STRANGER, 7n] }),
         encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [FRIEND, STRANGER, 7n] }),
         encodeFunctionData({ abi: SAFE_TRANSFER_WITH_DATA, functionName: "safeTransferFrom", args: [FRIEND, STRANGER, 7n, "0x"] }),
