@@ -1,8 +1,10 @@
 use std::{
     f64::consts::FRAC_1_SQRT_2,
     marker::PhantomData,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, OnceLock, Weak,
+    },
 };
 
 use bevy::{
@@ -28,7 +30,7 @@ use crate::{
     update_world::{
         gltf_container::{
             build_collider_shape, collider_shape, collider_shape_input, mesh_to_parry_shape,
-            GltfProcessing,
+            ColliderShapeInput, GltfProcessing,
         },
         mesh_renderer::truncated_cone::TruncatedCone,
     },
@@ -147,23 +149,30 @@ impl MeshShape {
 pub struct ColliderShapes {
     /// the one place a glTF node, a rescale and a collider added again get the shape from
     unscaled: WeakShapes<AssetId<Mesh>>,
-    /// large shapes being built off the main thread, with when each build started
-    building: HashMap<AssetId<Mesh>, (bevy::tasks::Task<SharedShape>, Duration)>,
+    /// large shapes being built off the main thread, for as long as something waits for them
+    building: HashMap<AssetId<Mesh>, Weak<ShapeBuild>>,
+    /// builds started without a task, for a test to finish
+    #[cfg(test)]
+    pub(crate) held: Option<Vec<(Arc<OnceLock<SharedShape>>, ColliderShapeInput)>>,
+}
+
+/// A shape being built on a compute thread. Dropping the last copy drops the build.
+pub(crate) struct ShapeBuild {
+    shape: Arc<OnceLock<SharedShape>>,
+    _task: Option<bevy::tasks::Task<()>>,
 }
 
 /// What [`ColliderShapes::request`] has for a mesh.
 pub(crate) enum ShapeRequest {
     Ready(SharedShape),
-    /// being built on a compute thread: ask again on a later frame
-    Building,
+    /// being built: hold it and ask [`ColliderShapes::built`] on a later frame
+    Building(Arc<ShapeBuild>),
     /// the mesh is not in `meshes` or keeps no main-world data
     Unavailable,
 }
 
 /// A mesh with at least this many triangles has its shape built off the main thread.
 const ASYNC_SHAPE_TRIANGLES: usize = 2048;
-/// A finished build no caller came back for is dropped after this long.
-const UNCLAIMED_SHAPE_AGE: Duration = Duration::from_secs(30);
 
 impl ColliderShapes {
     /// The unscaled shape of the collider mesh `mesh`: the copy something still holds, else one
@@ -174,7 +183,7 @@ impl ColliderShapes {
         mesh: AssetId<Mesh>,
         meshes: &Assets<Mesh>,
     ) -> Option<SharedShape> {
-        if let Some(shape) = self.unscaled.get(&mesh) {
+        if let Some(shape) = self.shared(mesh) {
             return Some(shape);
         }
         // reading a mesh the render world took panics
@@ -188,30 +197,36 @@ impl ColliderShapes {
         Some(shape)
     }
 
-    /// As [`Self::unscaled_shape`], but a large mesh's shape is built on a compute thread: the
-    /// caller that gets `Ready` holds the shape, and the rest share it.
-    pub(crate) fn request(
-        &mut self,
-        mesh: AssetId<Mesh>,
-        meshes: &Assets<Mesh>,
-        now: Duration,
-    ) -> ShapeRequest {
-        use common::util::TaskExt;
-
-        // a build whose model went before it finished has no one to claim it
-        self.building.retain(|_, (task, started)| {
-            !task.is_finished() || now.saturating_sub(*started) < UNCLAIMED_SHAPE_AGE
-        });
+    /// The copy something still holds, or the one a build in flight has finished.
+    fn shared(&mut self, mesh: AssetId<Mesh>) -> Option<SharedShape> {
         if let Some(shape) = self.unscaled.get(&mesh) {
+            return Some(shape);
+        }
+        let build = self.building.get(&mesh)?.upgrade()?;
+        let shape = build.shape.get()?.clone();
+        self.unscaled.insert(mesh, &shape);
+        Some(shape)
+    }
+
+    /// The shape of `mesh` once `build` has it: the copy every caller shares.
+    pub(crate) fn built(&mut self, mesh: AssetId<Mesh>, build: &ShapeBuild) -> Option<SharedShape> {
+        let shape = build.shape.get()?;
+        // a caller that could not wait may have built one meanwhile
+        if let Some(shared) = self.unscaled.get(&mesh) {
+            return Some(shared);
+        }
+        self.unscaled.insert(mesh, shape);
+        Some(shape.clone())
+    }
+
+    /// As [`Self::unscaled_shape`], but a large mesh's shape is built on a compute thread, for
+    /// as long as a caller holds the build.
+    pub(crate) fn request(&mut self, mesh: AssetId<Mesh>, meshes: &Assets<Mesh>) -> ShapeRequest {
+        if let Some(shape) = self.shared(mesh) {
             return ShapeRequest::Ready(shape);
         }
-        if let Some((task, _)) = self.building.get_mut(&mesh) {
-            let Some(shape) = task.complete() else {
-                return ShapeRequest::Building;
-            };
-            self.building.remove(&mesh);
-            self.unscaled.insert(mesh, &shape);
-            return ShapeRequest::Ready(shape);
+        if let Some(build) = self.building.get(&mesh).and_then(Weak::upgrade) {
+            return ShapeRequest::Building(build);
         }
         // reading a mesh the render world took panics
         let Some(mesh_data) = meshes.get(mesh).filter(|mesh_data| {
@@ -233,10 +248,44 @@ impl ColliderShapes {
             self.unscaled.insert(mesh, &shape);
             return ShapeRequest::Ready(shape);
         };
-        let task = bevy::tasks::AsyncComputeTaskPool::get()
-            .spawn(async move { build_collider_shape(input) });
-        self.building.insert(mesh, (task, now));
-        ShapeRequest::Building
+        let build = Arc::new(self.start_build(input));
+        self.building.retain(|_, build| build.strong_count() > 0);
+        self.building.insert(mesh, Arc::downgrade(&build));
+        ShapeRequest::Building(build)
+    }
+
+    fn start_build(&mut self, input: ColliderShapeInput) -> ShapeBuild {
+        let shape = Arc::new(OnceLock::new());
+        #[cfg(test)]
+        if let Some(held) = &mut self.held {
+            held.push((shape.clone(), input));
+            return ShapeBuild { shape, _task: None };
+        }
+        let built = shape.clone();
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            let _ = built.set(build_collider_shape(input));
+        });
+        ShapeBuild {
+            shape,
+            _task: Some(task),
+        }
+    }
+
+    /// Builds in flight that something still waits for.
+    pub(crate) fn builds_in_flight(&self) -> usize {
+        self.building
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|build| build.shape.get().is_none())
+            .count()
+    }
+
+    /// Finishes the builds started while `held` was set.
+    #[cfg(test)]
+    pub(crate) fn finish_held(&mut self) {
+        for (shape, input) in self.held.iter_mut().flat_map(|held| held.drain(..)) {
+            let _ = shape.set(build_collider_shape(input));
+        }
     }
 }
 
@@ -2966,7 +3015,7 @@ mod tests {
 #[cfg(test)]
 mod scaled_shape_tests {
     use super::*;
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     // instances of one mesh at one scale share a copy; another scale gets its own
     #[test]
@@ -3026,19 +3075,26 @@ mod scaled_shape_tests {
         .with_inserted_indices(bevy::render::mesh::Indices::U32(indices))
     }
 
-    /// Asks for the shape until its build is done.
-    fn request_until_built(
+    /// Waits for the build's shape.
+    fn wait_until_built(
         shapes: &mut ColliderShapes,
         mesh: AssetId<Mesh>,
-        meshes: &Assets<Mesh>,
+        build: &ShapeBuild,
     ) -> SharedShape {
         for _ in 0..2000 {
-            if let ShapeRequest::Ready(shape) = shapes.request(mesh, meshes, Duration::ZERO) {
+            if let Some(shape) = shapes.built(mesh, build) {
                 return shape;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the shape was never built");
+    }
+
+    fn building(request: ShapeRequest) -> Arc<ShapeBuild> {
+        match request {
+            ShapeRequest::Building(build) => build,
+            _ => panic!("the shape is not being built"),
+        }
     }
 
     #[test]
@@ -3047,7 +3103,7 @@ mod scaled_shape_tests {
         let (h_mesh, _) = triangle(&mut meshes);
         let mut shapes = ColliderShapes::default();
 
-        let request = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
+        let request = shapes.request(h_mesh.id(), &meshes);
 
         assert!(matches!(request, ShapeRequest::Ready(_)));
     }
@@ -3059,10 +3115,9 @@ mod scaled_shape_tests {
         let h_mesh = meshes.add(large_mesh());
         let mut shapes = ColliderShapes::default();
 
-        let first = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
-        let built = request_until_built(&mut shapes, h_mesh.id(), &meshes);
+        let build = building(shapes.request(h_mesh.id(), &meshes));
+        let built = wait_until_built(&mut shapes, h_mesh.id(), &build);
 
-        assert!(matches!(first, ShapeRequest::Building));
         assert_eq!(
             built.as_trimesh().unwrap().indices().len(),
             ASYNC_SHAPE_TRIANGLES
@@ -3079,29 +3134,85 @@ mod scaled_shape_tests {
         let mut meshes = Assets::<Mesh>::default();
         let h_mesh = meshes.add(large_mesh());
         let mut shapes = ColliderShapes::default();
-        let _ = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
+        let build = building(shapes.request(h_mesh.id(), &meshes));
         meshes.remove(&h_mesh);
 
-        let built = request_until_built(&mut shapes, h_mesh.id(), &meshes);
+        let built = wait_until_built(&mut shapes, h_mesh.id(), &build);
 
         assert!(built.as_trimesh().is_some());
     }
 
     #[test]
-    fn a_finished_build_no_one_claims_is_dropped() {
-        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    fn a_second_request_shares_the_build_in_flight() {
         let mut meshes = Assets::<Mesh>::default();
         let h_mesh = meshes.add(large_mesh());
-        let (h_other, _) = triangle(&mut meshes);
-        let mut shapes = ColliderShapes::default();
-        let _ = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
-        while !shapes.building[&h_mesh.id()].0.is_finished() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let mut shapes = ColliderShapes {
+            held: Some(Vec::new()),
+            ..Default::default()
+        };
 
-        let _ = shapes.request(h_other.id(), &meshes, UNCLAIMED_SHAPE_AGE);
+        let first = building(shapes.request(h_mesh.id(), &meshes));
+        let second = building(shapes.request(h_mesh.id(), &meshes));
 
-        assert!(shapes.building.is_empty());
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(shapes.builds_in_flight(), 1);
+    }
+
+    #[test]
+    fn a_build_no_one_waits_for_is_dropped() {
+        let mut meshes = Assets::<Mesh>::default();
+        let h_mesh = meshes.add(large_mesh());
+        let mut shapes = ColliderShapes {
+            held: Some(Vec::new()),
+            ..Default::default()
+        };
+        let first = building(shapes.request(h_mesh.id(), &meshes));
+        let waited_for = shapes.builds_in_flight();
+
+        drop(first);
+
+        assert_eq!(waited_for, 1);
+        assert_eq!(shapes.builds_in_flight(), 0);
+        // and the next caller starts one of its own
+        let again = building(shapes.request(h_mesh.id(), &meshes));
+        assert_eq!(Arc::strong_count(&again), 1);
+    }
+
+    // a rescale cannot wait: it builds its own, and the waiters share that one
+    #[test]
+    fn a_shape_built_meanwhile_is_the_one_a_finished_build_gives() {
+        let mut meshes = Assets::<Mesh>::default();
+        let h_mesh = meshes.add(large_mesh());
+        let mut shapes = ColliderShapes {
+            held: Some(Vec::new()),
+            ..Default::default()
+        };
+        let build = building(shapes.request(h_mesh.id(), &meshes));
+        let inline = shapes.unscaled_shape(h_mesh.id(), &meshes).unwrap();
+        shapes.finish_held();
+
+        let built = shapes.built(h_mesh.id(), &build).unwrap();
+
+        assert!(Arc::ptr_eq(&built.0, &inline.0));
+    }
+
+    #[test]
+    fn a_finished_build_serves_callers_that_cannot_wait() {
+        let mut meshes = Assets::<Mesh>::default();
+        let h_mesh = meshes.add(large_mesh());
+        let mut shapes = ColliderShapes {
+            held: Some(Vec::new()),
+            ..Default::default()
+        };
+        let build = building(shapes.request(h_mesh.id(), &meshes));
+        shapes.finish_held();
+        meshes.remove(&h_mesh);
+
+        // the mesh is gone: only the build can give this
+        let shape = shapes.unscaled_shape(h_mesh.id(), &meshes);
+
+        assert!(shape.is_some());
+        drop(build);
     }
 
     fn triangle(meshes: &mut Assets<Mesh>) -> (Handle<Mesh>, SharedShape) {

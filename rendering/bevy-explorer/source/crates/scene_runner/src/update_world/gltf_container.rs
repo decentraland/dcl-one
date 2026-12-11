@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     f32::consts::{PI, TAU},
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
 use bevy::{
@@ -75,7 +76,9 @@ use scene_material::{
 use super::{
     animation::{Clips, PlaysOnce},
     lights::LightEntity,
-    mesh_collider::{ColliderShapes, MeshCollider, MeshColliderShape, MeshShape, ShapeRequest},
+    mesh_collider::{
+        ColliderShapes, MeshCollider, MeshColliderShape, MeshShape, ShapeBuild, ShapeRequest,
+    },
     transform_and_parent::TransformHelperPub,
     AddCrdtInterfaceExt, ComponentTracker,
 };
@@ -325,22 +328,29 @@ pub(crate) struct GltfProcessing {
     collider_counter: HashMap<Option<String>, u32>,
     has_animations: bool,
     named_nodes: HashMap<String, Entity>,
-    /// Nodes whose colliders wait for a shape that is being built. The model is not done, and
-    /// stays hidden, until there are none.
-    waiting: Vec<WaitingCollider>,
+    /// A node of this model got a [`PendingCollider`]. Those are inserted through commands, so
+    /// a query cannot tell on the frame the last node is processed.
+    awaits_shapes: bool,
 }
 
-/// A processed node's colliders, less their shape.
-struct WaitingCollider {
-    node: Entity,
+/// A processed node's colliders, waiting for their shape to be built. Its model is not done,
+/// and stays hidden, while a node has one.
+#[derive(Component)]
+pub(crate) struct PendingCollider {
+    build: Arc<ShapeBuild>,
+    colliders: NodeColliders,
+}
+
+/// A node's colliders, less their shape.
+struct NodeColliders {
     mesh: Handle<Mesh>,
     collider_name: Option<String>,
     collider: Option<NodeCollider>,
     trigger: Option<NodeCollider>,
 }
 
-impl WaitingCollider {
-    fn insert(&self, commands: &mut Commands, shape: SharedShape) {
+impl NodeColliders {
+    fn insert(&self, commands: &mut Commands, node: Entity, shape: SharedShape) {
         let make = |collider: NodeCollider| {
             (
                 MeshColliderShape::Shape(MeshShape::Strong(shape.clone()), self.mesh.clone()),
@@ -348,7 +358,7 @@ impl WaitingCollider {
                 self.collider_name.clone(),
             )
         };
-        let mut node = commands.entity(self.node);
+        let mut node = commands.entity(node);
         if let Some((shape, collider, mesh_name)) = self.collider.map(make) {
             node.try_insert(MeshCollider::<CtCollider> {
                 shape,
@@ -1263,23 +1273,22 @@ pub(crate) struct NodeProcessing<'w, 's> {
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
     collider_shapes: ResMut<'w, ColliderShapes>,
-    time: Res<'w, Time<bevy::time::Real>>,
+    pending_colliders: Query<'w, 's, &'static PendingCollider>,
 }
 
 impl NodeProcessing<'_, '_> {
-    /// Gives a waiting node its colliders once their shape is built. False while it is not.
-    fn finish_collider(&mut self, commands: &mut Commands, waiting: &WaitingCollider) -> bool {
-        match self
-            .collider_shapes
-            .request(waiting.mesh.id(), &self.meshes, self.time.elapsed())
-        {
-            ShapeRequest::Building => false,
-            ShapeRequest::Ready(shape) => {
-                waiting.insert(commands, shape);
-                true
-            }
-            ShapeRequest::Unavailable => true,
-        }
+    /// Gives a node its pending colliders once their shape is built. False while it is not.
+    fn finish_collider(&mut self, commands: &mut Commands, node: Entity) -> bool {
+        let Ok(pending) = self.pending_colliders.get(node) else {
+            return true;
+        };
+        let mesh = pending.colliders.mesh.id();
+        let Some(shape) = self.collider_shapes.built(mesh, &pending.build) else {
+            return false;
+        };
+        pending.colliders.insert(commands, node, shape);
+        commands.entity(node).try_remove::<PendingCollider>();
+        true
     }
 }
 
@@ -1330,7 +1339,7 @@ impl NodeProcessing<'_, '_> {
             asset_server,
             config,
             collider_shapes,
-            time,
+            pending_colliders: _,
         } = self;
 
         // special behaviours, mainly from ADR-215
@@ -1587,16 +1596,22 @@ impl NodeProcessing<'_, '_> {
                 // the shape is built for the first node that makes a collider or trigger from the
                 // mesh: most visible meshes get mask 0 and need none
                 if collider.is_some() || trigger.is_some() {
-                    let waiting = WaitingCollider {
-                        node: spawned_ent,
+                    let colliders = NodeColliders {
                         mesh: source.mesh.clone(),
                         collider_name: source.collider_name.clone(),
                         collider,
                         trigger,
                     };
-                    match collider_shapes.request(source.mesh.id(), meshes, time.elapsed()) {
-                        ShapeRequest::Ready(shape) => waiting.insert(commands, shape),
-                        ShapeRequest::Building => progress.waiting.push(waiting),
+                    match collider_shapes.request(source.mesh.id(), meshes) {
+                        ShapeRequest::Ready(shape) => {
+                            colliders.insert(commands, spawned_ent, shape)
+                        }
+                        ShapeRequest::Building(build) => {
+                            progress.awaits_shapes = true;
+                            commands
+                                .entity(spawned_ent)
+                                .try_insert(PendingCollider { build, colliders });
+                        }
                         ShapeRequest::Unavailable => warn!(
                             "mesh for colliders is gone or has no main-world data; its colliders are dropped"
                         ),
@@ -1682,9 +1697,12 @@ pub(crate) fn update_ready_gltfs(
                     .try_remove::<(GltfReady, GltfProcessing)>();
                 continue;
             };
+            // every node is processed: asking for the shapes takes no time to speak of
+            let shapes_only = processing.next == usize::MAX;
             // a model in progress was ready when its processing started
-            if !has_time(processed_any)
-                || !in_progress && !scene_spawner.instance_is_really_ready(instance)
+            if !shapes_only
+                && (!has_time(processed_any)
+                    || !in_progress && !scene_spawner.instance_is_really_ready(instance))
             {
                 continue;
             }
@@ -1764,17 +1782,23 @@ pub(crate) fn update_ready_gltfs(
                 nodes: processed_now,
                 time: started.elapsed(),
             });
-            processing
-                .waiting
-                .retain(|waiting| !node_processing.finish_collider(&mut commands, waiting));
             if !complete {
                 // out of time: the rest waits for the next frame
                 continue;
             }
-            if !processing.waiting.is_empty() {
-                // every node is processed: only the shapes are left
-                processing.next = usize::MAX;
-                continue;
+            if processing.awaits_shapes {
+                if !shapes_only {
+                    // the pending colliders show from the next frame
+                    processing.next = usize::MAX;
+                    continue;
+                }
+                let mut building = false;
+                for node in scene_spawner.iter_instance_entities(instance) {
+                    building |= !node_processing.finish_collider(&mut commands, node);
+                }
+                if building {
+                    continue;
+                }
             }
 
             commands
