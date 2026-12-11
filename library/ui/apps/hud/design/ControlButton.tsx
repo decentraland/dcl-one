@@ -16,6 +16,8 @@ interface ControlButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   size?: SharedProps['size']
   /** Selected/pressed state. */
   active?: SharedProps['active']
+  /** The button element, for a caller that hands the keyboard back to it. */
+  ref?: React.Ref<HTMLButtonElement>
 }
 
 export function ControlButton({ shape = 'square', ...rest }: ControlButtonProps): React.JSX.Element {

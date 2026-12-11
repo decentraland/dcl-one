@@ -109,4 +109,60 @@ describe('DateField', () => {
     expect(screen.queryByRole('option')).toBeNull()
     expect(onChange).not.toHaveBeenCalled()
   })
+
+  describe('when the date is typed (entry="text")', () => {
+    it('writes the date it was given as DD/MM/YYYY in one field', () => {
+      render(<DateField entry="text" label="Birth Date" value="2003-02-01" onChange={vi.fn()} />)
+      expect(screen.getByRole('textbox', { name: 'Birth Date' })).toHaveValue('01/02/2003')
+      expect(screen.getByRole('textbox', { name: 'Birth Date' })).toHaveAttribute('placeholder', 'DD/MM/YYYY')
+      expect(screen.queryByRole('button', { name: 'Birth Date day' })).toBeNull()
+    })
+
+    it('reports nothing until the text is a date, then the whole date', async () => {
+      const onChange = vi.fn()
+      const onValidityChange = vi.fn()
+      render(<DateField entry="text" label="Birth Date" value="" onChange={onChange} onValidityChange={onValidityChange} />)
+      const field = screen.getByRole('textbox', { name: 'Birth Date' })
+
+      await userEvent.type(field, '09/11/199')
+      expect(onChange).toHaveBeenLastCalledWith('')
+      expect(onValidityChange).toHaveBeenLastCalledWith(false)
+      await userEvent.type(field, '5')
+      expect(onChange).toHaveBeenLastCalledWith('1995-11-09')
+      expect(onValidityChange).toHaveBeenLastCalledWith(true)
+    })
+
+    it('takes the date without its slashes', async () => {
+      const onChange = vi.fn()
+      render(<DateField entry="text" label="Birth Date" value="" onChange={onChange} />)
+      await userEvent.type(screen.getByRole('textbox', { name: 'Birth Date' }), '09111995')
+      expect(onChange).toHaveBeenLastCalledWith('1995-11-09')
+    })
+
+    it('marks a date that does not exist once the reader leaves the field, not while typing', async () => {
+      const onChange = vi.fn()
+      render(<DateField entry="text" label="Birth Date" value="" onChange={onChange} />)
+      const field = screen.getByRole('textbox', { name: 'Birth Date' })
+      await userEvent.type(field, '31/02/2003')
+      expect(onChange).toHaveBeenLastCalledWith('')
+      expect(field).not.toHaveAttribute('aria-invalid')
+      await userEvent.tab()
+      expect(field).toHaveAttribute('aria-invalid', 'true')
+    })
+
+    it('is valid again, and empty, once the text is cleared', async () => {
+      const onChange = vi.fn()
+      const onValidityChange = vi.fn()
+      render(<DateField entry="text" label="Birth Date" value="2003-02-01" onChange={onChange} onValidityChange={onValidityChange} />)
+      await userEvent.clear(screen.getByRole('textbox', { name: 'Birth Date' }))
+      expect(onChange).toHaveBeenLastCalledWith('')
+      expect(onValidityChange).toHaveBeenLastCalledWith(true)
+    })
+
+    it('adopts a date that arrives from outside', () => {
+      const { rerender } = render(<DateField entry="text" label="Birth Date" value="" onChange={vi.fn()} />)
+      rerender(<DateField entry="text" label="Birth Date" value="1990-12-25" onChange={vi.fn()} />)
+      expect(screen.getByRole('textbox', { name: 'Birth Date' })).toHaveValue('25/12/1990')
+    })
+  })
 })

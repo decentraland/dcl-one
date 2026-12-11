@@ -1,6 +1,7 @@
 @layer dcl.reset, dcl.foundations, dcl.components;
 
-/* Not in Figma: the Explorer HUD's field label. Its 85 % and 45 % whites have no token. */
+/* Not in Figma: the Explorer HUD's field label. Its 85 % and 45 % whites have no token. `caps` is the
+   label/sm-caps type without its tracking. */
 @layer dcl.components {
   .root {
     display: block;
@@ -9,6 +10,29 @@
     font-size: 15px;
     line-height: 24px;
     color: rgba(255, 255, 255, 0.85); /* = HUD --ink-85 */
+  }
+
+  .caps {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+    margin-bottom: 0;
+    font-size: var(--dcl-font-size-label-sm-caps);
+    line-height: 20px;
+    color: color-mix(in srgb, var(--dcl-neutrals-white) 70%, transparent);
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .icon {
+    display: inline-flex;
+    flex: none;
+  }
+
+  .root:not(.caps) > .icon {
+    margin-right: var(--dcl-space-4);
+    vertical-align: middle;
   }
 
   .notice {

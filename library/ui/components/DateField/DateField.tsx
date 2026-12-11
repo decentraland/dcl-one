@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Dropdown } from '../Dropdown/Dropdown'
+import { InputExplorerNames } from '../InputExplorerNames/InputExplorerNames'
 import styles from './DateField.module.css'
 
 const MONTHS = [
@@ -31,6 +32,26 @@ const partsOf = (iso: string): Parts => {
   return { year, month, day }
 }
 
+/** A date as the text entry writes it, `DD/MM/YYYY`. */
+const textOf = (iso: string): string => {
+  const { year, month, day } = partsOf(iso)
+  return year === '' ? '' : `${day}/${month}/${year}`
+}
+
+/**
+ * The date typed as `DD/MM/YYYY` or `DDMMYYYY`: its `YYYY-MM-DD`, '' for no text, or null for text that is not
+ * a date the selects would offer.
+ */
+const dateOfText = (text: string): string | null => {
+  const typed = text.trim()
+  if (typed === '') return ''
+  const [, d, m, y] = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(typed) ?? /^(\d{2})(\d{2})(\d{4})$/.exec(typed) ?? []
+  const [day, month, year] = [Number(d), Number(m), Number(y)]
+  if (y == null || year < FIRST_YEAR || year > new Date().getUTCFullYear()) return null
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return null
+  return `${y}-${pad(month)}-${pad(day)}`
+}
+
 export type DateFieldProps = {
   /** `YYYY-MM-DD`, or '' for unset. */
   value: string
@@ -39,16 +60,66 @@ export type DateFieldProps = {
   disabled?: boolean
   /** `light` is the off-white field of a solid panel. */
   variant?: 'dark' | 'light'
-  /** Starts each part's accessible name, for example "Birth Date year". */
+  /** Starts each part's accessible name, for example "Birth Date year"; the text entry's whole name. */
   label: string
+  /** `text` is one field the date is typed into as `DD/MM/YYYY`, for a form with no room for three selects. */
+  entry?: 'selects' | 'text'
+  /** The text entry's box: `control` is the `Dropdown` control's, for a field in a row with one. */
+  fieldSize?: 'md' | 'control'
+  /** The text entry only: whether what is typed is a date or nothing, so a form can hold its save on the rest. */
+  onValidityChange?: (valid: boolean) => void
+}
+
+/** The date typed into one field. `value` is '' for the whole of an unfinished date, so the text is its own. */
+function DateText({ value, onChange, disabled, variant, label, fieldSize, onValidityChange }: DateFieldProps) {
+  const [text, setText] = useState(() => textOf(value))
+  const [typing, setTyping] = useState(false)
+  const typed = dateOfText(text)
+
+  // Adopt a date arriving from outside, and an outside clear of a whole date, but never replace what the
+  // reader is still typing: only a change of `value` reseeds the text.
+  const [seen, setSeen] = useState(value)
+  if (seen !== value) {
+    setSeen(value)
+    if ((typed ?? '') !== value && (value !== '' || typed !== null)) setText(textOf(value))
+  }
+
+  return (
+    <InputExplorerNames
+      appearance="hud"
+      label={label}
+      variant={variant}
+      fieldSize={fieldSize}
+      disabled={disabled}
+      inputMode="numeric"
+      maxLength={10}
+      placeholder="DD/MM/YYYY"
+      // Half a date is not wrong yet: the mark waits until the reader leaves the field.
+      invalid={typed === null && !typing}
+      value={text}
+      onFocus={() => setTyping(true)}
+      onBlur={() => setTyping(false)}
+      onChange={(e) => {
+        const next = dateOfText(e.target.value)
+        setText(e.target.value)
+        onChange(next ?? '')
+        onValidityChange?.(next !== null)
+      }}
+    />
+  )
 }
 
 /**
- * A date entered as three HUD selects, day, month and year, instead of `input type="date"`. The browser's
- * date picker is a native popup, which an offscreen host such as the Explorer's CEF HUD cannot composite:
- * nothing here opens one.
+ * A date entered as three HUD selects, day, month and year, or typed into one field (`entry="text"`), instead
+ * of `input type="date"`. The browser's date picker is a native popup, which an offscreen host such as the
+ * Explorer's CEF HUD cannot composite: nothing here opens one.
  */
-export function DateField({ value, onChange, disabled, variant = 'dark', label }: DateFieldProps) {
+export function DateField(props: DateFieldProps) {
+  if (props.entry === 'text') return <DateText {...props} />
+  return <DateSelects {...props} />
+}
+
+function DateSelects({ value, onChange, disabled, variant = 'dark', label }: DateFieldProps) {
   const [parts, setParts] = useState<Parts>(() => partsOf(value))
 
   // Adopt a complete date arriving from outside (a form reseeding), but never replace a part the user has

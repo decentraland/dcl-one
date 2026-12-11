@@ -1483,6 +1483,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   shared menu header, the picture beside the name and wallet, and the passport header copies both.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
+- **The passport's profile editor keeps a few things unity-explorer's does not.** As there, the
+  pencil of About Me turns the text and the fields of the Overview card into white fields in the
+  same four columns, the pencil of Links turns its chips into ones that can be removed with an
+  ADD that asks for a title and an address, and each section has its own CANCEL and SAVE at its
+  bottom right while the header and the tabs stay. What differs: a field whose stored value is one
+  of its list's stays a list showing it, where unity-explorer shows it as typed text; a save that
+  fails keeps the section open with its message and the edits, where unity-explorer closes it;
+  unsaved edits are asked about before CANCEL, a tab, the close button or Escape discards them; a
+  birth date that is not a date is marked once focus leaves it and holds SAVE back; SAVE with
+  nothing changed closes the section and deploys no profile; the fields are 40px tall, the shared
+  controls' height, not 36px; Add Link is the HUD's dialog, not a panel of its own colour; and
+  focus shows the shared components' rings.
 - **A guest's Call from the passport is refused by a notice.** unity-explorer asks a guest to
   upgrade the account for Call and for a new direct message; here Call says voice chat is not
   available to guests, and Chat opens the conversation.
