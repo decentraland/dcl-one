@@ -16659,7 +16659,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
-      "sha256": "f1a10e057f1124e616b9a0e9b5db02ffa929236c74ebe65970fc2617c0165b79"
+      "sha256": "660b6887371f8f48904ea2c2f19dd907b12130ee8d4441dd00a1672e0bd59d24"
     },
     {
       "path": "library/ui/apps/hud/design/HeaderButton.tsx",
@@ -17643,11 +17643,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/menu/ProfileChip.module.css",
-      "sha256": "efff73a4f9fda6b3b01ef70e8abd0482bf253bd008e346ce27b374d3f35474c3"
+      "sha256": "7dbeaf514f05c071abeb7e4d074c6aa7046781eea7e9c6f98cf88b7f6082febf"
     },
     {
       "path": "library/ui/apps/hud/features/menu/ProfileChip.tsx",
-      "sha256": "0a976f5121dcdf1d5e2776d9a84132eae1738e90c347a0fa33d28449324b6193"
+      "sha256": "d7ba57deb36e00c48f3ca88a67951093634e3cce9730b381e25c95c0c40d7eee"
     },
     {
       "path": "library/ui/apps/hud/features/menu/menuPageRoute.ts",
@@ -17975,11 +17975,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.module.css",
-      "sha256": "5016560c16aee3a17ead4cdd6185ad06f3d32a488e413d5dc71b3d5eaa1bb2a7"
+      "sha256": "299bfaca984a22cb60377aabb85030ac3eee2659d5dbb0b39dd2290f68b227e9"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/Sidebar.tsx",
-      "sha256": "689b65563b37366a9279c9a4ce76995ec9a07cb2d6fa0cc79f2ab4f66410e057"
+      "sha256": "ad33be89221417dd4b60dd361c85f049fa2c60aa9c363b9816d5cc965f7a1ac6"
     },
     {
       "path": "library/ui/apps/hud/features/sidebar/inviteLink.ts",
@@ -18523,7 +18523,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/clicks.test.tsx",
-      "sha256": "a356f6ef667f1ed8de1065dcfc03a3d151723a40f3337af7cce2a778bcea14d5"
+      "sha256": "63b5304fe9a0a794db01822d25ae23d94478f68b82cabca16cd23b3b577ca192"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/commerceSession.test.tsx",
@@ -18571,7 +18571,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
-      "sha256": "9cbf8d3da38ec8245d46f3c8d3bb2b0dd9f33f703589ffb1cbd4db659fa41b71"
+      "sha256": "b9d743d9e8b36b609a37da58643ff0f99957573ae0cb3c663b8acf2a87e817de"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/discoverPanel.test.tsx",
@@ -18907,7 +18907,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebarAutoHide.test.tsx",
-      "sha256": "b7914765753135bc536f31a3743bfad8c6e43b2cae031ef97ddc263d6c3f450b"
+      "sha256": "0b2b19a0fe576bfac60c908845efd1df4debf4f9596659b31aef61b8271d9a48"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/signIn.clicks.test.tsx",
@@ -44242,6 +44242,21 @@
     {
       "from": "library/ui/apps/hud/features/menu/ProfileChip.tsx",
       "to": "library/ui/apps/hud/features/session/profileStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/menu/ProfileChip.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/menu/ProfileChip.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/menu/ProfileChip.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
