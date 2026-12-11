@@ -22160,11 +22160,11 @@
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.module.css",
-      "sha256": "dd843691630b0789fd980d3ed1c4edcea2444b6104ee5e6de45268c4b7f5c32d"
+      "sha256": "db48ad17b9f1b651a24691725dc6fc745aa8722fd5a58da41294f53d8e9e40ae"
     },
     {
       "path": "library/ui/components/RarityTag/RarityTag.tsx",
-      "sha256": "ffff1e8de896554347b62372844e95cae93e757119cd1290b970edb4ddd45ba8"
+      "sha256": "8f5a525d23d8362721154e775184557306bb4768989a44e625961ef97f937e5a"
     },
     {
       "path": "library/ui/components/ResultsAssetEntry/ResultsAssetEntry.module.css",
