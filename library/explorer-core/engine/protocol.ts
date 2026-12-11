@@ -718,6 +718,8 @@ export interface Badge {
   id: string
   name: string
   description?: string
+  /** The badges service's category for it ('Explorer', 'Collector', …): the Badges tab's sections. */
+  category?: string
   /** The latest reached tier's name, e.g. 'Bronze' — for the tier ring. */
   tier?: string
   image?: string

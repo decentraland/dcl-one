@@ -53,6 +53,11 @@ type DropdownCommon<T extends string> = Omit<
   variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
   /** `white` only: the description under the title, as Figma's Show description shows it. */
   description?: ReactNode
+  /**
+   * The control's `id`, for a label element outside the component (`<label htmlFor>`) when its own is hidden:
+   * a click on that label presses the control. `label` still gives the accessible name.
+   */
+  controlId?: string
 }
 
 export type DropdownSingleProps<T extends string> = DropdownCommon<T> & {
@@ -205,6 +210,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     name,
     variant = 'light',
     description,
+    controlId,
     multiple,
     value,
     onChange,
@@ -346,6 +352,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       )}
       <button
         ref={trigger}
+        id={controlId}
         type="button"
         role="combobox"
         className={styles.control}

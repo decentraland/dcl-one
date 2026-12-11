@@ -69,6 +69,8 @@ import { openRealmError } from './features/error/RealmErrorModal'
 import { ConnectivityFeedback } from './features/error/ConnectivityFeedback'
 import { LoadingFailure } from './features/error/LoadingFailure'
 import { exitApplication } from './features/gate/exitApplication'
+import { launchQuestions, type RealmTrust } from './features/gate/launchQuestions'
+import { isLaunchValueAllowed } from '@explorer-core/lib/launchAllowed'
 import { loadingScreenShown } from '@explorer-core/features/session/loadingFailure'
 import { DIALOG_TITLE, isDialogSource } from '@explorer-core/features/error/fatalError'
 import { openEntryParamsDialog } from './features/gate/EntryParamsDialog'
@@ -135,8 +137,8 @@ const UNTRUSTED_REALM = untrustedLaunchRealm({ native: MODE === 'native' })
 
 /** Whether the entry url's realm may be entered without asking: at once for most, else when the
  *  server list has answered. */
-function useLaunchRealmTrust(): 'checking' | 'trusted' | 'untrusted' {
-  const [trust, setTrust] = useState<'checking' | 'trusted' | 'untrusted'>(UNTRUSTED_REALM == null ? 'trusted' : 'checking')
+function useLaunchRealmTrust(): RealmTrust {
+  const [trust, setTrust] = useState<RealmTrust>(UNTRUSTED_REALM == null ? 'trusted' : 'checking')
   useEffect(() => {
     let mounted = true
     void UNTRUSTED_REALM?.trusted.then((trusted) => {
@@ -206,11 +208,14 @@ export function HudApp(host: HudAppHost): React.JSX.Element {
   // what injects boot.js and starts the scene.
   const [trustUntrusted, setTrustUntrusted] = useState(false)
   const realmTrust = useLaunchRealmTrust()
+  // The exact values the player always allows, as stored when the app mounts: forgetting one in
+  // Settings is for the next launch, and must not bring the gate back over a running session.
+  const [alwaysAllowed] = useState(() => new Set([...UNTRUSTED_PARAMS, ...(UNTRUSTED_REALM != null ? [UNTRUSTED_REALM.param] : [])].filter(isLaunchValueAllowed)))
+  const asked = launchQuestions(UNTRUSTED_PARAMS, UNTRUSTED_REALM?.param ?? null, realmTrust, (param) => alwaysAllowed.has(param))
   // nothing boots while the realm is looked up: the gate lists every untrusted param at once
-  if (realmTrust === 'checking') return <GateChecking />
-  const untrusted = realmTrust === 'untrusted' && UNTRUSTED_REALM != null ? [...UNTRUSTED_PARAMS, UNTRUSTED_REALM.param] : UNTRUSTED_PARAMS
-  if (untrusted.length > 0 && !trustUntrusted) {
-    return <UntrustedLaunchGate params={untrusted} onProceed={() => setTrustUntrusted(true)} />
+  if (asked.checking) return <GateChecking />
+  if (asked.rows.length > 0 && !trustUntrusted) {
+    return <UntrustedLaunchGate params={asked.rows} onProceed={() => setTrustUntrusted(true)} />
   }
   if (GATE_REASON) return <MobileGate reason={GATE_REASON} />
   if (gpu.state === 'checking') return <GateChecking />

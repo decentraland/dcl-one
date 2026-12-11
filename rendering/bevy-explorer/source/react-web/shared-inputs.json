@@ -754,6 +754,10 @@
           "kind": "regular"
         },
         {
+          "name": "launchAllowed.ts",
+          "kind": "regular"
+        },
+        {
           "name": "launchCount.ts",
           "kind": "regular"
         },
@@ -965,6 +969,10 @@
         },
         {
           "name": "hudScale.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "launchAllowed.test.ts",
           "kind": "regular"
         },
         {
@@ -4841,6 +4849,10 @@
           "kind": "regular"
         },
         {
+          "name": "launchQuestions.ts",
+          "kind": "regular"
+        },
+        {
           "name": "returnToLobby.ts",
           "kind": "regular"
         },
@@ -5362,6 +5374,14 @@
       "path": "library/ui/apps/hud/features/profile",
       "entries": [
         {
+          "name": "AddLinkModal.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "AddLinkModal.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "NameEditModal.module.css",
           "kind": "regular"
         },
@@ -5403,6 +5423,10 @@
         },
         {
           "name": "ProfilePassport.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "profileFieldIcons.ts",
           "kind": "regular"
         }
       ]
@@ -5499,6 +5523,10 @@
         },
         {
           "name": "SettingsPanel.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "allowedLaunchValues.ts",
           "kind": "regular"
         },
         {
@@ -5973,6 +6001,10 @@
           "kind": "regular"
         },
         {
+          "name": "launchQuestions.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "loadingScreen.test.tsx",
           "kind": "regular"
         },
@@ -6134,6 +6166,10 @@
         },
         {
           "name": "toastHost.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "untrustedLaunchGate.test.tsx",
           "kind": "regular"
         },
         {
@@ -13296,7 +13332,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
-      "sha256": "6f00050f34979dcdc59c2a87c39eb58ff202f56e2abd77a158485b744f9023b5"
+      "sha256": "5c8b0ff3383122bab219246f8fa79fbd83a6045806400800cf7c2d5f68bbc3cf"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/project.ts",
@@ -13448,7 +13484,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/launchGate.ts",
-      "sha256": "e154efe6f747c9561f0a0ee811c546764b44876d24e03f96aca595d6a449c88b"
+      "sha256": "4a67716799c9e61e35e971f0f7122b9afceb69d30135e0fe92d1f19166b7fcc2"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/loopbackHost.ts",
@@ -13628,7 +13664,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
-      "sha256": "f8fc0de4968ad74abb72899c768b07d28e4134bca150592ea0c4695c191f74ca"
+      "sha256": "cd3f69afab711a309d7fcdc6c0283d86b178369d55b916437f0923116557a864"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
@@ -13740,7 +13776,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/launchGateRealm.test.ts",
-      "sha256": "65d32ab964e852f3bc21e3391b1dcd6cc1d1a41c24dbca6741b17e4eb18e7862"
+      "sha256": "8af278c219be94fac4b7dd7ede6c5546a747a56d87f1c0b1839ec07f8fd73149"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/lobbySession.test.tsx",
@@ -14044,7 +14080,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "df9ab51a8a45a24ecdd42fd3f8e7720c66e983954880c390be447cd3b829c98e"
+      "sha256": "60a726b6e4cd38f892370e496fd2c5e70dab4ea42f50a07a9bfb231b13d7496e"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14084,7 +14120,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "ddff8b1198ae1ed46de239451b4eebdf661282651f193882c7981ae3b2f76a03"
+      "sha256": "e958cd6e67541e15cd8eb2dc7494df32b6750c5d1f078493bbc44c29514742f0"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -14376,7 +14412,7 @@
     },
     {
       "path": "library/explorer-core/features/profile/profileFields.ts",
-      "sha256": "d94f149e9ecb1da048fbbb377ddbfb61b690d5aa41b9ae3ad4c1b6930ac16e3e"
+      "sha256": "fe339e16e32cec2f3dcb6476c21e2167f007693b8ccfabdd30d6b62c33552133"
     },
     {
       "path": "library/explorer-core/features/session/loadingFailure.ts",
@@ -14408,7 +14444,7 @@
     },
     {
       "path": "library/explorer-core/hostContract.ts",
-      "sha256": "3ce760512ee076dbeae84756fab5573045dc322db51de180ff36d85d6122d559"
+      "sha256": "2bbfcf600640acbca7259123c3e5e4708b1b39bf9862fe877a72b1ed22de4919"
     },
     {
       "path": "library/explorer-core/lib/analytics.ts",
@@ -14491,6 +14527,10 @@
       "sha256": "c7350a6ebe2cd5973e1e9ab63cb7e06bcfd2aebd5d90617acc6e18d82caa1a87"
     },
     {
+      "path": "library/explorer-core/lib/launchAllowed.ts",
+      "sha256": "a5461ee67453c261aa62da67857e58acbe248935f96da04ac439f955a07a9f16"
+    },
+    {
       "path": "library/explorer-core/lib/launchCount.ts",
       "sha256": "e95115a09ad589dd27aa2a8157510d53337edf78a6b8b75424e7296488407794"
     },
@@ -14512,7 +14552,7 @@
     },
     {
       "path": "library/explorer-core/lib/prefs.ts",
-      "sha256": "de4236eb7ea8399c78cba45c9b1bddab6b4c074b35b5e1815a9e400ad8f3161f"
+      "sha256": "4c17c96eef8678d369fc8131912b5196c754aa430cc89042d8f4a7f9897462bb"
     },
     {
       "path": "library/explorer-core/lib/queryString.test.ts",
@@ -14552,7 +14592,7 @@
     },
     {
       "path": "library/explorer-core/lib/trustedRealm.ts",
-      "sha256": "8073924298b301f44ae5ed8dce3f383b6270a8965b0fec86c3ae8f3e04816761"
+      "sha256": "48600058ec7042c3a5880685c8211ce43c48555f4fbbe8596346897d43c165f5"
     },
     {
       "path": "library/explorer-core/lib/trustedRealmCases.json",
@@ -14693,6 +14733,10 @@
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
       "sha256": "0ad8df955380440dd5111032d80f8d80e88ea549cb65024ba89bbffebe8922d1"
+    },
+    {
+      "path": "library/explorer-core/test/launchAllowed.test.ts",
+      "sha256": "ad609b97e22221365b85570fb0b701e6fc2db8b82e2aafdc2d47ac86eed4258c"
     },
     {
       "path": "library/explorer-core/test/lobbyEvents.test.ts",
@@ -14872,7 +14916,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "d15ed5932e92e3cba4db840b6235c1e1d787dc68258f9dc2bd09ff54a3adefc4"
+      "sha256": "d5fb7076d64427b915be85e6098ffb5ef8868043808d67efdd0e8c90b58a26bc"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -16484,7 +16528,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/ControlButton.tsx",
-      "sha256": "0eb195108e6a51c5683749569ebe8863fd8e1af5d6f6bcad3415765ab88da09a"
+      "sha256": "1eeccdc969ff9d87d7b059cb797ebec5b9d3b53e5db75bbefe94d0097369a7ff"
     },
     {
       "path": "library/ui/apps/hud/design/Dropdown.tsx",
@@ -16544,7 +16588,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "a3d0d633a7829546742697325f4eb4ec84442a8b5d163a5ac7c5684c5b1ae8c7"
+      "sha256": "288db8ec98d21dbb3863740f736d31bb5c3b3d4f2c5eaf8fc462dd9021f36d11"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
@@ -16564,11 +16608,11 @@
     },
     {
       "path": "library/ui/apps/hud/design/TextArea.tsx",
-      "sha256": "69d931fd876f82a457310a771336593a524ccba175ee44b7209996d7a821b47f"
+      "sha256": "ddc9d30426e347c775a290088ad3e23ea45e0d3810800d89188e1500373c7df6"
     },
     {
       "path": "library/ui/apps/hud/design/TextInput.tsx",
-      "sha256": "16f114c62eb5490e378a2a2e631dde1b8bfcbb01cfa6cc87b0889b47be3df401"
+      "sha256": "a6434a11e88e8c554246168ba5c29165b7a2289edcc669c0cde7c3b3a9df5e14"
     },
     {
       "path": "library/ui/apps/hud/design/Toast.module.css",
@@ -17200,15 +17244,19 @@
     },
     {
       "path": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.module.css",
-      "sha256": "82ef684d24d052c546bb70bdea6e364c02c368091f5406de45c8c6b18823e20b"
+      "sha256": "141f2488b978ed43f17c5c04010d57ad5ed231b4455263f84a84d9b68981ecac"
     },
     {
       "path": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
-      "sha256": "db0be1c43d2865f5343f22b4b97566190eca5d7166245ad6162d379f3e21b035"
+      "sha256": "7ab9cdb5cc5961c87ee877a5bd2112b6efb23706b7f0d8a2faccb1000d6ee29d"
     },
     {
       "path": "library/ui/apps/hud/features/gate/exitApplication.ts",
       "sha256": "5e46a77faa5ca468134aad7575a31d16d35ace0aa3edd469b4bcd15b9d9d07c2"
+    },
+    {
+      "path": "library/ui/apps/hud/features/gate/launchQuestions.ts",
+      "sha256": "6ea69459f26cf65343da244ac1831ca265cfe2c2da02679756bd88747bfefb42"
     },
     {
       "path": "library/ui/apps/hud/features/gate/returnToLobby.ts",
@@ -17643,12 +17691,20 @@
       "sha256": "9fdbb884a0cf784d5f0aaed23bb9988af597e19df9bd60094ad048d2569b7989"
     },
     {
+      "path": "library/ui/apps/hud/features/profile/AddLinkModal.module.css",
+      "sha256": "31c64e20c84d5f95a310b7762e2a57cd6e5e32a4f57614b185b838cc8285b97a"
+    },
+    {
+      "path": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "sha256": "f562e998f36902a7069a8288e0b093be6a6a984234fc6530a9f558463a2b530a"
+    },
+    {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.module.css",
-      "sha256": "0079d50e9d97b22383ec58b8682880ee218e8a633510cd80f2d5e77361aab9b6"
+      "sha256": "f8b315584a2c3cbbcfb82a96fb5a04aa81e7b5fc12497eae797e81568b91db0b"
     },
     {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
-      "sha256": "78942d82cd12059d454f90b003365ed56066749bda295afb48807171b4e9b968"
+      "sha256": "10314b223a2e67d9512baf446482d132ab60e96a11851ba71079b9580684c17f"
     },
     {
       "path": "library/ui/apps/hud/features/profile/Passport.tsx",
@@ -17664,11 +17720,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfileEditForm.module.css",
-      "sha256": "83564e4fd90306acc2c3da4be8aafcbf333b3c22cc352fd193a2641104c1a768"
+      "sha256": "c21f14d0a19bdc0a0db2b13506e913e141e8c20d44333176707806a16477bba3"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
-      "sha256": "308072e5686cd439803c3dd676ba8c2ca3a0f5608dead8d3509731a7b801b76d"
+      "sha256": "da741222b268626fde6b7305d3a0cd26e6fc609409807ad1405fe9699afd8adf"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePanel.module.css",
@@ -17680,11 +17736,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "59f7495299d85307b1e3be6a041af213257d217ea4512f12cb1f080422e962cf"
+      "sha256": "23da15c9d21f5c4e349ff8f01639318803c6fbf6b3f330c8e31f7d89018bde0d"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "ac00476c46d88893bc160c7fe4d1d7efcf6c1ccad5a7f2f1375f9e9428b160f7"
+      "sha256": "7da37f2f9801083621d7b53134ef365bcae35acbe35cef019a99f23e5b8ed6e8"
+    },
+    {
+      "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "sha256": "bfc3701bc6e1cbfbfafa1d45e0df69546a3f65df2919724317897ec8bebc8bc6"
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
@@ -17756,11 +17816,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
-      "sha256": "82125791abd466cb959f7d490a7d8846d309e030470ab5c8def6f569f60480bc"
+      "sha256": "9eeaac721aedab4c45923890f9d0f64941c192dedf8293e984228239bcd1cb71"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "871fb3ae9215979a216d8e2e28efbc6bedb7687f25d8c9e1f551eeb6725b2ad7"
+      "sha256": "81e817156faad1265cc61a9119020ae9e28216db2134bb89e0b189bafb57f4cf"
+    },
+    {
+      "path": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
+      "sha256": "ff4dd18638978a7056fcff2917c9129c2a0d9a3863a40604e677fbdf86a902ea"
     },
     {
       "path": "library/ui/apps/hud/features/settings/askBeforeLeaving.ts",
@@ -18036,7 +18100,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "3b15236e9da4779770fc4329f7ef44644b087a3e1daeab0adbe9e00bc999a920"
+      "sha256": "18e307d248fdb77f3088ede03f52ffdaa32252737d93d554cf7c6563fcff3765"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18568,7 +18632,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
-      "sha256": "296f56c04728475992089a4f69f12b47e96bb14fc0b80848354e438da066c235"
+      "sha256": "aaf7a6717e8e30d6b720243d78e9f5ae5eecdf39fef28909bf01caf5fead7abc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nametags.test.tsx",
@@ -18608,7 +18672,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
-      "sha256": "cd2644ddd30f72e825fde443806d03bd2ceb544bca8a731c25659e29b049f806"
+      "sha256": "31dd04098c5bba8ad43f3c46283f5aefe16a98485946bdb798bde8c90d63ccbd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passportAvatar.test.tsx",
@@ -18680,7 +18744,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
-      "sha256": "40fc4fa418842e2a2f81d378a40d10511795e6aef8235b4eba703cd7a5fb4d94"
+      "sha256": "9824b8b972ff0540e654b2fa18b7b2b5c0c1e4f3aed6eb2df05a529f977aed10"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.test.tsx",
@@ -18767,6 +18831,10 @@
       "sha256": "b3ab483d912470c4f60c17d9c7bc9c492e10c911140a77b299fbc49859fca07b"
     },
     {
+      "path": "library/ui/apps/hud/test/launchQuestions.test.ts",
+      "sha256": "d0fb7d9d3845b43cf6de0fe3bcaca2c8bba045bf5dc8b69784634a7e3b07c992"
+    },
+    {
       "path": "library/ui/apps/hud/test/loadingScreen.test.tsx",
       "sha256": "8132a3c126fdbe4397b5547a7e88a7ea96d7c4d16b9da9dea2c44b29ace46f68"
     },
@@ -18824,11 +18892,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.edit.test.tsx",
-      "sha256": "15582de67a0d42fe32f438523b0ee6ec283552505b11820b77b47bb70fa66c3f"
+      "sha256": "f5b63c9b07a120199c2f1decd276eb2786d85ee3f99666b8f16271bde6f1b86b"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "552725339071a94674acfa5c69dbea052ee63367b931c44a513cbd9b60ce3c1b"
+      "sha256": "500ae47bd38b8b7bc0a8cce792f9dcc6d26ed8a6fdc4ce6e74bd31c14a0037bd"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -18916,11 +18984,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/textArea.test.tsx",
-      "sha256": "7c26289eef77e6456650c78c5158a96a303b2c40a2543792638bd07be67d750e"
+      "sha256": "25793560bc372c82c71ab60cecf63bf8426493d8e211b61abe4c22ee11ea74fe"
     },
     {
       "path": "library/ui/apps/hud/test/textInput.test.tsx",
-      "sha256": "e1d93be882595e8997918e1060e7eef2bda170a6bb748e8da0542c0d497657ce"
+      "sha256": "cef9fbe154f754b713d3f76f3a8882d00aea6a55761f8d359cc90277587f6613"
     },
     {
       "path": "library/ui/apps/hud/test/textureOptimization.test.tsx",
@@ -18929,6 +18997,10 @@
     {
       "path": "library/ui/apps/hud/test/toastHost.test.tsx",
       "sha256": "b5d4a928a43dd9b7f7223ccce000314fb68faca3dbc1cc1745edab253ff42963"
+    },
+    {
+      "path": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
+      "sha256": "4e2665ea8132cd54a8736ee30fbd80627aa098453d765deb52e352a1b1153a9f"
     },
     {
       "path": "library/ui/apps/hud/test/wearableCard.test.tsx",
@@ -21232,7 +21304,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "c6cc2e435ed23be16d455c53ddf1b8d3e1fc67caac7dc1a2fb62b6654560dd50"
+      "sha256": "d2e0d21c63e89c9930cbf0c4cb12287c698c4787b6c523bb0d68248b377f4a90"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -21240,7 +21312,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "4d31bd7c0c31255ac99b7b3c1de43555f1867714a86502d05aae49835abc747a"
+      "sha256": "0dcff1d659ea841c949a2a82f225d63f327b3e1b7e71bca681c03faa1b626dfe"
     },
     {
       "path": "library/ui/components/Button/buttonSize.module.css",
@@ -21328,11 +21400,11 @@
     },
     {
       "path": "library/ui/components/Chip/Chip.module.css",
-      "sha256": "7449bac095a356e2e114731633312a4ffba0389f45d80b1454c3d7ffaed4e7e4"
+      "sha256": "793856123f0195a8a66a21a5be7d6e753f2afb1a97da9d9a6399a6087bb8d472"
     },
     {
       "path": "library/ui/components/Chip/Chip.tsx",
-      "sha256": "033fdaa5b47941b2761b081082bfd60fe80e64b3b465ce133275ed42d1d4250e"
+      "sha256": "daa8b5ea149641ad3dc4e49f9b09aa5f3c97826d9e1491c5653379cf500d30b5"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",
@@ -21448,7 +21520,7 @@
     },
     {
       "path": "library/ui/components/DateField/DateField.tsx",
-      "sha256": "a148bf9b7b8b0febfb7ccb32b935317b7d8023863bed4df78edd589e3c5ad099"
+      "sha256": "615294748c21050321b08cb45e5ffa0e5405f5b354e12d28398be310fa59f0ee"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
@@ -21468,7 +21540,7 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "515cd98495a074cff71a2373f0a2a70ba2e50b8dad0af3ca83b6f526b5e2898f"
+      "sha256": "277521bc640435fc89a84f25604741578c4b5a6e3a036148c709a3c589863b8b"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -21516,11 +21588,11 @@
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",
-      "sha256": "6fe49f96e02a234687a4fb5e0308ebd3839f36d231c1904220f6562bf2ffb98e"
+      "sha256": "a5d5a6f5522c9b0c6ff2ecd2c720e481dbd90d41b026d5139613724e2bcdab88"
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.tsx",
-      "sha256": "be49aa0bb181350d299c9ef028baf9b28c87c1e1b5940b243bd456c5dbc1676b"
+      "sha256": "2864646c65fe5d50df2b769d2731f3e20ec41efaedc2a8ec4fe4672fe22f7f07"
     },
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.module.css",
@@ -21548,11 +21620,11 @@
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.module.css",
-      "sha256": "ebd668693be26150b2797297e5f07b2aace779bb156e294186419d676e7d56ef"
+      "sha256": "b196f3f9f16931c43cbaf7ded365a43082e8552e5e6e173c4ba909e7a2f526e6"
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",
-      "sha256": "c9f621815bb350aee5c78d33b9a743d7b5deaa657fa666897a11e3473fd75bd1"
+      "sha256": "678a970692da6d145bb32e67ee7d9e35043ef073a44b57a64e2f6e350828cf21"
     },
     {
       "path": "library/ui/components/InputField/InputField.icons.tsx",
@@ -21560,7 +21632,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "f9f7648a1afd556641e14c971fe6b764818ed29109efda54f57422acf73a8bbf"
+      "sha256": "36410b8e0c84de6e532957416b223aea05e8bf5372835dfcac18ebda1ebcdf53"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -24008,6 +24080,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/loopback.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/loopback.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/loopback.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/lib/launchAllowed.ts",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/lib/launchCount.ts",
       "to": "library/explorer-core/lib/prefs.ts",
       "kind": "native:runtime"
@@ -24950,6 +25052,36 @@
     {
       "from": "library/explorer-core/test/hudScale.test.ts",
       "to": "library/explorer-core/lib/hudScale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/launchAllowed.test.ts",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/launchAllowed.test.ts",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/launchAllowed.test.ts",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/launchAllowed.test.ts",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/launchAllowed.test.ts",
+      "to": "library/explorer-core/lib/prefs.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/launchAllowed.test.ts",
+      "to": "library/explorer-core/lib/prefs.ts",
       "kind": "test:runtime"
     },
     {
@@ -25974,6 +26106,21 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
       "to": "library/explorer-core/lib/prefs.ts",
       "kind": "native:runtime"
     },
@@ -26525,6 +26672,21 @@
     {
       "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/launchQuestions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/launchQuestions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/launchQuestions.ts",
       "kind": "test:runtime"
     },
     {
@@ -37509,6 +37671,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -46208,6 +46385,66 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/explorer-core/features/profile/profileFields.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/explorer-core/features/profile/profileFields.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/explorer-core/features/profile/profileFields.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/apps/hud/features/profile/AddLinkModal.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/apps/hud/features/profile/AddLinkModal.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/apps/hud/features/profile/AddLinkModal.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
       "to": "library/explorer-core/engine/profileEdit.ts",
       "kind": "native:runtime"
@@ -46764,6 +47001,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
+      "to": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
+      "to": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
+      "to": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
       "to": "library/ui/apps/hud/features/profile/ProfileEditForm.module.css",
       "kind": "native:runtime"
     },
@@ -46790,6 +47042,21 @@
     {
       "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
       "to": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
+      "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
+      "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
+      "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
       "kind": "test:runtime"
     },
     {
@@ -47094,6 +47361,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -47104,6 +47386,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
       "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
@@ -48969,6 +49266,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
       "to": "library/ui/apps/hud/design/Glyphs.tsx",
       "kind": "native:runtime"
     },
@@ -49089,6 +49401,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
+      "to": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
+      "to": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
+      "to": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
       "to": "library/ui/apps/hud/features/settings/askBeforeLeaving.ts",
       "kind": "native:runtime"
     },
@@ -49115,6 +49442,21 @@
     {
       "from": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
       "kind": "test:runtime"
     },
     {
@@ -61749,6 +62091,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
       "to": "library/explorer-core/lib/prefs.ts",
       "kind": "native:runtime"
     },
@@ -62825,6 +63182,21 @@
     {
       "from": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
       "to": "library/ui/apps/hud/features/gate/IntegratedGpuGuide.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/launchQuestions.test.ts",
+      "to": "library/ui/apps/hud/features/gate/launchQuestions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/launchQuestions.test.ts",
+      "to": "library/ui/apps/hud/features/gate/launchQuestions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/launchQuestions.test.ts",
+      "to": "library/ui/apps/hud/features/gate/launchQuestions.ts",
       "kind": "test:runtime"
     },
     {
@@ -64085,6 +64457,36 @@
     {
       "from": "library/ui/apps/hud/test/toastHost.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
+      "to": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
+      "to": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
+      "to": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
       "kind": "test:runtime"
     },
     {
@@ -80855,6 +81257,36 @@
     {
       "from": "library/ui/components/DateField/DateField.tsx",
       "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
       "kind": "test:runtime"
     },
     {
@@ -87944,6 +88376,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/lib/launchAllowed.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/lib/launchCount.ts",
       "kind": "type"
     },
@@ -88195,6 +88632,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/hudScale.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/launchAllowed.test.ts",
       "kind": "type"
     },
     {
@@ -89109,6 +89551,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/gate/launchQuestions.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/gate/returnToLobby.ts",
       "kind": "type"
     },
@@ -89484,6 +89931,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
       "kind": "type"
     },
@@ -89510,6 +89962,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
       "kind": "type"
     },
     {
@@ -89580,6 +90037,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
       "kind": "type"
     },
     {
@@ -90739,6 +91201,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/launchQuestions.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/loadingScreen.test.tsx",
       "kind": "type"
     },
@@ -90940,6 +91407,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/toastHost.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/untrustedLaunchGate.test.tsx",
       "kind": "type"
     },
     {
