@@ -224,6 +224,92 @@ describe('createBevyToolSurface', () => {
     });
   });
 
+  describe('the camera button while a tool works in the viewport', () => {
+    let released: ReturnType<typeof vi.fn>;
+    let tool: ReturnType<typeof createBevyToolSurface>;
+    let engineWin: EventTarget;
+    let hostWin: EventTarget;
+    let frame: EventTarget;
+    let posts: any[];
+    const held = () =>
+      posts
+        .map(p => p.msg)
+        .filter(m => m.kind === 'set-tool-camera-held')
+        .map(m => m.held);
+
+    beforeEach(() => {
+      released = vi.fn();
+      posts = [];
+      engineWin = new EventTarget();
+      hostWin = new EventTarget();
+      frame = new EventTarget();
+      tool = createBevyToolSurface({
+        forward: () => forward,
+        modifiers: () => ({ shift: false, ctrl: false, alt: false }),
+        engineWindow: engineWin as unknown as Window,
+        hostWindow: hostWin as unknown as Window,
+        iframe: frame as unknown as HTMLElement,
+        channel: { ...channel, postMessage: (m: unknown) => posts.push(m) },
+        releasePointerLock: released,
+      });
+      tool.onPointer(() => {});
+      tool.capturePointer(true);
+      press(engineWin, 'pointerdown', 2);
+    });
+
+    afterEach(() => tool.disconnect());
+
+    it('should tell the agent the button is held', () => {
+      expect(held()).toEqual([true]);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the button goes up in the viewport', () => press(engineWin, 'pointerup', 2)],
+      ['the button goes up outside the viewport', () => press(hostWin, 'pointerup', 2)],
+      [
+        'Esc is pressed',
+        () => engineWin.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' })),
+      ],
+      ['the pointer leaves the viewport', () => frame.dispatchEvent(new Event('pointerleave'))],
+      ['the engine loses focus', () => engineWin.dispatchEvent(new Event('blur'))],
+      ['the app loses focus', () => hostWin.dispatchEvent(new Event('blur'))],
+      ['the press is cancelled', () => engineWin.dispatchEvent(new Event('pointercancel'))],
+    ])('should give the cursor back when %s', (_, release) => {
+      release();
+      expect(held()).toEqual([true, false]);
+      expect(released).toHaveBeenCalledTimes(1);
+    });
+
+    it('should give the cursor back after a quick right click', () => {
+      press(engineWin, 'pointerup', 2);
+      press(engineWin, 'pointerdown', 2);
+      press(engineWin, 'pointerup', 2);
+      expect(held()).toEqual([true, false, true, false]);
+      expect(released).toHaveBeenCalledTimes(2);
+    });
+
+    it('should leave the brush button alone', () => {
+      press(engineWin, 'pointerup', 2);
+      released.mockClear();
+      press(engineWin, 'pointerdown', 0);
+      press(engineWin, 'pointerup', 0);
+      expect(held()).toEqual([true, false]);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it('should leave the pointer lock alone while no tool works in the viewport', () => {
+      tool.setSuspended(true);
+      press(engineWin, 'pointerup', 2);
+      expect(released).not.toHaveBeenCalled();
+    });
+
+    it('should tell a rebooted agent whether the button is held', () => {
+      tool.resend();
+      expect(held()).toEqual([true, true]);
+    });
+  });
+
   describe('when the last listener leaves', () => {
     it('should ask the agent to stop streaming', () => {
       const off = surface.onPointer(() => {});

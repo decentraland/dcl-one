@@ -32,7 +32,7 @@ import { landAfterReload, placeOnSpawn } from './reload-landing';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
-import { setToolOverlay, setToolPointer, setupToolSurface } from './tool';
+import { setToolCameraHeld, setToolOverlay, setToolPointer, setupToolSurface } from './tool';
 
 /**
  * Super-user editor agent for the inspector's Bevy renderer.
@@ -209,6 +209,10 @@ export function main(): void {
     // clicks reach the running scene so the user can test mechanics (#1458).
     if (msg.kind === 'set-tool-pointer') {
       setToolPointer(msg.capture, msg.stream);
+      return;
+    }
+    if (msg.kind === 'set-tool-camera-held') {
+      setToolCameraHeld(msg.held);
       return;
     }
     if (msg.kind === 'set-tool-overlay') {

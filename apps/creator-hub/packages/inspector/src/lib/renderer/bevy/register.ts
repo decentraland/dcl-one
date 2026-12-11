@@ -439,6 +439,8 @@ export function registerBevyRenderer(): void {
         engineWindow: engine.engineWindow as unknown as Window,
         hostWindow: window,
         console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
+        releasePointerLock: () =>
+          (liveEngineWindow as unknown as Window | null)?.document?.exitPointerLock?.(),
       });
       bevy.tools = toolSurface;
       // The scene preview hands the viewport to the scene: the tool's brush ring hides with
