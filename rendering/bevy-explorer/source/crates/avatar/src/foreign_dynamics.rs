@@ -54,6 +54,10 @@ use comms::{
     },
 };
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
+use scene_runner::{
+    update_world::mesh_collider::{GlobalGroundCollider, SceneColliderData},
+    ContainingScene,
+};
 
 use bevy_console::ConsoleCommand;
 use common::util::AsH160;
@@ -146,6 +150,14 @@ impl Plugin for PlayerMovementPlugin {
                 }],
             });
         add_playback_systems(app);
+        // The scenes' colliders only in the Explorer: without them an avatar hanging in the air
+        // comes down to the height it last stood at.
+        app.add_systems(
+            Update,
+            find_remote_ground
+                .after(advance_remote_playheads)
+                .before(sample_remote_poses),
+        );
     }
 }
 
@@ -405,6 +417,10 @@ pub(crate) struct RemoteTimeline {
     locomotion: Option<Locomotion>,
     /// How the self replica's ghost plays otherwise than shipped; `None` for every other avatar.
     tuning: Option<PlaybackTuning>,
+    /// This frame's ground under the avatar, m, from [`find_remote_ground`]: looked for only
+    /// while it hangs in the air past its newest state, `None` otherwise or with no collider
+    /// under it.
+    ground: Option<f32>,
 }
 
 impl RemoteTimeline {
@@ -423,7 +439,18 @@ impl RemoteTimeline {
             states: StateSampler::default(),
             locomotion: None,
             tuning: None,
+            ground: None,
         }
+    }
+
+    /// Where to look for the ground under the avatar this frame: where it was last drawn, while
+    /// its playhead is past the newest state of an avatar in the air and the extrapolation's
+    /// window ([`PoseSampler::hangs`]). `None` otherwise: no other avatar is asked about.
+    fn hanging_at(&self) -> Option<Vec3> {
+        let (step, pose) = (self.step?, self.pose?);
+        self.sampler
+            .hangs(&self.buffer, step.t_play)
+            .then_some(pose.position)
     }
 
     /// The delay the playhead plays behind the newest state's server time, seconds: the measured
@@ -542,7 +569,9 @@ impl RemoteTimeline {
     /// `in_view` tells whether an avatar standing at a position is in the camera's view.
     fn sample(&mut self, dt_real: f64, dt: f64, now: f64, in_view: impl Fn(Vec3) -> bool) {
         let Some(step) = self.step else { return };
-        self.pose = self.sampler.sample(&self.buffer, &step, dt_real, in_view);
+        self.pose = self
+            .sampler
+            .sample_on(&self.buffer, &step, dt_real, in_view, self.ground);
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
@@ -841,6 +870,38 @@ fn advance_remote_playheads(
     let dt_real = real.delta_secs_f64();
     for mut timeline in timelines.iter_mut() {
         timeline.advance(now_real, dt_real, &pulse_clock.floor);
+    }
+}
+
+/// The ground under each remote avatar that hangs in the air past its newest state, for it to
+/// come down to: the highest collider under where it was last drawn, in the scenes there and the
+/// ground outside them. Only such avatars are asked about, one ball cast each per scene.
+fn find_remote_ground(
+    mut timelines: Query<&mut RemoteTimeline>,
+    containing: ContainingScene,
+    mut scenes: Query<&mut SceneColliderData>,
+    global_ground: Query<Entity, With<GlobalGroundCollider>>,
+) {
+    for mut timeline in timelines.iter_mut() {
+        let Some(at) = timeline.hanging_at() else {
+            timeline.ground = None;
+            continue;
+        };
+        let mut ground: Option<f32> = None;
+        for scene in containing
+            .get_position(at)
+            .into_iter()
+            .chain(global_ground.iter())
+        {
+            let Ok(mut colliders) = scenes.get_mut(scene) else {
+                continue;
+            };
+            if let Some((height, _)) = colliders.get_ground(at) {
+                let y = at.y - height;
+                ground = Some(ground.map_or(y, |highest| highest.max(y)));
+            }
+        }
+        timeline.ground = ground;
     }
 }
 

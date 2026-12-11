@@ -21,6 +21,9 @@ const HOLE_MISMATCH_SHARE: f32 = 0.25;
 /// Braking and a rise only shorten that.
 const EXTRAPOLATE_LINEAR_SECS: f64 = 0.1;
 const EXTRAPOLATE_FADE_SECS: f64 = 0.1;
+/// An avatar in the air at the newest sample hangs there once the extrapolation's window has
+/// passed, seconds past that sample; from then on it comes down to the ground ([`descent`]).
+const DESCENT_AFTER_SECS: f64 = EXTRAPOLATE_LINEAR_SECS + EXTRAPOLATE_FADE_SECS;
 /// Rate of the critically damped spring a correction offset settles on, 1/s. From rest an offset
 /// falls to 53% of itself in 0.1 s and to 5% in 0.3 s, and moves at most 5.8 times its size a
 /// second, 63 ms after the correction. Doubled while the path is at rest, and for a height above
@@ -503,6 +506,68 @@ fn last_floor(points: &[Point]) -> Option<f32> {
     None
 }
 
+/// Whether an avatar on a path through `points` hangs in the air at `t`: in the air at the newest
+/// point, and past it by more than the extrapolation's window.
+fn hangs_at(points: &[Point], t: f64) -> bool {
+    points
+        .last()
+        .is_some_and(|last| !last.grounded && t - last.s > DESCENT_AFTER_SECS)
+}
+
+/// How far below its extrapolation an avatar in the air at the newest of `points` is drawn
+/// `ahead` seconds past it, m, and how fast it comes down there, m/s. Nothing within the
+/// extrapolation's window; `τ` seconds past its end, the fall of a body sent falling at `v` and
+/// speeding up downward at `g`, `v·(τ − F·(1 − e^(−τ/F))) + g·τ²/2`, `F` being the window's fade:
+/// `v` ramps in over the fade as the extrapolation's own speed fades out, so the descent starts
+/// without a step in speed. `g` is the avatar's own downward acceleration, measured on its newest
+/// airborne pair ([`measured_fall`]): no gravity is assumed, as a scene may move its player
+/// otherwise. An avatar sent neither falling nor speeding up downward (no velocities, or a rise
+/// held at its apex with no acceleration measured) comes down at [`CLOSING_FLOOR`], the slowest a
+/// correction closes at.
+fn descent(points: &[Point], ahead: f64) -> (f32, f32) {
+    let Some(last) = points.last() else {
+        return (0.0, 0.0);
+    };
+    let tau = ahead - DESCENT_AFTER_SECS;
+    if last.grounded || tau <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let gravity = f64::from(measured_fall(points));
+    let sent = f64::from(last.velocity.map_or(0.0, |v| -v.y).max(0.0));
+    let fall = if sent < f64::from(REST_SPEED) && gravity <= 0.0 {
+        CLOSING_FLOOR
+    } else {
+        sent
+    };
+    let fade = EXTRAPOLATE_FADE_SECS;
+    let ramp = 1.0 - (-tau / fade).exp();
+    let depth = fall * (tau - fade * ramp) + 0.5 * gravity * tau * tau;
+    let speed = fall * ramp + gravity * tau;
+    (depth as f32, speed as f32)
+}
+
+/// How fast the newest regular airborne pair of `points` speeds up downward, m/s²: a pair of the
+/// regular stream with no landing, jump impulse or snap between its points, after the newest
+/// announced move (a glide opening or closing changes how a body falls). 0 without one, or when
+/// it does not speed up downward.
+fn measured_fall(points: &[Point]) -> f32 {
+    points
+        .windows(2)
+        .rev()
+        .take_while(|pair| {
+            !pair[1].grounded && !pair[1].snap && pair[0].announced == pair[1].announced
+        })
+        .find_map(|pair| {
+            let (a, b) = (&pair[0], &pair[1]);
+            let regular = !a.grounded && b.continuous && a.jump_count == b.jump_count;
+            match (regular, a.velocity, b.velocity) {
+                (true, Some(va), Some(vb)) => Some((va.y - vb.y) / (b.s - a.s) as f32),
+                _ => None,
+            }
+        })
+        .map_or(0.0, |fall| fall.max(0.0))
+}
+
 /// What one remote avatar shows this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RenderedPose {
@@ -544,6 +609,11 @@ pub(crate) struct RenderedPose {
 /// point that is no teleport) is such a correction once the playhead passes it. A correction
 /// snaps instead past [`OFFSET_SNAP`], past [`OFFSET_UNSEEN_SNAP`] while neither the drawn avatar
 /// nor its path is in view, and at a teleport passed or arriving behind the playhead.
+///
+/// An avatar left in the air past the newest point does not hang there once the extrapolation's
+/// window is over: it comes down ([`descent`]) to the ground under it, the ground the caller
+/// found there or else the height it last stood at, and stops on it. When samples come again the
+/// path's change is a correction like any other, closed at the cap, not snapped.
 pub(crate) struct PoseSampler {
     edge: EdgeMode,
     yaw: YawMode,
@@ -563,6 +633,9 @@ pub(crate) struct PoseSampler {
     last: Option<(f64, u64)>,
     /// The points the last frame was drawn from.
     path: Vec<Point>,
+    /// The height the last frame's avatar, hanging in the air, came down to; `None` while it did
+    /// not hang or knew no ground.
+    floor: Option<f32>,
 }
 
 impl PoseSampler {
@@ -578,7 +651,15 @@ impl PoseSampler {
             heading: Settling::default(),
             last: None,
             path: Vec::new(),
+            floor: None,
         }
+    }
+
+    /// Whether the avatar on `buffer`'s path hangs in the air at the playhead `t`, past the newest
+    /// point and the extrapolation's window: then it comes down to the ground, which
+    /// [`Self::sample_on`] takes.
+    pub(crate) fn hangs(&self, buffer: &SampleBuffer, t: f64) -> bool {
+        self.extrapolate && hangs_at(buffer.points(), t)
     }
 
     /// Draws the path's segments as `edge` does, from the next frame on; settles corrections on
@@ -598,8 +679,9 @@ impl PoseSampler {
     }
 
     /// The path through `points` at `t`, held at the newest point past it when the sampler does
-    /// not extrapolate.
-    fn evaluate(&self, points: &[Point], t: f64) -> Option<CurvePose> {
+    /// not extrapolate. Past the newest point an avatar in the air comes down to `floor`, when
+    /// one is given and it is above it ([`descent`]).
+    fn evaluate(&self, points: &[Point], t: f64, floor: Option<f32>) -> Option<CurvePose> {
         if !self.extrapolate {
             if let Some(last) = points.last().filter(|last| t > last.s) {
                 return Some(CurvePose {
@@ -608,12 +690,25 @@ impl PoseSampler {
                 });
             }
         }
-        evaluate(points, t, self.edge, self.yaw)
+        let mut pose = evaluate(points, t, self.edge, self.yaw)?;
+        if let (Some(floor), Some(last)) = (floor, points.last()) {
+            if pose.extrapolating && pose.position.y > floor {
+                let (depth, speed) = descent(points, t - last.s);
+                let y = (pose.position.y - depth).max(floor);
+                pose.velocity.y = if y > floor {
+                    pose.velocity.y - speed
+                } else {
+                    0.0
+                };
+                pose.position.y = y;
+            }
+        }
+        Some(pose)
     }
 
-    /// The pose to draw for a frame of `dt_real` real seconds that moved the playhead by `step`;
-    /// `None` while the buffer is empty. `in_view` tells whether a position is in the camera's
-    /// view; it is asked only in a frame with a correction over [`OFFSET_UNSEEN_SNAP`].
+    /// [`Self::sample_on`] knowing no ground: an avatar hanging in the air comes down to the
+    /// height it last stood at.
+    #[cfg(test)]
     pub(crate) fn sample(
         &mut self,
         buffer: &SampleBuffer,
@@ -621,8 +716,32 @@ impl PoseSampler {
         dt_real: f64,
         in_view: impl Fn(Vec3) -> bool,
     ) -> Option<RenderedPose> {
+        self.sample_on(buffer, step, dt_real, in_view, None)
+    }
+
+    /// The pose to draw for a frame of `dt_real` real seconds that moved the playhead by `step`;
+    /// `None` while the buffer is empty. `in_view` tells whether a position is in the camera's
+    /// view; it is asked only in a frame with a correction over [`OFFSET_UNSEEN_SNAP`]. `ground`
+    /// is the height of the ground under the avatar where it was last drawn, if the caller looked
+    /// for it ([`Self::hangs`]): an avatar hanging in the air comes down to it, or without one to
+    /// the height it last stood at.
+    pub(crate) fn sample_on(
+        &mut self,
+        buffer: &SampleBuffer,
+        step: &PlayheadStep,
+        dt_real: f64,
+        in_view: impl Fn(Vec3) -> bool,
+        ground: Option<f32>,
+    ) -> Option<RenderedPose> {
         let points = buffer.points();
-        let now = self.evaluate(points, step.t_play)?;
+        let floor = if self.hangs(buffer, step.t_play) {
+            ground.or_else(|| last_floor(points))
+        } else {
+            None
+        };
+        // The old path is drawn on as the last frame drew it, down to its floor.
+        let old_floor = std::mem::replace(&mut self.floor, floor);
+        let now = self.evaluate(points, step.t_play, floor)?;
         let revision = buffer.revision();
         let grounded = grounded_at(points, step.t_play);
         match self.last {
@@ -638,7 +757,7 @@ impl PoseSampler {
                     } else {
                         step.t_play
                     };
-                    if let Some(old) = self.evaluate(&self.path, t_old) {
+                    if let Some(old) = self.evaluate(&self.path, t_old, old_floor) {
                         let jump = (old.position - now.position).as_dvec3();
                         self.correct(
                             jump,
@@ -2406,9 +2525,10 @@ mod tests {
 
     #[test]
     fn a_late_landing_is_drawn_within_the_feet_reach_of_the_ground() {
-        // Jumping a metre down off a ledge, the landing 400 ms late: the fall extrapolates only
-        // down to the ledge and hangs there, and the landing arrives with the path on the floor.
-        // The avatar comes down to 40 cm above the floor and settles from there.
+        // Jumping a metre down off a ledge, the landing 400 ms late: with no ground known under
+        // it, the fall comes down only to the ledge it left and stands there, and the landing
+        // arrives with the path on the floor. The avatar comes down to 40 cm above the floor and
+        // settles from there.
         let ledge = Vec3::Y;
         let arrivals: Vec<Arrival> = jump_onto(-1.0, 1.3)
             .into_iter()
@@ -2423,7 +2543,8 @@ mod tests {
             .iter()
             .position(|(now, _)| *now >= 1.3 - 1e-9)
             .unwrap();
-        assert!(frames[arrival - 1].1.position.y > 1.0);
+        let ledge_y = frames[arrival - 1].1.position.y;
+        assert!((ledge_y - 1.0).abs() < 1e-4, "{ledge_y}");
         let landed = frames[arrival].1;
         assert!(
             (landed.position.y - 0.4).abs() < 1e-4,
@@ -2434,6 +2555,124 @@ mod tests {
             let (now, height) = (w[1].0, w[1].1.offset.y);
             assert!((0.0..=w[0].1.offset.y).contains(&height), "{now}: {height}");
         }
+    }
+
+    /// A jump straight up from the ground at the origin whose samples stop 0.4 s in, 1.96 m up
+    /// and still rising at 0.9 m/s, each received 20 ms after it was sent; then the sender
+    /// standing where it landed, sent from `resume` s on for 0.2 s and all received at
+    /// `resume + 0.4` s.
+    fn jump_cut_off(resume: f64) -> Vec<Arrival> {
+        let launch = Vec3::Y * JUMP_SPEED;
+        let flight = (0..=4).map(|k| {
+            let s = 0.1 * f64::from(k);
+            let pose = if k == 0 {
+                moving(Vec3::ZERO, Vec3::ZERO, true)
+            } else {
+                let (position, velocity) = ballistic(s, Vec3::ZERO, launch);
+                airborne(position, velocity, 1)
+            };
+            Arrival {
+                r: s + 0.02,
+                sample: sample(s, SampleKind::Delta, pose),
+            }
+        });
+        let standing = (0..=2).map(|k| {
+            let s = resume + 0.1 * f64::from(k);
+            let pose = Pose {
+                jump_count: 1,
+                ..moving(Vec3::ZERO, Vec3::ZERO, true)
+            };
+            Arrival {
+                r: resume + 0.4,
+                sample: sample(s, SampleKind::Delta, pose),
+            }
+        });
+        flight.chain(standing).collect()
+    }
+
+    #[test]
+    fn an_avatar_left_in_the_air_comes_down_to_the_ground_and_resumes_without_a_jump() {
+        // Nothing comes from 0.4 s, near the apex, until the sender stands where it landed. Past
+        // the extrapolation's window the avatar falls at the 20 m/s² its own samples measured,
+        // onto the ground it took off from, instead of hanging in the air; when the samples come
+        // again it is where they say, and nothing jumps.
+        let frames = play(60, &jump_cut_off(1.5), 2.4);
+        let dt = 1.0 / 60.0;
+        let delay = 0.15;
+        let hanging = frames.iter().find(|(now, _)| *now - delay >= 0.6).unwrap();
+        assert!(hanging.1.position.y > 1.9, "{hanging:?}");
+        for w in frames.windows(2) {
+            let ((_, a), (now, b)) = (w[0], w[1]);
+            if now - delay < 0.4 {
+                continue;
+            }
+            let moved = (b.position - a.position).length();
+            assert!(
+                moved <= 12.0 * dt as f32,
+                "{now}: moved {moved} m in a frame"
+            );
+        }
+        // On the ground within 0.8 s of the last sample, and from there on.
+        for (now, pose) in &frames {
+            if now - delay >= 1.2 {
+                assert!(pose.position.y.abs() < 1e-4, "{now}: {pose:?}");
+                assert!(pose.offset.length() < 1e-4, "{now}: {pose:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_avatar_left_in_the_air_comes_down_to_the_ground_found_under_it() {
+        // The same jump over ground 3 m below the one it took off from, as off a ledge: it comes
+        // down to the ground the caller found under it, past the height it last stood at.
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for arrival in jump_cut_off(10.0) {
+            if arrival.r < 1.0 {
+                buffer.insert(arrival.sample);
+            }
+        }
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 60.0;
+        let mut previous: Option<RenderedPose> = None;
+        for k in 0..=(2.0 / dt).round() as u32 {
+            let t = 0.3 + dt * f64::from(k);
+            let ground = sampler.hangs(&buffer, t).then_some(-3.0);
+            let pose = sampler
+                .sample_on(&buffer, &step(t, false), dt, in_view, ground)
+                .unwrap();
+            if let Some(previous) = previous {
+                let moved = (pose.position - previous.position).length();
+                assert!(moved <= 16.0 * dt as f32, "{t}: moved {moved} m in a frame");
+            }
+            previous = Some(pose);
+        }
+        let last = previous.unwrap();
+        assert!((last.position.y + 3.0).abs() < 1e-4, "{last:?}");
+    }
+
+    #[test]
+    fn a_body_with_no_fall_measured_comes_down_at_its_sent_sink_or_the_floor_speed() {
+        // Sinking steadily at 2 m/s, as under a glider: no acceleration to measure, so a second
+        // past the window it sinks on at 2 m/s.
+        let sinking = |velocity: Option<Vec3>| {
+            buffer_of((0..=3).map(move |k| {
+                let s = 0.1 * f64::from(k);
+                let position = Vec3::Y * (10.0 - 2.0 * s as f32);
+                let pose = Pose {
+                    velocity,
+                    ..airborne(position, Vec3::ZERO, 1)
+                };
+                (s, pose)
+            }))
+        };
+        let gliding = sinking(Some(Vec3::Y * -2.0));
+        assert_eq!(descent(gliding.points(), 0.1), (0.0, 0.0));
+        let (_, speed) = descent(gliding.points(), DESCENT_AFTER_SECS + 1.0);
+        assert!((speed - 2.0).abs() < 1e-3, "{speed}");
+        // Sent no velocity at all (the far tier): it comes down at the floor speed.
+        let unknown = sinking(None);
+        let (_, speed) = descent(unknown.points(), DESCENT_AFTER_SECS + 1.0);
+        assert!((speed - CLOSING_FLOOR as f32).abs() < 1e-3, "{speed}");
     }
 
     /// Offsets on `buffer` from a hard reset of `back` seconds at `t`, for `frames` frames at
