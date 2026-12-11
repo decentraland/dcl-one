@@ -12745,6 +12745,10 @@
       "path": "library/ui/components/WearableCard",
       "entries": [
         {
+          "name": "WearableCard.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "WearableCard.module.css",
           "kind": "regular"
         },
@@ -16697,7 +16701,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/WearableCard.tsx",
-      "sha256": "ae909ad8a2a5d3c38ae5fbd8dee64cd72949b30c4d1b4d2140158610c8b8eeab"
+      "sha256": "16586796068087e4c0c09d7b3e04d92d63e17a44f527d5344aa340a45d567788"
     },
     {
       "path": "library/ui/apps/hud/design/icons.tsx",
@@ -16729,7 +16733,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "7e96cd1e059aa8408f2648f4e203970b3362be21e13b51e467c28d388885e507"
+      "sha256": "e1ee746b4a9cb06137acb60bb4a737ecc151404af66a55a998734210607bc944"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18409,7 +18413,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
-      "sha256": "4811cfb1475306c7c73c16d9959120d1c5fb0359c57286f2f299c7c82a6ff235"
+      "sha256": "dcd025e31f4800821b840f7e4b330fae4ec8970c88974299d3c1e477c3901985"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bridgeReadiness.test.ts",
@@ -22277,11 +22281,11 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.module.css",
-      "sha256": "70296d3a8824ac112905e126d40e6fd97e4e01e208647e0bdc1acdc44bcf9da7"
+      "sha256": "e37469eb0d0541eb79671a53244036c9c875be69b4c40e522242c90ac55dc812"
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "7860fd1f3b5280d2bdf60452fc94bc4f8ded12894e2c5bde4d2ef6b83ebf658a"
+      "sha256": "afaca2f79bb45ce1260d34b39da5c3febf391418a6905f45ab366f7e1665c410"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",
