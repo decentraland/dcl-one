@@ -542,7 +542,7 @@ export function SocialIcon({
   )
 }
 
-export { StarWalletIcon } from '../../../components/StarWalletIcon/StarWalletIcon'
+export { StarWalletIcon } from '@dcl/one-ui'
 
 // --- DclLogomark (ported from DclLogomark.jsx) ---
 

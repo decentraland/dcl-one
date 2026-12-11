@@ -24,7 +24,7 @@
 .balance > svg {
   flex: none;
 }
-/* The MANA mark is Snow wherever it stands, beside grey text too. */
+/* The MANA mark is Snow wherever it stands, beside grey text too, on either network. */
 .balance > svg,
 .optionBalance > svg {
   color: var(--text);

@@ -127,6 +127,18 @@ describe('ShopCard', () => {
 
   })
 
+  describe('when the price is set at the start of its row', () => {
+    it('should mark the row so the price leads it, as the NAMEs card draws it', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" />, priceAlign: 'start' })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toHaveAttribute('data-price-align', 'start')
+    })
+
+    it('should leave the row unmarked by default', () => {
+      setup({ price: <ShopCardPrice kind="mana" network="ethereum" amount="250" /> })
+      expect(screen.getByText(/Price:/).closest('[data-price-align]')).toBeNull()
+    })
+  })
+
   describe('when the rarity is missing', () => {
     beforeEach(() => {
       setup({ rarity: undefined })
@@ -421,6 +433,19 @@ describe('ShopCard', () => {
       })
     })
 
+    describe('and picking it does something of its own', () => {
+      beforeEach(() => {
+        setup({ onSelect, selectLabel: 'Play Golden Armor' })
+      })
+
+      it('should name its control by that, without a pressed state, and report a press', () => {
+        const control = screen.getByRole('button', { name: 'Play Golden Armor' })
+        expect(control).not.toHaveAttribute('aria-pressed')
+        fireEvent.click(control)
+        expect(onSelect).toHaveBeenCalledOnce()
+      })
+    })
+
     describe('and it also has an href', () => {
       beforeEach(() => {
         setup({ href: '/shop/item/0xabc/1', onSelect, selected: true })
@@ -489,6 +514,36 @@ describe('ShopCard', () => {
     it('should render them in the card, reachable by keyboard', () => {
       expect(screen.getByRole('button', { name: 'Buy' })).toBeInTheDocument()
     })
+  })
+})
+
+describe('ShopCard flap size and status price', () => {
+  it('draws the regular flap and an amount price by default', () => {
+    const { container } = setup({ categoryIcon: <svg />, price: '25' })
+    expect(screen.getByRole('article')).not.toHaveAttribute('data-flap')
+    expect(container.querySelector('[data-price-status]')).toBeNull()
+  })
+
+  it('marks the large flap and a status price for its styles', () => {
+    const { container } = setup({ categoryIcon: <svg />, flapSize: 'large', price: 'Not for sale', priceStatus: true })
+    expect(screen.getByRole('article')).toHaveAttribute('data-flap', 'large')
+    expect(container.querySelector('[data-price-status]')).toHaveTextContent('Not for sale')
+  })
+
+  it("sizes the large flap as the design's size=large CategoryFlap, at any width", () => {
+    const flap = blockOf(css, ".card[data-flap='large'] .flap")
+    expect(flap).toContain('width: 74.47px')
+    expect(flap).toContain('height: 74.2px')
+    expect(blockOf(css, ".card[data-flap='large'] .flapIcon")).toContain('width: 26px')
+    // not behind the viewport query the catalogue's large flap waits on
+    expect(mediaOf('min-width: 721px')).not.toContain("data-flap='large'")
+  })
+
+  it('lets a status price take the room the tags leave, never under its longest word, the tags keeping their width', () => {
+    expect(blockOf(css, '.meta[data-price-status] > .tags')).toContain('flex: none')
+    const price = blockOf(css, '.meta[data-price-status] > .price')
+    expect(price).toContain('flex: 1 1 0')
+    expect(price).toContain('min-width: min-content')
   })
 })
 
@@ -682,14 +737,32 @@ describe('ShopCard motion', () => {
 })
 
 describe('ShopCardFavorite', () => {
-  it('shows the saved state and count and invokes the supplied action', () => {
+  it('shows the saved state and count on the favorite counter and hands the press to the supplied action', () => {
     const onClick = vi.fn()
-    render(<ShopCardFavorite saved label="Remove from favorites" count={1234} onClick={onClick} />)
+    render(
+      <ShopCardFavorite saved label="Remove from favorites, 1234 saved" count={1234} onClick={onClick} testId="card-fav" />
+    )
 
-    const favorite = screen.getByRole('button', { name: 'Remove from favorites', pressed: true })
-    expect(within(favorite).getByText('1,234')).toBeVisible()
-    fireEvent.click(favorite)
+    const heart = screen.getByRole('button', { name: 'Remove from favorites, 1234 saved', pressed: true })
+    // FavoriteCounter light/sm: the count beside the heart, named by the heart's label and hidden from the tree.
+    const pill = heart.parentElement!
+    expect(pill).toHaveAttribute('data-theme', 'light')
+    expect(pill).toHaveAttribute('data-size', 'sm')
+    expect(within(pill).getByTestId('card-fav-count')).toHaveTextContent('1,234')
+    expect(within(pill).getByTestId('card-fav-count')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('card-fav')).toContainElement(pill)
+    // Saved, it stays shown without the card's hover.
+    expect(screen.getByTestId('card-fav')).toHaveAttribute('data-on')
+    fireEvent.click(heart)
     expect(onClick).toHaveBeenCalledTimes(1)
+    expect(onClick.mock.calls[0]![0]).toHaveProperty('type', 'click')
+  })
+
+  it('draws the heart alone, unsaved and marked so, before a count is known', () => {
+    render(<ShopCardFavorite saved={false} label="Add to favorites" onClick={() => {}} testId="card-fav" />)
+    const heart = screen.getByRole('button', { name: 'Add to favorites', pressed: false })
+    expect(heart.parentElement).toHaveAttribute('data-alone')
+    expect(screen.getByTestId('card-fav')).not.toHaveAttribute('data-on')
   })
 })
 
@@ -710,5 +783,30 @@ describe('ShopDiscountBadge', () => {
       expect(badge).toHaveAttribute('data-size', 'lg')
       expect(badge).toHaveClass('beside-rarity')
     })
+  })
+
+  describe('when given a test id', () => {
+    beforeEach(() => {
+      render(<ShopDiscountBadge label="-10%" testId="sale" />)
+    })
+
+    it('should put it on the badge, which defaults to the small size', () => {
+      expect(screen.getByTestId('sale')).toHaveTextContent('🔥-10%')
+      expect(screen.getByTestId('sale')).toHaveAttribute('data-size', 'sm')
+    })
+  })
+})
+
+describe('ShopCard note', () => {
+  it("draws a suggestion's note under the creator, marking the card for its hover room", () => {
+    setup({ note: 'Because you own one' })
+    expect(screen.getByTestId('card-note')).toHaveTextContent('Because you own one')
+    expect(screen.getByRole('article')).toHaveAttribute('data-note')
+  })
+
+  it('draws no note, and no mark, when there is none', () => {
+    setup()
+    expect(screen.queryByTestId('card-note')).toBeNull()
+    expect(screen.getByRole('article')).not.toHaveAttribute('data-note')
   })
 })

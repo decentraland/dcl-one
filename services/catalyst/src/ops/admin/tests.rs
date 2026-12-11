@@ -726,6 +726,10 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
     );
 
     assert_eq!(job["processId"], process_id.to_string());
+    assert!(job["heartbeatAt"].is_string());
+    assert_eq!(job["heartbeatAt"], job["sampledAt"]);
+    assert_eq!(job["detailSampledAt"], job["heartbeatAt"]);
+    assert_eq!(job["detailStale"], false);
     assert_eq!(job["leaseObservation"], "not-leased");
     sqlx::query("UPDATE ops.process_jobs SET sampled_at=timezone('UTC', clock_timestamp())-interval '31 seconds' WHERE process_id=$1")
         .bind(process_id).execute(&pool).await.unwrap();

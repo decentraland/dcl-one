@@ -14,6 +14,11 @@ export type PaginationDotsProps = {
    */
   appearance?: 'default' | 'plain' | 'lobby'
   /**
+   * The current page's fill. `ruby` (default) is the design's. `yellow` keeps 3:1 contrast on the purple of the
+   * Explorer's loading screen, where ruby measures about 2:1. The `plain` look keeps its white current dot.
+   */
+  tone?: 'ruby' | 'yellow'
+  /**
    * `compact` (default) keeps the design's 8px between dots, so a plain dot's target is 16px wide. `wide` puts 24px
    * between dots, so every target is at least 24px square, the WCAG 2.5.8 minimum.
    */
@@ -23,6 +28,7 @@ export type PaginationDotsProps = {
   /** A dot's accessible name, from its page counted from one. "Go to slide N" by default. */
   pageLabel?: (page: number, count: number) => string
   className?: string
+  'data-testid'?: string
 }
 
 const slideName = (page: number): string => `Go to slide ${page}`
@@ -36,17 +42,21 @@ export function PaginationDots({
   current,
   onSelect,
   appearance = 'default',
+  tone = 'ruby',
   spacing = 'compact',
   label,
   pageLabel = slideName,
-  className
+  className,
+  'data-testid': testId
 }: PaginationDotsProps) {
   if (!(count > 1)) return null
   return (
     <div
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-appearance={appearance}
+      data-tone={tone}
       data-spacing={spacing}
+      data-testid={testId}
       {...(label ? { role: 'group', 'aria-label': label } : null)}
     >
       {Array.from({ length: count }, (_, page) => (

@@ -644,25 +644,42 @@ pub(in crate::gatekeeper) async fn claim_due(pool: &PgPool) -> Result<Option<Rec
     Ok(receipt)
 }
 
+const COMPACT_SQL: &str = "
+    WITH due AS (
+        SELECT event_id FROM social.livekit_webhook_events
+        WHERE completed AND retain_until < extract(epoch FROM statement_timestamp())::bigint
+        ORDER BY retain_until,event_id LIMIT 256 FOR UPDATE SKIP LOCKED
+    ), deleted AS (
+        DELETE FROM social.livekit_webhook_events e USING due
+        WHERE e.event_id = due.event_id RETURNING storage_bytes
+    )
+    SELECT count(*)::bigint, COALESCE(sum(storage_bytes),0)::bigint FROM deleted";
+
 /// Finished events retain the original authenticated deduplication window.
 /// Unfinished work and durable session watermarks have no JWT-based expiry.
-pub(in crate::gatekeeper) async fn compact(pool: &PgPool) -> Result<(i64, i64), sqlx::Error> {
+pub(in crate::gatekeeper) async fn compact(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<(i64, i64)> {
     let mut tx = begin(pool).await?;
-    let released:(i64,i64)=sqlx::query_as("WITH due AS(SELECT event_id FROM social.livekit_webhook_events WHERE completed AND retain_until<extract(epoch FROM clock_timestamp())::bigint ORDER BY retain_until,event_id LIMIT 256 FOR UPDATE SKIP LOCKED),deleted AS(DELETE FROM social.livekit_webhook_events e USING due WHERE e.event_id=due.event_id RETURNING storage_bytes) SELECT count(*)::bigint,COALESCE(sum(storage_bytes),0)::bigint FROM deleted")
-        .fetch_one(&mut *tx).await?;
+    let released: (i64, i64) = sqlx::query_as(COMPACT_SQL).fetch_one(&mut *tx).await?;
     if released.0 > 0 {
         sqlx::query("UPDATE social.livekit_webhook_budget SET events=events-$1,payload_bytes=payload_bytes-$2 WHERE singleton")
             .bind(released.0).bind(released.1).execute(&mut *tx).await?;
+        crate::jobs::check_fence(fence, &mut tx).await?;
     }
     tx.commit().await?;
     Ok(released)
 }
 
 /// At most four short transactions per pass, independently of effect recovery.
-pub(in crate::gatekeeper) async fn compact_pass(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub(in crate::gatekeeper) async fn compact_pass(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<std::time::Duration> {
     use crate::metrics::declarations;
     for _ in 0..4 {
-        let (count, bytes) = compact(pool).await?;
+        let (count, bytes) = compact(pool, fence).await?;
         declarations::WEBHOOK_COMPACTED_RECEIPTS
             .handle([])
             .increment(u64::try_from(count).unwrap_or(0));
@@ -670,10 +687,10 @@ pub(in crate::gatekeeper) async fn compact_pass(pool: &PgPool) -> Result<(), sql
             .handle([])
             .increment(u64::try_from(bytes).unwrap_or(0));
         if count < 256 {
-            break;
+            return Ok(std::time::Duration::from_secs(5));
         }
     }
-    Ok(())
+    Ok(std::time::Duration::from_millis(50))
 }
 
 pub(in crate::gatekeeper) async fn sample_budget(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -974,16 +991,16 @@ mod tests {
         let old_deadline = crate::casts::unix_secs() - 1;
         let pending = event("pending", &room, "PA_1", true, now, 0);
         admit(&state, &pending, old_deadline).await.unwrap();
-        compact(&pool).await.unwrap();
+        compact(&pool, None).await.unwrap();
         assert!(claim(&pool, &pending.id).await.unwrap().is_some());
         sqlx::query("UPDATE social.livekit_webhook_events SET completed=true,claim=NULL,claimed_until=NULL WHERE event_id=$1").bind(&pending.id).execute(&pool).await.unwrap();
-        compact(&pool).await.unwrap();
+        compact(&pool, None).await.unwrap();
         assert!(claim(&pool, &pending.id).await.unwrap().is_none());
         let leave = event("finished", &room, "PA_1", false, now + 1, 0);
         admit(&state, &leave, old_deadline).await.unwrap();
         let receipt = claim(&pool, &leave.id).await.unwrap().unwrap();
         release(&pool, &receipt, true).await.unwrap();
-        compact(&pool).await.unwrap();
+        compact(&pool, None).await.unwrap();
         // A newly authenticated same-SID join does not erase the retained leave.
         admit(&state, &pending, crate::casts::unix_secs() + 300)
             .await
@@ -1181,7 +1198,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        compact(&pool).await.unwrap();
+        compact(&pool, None).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT payload_bytes FROM social.livekit_webhook_budget WHERE singleton"
@@ -1846,6 +1863,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn webhook_compaction_has_one_owner_and_survives_with_only_a_reader() {
+        use crate::gatekeeper::{WEBHOOK_COMPACTION_JOB, standby_cleanup_jobs, webhook};
+        use crate::jobs::{JobState, Jobs, LeaseSettings};
+        use std::time::Duration;
+
+        let Some(pool) = crate::db::scratch::isolated_pool(6).await else {
+            return;
+        };
+        let settings = LeaseSettings::from_millis(Uuid::new_v4().to_string(), 3000, 3000).unwrap();
+        let state = Arc::new(state(pool.clone()));
+        let jobs = |fleet| {
+            Jobs::with_leases(pool.clone(), settings.clone())
+                .with_fleet_jobs(fleet)
+                .with_standby_jobs(standby_cleanup_jobs(false))
+                .with_first_pass_now(true)
+        };
+        async fn wait_for(predicate: impl Fn() -> bool) {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while !predicate() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        fn ran(jobs: &Jobs, name: &str) -> bool {
+            jobs.report()
+                .iter()
+                .any(|r| r.name == name && r.passes > 0 && r.last_error.is_none())
+        }
+
+        let writer = jobs(true);
+        webhook::spawn_recovery(&state, &writer);
+        wait_for(|| ran(&writer, WEBHOOK_COMPACTION_JOB)).await;
+        let reader = jobs(false);
+        webhook::spawn_recovery(&state, &reader);
+        wait_for(|| {
+            reader.report().iter().any(|r| {
+                r.name == WEBHOOK_COMPACTION_JOB && r.state == JobState::Standby && r.passes == 0
+            }) && ran(&reader, "comms-webhook-budget-sample")
+                && ran(&reader, "comms-webhook-recovery")
+        })
+        .await;
+        assert!(writer.shutdown(Duration::from_secs(5)).await.is_empty());
+        wait_for(|| ran(&reader, WEBHOOK_COMPACTION_JOB)).await;
+        assert!(reader.shutdown(Duration::from_secs(5)).await.is_empty());
+
+        // Without leases even a fleet-disabled process still runs all three jobs.
+        // A failed local sample must remain visible independently of retention.
+        sqlx::query("ALTER TABLE social.livekit_webhook_budget RENAME TO unavailable_budget")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let unleased = Jobs::new().with_fleet_jobs(false).with_first_pass_now(true);
+        webhook::spawn_recovery(&state, &unleased);
+        wait_for(|| {
+            ran(&unleased, WEBHOOK_COMPACTION_JOB)
+                && ran(&unleased, "comms-webhook-recovery")
+                && unleased
+                    .report()
+                    .iter()
+                    .any(|r| r.name == "comms-webhook-budget-sample" && r.last_error.is_some())
+        })
+        .await;
+        assert!(unleased.shutdown(Duration::from_secs(5)).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn idle_compaction_leaves_the_admission_budget_row_untouched() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
@@ -1853,7 +1938,28 @@ mod tests {
         let inserted: String = sqlx::query_scalar(
             "INSERT INTO social.livekit_webhook_budget(singleton) VALUES(true) RETURNING ctid::text",
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!(compact(&pool).await.unwrap(), (0, 0));
+        // A stable cutoff lets an idle pass stop before the first unexpired row.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan=off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let plan: Vec<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {COMPACT_SQL}")))
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("Index Cond:") && line.contains("retain_until")),
+            "{plan:?}"
+        );
+        tx.rollback().await.unwrap();
+        assert_eq!(
+            compact_pass(&pool, None).await.unwrap(),
+            std::time::Duration::from_secs(5)
+        );
+        assert_eq!(compact(&pool, None).await.unwrap(), (0, 0));
         let retained: String = sqlx::query_scalar(
             "SELECT ctid::text FROM social.livekit_webhook_budget WHERE singleton",
         )
@@ -1872,7 +1978,10 @@ mod tests {
         sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,superseded,completed,retain_until,storage_bytes) SELECT 'expired-'||n,'{}',false,true,0,100 FROM generate_series(1,1100) n").execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO social.livekit_webhook_events(event_id,payload,superseded,completed,retain_until,storage_bytes) VALUES('pending','{}',false,false,0,100),('unexpired','{}',false,true,9223372036854775807,100)").execute(&pool).await.unwrap();
         let started = std::time::Instant::now();
-        compact_pass(&pool).await.unwrap();
+        assert_eq!(
+            compact_pass(&pool, None).await.unwrap(),
+            std::time::Duration::from_millis(50)
+        );
         eprintln!(
             "webhook compaction fixture: 1024 of 1100 eligible receipts, {:?}",
             started.elapsed()
@@ -1890,7 +1999,7 @@ mod tests {
         let mut held = pool.begin().await.unwrap();
         sqlx::query("SELECT event_id FROM social.livekit_webhook_events WHERE event_id='pending' FOR UPDATE").execute(&mut *held).await.unwrap();
         let other = replica(&pool).await;
-        let (left, right) = tokio::join!(compact(&pool), compact(&other));
+        let (left, right) = tokio::join!(compact(&pool, None), compact(&other, None));
         let (left, right) = (left.unwrap(), right.unwrap());
         assert_eq!((left.0 + right.0, left.1 + right.1), (76, 7600));
         held.rollback().await.unwrap();
@@ -2284,7 +2393,7 @@ mod tests {
             .unwrap();
         drop(first);
         let restarted = lobby_state(replica(&pool).await).with_room_event_store(store);
-        compact(&restarted.pool).await.unwrap();
+        compact(&restarted.pool, None).await.unwrap();
         let claimed = claim_due(&restarted.pool).await.unwrap().unwrap();
         assert_eq!(claimed.event.id, "handoff");
         // This is the recovery worker's production path: no new JWT or provider
@@ -2376,7 +2485,7 @@ mod tests {
         let version:Uuid=sqlx::query_scalar("UPDATE social.community_voice_chat_users SET status='disconnected' WHERE community_id=$1 RETURNING webhook_version")
             .bind(id).fetch_one(&pool).await.unwrap();
         sqlx::query("UPDATE social.livekit_webhook_events SET retain_until=0 WHERE event_id='original-join'").execute(&pool).await.unwrap();
-        compact(&pool).await.unwrap();
+        compact(&pool, None).await.unwrap();
         let restarted = Arc::new(state(replica(&pool).await));
         assert_eq!(
             post(restarted.clone(), &joined).await,

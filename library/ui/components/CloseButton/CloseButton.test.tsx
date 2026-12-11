@@ -26,12 +26,29 @@ describe('CloseButton', () => {
     })
   })
 
-  describe.each(['solid', 'filled', 'plain'] as const)('when the variant is %s', (variant) => {
+  describe.each(['solid', 'filled', 'plain', 'thick'] as const)('when the variant is %s', (variant) => {
     it('draws one glyph and records the variant', () => {
       render(<CloseButton variant={variant} />)
       const button = screen.getByRole('button', { name: 'Close' })
       expect(button).toHaveAttribute('data-variant', variant)
       expect(button.querySelectorAll('svg')).toHaveLength(1)
+    })
+  })
+
+  describe('when the thick look is large', () => {
+    it('should draw the 36px cross and record the size', () => {
+      render(<CloseButton variant="thick" size="lg" />)
+      const button = screen.getByRole('button', { name: 'Close' })
+      expect(button).toHaveAttribute('data-size', 'lg')
+      expect(button.querySelector('svg')).toHaveAttribute('width', '36')
+    })
+  })
+
+  describe('when another look is given a size', () => {
+    it('should not type-check, and keep its one size for a caller without types', () => {
+      // @ts-expect-error only the thick look takes a size
+      render(<CloseButton variant="plain" size="lg" />)
+      expect(screen.getByRole('button', { name: 'Close' })).not.toHaveAttribute('data-size')
     })
   })
 

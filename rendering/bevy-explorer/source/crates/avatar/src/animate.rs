@@ -1,3 +1,5 @@
+mod scene_clips;
+
 use std::{
     ops::{Deref, DerefMut},
     time::Duration,
@@ -18,7 +20,10 @@ use bevy::{
     math::Vec3Swizzles,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::mesh::MeshTag,
+    render::{
+        mesh::{skinning::SkinnedMesh, MeshTag},
+        view::DynamicSkinnedMeshBounds,
+    },
     scene::InstanceId,
 };
 #[cfg(feature = "explorer")]
@@ -36,7 +41,7 @@ use common::{
     structs::{
         AppConfig, AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand,
         EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar,
-        MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser,
+        MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, Rolloff,
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
         EMOTE_TRANSITION_SECONDS,
     },
@@ -53,7 +58,10 @@ use scene_material::{
     SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
-use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission};
+use scene_runner::{
+    asset_preload::plugin::{PreloadedAudio, PreloadedGltf},
+    permissions::Permission,
+};
 
 use crate::{
     material_cache::{bounds_bits, PropMatKey},
@@ -62,6 +70,7 @@ use crate::{
 };
 
 #[derive(Component)]
+#[require(scene_clips::SceneClipLoad)]
 pub struct AvatarAnimPlayer(pub Entity);
 
 // engine-emote urns used every frame by the velocity selector; parsed once
@@ -131,6 +140,7 @@ fn masked_weight(share: f32) -> f32 {
 /// resume.
 #[derive(Component, Default)]
 pub struct MaskedEmote {
+    scene_clip: scene_clips::SceneClipLoad,
     request: Option<MaskedRequest>,
     /// Clip nodes by urn, added to the avatar graph with the lower body masked out, and when each
     /// was last played (see `clip_node`).
@@ -188,7 +198,7 @@ impl MaskedEmote {
 /// which booth avatars lack, and spring bones simulate only for the player or for avatars in
 /// front of a `PrimaryCamera`, so neither moves a booth avatar.
 #[derive(Component, Default, Debug, Clone, Copy)]
-pub(crate) struct FrozenPose;
+pub struct FrozenPose;
 
 /// Why a frozen avatar has no pose: its standing clip could not be loaded. The renderer that
 /// set `FrozenPose` reads it and ends the run.
@@ -547,6 +557,8 @@ fn broadcast_emote(
     }) {
         senders.push(sender.clone());
     }
+    // a closed sender holds one of its scene host's channels until it is dropped
+    senders.retain(|sender| !sender.is_closed());
 
     // The currently-broadcastable emote: the one `playing` (the wire has one emote slot too), still
     // going, whose clip has resolved (`duration_ms` is stamped by the play system only once the
@@ -795,7 +807,7 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-pub(crate) fn animate(
+pub fn animate(
     mut commands: Commands,
     mut avatars: Query<
         (
@@ -974,8 +986,9 @@ pub(crate) fn animate(
             // Scene-driven animations handle their own motion semantics; don't cancel on move. Only
             // the local player's emotes cancel on motion — foreign emotes persist under movement
             // until an explicit stop arrives over the wire, so we never infer their
-            // cancellation from interpolated velocity.
-            let velocity_cancels = maybe_foreign.is_none()
+            // cancellation from interpolated velocity. A scene's avatar moves only as its scene
+            // moves it, and its emote ends when the scene clears or replaces the trigger.
+            let velocity_cancels = is_player
                 && scene_anim.is_none()
                 && active_emote.source != ActiveEmoteSource::SceneMovementAnim;
             if scene_cancels {
@@ -1327,6 +1340,7 @@ struct PlayParams<'w, 's> {
         (
             &'static Mesh3d,
             Option<&'static MeshMaterial3d<StandardMaterial>>,
+            Has<SkinnedMesh>,
         ),
     >,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1337,7 +1351,6 @@ struct PlayParams<'w, 's> {
     #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
-    cached_gltf_handles: Local<'s, HashSet<Handle<Gltf>>>,
     time: Res<'w, Time>,
 }
 
@@ -1347,6 +1360,7 @@ struct PlayParams<'w, 's> {
 /// through the collectible manager. `Err(Loading)` until everything is in, `Err(Failed)` if it
 /// never will be.
 fn resolve_playback<'a>(
+    scene_clip: &mut scene_clips::SceneClipLoad,
     playback: &mut EmotePlayback,
     bodyshape: &str,
     emote_loader: &'a mut CollectibleManager<Emote>,
@@ -1357,7 +1371,6 @@ fn resolve_playback<'a>(
         ipfas,
         #[cfg(feature = "explorer")]
         preloaded_gltfs,
-        cached_gltf_handles,
         anim_clips,
         ..
     } = params;
@@ -1388,35 +1401,17 @@ fn resolve_playback<'a>(
         };
 
         if emote_loader.get_representation(urn, bodyshape).is_err() {
-            // play the scene's preloaded copy (`AssetLoad`) if it has one. Otherwise load the
-            // gltf through the scene's modifier context so b64 hashes (local preview /
-            // portable) resolve to the scene's origin rather than the realm content URL.
-            // A by-hash load started before the preload showed up is dropped.
             #[cfg(feature = "explorer")]
-            let preloaded = preloaded_gltfs
-                .iter()
-                .find(|p| p.scene_hash == scene_hash && p.content_hash == hash)
-                .map(|p| p.handle.clone());
+            let preloaded = scene_clips::find_preload(preloaded_gltfs.iter(), &scene_hash, &hash);
             #[cfg(not(feature = "explorer"))]
             let preloaded: Option<Handle<Gltf>> = None;
-            let handle = match preloaded {
-                Some(preloaded) => {
-                    let by_hash =
-                        IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
-                    cached_gltf_handles.retain(|h| h.path() != Some(&by_hash));
-                    preloaded
-                }
-                None => ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash),
-            };
-            let gltf = match gltfs.get_mut(handle.id()) {
-                Some(gltf) => {
-                    cached_gltf_handles.remove(&handle);
-                    gltf
-                }
-                None => {
-                    cached_gltf_handles.insert(handle);
-                    return Err(Hold::Loading);
-                }
+            let now = bevy::platform::time::Instant::now();
+            // The scene's modifier resolves b64 preview paths against their own origin.
+            let handle = scene_clip.request(playback, now, preloaded, || {
+                ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash)
+            });
+            let Some(gltf) = gltfs.get_mut(handle.id()) else {
+                return Err(scene_clip.unavailable(ipfas.load_state(handle.id()), now));
             };
 
             // fix up the gltf if possible/required
@@ -1429,6 +1424,7 @@ fn resolve_playback<'a>(
                 gltf.named_animations.insert("_Avatar".into(), anim.clone());
             }
 
+            *scene_clip = Default::default();
             // add repr
             emote_loader.add_builtin(
                 urn.clone(),
@@ -1485,7 +1481,7 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
-/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// Marks an emote prop's wrapper. `find_bones` skips it, since an emote GLB carries its own copy
 /// of the avatar's armature.
 #[derive(Component)]
 pub(crate) struct EmoteProp;
@@ -1550,7 +1546,7 @@ fn ensure_prop(
             .scene_spawner
             .iter_instance_entities(instance)
             .filter_map(|ent| params.prop_meshes.get(ent).ok())
-            .all(|(_, material)| {
+            .all(|(_, material, _)| {
                 material.is_none_or(|material| params.std_materials.contains(material))
             });
         if !materials_loaded {
@@ -1623,10 +1619,15 @@ fn show_prop(
     // prop would break the batch
     for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
         // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-        if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
-            upload_cpu_mesh(&mut params.meshes, mesh);
+        if let Ok((mesh, material, skinned)) = params.prop_meshes.get(spawned_ent) {
+            let mesh_id = mesh.id();
+            upload_cpu_mesh(&mut params.meshes, mesh_id);
             let base = material.and_then(|material| params.std_materials.get(material));
             let mut mesh = commands.entity(spawned_ent);
+            // skinning draws a prop off its vertices' rest box, which alone would cull it
+            if skinned && crate::generate_joint_bounds(&mut params.meshes, mesh_id) {
+                mesh.try_insert(DynamicSkinnedMeshBounds);
+            }
             if let (Some(material), Some(base)) = (material, base) {
                 let scene_material = params.prop_materials.get_or_add(
                     PropMatKey::new(material.id(), bounds.clone(), oob),
@@ -1938,13 +1939,14 @@ fn play_slot(
     bodyshape: &str,
     render: &AvatarRenderDefinition,
     playback: &mut EmotePlayback,
+    scene_clip: &mut scene_clips::SceneClipLoad,
     mut slot: Slot,
     speed: f32,
     seek: &mut Option<f32>,
     default_mark: Option<f32>,
 ) -> Result<Played, Hold> {
     let (emote, clip, clip_duration) =
-        resolve_playback(playback, bodyshape, emote_loader, gltfs, params)?;
+        resolve_playback(scene_clip, playback, bodyshape, emote_loader, gltfs, params)?;
 
     // extract props and prop anim
     let (prop_fresh, prop_player_and_clip) = match ensure_prop(
@@ -2168,6 +2170,7 @@ fn play_current_emote(
     mut q: Query<(
         Entity,
         &mut ActiveEmote,
+        &mut scene_clips::SceneClipLoad,
         &AvatarAnimPlayer,
         &Children,
         Option<&PrimaryUser>,
@@ -2194,9 +2197,17 @@ fn play_current_emote(
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
-    for (entity, mut active_emote, target_entity, children, maybe_primary, mut control) in
-        q.iter_mut()
+    for (
+        entity,
+        mut active_emote,
+        mut scene_clip,
+        target_entity,
+        children,
+        maybe_primary,
+        mut control,
+    ) in q.iter_mut()
     {
+        scene_clip.retain_request(Some(&active_emote.playback));
         debug!("emote {}", active_emote.urn);
         let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
             warn!("no definition");
@@ -2233,11 +2244,7 @@ fn play_current_emote(
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
         }
-        let speed = if control.as_ref().is_some_and(|control| control.paused) {
-            0.0
-        } else {
-            active_emote.speed
-        };
+        let paused = control.as_ref().is_some_and(|control| control.paused);
 
         // Play. On permanent failure, if a fallback is present (populated by `animate` for
         // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
@@ -2256,10 +2263,11 @@ fn play_current_emote(
                 bodyshape,
                 render,
                 &mut active_emote.playback,
+                &mut scene_clip,
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
                 },
-                speed,
+                if paused { 0.0 } else { active_emote.speed },
                 &mut active_emote.pending_seek,
                 active_emote.initial_audio_mark,
             ) {
@@ -2320,6 +2328,7 @@ fn play_current_emote(
                     bodyshape,
                     render,
                     &mut fb.playback,
+                    &mut scene_clip,
                     Slot::FullBody {
                         transition_seconds: fb.transition_seconds,
                     },
@@ -2431,6 +2440,7 @@ fn play_masked_emote(
 
     for (entity, mut masked, target_entity, children) in q.iter_mut() {
         let MaskedEmote {
+            scene_clip,
             request,
             clips,
             playing,
@@ -2441,6 +2451,7 @@ fn play_masked_emote(
         let rendered = request
             .as_mut()
             .filter(|request| request.active && !request.finished);
+        scene_clip.retain_request(rendered.as_ref().map(|request| &request.playback));
         if let Some(extras) = prev_spawned_extras.remove(&entity) {
             if rendered
                 .as_ref()
@@ -2475,6 +2486,7 @@ fn play_masked_emote(
                 &definition.render.body_shape,
                 &definition.render,
                 &mut request.playback,
+                scene_clip,
                 Slot::UpperBody {
                     clips: &mut *clips,
                     playing: &mut *playing,
@@ -2584,12 +2596,18 @@ fn emote_console_command(
 // the same list across frames doesn't re-fire sounds — a new play is triggered
 // only when the list transitions to a different value (including the scene clearing
 // and re-asserting it on a later frame). Emitters are `OneShotAudio`, so the audio
-// backend despawns them once they finish.
-fn play_scene_driven_sounds(
+// backend despawns them once they finish. A clip the scene's `AssetLoad` holds
+// (`PreloadedAudio`) plays from there; any other clip is loaded for the play and held
+// only by its emitter, so a clip that loads goes when its sound ends and the next play
+// loads it again. A clip whose load fails does not play then: the audio backend keeps
+// retrying its emitter, which holds the clip and plays it late if a later load of the
+// clip succeeds.
+pub fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
     ipfas: IpfsAssetServer,
     mut last_sounds: Local<HashMap<Entity, Vec<String>>>,
+    #[cfg(feature = "explorer")] preloaded_audio: Query<&PreloadedAudio>,
 ) {
     let mut seen: HashSet<Entity> = HashSet::default();
     for (entity, scene_anim) in avatars.iter() {
@@ -2603,19 +2621,24 @@ fn play_scene_driven_sounds(
             continue;
         }
         for content_hash in &active.sounds {
-            let handle = ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
-                &active.scene_hash,
-                content_hash,
-            );
+            #[cfg(feature = "explorer")]
+            let preloaded = preloaded_audio
+                .iter()
+                .find(|p| p.scene_hash == active.scene_hash && &p.content_hash == content_hash)
+                .map(|p| p.handle.clone());
+            #[cfg(not(feature = "explorer"))]
+            let preloaded = None;
+            let handle = preloaded.unwrap_or_else(|| {
+                ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
+                    &active.scene_hash,
+                    content_hash,
+                )
+            });
             let audio_entity = commands
                 .spawn((
                     Transform::default(),
                     Visibility::default(),
-                    AudioEmitter {
-                        handle,
-                        ty: AudioType::Avatar,
-                        ..Default::default()
-                    },
+                    movement_sound_emitter(handle),
                     OneShotAudio,
                 ))
                 .id();
@@ -2627,6 +2650,47 @@ fn play_scene_driven_sounds(
     }
     // Drop tracked state for avatars that no longer have the component.
     last_sounds.retain(|e, _| seen.contains(e));
+}
+
+/// The volume of a scene-driven movement sound, meant for steps, jumps and landings.
+/// `MovementAnimation.sounds` carries no volume, so every movement sound takes it, the glider's
+/// opening and closing too.
+const MOVEMENT_SOUND_VOLUME: f32 = 0.4;
+
+/// A scene-driven movement sound on the avatar bus, at the movement volume and fading with
+/// distance on the avatar's movement curve ([`Rolloff::InverseDistance`]).
+fn movement_sound_emitter(handle: Handle<bevy_kira_audio::AudioSource>) -> AudioEmitter {
+    AudioEmitter {
+        handle,
+        ty: AudioType::Avatar,
+        volume: MOVEMENT_SOUND_VOLUME,
+        rolloff: Rolloff::InverseDistance,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod movement_sound_tests {
+    use super::*;
+    use common::structs::AudioSettings;
+
+    /// A step plays at 0.4 times the Avatar slider: 0.4 at the default settings, 0.2 with the
+    /// slider at 50.
+    #[test]
+    fn a_movement_sound_plays_at_0_4_times_the_avatar_slider() {
+        let emitter = movement_sound_emitter(Handle::default());
+        for (avatar, expected) in [(100, 0.4), (50, 0.2)] {
+            let settings = AudioSettings {
+                avatar,
+                ..Default::default()
+            };
+            let volume = emitter.source_volume(&settings, false);
+            assert!(
+                (volume - expected).abs() < 1e-6,
+                "avatar slider {avatar}: volume {volume}, expected {expected}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2817,6 +2881,207 @@ mod stop_tests {
         assert!(ends_with_stop(&one_shot(
             comms::PULSE_MAX_EMOTE_DURATION_MS + 1
         )));
+    }
+}
+
+#[cfg(all(test, feature = "explorer"))]
+mod scene_sound_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bevy::asset::{
+        io::memory::{Dir, MemoryAssetReader},
+        LoadState,
+    };
+    use bevy::platform::time::Instant;
+    use common::structs::SceneDrivenAnimationRequest;
+    use ipfs::{IpfsIo, IpfsResource};
+
+    use super::*;
+
+    type Clip = AssetId<bevy_kira_audio::AudioSource>;
+
+    const SCENE: &str = "bafymovementscene";
+    const STEP: &str = "bafystep";
+
+    /// Bounds a wait for a load against the in-memory reader, which settles within a few frames;
+    /// generous so a slow runner does not fail the test.
+    const LOAD_SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+    fn app_playing_scene_sounds() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy_kira_audio::AudioSource>()
+            .insert_resource(IpfsResource {
+                inner: Arc::new(IpfsIo::new(
+                    false,
+                    Box::new(MemoryAssetReader {
+                        root: Dir::default(),
+                    }),
+                    None,
+                    Default::default(),
+                    1,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                )),
+            })
+            .add_systems(Update, play_scene_driven_sounds);
+        app
+    }
+
+    /// The scene's `AssetLoad` holds the step sound: the entity of that hold and its clip.
+    fn preload_step(app: &mut App) -> (Entity, Clip) {
+        let handle = app
+            .world()
+            .resource::<Assets<bevy_kira_audio::AudioSource>>()
+            .reserve_handle();
+        let clip = handle.id();
+        let preloaded = app
+            .world_mut()
+            .spawn(PreloadedAudio {
+                scene_hash: SCENE.to_owned(),
+                content_hash: STEP.to_owned(),
+                handle,
+            })
+            .id();
+        (preloaded, clip)
+    }
+
+    /// The avatar's scene animation lists `sounds` this frame.
+    fn list_sounds(app: &mut App, avatar: Entity, sounds: &[&str]) {
+        app.world_mut().entity_mut(avatar).insert(SceneDrivenAnim {
+            active: Some(SceneDrivenAnimationRequest {
+                scene_hash: SCENE.to_owned(),
+                sounds: sounds.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            }),
+        });
+        app.update();
+    }
+
+    /// The avatar plays the step: the clip of the one emitter playing it.
+    fn play_step(app: &mut App, avatar: Entity) -> Clip {
+        list_sounds(app, avatar, &[]);
+        list_sounds(app, avatar, &[STEP]);
+        let [(_, clip)] = emitters(app)[..] else {
+            panic!("one emitter plays the step");
+        };
+        clip
+    }
+
+    /// The one-shot emitters playing, by entity and clip.
+    fn emitters(app: &mut App) -> Vec<(Entity, Clip)> {
+        let mut query = app.world_mut().query::<(Entity, &AudioEmitter)>();
+        query
+            .iter(app.world())
+            .map(|(entity, emitter)| (entity, emitter.handle.id()))
+            .collect()
+    }
+
+    fn load_state(app: &App, clip: Clip) -> Option<LoadState> {
+        app.world().resource::<AssetServer>().get_load_state(clip)
+    }
+
+    /// The step's clip is still loaded (or loading) under the path a play loads it by.
+    fn step_held(app: &App) -> bool {
+        app.world()
+            .resource::<AssetServer>()
+            .get_handle::<bevy_kira_audio::AudioSource>(IpfsAssetServer::scene_content_hash_path::<
+                bevy_kira_audio::AudioSource,
+            >(SCENE, STEP))
+            .is_some()
+    }
+
+    /// The sounds playing end: the test despawns their one-shot emitters, as the audio backend
+    /// does once a loaded clip ends. Each clip's load settles first (a play's load fails here:
+    /// the test serves no files), so no load task holds it.
+    fn end_sounds(app: &mut App) {
+        let deadline = Instant::now() + LOAD_SETTLE_DEADLINE;
+        while emitters(app).iter().any(|(_, clip)| {
+            matches!(
+                load_state(app, *clip),
+                Some(LoadState::NotLoaded | LoadState::Loading)
+            )
+        }) {
+            assert!(Instant::now() < deadline, "the clip's load never settled");
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        }
+        for (emitter, _) in emitters(app) {
+            app.world_mut().entity_mut(emitter).despawn();
+        }
+        app.update();
+    }
+
+    #[test]
+    fn a_second_play_of_a_preloaded_movement_sound_reuses_the_preloaded_clip() {
+        let mut app = app_playing_scene_sounds();
+        let (_, preloaded) = preload_step(&mut app);
+        let avatar = app.world_mut().spawn_empty().id();
+        // another avatar playing the same scene, as a remote player's does
+        let other = app.world_mut().spawn_empty().id();
+
+        assert_eq!(play_step(&mut app, avatar), preloaded);
+        end_sounds(&mut app);
+        assert_eq!(
+            play_step(&mut app, other),
+            preloaded,
+            "the second step plays the preloaded clip"
+        );
+        assert!(!step_held(&app), "no play loads the step by itself");
+    }
+
+    #[test]
+    fn a_movement_sound_the_scene_did_not_preload_goes_when_it_ends() {
+        let mut app = app_playing_scene_sounds();
+        let remote = app.world_mut().spawn_empty().id();
+
+        play_step(&mut app, remote);
+        assert!(step_held(&app), "the playing step's clip is loaded");
+        end_sounds(&mut app);
+        // the remote avatar keeps playing the scene's animation
+        list_sounds(&mut app, remote, &[]);
+        assert!(
+            !step_held(&app),
+            "a sound named over the network is held only by its emitter"
+        );
+    }
+
+    #[test]
+    fn a_movement_sound_whose_load_failed_loads_again_on_its_next_play() {
+        let mut app = app_playing_scene_sounds();
+        let avatar = app.world_mut().spawn_empty().id();
+
+        let first = play_step(&mut app, avatar);
+        end_sounds(&mut app);
+        assert!(
+            matches!(load_state(&app, first), None | Some(LoadState::Failed(_))),
+            "the first play's load failed"
+        );
+        let second = play_step(&mut app, avatar);
+        let state = load_state(&app, second);
+        assert!(
+            matches!(state, Some(LoadState::Loading)),
+            "the next play loads the clip again: {state:?}"
+        );
+    }
+
+    #[test]
+    fn a_movement_sound_whose_preload_failed_loads_on_its_next_play() {
+        let mut app = app_playing_scene_sounds();
+        let (preload, preloaded) = preload_step(&mut app);
+        let avatar = app.world_mut().spawn_empty().id();
+
+        assert_eq!(play_step(&mut app, avatar), preloaded);
+        end_sounds(&mut app);
+        // the preload failed: its `AssetLoad` drops the `PreloadedAudio`
+        app.world_mut().entity_mut(preload).despawn();
+        let second = play_step(&mut app, avatar);
+        assert_ne!(second, preloaded, "the failed preload's clip is not played");
+        let state = load_state(&app, second);
+        assert!(
+            matches!(state, Some(LoadState::Loading)),
+            "the next play loads the clip: {state:?}"
+        );
     }
 }
 
@@ -3243,6 +3508,96 @@ mod prop_tests {
         // the glb's rule for scene models: an unlit material casts no shadow
         assert!(prop_material(&app, unlit).base.unlit);
         assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn a_skinned_prop_mesh_is_culled_by_its_joints() {
+        use bevy::{
+            ecs::system::RunSystemOnce,
+            render::mesh::{
+                skinning::{entity_aabb_from_skinned_mesh_bounds, SkinnedMeshInverseBindposes},
+                VertexAttributeValues,
+            },
+        };
+
+        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
+        app.register_type::<SkinnedMesh>()
+            .init_asset::<SkinnedMeshInverseBindposes>();
+        let world = app.world_mut();
+        // transforms propagate to the prop only under an avatar that has one
+        let avatar = world
+            .query_filtered::<Entity, With<AvatarAnimPlayer>>()
+            .single(world)
+            .expect("the fixture has one avatar");
+        world.entity_mut(avatar).insert(Transform::default());
+        for (_, mesh) in world.resource_mut::<Assets<Mesh>>().iter_mut() {
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            );
+            mesh.insert_attribute(
+                Mesh::ATTRIBUTE_JOINT_INDEX,
+                VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+            );
+            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+        }
+        let inverse_bindposes = world
+            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
+            .add(vec![Mat4::IDENTITY]);
+        for (_, scene) in world.resource_mut::<Assets<Scene>>().iter_mut() {
+            let scene = &mut scene.world;
+            let mut names = scene.query::<(Entity, &Name)>();
+            let find = |scene: &World, names: &mut QueryState<(Entity, &Name)>, name: &str| {
+                names
+                    .iter(scene)
+                    .find(|(_, n)| n.as_str() == name)
+                    .map(|(entity, _)| entity)
+                    .expect("the fixture names it")
+            };
+            let armature = find(scene, &mut names, "Armature");
+            let glider = find(scene, &mut names, "Glider");
+            let joint = scene
+                .spawn((Name::new("Joint"), Transform::default(), ChildOf(armature)))
+                .id();
+            scene.entity_mut(glider).insert(SkinnedMesh {
+                inverse_bindposes: inverse_bindposes.clone(),
+                joints: vec![joint],
+            });
+        }
+        app.update();
+        app.update();
+
+        let (skinned, unskinned) = (named(&mut app, "Glider"), named(&mut app, "Trim"));
+        let joint = named(&mut app, "Joint");
+        let world = app.world_mut();
+        assert!(world.get::<DynamicSkinnedMeshBounds>(skinned).is_some());
+        assert!(world.get::<DynamicSkinnedMeshBounds>(unskinned).is_none());
+
+        world
+            .entity_mut(joint)
+            .insert(Transform::from_xyz(0.0, 5.0, 0.0));
+        app.update();
+        let aabb = app
+            .world_mut()
+            .run_system_once(
+                move |meshes: Query<(&Mesh3d, &SkinnedMesh, &GlobalTransform)>,
+                      joints: Query<&GlobalTransform>,
+                      mesh_assets: Res<Assets<Mesh>>,
+                      inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>| {
+                    let (mesh, skin, transform) = meshes.get(skinned).unwrap();
+                    entity_aabb_from_skinned_mesh_bounds(
+                        &joints,
+                        mesh_assets.get(mesh).unwrap(),
+                        skin,
+                        inverse_bindposes.get(&skin.inverse_bindposes).unwrap(),
+                        Some(transform),
+                    )
+                    .unwrap()
+                },
+            )
+            .unwrap();
+        assert!(Vec3::from(aabb.min).abs_diff_eq(Vec3::new(0.0, 5.0, 0.0), 1e-4));
+        assert!(Vec3::from(aabb.max).abs_diff_eq(Vec3::new(1.0, 6.0, 0.0), 1e-4));
     }
 
     #[test]

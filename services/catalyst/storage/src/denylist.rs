@@ -23,8 +23,9 @@ use std::time::Duration;
 /// list (`content.denylist`, `content::denylist`: [`Self::set_operator`] at boot and
 /// on every reload pass and after a console edit). A third part holds the remote lists
 /// (`DENYLIST_URLS`, Decentraland's moderation list on a mirror:
-/// `content::denylist::reload_remote`), one set per URL, replaced by each
-/// successful fetch of that URL and never written to the table. A local
+/// `content::denylist`), one set per URL, replaced by each successful fetch
+/// of that URL or load of its stored list (`content.denylist_remote`) and
+/// never written to the operator's table. A local
 /// deploy naming a listed id is refused (`content::denylist::refusal`).
 #[derive(Default)]
 pub struct Denylist {

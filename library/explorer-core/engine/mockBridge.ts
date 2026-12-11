@@ -37,6 +37,7 @@ import {
   type Wearable
 } from './protocol'
 import { applyProfileEdit } from './profileEdit'
+import { LOBBY_STAGE_PRESETS } from './lobbyStage'
 import { mentionName } from './mention'
 import { CHAT_REACTIONS_SETTING } from '../features/chat/reactions'
 import { mockEventList, mockEventPlaces, setMockReminder } from './mockEvents'
@@ -87,21 +88,21 @@ const tier = (badge: string, name: string, steps: string, unlockedAt?: number): 
   image: badgeImg(`${badge}-${name}`),
   unlockedAt
 })
-// The reference client's badge list, in its order: grouped by category, the unlocked one first.
-// `category` is mock-only: the passport groups by it when a badge carries one.
-type MockBadge = Badge & { category: string }
-const lockedBadge = (category: string, id: string, name: string, description: string): MockBadge => ({ id, name, description, image: badgeImg(id), locked: true, category })
-function mockBadges(): MockBadge[] {
+// The reference client's badge list, in its order: grouped by category, the unlocked ones first.
+const lockedBadge = (category: string, id: string, name: string, description: string): Badge => ({ id, name, description, image: badgeImg(id), locked: true, category })
+function mockBadges(): Badge[] {
   return [
     { id: 'dclcitizen', name: 'Decentraland Citizen', description: 'Landed in Decentraland', image: badgeImg('citizen'), unlockedAt: Date.UTC(2026, 9, 4, 14, 16), category: 'Explorer' },
     {
       id: 'traveler',
       name: 'Traveler',
       description: 'Genesis City scenes explored',
-      image: badgeImg('traveler-Starter'),
-      locked: true,
-      progress: { done: 0, target: 1 },
-      tiers: [tier('traveler', 'Starter', '1'), tier('traveler', 'Bronze', '50'), tier('traveler', 'Silver', '250'), tier('traveler', 'Gold', '1,000'), tier('traveler', 'Platinum', '2,500'), tier('traveler', 'Diamond', '10,000')],
+      image: badgeImg('traveler-Bronze'),
+      // two tiers reached and on the way to the third: the card is named with its tier and shows NEXT TIER
+      tier: 'Bronze',
+      unlockedAt: Date.UTC(2026, 10, 2, 9, 30),
+      progress: { done: 96, target: 250 },
+      tiers: [tier('traveler', 'Starter', '1', Date.UTC(2026, 9, 5, 18, 0)), tier('traveler', 'Bronze', '50', Date.UTC(2026, 10, 2, 9, 30)), tier('traveler', 'Silver', '250'), tier('traveler', 'Gold', '1,000'), tier('traveler', 'Platinum', '2,500'), tier('traveler', 'Diamond', '10,000')],
       category: 'Explorer'
     },
     { id: 'moves_master', name: 'Moves Master', description: 'Emotes played', image: badgeImg('moves-Starter'), locked: true, progress: { done: 0, target: 100 }, tiers: [tier('moves', 'Starter', '100'), tier('moves', 'Bronze', '500'), tier('moves', 'Silver', '1,000')], category: 'Explorer' },
@@ -222,6 +223,8 @@ const mockSections: Record<CommunityMemberSection, Map<string, CommunityRequestM
 }
 const mockSection = (section: CommunityMemberSection, id: string): CommunityRequestMember[] => mockSections[section].get(id) ?? []
 
+// The communities whose notifications the mock user turned off.
+const mockOptedOut = new Set<string>()
 const mockCommunities: Community[] = [
   { id: 'c1', name: 'Decentraland Foundation', description: 'The official Decentraland Foundation community. Stay up to date with events, releases and everything happening across the metaverse.', thumbnail: 'https://picsum.photos/seed/dcl/540/360', membersCount: 1242, role: 'member', ownerName: 'DCLOfficial', privacy: 'public' },
   { id: 'c2', name: 'Chiri Storytelling', description: "This space brings to life Chiri's adventures. Gathering cozy Social Gamers, Creators, Digi Fashion lovers, Virtual Citizens & more!", thumbnail: '', membersCount: 374, role: 'none', ownerName: 'Chiri', privacy: 'private' },
@@ -405,7 +408,7 @@ const level = (name: string, category: string, value: number, max = 100, min = 0
 const ON_OFF = ['Off', 'On']
 // Stateful so the mock's controls actually move when changed (setSetting → re-emit). The rows, their
 // names, order and values are the reference client's settings pages (Graphics, Sounds, Controls,
-// Chat); 'Master Volume' and 'Voice Volume' keep the engine's names, which the rail's Volume
+// Chat); the volumes keep the engine's names (`volume_settings.rs`), which the rail's Audio
 // popover and the nearby-voice panel read.
 const HEAR_NEARBY_VOICE_SETTING = 'Hear Nearby Voice'
 const hearsNearbyVoice = (): boolean => mockSettings.find((s) => s.name === HEAR_NEARBY_VOICE_SETTING)?.value !== 0
@@ -433,9 +436,9 @@ const mockSettings: Setting[] = [
   choice('Play current scene streams only', 'graphics', ON_OFF, 0),
   choice('Jiggle Bones', 'graphics', ON_OFF, 1),
   level('Master Volume', 'audio', 100),
-  level('In-World Music & SFX', 'audio', 100),
-  level('UI SFX', 'audio', 100),
-  level('Avatar & Emotes SFX', 'audio', 100),
+  { ...level('Scene Volume', 'audio', 100), description: 'The volume of music and sound effects played by scenes in the world.' },
+  { ...level('System Volume', 'audio', 100), description: 'The volume of interface sounds: menu buttons, chat pings and call alerts.' },
+  { ...level('Avatar Volume', 'audio', 100), description: 'The volume of avatar emotes and footsteps.' },
   { ...level('Streaming Volume', 'audio', 100), description: 'The volume of videos, audio streams and livestreams played by scenes in the world.' },
   choice(HEAR_NEARBY_VOICE_SETTING, 'audio', ON_OFF, 1),
   { ...level('Voice Volume', 'audio', 100), description: "The volume of nearby players' voices." },
@@ -506,7 +509,7 @@ const defaultBindings = (): BindingEntry[] => [
   [{ System: 'PointerDown' }, ['GamepadRight Down']],
   [{ System: 'PointerLeft' }, ['GamepadRight Left']],
   [{ System: 'PointerRight' }, ['GamepadRight Right']],
-  ...Array.from({ length: 10 }, (_, slot): BindingEntry => [{ System: `QuickEmote${slot}` }, [`Numpad${slot}`]]),
+  ...Array.from({ length: 10 }, (_, slot): BindingEntry => [{ System: `QuickEmote${slot}` }, [`Numpad${slot}`, `Digit${slot}`]]),
   [{ System: 'Places' }, ['KeyZ']],
   [{ System: 'Events' }, ['KeyX']],
   [{ System: 'Communities' }, ['KeyO']],
@@ -591,6 +594,18 @@ export function mockAlone(): boolean {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockplayers') === 'none'
 }
+/** `?mock=1&mockreel=flaky`: the service refuses to delete every fifth photo (`g0`, `g5`, ...), to
+ *  see a batch delete that partly fails. */
+export function mockReelFlaky(): boolean {
+  const q = new URLSearchParams(location.search)
+  return q.get('mock') === '1' && q.get('mockreel') === 'flaky'
+}
+/** `?mock=1&mockphotos=<n>`: how many photos the camera reel holds (230 by default, at most 1000). */
+export function mockPhotoCount(): number {
+  const q = new URLSearchParams(location.search)
+  const n = Math.floor(Number(q.get('mockphotos')))
+  return q.get('mock') === '1' && n > 0 ? Math.min(n, 1000) : 230
+}
 /** The share the held loading screen shows. */
 export const MOCK_HOLD_LOADING_PROGRESS = 62
 
@@ -644,7 +659,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   // 230 photos a day apart, so the grid pages across several month headers. dateTime is a
   // unix-seconds string, like the real compact endpoint.
   const DAY = 86_400_000
-  const mockGallery = Array.from({ length: emptyAccount ? 0 : 230 }, (_, i) => ({
+  // The reel's limit the service reports: 500, or 1000 for a reel too big for that.
+  const mockReelMax = mockPhotoCount() > 500 ? 1000 : 500
+  const mockGallery = Array.from({ length: emptyAccount ? 0 : mockPhotoCount() }, (_, i) => ({
     id: `g${i}`,
     url: `https://picsum.photos/seed/reel${i}/1200/800`,
     thumbnailUrl: `https://picsum.photos/seed/reel${i}/400/300`,
@@ -748,6 +765,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const reply = (msg: SceneToPage): void => {
     ch.postMessage({ to: 'page', msg } satisfies Envelope)
   }
+  // No feature flags in mock mode: every look is on offer.
+  const tellLobbyStagePresets = (): void => reply({ kind: 'lobbyStagePresets', ids: LOBBY_STAGE_PRESETS.map((p) => p.id) })
 
   let mockBeforePreview: Set<string> | null = null
   // A saved outfit's work takes a moment, as the scene's does, so the slot's busy state shows.
@@ -1178,6 +1197,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'hello') {
       reply({ kind: 'bridgeReady' })
       if (playerSpawned) reply({ kind: 'event', name: 'playerReady' })
+      // here too: a session that opens on a destination never reports the lobby's region
+      tellLobbyStagePresets()
       return
     }
 
@@ -1214,7 +1235,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
 
     if (msg.kind === 'watchSkyTime') {
-      // ?mocksky=1 → a scene holds the time of day at 22:00, so the Skybox menu shows locked.
+      // ?mocksky=1 → a scene holds the time of day at 22:00, so the Night/Day controls show locked.
       const held = new URLSearchParams(location.search).get('mocksky') === '1'
       if (msg.on) reply({ kind: 'skyTime', state: held ? { hours: 22, locked: true, speed: 12, followsClock: false } : { hours: 10, locked: false, speed: 12, followsClock: true } })
       return
@@ -1329,17 +1350,17 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getBindings') {
-      reply({ kind: 'bindings', bindings: mockBindings })
+      reply({ kind: 'bindings', bindings: mockBindings, defaults: defaultBindings() })
       return
     }
     if (msg.kind === 'setBindings') {
       mockBindings = msg.bindings
-      reply({ kind: 'bindings', bindings: mockBindings })
+      reply({ kind: 'bindings', bindings: mockBindings, defaults: defaultBindings() })
       return
     }
     if (msg.kind === 'resetBindings') {
       mockBindings = defaultBindings()
-      reply({ kind: 'bindings', bindings: mockBindings })
+      reply({ kind: 'bindings', bindings: mockBindings, defaults: defaultBindings() })
       return
     }
     if (msg.kind === 'captureInput') {
@@ -1513,6 +1534,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'engineViewport') {
       // No engine in mock mode — nothing to render into the cutout.
       if (msg.region === 'avatarPreview' && msg.rect != null) reply({ kind: 'avatarPreviewReady' })
+      if (msg.region === 'lobby' && msg.rect != null) tellLobbyStagePresets()
       return
     }
     if (msg.kind === 'passportPreview') {
@@ -1881,6 +1903,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'communityPostLiked', id: msg.id, postId: msg.postId, liked: msg.like, ok: post != null }), 200)
       return
     }
+    if (msg.kind === 'getCommunityNotifications') {
+      reply({ kind: 'communityNotifications', id: msg.id, subscribed: !mockOptedOut.has(msg.id) })
+      return
+    }
+    if (msg.kind === 'setCommunityNotifications') {
+      if (msg.subscribed) mockOptedOut.delete(msg.id)
+      else mockOptedOut.add(msg.id)
+      setTimeout(() => reply({ kind: 'communityNotifications', id: msg.id, subscribed: msg.subscribed }), 200)
+      return
+    }
     if (msg.kind === 'getCommunityDetail') {
       const addr = memberAddr
       const day = 24 * 60 * 60 * 1000
@@ -1985,7 +2017,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getGallery') {
       const page = mockGallery.slice(msg.offset, msg.offset + msg.limit)
-      setTimeout(() => reply({ kind: 'gallery', requestId: msg.requestId, ok: true, photos: page, received: page.length, current: mockGallery.length, max: 500 }), o.latency)
+      setTimeout(() => reply({ kind: 'gallery', requestId: msg.requestId, ok: true, photos: page, received: page.length, current: mockGallery.length, max: mockReelMax }), o.latency)
       return
     }
     if (msg.kind === 'getGalleryPhoto') {
@@ -2024,11 +2056,11 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'galleryWearables', requestId: msg.requestId, ok: true, wearables }), o.latency)
       return
     }
-    if (msg.kind === 'quit') return
     if (msg.kind === 'deleteGalleryPhoto') {
       const i = mockGallery.findIndex((p) => p.id === msg.id)
-      if (i >= 0) mockGallery.splice(i, 1)
-      reply({ kind: 'galleryWrite', requestId: msg.requestId, ok: i >= 0, current: mockGallery.length, max: 500 })
+      const refused = mockReelFlaky() && Number(/^g(\d+)$/.exec(msg.id)?.[1]) % 5 === 0
+      if (i >= 0 && !refused) mockGallery.splice(i, 1)
+      reply({ kind: 'galleryWrite', requestId: msg.requestId, ok: i >= 0 && !refused, current: mockGallery.length, max: mockReelMax })
       return
     }
     if (msg.kind === 'setGalleryPhotoPublic') {

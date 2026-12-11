@@ -83,6 +83,15 @@ describe('the Credits balance before the Shop is loaded', () => {
     expect(await ask('shop.balance')).toMatchObject({ result: { v: 1, credits: 700 } })
     expect(shop.request).not.toHaveBeenCalled()
   })
+
+  // Last here: it loads the Shop's code.
+  it('loads the Shop’s code for the header’s ask, which wants the MANA too', async () => {
+    session.login = {}
+    shop.request.mockResolvedValue({ v: 1, credits: 700, mana: '1' })
+    expect(await ask('shop.balance', { mana: true })).toMatchObject({ result: { v: 1, credits: 700, mana: '1' } })
+    expect(shop.request).toHaveBeenCalledWith('shop.balance', { mana: true })
+    expect(light.readShellBalance).not.toHaveBeenCalled()
+  })
 })
 
 describe('the shell’s answers to the app', () => {
@@ -143,6 +152,35 @@ describe('the question before the page goes', () => {
   it('takes the word of the app’s frame only', () => {
     window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:session', live: true }, origin: location.origin, source: window }))
     expect(asks()).toBe(false)
+  })
+
+  it('comes while the app says a bound Ctrl or Cmd is held, when Ctrl+W would close the tab, and not after', () => {
+    const modifier = (held: boolean): void => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held }, origin: location.origin, source: app }))
+    }
+    modifier(true)
+    expect(asks()).toBe(true)
+    modifier(false)
+    expect(asks()).toBe(false)
+  })
+
+  it('does not come after the app reloads with the hold it said on: the keyup went unheard', () => {
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: true }, origin: location.origin, source: app }))
+    expect(asks()).toBe(true)
+    document.querySelector('iframe')?.dispatchEvent(new Event('load'))
+    expect(asks()).toBe(false)
+  })
+
+  it('tells the app as it asks after a question the held Ctrl armed, and not after a session’s', () => {
+    const posted = vi.spyOn(app, 'postMessage').mockImplementation(() => {})
+    const told = (): unknown[] => posted.mock.calls.filter(([m]) => (m as { type?: string }).type === 'bevy-shell:browser-chord')
+    sessionLive(true)
+    expect(asks()).toBe(true)
+    expect(told()).toEqual([])
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: true }, origin: location.origin, source: app }))
+    expect(asks()).toBe(true)
+    expect(told()).toEqual([[{ type: 'bevy-shell:browser-chord' }, location.origin]])
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'bevy-shell:modifier', held: false }, origin: location.origin, source: app }))
   })
 
   it('does not come on the page’s own exit, and comes again when Back shows the page as it was left', () => {

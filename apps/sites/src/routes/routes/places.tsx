@@ -53,6 +53,7 @@ import type { Route } from "./+types/places";
 
 const STORY: StoryId = "misc/browse-places";
 const SEARCH_DEBOUNCE_MS = 300;
+const MAX_SEARCH_SUGGESTIONS = 5;
 /** Placeholder cards while a section loads: one row on the widest grid. */
 const SKELETONS = 4;
 
@@ -77,6 +78,7 @@ const BAND_LABELS: ExploreBandLabels = {
   sectionsGroup: "Places sections",
   search: "Search places",
   searchPlaceholder: "Search places",
+  clearSearch: "Clear search",
   category: "Category",
   filters: "Filters",
   closeFilters: "Close",
@@ -303,6 +305,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   // Search types into the field at once and reaches the URL (and the feed) once typing pauses.
   const [searchInput, setSearchInput] = useState(rawSearch);
+  const searchResultsReady = view.search && view.search === effectiveSearch(searchInput) && !held;
+
   const lastPushed = useRef(rawSearch);
   useEffect(() => {
     // Back and forward bring another search: the field follows the URL.
@@ -410,6 +414,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
             switched.current = true;
             setParam("tab", section === "all" ? null : section);
           }}
+          suggestions={{ places: searchResultsReady ? sectionCards.slice(0, MAX_SEARCH_SUGGESTIONS) : [], onOpen: onOpenLive }}
           search={searchInput}
           onSearch={setSearchInput}
           category={view.category}
