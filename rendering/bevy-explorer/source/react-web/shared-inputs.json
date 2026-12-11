@@ -2139,10 +2139,6 @@
           "kind": "regular"
         },
         {
-          "name": "outfit-outline.webp",
-          "kind": "regular"
-        },
-        {
           "name": "outfits-name-banner.webp",
           "kind": "regular"
         },
@@ -10137,6 +10133,10 @@
           "kind": "directory"
         },
         {
+          "name": "ItemCategoryTag",
+          "kind": "directory"
+        },
+        {
           "name": "ItemLabel",
           "kind": "directory"
         },
@@ -10314,6 +10314,10 @@
         },
         {
           "name": "Slider",
+          "kind": "directory"
+        },
+        {
+          "name": "Slot",
           "kind": "directory"
         },
         {
@@ -10811,6 +10815,10 @@
     {
       "path": "library/ui/components/Chip",
       "entries": [
+        {
+          "name": "Chip.figma.ts",
+          "kind": "regular"
+        },
         {
           "name": "Chip.module.css",
           "kind": "regular"
@@ -11449,6 +11457,27 @@
         },
         {
           "name": "InputWebCreatorTools.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ItemCategoryTag",
+      "entries": [
+        {
+          "name": "ItemCategoryTag.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ItemCategoryTag.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ItemCategoryTag.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ItemCategoryTag.tsx",
           "kind": "regular"
         }
       ]
@@ -12415,6 +12444,23 @@
       ]
     },
     {
+      "path": "library/ui/components/Slot",
+      "entries": [
+        {
+          "name": "Slot.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Slot.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Slot.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
       "path": "library/ui/components/SpecialNotification",
       "entries": [
         {
@@ -12773,6 +12819,10 @@
     {
       "path": "library/ui/components/WearableCard",
       "entries": [
+        {
+          "name": "WearableCard.figma.ts",
+          "kind": "regular"
+        },
         {
           "name": "WearableCard.module.css",
           "kind": "regular"
@@ -16734,7 +16784,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/WearableCard.tsx",
-      "sha256": "ae909ad8a2a5d3c38ae5fbd8dee64cd72949b30c4d1b4d2140158610c8b8eeab"
+      "sha256": "16586796068087e4c0c09d7b3e04d92d63e17a44f527d5344aa340a45d567788"
     },
     {
       "path": "library/ui/apps/hud/design/icons.tsx",
@@ -16762,11 +16812,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "8083305fb44a4279fcc336d3206de02a61b07f8f59594b88e236f56ecd700ae4"
+      "sha256": "6a60956580cdee46f0aef3e30b5c9a7933b8917d9c10274d307946a9ae09402f"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "b7bc255e19bc96c2ba354f9380c86bb0549e6334f566b2371dd8d349d1ab15ba"
+      "sha256": "c673cd821a2969a114a65028f57da348bedec16dc8ec34fa1e1ba5ee69dc93cf"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18386,7 +18436,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
-      "sha256": "a7c369b5d17d5046742893fd49c61e26268dfa1d622e1bf373233b82cfac3669"
+      "sha256": "6089e952c9afa6db3aabbb0db2efa49db402a8ef8474e7e56c82e4dab24838fc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -18398,7 +18448,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackEmotePreview.test.tsx",
-      "sha256": "a92c39c3b0b969273a33a4e28ca506c7d17dc6288ff86552504d25cabdf2804a"
+      "sha256": "7a62708767d6ac2156fa478a7560acb51fbe19f40c90059b508ea49c9737bc44"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackFilter.test.tsx",
@@ -18406,7 +18456,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackHides.test.tsx",
-      "sha256": "82230e3b2f449999a527911478dbe0bb3a05e0e8e52861692b3d57d6dc4eceb3"
+      "sha256": "a68bdb88ba4b2f3aa486f0edbefa69a152e2929ef65511db8469976f84808410"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackHints.test.tsx",
@@ -18442,19 +18492,19 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
-      "sha256": "f742b1bff9f28b5fad0ad16190a369b2c81655501995a53dad5bea41940798ab"
+      "sha256": "31a827bbea8f2697475e6076e745f528f56f5c86d676dee6b29b84d23fb3874e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
-      "sha256": "3980e842ce09f20ca8fe6242b711943d14d06e426a9c9626b2d84407d34124a2"
+      "sha256": "82e615e37c596ab6ea59848e86b19031b1cf65543b7737c7cc7bd1d66171ce80"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "sha256": "6e1e0c8dc1c5673b715ffac76bbee39c9070bae218374f0fd848e8773f3adff1"
+      "sha256": "d61f355a091a7143435f875b4718c373057543b96fbc82f87cd808e288194445"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
-      "sha256": "4811cfb1475306c7c73c16d9959120d1c5fb0359c57286f2f299c7c82a6ff235"
+      "sha256": "dcd025e31f4800821b840f7e4b330fae4ec8970c88974299d3c1e477c3901985"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bridgeReadiness.test.ts",
@@ -18838,7 +18888,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "62343dac776c3a1392086213eede1cd0c8c80b61b0b08a1a993bc7f45982c178"
+      "sha256": "9d4987523aa9cb6ab3abbb727424dcc30588397a13ea1f1eb115edfcfa4e499f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
@@ -21781,6 +21831,14 @@
       "sha256": "44964cfdd23f2e474cc0f2a4ce7efd24db520589984f02acd0921bf7bffd175a"
     },
     {
+      "path": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "sha256": "10d4129eb81d1fa482184d1d902aa9dab5fee647759988e941748677677cdf37"
+    },
+    {
+      "path": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "sha256": "e27ba7de11d59bddea5e6399e846291f739ec3a3d9f5be3aab6cfc520a8b8862"
+    },
+    {
       "path": "library/ui/components/ItemLabel/ItemLabel.module.css",
       "sha256": "30ae7b2cff97302047627d648d9e87c2eacb3dc60203d17e581b8d07f93afe0e"
     },
@@ -22181,6 +22239,14 @@
       "sha256": "a52efb5c9fb904688f3fe74aec3a4440fb859ea751b0e35dd6905a1905c428d8"
     },
     {
+      "path": "library/ui/components/Slot/Slot.module.css",
+      "sha256": "263e311f51eea785bdcb6a1b70a9dd4cd3d1cf06dbecdf0c96da6277f18d5eda"
+    },
+    {
+      "path": "library/ui/components/Slot/Slot.tsx",
+      "sha256": "d0c7d00ebe118c3ed7dffa111cdb8e7b611874f56b7c766ea835848efc863121"
+    },
+    {
       "path": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
       "sha256": "4e5d97347266fa4c9ad76a419117c574b4703121a2f1b8407ce2f76ed205f5ea"
     },
@@ -22326,11 +22392,11 @@
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.module.css",
-      "sha256": "70296d3a8824ac112905e126d40e6fd97e4e01e208647e0bdc1acdc44bcf9da7"
+      "sha256": "86c6a1b606a45d5f37a12a6ee994dc1f3b9e21131c364eb86ecc65303b61e2d1"
     },
     {
       "path": "library/ui/components/WearableCard/WearableCard.tsx",
-      "sha256": "7860fd1f3b5280d2bdf60452fc94bc4f8ded12894e2c5bde4d2ef6b83ebf658a"
+      "sha256": "73d46e70fba35dc4e9aec5174aa47db2b555bff3e60566bd3d1695fee76753ff"
     },
     {
       "path": "library/ui/components/WearableCard/rarity.module.css",
@@ -22474,7 +22540,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "df4e36659e97a62bd3dfcff80436bff3c6ab2d7a0087aa23d7ed48a925c24bba"
+      "sha256": "147590897a0009bc61b6b3814aca5f76efc517fb755a9a82d7d9396526bc43d9"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -82819,6 +82885,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ItemLabel/ItemLabel.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -84814,6 +84895,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/Slot/Slot.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/Slot/Slot.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/Slot/Slot.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
       "to": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
       "kind": "native:runtime"
@@ -86630,6 +86741,21 @@
     },
     {
       "from": "library/ui/index.ts",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
       "to": "library/ui/components/ItemLabel/ItemLabel.tsx",
       "kind": "native:runtime"
     },
@@ -87346,6 +87472,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Slider/Slider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Slot/Slot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Slot/Slot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Slot/Slot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -93630,6 +93771,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/ItemLabel/ItemLabel.tsx",
       "kind": "type"
     },
@@ -93886,6 +94032,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Slider/Slider.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Slot/Slot.tsx",
       "kind": "type"
     },
     {
