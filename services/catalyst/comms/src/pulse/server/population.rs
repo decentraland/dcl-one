@@ -57,7 +57,12 @@ impl PulseServer {
                 };
                 // A record the readers would refuse must never reach the stream: one bad record
                 // would stop every `serve` from applying it.
-                member.valid().then_some(member)
+                if member.valid() {
+                    Some(member)
+                } else {
+                    tracing::warn!("a member record readers would refuse was left out of the pass");
+                    None
+                }
             })
             .collect()
     }
