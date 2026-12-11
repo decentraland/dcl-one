@@ -184,6 +184,8 @@ fn setup_stage(mut commands: Commands, orbit: Res<OrbitCamera>, flags: Res<Stage
         },
         host::projection_for(&orbit),
         Transform::from_xyz(0.0, 1.0, 6.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+        // the subject and the stage (its floors and boundaries)
+        stage::live_layers(),
         PreviewCamera,
     ));
     dress_camera(&mut camera, &flags);
@@ -209,14 +211,21 @@ pub fn dress_camera(camera: &mut EntityCommands, flags: &StageFlags) {
         camera.insert(Msaa::Off);
     }
     // WebGL2 can neither read a depth prepass back in a shader nor make multisampled textures:
-    // no prepasses (so no avatar outline, which edges on them) and FXAA in place of MSAA
+    // no prepasses (so no avatar outline, which edges on them) and FXAA in place of MSAA.
+    // Hardware 2x2 shadow filtering in place of the Gaussian 13-tap: Chrome on Windows compiles
+    // WebGL2 shaders with Direct3D's HLSL compiler, which inlines the 13-tap filter at every call
+    // site, a large part of each lit shader's compile time on a cold start
     if cfg!(feature = "webgl2") {
         camera
             .remove::<(
                 bevy::core_pipeline::prepass::DepthPrepass,
                 bevy::core_pipeline::prepass::NormalPrepass,
             )>()
-            .insert((Msaa::Off, bevy::core_pipeline::fxaa::Fxaa::default()));
+            .insert((
+                Msaa::Off,
+                bevy::core_pipeline::fxaa::Fxaa::default(),
+                bevy::pbr::ShadowFilteringMethod::Hardware2x2,
+            ));
     }
 }
 

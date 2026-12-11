@@ -340,6 +340,108 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
+  describe.each([
+    ["narrower than 991px", false],
+    ["991px or wider", true],
+  ])("when the screen is %s", (_, isWide) => {
+    // NavArrow, the pill's arrow, has an appearance and no Button variant; the desktop hover arrows are Buttons.
+    const isNavArrow = (button: HTMLElement) =>
+      button.hasAttribute("data-appearance") && !button.hasAttribute("data-variant");
+    const pillArrow = (name: string) => {
+      const arrows = screen.getAllByRole("button", { name });
+      expect(arrows).toHaveLength(1);
+      expect(isNavArrow(arrows[0]!)).toBe(true);
+      return arrows[0] as HTMLButtonElement;
+    };
+    const slideHref = (name: string) =>
+      screen.getByRole("group", { name }).querySelector("a")?.getAttribute("href");
+
+    beforeEach(() => {
+      wide = isWide;
+    });
+
+    function renderThree() {
+      return render(
+        <>
+          <h2 id="rituals">Rituals</h2>
+          <Carousel
+            labelledBy="rituals"
+            items={["one", "two", "three"]}
+            getKey={(s) => s}
+            labels={labels}
+            renderSlide={(s) => <a href={`/${s}`}>{s}</a>}
+          />
+        </>,
+      );
+    }
+
+    it("should move to the next slide with the pill's next arrow", () => {
+      renderThree();
+      fireEvent.click(pillArrow("Next"));
+      expect(slideHref("2 of 3")).toBe("/two");
+      expect(
+        screen.getByRole("button", { name: "Slide 2" }).getAttribute("aria-current"),
+      ).toBe("true");
+    });
+
+    it("should keep the previous arrow on at the first slide and wrap to the last", () => {
+      renderThree();
+      const previous = pillArrow("Previous");
+      expect(previous.disabled).toBe(false);
+      fireEvent.click(previous);
+      expect(slideHref("3 of 3")).toBe("/three");
+    });
+
+    it("should show the slide of a pressed dot", () => {
+      renderCarousel();
+      fireEvent.click(screen.getByRole("button", { name: "Slide 2" }));
+      expect(slideHref("2 of 2")).toBe("/two");
+    });
+
+    it("should draw the page dots as Figma's pill dots, not decentraland.org's plain white ones", () => {
+      renderThree();
+      const dots = screen.getByRole("button", { name: "Slide 1" }).parentElement!;
+      expect(dots.getAttribute("data-appearance")).toBe("lobby");
+      // The dots sit in the pill beside its arrows: PaginationDots, inside the pill's dots slot, inside the pill.
+      expect(dots.parentElement?.parentElement?.contains(pillArrow("Next"))).toBe(true);
+    });
+
+    it("should page Catch the Vibe's clips with the pill", () => {
+      clips = [...clips, { ...clips[0]!, id: "b", creator: { name: "B" } }];
+      renderVibe();
+      fireEvent.click(pillArrow("Next"));
+      expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
+    });
+
+    it("should draw no pill for a single slide", () => {
+      render(
+        <Carousel
+          labelledBy="rituals"
+          items={["one"]}
+          getKey={(s) => s}
+          labels={labels}
+          renderSlide={(s) => <a href={`/${s}`}>{s}</a>}
+        />,
+      );
+      expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Slide 1" })).toBeNull();
+    });
+
+    it("should keep the hover arrows out of the tab order and the accessibility tree, and working for the pointer", () => {
+      const { container } = renderThree();
+      const hover = [...container.querySelectorAll<HTMLButtonElement>("button")].filter(
+        (button) => !isNavArrow(button) && button.getAttribute("aria-label") === "Next",
+      );
+      expect(hover).toHaveLength(1);
+      expect(hover[0]!.tabIndex).toBe(-1);
+      expect(hover[0]!.closest('[aria-hidden="true"]')).not.toBeNull();
+      // Pressing it takes no focus, which would rest inside aria-hidden.
+      expect(fireEvent.mouseDown(hover[0]!)).toBe(false);
+      fireEvent.click(hover[0]!);
+      expect(slideHref("2 of 3")).toBe("/two");
+    });
+  });
+
   describe("when the carousel has a single slide", () => {
     it("should render no page dots", () => {
       render(
@@ -553,7 +655,7 @@ describe("ComeHangOut", () => {
 
     it("should link to the Play Store", () => {
       expect(anchor.getAttribute("href")).toContain("play.google.com");
-      expect(anchor.getAttribute("aria-label")).toBe("Get it on Google Play");
+      expect(anchor).toBe(screen.getByRole("link", { name: "Download on Google Play" }));
     });
 
     it("should not offer a desktop installer action", () => {

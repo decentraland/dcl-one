@@ -480,6 +480,7 @@ fn participant_payload(
         }
         .into()
     } else {
+        // e.g. the `authoritative-server` identity, which carries authoritative scene messages
         NonPlayerUpdate {
             transport_id: room,
             address: identity.to_string(),

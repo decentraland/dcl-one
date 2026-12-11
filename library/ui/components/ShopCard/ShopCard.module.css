@@ -355,6 +355,26 @@
     margin-left: auto;
   }
 
+  /* priceStatus: a status in the price's place (Not for sale, Sold out), in body/xs-strong and Text/Secondary as the
+     web shop-card's not-for-sale label is grey and small. It keeps to the tags' row while its longest word fits beside
+     them, taking the room left and wrapping in it (two lines as tall as the tag beside the widest labels); a word that
+     can't fit there ("unavailable" beside LEGENDARY) takes the status to its own line under them, as an amount does.
+     The tags keep their width, so the status never runs into them. */
+  .meta[data-price-status] > .tags {
+    flex: none;
+  }
+
+  .meta[data-price-status] > .price {
+    flex: 1 1 0;
+    justify-content: flex-end;
+    min-width: min-content;
+    color: var(--dcl-text-secondary);
+    font-size: var(--dcl-font-size-body-xs);
+    font-weight: 600;
+    line-height: 1.1;
+    text-align: right;
+  }
+
   /* The price leads the row (the NAMEs card has no tags before it). */
   .meta[data-price-align='start'] {
     justify-content: flex-start;
@@ -490,9 +510,22 @@
     height: 100%;
   }
 
+  /* flapSize="large": the design's size=large CategoryFlap at any width, as the in-world Shop's explorer-shop-card
+     (Figma DCL-ONE Design System 17087:98111) draws it: about 74px, its 26px glyph 6.7px from the corner. */
+  .card[data-flap='large'] .flap {
+    width: 74.47px;
+    height: 74.2px;
+    padding: 6.7px 0 0 6.7px;
+  }
+
+  .card[data-flap='large'] .flapIcon {
+    width: 26px;
+    height: 26px;
+  }
+
   /* The web shop-card's category flap is the design's size=large one on desktop: about 74px, its glyph 26px at
      6.7px from the corner. Up to 720px wide it keeps the regular 45px flap with a 16px glyph, as the thumbnails
-     shrink (the in-world card always does). */
+     shrink (the in-world card asks for its own size, flapSize). */
   @media (min-width: 721px) {
     .catalogue .flap {
       width: 74.47px;
@@ -561,6 +594,47 @@
   .catalogue.hasActions:hover .actions,
   .catalogue.hasActions:has(:focus-visible) .actions {
     transform: translateY(0);
+  }
+
+  /* A suggestion's reason (note): its icon and one line in body/xs, under the creator. */
+  .note {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+    font-size: var(--dcl-font-size-body-xs);
+    line-height: 1.43;
+    color: var(--dcl-text-primary);
+    white-space: nowrap;
+  }
+
+  /* Where the card can be hovered the note waits for the actions: hover or keyboard focus shows it under the
+     creator, which stays, and the card grows by its line, as decentraland.org's suggested cards do. It sits 4px
+     under the creator and 6px over the 40px actions, which rise 14px above the 26px row they cover (less the
+     info's 8px gap). */
+  @media (hover: hover) and (min-width: 721px) {
+    .catalogue[data-note] .note {
+      display: none;
+    }
+
+    .catalogue.hasActions[data-note]:is(:hover, :has(:focus-visible)) .note {
+      display: flex;
+      margin-block: calc(var(--dcl-space-4) - var(--dcl-space-8)) calc(40px - 26px - var(--dcl-space-8) + 6px);
+    }
+
+    .catalogue.hasActions[data-note]:is(:hover, :has(:focus-visible)) .creator {
+      opacity: 1;
+    }
+  }
+
+  /* Two cards share a phone's width: the note takes two lines, at a fixed height, so every card in a row stays the
+     same size whatever its note says. */
+  @media (max-width: 720px) {
+    .note {
+      align-items: flex-start;
+      height: calc(2 * 1.43em);
+      white-space: normal;
+    }
   }
 
   .catalogue .creator,
@@ -767,72 +841,28 @@
     }
   }
 
+  /* 6px inside the thumbnail's top right, as the discount badge sits 6px inside its bottom left. */
   .favoriteSlot {
     position: absolute;
-    top: 4.75px;
-    right: 4.75px;
+    top: 6px;
+    right: 6px;
     z-index: 4;
   }
+  /* The save action (FavoriteCounter light/sm) in the thumbnail's corner. Its press reaches past the 24px pill, as far
+     as the corner's gap. On a pointer that hovers, an unsaved one waits for the card's hover or focus. */
   .favorite {
-    position: relative;
+    --favorite-counter-press-outset: -4.75px -4.75px -10px -10px;
+
     display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    min-width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--dcl-neutrals-white) 85%, transparent);
-    color: var(--dcl-neutrals-onix);
-    font-family: inherit;
-    cursor: pointer;
-    transition:
-      opacity 140ms ease,
-      transform 140ms ease,
-      background 140ms ease;
-  }
-  .favorite[data-count] {
-    padding: 0 7px 0 5px;
-  }
-  .favorite[data-on] svg {
-    color: var(--dcl-brand-ruby);
-  }
-  .favorite svg {
-    margin-top: 2px;
-  }
-  .favorite::after {
-    content: '';
-    position: absolute;
-    inset: -4.75px -4.75px -10px -10px;
-    border-radius: 50%;
-  }
-  .favoriteCount {
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 1;
-    color: var(--dcl-neutrals-onix);
-    font-variant-numeric: tabular-nums;
+    transition: opacity 140ms ease;
   }
   @media (hover: hover) {
     .favorite:not([data-on]) {
       opacity: 0;
     }
     .card:hover .favorite,
-    .card:has(:focus-visible) .favorite,
-    .favorite:focus-visible {
+    .card:has(:focus-visible) .favorite {
       opacity: 1;
     }
-    .favorite:hover {
-      background: var(--dcl-neutrals-white);
-      transform: scale(1.12);
-    }
-    .favorite:hover svg {
-      color: var(--dcl-brand-ruby);
-    }
-  }
-  .favorite:active {
-    transform: scale(0.94);
   }
 }
