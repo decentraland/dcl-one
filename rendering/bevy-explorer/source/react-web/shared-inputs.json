@@ -16880,11 +16880,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.module.css",
-      "sha256": "6e81ca765dc085f46d5b663c9b7b794b0c81b96d149e201492f5f2a0f3691e50"
+      "sha256": "57e1d52af10adf0078759dd8802613943b3117c3eb42263839c10d62ff5a2343"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "sha256": "2e0c7ff40bcaacdf015eba8f69078fac63f834e265e5f491ad005dd42681dc68"
+      "sha256": "0838a6befd8b9cf1fb6ab240de119cba783a46732ac028b045204c2f64c279f4"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.module.css",
@@ -18164,7 +18164,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "a98bcfad5e2f6f291ad21c5b9d324f2a7ee9cc482bcd71d8bb7e111024bc686c"
+      "sha256": "be6709080dddcb8e820b2b2b79c9249025a4685a553f9e36d0789d5c9517450d"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18464,7 +18464,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "1344bf7000822598f3e46ed3252e26aaa28f9001137580ea19d40043a899e9d5"
+      "sha256": "d8d9d9a1b6171ae14602d924a67a740387e06c17e69ce28ed02a4c928bcc7b24"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
