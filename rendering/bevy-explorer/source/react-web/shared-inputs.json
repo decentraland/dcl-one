@@ -10289,6 +10289,10 @@
           "kind": "directory"
         },
         {
+          "name": "Slot",
+          "kind": "directory"
+        },
+        {
           "name": "SpecialNotification",
           "kind": "directory"
         },
@@ -12360,6 +12364,23 @@
         },
         {
           "name": "Slider.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/Slot",
+      "entries": [
+        {
+          "name": "Slot.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Slot.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Slot.tsx",
           "kind": "regular"
         }
       ]
@@ -16704,11 +16725,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "8e0614eb04bb001111a5f072eeaaf8e2a65b8439cb64f7af04b052ae5cdd65d6"
+      "sha256": "43022627980ea3e743d90879012bcb43637f88fa5ccf5a9e589ba1f51eb7bc65"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "a2dc18ebe91153d72758279eb3b21e3e3acc745156ef6c9e5c9f2ccc9b1c3c06"
+      "sha256": "7e96cd1e059aa8408f2648f4e203970b3362be21e13b51e467c28d388885e507"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18340,7 +18361,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackHides.test.tsx",
-      "sha256": "82230e3b2f449999a527911478dbe0bb3a05e0e8e52861692b3d57d6dc4eceb3"
+      "sha256": "a68bdb88ba4b2f3aa486f0edbefa69a152e2929ef65511db8469976f84808410"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackHints.test.tsx",
@@ -22103,6 +22124,14 @@
       "sha256": "a52efb5c9fb904688f3fe74aec3a4440fb859ea751b0e35dd6905a1905c428d8"
     },
     {
+      "path": "library/ui/components/Slot/Slot.module.css",
+      "sha256": "263e311f51eea785bdcb6a1b70a9dd4cd3d1cf06dbecdf0c96da6277f18d5eda"
+    },
+    {
+      "path": "library/ui/components/Slot/Slot.tsx",
+      "sha256": "d0c7d00ebe118c3ed7dffa111cdb8e7b611874f56b7c766ea835848efc863121"
+    },
+    {
       "path": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
       "sha256": "4e5d97347266fa4c9ad76a419117c574b4703121a2f1b8407ce2f76ed205f5ea"
     },
@@ -22396,7 +22425,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "d8782c5ec0b7ecf1beb2a22cf768d8a59d67745b9e125bb3b15a5549d9c40750"
+      "sha256": "7ff940c9002d186abe3d2f2eb9400d1ca35ae04310d93d95ebdb9cff0676816f"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -84241,6 +84270,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/Slot/Slot.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/Slot/Slot.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/Slot/Slot.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Slot/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
       "to": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
       "kind": "native:runtime"
@@ -86743,6 +86802,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Slider/Slider.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Slot/Slot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Slot/Slot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Slot/Slot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -93263,6 +93337,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Slider/Slider.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Slot/Slot.tsx",
       "kind": "type"
     },
     {
