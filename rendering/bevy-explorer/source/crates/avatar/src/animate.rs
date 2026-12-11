@@ -225,7 +225,7 @@ impl MaskedEmote {
 /// which booth avatars lack, and spring bones simulate only for the player or for avatars in
 /// front of a `PrimaryCamera`, so neither moves a booth avatar.
 #[derive(Component, Default, Debug, Clone, Copy)]
-pub(crate) struct FrozenPose;
+pub struct FrozenPose;
 
 /// Why a frozen avatar has no pose: its standing clip could not be loaded. The renderer that
 /// set `FrozenPose` reads it and ends the run.
@@ -834,7 +834,7 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-pub(crate) fn animate(
+pub fn animate(
     mut commands: Commands,
     mut avatars: Query<
         (
@@ -1013,8 +1013,9 @@ pub(crate) fn animate(
             // Scene-driven animations handle their own motion semantics; don't cancel on move. Only
             // the local player's emotes cancel on motion — foreign emotes persist under movement
             // until an explicit stop arrives over the wire, so we never infer their
-            // cancellation from interpolated velocity.
-            let velocity_cancels = maybe_foreign.is_none()
+            // cancellation from interpolated velocity. A scene's avatar moves only as its scene
+            // moves it, and its emote ends when the scene clears or replaces the trigger.
+            let velocity_cancels = is_player
                 && scene_anim.is_none()
                 && active_emote.source != ActiveEmoteSource::SceneMovementAnim;
             if scene_cancels {
@@ -1481,7 +1482,7 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
-/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// Marks an emote prop's wrapper. `find_bones` skips it, since an emote GLB carries its own copy
 /// of the avatar's armature.
 #[derive(Component)]
 pub(crate) struct EmoteProp;
@@ -2602,7 +2603,7 @@ fn emote_console_command(
 // loads it again. A clip whose load fails does not play then: the audio backend keeps
 // retrying its emitter, which holds the clip and plays it late if a later load of the
 // clip succeeds.
-fn play_scene_driven_sounds(
+pub fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
     ipfas: IpfsAssetServer,

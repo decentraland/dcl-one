@@ -47,12 +47,21 @@ use wallet::{
 };
 
 // A linux-gnu build runs on glibc's malloc, which held less freed memory than mimalloc. A server
-// limits its arenas (`tune_for_server`) and trims them (`trim_freed_memory`); the choice is per
-// build, so every run of that build has it.
+// limits its arenas and trims them from a thread (`tune_for_server`); the choice is per build, so
+// every run of that build has it.
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
+/// Allocations of this size and over are mapped on their own and unmapped when freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
+/// Malloc arenas in the engine.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_ARENAS: u8 = 2;
+/// Seconds between returning the engine's freed memory to the OS.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_TRIM_SECS: u64 = 10;
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
 // server, and whatever gets added later — accepted here automatically) plus the headless-only
@@ -398,31 +407,49 @@ fn disable_transparent_huge_pages() {
 
 /// The allocator settings of a production server, which is always orchestrated: they spend CPU
 /// to hold less memory, which pays on a packed node and not in a local run. Called before any
-/// thread starts, so no malloc arena but the first exists yet.
+/// other thread starts, so no malloc arena but the first exists when the limit is set.
 fn tune_for_server() {
-    // two malloc arenas instead of up to eight per core: the engine's threads mostly wait, and
-    // every extra arena keeps its own free memory
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
+        // two malloc arenas instead of up to eight per core: the engine's threads mostly wait,
+        // and every extra arena keeps its own free memory
         // SAFETY: mallopt takes integers and changes no memory we hold
-        if unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) } != 1 {
+        if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
             eprintln!("[headless] could not limit malloc arenas");
         }
+        // a fixed threshold: glibc otherwise raises it as large blocks are freed, and a scene's
+        // load-time buffers then stay in the heap until the next trim instead of being unmapped
+        // SAFETY: as above
+        if unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_ALLOC_BYTES) } != 1 {
+            eprintln!("[headless] could not fix the malloc mmap threshold");
+        }
+        // glibc keeps freed memory inside its arenas: a scene that finished loading or was
+        // removed leaves its peak behind until it is trimmed back to the OS. Started after the
+        // arena limit, as the first thread beside this one
+        if let Err(e) = start_malloc_trim(Duration::from_secs(MALLOC_TRIM_SECS)) {
+            eprintln!("[headless] could not start the malloc trim thread: {e}");
+        }
     }
+}
+
+/// Returns the memory glibc keeps in its arenas to the OS every `every`, from a thread of its own,
+/// so no frame runs a trim. A thread that allocates during one still waits for its arena's lock.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn start_malloc_trim(every: Duration) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("malloc-trim".into())
+        .spawn(move || loop {
+            std::thread::sleep(every);
+            // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+            unsafe { libc::malloc_trim(0) };
+        })
+        .map(drop)
 }
 
 /// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
 fn scene_threads(args: &Args) -> usize {
     args.scene_threads
         .unwrap_or(if args.orchestrated { 16 } else { 4 })
-}
-
-/// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
-/// leaves its peak behind until it is trimmed back to the OS.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn trim_freed_memory() {
-    // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
-    unsafe { libc::malloc_trim(0) };
 }
 
 fn main() -> AppExit {
@@ -452,6 +479,7 @@ fn main() -> AppExit {
     TIMEOUT.set(args.timeout).ok();
     if args.orchestrated {
         tune_for_server();
+        dcl_deno_ipc::RETURN_FREED_MEMORY.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     // v8 runtime must init on the main thread before the App is built (matches the tests).
@@ -592,17 +620,6 @@ fn main() -> AppExit {
     }
 
     app.add_systems(PreUpdate, supervisor);
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        if args.orchestrated {
-            app.add_systems(
-                Last,
-                trim_freed_memory.run_if(bevy::time::common_conditions::on_real_timer(
-                    Duration::from_secs(10),
-                )),
-            );
-        }
-    }
     #[cfg(unix)]
     {
         shutdown_signal::install();

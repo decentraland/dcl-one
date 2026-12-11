@@ -797,11 +797,8 @@ impl<K: Clone + Hash + Eq> Supply<K> {
         L: FnOnce(Bytes) -> LFut,
         LFut: Future<Output = Result<Outcome>> + Send + 'static,
     {
-        if let Some(bytes) = self.cached(key, rel) {
-            return Ok(Served::Hit(bytes, Source::Store));
-        }
-        if let Some(bytes) = self.landing(key) {
-            return Ok(Served::Hit(bytes, Source::Upstream));
+        if let Some((bytes, source)) = self.held(key, rel) {
+            return Ok(Served::Hit(bytes, source));
         }
         if self.is_known_miss(key) {
             return Ok(Served::Miss);
@@ -809,10 +806,11 @@ impl<K: Clone + Hash + Eq> Supply<K> {
         let lock = self.locks.claim(key);
         {
             let _guard = lock.lock().await;
-            if let Some(bytes) = self.cached(key, rel) {
-                Ok(Served::Hit(bytes, Source::Store))
-            } else if let Some(bytes) = self.landing(key) {
-                Ok(Served::Hit(bytes, Source::Upstream))
+            // a get that held the key meanwhile may have landed it or found it missing
+            if let Some((bytes, source)) = self.held(key, rel) {
+                Ok(Served::Hit(bytes, source))
+            } else if self.is_known_miss(key) {
+                Ok(Served::Miss)
             } else {
                 let unreadable = match self.read_tier(rel).await {
                     Ok(Some((bytes, source))) => {
@@ -900,8 +898,8 @@ impl<K: Clone + Hash + Eq> Supply<K> {
     /// Memory (a body being kept included) or file, no fetch; an error when
     /// a shared file could not be read.
     pub async fn get_local(&self, key: &K, rel: &str) -> Result<Option<Bytes>> {
-        match self.cached(key, rel).or_else(|| self.landing(key)) {
-            Some(b) => Ok(Some(b)),
+        match self.held(key, rel) {
+            Some((b, _)) => Ok(Some(b)),
             None => self.read_store(key, rel).await,
         }
     }
@@ -910,8 +908,12 @@ impl<K: Clone + Hash + Eq> Supply<K> {
     /// file; a shared publication is never removed here (only a repair
     /// replaces it).
     pub fn discard(&self, key: &K, rel: &str) {
-        self.memory.bytes.lock().remove(key);
-        self.memory.landing.lock().slots.remove(key);
+        {
+            // both under the landing lock, or a keeping ending between them would remember the body
+            let mut landing = self.memory.landing.lock();
+            self.memory.bytes.lock().remove(key);
+            landing.slots.remove(key);
+        }
         if let Tier::Local(store) = &self.tier
             && let Some(path) = store.path(rel)
             && let Err(e) = store.evict_file(&path)
@@ -919,6 +921,15 @@ impl<K: Clone + Hash + Eq> Supply<K> {
         {
             tracing::warn!(path = %path.display(), error = %e, "evicting a bad cache entry failed");
         }
+    }
+
+    /// A body being kept, else one in memory. In that order: a keeping that
+    /// ends between the two reads has remembered its body by the second.
+    fn held(&self, key: &K, rel: &str) -> Option<(Bytes, Source)> {
+        if let Some(bytes) = self.landing(key) {
+            return Some((bytes, Source::Upstream));
+        }
+        self.cached(key, rel).map(|bytes| (bytes, Source::Store))
     }
 
     fn cached(&self, key: &K, rel: &str) -> Option<Bytes> {
@@ -1273,6 +1284,48 @@ pub(crate) mod tests {
                 .unwrap(),
             Served::Miss
         ));
+    }
+
+    #[tokio::test]
+    async fn coalesces_concurrent_fetches_of_a_missing_object() {
+        let dir = tempdir("coalesce-miss");
+        let store = cache(&dir, u64::MAX);
+        let supply = Supply::<String>::new(store.clone(), MEM);
+        let count = AtomicUsize::new(0);
+        let (entered, release) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
+        let fetch = {
+            let (count, entered, release) = (&count, &entered, &release);
+            move || async move {
+                // only the first fetch is held, so a second one fails the count instead of hanging
+                if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                Ok(None)
+            }
+        };
+        let mut gets = std::pin::pin!(futures::future::join_all((0..2).map(|_| async {
+            supply
+                .get(&"k".to_string(), "0/k", fetch, no_verify)
+                .await
+                .unwrap()
+        })));
+        // One poll queues both gets; the first then fetches until released, the second waits for the key.
+        assert!(futures::poll!(&mut gets).is_pending());
+        tokio::select! {
+            _ = &mut gets => panic!("the gets finished while the fetch was held"),
+            _ = entered.notified() => {}
+        }
+        release.notify_one();
+        for served in gets.await {
+            assert!(matches!(served, Served::Miss));
+        }
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            1,
+            "the waiting get takes the miss"
+        );
+        assert_eq!(supply.locks_len(), 0);
     }
 
     #[tokio::test]

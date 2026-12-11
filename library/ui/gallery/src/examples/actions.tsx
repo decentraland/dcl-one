@@ -18,6 +18,7 @@ import {
   GeneralRightArrow,
   HintsButton,
   KeyCap,
+  FavoriteCounter,
   MarkAsFavorite,
   type MarkAsFavoriteViewport,
   MenusNotifications,
@@ -52,6 +53,28 @@ function FavoriteToggle({ viewport, label }: { viewport: MarkAsFavoriteViewport;
       viewport={viewport}
       aria-label={label}
       onClick={() => {
+        setBusy(true)
+        setTimeout(() => {
+          setSelected((value) => !value)
+          setBusy(false)
+        }, 800)
+      }}
+    />
+  )
+}
+
+// The product page's counter: the heart toggles after a fake 800ms request, the count follows.
+function FavoriteCounterToggle({ theme }: { theme: 'light' | 'dark' }) {
+  const [selected, setSelected] = useState(false)
+  const [busy, setBusy] = useState(false)
+  return (
+    <FavoriteCounter
+      theme={theme}
+      selected={selected}
+      busy={busy}
+      aria-label={selected ? 'Unfavorite Hat' : 'Favorite Hat'}
+      count={{ text: selected ? '13' : '12' }}
+      onToggle={() => {
         setBusy(true)
         setTimeout(() => {
           setSelected((value) => !value)
@@ -110,6 +133,7 @@ const variants = [
   'primary',
   'secondary',
   'secondaryLight',
+  'secondaryDark',
   'outline',
   'dark',
   'text',
@@ -239,6 +263,43 @@ export const actionEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'square',
+        title: "Square icon-only (Figma's button-icon), every size",
+        note: 'square is xl 56, lg 48, md 40, sm 32, xs 22 or xxs 16px, in the translucent look; tooltip shows the aria-label on hover and focus.',
+        render: () => (
+          <div className={layout.row}>
+            {(['xl', 'lg', 'md', 'sm', 'xs', 'xxs'] as const).map((square) => (
+              <Button
+                key={square}
+                variant="translucent"
+                iconOnly
+                square={square}
+                aria-label={`Edit (${square})`}
+                tooltip="top"
+              >
+                <GeneralEdit />
+              </Button>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'square-disabled',
+        title: 'Square icon-only, disabled',
+        render: () => (
+          <Button
+            variant="translucent"
+            iconOnly
+            square="sm"
+            aria-label="Edit"
+            tooltip="top"
+            disabled
+          >
+            <GeneralEdit />
+          </Button>
+        )
+      },
+      {
         id: 'hud',
         title: 'Explorer HUD',
         render: () => (
@@ -348,7 +409,7 @@ export const actionEntries: GalleryEntry[] = [
               </Button>
             </div>
             <div className={layout.strip}>
-              {(['sm', 'md', 'lg'] as const).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as const).map((size) => (
                 <Button
                   key={size}
                   appearance="hud"
@@ -527,7 +588,8 @@ export const actionEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'Light and dark, at rest, selected, and selected with a clear button',
+        title:
+          'Light and dark, at rest, selected, and selected with a clear button; then dark pills with the plain label',
         render: () => (
           <div className={layout.rows}>
             <div className={layout.strip}>
@@ -550,6 +612,11 @@ export const actionEntries: GalleryEntry[] = [
                 icon={<GeneralStar size={24} aria-hidden="true" />}
                 selected
               />
+            </div>
+            <div className={layout.strip}>
+              <Chip variant="dark" labelStyle="plain" label="All" selected />
+              <Chip variant="dark" labelStyle="plain" label="Explorer" />
+              <Chip variant="dark" labelStyle="plain" label="Collector" />
             </div>
           </div>
         )
@@ -822,6 +889,54 @@ export const actionEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'FavoriteCounter',
+    group: 'Actions',
+    summary:
+      'The favorite heart with the saves in one pill: light (card hover) and dark (product page), md and sm, default and selected.',
+    components: ['FavoriteCounter'],
+    examples: [
+      ...(['light', 'dark'] as const).map((theme) => ({
+        id: `${theme}-states`,
+        title: `${theme === 'light' ? 'Light' : 'Dark'}: default and selected in md and sm`,
+        render: () => (
+          <div className={layout.stack}>
+            {(['md', 'sm'] as const).map((size) => (
+              <div key={size} className={layout.row}>
+                <FavoriteCounter
+                  theme={theme}
+                  size={size}
+                  selected={false}
+                  aria-label={`Favorite ${size}`}
+                  count={{ text: '12' }}
+                  onToggle={() => {}}
+                />
+                <FavoriteCounter
+                  theme={theme}
+                  size={size}
+                  selected
+                  aria-label={`Unfavorite ${size}`}
+                  count={{ text: '12' }}
+                  onToggle={() => {}}
+                />
+              </div>
+            ))}
+          </div>
+        )
+      })),
+      {
+        id: 'interactive',
+        title:
+          'Interactive: press anywhere on the pill to toggle, busy for 800ms while a fake request runs',
+        render: () => (
+          <div className={layout.row}>
+            <FavoriteCounterToggle theme="light" />
+            <FavoriteCounterToggle theme="dark" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'CloseButton',
     group: 'Actions',
     summary: 'The icon-only close control.',
@@ -836,6 +951,7 @@ export const actionEntries: GalleryEntry[] = [
             <CloseButton variant="filled" />
             <CloseButton variant="plain" aria-label="Dismiss" />
             <CloseButton variant="thick" />
+            <CloseButton variant="thick" size="lg" />
           </div>
         )
       },
@@ -1011,6 +1127,17 @@ export const actionEntries: GalleryEntry[] = [
           <div className={layout.row}>
             <FriendCTA status="add" viewport="mobile" />
             <FriendCTA status="sent" viewport="mobile" loading />
+          </div>
+        )
+      },
+      {
+        id: 'fixed-width',
+        title: 'Fixed width',
+        note: 'Stays 170px when hover or focus shows the longer text, so nothing beside it moves.',
+        render: () => (
+          <div className={layout.row}>
+            <FriendCTA status="sent" fixedWidth />
+            <FriendCTA status="friend" fixedWidth />
           </div>
         )
       }
