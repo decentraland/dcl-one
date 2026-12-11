@@ -1,5 +1,6 @@
 use super::fetch::{
-    FetchJob, FetchResponse, build_signed_fetch_headers, sanitize_scene_headers, validate_scene_url,
+    FetchJob, FetchResponse, FetchResult, build_signed_fetch_headers, sanitize_scene_headers,
+    validate_scene_url,
 };
 use super::scene_thread::{HostState, set_prop, str};
 
@@ -207,14 +208,23 @@ fn signed_headers_for(
         return Vec::new();
     }
     HostState::with(scope, |c| {
-        let h = c.borrow();
+        let mut h = c.borrow_mut();
+        if h.get_headers_this_tick >= h.get_headers_per_tick {
+            return Vec::new();
+        }
+        h.get_headers_this_tick += 1;
         let Some(ctx) = h.storage.as_ref() else {
             return Vec::new();
         };
         let Ok(url) = validate_scene_url(&req.url, ctx) else {
             return Vec::new();
         };
-        let Some(delegation) = ctx.delegation.lock().clone() else {
+        let Some(delegation) = ctx
+            .delegation
+            .lock()
+            .clone()
+            .filter(|d| !d.is_expired(chrono::Utc::now()))
+        else {
             return Vec::new();
         };
         build_signed_fetch_headers(&delegation, &req.method, &url).unwrap_or_default()
@@ -243,16 +253,20 @@ pub(super) fn op_get_headers(
     resolver.resolve(scope, result.into());
 }
 
-pub(super) fn deliver_fetch_results(scope: &mut v8::PinScope) {
+/// Fetch results ready to hand to the scene; runs no JS.
+pub(super) fn take_fetch_results(scope: &mut v8::PinScope) -> Vec<FetchResult> {
+    HostState::with(scope, |c| {
+        let h = c.borrow();
+        h.fetch_results
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default()
+    })
+}
+
+pub(super) fn deliver_fetch_results(scope: &mut v8::PinScope, results: Vec<FetchResult>) {
     let mut delivered = false;
-    loop {
-        let next = HostState::with(scope, |c| {
-            let h = c.borrow();
-            h.fetch_results.as_ref().and_then(|rx| rx.try_recv().ok())
-        });
-        let Some(result) = next else {
-            break;
-        };
+    for result in results {
         let resolver =
             HostState::with(scope, |c| c.borrow_mut().pending_fetches.remove(&result.id));
         let Some(g) = resolver else {

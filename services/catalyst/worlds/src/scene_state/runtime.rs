@@ -63,8 +63,10 @@ impl Default for ServerTransportConfig {
 
 impl ServerTransportConfig {
     /// First entity number a client range can start at.
-    fn client_base(&self) -> u64 {
-        self.reserved_local_entities as u64 + self.server_network_entities_limit as u64
+    pub(crate) fn client_base(&self) -> u32 {
+        let base =
+            u64::from(self.reserved_local_entities) + u64::from(self.server_network_entities_limit);
+        u32::try_from(base).unwrap_or(u32::MAX)
     }
 
     /// How many client slots have a range that fits entirely inside the
@@ -72,7 +74,7 @@ impl ServerTransportConfig {
     /// **126** (`(65536 - 1024) / 512`), i.e. indices `0..=125`; index 126 used
     /// to be handed `(65536, 512)`, which is off the end of the id space.
     pub fn max_client_slots(&self) -> u32 {
-        let base = self.client_base();
+        let base = u64::from(self.client_base());
         let limit = self.client_network_entities_limit as u64;
         if limit == 0 || base >= ENTITY_NUMBER_SPACE as u64 {
             return 0;
@@ -88,7 +90,8 @@ impl ServerTransportConfig {
         if index >= self.max_client_slots() {
             return None;
         }
-        let start = self.client_base() + index as u64 * self.client_network_entities_limit as u64;
+        let start = u64::from(self.client_base())
+            + index as u64 * self.client_network_entities_limit as u64;
 
         debug_assert!(
             start + self.client_network_entities_limit as u64 <= ENTITY_NUMBER_SPACE as u64
@@ -192,14 +195,55 @@ pub struct AuthorityGuard<'a> {
     /// Ranges assigned to *other* live clients. Used for the scene-graph check;
     /// empty for [`Authority::Server`], which is allowed to relay.
     pub foreign_ranges: &'a [(u32, u32)],
+    /// Start of the client entity band. When set on [`Authority::Client`],
+    /// transform parents in `[start, ..)` outside the client's own range are
+    /// rejected even if no client holds that slot yet.
+    pub client_band_start: Option<u32>,
 }
 
-impl AuthorityGuard<'_> {
+impl<'a> AuthorityGuard<'a> {
+    /// The scene's own writes and static state: anything at or above `floor`.
+    pub fn server(floor: u32) -> Self {
+        Self {
+            authority: Authority::Server,
+            floor,
+            foreign_ranges: &[],
+            client_band_start: None,
+        }
+    }
+
+    /// A client holding `[start, start + size)`; `foreign_ranges` are the
+    /// ranges of the other live clients.
+    pub fn client(
+        config: &ServerTransportConfig,
+        (start, size): (u32, u32),
+        foreign_ranges: &'a [(u32, u32)],
+    ) -> Self {
+        let floor = config.network_floor();
+        Self {
+            authority: Authority::Client { start, size },
+            floor,
+            foreign_ranges,
+            // Below the floor is renderer-local, never a client slot.
+            client_band_start: Some(config.client_base().max(floor)),
+        }
+    }
+
     fn in_foreign_range(&self, entity_number: u32) -> bool {
-        self.foreign_ranges.iter().any(|(start, size)| {
+        if self.foreign_ranges.iter().any(|(start, size)| {
             let end = start.saturating_add(*size);
             entity_number >= *start && entity_number < end
-        })
+        }) {
+            return true;
+        }
+        if let (Authority::Client { start, size }, Some(base)) =
+            (self.authority, self.client_band_start)
+        {
+            let end = start.saturating_add(size);
+            let in_own = entity_number >= start && entity_number < end;
+            return entity_number >= base && !in_own;
+        }
+        false
     }
 
     /// Is `msg` within this author's authority?
@@ -207,17 +251,20 @@ impl AuthorityGuard<'_> {
     /// Two rules:
     /// 1. the target entity must be writable by the author (range + floor);
     /// 2. for `DclTransformAndParent`, the *parent* named inside the payload
-    ///    must not be an entity owned by a different client. Authority is over
+    ///    must not be an entity owned by a different client; for a client
+    ///    author with `client_band_start` set, nor any entity in the client
+    ///    band outside its own range, held or not. Authority is over
     ///    component cells, and the scene graph lives inside a payload the
     ///    engine otherwise never parses -- without (2) an in-range write on your
     ///    own entity can graft it onto a neighbour's.
     ///
     /// TODO(owner-decision): (2) is the fail-closed reading of "authority
-    /// covers the scene graph". It rejects cross-client parenting outright;
-    /// parenting to ROOT, to any renderer-local entity, to the server band and
-    /// within your own range all stay legal. If a game mode genuinely needs
-    /// client-to-client parenting (hand-off / carry mechanics), that wants an
-    /// explicit transfer op rather than re-opening this.
+    /// covers the scene graph". It rejects parenting into another client's
+    /// slot, occupied or not; parenting to ROOT, to any renderer-local entity,
+    /// to the server band and within your own range all stay legal. If a game
+    /// mode genuinely needs client-to-client parenting (hand-off / carry
+    /// mechanics), that wants an explicit transfer op rather than re-opening
+    /// this.
     pub fn admits(&self, msg: &CrdtMessage) -> bool {
         if !self.authority.may_write(self.floor, msg.entity()) {
             return false;
@@ -313,6 +360,12 @@ pub struct RuntimeLimits {
     pub fetch_max_body_bytes: usize,
     pub fetch_max_in_flight: usize,
     pub fetch_timeout_ms: u64,
+    /// Commands the scene thread takes from its queue per tick, and the time
+    /// it spends on them.
+    pub js_commands_per_tick: usize,
+    pub js_command_drain_ms: u64,
+    /// `getHeaders` calls signed per tick; later ones resolve with no headers.
+    pub get_headers_per_tick: usize,
 }
 
 impl Default for RuntimeLimits {
@@ -335,6 +388,9 @@ impl Default for RuntimeLimits {
             fetch_max_body_bytes: 1024 * 1024,
             fetch_max_in_flight: 8,
             fetch_timeout_ms: 10_000,
+            js_commands_per_tick: 256,
+            js_command_drain_ms: 10,
+            get_headers_per_tick: 32,
         }
     }
 }
@@ -657,18 +713,19 @@ impl SceneRuntime for RelayRuntime {
             return Ok(vec![]);
         };
         let foreign = self.foreign_ranges(client_index);
-        let guard = AuthorityGuard {
-            authority: Authority::Client { start, size },
-            floor: self.config.network_floor(),
-            foreign_ranges: &foreign,
-        };
+        let guard = AuthorityGuard::client(&self.config, (start, size), &foreign);
         let msgs = guard.filter(crate::scene_state::crdt::decode_client_batch(
             body, start, size,
         ));
         if msgs.is_empty() {
             return Ok(vec![]);
         }
-        let accepted = self.engine.lock().apply_batch(&msgs);
+        let mut engine = self.engine.lock();
+        let msgs = engine.filter_client_generations(msgs);
+        if msgs.is_empty() {
+            return Ok(vec![]);
+        }
+        let accepted = engine.apply_batch(&msgs);
         if accepted.is_empty() {
             Ok(vec![])
         } else {
@@ -1160,7 +1217,7 @@ mod tests {
         let a = open(&rt);
         assert_eq!(rt.assigned.lock().get(&a).copied(), Some((1024, 512)));
 
-        for generation in [0u16, 1, 2, u16::MAX] {
+        for generation in [0u16, 1, 2, 10] {
             let packed = crate::scene_state::crdt::pack_entity(1100, generation);
             let body = encode_batch(&[CrdtMessage::Put {
                 entity: packed,
@@ -1189,6 +1246,119 @@ mod tests {
                 "entity number 1600 is not client a's, whatever the generation"
             );
         }
+    }
+
+    #[test]
+    fn max_and_leaping_generations_are_dropped_and_the_slot_stays_usable() {
+        let rt = RelayRuntime::new("localScene", ServerTransportConfig::default());
+        let a = open(&rt);
+        let brick = encode_batch(&[
+            CrdtMessage::DeleteEntity {
+                entity: crate::scene_state::crdt::pack_entity(1024, u16::MAX),
+            },
+            CrdtMessage::Put {
+                entity: crate::scene_state::crdt::pack_entity(1025, u16::MAX),
+                component_id: 7,
+                timestamp: 1,
+                data: vec![1],
+            },
+            CrdtMessage::DeleteEntity {
+                entity: crate::scene_state::crdt::pack_entity(
+                    1026,
+                    crate::scene_state::crdt::MAX_CLIENT_GENERATION_LEAD + 1,
+                ),
+            },
+        ]);
+        assert!(rt.on_client_crdt(a, &brick).unwrap().is_empty());
+        let _ = rt.on_client_close(a);
+
+        // Next player reusing slot 0 can still create entities normally.
+        let b = open(&rt);
+        assert_eq!(b, a);
+        let ok = encode_batch(&[
+            CrdtMessage::Put {
+                entity: 1024,
+                component_id: 7,
+                timestamp: 1,
+                data: vec![9],
+            },
+            CrdtMessage::Put {
+                entity: 1025,
+                component_id: 7,
+                timestamp: 1,
+                data: vec![9],
+            },
+            CrdtMessage::Put {
+                entity: 1026,
+                component_id: 7,
+                timestamp: 1,
+                data: vec![9],
+            },
+        ]);
+        let accepted: Vec<u32> = rt
+            .on_client_crdt(b, &ok)
+            .unwrap()
+            .iter()
+            .flat_map(|frame| crate::scene_state::crdt::decode_batch(frame))
+            .map(|m| m.entity())
+            .collect();
+        assert_eq!(accepted, vec![1024, 1025, 1026]);
+    }
+
+    #[test]
+    fn client_cannot_pregraft_transform_onto_unoccupied_client_slot() {
+        let rt = RelayRuntime::new("localScene", ServerTransportConfig::default());
+        let a = open(&rt);
+        // Slot 1 [1536, 2048) is not yet occupied; client 0 must not pre-graft onto it.
+        let mut transform = vec![0u8; TRANSFORM_PAYLOAD_LEN];
+        transform[TRANSFORM_PARENT_OFFSET..TRANSFORM_PARENT_OFFSET + 4]
+            .copy_from_slice(&1536u32.to_le_bytes());
+        let graft = encode_batch(&[CrdtMessage::Put {
+            entity: 1024,
+            component_id: TRANSFORM_COMPONENT_ID,
+            timestamp: 1,
+            data: transform,
+        }]);
+        assert!(rt.on_client_crdt(a, &graft).unwrap().is_empty());
+
+        // Parenting to ROOT (0) or server band (600) remains allowed.
+        for allowed_parent in [0u32, 600u32, 1025u32] {
+            let mut tr = vec![0u8; TRANSFORM_PAYLOAD_LEN];
+            tr[TRANSFORM_PARENT_OFFSET..TRANSFORM_PARENT_OFFSET + 4]
+                .copy_from_slice(&allowed_parent.to_le_bytes());
+            let ok = encode_batch(&[CrdtMessage::Put {
+                entity: 1024,
+                component_id: TRANSFORM_COMPONENT_ID,
+                timestamp: allowed_parent + 1,
+                data: tr,
+            }]);
+            assert_eq!(rt.on_client_crdt(a, &ok).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_client_band_never_starts_below_the_renderer_local_floor() {
+        // client_base 50 is below the floor (406); slot 4 is [450, 550).
+        let cfg = ServerTransportConfig {
+            reserved_local_entities: 0,
+            server_network_entities_limit: 50,
+            client_network_entities_limit: 100,
+        };
+        let own = cfg.range_for_client(4);
+        let guard = AuthorityGuard::client(&cfg, own, &[]);
+        let parented = |parent: u32| {
+            let mut data = vec![0u8; TRANSFORM_PAYLOAD_LEN];
+            data[TRANSFORM_PARENT_OFFSET..TRANSFORM_PARENT_OFFSET + 4]
+                .copy_from_slice(&parent.to_le_bytes());
+            CrdtMessage::Put {
+                entity: own.0,
+                component_id: TRANSFORM_COMPONENT_ID,
+                timestamp: 1,
+                data,
+            }
+        };
+        assert!(guard.admits(&parented(300)), "renderer-local parent");
+        assert!(!guard.admits(&parented(600)), "unoccupied slot 5");
     }
 
     /// The other direction of the same convention bug: the renderer-local floor
