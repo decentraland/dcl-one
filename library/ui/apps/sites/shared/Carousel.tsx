@@ -170,14 +170,13 @@ function Carousel<T>({
     setDragOffset(0)
   }
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (
-      event.button !== 0 ||
-      (event.target instanceof Element &&
-        event.target.closest(
-          'button, input, select, textarea, [role="button"], [contenteditable="true"]'
-        ))
-    )
-      return
+    if (event.button !== 0) return
+    const control =
+      event.target instanceof Element &&
+      event.target.closest(
+        'button, input, select, textarea, [role="button"], [contenteditable="true"]'
+      )
+    if (control && !control.hasAttribute('data-carousel-swipe')) return
     drag.current = { x: event.clientX, y: event.clientY }
     dragged.current = false
     if (animated) settle()
@@ -244,7 +243,9 @@ function Carousel<T>({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={cancelDrag}
-      onLostPointerCapture={() => {
+      onLostPointerCapture={(event) => {
+        // Losing capture while the primary mouse button is down can precede another move or up.
+        if (event.pointerType === 'mouse' && (event.buttons & 1) !== 0) return
         if (drag.current) cancelDrag()
       }}
       onDragStart={(event) => event.preventDefault()}

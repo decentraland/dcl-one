@@ -483,11 +483,21 @@ describe("EventsView", () => {
       fireEvent.keyDown(dialog, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(router.state.location.search).toBe("");
+      expect(router.state.historyAction).toBe("POP");
     });
   });
 
   describe("when the URL deep-links an event", () => {
     describe("and the service knows it", () => {
+      it("should return to the same calendar day when the back control has no list entry", async () => {
+        const { router, user } = setup("/events?id=cal&day=4");
+        const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
+        await user.click(within(dialog).getByRole("button", { name: "Back to Events" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(router.state.location.search).toBe("?day=4");
+        expect(router.state.historyAction).toBe("REPLACE");
+      });
+
       it("should open it in the shared modal dialog, which keeps focus inside natively", async () => {
         setup("/events?id=cal");
         const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
@@ -533,6 +543,18 @@ describe("EventsView", () => {
         world: false,
         world_name: null,
       });
+    });
+
+    it("should let a visitor return from the Live Now place to the Events list", async () => {
+      vi.mocked(fetchEvents).mockResolvedValue({ data: [], total: 0 });
+      const { router, user } = setup("/events?day=2");
+      await user.click(await screen.findByRole("link", { name: "Genesis Plaza" }));
+      const dialog = await screen.findByRole("dialog", { name: "Genesis Plaza" });
+      expect(router.state.location.search).toContain("position=0%2C0");
+      await user.click(within(dialog).getByRole("button", { name: "Back to Events" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(router.state.location.search).toBe("?day=2");
+      expect(router.state.historyAction).toBe("POP");
     });
 
     it("should open it at the parcel it names", async () => {
