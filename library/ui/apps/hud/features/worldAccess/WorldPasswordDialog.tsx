@@ -167,7 +167,6 @@ export function WorldPasswordDialog({
           <InputExplorerNames
             id={inputId}
             label=""
-            reserveStatusSpace={false}
             type="password"
             allowPasswordReveal
             placeholder="Enter your password"

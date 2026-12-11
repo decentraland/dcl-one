@@ -1,9 +1,11 @@
 """Builder, camera-reel, badges and events imports against the schema."""
 import contextlib
 import io
+import json
 import os
 import shlex
 import shutil
+import subprocess
 import time
 import unittest.mock
 from unittest.mock import patch
@@ -14,6 +16,8 @@ COLLECTION = '11111111-1111-4111-8111-111111111111'
 ITEM = '22222222-2222-4222-8222-222222222222'
 PHOTO = '55555555-5555-4555-8555-555555555555'
 OWNER = '0x' + 'a' * 40
+MODEL_BYTES = b'model'
+MODEL = harness.blobs.hash_bytes_v1(MODEL_BYTES)
 
 
 class ContentMigrationCases:
@@ -54,6 +58,231 @@ class ContentMigrationCases:
     def builder_names(self, db):
         return self.sql(db, f"""SELECT (SELECT name FROM builder.collections WHERE id = '{COLLECTION}'),
                                        (SELECT name FROM builder.items WHERE id = '{ITEM}');\n""").strip()
+
+    def builder_blobs(self, name):
+        """A builder-server source holding `items` and an empty node volume; (target, upstream, node, copy)."""
+        src, tgt = self.fresh_db(f'{name}_src'), self.content_db(f'{name}_tgt')
+        self.sql(src, 'CREATE TABLE items (id uuid PRIMARY KEY, contents json, video text);\n')
+        patcher = unittest.mock.patch.dict(os.environ, {'BUILDER_SERVER_DATABASE_URL': self.url(src),
+                                                        'TARGET_DATABASE_URL': self.url(tgt)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        upstream, node = self.tmp / f'{name}-bucket', self.tmp / f'{name}-node'
+        upstream.mkdir()
+        for d in (upstream, node):
+            self.addCleanup(shutil.rmtree, d, True)
+
+        def copy(*extra):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, out = self.migrate('blobs', 'builder-server', '--to', str(node), *extra,
+                                         sources_dir=harness.migrate.SOURCES)
+            return code, out + err.getvalue()
+
+        def item(item_id, files, video=None):
+            hashes = {}
+            for file, data in files.items():
+                hashes[file] = harness.blobs.hash_bytes_v1(data)
+                (upstream / hashes[file]).write_bytes(data)
+            video_hash = None
+            if video:
+                video_hash = harness.blobs.hash_bytes_v1(video)
+                (upstream / video_hash).write_bytes(video)
+            contents = json.dumps(hashes)
+            self.sql(src, f"INSERT INTO items VALUES ('{item_id}', '{contents}', "
+                          f"{harness.migrate.literal(video_hash) if video_hash else 'NULL'});\n")
+            return hashes, video_hash
+
+        return src, tgt, upstream, node, copy, item
+
+    @staticmethod
+    def in_tree(tree, cid):
+        return tree / harness.blobs.shard(cid) / cid
+
+    def test_when_copying_builder_item_files_it_should_store_them_in_the_item_files_tree(self):
+        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs')
+        hashes, video = item(ITEM, {'model.glb': b'glb bytes', 'thumbnail.png': b'png bytes'}, b'mp4 bytes')
+        code, out = copy('--from-dir', str(upstream))
+        self.assertEqual(code, 0, out)
+        tree = node / 'item-files'
+        for cid in [*hashes.values(), video]:
+            self.assertTrue(self.in_tree(tree, cid).is_file(), cid)
+        self.assertFalse((node / 'contents').exists())
+        self.assertEqual(self.sql(tgt, "SELECT string_agg(object_key || ' ' || size, ',' ORDER BY object_key) "
+                                       "FROM dcl_migration.blob_inventory WHERE source = 'builder-server';\n").strip(),
+                         ','.join(f'{k} 9' for k in sorted([*hashes.values(), video])))
+
+        collection, _ = self.builder_rows('Files', '2026-02-01Z')
+        self.content_load(tgt, 'builder-server', 'collection', [collection])
+        self.content_load(tgt, 'builder-server', 'item', [
+            f"'{ITEM}', '{COLLECTION}', '{OWNER}', 'Files', 'd', NULL, '{video}', 'wearable', 'common', NULL, NULL, "
+            f"'{{}}', NULL, NULL, NULL, NULL, NULL, false, 0, NULL, NULL, '2026-01-01Z', '2026-02-01Z'"])
+        self.content_load(tgt, 'builder-server', 'item_content', [
+            f"'{ITEM}', '{file}', '{cid}', '{OWNER}', {i}, '2026-02-01Z'" for i, (file, cid) in enumerate(hashes.items())])
+        code, out = copy('--verify')
+        self.assertEqual(code, 0, out)
+        self.in_tree(tree, hashes['model.glb']).unlink()
+        code, out = copy('--verify')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"{ITEM}/model.glb: 1 missing or corrupt: {hashes['model.glb']}", out)
+
+    def test_when_copying_again_it_should_restart_the_gc_age_of_the_files_copied_before(self):
+        _, _, upstream, node, copy, item = self.builder_blobs('builder_blobs_renew')
+        hashes, _ = item(ITEM, {'model.glb': b'glb bytes'})
+        self.assertEqual(copy('--from-dir', str(upstream))[0], 0)
+        stored = self.in_tree(node / 'item-files', hashes['model.glb'])
+        two_hours_ago = time.time() - 7200
+        os.utime(stored, (two_hours_ago, two_hours_ago))
+        code, out = copy('--from-dir', str(upstream))
+        self.assertEqual(code, 0, out)
+        self.assertIn('restarted the GC age of 1 files copied before', out)
+        self.assertGreater(stored.stat().st_mtime, time.time() - 600)
+
+    def test_when_an_upstream_file_does_not_hash_to_its_name_the_copy_should_fail_naming_it_until_accepted(self):
+        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_corrupt')
+        hashes, _ = item(ITEM, {'model.glb': b'glb bytes', 'thumbnail.png': b'png bytes'})
+        damaged = hashes['model.glb']
+        (upstream / damaged).write_bytes(b'other bytes')
+
+        code, out = copy('--from-dir', str(upstream))
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{damaged}: bytes do not hash to the key, named by items {ITEM}', out)
+        self.assertIn(f'--accept-corrupt {damaged}', out)
+        self.assertEqual(self.sql(tgt, "SELECT count(*) FROM dcl_migration.blob_missing WHERE source = 'builder-server';\n")
+                         .strip(), '0')
+        self.assertTrue(self.in_tree(node / 'item-files', hashes['thumbnail.png']).is_file())
+
+        code, out = copy('--from-dir', str(upstream), '--accept-corrupt', damaged)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, "SELECT object_key FROM dcl_migration.blob_missing WHERE source = 'builder-server';\n")
+                         .strip(), damaged)
+
+    def test_when_a_stored_file_is_corrupted_verify_should_fail_and_repair_should_fetch_it_again(self):
+        _, tgt, upstream, node, copy, item = self.builder_blobs('builder_blobs_repair')
+        hashes, _ = item(ITEM, {'model.glb': b'glb bytes'})
+        model = hashes['model.glb']
+        self.assertEqual(copy('--from-dir', str(upstream))[0], 0)
+        collection, _ = self.builder_rows('Files', '2026-02-01Z')
+        self.content_load(tgt, 'builder-server', 'collection', [collection])
+        self.content_load(tgt, 'builder-server', 'item', [
+            f"'{ITEM}', '{COLLECTION}', '{OWNER}', 'Files', 'd', NULL, NULL, 'wearable', 'common', NULL, NULL, "
+            f"'{{}}', NULL, NULL, NULL, NULL, NULL, false, 0, NULL, NULL, '2026-01-01Z', '2026-02-01Z'"])
+        self.content_load(tgt, 'builder-server', 'item_content', [
+            f"'{ITEM}', 'model.glb', '{model}', '{OWNER}', 0, '2026-02-01Z'"])
+        stored = self.in_tree(node / 'item-files', model)
+        stored.write_bytes(b'xxx bytes')
+
+        code, out = copy('--verify')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{ITEM}/model.glb: 1 missing or corrupt: {model}', out)
+        self.assertEqual(copy('--from-dir', str(upstream))[0], 0)
+        self.assertEqual(stored.read_bytes(), b'xxx bytes')
+
+        code, out = copy('--from-dir', str(upstream), '--repair')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(stored.read_bytes(), b'glb bytes')
+        self.assertEqual(copy('--verify')[0], 0)
+
+        stored.write_bytes(b'xxx bytes')
+        (upstream / model).unlink()
+        code, out = copy('--from-dir', str(upstream), '--repair', '--skip-probe')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{model}: the stored copy does not hash to its name and upstream', out)
+        self.assertEqual(self.sql(tgt, "SELECT count(*) FROM dcl_migration.blob_missing "
+                                       "WHERE source = 'builder-server';\n").strip(), '0')
+        self.assertEqual(self.sql(tgt, "SELECT object_key FROM dcl_migration.blob_inventory "
+                                       "WHERE source = 'builder-server';\n").strip(), model)
+        self.assertNotIn('--allow-missing', out)
+        self.assertNotIn('recorded in dcl_migration.blob_missing', out)
+        code, out = copy('--from-dir', str(upstream), '--repair', '--skip-probe', '--max-missing-count', '0')
+        self.assertEqual(code, 1, out)
+        self.assertNotIn('--allow-missing', out)
+        for flags in (['--verify', '--repair'], ['--verify', '--accept-corrupt', model]):
+            code, out = copy(*flags)
+            self.assertEqual(code, 1, out)
+            self.assertIn('applies only', out)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.migrate('blobs', 'worlds-content-server', '--to', str(node), '--from-dir', str(upstream),
+                                     '--accept-corrupt', model, sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out + err.getvalue())
+        self.assertIn('--accept-corrupt applies only', out + err.getvalue())
+
+    def test_when_a_draft_names_only_entries_the_import_drops_it_should_judge_its_video_and_names_without_them(self):
+        clip, slashed, nameless = ('7b400000-0000-4000-8000-00000000007a', '7b400000-0000-4000-8000-00000000007b',
+                                   '7b400000-0000-4000-8000-00000000007c')
+        empty = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+        lost = harness.blobs.hash_bytes_v1(b'lost upstream')
+        original = self.builder_volume
+
+        def volume_missing_both(tgt, name):
+            node = original(tgt, name)
+            self.sql(tgt, "INSERT INTO dcl_migration.blob_missing (source, object_key, reason) VALUES "
+                          f"('builder-server', '{empty}', 'absent upstream'), ('builder-server', '{lost}', 'absent upstream');\n")
+            return node
+        with patch.object(self, 'builder_volume', volume_missing_both):
+            tgt, code, out = self.builder_run('builder_sanitize_judged', [
+                self.upstream_item(clip, 'clip', "'video.mp4'", {'model.glb': MODEL, 'video.mp4': empty}),
+                self.upstream_item(slashed, 'slashed', 'NULL', {'model.glb': MODEL, 'a\\b/': MODEL}),
+                self.upstream_item(nameless, 'nameless', 'NULL', {'model.glb': MODEL, 'assets/': lost}, name=' ')])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(i.id || ' ' || coalesce(i.video, '-') || ' ' || c.file, ',' "
+                                       f"ORDER BY i.id) FROM builder.items i JOIN builder.item_contents c ON c.item_id = i.id "
+                                       f"WHERE i.id IN ('{clip}', '{slashed}');\n").strip(),
+                         f'{clip} - model.glb,{slashed} - model.glb')
+        self.assertNotIn('naming a file upstream lost', out)
+
+    def test_when_upstream_lacks_the_empty_file_a_draft_names_the_import_should_still_load_its_other_files(self):
+        draft = '7b300000-0000-4000-8000-00000000007a'
+        empty = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+        original = self.builder_volume
+
+        def volume_missing_the_empty_file(tgt, name):
+            node = original(tgt, name)
+            self.sql(tgt, "INSERT INTO dcl_migration.blob_missing (source, object_key, reason) "
+                          f"VALUES ('builder-server', '{empty}', 'absent upstream');\n")
+            return node
+        with patch.object(self, 'builder_volume', volume_missing_the_empty_file):
+            tgt, code, out = self.builder_run('builder_sanitize_missing', [
+                self.upstream_item(draft, 'draft', 'NULL', {'male/model.glb': MODEL, 'male/assets/': empty,
+                                                            'male/main.crdt': empty})])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(file, ',' ORDER BY position) FROM builder.item_contents "
+                                       f"WHERE item_id = '{draft}';\n").strip(), 'male/model.glb')
+
+    def test_when_a_draft_names_directories_and_empty_files_the_import_should_drop_them_as_a_builder_save_does(self):
+        draft, published = '7b200000-0000-4000-8000-00000000007a', '7b200000-0000-4000-8000-00000000007b'
+        empty = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+        contents = {'male/model.glb': MODEL, 'male/assets/': empty, 'male/main.crdt': empty}
+        data = ('{"category":"hat","representations":[{"bodyShapes":[],"mainFile":"male/model.glb",'
+                '"contents":["male/model.glb","male/assets/","male/main.crdt"],"overrideHides":[]}],"tags":[]}')
+
+        def row(item_id, urn, chain_id):
+            return (f"('{item_id}', '{self.LINKED}', '{OWNER}', '{urn}', 'd', NULL, NULL, 'wearable', NULL, NULL, NULL, "
+                    f"'{data}', NULL, NULL, NULL, '{urn}', {chain_id}, 0, NULL, '{json.dumps(contents)}', "
+                    "'2026-01-01', '2026-01-02')")
+        original = self.builder_volume
+
+        def volume_with_the_empty_file(tgt, name):
+            node = original(tgt, name)
+            stored = node / 'item-files' / harness.blobs.shard(empty) / empty
+            stored.parent.mkdir(parents=True)
+            stored.write_bytes(b'')
+            self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) "
+                          f"VALUES ('builder-server', '{empty}', '{empty}', 0, NULL);\n")
+            return node
+        with patch.object(self, 'builder_volume', volume_with_the_empty_file):
+            tgt, code, out = self.builder_run('builder_sanitize', [row(draft, 'draft', 'NULL'),
+                                                                   row(published, 'minted', "'7'")])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(file, ',' ORDER BY position) FROM builder.item_contents "
+                                       f"WHERE item_id = '{draft}';\n").strip(), 'male/model.glb')
+        self.assertEqual(self.sql(tgt, f"SELECT data FROM builder.items WHERE id = '{draft}';\n").strip(),
+                         data.replace('"male/model.glb","male/assets/","male/main.crdt"', '"male/model.glb"'))
+        self.assertEqual(self.sql(tgt, f"SELECT string_agg(file, ',' ORDER BY position) FROM builder.item_contents "
+                                       f"WHERE item_id = '{published}';\n").strip(),
+                         'male/model.glb,male/assets/,male/main.crdt')
+        self.assertEqual(self.sql(tgt, f"SELECT data FROM builder.items WHERE id = '{published}';\n").strip(), data)
 
     def test_when_planning_the_builder_import_it_should_carry_no_scene_step(self):
         source = harness.migrate.load_source(harness.migrate.SOURCES / 'builder-server')
@@ -915,12 +1144,12 @@ class ContentMigrationCases:
 
     def test_when_a_builder_run_meets_a_node_that_took_writes_it_should_stop_each_step_before_writing(self):
         src, tgt = self.builder_source('builder_refuse_src'), self.content_db('builder_refuse_tgt')
-        self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) VALUES "
-                      "('builder-server', 'bafkamodel', 'bafkamodel', 5, 'model/gltf-binary');\n")
+        node = self.builder_volume(tgt, 'builder_refuse_node')
         env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
                'FORUM_URL': 'https://forum.example.test'}
         with unittest.mock.patch.dict(os.environ, env):
-            code, out = self.migrate('run', 'builder-server', sources_dir=harness.migrate.SOURCES)
+            code, out = self.migrate('run', 'builder-server', '--storage-root', str(node),
+                                     sources_dir=harness.migrate.SOURCES)
             self.assertEqual(code, 0, out)
             self.sql(tgt, f"UPDATE builder.items SET in_catalyst = true WHERE id = '{ITEM}';\n")
             before = self.builder_digest(tgt)
@@ -928,11 +1157,22 @@ class ContentMigrationCases:
                 with self.subTest(step=step):
                     err = io.StringIO()
                     with contextlib.redirect_stderr(err):
-                        code, out = self.migrate('run', 'builder-server', '--step', step,
+                        code, out = self.migrate('run', 'builder-server', '--step', step, '--storage-root', str(node),
                                                  sources_dir=harness.migrate.SOURCES)
                     self.assertNotEqual(code, 0, out)
                     self.assertIn(f'builder.items: 1 rows, first: {ITEM}', out + err.getvalue())
                     self.assertEqual(self.builder_digest(tgt), before)
+
+    def builder_volume(self, tgt, name):
+        """A node volume whose item-files tree holds the model `builder_source` names, recorded as copied."""
+        node = self.tmp / name
+        self.addCleanup(shutil.rmtree, node, True)
+        stored = node / 'item-files' / harness.blobs.shard(MODEL) / MODEL
+        stored.parent.mkdir(parents=True)
+        stored.write_bytes(MODEL_BYTES)
+        self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) VALUES "
+                      f"('builder-server', '{MODEL}', '{MODEL}', {len(MODEL_BYTES)}, 'model/gltf-binary');\n")
+        return node
 
     def builder_source(self, name):
         """An upstream database holding one row of every table the import reads."""
@@ -958,7 +1198,7 @@ class ContentMigrationCases:
             INSERT INTO collections VALUES ('{self.LINKED}', 'Linked', '{OWNER}', '', NULL, 'hats', '{self.PROVIDER}', false,
                 '2026-01-01', '2026-01-02', NULL, NULL, NULL, NULL, NULL);
             INSERT INTO items VALUES ('{ITEM}', '{self.LINKED}', '{OWNER}', 'Hat', 'd', NULL, NULL, 'wearable', NULL, NULL,
-                NULL, '{{}}', NULL, NULL, NULL, 'hat', NULL, 0, NULL, '{{"model.glb": "bafkamodel"}}', '2026-01-01', '2026-01-02');
+                NULL, '{{}}', NULL, NULL, NULL, 'hat', NULL, 0, NULL, '{{"model.glb": "{MODEL}"}}', '2026-01-01', '2026-01-02');
             INSERT INTO item_curations VALUES ('d0000000-0000-4000-8000-000000000001', '{ITEM}', 'pending', '{self.HASH}',
                 NULL, '2026-01-03', '2026-01-03');
             INSERT INTO collection_curations VALUES ('c0000000-0000-4000-8000-000000000001', '{self.LINKED}', 'pending',
@@ -973,8 +1213,7 @@ class ContentMigrationCases:
 
     def test_when_dry_running_the_builder_import_twice_it_should_load_every_step_and_write_nothing(self):
         src, tgt = self.builder_source('builder_dry_src'), self.content_db('builder_dry_tgt')
-        self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) VALUES "
-                      "('builder-server', 'bafkamodel', 'bafkamodel', 5, 'model/gltf-binary');\n")
+        self.builder_volume(tgt, 'builder_dry_node')
         env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
                'FORUM_URL': 'https://forum.example.test'}
         with unittest.mock.patch.dict(os.environ, env):
@@ -1013,20 +1252,136 @@ class ContentMigrationCases:
                 key = name.replace('\\', '\\\\')
                 self.sql(src, f"""INSERT INTO items VALUES ('{refused}', '{self.LINKED}', '{OWNER}', 'Cap', 'd', NULL, NULL,
                                       'wearable', NULL, NULL, NULL, '{{}}', NULL, NULL, NULL, 'cap', NULL, 0, NULL,
-                                      '{{"thumbnail.png": "bafkamodel", "{key}": "bafkamodel"}}',
+                                      '{{"thumbnail.png": "{MODEL}", "{key}": "{MODEL}"}}',
                                       '2026-01-01', '2026-01-02');\n""")
-                self.sql(tgt, "INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size, content_type) VALUES "
-                              "('builder-server', 'bafkamodel', 'bafkamodel', 5, 'model/gltf-binary');\n")
+                node = self.builder_volume(tgt, f'builder_refused_file_node_{kind}')
                 env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
                        'FORUM_URL': 'https://forum.example.test'}
                 err = io.StringIO()
                 with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
-                    code, out = self.migrate('run', 'builder-server', sources_dir=harness.migrate.SOURCES)
+                    code, out = self.migrate('run', 'builder-server', '--storage-root', str(node),
+                                     sources_dir=harness.migrate.SOURCES)
                 self.assertEqual(code, 0, out + err.getvalue())
                 self.assertEqual(self.sql(tgt, "SELECT string_agg(i.id || ' ' || COALESCE(c.file, '-'), ',') FROM builder.items i "
                                                "LEFT JOIN builder.item_contents c ON c.item_id = i.id;\n").strip(),
                                  f'{ITEM} model.glb')
                 self.assertIn(f'first: {refused}', out + err.getvalue())
+
+    def run_builder_on(self, src, tgt, *args, env=()):
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
+               'FORUM_URL': 'https://forum.example.test', **dict(env)}
+        err = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
+            code, out = self.migrate('run', 'builder-server', *args, sources_dir=harness.migrate.SOURCES)
+        return code, out + err.getvalue()
+
+    def test_when_a_copied_item_file_is_gone_before_the_run_the_item_content_batch_should_stop_without_referencing_it(self):
+        src, tgt = self.builder_source('builder_gc_gap_src'), self.content_db('builder_gc_gap_tgt')
+        node = self.builder_volume(tgt, 'builder_gc_gap_node')
+        (node / 'item-files' / harness.blobs.shard(MODEL) / MODEL).unlink()  # as a GC between `blobs` and `run` would
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn(f'{MODEL}: copied blob missing from', out)
+        self.assertEqual(self.sql(tgt, 'SELECT count(*) FROM builder.uploaded_contents;\n').strip(), '0')
+
+    def test_when_the_node_sets_storage_item_files_dir_the_run_should_check_that_tree_not_the_root(self):
+        src, tgt = self.builder_source('builder_item_files_dir_src'), self.content_db('builder_item_files_dir_tgt')
+        node = self.builder_volume(tgt, 'builder_item_files_dir_node')
+        local = self.tmp / 'builder_item_files_dir_local'
+        self.addCleanup(shutil.rmtree, local, True)
+        local.mkdir()
+        env = {'STORAGE_ROOT_FOLDER': str(local), 'STORAGE_ITEM_FILES_DIR': str(node / 'item-files')}
+        code, out = self.run_builder_on(src, tgt, env=env)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'checked in {node / "item-files"}', out)
+        self.assertEqual(list(local.iterdir()), [])
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(local), env=env)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('STORAGE_ITEM_FILES_DIR names', out)
+
+    def builder_run(self, name, items, upstream=''):
+        """Runs the whole import of `builder_source` plus `upstream` (SQL) and `items` (SQL rows of upstream `items`)
+        into a node volume holding the model; (target, exit code, output)."""
+        src, tgt = self.builder_source(f'{name}_src'), self.content_db(f'{name}_tgt')
+        node = self.builder_volume(tgt, f'{name}_node')
+        self.sql(src, f'{upstream}INSERT INTO items VALUES {", ".join(items)};\n')
+        env = {'BUILDER_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
+               'FORUM_URL': 'https://forum.example.test'}
+        err = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err):
+            code, out = self.migrate('run', 'builder-server', '--storage-root', str(node),
+                                     sources_dir=harness.migrate.SOURCES)
+        return tgt, code, out + err.getvalue()
+
+    def upstream_item(self, item_id, urn, video, contents, name=None, collection=None, price='NULL'):
+        return (f"('{item_id}', '{collection or self.LINKED}', '{OWNER}', '{urn if name is None else name}', 'd', NULL, "
+                f"{video}, 'wearable', NULL, {price}, NULL, '{{}}', NULL, NULL, NULL, '{urn}', NULL, 0, NULL, "
+                f"'{json.dumps(contents)}', '2026-01-01', '2026-01-02')")
+
+    def test_when_upstream_holds_a_price_no_wallet_can_pay_the_run_should_import_the_item_without_it_and_report_it(self):
+        prices = {'7b100000-0000-4000-8000-00000000007a': "'-2000000000000000000'",
+                  '7b100000-0000-4000-8000-00000000007b': f"'{'1' * 79}'",
+                  '7b100000-0000-4000-8000-00000000007c': "'<u>this</u>'",
+                  '7b100000-0000-4000-8000-00000000007d': "'1000000000000000000'",
+                  '7b100000-0000-4000-8000-00000000007e': f"'{2 ** 256}'",
+                  '7b100000-0000-4000-8000-00000000007f': f"'{2 ** 256 - 1}'"}
+        tgt, code, out = self.builder_run('builder_bad_price', [
+            self.upstream_item(item_id, f'p{n}', 'NULL', {'model.glb': MODEL}, price=price)
+            for n, (item_id, price) in enumerate(prices.items())])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, "SELECT string_agg(coalesce(price, '-'), ',' ORDER BY id) FROM builder.items "
+                                       "WHERE id::text LIKE '7b1%';\n").strip(), f'-,-,-,1000000000000000000,-,{2 ** 256 - 1}')
+        self.assertIn('4 items whose price no wallet can pay are imported without it, '
+                      'first: 7b100000-0000-4000-8000-00000000007a', out)
+
+    def test_when_upstream_holds_a_blank_name_the_run_should_leave_that_row_out_report_it_and_finish(self):
+        nameless, loose = 'c7b00000-0000-4000-8000-00000000007b', '7b000000-0000-4000-8000-00000000007a'
+        blank = '7b000000-0000-4000-8000-00000000007b'
+        tgt, code, out = self.builder_run('builder_blank_name', [
+            self.upstream_item(loose, 'loose', 'NULL', {'model.glb': MODEL}, collection=nameless),
+            self.upstream_item(blank, 'blank', 'NULL', {'model.glb': MODEL}, name='  ')],
+            upstream=f"INSERT INTO collections VALUES ('{nameless}', ' ', '{OWNER}', '', NULL, NULL, NULL, false, "
+                     "'2026-01-01', '2026-01-02', NULL, NULL, NULL, NULL, NULL);\n")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, "SELECT string_agg(id || ' ' || coalesce(collection_id::text, '-'), ',' ORDER BY id) "
+                                       "FROM builder.items;\n").strip(), f'{ITEM} {self.LINKED},{loose} -')
+        self.assertEqual(self.sql(tgt, 'SELECT string_agg(id::text, \',\') FROM builder.collections;\n').strip(),
+                         self.LINKED)
+        self.assertIn(f'1 collections with a blank name are not imported (one imported before stays as the node holds it), first: {nameless}', out)
+        self.assertIn(f'1 items with a blank name are not imported (one imported before stays as the node holds it), first: {blank}', out)
+
+    def test_when_upstream_names_an_items_video_by_its_file_name_it_should_import_the_hash_its_contents_hold(self):
+        clip, still = '7a400000-0000-4000-8000-00000000004a', '7a400000-0000-4000-8000-00000000004b'
+        empty = '7a400000-0000-4000-8000-00000000004c'
+        tgt, code, out = self.builder_run('builder_video_name', [
+            self.upstream_item(clip, 'clip', "'video.mp4'", {'model.glb': MODEL, 'video.mp4': MODEL}),
+            self.upstream_item(still, 'still', "'video.mp4'", {'model.glb': MODEL}),
+            self.upstream_item(empty, 'empty', "''", {'model.glb': MODEL})])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT id || ' ' || coalesce(video, '-') FROM builder.items "
+                                       f"WHERE id IN ('{clip}', '{still}', '{empty}') ORDER BY id;\n").split('\n')[:3],
+                         [f'{clip} {MODEL}', f'{still} -', f'{empty} -'])
+
+    def test_when_upstream_lost_a_file_an_item_names_the_run_should_leave_the_item_out_and_finish(self):
+        lost_file, lost_video = '7a500000-0000-4000-8000-00000000005a', '7a500000-0000-4000-8000-00000000005b'
+        lost = harness.blobs.hash_bytes_v1(b'lost upstream')
+        src_items = [self.upstream_item(lost_file, 'lostfile', 'NULL', {'model.glb': MODEL, 'hat.png': lost}),
+                     self.upstream_item(lost_video, 'lostvideo', f"'{lost}'", {'model.glb': MODEL})]
+        original = self.builder_volume
+
+        def volume_with_a_lost_file(tgt, name):
+            node = original(tgt, name)
+            self.sql(tgt, "INSERT INTO dcl_migration.blob_missing (source, object_key, reason) VALUES "
+                          f"('builder-server', '{lost}', 'absent upstream');\n")
+            return node
+        with patch.object(self, 'builder_volume', volume_with_a_lost_file):
+            tgt, code, out = self.builder_run('builder_lost_file', src_items)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, 'SELECT string_agg(id::text, \',\') FROM builder.items;\n').strip(), ITEM)
+        self.assertIn('2 items naming a file upstream lost are left out', out)
+        self.assertIn(lost_file, out)
+        self.assertIn('builder-server/item_content: 1 items naming a file upstream lost are left out with their '
+                      f'contents, first: {lost_file}', out)
 
     def start_over(self, db):
         self.sql(db, f"\\i {harness.migrate.psql_path(harness.migrate.SOURCES / 'builder-server' / 'start_over.sql')}\n")
