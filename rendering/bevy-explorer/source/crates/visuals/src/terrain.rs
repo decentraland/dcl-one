@@ -590,8 +590,8 @@ fn sync(
     }
     let realm_changed = realm.as_ref().is_some_and(|realm| realm.is_changed());
     if realm_changed {
-        // the pointers may still be the previous realm's: the realm lifecycle resets them later
-        // in the frame the realm changes
+        // the pointers may still be the previous realm's: the realm lifecycle resets them in the
+        // frame the realm changes, before or after this system
         *enabled = None;
     } else if enabled.is_none()
         && (pointers.is_changed() || definitions.as_ref().is_some_and(|defs| defs.is_changed()))
