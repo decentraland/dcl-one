@@ -131,7 +131,7 @@ class PreviewTest(unittest.TestCase):
         with patch.object(preview, 'MAX_ARCHIVE', 200), self.assertRaises(preview.Refuse):
             preview.extract(archive, self.directory / 'out')
 
-    def scan_images(self):
+    def scan_images(self, key='EXAMPLE_PRIVATE_DESIGN_KEY'):
         target = self.directory / 'chunks'
         if target.exists():
             shutil.rmtree(target)
@@ -139,9 +139,9 @@ class PreviewTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         result = subprocess.run(['node', str(root / 'tooling/sites-preview-key-scan.mjs'),
                                  str(root), str(target), 'HEAD', str(root / 'library/ui/figma/key-guard.mjs')],
-                                env={**os.environ, 'FIGMA_FILE_KEY': 'EXAMPLE_PRIVATE_DESIGN_KEY'},
+                                env={**os.environ, 'FIGMA_FILE_KEY': key},
                                 capture_output=True, text=True)
-        self.assertNotIn('EXAMPLE_PRIVATE_DESIGN_KEY', result.stdout + result.stderr)
+        self.assertNotIn(key, result.stdout + result.stderr)
         return result.returncode
 
     def test_whole_image_guard_refuses_keys_and_urls_in_each_image(self):
@@ -150,8 +150,11 @@ class PreviewTest(unittest.TestCase):
                    ''.join(f'%{b:02X}' for b in key).encode(),
                    ''.join(f'\\u{chr(b).encode().hex().zfill(4)}' for b in key).encode(),
                    b'https://' + b'figma' + b'.com/design/NOT_ALLOWLISTED/example')
+        root = Path(__file__).resolve().parents[2]
+        approved_page = (root / 'apps/sites/content/docs/contributor/contributor-guides/web-ui-standards/index.md').read_bytes()
         for name in preview.FILES[1:]:
-            for body in encoded:
+            for taint in encoded:
+                body = approved_page + taint
                 for compressed in (False, True):
                     self.checked()
                     (self.directory / name).write_bytes(tar(gzip.compress(body) if compressed else body))
@@ -159,6 +162,25 @@ class PreviewTest(unittest.TestCase):
                         self.assertNotEqual(self.scan_images(), 0)
         self.checked()
         self.assertEqual(self.scan_images(), 0)
+
+    def test_shipped_public_documentation_links_pass_the_image_scan(self):
+        root = Path(__file__).resolve().parents[2]
+        approved = json.loads((root / 'library/ui/figma/key-guard-allow.json').read_text())
+        pages = [entry['path'] for entry in approved if entry['check'] == 'url'
+                 and entry['path'].startswith('apps/sites/content/docs/')]
+        self.assertTrue(any('/web-ui-standards/index.md' in page for page in pages))
+        for locale in ('contributor-es', 'contributor-ko', 'contributor-pt', 'contributor-zh'):
+            self.assertTrue(any(locale in page for page in pages))
+        # Scan the actual pages shipped by this checkout. Locale pages join
+        # this loop when present in the packaged docs; the allowlist also keeps
+        # their approved IDs when a docs edition omits those source paths.
+        for page in (page for page in pages if (root / page).is_file()):
+            body = (root / page).read_bytes()
+            for compressed in (False, True):
+                with self.subTest(page=page, compressed=compressed):
+                    self.checked()
+                    (self.directory / 'sites.tar').write_bytes(tar(gzip.compress(body) if compressed else body))
+                    self.assertEqual(self.scan_images(), 0)
 
     def test_exact_key_step_uses_committed_tools_and_rejects_compressed_secrets(self):
         self.checked()
@@ -178,14 +200,18 @@ class PreviewTest(unittest.TestCase):
         revision = git('rev-parse', 'HEAD')
         # The approved step reads blobs by trusted object ID, not editable files.
         (trusted / 'tooling/sites-preview-key-scan.mjs').write_text('throw new Error("worktree must not run")')
+        allowlist = trusted / 'library/ui/figma/key-guard-allow.json'
+        allowlist.write_text(json.dumps([{'path': '000000', 'check': 'url', 'id': 'UNREVIEWED'}]))
         source = (root / '.github/workflows/sites-preview-key-scan.yml').read_text()
         block = source.split('      - name: Scan every image byte with the trusted guard', 1)[1]
         script = textwrap.dedent(block.split('        run: |\n', 1)[1].split('\n  seal:', 1)[0])
-        for secret, expected in ((False, 0), (True, 1)):
+        for case, expected in (('clean', 0), ('secret', 1), ('unreviewed-url', 1)):
             target = self.directory / 'preview-chunks'
             if target.exists(): shutil.rmtree(target)
-            if secret:
+            if case == 'secret':
                 (self.directory / 'gateway.tar').write_bytes(tar(gzip.compress(b'EXAMPLE_PRIVATE_DESIGN_KEY')))
+            elif case == 'unreviewed-url':
+                (self.directory / 'gateway.tar').write_bytes(tar(b'https://' + b'figma' + b'.com/design/UNREVIEWED/example'))
             preview.decode(self.directory, target)
             result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', script], cwd=self.directory,
                 env={**os.environ, 'RUNNER_TEMP': str(self.directory), 'TRUSTED_SHA': revision,
@@ -194,10 +220,31 @@ class PreviewTest(unittest.TestCase):
             self.assertEqual(result.returncode, expected, result.stderr)
             self.assertNotIn('EXAMPLE_PRIVATE_DESIGN_KEY', result.stdout + result.stderr)
 
-    def test_scan_covers_key_split_across_a_chunk_boundary(self):
+    def test_scan_covers_encoded_keys_split_across_chunk_boundaries(self):
+        key = b'EXAMPLE_PRIVATE_DESIGN_KEY'
+        encodings = (key, base64.b64encode(key),
+                     ''.join(f'%{b:02X}' for b in key).encode(),
+                     ''.join(f'\\u{b:04x}' for b in key).encode())
+        for encoding in encodings:
+            for compressed in (False, True):
+                with self.subTest(encoding=encoding, compressed=compressed):
+                    self.checked()
+                    # Uncompressed Docker archive bytes include the 512-byte
+                    # member header; decoded gzip payload chunks start at 0.
+                    padding = 4 * 1024**2 - 8 - (0 if compressed else 512)
+                    body = b'x' * padding + encoding
+                    (self.directory / 'apis.tar').write_bytes(tar(gzip.compress(body) if compressed else body))
+                    self.assertNotEqual(self.scan_images(), 0)
+
+    def test_approved_public_file_id_cannot_allow_the_private_key(self):
         self.checked()
-        (self.directory / 'apis.tar').write_bytes(tar(b'x' * (4 * 1024**2 - 520) + b'EXAMPLE_PRIVATE_DESIGN_KEY'))
-        self.assertNotEqual(self.scan_images(), 0)
+        root = Path(__file__).resolve().parents[2]
+        approved = json.loads((root / 'library/ui/figma/key-guard-allow.json').read_text())
+        body = (root / 'apps/sites/content/docs/contributor/contributor-guides/web-ui-standards/index.md').read_bytes()
+        (self.directory / 'sites.tar').write_bytes(tar(gzip.compress(body)))
+        for file_id in {entry['id'] for entry in approved if entry['check'] == 'url'}:
+            with self.subTest(file_id=file_id):
+                self.assertNotEqual(self.scan_images(key=file_id), 0)
 
     def test_decompression_bombs_unsupported_compression_and_tampering_fail_closed(self):
         self.checked()

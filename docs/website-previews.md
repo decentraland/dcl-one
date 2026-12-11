@@ -57,7 +57,10 @@ materializes bounded overlapping chunks of the metadata, every archive byte and
 decoded gzip layers. A fresh key-holding job uses pinned actions and the exact
 step recorded in `library/ui/figma/test/key-step.ts`. It runs the trusted
 `key-guard.mjs` URL/key checks and rejects the additional key encodings covered
-by the image scanner. Image chunks carry no source-path URL allowances.
+by the image scanner. Packaging discards source paths, so image chunks accept
+only public file IDs approved by the trusted commit's URL allowlist, regardless
+of the chunk name. This does not allow the private key. Source scans keep their
+path-specific URL allowances.
 
 Only after that job succeeds does a separate job without the key seal the
 original archive hashes, producer run and producer artifact digest. The

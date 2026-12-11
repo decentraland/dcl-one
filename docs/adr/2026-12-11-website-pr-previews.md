@@ -25,7 +25,10 @@ workflow, `sites-preview-key-scan.yml`, runs only on `workflow_run`. Its
 unprivileged preparation verifies the producer artifact and materializes bounded,
 overlapping scan chunks from metadata, all raw archive bytes and gzip payloads.
 Its key-holding job runs only pinned actions and an exact approved step: the
-trusted URL/key guard plus the image scanner's encoded-key checks. It receives
+trusted URL/key guard plus the image scanner's encoded-key checks. Since image
+chunks have no original source path, only the public file IDs in the trusted
+commit's URL allowlist are accepted anywhere in those chunks. The private key
+is never allowlisted, and source scans retain their path-specific allowances. It receives
 no cloud credential and executes no PR code. Only after success does a separate
 job without the key seal every original file hash and the producer run/artifact
 digest. A gallery-only receipt cannot authorize an image. The publisher accepts
