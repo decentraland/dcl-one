@@ -694,14 +694,17 @@ impl Settling {
 /// Where the ground under an avatar drawn `across` off a path on the ground, moving at `velocity`,
 /// lies relative to the path's height: between that height and the line the path climbs along,
 /// `velocity.y / |velocity across|` times the part of `across` along the path, as the low and the
-/// high of the two. A path that barely moves across the ground climbs along no line.
+/// high of the two. A path that barely moves across the ground climbs along no line, and the line
+/// is no steeper than one in one: a platform that rises or sinks while it drifts a little is no
+/// slope to draw an avatar metres off its floor along.
 fn ground_under(velocity: Vec3, across: DVec3) -> (f64, f64) {
     let velocity = velocity.as_dvec3();
     let level = DVec3::new(velocity.x, 0.0, velocity.z);
     if level.length() < f64::from(REST_SPEED) {
         return (0.0, 0.0);
     }
-    let slope = velocity.y * across.dot(level) / level.length_squared();
+    let reach = across.length();
+    let slope = (velocity.y * across.dot(level) / level.length_squared()).clamp(-reach, reach);
     (slope.min(0.0), slope.max(0.0))
 }
 
@@ -1430,6 +1433,27 @@ mod tests {
                     "{name} t {t}: {position} vs {without}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_fall_against_a_wall_keeps_falling_without_running_on() {
+        // Falling with 3 m/s sent across the ground while a wall holds the body in place: the
+        // pair goes nowhere across the ground. Past it the avatar stays at the wall and goes on
+        // falling at the newest vertical speed.
+        let buffer = buffer_of([
+            (0.0, airborne(Vec3::Y * 3.0, Vec3::new(3.0, -2.0, 0.0), 1)),
+            (0.2, airborne(Vec3::Y * 2.4, Vec3::new(3.0, -4.0, 0.0), 1)),
+        ]);
+        let last = *buffer.points().last().unwrap();
+        let fall = Vec3::Y * last.velocity.unwrap().y;
+        for t in millis(0.2, 1.0) {
+            let position = pose_at(&buffer, t, EdgeMode::default()).position;
+            let without = last.position + fall * first_order_travel(t - 0.2);
+            assert!(
+                (position - without).length() <= 1e-5,
+                "t {t}: {position} vs {without}"
+            );
         }
     }
 
@@ -2195,6 +2219,35 @@ mod tests {
                     "{climb} m/s up, frame {k}: {above_slope} m off the slope"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_sinking_platform_that_drifts_keeps_the_avatar_on_its_floor() {
+        // A platform sinking at 2 m/s while it drifts 10 cm/s along x; with the playhead at 0.5 s
+        // its samples turn out to be 5 cm further back and a metre higher. The avatar, drawn
+        // 5 cm ahead of the path and a metre under it, is lifted to within those 5 cm of the
+        // floor instead of staying under it.
+        let velocity = Vec3::new(0.1, -2.0, 0.0);
+        let platform = move |shift: Vec3| {
+            (0..=10).map(move |k| {
+                let s = 0.1 * k as f64;
+                (s, moving(velocity * s as f32 + shift, velocity, true))
+            })
+        };
+        let mut buffer = buffer_of(platform(Vec3::ZERO));
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 60.0;
+        sampler.sample(&buffer, &step(0.5, false), dt);
+        for (s, pose) in platform(Vec3::new(-0.05, 1.0, 0.0)) {
+            buffer.insert(sample(s, SampleKind::Delta, pose));
+        }
+        for k in 0..=12 {
+            let offset = sampler
+                .sample(&buffer, &step(0.5 + dt * f64::from(k + 1), false), dt)
+                .unwrap()
+                .offset;
+            assert!(offset.y >= -0.05 - 1e-4, "{k}: {offset}");
         }
     }
 
