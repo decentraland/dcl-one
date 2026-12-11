@@ -41,6 +41,17 @@ const addDays = (value: string, days: number) => iso(new Date(parse(value).getTi
 const clamp = (value: string, low?: string, high?: string) =>
   low && value < low ? low : high && value > high ? high : value
 const lastDay = (month: string) => addDays(moveMonth(month, 1), -1)
+/**
+ * A range as one label, such as "Dec 11 – 13, 2026". Engines disagree on the spaces around the range separator
+ * (Node writes thin spaces, Chrome plain ones, Safari adds them where the others write "11–13 dic"), so the label
+ * always has one plain space on each side: a server render and its hydration read the same text in every browser.
+ */
+export function formatDateRange(range: DateRange, locale?: string): string {
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
+    .formatRange(parse(range.start), parse(range.end))
+    .replace(/[\u2009\u202f]/g, ' ')
+    .replace(/ ?([–~\uff5e]) ?/g, ' $1 ')
+}
 /** The first visible month for a range: the months that end on `end`, moved inside `min` and `max` when they fall outside. */
 const firstMonth = (end: string, compact: boolean, min?: string, max?: string) => {
   const span = compact ? 0 : 1
@@ -280,7 +291,6 @@ export function DateRangePicker({
     setCustom(false)
     onCancel()
   }
-  const format = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' })
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>) => {
     const from = (event.target as HTMLElement).dataset.date
     const to = from && keyTarget(from, event.key, event.shiftKey)
@@ -347,7 +357,7 @@ export function DateRangePicker({
             <button type="button" className={styles.next} aria-label={labels.nextMonth} disabled={Boolean(max && lastVisible >= moveMonth(max, 0))} onClick={() => setMonth(next)}>›</button>
           </div>
           <div ref={footer} className={styles.footer}>
-            <span aria-live="polite">{format.formatRange(parse(draft.start), parse(draft.end))}</span>
+            <span aria-live="polite">{formatDateRange(draft, locale)}</span>
             <Button size={compact ? 'md' : 'sm'} viewport={compact ? 'mobile' : 'desktop'} variant={theme === 'light' ? 'outlineOnLight' : 'outline'} onClick={cancel}>{labels.cancel}</Button>
             <Button size={compact ? 'md' : 'sm'} viewport={compact ? 'mobile' : 'desktop'} variant={theme === 'light' ? 'secondary' : 'primary'} disabled={choosingEnd || !usable(draft)} onClick={() => onApply(draft)}>{labels.apply}</Button>
           </div>
