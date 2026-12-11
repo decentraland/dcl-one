@@ -28,6 +28,7 @@ export type PaginationDotsProps = {
   /** A dot's accessible name, from its page counted from one. "Go to slide N" by default. */
   pageLabel?: (page: number, count: number) => string
   className?: string
+  'data-testid'?: string
 }
 
 const slideName = (page: number): string => `Go to slide ${page}`
@@ -45,7 +46,8 @@ export function PaginationDots({
   spacing = 'compact',
   label,
   pageLabel = slideName,
-  className
+  className,
+  'data-testid': testId
 }: PaginationDotsProps) {
   if (!(count > 1)) return null
   return (
@@ -54,6 +56,7 @@ export function PaginationDots({
       data-appearance={appearance}
       data-tone={tone}
       data-spacing={spacing}
+      data-testid={testId}
       {...(label ? { role: 'group', 'aria-label': label } : null)}
     >
       {Array.from({ length: count }, (_, page) => (

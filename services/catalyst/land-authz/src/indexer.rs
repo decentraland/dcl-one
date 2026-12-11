@@ -100,6 +100,12 @@ pub(crate) const TOKEN_TIME_FILL_BUDGET: std::time::Duration = std::time::Durati
 /// No batch of [`fill_token_times`] starts this close to the end of
 /// [`LEGACY_REPAIR_TIME_LIMIT`], so the limit does not cut one short.
 pub(crate) const TOKEN_TIME_FILL_MARGIN: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long one batch of [`fill_token_times`] waits for a lock (its
+/// transaction's `lock_timeout`): on a row another fold holds, or on the
+/// table behind a schema change. Past it the batch commits nothing and the
+/// walk stops for the pass, to resume from the same key.
+pub(crate) const TOKEN_TIME_FILL_LOCK_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -492,12 +498,15 @@ pub struct TokenTimeFillPass {
     pub filled: u64,
     /// The walk reached the end of the table in this pass.
     pub done: bool,
+    /// A batch waited past [`TOKEN_TIME_FILL_LOCK_TIMEOUT`]: it committed
+    /// nothing, and the next pass resumes from the same key.
+    pub deferred: bool,
 }
 
 /// One batch of [`fill_token_times`]: the next `$3` keys past (`$1`, `$2`)
 /// in primary-key order, and of them the rows whose stored time is not
-/// their position's and whose event has a positive time, set from the
-/// event. Returns the batch's last key, the rows filled and the keys read.
+/// their position's, or is not positive, and whose event has a positive
+/// time, set from the event. Returns the batch's last key, the rows filled and the keys read.
 /// Materialized so the keys are read once, by the primary key, and the
 /// update joins the event by its primary key.
 const FILL_TOKEN_TIMES_SQL: &str = "
@@ -510,7 +519,7 @@ WITH batch AS MATERIALIZED (
     SET updated_time = e.block_time, updated_time_block = p.updated_block
     FROM batch b, land_authz.authz_event e
     WHERE p.token_address = b.token_address AND p.token_id = b.token_id
-      AND p.updated_time_block IS DISTINCT FROM p.updated_block
+      AND (p.updated_time_block IS DISTINCT FROM p.updated_block OR p.updated_time <= 0)
       AND e.block_number = p.updated_block AND e.log_index = p.updated_log AND e.block_time > 0
     RETURNING 1
 ), last AS (
@@ -520,20 +529,34 @@ SELECT (SELECT token_address FROM last), (SELECT token_id::text FROM last),
        (SELECT count(*) FROM filled), (SELECT count(*) FROM batch)";
 
 /// Fills the stored time of every LAND and estate right that lacks its
-/// position's: a row not filled yet, and one an older binary folded during a
-/// rollout. It walks the table in batches of
-/// [`TOKEN_TIME_FILL_BATCH`] keys, from where this process's last batch
-/// stopped, until `deadline` or the end of the table; after the end this
-/// process skips it. A restart walks once more, and the rows already filled
-/// match nothing. Each batch is one statement, outside the fold's lock:
-/// ROW EXCLUSIVE on the table and row locks on the batch's rows, which the
-/// readers do not wait for. A row the fold moves while a batch runs is re-read
+/// position's: a row not filled yet, one an older binary folded during a
+/// rollout, and one the fold stored while its event had no time (`0`). It
+/// walks the table in batches of [`TOKEN_TIME_FILL_BATCH`] keys, from where
+/// this process's last batch stopped, until `deadline` or the end of the
+/// table; after the end this process skips it. A restart walks once more,
+/// and the rows already filled match nothing. Each batch is one statement in
+/// its own transaction, outside the fold's lock, waiting at most
+/// [`TOKEN_TIME_FILL_LOCK_TIMEOUT`] for a lock: ROW EXCLUSIVE on the table
+/// and row locks on the batch's rows, which the readers do not wait for. A
+/// batch that waits longer (a row an overlapping fold holds, a schema change
+/// queued on the table) commits nothing, and the walk stops for the pass
+/// with its key unchanged. A row the fold moves while a batch runs is re-read
 /// and no longer joins the event the batch read, so it keeps its pair and its
 /// readers take the log. A row whose event has no positive time keeps what it
-/// has, and a later walk fills it once the block-time repair sets the time.
+/// has until a walk reaches it after the block-time repair set the time:
+/// this process's if its walk has not passed the row yet, a new process's if
+/// it has.
 pub async fn fill_token_times(
     state: &LandAuthzState,
     deadline: tokio::time::Instant,
+) -> Result<TokenTimeFillPass, sqlx::Error> {
+    fill_token_times_while(state, || tokio::time::Instant::now() < deadline).await
+}
+
+/// [`fill_token_times`], starting each batch only while `more` answers true.
+pub(crate) async fn fill_token_times_while(
+    state: &LandAuthzState,
+    mut more: impl FnMut() -> bool,
 ) -> Result<TokenTimeFillPass, sqlx::Error> {
     let mut pass = TokenTimeFillPass::default();
     loop {
@@ -547,16 +570,33 @@ pub async fn fill_token_times(
                 .clone()
                 .unwrap_or_else(|| (String::new(), "0".to_owned()))
         };
-        if tokio::time::Instant::now() >= deadline {
+        if !more() {
             return Ok(pass);
         }
-        let (last_address, last_id, filled, read): (Option<String>, Option<String>, i64, i64) =
-            sqlx::query_as(FILL_TOKEN_TIMES_SQL)
-                .bind(&after_address)
-                .bind(&after_id)
-                .bind(TOKEN_TIME_FILL_BATCH)
-                .fetch_one(&state.pool)
+        let batch = async {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+                .bind(lock_timeout_setting(TOKEN_TIME_FILL_LOCK_TIMEOUT))
+                .execute(&mut *tx)
                 .await?;
+            let row: (Option<String>, Option<String>, i64, i64) =
+                sqlx::query_as(FILL_TOKEN_TIMES_SQL)
+                    .bind(&after_address)
+                    .bind(&after_id)
+                    .bind(TOKEN_TIME_FILL_BATCH)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(row)
+        };
+        let (last_address, last_id, filled, read) = match batch.await {
+            Ok(row) => row,
+            Err(e) if lock_not_available(&e) => {
+                pass.deferred = true;
+                return Ok(pass);
+            }
+            Err(e) => return Err(e),
+        };
         pass.batches += 1;
         pass.filled += u64::try_from(filled).unwrap_or(0);
         let mut fill = state.token_time_fill.lock();
@@ -2464,10 +2504,11 @@ pub(crate) async fn run_pass_with_budget(
             fill_token_times(state, deadline).await
         } => {
             match result {
-                Ok(fill) if fill.batches > 0 => tracing::info!(
+                Ok(fill) if fill.batches > 0 || fill.deferred => tracing::info!(
                     batches = fill.batches,
                     filled = fill.filled,
                     done = fill.done,
+                    deferred = fill.deferred,
                     "land-authz: token times filled"
                 ),
                 Ok(_) => {}
