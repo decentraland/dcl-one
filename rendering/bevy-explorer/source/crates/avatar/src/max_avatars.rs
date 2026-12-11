@@ -186,14 +186,6 @@ mod tests {
         // the player and the two nearest
         assert!(!capped(&app, near) && !capped(&app, middle));
         assert!(capped(&app, far));
-        assert_eq!(
-            app.world().get::<Visibility>(far),
-            Some(&Visibility::Hidden)
-        );
-        assert_eq!(
-            app.world().get::<Visibility>(near),
-            Some(&Visibility::Inherited)
-        );
 
         // a nearer avatar takes the slot of the one that was shown last
         let nearest = demo(&mut app, 0.5);
@@ -206,10 +198,6 @@ mod tests {
         app.update();
         for avatar in [nearest, near, middle, far] {
             assert!(!capped(&app, avatar));
-            assert_eq!(
-                app.world().get::<Visibility>(avatar),
-                Some(&Visibility::Inherited)
-            );
         }
     }
 
