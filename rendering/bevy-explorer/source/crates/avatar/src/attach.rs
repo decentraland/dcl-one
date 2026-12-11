@@ -270,7 +270,7 @@ fn update_attached(
             None => anchor_entity(
                 new_points
                     .entry(target.player)
-                    .or_insert_with(|| stand_in_attach_points(&mut commands)),
+                    .or_insert_with(|| AttachPoints::new_without_body(&mut commands)),
                 anchor,
             ),
         };
@@ -353,48 +353,6 @@ fn anchor_entity(attach_points: &AttachPoints, anchor: AvatarAnchorPointType) ->
     }
 }
 
-/// Anchors for a player without a body. No skeleton runs here, so each bone anchor sits on the
-/// player's vertical axis at about its height on a standing avatar (root at the feet), with the
-/// root's rotation; position and name tag are where the client puts them.
-fn stand_in_attach_points(commands: &mut Commands) -> AttachPoints {
-    let mut at = |height: f32| {
-        commands
-            .spawn((
-                Transform::from_translation(Vec3::Y * height),
-                Visibility::default(),
-            ))
-            .id()
-    };
-    AttachPoints {
-        position: at(0.0),
-        nametag: at(2.2),
-        head: at(1.65),
-        neck: at(1.5),
-        spine: at(1.05),
-        spine_1: at(1.2),
-        spine_2: at(1.35),
-        hip: at(0.95),
-        left_shoulder: at(1.45),
-        left_arm: at(1.4),
-        left_forearm: at(1.15),
-        left_hand: at(0.9),
-        left_hand_index: at(0.8),
-        right_shoulder: at(1.45),
-        righ_arm: at(1.4),
-        right_forearm: at(1.15),
-        right_hand: at(0.9),
-        right_hand_index: at(0.8),
-        left_thigh: at(0.9),
-        left_shin: at(0.5),
-        left_foot: at(0.1),
-        left_toe_base: at(0.0),
-        right_thigh: at(0.9),
-        right_shin: at(0.5),
-        right_foot: at(0.1),
-        right_toe_base: at(0.0),
-    }
-}
-
 #[derive(Component)]
 struct DitheredMaterial<M: Asset> {
     previous_mesh_tag: u32,
@@ -463,6 +421,8 @@ mod tests {
         SceneLoopSchedule,
     };
     use system_bridge::SystemApi;
+
+    use std::f32::consts::PI;
 
     use super::*;
 
@@ -624,15 +584,29 @@ mod tests {
         app
     }
 
-    /// An avatar body at `at`, with its bone anchors.
+    /// An avatar body at `at`, with its bone anchors raised to a standing avatar's heights.
     fn spawn_avatar(app: &mut App, id: &str, at: Vec3) -> Entity {
+        spawn_avatar_with(
+            app,
+            id,
+            Transform::from_translation(at),
+            AttachPoints::new_without_body,
+        )
+    }
+
+    fn spawn_avatar_with(
+        app: &mut App,
+        id: &str,
+        root: Transform,
+        points: fn(&mut Commands) -> AttachPoints,
+    ) -> Entity {
         let world = app.world_mut();
-        let points = stand_in_attach_points(&mut world.commands());
+        let points = points(&mut world.commands());
         world.flush();
         let children = points.entities();
         world
             .spawn((
-                Transform::from_translation(at),
+                root,
                 Visibility::default(),
                 AvatarShape(
                     dcl_component::proto_components::sdk::components::PbAvatarShape {
@@ -736,6 +710,62 @@ mod tests {
         app.update();
         assert!(app.world().get::<AttachPoints>(player).is_some());
         assert_eq!(app.world().get::<Children>(player).unwrap().len(), 26);
+    }
+
+    #[test]
+    fn a_bone_anchor_turns_an_attachment_like_a_client_bone_anchor_at_rest() {
+        let turned = Quat::from_rotation_y(0.7);
+        // the client's anchors at rest, before they are parented to the skeleton's bones
+        let mut client = client_app();
+        let local = spawn_avatar_with(
+            &mut client,
+            "local",
+            Transform::from_rotation(turned),
+            AttachPoints::new,
+        );
+        client
+            .world_mut()
+            .entity_mut(local)
+            .insert(PrimaryUser::default());
+        let on_client = spawn_attached(&mut client, None, AvatarAnchorPointType::AaptRightHand);
+        client.update();
+        client.update();
+
+        let mut server = server_app();
+        let (player, _) = join(&mut server, Vec3::ZERO);
+        server
+            .world_mut()
+            .get_mut::<Transform>(player)
+            .unwrap()
+            .rotation = turned;
+        let on_server = spawn_attached(
+            &mut server,
+            Some(ADDRESS),
+            AvatarAnchorPointType::AaptRightHand,
+        );
+        server.update();
+
+        let rotation = |app: &App, entity| app.world().get::<Transform>(entity).unwrap().rotation;
+        let on_client = rotation(&client, on_client);
+        assert!(on_client.abs_diff_eq(turned * Quat::from_rotation_y(PI), 1e-5));
+        assert!(rotation(&server, on_server).abs_diff_eq(on_client, 1e-5));
+    }
+
+    #[test]
+    fn anchors_without_a_body_are_the_client_anchors_with_only_the_bones_raised() {
+        let mut world = World::new();
+        let client = AttachPoints::new(&mut world.commands());
+        let server = AttachPoints::new_without_body(&mut world.commands());
+        world.flush();
+        let transform = |entity| *world.get::<Transform>(entity).unwrap();
+
+        assert_eq!(transform(server.position), transform(client.position));
+        assert_eq!(transform(server.nametag), transform(client.nametag));
+        for (client, server) in client.entities().into_iter().zip(server.entities()).skip(2) {
+            assert_eq!(transform(server).rotation, transform(client).rotation);
+            assert_eq!(transform(server).translation.xz(), Vec2::ZERO);
+        }
+        assert_eq!(transform(server.head).translation, Vec3::Y * 1.65);
     }
 
     #[test]
