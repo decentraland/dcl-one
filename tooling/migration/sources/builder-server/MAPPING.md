@@ -172,12 +172,11 @@ that `collection` moves with its third-party collection stay the node's.
   (`adopted`) and that is not itself in the step's batch; a holder that is the
   import's, or that the batch also holds, is handled as without the switch.
   Deleting a collection deletes its items, their contents and curations, and
-  its curations and events (the foreign keys cascade); its cheques stay,
-  with no collection. The ledger rows of everything deleted are forgotten.
+  its curations and events (the foreign keys cascade). The ledger rows of everything deleted are forgotten.
   The step refuses, naming the collection, to delete a collection that has a
   `builder.collection_publications` or `builder.validation_requests` row, an
   item with `is_published`, `in_catalyst` or `blockchain_item_id` set, or a
-  collection or item curation of any status; and, naming the item, an item a
+  collection or item curation of any status, or a slot cheque; and, naming the item, an item a
   validation request names, an item with one of those columns set, or an item
   with a curation: resolve those on the node, then run again. A third-party
   publication writes neither of those two tables: its submission writes a

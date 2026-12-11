@@ -1741,18 +1741,15 @@ class ContentMigrationCases:
         self.assertEqual(self.adopted_rows(db), [])
 
     def node_collection(self, db, collection, urn_part=None, contract='NULL', linked='NULL, NULL', item=None):
-        """A collection (third-party when `urn_part`) and optionally an item with a cheque, made on the node and
-        never submitted for curation."""
+        """A collection (third-party when `urn_part`) and optionally an item, made on the node and never
+        submitted for curation."""
         tp = f"'{self.PROVIDER}:{urn_part}', '{self.PROVIDER}'" if urn_part else 'NULL, NULL'
         script = (f"INSERT INTO builder.collections (id, name, eth_address, salt, urn_suffix, third_party_id, contract_address, "
                   f"linked_contract_address, linked_contract_network) VALUES ('{collection}', 'Node', '{self.STRANGER}', '', "
                   f"{tp}, {contract}, {linked});\n")
         if item:
             script += (f"INSERT INTO builder.items (id, collection_id, eth_address, name, type, urn_suffix) VALUES "
-                       f"('{item}', '{collection}', '{self.STRANGER}', 'Node hat', 'wearable', '{self.PROVIDER}:{urn_part}:nodehat');\n"
-                       f"INSERT INTO builder.slot_usage_cheques (id, collection_id, third_party_id, signature, salt, qty) "
-                       f"VALUES ('f0000000-0000-4000-8000-0000000000c1', '{collection}', '{self.PROVIDER}', '{self.SIGNATURE}', "
-                       f"'0x{'78' * 32}', 1);\n")
+                       f"('{item}', '{collection}', '{self.STRANGER}', 'Node hat', 'wearable', '{self.PROVIDER}:{urn_part}:nodehat');\n")
         self.sql(db, script)
 
     def test_when_keeping_node_rows_a_node_collection_holding_an_upstream_urn_should_give_way_with_what_it_holds(self):
@@ -1773,10 +1770,8 @@ class ContentMigrationCases:
                                              SELECT count(*) FROM builder.items WHERE id = '{item}';
                                              SELECT count(*) FROM dcl_migration.builder_imported
                                               WHERE id LIKE '{mine}%' OR id LIKE '{item}%'
-                                                 OR (step = 'item_curation' AND adopted);
-                                             SELECT collection_id IS NULL FROM builder.slot_usage_cheques
-                                              WHERE id = 'f0000000-0000-4000-8000-0000000000c1';\n""").split(),
-                             [theirs, f'{self.PROVIDER}:caps', '0', '0', 't'])
+                                                 OR (step = 'item_curation' AND adopted);\n""").split(),
+                             [theirs, f'{self.PROVIDER}:caps', '0', '0'])
             self.assertNotIn('slot_usage_cheques', self.keep_untouched(db))
         # A third-party submission on the node leaves pending curations, approved once reviewed (and no
         # publication row).
@@ -1792,7 +1787,11 @@ class ContentMigrationCases:
                 ('approved item curation',
                  f"INSERT INTO builder.item_curations (id, item_id, status, content_hash, created_at, updated_at) "
                  f"VALUES (gen_random_uuid(), '{item}', 'approved', '{self.HASH}', '2026-03-01', '2026-03-02')"),
-                ('item with a token id', f"UPDATE builder.items SET blockchain_item_id = '1' WHERE id = '{item}'")):
+                ('item with a token id', f"UPDATE builder.items SET blockchain_item_id = '1' WHERE id = '{item}'"),
+                ('slot cheque',
+                 f"INSERT INTO builder.slot_usage_cheques (id, collection_id, third_party_id, signature, salt, qty) "
+                 f"VALUES ('f0000000-0000-4000-8000-0000000000c1', '{mine}', '{self.PROVIDER}', '{self.SIGNATURE}', "
+                 f"'0x{'78' * 32}', 1)")):
             with self.subTest(case=case):
                 db = self.clone(world, f"content_builder_keep_urn_{case.replace(' ', '_')}")
                 self.sql(db, published + ';\n')
