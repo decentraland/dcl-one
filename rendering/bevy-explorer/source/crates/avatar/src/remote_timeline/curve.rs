@@ -2632,7 +2632,7 @@ mod tests {
             }
         }
         let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
-        let dt = 1.0 / 60.0;
+        let dt: f64 = 1.0 / 60.0;
         let mut previous: Option<RenderedPose> = None;
         for k in 0..=(2.0 / dt).round() as u32 {
             let t = 0.3 + dt * f64::from(k);

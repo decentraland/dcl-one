@@ -528,6 +528,8 @@ impl Net {
             ..LinkSpec::delay(115.0)
         },
         observer_stall: None,
+        observer_stall_every_ms: None,
+        sender_fps: None,
     };
     /// N5: N1 with Pulse 150 ms slower than LiveKit over both hops.
     pub const N5_PULSE_LATE: Net = Net {
