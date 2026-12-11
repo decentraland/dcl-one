@@ -2,8 +2,8 @@
 // Profile, Sign Out, Exit). Matches the Explorer 2.0 menu profile popover.
 
 import { useEffect, useRef, useState } from 'react'
-import { GeneralLeave, GeneralVerified } from '@dcl/one-ui'
-import { Avatar, HeaderButton } from '../../design'
+import { GeneralLeave } from '@dcl/one-ui'
+import { Avatar, HeaderButton, VerifiedBadge } from '../../design'
 import { shortAddr } from '@explorer-core/lib/identity'
 import { knownUserColor } from '../session/profileStore'
 import styles from './ProfileChip.module.css'
@@ -94,7 +94,7 @@ export function ProfileChip({
             <Avatar src={picture} name={name} color={color} size={72} />
             <div className={styles.name} style={{ color }}>
               {name}
-              {claimed && <GeneralVerified size={18} aria-label="verified" className={styles.verified} />}
+              {claimed && <VerifiedBadge size={18} />}
             </div>
             {address && (
               <>
