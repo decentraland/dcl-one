@@ -187,6 +187,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
 
   "offerStock.label": "Limited offer stock",
   "offerStock.claimed": "{claimed} of {total} claimed",
+  "offerStock.percent": "{pct}% claimed",
   "saleTimer.lead": "Ends in",
 
   "search.label": "Search the Shop",
@@ -225,7 +226,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.categoryWearable": "Wearable",
   "itemDetail.moreFromCollection": "More from this collection",
   "itemDetail.youMightAlsoLike": "You might also like",
-  "itemDetail.notForSale": "Not for sale",
+  "itemDetail.notForSale": "Not for Sale",
   "itemDetail.notForSaleHint": "This item isn't listed for sale right now. Get notified when it becomes available.",
   "itemDetail.notAvailableTitle": "This item isn't available",
   "itemDetail.notAvailableBody": "It may have been delisted or moved. Browse Collectibles for something else.",
@@ -244,6 +245,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "itemDetail.collection": "Collection",
   "itemDetail.price": "Price",
   "itemDetail.stock": "Stock",
+  "itemDetail.wasPrice": "Original price: {price}",
   "itemDetail.outOfStock": "Out of stock",
   "itemDetail.soldOut": "Sold out",
   "itemDetail.playLoop": "Play loop",

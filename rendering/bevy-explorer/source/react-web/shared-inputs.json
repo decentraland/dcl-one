@@ -14681,7 +14681,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "e16d9d274653b98511ea8c50dda090631a9280ec4830a6af11db3d417187d5e1"
+      "sha256": "799915f60d0c1d11018f0546f616957561b10bfc8ea53ee008d05af60868aa3e"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -14697,11 +14697,11 @@
     },
     {
       "path": "library/shop/discovery/lib/rarity.ts",
-      "sha256": "8306f06464fe3802798fe4ba25c7e359044a9ebbe30401454cfa87c19a8eb976"
+      "sha256": "9d670c1067a72c1817b33e51601cf1dc062c1d7c518d22a98020896f1ba1463a"
     },
     {
       "path": "library/shop/discovery/lib/sale.ts",
-      "sha256": "4b33c29d53c326bcc39ac6841af5f16154058ca72d912815044fd1d130e60d65"
+      "sha256": "9dcb98b150195167dc6e53efb9aa9f2c20d5ab069afcf8ad11b359b31124f1ef"
     },
     {
       "path": "library/shop/discovery/lib/urlFilters.ts",
@@ -19053,11 +19053,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopOfferStatus.module.css",
-      "sha256": "b0d36cbc9266e4be5917417cc65d2248add79deaa152ff48fbe2dddef3ed99be"
+      "sha256": "976db4f23f99cf76c60f20e85d30b1e36322befc371282ee67607bd35efa22f5"
     },
     {
       "path": "library/ui/apps/shop/ShopOfferStatus.tsx",
-      "sha256": "1b270fbd6c4d4a01a0fd164c7369034dc74e63c8d08463210f588130a73c5f63"
+      "sha256": "530b9ed0f2de451fc20d64d85f4a8810d7bf85594a0504c9b88fcf2412d79454"
     },
     {
       "path": "library/ui/apps/shop/ShopOutfitDetail.module.css",
@@ -21441,11 +21441,11 @@
     },
     {
       "path": "library/ui/components/ItemThumb/ItemThumb.module.css",
-      "sha256": "6251483549bf8f1746c6d879904e276ed8fcc30a0b7751ae0dc4add491c26944"
+      "sha256": "90c9cc4eec00713f8114e723bbcc34db5a9a43964c68928b74cb3d9d219c65a0"
     },
     {
       "path": "library/ui/components/ItemThumb/ItemThumb.tsx",
-      "sha256": "6afede2b497f71b0af8b4d7eee8f6621ca1242b5a0c70e1b26d830a40847473e"
+      "sha256": "d5c0042f189842140c1ca36caa3c0f4cd81c347c6ad5f319d77f6dcbaeec245d"
     },
     {
       "path": "library/ui/components/JumpInCTA/JumpInCTA.module.css",
@@ -21597,7 +21597,7 @@
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "sha256": "9bd716ff129c0a0b15029a034f2aa9606e0a83952645e8e34d7a339d88c06241"
+      "sha256": "ffff90eb6da867a38a8a9cae49cf1af30d863014df166a3bab26899acec305a4"
     },
     {
       "path": "library/ui/components/Panel/Panel.module.css",
@@ -21685,11 +21685,11 @@
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.module.css",
-      "sha256": "e65c7e151ed283b0fa896499e0dc3bab8cc94d08bdbccd63450109b3fe84b22d"
+      "sha256": "252a11d92f3ad89748192b4a50a63b1e1dab8741617f6faa2fbce1e980e35265"
     },
     {
       "path": "library/ui/components/ProgressBar/ProgressBar.tsx",
-      "sha256": "73a805fe83953b2352af7351760bd1a9fdbd22bf323ac6cb70725b586b68d799"
+      "sha256": "cb6ec10665aa38e6c0c9232d591960c9a40291ee331b29054900caa86ea7b0a6"
     },
     {
       "path": "library/ui/components/QuantityButton/QuantityButton.module.css",
@@ -21909,11 +21909,11 @@
     },
     {
       "path": "library/ui/components/Tag/Tag.module.css",
-      "sha256": "e4761c5529a8146968226bd7c5b4201e51b71f1429f7145d7fe0dcac89153f47"
+      "sha256": "323395280c13c7b7d621a0fe388fffd4890f77b8022c7fddcfe1304a535370ea"
     },
     {
       "path": "library/ui/components/Tag/Tag.tsx",
-      "sha256": "928a1810f2eeb2377c250b28213eb9fccc3ed8e4d0721982d6c705becf146530"
+      "sha256": "28ce26ed6b092ddc24e4814d0cd64cc25251220e7908bea904eb4eed7f7ded6a"
     },
     {
       "path": "library/ui/components/TextArrow/TextArrow.module.css",
@@ -66518,6 +66518,21 @@
     {
       "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
       "to": "library/ui/components/ProgressBar/ProgressBar.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopOfferStatus.tsx",
+      "to": "library/ui/components/Tag/Tag.tsx",
       "kind": "test:runtime"
     },
     {
