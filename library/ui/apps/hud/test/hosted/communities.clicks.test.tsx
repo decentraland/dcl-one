@@ -1022,6 +1022,12 @@ describe('community edit', () => {
     expect(screen.getByLabelText(/description/i)).toBeEnabled()
   })
 
+  it("does not hold a moderator's SAVE on a stored name past the limit they cannot change", () => {
+    renderEdit({ ...owned, role: 'moderator', name: 'x'.repeat(31) })
+    expect(screen.queryByText('Character limit reached')).toBeNull()
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeEnabled()
+  })
+
   it('sends only what changed', async () => {
     const { communities } = renderEdit(owned)
     await userEvent.clear(screen.getByLabelText(/description/i))

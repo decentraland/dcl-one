@@ -7,8 +7,8 @@
 // failure is a toast with the form left as it was. An edit sends only what changed; only the owner
 // can change the name, membership and discoverability.
 
-import { Button, CoverUploader, Dropdown, InputExplorerNames, MaskIcon, ScrollThumb, Spinner } from '@dcl/one-ui'
-import { useEffect, useRef, useState } from 'react'
+import { Button, CharCounter, CoverUploader, Dropdown, FieldError, InputExplorerNames, MaskIcon, ScrollThumb, Spinner } from '@dcl/one-ui'
+import { useEffect, useId, useRef, useState } from 'react'
 import { openPopup, showConfirm, showToast } from '../../design'
 import type { Community, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
 import closeIcon from '../../assets/events/close-icn-thin.png'
@@ -42,6 +42,24 @@ const NAME_MAX = 30
 const DESCRIPTION_MAX = 500
 // As the design: a field takes text past its limit, and then shows this under it and blocks CREATE and SAVE.
 const LIMIT_ERROR = 'Character limit reached'
+
+/** The ids a field's count line gives its `aria-describedby`: the count, and the error while past the limit. */
+function described(id: string, over: boolean): string {
+  return over ? `${id}-count ${id}-error` : `${id}-count`
+}
+
+/** A field's count, and past its limit the error beside it, as the design draws them under the name and the
+ *  description. The form shows it while the field is focused or past its limit (`.counted` in the module). */
+function LimitLine({ id, length, max, over }: { id: string; length: number; max: number; over: boolean }): React.JSX.Element {
+  return (
+    <div className={styles.limitLine}>
+      <CharCounter id={`${id}-count`} className={styles.limitCount} current={length} max={max} />
+      <FieldError id={`${id}-error`} surface="explorer">
+        {over ? LIMIT_ERROR : ''}
+      </FieldError>
+    </div>
+  )
+}
 const MAX_IMAGE_BYTES = 512000
 const MAX_IMAGE_PX = 512
 
@@ -161,9 +179,12 @@ export function CommunityCreateModal({
   // as unity-explorer: on edit only the owner may change the name, membership and discoverability
   const ownerFields = !isEdit || editing.role === 'owner'
   const shownPfp = pfp ?? editing?.thumbnail ?? null
-  const nameOver = name.length > NAME_MAX
+  // A moderator cannot change the name, so a stored name past the limit does not block their SAVE.
+  const nameOver = ownerFields && name.length > NAME_MAX
   const descriptionOver = description.length > DESCRIPTION_MAX
   const valid = name.trim() !== '' && description.trim() !== '' && !nameOver && !descriptionOver
+  const baseId = useId()
+  const ids = { name: `${baseId}-name`, description: `${baseId}-description` }
   const saving = save?.status === 'saving'
   const dirty =
     name.trim() !== initial.name.trim() ||
@@ -340,18 +361,20 @@ export function CommunityCreateModal({
                 />
               </div>
 
-              {/* Not focused on open: the picture comes first. The count shows while the field is focused. */}
-              <InputExplorerNames
-                className={styles.counted}
-                label={heading('COMMUNITY NAME', true)}
-                placeholder="Write here"
-                value={name}
-                required
-                disabled={!ownerFields}
-                counter={`${name.length}/${NAME_MAX}`}
-                error={nameOver ? LIMIT_ERROR : undefined}
-                onChange={(e) => setName(e.target.value)}
-              />
+              {/* Not focused on open: the picture comes first. */}
+              <div className={styles.counted}>
+                <InputExplorerNames
+                  label={heading('COMMUNITY NAME', true)}
+                  placeholder="Write here"
+                  value={name}
+                  required
+                  disabled={!ownerFields}
+                  aria-invalid={nameOver || undefined}
+                  aria-describedby={described(ids.name, nameOver)}
+                  onChange={(e) => setName(e.target.value)}
+                />
+                <LimitLine id={ids.name} length={name.length} max={NAME_MAX} over={nameOver} />
+              </div>
 
               <Dropdown
                 variant="white"
@@ -371,6 +394,7 @@ export function CommunityCreateModal({
                 onChange={(value) => setVisibility(value)}
               />
 
+              <div className={styles.counted}>
               <InputExplorerNames
                 multiline
                 label={heading('DESCRIPTION', true)}
@@ -380,14 +404,15 @@ export function CommunityCreateModal({
                     Communities.
                   </span>
                 }
-                className={styles.counted}
                 placeholder="Write here"
                 value={description}
                 required
-                counter={`${description.length}/${DESCRIPTION_MAX}`}
-                error={descriptionOver ? LIMIT_ERROR : undefined}
+                aria-invalid={descriptionOver || undefined}
+                aria-describedby={described(ids.description, descriptionOver)}
                 onChange={(e) => setDescription(e.target.value)}
               />
+              <LimitLine id={ids.description} length={description.length} max={DESCRIPTION_MAX} over={descriptionOver} />
+              </div>
 
               <div className={styles.places}>
                 <Dropdown

@@ -396,17 +396,23 @@
 }
 /* The description's and the places' notes under their titles. */
 /* The character count under the name and the description shows only while the field is focused, or past
-   its limit with the error. As the design draws it, it sits in the gap under the field and takes no room,
-   so the form does not move when it shows. */
-.counted > :last-child {
+   its limit with the error beside it. As the design draws it, it sits in the gap under the field and takes no
+   room, so the form does not move when it shows. */
+.counted {
+  position: relative;
+}
+.limitLine {
   position: absolute;
   top: calc(100% + var(--dcl-space-8));
   inset-inline: 0;
-  /* the count and the limit's error on one line, as the design's error state draws them */
-  flex-direction: row;
+  display: flex;
   align-items: center;
+  gap: var(--dcl-space-4);
 }
-.counted:not(:focus-within):not(:has([aria-invalid='true'])) > :last-child {
+.limitCount {
+  margin: 0;
+}
+.counted:not(:focus-within):not(:has([aria-invalid='true'])) > .limitLine {
   visibility: hidden;
 }
 .note {
