@@ -4,12 +4,23 @@
 // (members/places/events) arrives via the bridge `communityDetail` relay; the announcements are
 // read a page at a time (Announcements.tsx).
 
-import { useEffect, useState } from 'react'
-import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Pencil, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
 import listeningIcon from '../../assets/voice/stream-listening.png'
+import chatIcon from '../../assets/communities/chat-icn.png'
+import menuIcon from '../../assets/communities/menu-vertical-icn.png'
+import leaveIcon from '../../assets/communities/leave-icon.png'
+import notificationIcon from '../../assets/communities/notification-icn.png'
+import deleteIcon from '../../assets/communities/delete-icn.png'
+import linkIcon from '../../assets/events/link-icn.png'
+import editIcon from '../../assets/lobby/edit-icn.png'
+import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
+import publicIcon from '../../assets/lobby/public-icn.png'
+import privateIcon from '../../assets/lobby/private-icn.png'
+import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { relationshipOf, type Relationship } from '@explorer-core/lib/relationship'
 import { knownUserColor } from '../session/profileStore'
@@ -44,8 +55,7 @@ import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Mark } from '../../design/Glyphs'
-import { Button, EmptyState, MaskIcon, SwapLabel } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -68,29 +78,25 @@ function eventDate(ts: number): string {
   return `${wd}, ${md} @ ${t}`
 }
 
-function GlobeIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.7" />
-      <path d="M3 12h18M12 3c2.5 2.5 2.5 15 0 18M12 3c-2.5 2.5-2.5 15 0 18" stroke="currentColor" strokeWidth="1.7" />
-    </svg>
-  )
+/** The description at its full size when it fits its box, and smaller, down to `DESC_MIN` px, when
+ *  it does not; what still does not fit is cut at the box, and the whole text is the tooltip. */
+const DESC_MAX = 16
+const DESC_MIN = 12
+function Description({ text }: { text: string }): React.JSX.Element {
+  const ref = useRef<HTMLParagraphElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el == null) return
+    let size = DESC_MAX
+    el.style.fontSize = `${size}px`
+    while (size > DESC_MIN && el.scrollHeight > el.clientHeight) {
+      size -= 1
+      el.style.fontSize = `${size}px`
+    }
+  }, [text])
+  return <p ref={ref} className={styles.desc} title={text}>{text}</p>
 }
-function LockIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
-      <rect x="5" y="11" width="14" height="9" rx="2" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  )
-}
-function ChatIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
-      <path d="M20 2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h4l4 4 4-4h4c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-    </svg>
-  )
-}
+
 function AddFriendIcon(): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
@@ -523,7 +529,7 @@ export function CommunityModal({
       onUnban={() => runRowAction(row, () => onUnban?.(row))}
     />
   )
-  const showCover = community.thumbnail != null && !coverFailed
+  const showCover = community.thumbnail != null && community.thumbnail !== '' && !coverFailed
   const loading = detail == null
 
   // until the user's own profile is known, no row offers controls: any of them could be theirs
@@ -625,6 +631,7 @@ export function CommunityModal({
         {
           kind: 'toggle',
           label: 'Notifications',
+          icon: <MaskIcon src={notificationIcon} size={18} />,
           checked: notifications?.subscribed !== false,
           disabled: notifications == null || notifications.subscribed == null || notifications.busy,
           onChange: onNotifications
@@ -632,9 +639,9 @@ export function CommunityModal({
         { kind: 'separator' }
       )
     }
-    items.push({ label: 'Copy Link', onClick: then(copyLink) })
-    if (community.role === 'moderator') items.push({ kind: 'separator' }, { label: 'Leave Community', onClick: then(askLeave) })
-    if (community.role === 'owner' && onDelete != null) items.push({ kind: 'separator' }, { label: 'Delete Community', danger: true, onClick: then(confirmDelete) })
+    items.push({ label: 'Copy Link', icon: <MaskIcon src={linkIcon} size={18} />, onClick: then(copyLink) })
+    if (community.role === 'moderator') items.push({ kind: 'separator' }, { label: 'Leave Community', icon: <MaskIcon src={leaveIcon} size={18} />, onClick: then(askLeave) })
+    if (community.role === 'owner' && onDelete != null) items.push({ kind: 'separator' }, { label: 'Delete Community', icon: <MaskIcon src={deleteIcon} size={18} />, danger: true, onClick: then(confirmDelete) })
     return items
   }
   // a private community shows its profile to members only
@@ -647,56 +654,60 @@ export function CommunityModal({
     <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
       <div className={styles.main}>
         <header className={styles.header}>
-          <div className={styles.thumb} style={{ background: showCover ? undefined : nameColor(community.id) }}>
-            {showCover ? (
-              <img src={community.thumbnail} alt="" onError={() => setCoverFailed(true)} />
-            ) : (
-              <span>{community.name.charAt(0).toUpperCase()}</span>
-            )}
+          <div className={styles.thumb}>
+            {/* a community with no picture, or one that does not load, shows the default one */}
+            {showCover ? <img src={community.thumbnail} alt="" onError={() => setCoverFailed(true)} /> : <img src={defaultThumbnail} alt="" />}
           </div>
           <div className={styles.headInfo}>
             <h2 className={styles.name} title={community.name}>{community.name}</h2>
             <div className={styles.meta}>
-              <span className={styles.privacy}>{isPrivate ? <><LockIcon /> Private</> : <><GlobeIcon /> Public</>}</span>
-              <span className={styles.bar}>|</span>
+              {isPrivate ? <MaskIcon src={privateIcon} width={10.54} height={13.84} /> : <MaskIcon src={publicIcon} size={13.18} />}
+              <span>{isPrivate ? 'Private' : 'Public'}</span>
+              <span className={styles.bar} />
               {community.visibility === 'unlisted' && (
                 <>
                   <span>Unlisted</span>
-                  <span className={styles.bar}>|</span>
+                  <span className={styles.bar} />
                 </>
               )}
-              <Button variant="inline" onClick={() => setTab('members')}><b>{compact(community.membersCount)}</b> Members</Button>
+              <Button variant="inline" className={styles.membersCount} onClick={() => setTab('members')}><b>{compact(community.membersCount)}</b> Members</Button>
             </div>
-            {community.description && <p className={styles.desc}>{community.description}</p>}
+            {community.description && <Description text={community.description} />}
             {error && <p className={styles.error} role="alert">{error}</p>}
           </div>
           <div className={styles.headActions}>
             {/* chat, edit, the membership button, the invite's answers, the menu */}
             {member && inWorld && (
-              <ControlButton variant="solid" size="lg" aria-label="Open chat" aria-pressed={undefined} onClick={onOpenChat}><ChatIcon /></ControlButton>
+              <Button appearance="hud" size="bare" variant="clear" className={styles.squareBtn} aria-label="Open chat" onClick={onOpenChat}>
+                <MaskIcon src={chatIcon} size={24} />
+              </Button>
             )}
             {(community.role === 'owner' || community.role === 'moderator') && onEdit != null && (
-              <ControlButton variant="solid" size="lg" aria-label="Edit Community" aria-pressed={undefined} onClick={onEdit}><Pencil size={16} /></ControlButton>
+              <Button appearance="hud" size="bare" variant="clear" className={styles.squareBtn} aria-label="Edit Community" onClick={onEdit}>
+                <MaskIcon src={editIcon} size={18} />
+              </Button>
             )}
             {inviteId != null ? null : community.role === 'member' ? (
-              <Button appearance="hud" size="sm" variant="ghost" aria-label="Joined, Leave" onClick={askLeave}>
-                <Mark name="check" /> <SwapLabel idle="Joined" hover="Leave" />
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.joined}`} aria-label="Joined, Leave" onClick={askLeave}>
+                <span className={styles.joinedIdle}><MaskIcon src={checkIcon} size={20} /> Joined</span>
+                <span className={styles.joinedHover}><MaskIcon src={leaveIcon} size={24} /> Leave</span>
               </Button>
             ) : member ? null : isPrivate && community.pendingRequestId != null ? (
-              <Button appearance="hud" size="sm" variant="ghost" aria-label="Cancel join request" onClick={() => onCancelRequest(community.id, community.pendingRequestId!)}>
-                <SwapLabel idle="Request Sent" hover="Cancel Request" />
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.requestBtn} ${styles.faintBtn}`} aria-label="Cancel join request" onClick={() => onCancelRequest(community.id, community.pendingRequestId!)}>
+                Cancel Request
               </Button>
             ) : isPrivate ? (
-              <Button appearance="hud" size="sm" onClick={() => onRequestToJoin(community.id)}>Request to Join</Button>
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.requestBtn} ${styles.outlinedBtn}`} onClick={() => onRequestToJoin(community.id)}>Request to Join</Button>
             ) : (
-              <Button appearance="hud" size="sm" onClick={() => onJoin(community.id)}>Join</Button>
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.outlinedBtn} ${styles.joinBtn}`} onClick={() => onJoin(community.id)}>Join</Button>
             )}
             {inviteId != null && (
               <>
                 <Button
                   appearance="hud"
-                  size="sm"
-                  variant="secondary"
+                  size="bare"
+                  variant="clear"
+                  className={`${styles.wideBtn} ${styles.faintBtn}`}
                   onClick={() =>
                     void confirmRejectInvite(community).then((yes) => {
                       if (!yes) return
@@ -708,10 +719,18 @@ export function CommunityModal({
                 >
                   REJECT INVITE
                 </Button>
-                <Button appearance="hud" size="sm" onClick={() => onAcceptInvite?.(community.id, inviteId)}>ACCEPT INVITE</Button>
+                <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.acceptBtn}`} onClick={() => onAcceptInvite?.(community.id, inviteId)}>ACCEPT INVITE</Button>
               </>
             )}
-            <KebabMenu label="More" items={menuItems} />
+            <KebabMenu
+              label="More"
+              items={menuItems}
+              trigger={(props) => (
+                <Button {...props} appearance="hud" size="bare" variant="clear" className={styles.squareBtn} data-ui-sound="menu">
+                  <MaskIcon src={menuIcon} width={6} height={24} />
+                </Button>
+              )}
+            />
           </div>
         </header>
 

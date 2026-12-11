@@ -333,6 +333,16 @@ describe('community modal clicks', () => {
     expect(rows[0].getAttribute('role')).toBe(items[0] === 'Notifications' ? 'menuitemcheckbox' : 'menuitem')
   })
 
+  it('Joined carries both of its labels, the one at rest and the one for a press', () => {
+    renderModal(community({ role: 'member' }))
+    expect(screen.getByRole('button', { name: 'Joined, Leave' })).toHaveTextContent(/Joined\s*Leave/)
+  })
+
+  it('a community with no picture shows the default one', () => {
+    const { container } = render(<CommunityModal community={community({ thumbnail: '' })} detail={null} onJoin={vi.fn()} onRequestToJoin={vi.fn()} onCancelRequest={vi.fn()} onLeave={vi.fn()} onOpenChat={vi.fn()} onClose={vi.fn()} />)
+    expect(container.querySelector('header img')?.getAttribute('src')).toMatch(/thumbnail-default/)
+  })
+
   it('owners and moderators have no Joined button', () => {
     for (const role of ['owner', 'moderator']) {
       renderModal(community({ role }))

@@ -28,6 +28,7 @@
   --lavender: var(--dcl-brand-lavender); /* DCL/Lavender — secondary badge */
   --red: #ff0000; /* DCL/Red — blocked */
   --white-10: var(--dcl-transparencies-white-10); /* DCL/White10% — dividers */
+  --white-15: rgba(255, 255, 255, 0.15); /* a faint plate while hovered (the community card's header) */
   --white-50: rgba(255, 255, 255, 0.5); /* the sign-in screens' footer icons and version line */
   --white-3: rgba(255, 255, 255, 0.03); /* the sign-in screens' Back */
   --white-30: rgba(255, 255, 255, 0.3); /* the name screen's focused field ring and its hint */
@@ -53,6 +54,7 @@
   --row-action-hover: rgba(255, 255, 255, 0.24);
   --row-menu-hover: var(--dcl-transparencies-white-20);
   --brand-strong: #f02148; /* compact primary hover */
+  --brand-pressed: #e41e43; /* a brand-filled button while pressed */
   --menu-rim: #302d36; /* user menu popover rim */
   --danger-strong: #ff0000; /* destructive hover outline (remove friend / cancel request) */
   --blocked-fill: #6b0000; /* the passport's BLOCKED button */
