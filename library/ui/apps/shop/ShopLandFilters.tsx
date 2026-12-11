@@ -16,7 +16,7 @@ import { RadioLabel } from '../../components/RadioLabel/RadioLabel'
 import { Switch } from '../../components/Switch/Switch'
 import { GeneralMana, GeneralMapPin } from '../../foundations/icons/general'
 import { ShopFilterSection } from './ShopCategoryFilter'
-import { PriceRange as SharedPriceRange, type PriceRangeProps } from '../../components/PriceRange/PriceRange'
+import { PriceRange, type PriceRangeProps } from '../../components/PriceRange/PriceRange'
 import styles from './ShopCatalogueFilters.module.css'
 import landStyles from './ShopLandFilters.module.css'
 
@@ -167,7 +167,7 @@ export function ShopLandFilters({ filters, onChange, rentalPeriods }: ShopLandFi
       {filters.status === 'unlisted' ? null : (
         <>
           <ShopFilterSection title={rent ? 'Price per day' : 'Price'} open={open.price} onToggle={toggle('price')} testId="land-filter-price">
-            <PriceRange
+            <LandPriceRange
               min={filters.minPrice}
               max={filters.maxPrice}
               minField={priceField('minPrice', 'Min', 'Min price in MANA', '0')}
@@ -254,7 +254,7 @@ function StatusRadios({ value, onChange }: { value: ShopLandStatus; onChange: (s
  * the handle's position, and the release sends only the bound that moved: the other keeps its exact typed amount.
  * A handle at an end is no bound.
  */
-function PriceRange({
+function LandPriceRange({
   min,
   max,
   minField,
@@ -298,7 +298,7 @@ function PriceRange({
     onCommit(patch)
   }
   return (
-    <SharedPriceRange
+    <PriceRange
       min={minField}
       max={maxField}
       to="to"
@@ -350,7 +350,7 @@ function PlazaDistance({
       <span id={labelId} className={landStyles.distanceLabel}>
         Distance from a plaza (in parcels)
       </span>
-      <SharedPriceRange
+      <PriceRange
         slider={{
           low,
           high,

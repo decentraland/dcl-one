@@ -254,6 +254,70 @@ class CutoverSelection(unittest.TestCase):
                     migrate.cmd_run(args, self.sources)
                 connect.assert_not_called()
 
+    def test_world_blocklist_accepts_the_effective_target_exact_name_set(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'source.json'
+            target = Path(folder) / 'target.json'
+            source.write_text(json.dumps([' blocked.eth ', 'BLOCKED.ETH', 'other.eth']))
+            target.write_text(json.dumps(['BLOCKED.ETH', ' other.eth ', 'target-only.eth']))
+            self.assertIsNone(migrate.validate_worlds_blocked_names(source, target))
+
+    def test_world_blocklist_refuses_target_blocks_with_different_matching_semantics(self):
+        source = self.sources['worlds-content-server']
+        os.environ[source.database_env] = 'postgres://worlds/test'
+        with tempfile.TemporaryDirectory() as folder:
+            origin = Path(folder) / 'source.json'
+            target = Path(folder) / 'target.json'
+            origin.write_text(json.dumps(['blocked.eth']))
+            target.write_text(json.dumps(['blocked', 'block']))
+            args = migrate.parser().parse_args(['run', source.name, '--dry-run',
+                                                 '--worlds-blocked-names', str(origin),
+                                                 '--target-worlds-blocked-names', str(target)])
+            with unittest.mock.patch.object(migrate, 'database_url') as connect:
+                with self.assertRaisesRegex(migrate.MigrationError, 'omits 1 source exact-name block'):
+                    migrate.cmd_run(args, self.sources)
+                connect.assert_not_called()
+
+    def test_world_retention_applies_to_settings_scenes_and_places_extracts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'blocked.json'
+            source.write_text('[]')
+            preserved = Path(folder) / 'preserved.json'
+            preserved.write_text('[" Local.ETH "]')
+            for name in ('worlds-content-server', 'places'):
+                os.environ[self.sources[name].database_env] = 'postgres://upstream/test'
+            args = migrate.parser().parse_args(['run', 'places', 'worlds-content-server', '--dry-run',
+                                                 '--worlds-blocked-names', str(source),
+                                                 '--worlds-preserve-target-names', str(preserved)])
+            with unittest.mock.patch.object(migrate, 'database_url', return_value='postgres://target/test'), \
+                    unittest.mock.patch.object(migrate, 'read_checkpoints', return_value={}), \
+                    unittest.mock.patch.object(migrate, 'dry_run') as dry, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(migrate.cmd_run(args, self.sources), 0)
+            by_name = {(step.source, step.name): step for step, _, _ in dry.call_args.args[0]}
+            for key, column in migrate.PRESERVED_WORLD_COLUMNS.items():
+                self.assertIn(f"""NOT coalesce(lower(btrim(e."{column}")) IN ('local.eth'), false)""",
+                              migrate.extract_sql(by_name[key], None, None))
+            self.assertEqual(by_name['worlds-content-server', 'quota_block'].preserve_worlds, ())
+
+    def test_later_places_walk_requires_a_preserve_file_after_a_scoped_worlds_checkpoint(self):
+        os.environ[self.sources['places'].database_env] = 'postgres://upstream/test'
+        args = migrate.parser().parse_args(['run', 'places', '--step', 'place', '--dry-run'])
+        with unittest.mock.patch.object(migrate, 'database_url', return_value='postgres://target/test'), \
+                unittest.mock.patch.object(migrate, 'read_checkpoints',
+                                           return_value={('worlds-content-server', 'world@abcd'): None}), \
+                unittest.mock.patch.object(migrate, 'dry_run') as dry, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(migrate.MigrationError, 'scoped Places or Worlds checkpoint'):
+                migrate.cmd_run(args, self.sources)
+            dry.assert_not_called()
+            with tempfile.TemporaryDirectory() as folder:
+                preserve = Path(folder) / 'preserve.json'
+                preserve.write_text('[]')
+                args.worlds_preserve_target_names = preserve
+                self.assertEqual(migrate.cmd_run(args, self.sources), 0)
+            dry.assert_called_once()
+
     def test_when_a_cutover_step_is_explicitly_selected_it_should_include_its_guard_first(self):
         for source, step, guard in [('credits-server', 'ledger', 'cutover_guard'),
                                     ('credits-server', 'card_dispute', 'cutover_guard'),
@@ -664,10 +728,20 @@ class BlobCopy(unittest.TestCase):
         directory = self.tmp / 'node' / 'contents' / blobs.shard(cid)
         directory.mkdir(parents=True)
         seq = next(blobs._seq) + 1
-        (directory / f'{cid}.{os.getpid()}.{seq}.tmp').symlink_to(target)
+        (directory / f'{cid}.{blobs.STAGING_TOKEN}.{seq}.tmp').symlink_to(target)
         with self.assertRaises(FileExistsError):
             self.store.staging(cid)
         self.assertEqual(target.read_bytes(), b'keep')
+
+    def test_when_a_killed_run_left_staging_files_it_should_stage_under_new_names(self):
+        cid = blobs.hash_bytes_v1(b'x')
+        directory = self.tmp / 'node' / 'contents' / blobs.shard(cid)
+        directory.mkdir(parents=True)
+        for seq in range(4):
+            (directory / f'{cid}.{os.getpid()}.{seq}.tmp').write_bytes(b'left by a killed run')
+        path, out = self.store.staging(cid)
+        out.close()
+        self.assertRegex(path.name, rf'^{cid}\.import-[0-9a-f]{{16}}\.[0-9]+\.tmp$')
 
     def test_when_copying_many_keys_it_should_submit_a_bounded_window_in_order(self):
         keys = [blobs.hash_bytes_v1(str(i).encode()) for i in range(200)]
@@ -1117,6 +1191,145 @@ class EventPosters(unittest.TestCase):
     def test_when_the_path_is_not_a_poster_it_should_read_nothing(self):
         for key in ('poster/../x', 'other/a.png', 'poster/_a.png', 'poster/'):
             self.assertEqual(self.copy(key).status, 'invalid', key)
+
+
+class ItemFilesTreeSelection(unittest.TestCase):
+    """The builder's copy, `--verify` and `run`'s check open the item-files tree the node does: the
+    `STORAGE_ITEM_FILES_DIR` directory itself when set, else `<STORAGE_ROOT_FOLDER>/item-files`."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        env = unittest.mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ('STORAGE_CONTENT_DIR', 'STORAGE_ITEM_FILES_DIR', 'STORAGE_ROOT_FOLDER'):
+            os.environ.pop(name, None)
+        self.item_files = self.tmp / 'shared' / 'item-files'
+        self.item_files.mkdir(parents=True)
+
+    def args(self, **kw):
+        return migrate.argparse.Namespace(**kw)
+
+    def run_cli(self, *argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = migrate.main(list(argv))
+        return code, err.getvalue()
+
+    def test_when_storage_item_files_dir_is_set_it_should_win_over_the_storage_root_as_the_node_reads_them(self):
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'local' / 'storage')
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(self.item_files)
+        for args in (self.args(to=None), self.args(storage_root=None, item_files_dir=None)):
+            store = migrate.blob_store('builder-server', args)
+            self.assertEqual((store.contents, store.direct), (self.item_files, True))
+        self.assertFalse((self.tmp / 'local').exists())
+
+    def test_when_only_a_storage_root_is_named_it_should_keep_the_legacy_item_files_tree(self):
+        store = migrate.blob_store('builder-server', self.args(to=str(self.tmp / 'node')))
+        self.assertEqual((store.contents, store.direct), (self.tmp / 'node' / 'item-files', False))
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'root')
+        self.assertEqual(migrate.blob_store('builder-server', self.args(to=None)).contents,
+                         self.tmp / 'root' / 'item-files')
+
+    def test_when_the_item_files_dir_is_missing_or_relative_it_should_refuse_without_creating_it(self):
+        missing = self.tmp / 'unmounted' / 'item-files'
+        for args in (self.args(item_files_dir=str(missing)), self.args(item_files_dir='shared/item-files')):
+            with self.subTest(args=args), self.assertRaisesRegex(migrate.MigrationError, '--item-files-dir'):
+                migrate.item_files_store(args)
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(missing)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_ITEM_FILES_DIR'):
+            migrate.item_files_store(self.args(to=None))
+        self.assertFalse(missing.parent.exists())
+
+    def test_when_a_root_flag_meets_a_named_item_files_tree_it_should_refuse_both(self):
+        for args, flag in ((self.args(to=str(self.tmp), item_files_dir=str(self.item_files)), '--to'),
+                           (self.args(storage_root=str(self.tmp), item_files_dir=str(self.item_files)), '--storage-root')):
+            with self.subTest(flag=flag), self.assertRaisesRegex(migrate.MigrationError, f'--item-files-dir or {flag}'):
+                migrate.item_files_store(args)
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(self.item_files)
+        with self.assertRaisesRegex(migrate.MigrationError, 'STORAGE_ITEM_FILES_DIR names'):
+            migrate.item_files_store(self.args(to=str(self.tmp)))
+
+    def test_when_the_item_files_tree_overlaps_the_content_tree_it_should_refuse(self):
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.tmp / 'shared')
+        with self.assertRaisesRegex(migrate.MigrationError, 'overlaps the node\'s content tree'):
+            migrate.item_files_store(self.args(item_files_dir=str(self.item_files)))
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.item_files / 'contents')
+        with self.assertRaisesRegex(migrate.MigrationError, 'overlaps'):
+            migrate.item_files_store(self.args(item_files_dir=str(self.item_files)))
+        os.environ['STORAGE_CONTENT_DIR'] = str(self.tmp / 'shared' / 'content')
+        self.assertEqual(migrate.item_files_store(self.args(item_files_dir=str(self.item_files))).contents,
+                         self.item_files)
+
+    def test_when_a_builder_blobs_command_names_the_wrong_tree_it_should_refuse_before_any_database(self):
+        missing = str(self.tmp / 'missing')
+        with unittest.mock.patch.object(migrate, 'psql', side_effect=AssertionError('no database access')):
+            for argv, message in (
+                    (('blobs', 'builder-server', '--content-dir', str(self.item_files)), 'not --content-dir'),
+                    (('blobs', 'builder-server', '--to', str(self.tmp), '--item-files-dir', str(self.item_files)),
+                     'pass either --item-files-dir or --to'),
+                    (('blobs', 'builder-server', '--item-files-dir', missing), 'does not exist'),
+                    (('blobs', 'builder-server', '--verify', '--item-files-dir', missing), 'does not exist'),
+                    (('blobs', 'worlds-content-server', '--item-files-dir', str(self.item_files)),
+                     'only to `blobs builder-server`')):
+                with self.subTest(argv=argv):
+                    code, err = self.run_cli(*argv)
+                    self.assertEqual((code, message in err), (1, True), err)
+        self.assertFalse(Path(missing).exists())
+
+    def test_when_a_run_checks_builder_and_worlds_blobs_it_should_open_each_tree_from_its_own_setting(self):
+        content = self.tmp / 'shared' / 'content'
+        content.mkdir()
+        os.environ['STORAGE_ROOT_FOLDER'] = str(self.tmp / 'local' / 'storage')
+        os.environ['STORAGE_CONTENT_DIR'] = str(content)
+        os.environ['STORAGE_ITEM_FILES_DIR'] = str(self.item_files)
+        args = self.args(storage_root=None, content_dir=None, item_files_dir=None)
+        self.assertEqual({source: migrate.blob_store(source, args).contents
+                          for source in ('builder-server', 'worlds-content-server')},
+                         {'builder-server': self.item_files, 'worlds-content-server': content})
+
+    def test_when_repair_is_asked_of_a_set_copied_by_its_own_command_it_should_refuse_before_any_database(self):
+        with unittest.mock.patch.object(migrate, 'psql', side_effect=AssertionError('no database access')):
+            for source in ('shop-server', migrate.CAMERA):
+                with self.subTest(source=source):
+                    code, err = self.run_cli('blobs', source, '--to', str(self.tmp), '--repair')
+                    self.assertEqual((code, '--repair applies only to a copy of builder-server, worlds-content-server'
+                                      in err), (1, True), err)
+
+    def test_when_checking_presence_it_should_fail_on_a_missing_or_resized_file_without_rehashing(self):
+        store = blobs.Store(content_dir=self.item_files, tree='item-files')
+        data = b'item file'
+        cid = blobs.hash_bytes_v1(data)
+        store.path(cid).parent.mkdir(parents=True)
+        store.path(cid).write_bytes(b'same size')  # bytes are not rehashed: --verify does that
+        inventory = self.tmp / 'inventory.csv'
+        inventory.write_text(f'{cid},{len(data)}\n')
+        check = lambda: subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-presence',  # noqa: E731
+                                        str(inventory), *store.verify_args()], capture_output=True, text=True)
+        done = check()
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{cid},{len(data)}'), done.stderr)
+        for change in (lambda: store.path(cid).write_bytes(b'shorter'), lambda: store.path(cid).unlink()):
+            change()
+            done = check()
+            self.assertEqual((done.returncode != 0, done.stdout, 'was the storage GC run' in done.stderr),
+                             (True, '', True), done.stderr)
+        lines = migrate.item_files_presence(store, inventory)
+        self.assertEqual(lines[0], f'SELECT pg_advisory_xact_lock_shared({migrate.STORE_LOCK_KEY});')
+        self.assertIn(migrate.shlex.join(['verify-presence', str(inventory), *store.verify_args()]), lines[3])
+
+    def test_when_verifying_a_publication_in_the_legacy_item_files_tree_it_should_open_that_tree(self):
+        store = blobs.Store(self.tmp / 'node', tree='item-files')
+        self.assertEqual(store.verify_args(), [str((self.tmp / 'node').resolve()), '--tree', 'item-files'])
+        data = b'item file'
+        cid = blobs.hash_bytes_v1(data)
+        store.path(cid).parent.mkdir(parents=True)
+        store.path(cid).write_bytes(data)
+        inventory = self.tmp / 'inventory.csv'
+        inventory.write_text(f'{cid},{len(data)}\n')
+        done = subprocess.run([sys.executable, str(migrate.HERE / 'blobs.py'), 'verify-publication',
+                               str(inventory), *store.verify_args()], capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, f'{cid},{len(data)}'), done.stderr)
 
 
 class ContentTreeSelection(unittest.TestCase):
@@ -1665,6 +1878,244 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
             code, out = self.migrate('check', sources_dir=migrate.SOURCES)
         self.assertEqual(code, 0, out)
 
+    def shop_pictures(self):
+        src, tgt = self.fresh_db('shop_picture_src'), self.catalyst_db('shop_picture_tgt')
+        self.sql(src, """CREATE TABLE outfit_thumbnails (
+            hash text PRIMARY KEY, size integer NOT NULL, bytes bytea NOT NULL,
+            content_type text NOT NULL DEFAULT 'image/png',
+            author_address text NOT NULL DEFAULT '0x0000000000000000000000000000000000000001',
+            created_at bigint NOT NULL DEFAULT 1700000000000);
+        """)
+        node = self.tmp / 'shop-picture-store'
+        self.addCleanup(shutil.rmtree, node, True)
+        patcher = unittest.mock.patch.dict(os.environ, {
+            'SHOP_SERVER_DATABASE_URL': self.url(src), 'TARGET_DATABASE_URL': self.url(tgt),
+            'STORAGE_ROOT_FOLDER': str(node)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return src, tgt, node
+
+    def test_shop_pictures_copy_load_verify_and_repair(self):
+        src, tgt, node = self.shop_pictures()
+        data = blobs.PNG_MAGIC + bytes(range(256))
+        key, cid = hashlib.sha256(data).hexdigest(), blobs.hash_bytes_v1(data)
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        def command(*args):
+            return self.migrate(*args, sources_dir=migrate.SOURCES)
+        code, out = command('blobs', 'shop-server')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(blobs.Store(node).path(cid).read_bytes(), data)
+        self.assertEqual(self.sql(tgt, "SELECT object_key, hash, size FROM dcl_migration.blob_inventory WHERE source='shop-server';").strip(),
+                         f'{key}\t{cid}\t{len(data)}')
+        code, out = command('run', 'shop-server', '--step', 'outfit_thumbnail')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, 'SELECT hash, blob_cid, size FROM shop.outfit_thumbnails;').strip(),
+                         f'{key}\t{cid}\t{len(data)}')
+        code, out = command('blobs', 'shop-server')
+        self.assertEqual(code, 0, out)
+        self.assertIn('already there 1', out)
+        self.assertEqual(self.count(tgt, 'shop.outfit_thumbnails'), 1)
+        # Verify uses the target alone and detects same-size corruption as well as missing files.
+        with unittest.mock.patch.dict(os.environ, {'SHOP_SERVER_DATABASE_URL': ''}):
+            self.assertEqual(command('blobs', 'shop-server', '--verify')[0], 0)
+            blobs.Store(node).path(cid).write_bytes(b'x' * len(data))
+            self.assertEqual(command('blobs', 'shop-server', '--verify')[0], 1)
+        self.assertEqual(command('blobs', 'shop-server')[0], 0)
+        self.assertEqual(blobs.Store(node).path(cid).read_bytes(), data)
+        blobs.Store(node).path(cid).unlink()
+        self.assertEqual(command('run', 'shop-server', '--step', 'outfit_thumbnail', '--restart')[0], 1)
+        self.assertEqual(command('blobs', 'shop-server')[0], 0)
+        self.assertEqual(command('blobs', 'shop-server', '--verify')[0], 0)
+        self.assertEqual(self.sql(src, 'SELECT count(*) FROM outfit_thumbnails;').strip(), '1')
+
+    def test_shop_pictures_reject_invalid_bytes_and_resume(self):
+        src, tgt, node = self.shop_pictures()
+        def copy():
+            return self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(copy()[0], 0)  # Empty source is a valid no-op.
+        for data, size, key in [(b'', 0, '0' * 64), (b'x', 2, hashlib.sha256(b'x').hexdigest()),
+                                (b'x', 1, '0' * 64), (b'x', 1, '../invalid'),
+                                (b'x' * (1048576 + 1), 1, '0' * 64),
+                                (b'x' * (1048576 + 1), 1048576 + 1,
+                                 hashlib.sha256(b'x' * (1048576 + 1)).hexdigest()),
+                                (b'x', 1, 'bad\n' * 100)]:
+            with self.subTest(size=size, key=key):
+                self.sql(src, "TRUNCATE outfit_thumbnails; INSERT INTO outfit_thumbnails(hash, size, bytes) "
+                             f"VALUES ({migrate.literal(key)}, {size}, decode('{data.hex()}', 'hex'));")
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    self.assertEqual(copy()[0], 1)
+                self.assertIn(repr(key[:80]), errors.getvalue())
+                self.assertIn(f'declared size {size}, actual size {len(data)}', errors.getvalue())
+                self.assertLess(len(errors.getvalue()), 600)
+                self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 0)
+        data = b'valid picture bytes'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, "TRUNCATE outfit_thumbnails; INSERT INTO outfit_thumbnails(hash, size, bytes) "
+                     f"VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex')), ('{'f' * 64}', 1, decode('78', 'hex'));")
+        self.assertEqual(copy()[0], 1)
+        self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 1)
+        self.sql(src, f"DELETE FROM outfit_thumbnails WHERE hash = '{'f' * 64}';")
+        code, out = copy()
+        self.assertEqual(code, 0, out)
+        self.assertIn('already there 1', out)
+        self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 1)
+
+    def test_shop_pictures_batch_inventory_and_accept_exact_size_limit(self):
+        src, tgt, node = self.shop_pictures()
+        pictures = [b'x' * 1048576] + [f'picture {i}'.encode() for i in range(17)]
+        values = ','.join(f"('{hashlib.sha256(data).hexdigest()}', {len(data)}, decode('{data.hex()}', 'hex'))"
+                          for data in pictures)
+        self.sql(src, f'INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES {values};')
+        record = migrate.record_blobs
+        def record_after_files(target_url, source, stored, missing):
+            for _, cid, size in stored:
+                self.assertEqual(blobs.Store(node).intact(cid), size)
+            return record(target_url, source, stored, missing)
+        with unittest.mock.patch.object(migrate, 'record_blobs', side_effect=record_after_files) as writes, \
+                unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            code, out = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([len(call.args[2]) for call in writes.call_args_list], [16, 2])
+        reads = [call for call in queries.call_args_list if 'FROM outfit_thumbnails ' in call.args[1]]
+        self.assertEqual(len(reads), 5)  # Three metadata queries and two bounded payload queries.
+        self.assertTrue(all(call.kwargs.get('read_only') for call in reads))
+        self.assertEqual(self.count(tgt, 'dcl_migration.blob_inventory'), 18)
+        self.assertEqual(blobs.Store(node).path(blobs.hash_bytes_v1(pictures[0])).read_bytes(), pictures[0])
+
+    def test_shop_pictures_rerun_skips_source_bytes_and_renews_gc_grace(self):
+        src, _, node = self.shop_pictures()
+        data = b'cached picture'
+        key, cid = hashlib.sha256(data).hexdigest(), blobs.hash_bytes_v1(data)
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        def copy(*flags):
+            return self.migrate('blobs', 'shop-server', *flags, sources_dir=migrate.SOURCES)
+        self.assertEqual(copy()[0], 0)
+        path = blobs.Store(node).path(cid)
+        os.utime(path, (1, 1))
+        inode = path.stat().st_ino
+        with unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            self.assertEqual(copy()[0], 0)
+        payloads = [call for call in queries.call_args_list if "encode(bytes, 'hex')" in call.args[1]]
+        self.assertEqual(payloads, [])
+        self.assertGreater(path.stat().st_mtime, 1)
+        self.assertEqual(path.stat().st_ino, inode)
+        self.assertEqual(path.read_bytes(), data)
+        fresh = b'new picture'
+        fresh_key = hashlib.sha256(fresh).hexdigest()
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{fresh_key}', {len(fresh)}, decode('{fresh.hex()}', 'hex'));")
+        with unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            self.assertEqual(copy()[0], 0)
+        payloads = [call for call in queries.call_args_list if "encode(bytes, 'hex')" in call.args[1]]
+        self.assertEqual(len(payloads), 1)
+        self.assertIn(fresh_key, payloads[0].args[1])
+        self.assertNotIn(key, payloads[0].args[1])
+        os.utime(path, (1, 1))
+        with unittest.mock.patch.object(migrate, 'psql', wraps=migrate.psql) as queries:
+            self.assertEqual(copy('--refresh')[0], 0)
+        self.assertEqual(sum("encode(bytes, 'hex')" in call.args[1] for call in queries.call_args_list), 1)
+        self.assertGreater(path.stat().st_mtime, 1)
+        self.assertEqual(path.stat().st_ino, inode)
+        with unittest.mock.patch.dict(os.environ, {'STORAGE_ROOT_FOLDER': ''}):
+            self.assertEqual(copy('--content-dir', str(path.parents[1]))[0], 0)
+
+    def test_shop_pictures_verify_uses_a_read_only_database_connection(self):
+        _, tgt, _ = self.shop_pictures()
+        self.assertEqual(self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)[0], 0)
+        readonly = self.url(tgt) + '?' + urllib.parse.urlencode({'options': '-c default_transaction_read_only=on'})
+        with unittest.mock.patch.dict(os.environ, {'TARGET_DATABASE_URL': readonly, 'SHOP_SERVER_DATABASE_URL': ''}):
+            code, out = self.migrate('blobs', 'shop-server', '--verify', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 0, out)
+
+    def test_shop_pictures_rejects_unsupported_options(self):
+        self.shop_pictures()
+        for flags in [('--allow-missing',), ('--retry-missing',), ('--skip-probe',),
+                      ('--max-missing', '2'), ('--max-missing-count', '20'), ('--workers', '2'),
+                      ('--s3-prefix', 'ignored'), ('--verify', '--refresh')]:
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as errors:
+                code, _ = self.migrate('blobs', 'shop-server', *flags, sources_dir=migrate.SOURCES)
+                self.assertEqual(code, 1)
+                self.assertIn('Shop pictures', errors.getvalue())
+
+    def test_shop_pictures_fails_before_any_full_import_step(self):
+        src, _, node = self.shop_pictures()
+        data = b'picture before treasury'
+        key, cid = hashlib.sha256(data).hexdigest(), blobs.hash_bytes_v1(data)
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        self.assertEqual(self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)[0], 0)
+        blobs.Store(node).path(cid).write_bytes(b'x' * len(data))
+        with unittest.mock.patch.object(migrate, 'run_step') as run, contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, _ = self.migrate('run', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        run.assert_not_called()
+        self.assertIn('missing or corrupt', errors.getvalue())
+        # Loss after the first check is reported accurately at the closing check too.
+        with unittest.mock.patch.object(migrate, 'verify_shop_pictures', side_effect=[0, 1]), \
+                unittest.mock.patch.object(migrate, 'run_step', return_value=(0, 'no writes')), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.migrate('run', 'shop-server', sources_dir=migrate.SOURCES)[0], 1)
+        self.assertIn('missing or corrupt', errors.getvalue())
+        # Financial steps alone never open or inspect the blob store.
+        with unittest.mock.patch.object(migrate, 'verify_blobs', side_effect=AssertionError('unexpected picture check')), \
+                unittest.mock.patch.object(migrate, 'run_step', return_value=(0, 'no writes')), \
+                unittest.mock.patch.dict(os.environ, {'STORAGE_ROOT_FOLDER': ''}):
+            self.assertEqual(self.migrate('run', 'shop-server', '--step', 'treasury_ledger',
+                                         '--step', 'treasury_pending_refill', sources_dir=migrate.SOURCES)[0], 0)
+
+    def test_shop_pictures_reports_null_size_and_disk_errors_without_tracebacks(self):
+        src, _, _ = self.shop_pictures()
+        data = b'picture'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, 'ALTER TABLE outfit_thumbnails ALTER COLUMN size DROP NOT NULL;'
+                     f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', NULL, decode('{data.hex()}', 'hex'));")
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, _ = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn(key, errors.getvalue())
+        self.assertIn('error:', errors.getvalue())
+        self.sql(src, f'UPDATE outfit_thumbnails SET size = {len(data)};')
+        with unittest.mock.patch.object(blobs, '_store_bytes', side_effect=OSError('disk full')), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, _ = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn('disk full', errors.getvalue())
+        self.assertIn(key, errors.getvalue())
+
+    def test_shop_pictures_reports_decode_errors_without_tracebacks(self):
+        src, _, _ = self.shop_pictures()
+        data = b'picture with malformed transport'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex'));")
+        query = migrate.psql
+        for malformed_key in (False, True):
+            def malformed(url, script, **kwargs):
+                result = query(url, script, **kwargs)
+                if url == self.url(src):
+                    if malformed_key and 'octet_length(bytes)' not in script:
+                        return 'ff\t1\n'  # Invalid UTF-8 key from the transport.
+                    if not malformed_key and "encode(bytes, 'hex')" in script:
+                        return f'{key.encode().hex()}\t{len(data)}\t{len(data)}\tzz\n'
+                return result
+            with self.subTest(malformed_key=malformed_key), \
+                    unittest.mock.patch.object(migrate, 'psql', side_effect=malformed), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                code, _ = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+            self.assertEqual(code, 1)
+            self.assertIn('error: shop-server:', errors.getvalue())
+            self.assertNotIn('Traceback', errors.getvalue())
+
+    def test_shop_pictures_preserves_picture_error_when_inventory_write_fails(self):
+        src, _, _ = self.shop_pictures()
+        data = b'valid prefix'
+        key = hashlib.sha256(data).hexdigest()
+        self.sql(src, f"INSERT INTO outfit_thumbnails(hash, size, bytes) VALUES ('{key}', {len(data)}, decode('{data.hex()}', 'hex')), ('{'f' * 64}', 1, decode('78', 'hex'));")
+        with unittest.mock.patch.object(migrate, 'record_blobs', side_effect=migrate.MigrationError('inventory unavailable')), \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            code, out = self.migrate('blobs', 'shop-server', sources_dir=migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn('f' * 64, errors.getvalue())
+        self.assertIn('inventory unavailable', errors.getvalue() + out)
+
     # ── worlds-content-server: blobs, quota blocks, limits ──
 
     WCS_SCHEMA = textwrap.dedent('''
@@ -1960,6 +2411,25 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         images = self.sql(tgt, "SELECT id, raw->>'image' FROM explore.place ORDER BY 1;\n").splitlines()
         self.assertEqual(images, [f'copied.dcl.eth\t{base}{cid}', f'pending.dcl.eth\t{base}{unknown}',
                                   f'scene.dcl.eth\t{base}bafkreiexample'])
+
+    def test_preserved_places_world_names_match_mixed_case_upstream_rows(self):
+        db = self.fresh_db('places_world_preservation')
+        extracts = self.tmp / 'places-world-preservation.sql'
+        extracts.write_text("""
+            SELECT id, '0,0' AS base_position, 'Title' AS title, '' AS description,
+                   NULL::text AS creator_address, NULL::text AS content_rating,
+                   '{}'::text[] AS categories, current_timestamp AS deployed_at,
+                   false AS disabled, false AS highlighted, world_name, '{}'::jsonb AS raw,
+                   false AS mod_disabled, NULL::text AS mod_rating, NULL::jsonb AS ranking_overlay
+            FROM (VALUES ('scope.eth', ' Scope.ETH '), ('other.eth', 'Other.eth'),
+                         ('genesis-spot', NULL)) AS source(id, world_name)
+        """)
+        step = next(step for step in migrate.load_source(migrate.SOURCES / 'places').steps
+                    if step.name == 'place')
+        step = dataclasses.replace(step, extract=extracts, preserve_worlds=('scope.eth',))
+        copied = self.sql(db, migrate.extract_sql(step, None, None, flagged=False))
+        self.assertEqual([line.split('\t', 1)[0] for line in copied.splitlines()],
+                         ['genesis-spot', 'other.eth'])
 
     def test_when_an_operator_set_a_highlight_image_a_places_reimport_should_keep_it(self):
         tgt = self.catalyst_db('places_highlight_image')
