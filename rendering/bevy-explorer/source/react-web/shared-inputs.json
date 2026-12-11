@@ -11575,10 +11575,6 @@
         {
           "name": "MarkAsFavorite.tsx",
           "kind": "regular"
-        },
-        {
-          "name": "MarkAsFavoriteCounter.figma.ts",
-          "kind": "regular"
         }
       ]
     },
