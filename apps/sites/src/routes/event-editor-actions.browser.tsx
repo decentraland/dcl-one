@@ -4,7 +4,7 @@ import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
 import "@dcl/one-ui/apps/sites/profile-tokens.css";
-import "../app.css";
+import "./app.css";
 import { SubmitHangoutView } from "@dcl/one-ui";
 import { emptyDraft } from "@/data/lib/catalyst/landings/submit-hangout";
 import SubmitHangout from "@/features/social/submit-hangout/SubmitHangout";

@@ -6,9 +6,10 @@
   box-sizing: border-box;
   min-height: 100vh;
   padding: 98px 100px var(--dcl-space-32);
-  background:
+  --event-editor-gradient:
     radial-gradient(ellipse at 50% 80%, rgb(105 31 169 / 30%), transparent 60%),
     radial-gradient(52.86% 115.71% at 9.01% 25.79%, var(--dcl-profile-gradient-start) 0%, var(--dcl-profile-gradient-middle) 37.11%, var(--dcl-profile-gradient-end) 100%);
+  background: var(--event-editor-gradient);
   background-attachment: fixed;
 }
 
@@ -268,6 +269,14 @@
 .authoring .verticalCover[open] > summary { margin-bottom: var(--dcl-space-12); }
 .authoring .coverImage { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 20px; }
 .authoring .verticalCover .coverImage { max-width: 200px; aspect-ratio: 2 / 3; }
+
+@media (min-width: 1024px) {
+  .editorActions {
+    /* Cover scrolling fields with the same viewport-aligned gradient as the editor. */
+    background: var(--event-editor-gradient);
+    background-attachment: fixed;
+  }
+}
 
 @media (max-width: 1279px) {
   .authoring[data-editor] { padding-inline: var(--dcl-space-48); }

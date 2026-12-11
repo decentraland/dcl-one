@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { browserPage } from "@/features/test-utils/browser/harness";
 
-const page = browserPage("/src/routes/routes/events_.new-event.editor-actions.browser.tsx", {
+const page = browserPage("/src/routes/event-editor-actions.browser.tsx", {
   aliases: true,
   dedupe: ["viem", "zod"],
   prebundle: ["react/jsx-runtime", "react-router", "@xstate/react", "xstate", "viem", "zod"],
@@ -191,6 +191,41 @@ describe.each([{ width: 1440, height: 900 }, { width: 390, height: 844 }])("the 
     const clear = await page.evaluate<boolean>(`document.activeElement.getBoundingClientRect().bottom <= document.querySelector('[class*="editorActions"]').getBoundingClientRect().top`);
     expect(clear).toBe(true);
   }, 30_000);
+});
+
+describe("the desktop event editor action bar", () => {
+  beforeEach(() => prepareEditor(1440, 900), 45_000);
+
+  it("should continue the page gradient behind the sticky actions", async () => {
+    const backgrounds = await page.evaluate<{ page: string[]; actions: string[] }>(`(() => {
+      const editor = document.querySelector("[data-editor]");
+      const bar = editor.querySelector('[class*="editorActions"]');
+      const pageStyle = getComputedStyle(editor);
+      const barStyle = getComputedStyle(bar);
+      return {
+        page: [pageStyle.backgroundImage, pageStyle.backgroundAttachment],
+        actions: [barStyle.backgroundImage, barStyle.backgroundAttachment],
+      };
+    })()`);
+    expect(backgrounds.page[0]).toContain("radial-gradient");
+    expect(backgrounds.actions).toEqual(backgrounds.page);
+  });
+});
+
+describe("the mobile event editor action bar", () => {
+  beforeEach(() => prepareEditor(390, 844), 45_000);
+
+  it("should retain the solid mobile backing", async () => {
+    const backing = await page.evaluate<{ image: string; color: string; solidColor: string }>(`(() => {
+      const bar = document.querySelector('[data-editor] [class*="editorActions"]');
+      const style = getComputedStyle(bar);
+      const solid = document.createElement("span").style;
+      solid.backgroundColor = style.getPropertyValue("--dcl-profile-gradient-end");
+      return { image: style.backgroundImage, color: style.backgroundColor, solidColor: solid.backgroundColor };
+    })()`);
+    expect(backing.image).toEqual("none");
+    expect(backing.color).toEqual(backing.solidColor);
+  });
 });
 
 describe("the mobile edit event form", () => {
