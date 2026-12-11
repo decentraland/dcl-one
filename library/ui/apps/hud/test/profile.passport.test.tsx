@@ -312,6 +312,13 @@ describe('profile passport', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('writes a birth date day first, and leaves text that is not a date as it is', () => {
+    const { rerender } = render(<ProfilePassport profile={{ ...profile, info: { birthdate: '1991-11-26' } }} onClose={vi.fn()} />)
+    expect(screen.getByText('26/11/1991')).toBeInTheDocument()
+    rerender(<ProfilePassport profile={{ ...profile, info: { birthdate: 'last century' } }} onClose={vi.fn()} />)
+    expect(screen.getByText('last century')).toBeInTheDocument()
+  })
+
   it('the Overview row shows unlocked badges only', () => {
     render(<ProfilePassport profile={profile} onClose={vi.fn()} />)
     expect(screen.getByAltText('Festive Trail')).toBeInTheDocument()

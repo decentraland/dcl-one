@@ -323,6 +323,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <ControlButton shape="circle" aria-label="circle">＋</ControlButton>
       <ControlButton shape="pill">＋ Pill</ControlButton>
       <ControlButton active aria-label="active">✓</ControlButton>
+      <ControlButton size="xs" variant="solid" aria-label="smallest">✕</ControlButton>
       <ControlButton size="sm" aria-label="small">✕</ControlButton>
       <ControlButton size="lg" aria-label="large">✕</ControlButton>
     </div>
@@ -734,16 +735,19 @@ function FormControlsShowcase(): React.JSX.Element {
         <span style={{ fontSize: 14 }}>Display name</span>
         <TextInput value={name} onChange={setName} placeholder="Your name" maxLength={15} />
         <TextInput value={name} onChange={setName} variant="light" placeholder="light variant" maxLength={15} />
+        <TextInput value={name} onChange={setName} variant="light" size="control" placeholder="Write here" aria-label="At the Dropdown control's size" />
         <TextInput value="not-a-url" onChange={() => {}} invalid aria-label="Invalid example" />
         <TextInput value={name} onChange={setName} maxLength={15} aria-label="With an action" action={{ icon: 'dice', label: 'Random name', onClick: () => setName('RuneStarfall') }} />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>About me</span>
         <TextArea value={bio} onChange={setBio} placeholder="Tell people about yourself" maxLength={400} counter />
+        <TextArea value={bio} onChange={setBio} variant="light" size="control" resize="none" placeholder="Write about you" aria-label="About me, light" />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>Birth date (no native picker — see DateField)</span>
         <DateField label="Birth date" value={dob} onChange={setDob} />
+        <DateField entry="text" variant="light" fieldSize="control" label="Birth date, typed" value={dob} onChange={setDob} error="Enter a date as DD/MM/YYYY" />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontSize: 14 }}>Resolution</span>
@@ -777,6 +781,9 @@ function FieldLabelShowcase(): React.JSX.Element {
       </FieldLabel>
       <TextInput id={id} value={status} onChange={setStatus} maxLength={30} />
       <CharCounter current={status.length} max={30} />
+      <FieldLabel variant="caps" icon={<Icon name="profile" size={20} />}>
+        Real name
+      </FieldLabel>
       <div style={{ ...row, gap: 16 }}>
         <CharCounter current={12} max={40} format="spaced" />
         <CharCounter current={12} max={40} format="words" />

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSplitPaymentForTests } from "@shop/payment/present";
@@ -31,6 +31,9 @@ function show(
     manaBalance?: ManaWei | null;
     setupUrl?: string;
     revalidation?: GuidanceRevalidation | null;
+    sale?: { was: number; until?: number; offerStock: { claimed: number; total: number } | null; unitsLeft: number | null } | null;
+    resale?: { soldOut: boolean; onViewAll(): void } | null;
+    onBuyNow?: () => void;
   } = {},
 ) {
   const onBuy = vi.fn();
@@ -50,6 +53,9 @@ function show(
         manaBalance={opts.manaBalance}
         setupUrl={opts.setupUrl}
         revalidation={opts.revalidation}
+        sale={opts.sale}
+        resale={opts.resale}
+        onBuyNow={opts.onBuyNow}
         onRetry={onRetry}
         onBuy={onBuy}
         onAddToCart={onAddToCart}
@@ -194,6 +200,123 @@ describe("an eligible primary wearable (a store mint)", () => {
     show(withCreditsOutage(storeMint(web2())), web2());
     expect(screen.queryByTestId("pay-mana")).toBeNull();
     expect(screen.getByTestId("payment-outage")).toBeTruthy();
+  });
+});
+
+describe("a creator's sale on the Credits price (Figma pdp-buy-section, type=offer)", () => {
+  const until = Date.now() + 3 * 86_400_000;
+
+  it("should strike the price before the sale next to the current one, with the time left as a tag, in the price row", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 15, until, offerStock: null, unitsLeft: null } });
+    const row = screen.getByTestId("item-price");
+    const was = screen.getByTestId("detail-price-was");
+    expect(row).toContainElement(was);
+    expect(was.tagName).toBe("S");
+    expect(was.textContent).toContain("15");
+    expect(was.textContent).toContain("Original price: 15 Credits");
+    const timer = screen.getByTestId("detail-countdown");
+    expect(row).toContainElement(timer);
+    expect(timer).toHaveAttribute("data-variant", "label");
+    expect(timer.textContent).toMatch(/^Ends in \d+d/);
+  });
+
+  it("should draw the coupon's scale under the price row when the coupon limits the offer, and no units hint", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 15, until, offerStock: { claimed: 12, total: 24 }, unitsLeft: 3 } });
+    const stock = screen.getByTestId("detail-offer-stock");
+    expect(stock.textContent).toContain("Limited offer stock");
+    expect(stock.textContent).toContain("12 of 24 claimed");
+    expect(stock.textContent).toContain("50% claimed");
+    expect(screen.queryByTestId("detail-units-left")).toBeNull();
+  });
+
+  it("should say how few units are left at that price when the coupon sets no limit worth a bar", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 50, until, offerStock: null, unitsLeft: 8 } });
+    expect(screen.getByTestId("detail-units-left").textContent).toBe("Only 8 left at this price");
+    expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
+  });
+
+  it("should draw none of it while MANA is the price shown", () => {
+    show(storeMint(web3()), web3(), { sale: { was: 15, until, offerStock: { claimed: 12, total: 24 }, unitsLeft: 3 } });
+    fireEvent.click(screen.getByTestId("pay-mana"));
+    expect(screen.queryByTestId("detail-price-was")).toBeNull();
+    expect(screen.queryByTestId("detail-countdown")).toBeNull();
+    expect(screen.queryByTestId("detail-offer-stock")).toBeNull();
+  });
+});
+
+describe("a resale offered on the item page (Figma pdp-buy-section, type=secondary)", () => {
+  it("should say Not for Sale and Sold out, label the MANA price as the resale's with its hint, and open the resellers", () => {
+    const onViewAll = vi.fn();
+    show(wearableResale(web3()), web3(), { resale: { soldOut: true, onViewAll }, onBuyNow: vi.fn() });
+    const status = screen.getByTestId("resale-status");
+    expect(status.textContent).toBe("Not for SaleSold out");
+    expect(screen.getByTestId("item-price").closest(".shop-pay__row")?.textContent).toContain("Resale price");
+    const mana = screen.getByTestId("resale-mana");
+    expect(mana).toHaveAttribute("tabindex", "0");
+    expect(mana).toHaveAttribute("aria-description", "A resale is paid in MANA, Decentraland's currency, on Polygon.");
+    fireEvent.click(screen.getByTestId("view-resellers"));
+    expect(onViewAll).toHaveBeenCalledTimes(1);
+  });
+
+  it("should leave Sold out off while the creator's stock isn't gone", () => {
+    show(wearableResale(web3()), web3(), { resale: { soldOut: false, onViewAll: vi.fn() }, onBuyNow: vi.fn() });
+    expect(screen.getByTestId("resale-status").textContent).toBe("Not for Sale");
+  });
+
+  it("should keep the plain price row without a resale", () => {
+    show(storeMint(web3()), web3());
+    expect(screen.queryByTestId("resale-status")).toBeNull();
+    expect(screen.queryByTestId("resale-mana")).toBeNull();
+    expect(screen.queryByTestId("view-resellers")).toBeNull();
+  });
+});
+
+describe("the phone's pinned buy bar (Figma pdp-buy-bar)", () => {
+  let report: ((...intersecting: boolean[]) => void) | null = null;
+  beforeEach(() => {
+    report = null;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private cb: (entries: { isIntersecting: boolean }[]) => void) {}
+        observe() {
+          report = (...intersecting) => this.cb(intersecting.map((isIntersecting) => ({ isIntersecting })));
+        }
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("should stay hidden while the panel's own buttons are in view", () => {
+    show(storeMint(web3()), web3());
+    act(() => report!(true));
+    expect(screen.getByTestId("buy-bar")).not.toBeVisible();
+  });
+
+  it("should show the price, Buy now and the cart once the buttons are out of view, and act as they do", () => {
+    const { onBuy, onAddToCart } = show(storeMint(web3()), web3());
+    act(() => report!(false));
+    const bar = screen.getByTestId("buy-bar");
+    expect(bar).not.toHaveAttribute("hidden");
+    expect(bar.textContent).toContain("12");
+    fireEvent.click(within(bar).getByTestId("bar-buy"));
+    expect(onBuy).toHaveBeenCalledWith("credits", expect.anything(), undefined);
+    const cart = within(bar).getByTestId("bar-add-to-cart");
+    expect(cart).toHaveAccessibleName(screen.getByTestId("cta-add-to-cart").getAttribute("aria-label")!);
+    fireEvent.click(cart);
+    expect(onAddToCart).toHaveBeenCalledWith(null);
+    act(() => report!(true));
+    expect(bar).toHaveAttribute("hidden");
+  });
+
+  it("should follow the latest crossing when one callback carries several, oldest first", () => {
+    show(storeMint(web3()), web3());
+    // A fast fling: out of view, then back in, delivered together. The bar follows the "in", not the stale "out".
+    act(() => report!(false, true));
+    expect(screen.getByTestId("buy-bar")).toHaveAttribute("hidden");
+    act(() => report!(true, false));
+    expect(screen.getByTestId("buy-bar")).not.toHaveAttribute("hidden");
   });
 });
 

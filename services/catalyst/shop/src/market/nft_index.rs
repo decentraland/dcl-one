@@ -819,7 +819,10 @@ async fn fold_registry_data(
 /// read. A row whose log has no positive time keeps what it has, and the
 /// reader takes the log, until a run after the log's time is set fills it: a
 /// row the fold stored with time `0` is matched as well as one whose stored
-/// time is for another block. Returns the rows filled.
+/// time is for another block. A lease handover inside a fill that changes
+/// rows can deadlock it with the new holder's fold: PostgreSQL aborts one of
+/// them after `deadlock_timeout`, a fill runs again after the next fold and a
+/// fold's attempt is retried, so nothing is lost. Returns the rows filled.
 pub(super) async fn fill_land_data_times(pool: &PgPool) -> anyhow::Result<u64> {
     Ok(sqlx::query(FILL_LAND_DATA_TIMES_SQL)
         .execute(pool)

@@ -1492,6 +1492,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   needs one request, and a badge of any other category is listed under its own heading after
   them, and a badge that comes with no category among ones that do under Other, last. A source
   that sends no category at all gets one grid with no pills.
+- **A profile field holding one of its list's values opens as that list.** unity-explorer shows
+  every stored value as typed text and offers the list only for an empty field. Here the list
+  stays a list showing the value, so a choice is changed with one pick, and only a value the list
+  does not have (another client's, or what follows picking Other) is typed.
+- **A refused profile save keeps its section open.** unity-explorer closes the editor whatever the
+  deploy answered. Here the section stays with its message and the edits, since a refused deploy
+  is common enough (a catalyst that is down) that losing what was typed would be the usual result.
+- **Unsaved profile edits are asked about before they are dropped.** CANCEL, another tab, the close
+  button and Escape ask first, the same question the popup layer asks before closing a passport
+  with work in progress, where unity-explorer's editor does not ask. With nothing changed none of
+  them asks.
+- **A birth date that is not a date holds SAVE back.** The field is marked once focus leaves it,
+  and SAVE waits for a real date or an empty field, which unity-explorer's editor does not do: the
+  profile then never takes text the read view cannot write as a date.
+- **SAVE with nothing changed deploys no profile.** It closes the section, as CANCEL would. The
+  engine deploys a new profile version per save, and a version that changes nothing costs a deploy
+  and a wait for no result.
+- **The profile editor's fields are 40px tall, not unity-explorer's 36px.** They are the shared
+  Dropdown control and the shared field in its size, so a field and a list in one row match and
+  neither is restyled for this form.
+- **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
+  passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
+  the focus trap from the popup layer rather than from code of its own.
+- **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
+  mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
+  user: a typed field's border turns ruby, and a list and a button draw a ring.
 - **A guest's Call from the passport is refused by a notice.** unity-explorer asks a guest to
   upgrade the account for Call and for a new direct message; here Call says voice chat is not
   available to guests, and Chat opens the conversation.
@@ -2216,6 +2242,33 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   lone character comes out as in a label, but an emoji with a variation selector is drawn by
   the face in the text's colour where the face has its character (❤️ in Inter). The engine's own
   UI does not split emoji out either.
+- **Chinese scene text is drawn from a face fetched on first use.** No bundled face has kana
+  or ideographs. A run of them the text's face lacks (`is_cjk` in `update_world/fonts.rs`) is
+  drawn in Noto Sans SC, in the text's colour.
+  - *Fetched, not shipped.* The face is one 2.5 MB file, 7,946 characters, at Fontsource's
+    jsDelivr path, pinned to a package version. That is the host a `fontSrc` family name already
+    resolves through, and no build grows for a player who never meets such text. A player that
+    host does not reach sees the missing-glyph rectangles.
+  - *The text waits for the fetch.* A text with such a character is drawn when the fetch ends or
+    fails, its other characters included, as a text waits for its `fontSrc`. Drawing it first
+    would shape it twice and move it when the face lands. A text already drawn keeps what it
+    shows meanwhile. Where the host does not answer, the wait is about two minutes (30 s for the
+    headers, four attempts) and then the rectangles are drawn; a transfer that keeps making
+    progress is never cut off.
+  - *A full atlas drops glyphs.* A `TextShape` draws these glyphs from an atlas of their own
+    (`CJK_ATLAS`), so thousands of distinct ideographs fill that one and no family's. It is
+    shared by every scene and kept for the rest of the session: one scene can churn or drop
+    another scene's Chinese glyphs, and a glyph that does not fit draws nothing. Rastering at a
+    lower resolution to make room would change the spread the outline and shadow are measured
+    in.
+  - *Not covered.* Japanese beyond kana: the file is the Simplified Chinese one, so kanji take
+    those forms, and it lacks 378 of the 2,965 JIS level-1 kanji (労, 仏, 厳), the wave dash 〜
+    and the half-width katakana. Rare Chinese characters (1,042 of GB2312's 3,008 level-2 ones;
+    4 of its 3,755 level-1 ones). Hangul. Bold and italic: the face is the regular weight for
+    every style. A character `is_cjk` names that the file lacks waits for the fetch and then
+    draws the rectangle. A scene `Input`, a `Dropdown`, name tags and the engine's own UI do not
+    split these runs out or start the fetch; once another text has, glyph fallback reaches the
+    face for them.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.

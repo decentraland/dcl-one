@@ -88,6 +88,19 @@ describe('Dropdown', () => {
       expect(combobox()).toHaveTextContent('Name')
     })
 
+    it('takes an id for a label element outside it, which presses the control and leaves its name alone', async () => {
+      render(
+        <>
+          <label htmlFor="sort">Order</label>
+          <Dropdown label="Sort by" labelHidden controlId="sort" options={SORTS} value="name" onChange={() => {}} />
+        </>
+      )
+      const control = screen.getByRole('combobox', { name: 'Sort by' })
+      expect(control).toHaveAttribute('id', 'sort')
+      await userEvent.click(screen.getByText('Order'))
+      expect(control).toHaveAttribute('aria-expanded', 'true')
+    })
+
     it('renders on the server without a browser', () => {
       const html = renderToString(<Dropdown label="Sort by" options={SORTS} value="name" onChange={() => {}} />)
       expect(html).toContain('role="combobox"')
