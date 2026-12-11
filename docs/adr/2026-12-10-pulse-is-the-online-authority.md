@@ -40,22 +40,25 @@ clustering are new behaviour introduced by this decision, not existing behaviour
 Pulse is the only source of online, presence and player-count information.
 
 **The rule.** A wallet is online when it has a live native Pulse session (ENet or
-WebTransport). The identity is the lower-cased wallet, and a wallet is one member
+WebTransport) whose placement is admitted: a public realm, or a realm for which it
+holds a valid avatar admission lease. A session that a World refused, or that is
+still waiting for its first lease, is not a member, and a session that loses its
+lease or is denied leaves the member table. The identity is the lower-cased wallet, and a wallet is one member
 however many sessions it holds; Pulse already evicts the older session, also
 between a scene listener and a player session of one wallet. Scene listeners and
 the authoritative host do hold native sessions and can state a realm; they are
 excluded by their markers (`PeerState.scene_listener` and the authoritative-server
 address). Cast streamers and watchers, voice-only participants and bots never
 connect to Pulse, so no filter is needed for them. Where a member is means the
-realm string its session stated and the parcel of its last accepted position.
+realm that admission resolved for its session and the parcel of its last accepted
+position.
 
-**Which realm is which.** Both sides use one canonical form: the realm string
-lower-cased. Pulse applies it to the realm a session states, and the World lookup
-applies it to the realm name the World states in its `/about`, which is the override
-rather than the name when one is set. Members of a World with an override therefore
-match it, because clients state that string. Worlds keep the alias set they have
-today (`SceneIdentity::avatar_world` is the single realm-to-World mapping, shared by
-admission and counts, so the two cannot diverge); this ADR adds no new suffix
+**Which realm is which.** Admission decides, once, and Pulse stamps the result on
+the member record it publishes, so no `serve` resolves a World again and a
+catalogue outage on a reader cannot move World members out of World totals. The
+mapping is the existing one (`SceneIdentity::avatar_world`, shared by admission
+and counts): the realm string a session states is trimmed and lower-cased, and a
+World with an override is matched by that string; this ADR adds no new suffix
 stripping. An override that equals Genesis is read as Genesis. A legacy duplicate
 override goes to the oldest World and a canonical World name beats any override, as
 admission already decides; a member counts on the World admission gave it, and the
@@ -66,9 +69,8 @@ the gatekeeper does. Place counts
 key on the pair (realm, parcel), so a member in a World realm never counts on a
 Genesis place even when its parcel coordinates coincide, and a World place is the
 members of that World's realm (a World scene place, the members on its parcels in
-that realm). A member whose realm matches neither Genesis nor a known World, such
-as another catalyst's realm, is a member and counts in the node total, on no place
-and no parcel.
+that realm). A session whose realm matches neither Genesis nor a known World, such as
+another catalyst's realm, is refused by admission and is not a member.
 
 **The carrier.** The statistics stream of
 [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md)
@@ -199,7 +201,7 @@ throughout.
 
 - **Exit condition.** The exception ends with the pull request that deletes
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
-  producer feeds. From then on the atomic rule applies again, and no pair of old and
+  producer feeds, and that removes `PULSE_PUBLISH_MEMBERS` or defaults it to on. From then on the atomic rule applies again, and no pair of old and
   new forms remains.
 - **Deploy order and gate.** The snapshot reader has no version check: it checks the
   frame magic and decodes. An old reader that meets an unknown change type drops the
@@ -211,9 +213,14 @@ throughout.
   setting below off, leaves the view `Unavailable` for member reads, never a `Fresh`
   zero. Pulse and `serve` ship as one binary and image, so the setting
   `PULSE_PUBLISH_MEMBERS`, off by default, holds Pulse back from publishing members
-  until every `serve` replica runs a reader that decodes them. Turning it off again,
-  or rolling Pulse back, makes the next snapshot carry no table, so every surface
-  that has moved answers its `Unavailable` form until it is turned on again.
+  until every `serve` replica runs a reader that decodes them. The gate is turned on
+  in every environment before the first reader moves, and from then on it only goes
+  one way: a rollback is a rollback of the image, which takes the readers back with
+  it. Turning the setting off after readers have moved would make the table
+  absent and leave every moved surface in its `Unavailable` form, `acceptingUsers`
+  included, so it is not a rollback path. The gate is deleted, or its default
+  becomes on, in the exit pull request below, so a node that never sets it does not
+  advertise itself as closed.
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients
