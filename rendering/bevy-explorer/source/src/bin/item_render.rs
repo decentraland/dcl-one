@@ -16,7 +16,7 @@
 //! `DCL_PEER_BASE`; one of them is required, so a renderer never falls back to a public catalyst.
 //! The item's own files are read from disk only: each file's folder is registered as a `file://`
 //! root and the item's urn points at them; a uri inside the item that its files do not list is
-//! not fetched.
+//! not fetched. No scene of the realm runs: the process ends if one spawns.
 //!
 //! A job, one JSON object:
 //!
@@ -109,6 +109,7 @@ use common::{
 use comms::profile::UserProfile;
 use dcl_deno_ipc::init_runtime;
 use platform::default_camera_components;
+use scene_runner::initialize_scene::SceneHash;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use webgpu_build::{offline_app::offline_app_with_comms, serialized_app_config};
@@ -691,8 +692,9 @@ fn main() -> AppExit {
             ..base_config.graphics
         },
         scene_imposter_bake: SceneImposterBake::Off,
-        // no scene of the realm runs beside a hostile item
-        scene_load_distance: 0.0,
+        // a negative distance turns loading by position and by ring off; `no_scenes` ends the
+        // process if a scene still spawns, so none runs beside a hostile item
+        scene_load_distance: -1.0,
         scene_unload_extra_distance: 0.0,
         ..base_config
     };
@@ -725,8 +727,18 @@ fn main() -> AppExit {
         eye(Vec3::Y * AVATAR_CENTRE_Y, 0.0),
     ));
     log_panics::init();
-    app.add_systems(Update, (take_job, drive, hide_body_meshes, pace).chain());
+    app.add_systems(
+        Update,
+        (no_scenes, take_job, drive, hide_body_meshes, pace).chain(),
+    );
     app.run()
+}
+
+fn no_scenes(scenes: Query<&SceneHash>, mut exit: EventWriter<AppExit>) {
+    if let Some(SceneHash(hash)) = scenes.iter().next() {
+        eprintln!("item_render: scene {hash} spawned; stopping");
+        exit.write(AppExit::from_code(EXIT_FAILED));
+    }
 }
 
 #[derive(SystemParam)]

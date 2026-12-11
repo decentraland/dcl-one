@@ -93,15 +93,17 @@ pub fn offline_app_with_comms(
     app.add_plugins(EmbedAssetsPlugin);
     app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
 
-    app.insert_resource(SceneLoadDistance {
+    let mut distance = SceneLoadDistance {
         load: config.scene_load_distance,
         unload: config.scene_unload_extra_distance,
         load_imposter: 0.0,
+        ring: 0.0,
         // the live keep ring alone, as headless: this app renders avatars and has no use for
         // the stand-ins' rings
-        ring: config.ring_range(false),
         stand_ins: false,
-    });
+    };
+    distance.set_ring(&config);
+    app.insert_resource(distance);
     app.insert_resource(config.audio.clone());
     app.insert_resource(config);
 
