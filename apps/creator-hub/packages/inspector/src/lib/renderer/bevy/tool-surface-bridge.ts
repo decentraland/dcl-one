@@ -71,7 +71,9 @@ export interface BevyToolSurfaceOptions {
   /** The engine's window, for its button presses (`retarget` after a reboot). */
   engineWindow?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
   /** The host's window: a release outside the viewport still ends a stroke. */
-  hostWindow?: Pick<Window, 'addEventListener' | 'removeEventListener'>;
+  hostWindow?: Pick<Window, 'addEventListener' | 'removeEventListener'> & {
+    document?: Pick<Document, 'activeElement' | 'hasFocus'>;
+  };
   /** Test seam: the channel to use. Defaults to a real BroadcastChannel. */
   channel?: Channel;
   /** The engine console (a getter's worth: it follows a rebooted engine), for `/editor_mesh`. */
