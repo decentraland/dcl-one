@@ -882,8 +882,10 @@ class FinancialMigrationCases:
                 load_period(self.REAL, '2026-02-01')
                 if status == 'cancelled':
                     self.sql(db, "UPDATE signatures.rentals SET cancel_reason='expired';")
-                load(row(self.SYNC, 'sync', '2026-03-01', status='claimed', tenant="'renter'", days='7',
-                         started="'2026-01-04'", chosen=f"'{self.PERIOD}'"))
+                said = load(row(self.SYNC, 'sync', '2026-03-01', status='claimed', tenant="'renter'", days='7',
+                                started="'2026-01-04'", chosen=f"'{self.PERIOD}'"))
+                self.assertIn('1 listings on the node take the rent of a sync-made row of their signature, '
+                              f'first: {self.REAL}', said)
                 expected = [self.REAL, 'claimed', '7', '2026-01-04', 'renter', '2026-02-01', self.PERIOD]
                 self.assertEqual(state.rent(), expected)
                 self.assertEqual(state(), [f'{self.REAL}\tclaimed\tt\t1'])

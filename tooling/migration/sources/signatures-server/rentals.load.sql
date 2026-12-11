@@ -39,6 +39,13 @@ SELECT DISTINCT ON (r.id) r.id, h.status, h.started_at, h.rented_days, h.period_
    AND h.expiration AT TIME ZONE 'UTC' < '1970-01-02' AND h.status IN ('executed', 'claimed')
  ORDER BY r.id, h.status = 'claimed' DESC, h.updated_at DESC;
 
+DO $node_rent$ DECLARE n bigint; ids text; BEGIN
+  SELECT count(*), string_agg(id::text, ', ' ORDER BY id) FILTER (WHERE rn <= 10) INTO n, ids
+    FROM (SELECT id, row_number() OVER (ORDER BY id) AS rn FROM rental_node_rent) k;
+  IF n > 0 THEN RAISE NOTICE
+    'signatures-server/rentals: % listings on the node take the rent of a sync-made row of their signature, first: %', n, ids;
+  END IF; END $node_rent$;
+
 UPDATE signatures.rentals r
    SET status = n.status::signatures.rental_status, started_at = n.started_at AT TIME ZONE 'UTC',
        rented_days = n.rented_days, period_chosen = COALESCE(n.period_chosen, r.period_chosen), cancel_reason = NULL
