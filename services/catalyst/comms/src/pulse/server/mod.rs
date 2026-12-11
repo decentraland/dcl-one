@@ -194,9 +194,7 @@ pub(crate) mod validate {
             && req.are_quantized_fields_in_range()
     }
 
-    pub fn realm_length(realm: &str, max_len: usize) -> bool {
-        max_len == 0 || realm.encode_utf16().count() <= max_len
-    }
+    pub use crate::protocol::realm::realm_length;
 
     pub fn emote_duration(duration_ms: Option<u32>, max_duration_ms: u32) -> bool {
         max_duration_ms == 0 || duration_ms.is_none_or(|duration| duration <= max_duration_ms)

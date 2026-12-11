@@ -262,7 +262,7 @@ fn change_bytes(change: &Change) -> usize {
             upserts
                 .iter()
                 .map(|member| {
-                    member.wallet.len() + member.realm.as_ref().map_or(0, String::len) + 96
+                    member.wallet.len() + member.realm.as_ref().map_or(0, |realm| realm.len()) + 96
                 })
                 .sum::<usize>()
                 + removes.iter().map(String::len).sum::<usize>()
