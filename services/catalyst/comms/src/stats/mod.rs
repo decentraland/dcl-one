@@ -47,7 +47,8 @@ impl Replica {
         }
     }
     /// Removals first, then upserts; a change never names one wallet in both lists.
-    /// A removal moves the last record into the freed slot, so member order is not stable.
+    /// A removal moves the last record into the freed slot, so member order is not stable:
+    /// unlike peers, whose order readers see, members are looked up by wallet only.
     fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
         for wallet in removes {
             let Some(index) = self.member_indexes.remove(wallet.as_str()) else {

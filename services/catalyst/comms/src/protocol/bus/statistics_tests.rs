@@ -482,6 +482,15 @@ fn duplicate_wallets_keep_the_first_and_an_upsert_overrides_its_removal() {
 }
 
 #[test]
+fn a_valid_duplicate_survives_a_malformed_first_copy_of_its_wallet() {
+    let mut bad = member(1);
+    bad.realm = Some("".into());
+    let (change, dropped) = sanitized(&members_change(vec![bad, member(1)], vec![]));
+    assert_eq!(dropped, 1);
+    assert_eq!(kept_upserts(&change), vec![member(1)]);
+}
+
+#[test]
 fn a_malformed_upsert_still_overrides_the_removal_of_its_wallet() {
     let mut bad = member(1);
     bad.realm = Some("".into());

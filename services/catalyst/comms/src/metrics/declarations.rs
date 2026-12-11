@@ -153,7 +153,7 @@ pub(crate) const FEED_INVALID_SUBJECT: CounterFamily<0> = CounterFamily::new(
 );
 pub(crate) const STATISTICS_MEMBER_RECORDS_DROPPED: CounterFamily<0> = CounterFamily::new(
     "comms_statistics_member_records_dropped_total",
-    "Member records dropped from statistics updates because they were malformed.",
+    "Member records and removals dropped from statistics updates as malformed, repeated or overridden.",
     Some(Unit::Count),
     &[],
 );

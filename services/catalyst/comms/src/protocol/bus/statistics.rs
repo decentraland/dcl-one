@@ -73,7 +73,7 @@ fn retain_removes(removes: &mut Vec<String>, upserts: &[Member]) -> usize {
 }
 const DROP_WARNING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Count member records dropped as malformed, and warn at most once per interval on this
+/// Count member records and removals dropped as malformed, repeated or overridden, and warn at most once per interval on this
 /// reader.
 fn report_dropped(dropped: usize, last_warning: &mut Option<std::time::Instant>) {
     crate::metrics::declarations::STATISTICS_MEMBER_RECORDS_DROPPED
@@ -84,7 +84,7 @@ fn report_dropped(dropped: usize, last_warning: &mut Option<std::time::Instant>)
         *last_warning = Some(now);
         tracing::warn!(
             dropped,
-            "statistics update carried malformed member records; they were dropped"
+            "statistics update carried member records or removals that were dropped"
         );
     }
 }
@@ -198,7 +198,7 @@ pub const MAX_TRANSFER_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_PRODUCERS: usize = 4096;
 pub const TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 pub const PRODUCER_QUIET: std::time::Duration = std::time::Duration::from_secs(15);
-const HEADER_BYTES: usize = 44;
+pub(crate) const HEADER_BYTES: usize = 44;
 const MAGIC: &[u8; 4] = b"STS2";
 
 /// A source hint only; callers must obtain authority from a correlated control reply.
