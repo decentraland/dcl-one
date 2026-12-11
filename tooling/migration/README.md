@@ -18,7 +18,7 @@ transactions-server (its relay history has no chain or contract, which
 `economy.transactions` requires), chain-derived tables the node's indexers
 rebuild, and rows the upstream mirrors fill. Each `MAPPING.md` names the
 tables it leaves to the node. `blobs` copies the blobs of the sources it knows
-(`worlds-content-server` and `camera-reel-service`), `blobs badges` the badge art into the node's
+(`worlds-content-server`, `camera-reel-service`, `shop-server` and `builder-server`), `blobs badges` the badge art into the node's
 `BADGES_ASSETS_DIR`, and `blobs social-service-ea` the imported communities' thumbnails, and
 `blobs events` the imported events' posters; the others need an external copy
 that fills the same records.
@@ -43,6 +43,42 @@ in-app purchases cannot be clawed back by a later Apple refund
   checking the store holds every blob its imported rows name, and fails when
   one is missing. `blobs worlds-content-server` also goes before `run places`
   (world images are rewritten to the copied thumbnails' CIDs).
+- **Builder item files.** `migrate.py blobs builder-server --from-s3 BUCKET
+  --item-files-dir "$STORAGE_ITEM_FILES_DIR"` copies the files and videos upstream
+  items name from the bucket's `contents/` into the node's item-files tree, the
+  tree the node reads them from: `STORAGE_ITEM_FILES_DIR` when the node sets it,
+  else `<STORAGE_ROOT_FOLDER>/item-files` (`--to "$STORAGE_ROOT_FOLDER"`).
+  Run it, its `--verify` and `run builder-server` with the node's `STORAGE_*`
+  settings and mounts (`sources/builder-server/MAPPING.md`, "Blobs").
+- **Shop outfit pictures.** Before importing outfits, `migrate.py blobs shop-server
+  --to "$STORAGE_ROOT_FOLDER"` copies `outfit_thumbnails.bytes` directly from
+  `SHOP_SERVER_DATABASE_URL` into the store and records each picture's CID and size.
+  Then import only the outfit steps, without the treasury:
+
+  ```sh
+  python3 tooling/migration/migrate.py blobs shop-server --to "$STORAGE_ROOT_FOLDER"
+  python3 tooling/migration/migrate.py run shop-server --step outfit_thumbnail --step outfit --storage-root "$STORAGE_ROOT_FOLDER"
+  python3 tooling/migration/migrate.py blobs shop-server --verify --to "$STORAGE_ROOT_FOLDER"
+  ```
+
+  `TARGET_DATABASE_URL` names the initialized destination database. The copy reads
+  upstream only, reads at most 16 pictures per query (at most 16 MiB of picture
+  bytes before hex encoding), checks each SHA-256 and declared size, and stops
+  on invalid bytes with the source key and declared and actual sizes. Each
+  picture is capped at 1 MiB. Inventory writes follow each batch of durable files.
+  Reruns scan source keys and sizes, hash the recorded local files, and fetch
+  source bytes only for new, missing or corrupt pictures. `--refresh` forces a
+  full source-byte recheck. Both paths renew the modification time of confirmed
+  files without rewriting their bytes, restarting the GC's one-hour orphan grace.
+  Local verification still reads all recorded pictures; measure the final pass
+  against a representative dataset before scheduling cutover downtime.
+  `--verify` needs only read access to an initialized target database and the
+  store; it creates no tables and needs no source connection. It checks both the
+  inventory and imported thumbnail rows for missing or corrupt files. Outfit
+  imports check pictures before any import step and again after the run.
+  Unsupported missing-object and worker options are rejected. Stop upstream
+  writers for the final pass and keep storage GC
+  off until the thumbnail records are loaded. No file, bucket or URL export is needed.
 - **Badge processor.** Capture the node's deployment and client-event positions
   when the upstream badge processor stops, and seed the processor's cursors at
   that boundary before enabling it (`sources/badges/cutover_positions.sql`,
@@ -163,6 +199,9 @@ python3 tooling/migration/migrate.py run places --since 2026-10-01T00:00:00Z
 python3 tooling/migration/migrate.py run places --since last
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --to "$STORAGE_ROOT_FOLDER"
 python3 tooling/migration/migrate.py blobs worlds-content-server --verify --to "$STORAGE_ROOT_FOLDER"
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR"
+python3 tooling/migration/migrate.py blobs builder-server --verify --item-files-dir "$STORAGE_ITEM_FILES_DIR"
+python3 tooling/migration/migrate.py blobs builder-server --from-s3 BUCKET --item-files-dir "$STORAGE_ITEM_FILES_DIR" --repair
 python3 tooling/migration/migrate.py blobs badges --to "$BADGES_ASSETS_DIR"   # after `run badges`
 python3 tooling/migration/migrate.py blobs events --to "$STORAGE_ROOT_FOLDER"  # after `run events`
 python3 tooling/migration/migrate.py blobs worlds-content-server --from-dir DIR --content-dir "$STORAGE_CONTENT_DIR"
@@ -189,8 +228,7 @@ carry upstream deletions or URN swaps: make the final sync a start-over
 (`sources/builder-server/start_over.sql`, which refuses a node that took
 builder writes and empties the builder tables, the import's ledger and its
 checkpoints in one transaction) followed by a run, with no storage GC in
-between (the run doesn't check the item-files tree for the copied files); see
-MAPPING.md "Start over".
+between; see MAPPING.md "Start over".
 
 A configured `worlds-content-server` import also requires
 `--worlds-blocked-names blocked-names.json`: export its effective
@@ -234,6 +272,11 @@ These explicit commands also accept `--dry-run`. Selecting a financial step
 automatically includes its guard first; guards check outstanding operations,
 but do not stop upstream writers. Explicit `run shop-server` includes its
 financial steps as well as its other data, so it is a cutover command too.
+It requires `--storage-root` or `STORAGE_ROOT_FOLDER` (or the node's
+`--content-dir` / `STORAGE_CONTENT_DIR`) and checks pictures before any import
+step commits and again at the end. A missing or corrupt picture at the first
+check leaves the treasury untouched; a failure at the closing check does not
+undo steps already committed. Treasury-only commands above need no blob store.
 
 `blobs worlds-content-server` reads from the source database which objects its rows name,
 copies each from upstream storage (`--from-dir`, or `--from-s3 BUCKET`) into
@@ -264,6 +307,15 @@ sharing between replicas); verify the mount before copying into it. Badge art
 keeps its own directory (`--to` or `BADGES_ASSETS_DIR`): `blobs badges` refuses
 `--content-dir` and an art directory that overlaps the content tree.
 
+The builder's item-files tree is selected the same way by `blobs builder-server`,
+its `--verify` and `--repair`, and the check at the end of `run builder-server`:
+`--item-files-dir DIR`, else `STORAGE_ITEM_FILES_DIR`, names the tree itself, an
+existing absolute directory; without either it is `<root>/item-files` under `--to`
+or `--storage-root`, else `STORAGE_ROOT_FOLDER`. A root flag is refused alongside
+a named item-files tree, `blobs builder-server` refuses `--content-dir`, and a tree
+that is, holds or sits inside the content tree is refused, as the node refuses it.
+A `run` that checks both trees opens each from its own setting.
+
 Camera uses `blobs camera-reel-service --from-dir --object-metadata` against an
 offline source snapshot and original-object MIME JSONL inventory. It requires
 `CAMERA_REEL_IMPORT_API_URL` and the target's filename/MIME schema capabilities. It copies exact original/thumbnail bytes, refuses changed
@@ -291,6 +343,7 @@ Options of `run`:
 | `--skip-unconfigured` | Skips sources whose database variable is unset (with `all`). |
 | `--storage-root DIR` | The node's storage root (default `STORAGE_ROOT_FOLDER`), whose `contents` tree runs of steps whose rows name blobs check. |
 | `--content-dir DIR` | The node's content tree itself (default `STORAGE_CONTENT_DIR`), in place of `--storage-root`; an existing absolute directory. |
+| `--item-files-dir DIR` | The node's item-files tree itself (default `STORAGE_ITEM_FILES_DIR`), which `run builder-server`'s check opens in place of `<root>/item-files`; an existing absolute directory. |
 
 A manifest that does not validate blocks only the runs that select it or run
 after it. `check` validates every manifest; with a source's variable set it compares

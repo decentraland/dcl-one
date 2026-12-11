@@ -137,7 +137,10 @@ describe('shop request domain', () => {
 
   it('refuses as busy while input is locked', async () => {
     const h = await world()
-    const unlock = lockInput()
+    let unlock!: () => void
+    act(() => {
+      unlock = lockInput()
+    })
     try {
       h.driver.emit(NAMES)
       expect(refusals(h.driver)).toEqual([{ kind: 'shopRequestRefused', id: 4, reason: 'busy' }])
