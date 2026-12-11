@@ -173,12 +173,12 @@
   transform: translate(-50%, -50%);
 }
 /* Where a drag turns the avatar and the wheel zooms it: everything beside the card, from the window's left
-   edge to the card's (538px). The hints and the randomize bar sit over it. */
+   edge to the card's (532px). The hints and the randomize bar sit over it. */
 .avatarDrag {
   position: absolute;
   left: calc(960px - 50cqw);
   top: 0;
-  width: calc(50cqw - 422px);
+  width: calc(50cqw - 428px);
   height: 942px;
 }
 .hints {
@@ -249,9 +249,9 @@
 }
 .card {
   position: absolute;
-  left: 538px;
+  left: 532px;
   top: 20px;
-  width: 1364px;
+  width: 1368px;
   height: 902px;
   display: flex;
   flex-direction: column;
@@ -294,12 +294,12 @@
 .catColumn {
   position: absolute;
   left: 29px;
-  top: 93px;
+  top: 99px;
   width: 286px;
   height: 774px;
   display: grid;
   grid-template-columns: 138px 138px;
-  grid-template-rows: repeat(3, 80px) 8px repeat(2, 80px) 6px repeat(4, 80px);
+  grid-template-rows: repeat(3, 80px) 7px repeat(2, 80px) 7px repeat(4, 80px);
   column-gap: 10px;
   row-gap: 4px;
 }
@@ -337,8 +337,8 @@
 /* Grid area. */
 .gridArea {
   position: absolute;
-  left: 356px;
-  top: 98px;
+  left: 364px;
+  top: 104px;
   width: 616px;
   bottom: 20px;
   display: flex;
@@ -349,7 +349,7 @@
   align-items: flex-start;
   gap: 20px;
   height: 42px;
-  margin-bottom: 38px;
+  margin-bottom: 33px;
 }
 .crumbArrow {
   display: flex;
@@ -370,12 +370,11 @@
   align-content: start;
   width: 570px;
   height: 582px;
-  margin-left: 4px;
 }
 .pager {
   position: absolute;
-  left: 4px;
-  top: 714px;
+  left: 0;
+  top: 712px;
   width: 570px;
   justify-content: center;
 }
@@ -508,7 +507,7 @@
   background: var(--unequip-hover);
 }
 .gridAreaEmotes {
-  left: 357px;
+  left: 363px;
   top: 53px;
 }
 .gridAreaEmotes .breadcrumb {
@@ -534,7 +533,7 @@
 /* Detail panel (right), inside the card: a rarity-coloured 9-slice background. */
 .detail {
   position: absolute;
-  left: 984px;
+  left: 988px;
   top: 86px;
   width: 364px;
   height: 800px;
@@ -1056,10 +1055,10 @@
     fadeIn 280ms var(--ease-outquad);
 }
 .slideFromLeft {
-  --slide-from: -1364px;
+  --slide-from: -1368px;
 }
 .slideFromRight {
-  --slide-from: 1364px;
+  --slide-from: 1368px;
 }
 @keyframes slideIn {
   from {
