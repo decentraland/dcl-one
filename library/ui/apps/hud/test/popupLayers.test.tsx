@@ -165,6 +165,44 @@ describe('focus', () => {
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true })
     expect(confirm).toHaveFocus()
   })
+
+  it.each([
+    ['Tab', false, 'Close'],
+    ['Shift+Tab', true, 'Confirm']
+  ])('takes %s back into the top layer when the focus fell to the page', (_, shiftKey, name) => {
+    render(<PopupHost />)
+    act(() => {
+      void showConfirm({ title: 'First' })
+      void showConfirm({ title: 'Second' })
+    })
+    // A pointer press on a HUD tab or menu releases its focus, which falls to the page.
+    ;(document.activeElement as HTMLElement).blur()
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey })
+    const focused = document.activeElement as HTMLElement
+    expect(focused).toHaveAccessibleName(name)
+    expect(topBackdrop()).toContainElement(focused)
+  })
+
+  it('leaves a Tab from a control outside every layer to the page', () => {
+    render(
+      <>
+        <button>outside</button>
+        <PopupHost />
+      </>
+    )
+    act(() => {
+      void showConfirm({ title: 'Sure?' })
+    })
+    const outside = screen.getByRole('button', { name: 'outside' })
+    outside.focus()
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => {
+      document.dispatchEvent(tab)
+    })
+    expect(tab.defaultPrevented).toBe(false)
+    expect(outside).toHaveFocus()
+  })
 })
 
 describe("a confirm's answer", () => {

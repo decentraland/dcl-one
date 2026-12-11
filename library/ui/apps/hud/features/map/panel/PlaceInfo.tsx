@@ -27,6 +27,7 @@ import { useDonate } from '../../donate/useDonate'
 import { CAT_ICONS, PANEL_ART } from '../mapArt'
 import { ShareMenu, useShareMenu } from './ShareMenu'
 import { TextWithLinks } from './TextWithLinks'
+import { pressedWith, releasePointerFocus } from '../../../lib/pressedWith'
 import styles from './MapPanel.module.css'
 import { CardActionButton, MaskIcon } from '@dcl/one-ui'
 
@@ -91,7 +92,7 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
           </button>
           <span className={styles.shareAnchor}>
             <CardActionButton className={styles.eventShare} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={22} />} />
-            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} openedWith={share.openedWith} onClose={share.close} />}
+            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} menu={share} />}
           </span>
         </span>
       </span>
@@ -333,18 +334,21 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
           />
           {onHome != null && <ActionButton label="Set as Home" on={isHome} icon={PANEL_ART.homeOutline} iconOn={PANEL_ART.homeSolid} size={26} onClick={onHome} />}
           {donate.visible && (
-            <button type="button" className={styles.action} aria-label="Donate" onClick={(e) => donate.open(e.detail === 0 ? 'keyboard' : 'pointer')}>
+            <button type="button" className={styles.action} aria-label="Donate" onClick={(e) => donate.open(pressedWith(e))}>
               <MaskIcon src={tipIcon} size={26} />
             </button>
           )}
           <span className={styles.shareAnchor}>
             <CardActionButton className={styles.action} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={24} />} />
-            {share.openedWith != null && <ShareMenu links={placeShareLinks(place, referrer)} openedWith={share.openedWith} onClose={share.close} />}
+            {share.openedWith != null && <ShareMenu links={placeShareLinks(place, referrer)} menu={share} />}
           </span>
         </div>
         <div className={styles.tabs} role="tablist">
           {(['overview', 'photos', 'events'] as const).map((t) => (
-            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`${styles.tab} ${tab === t ? styles.tabOn : ''}`.trim()} onClick={() => selectTab(t)}>
+            <button key={t} type="button" role="tab" aria-selected={tab === t} className={`${styles.tab} ${tab === t ? styles.tabOn : ''}`.trim()} onClick={(e) => {
+                releasePointerFocus(e)
+                selectTab(t)
+              }}>
               {t === 'photos' && photoCount != null ? `photos (${photoCount})` : t}
             </button>
           ))}
