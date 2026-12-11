@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
 import { fakeChain, fakeWallet, noWait } from "../testing";
+import { managedShopProvider } from "@/data/lib/auth/shop-wallet";
 import { COLLECTION_V2_ABI, COUPON_MANAGER_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, marketplaceForTrade } from "@shop/market/lib/contracts";
 import { executeMetaTransactionData, MetaTransactionError, metaTransactionTypedData, normalizeV, sendMetaTransaction } from "./metaTx";
 import {
@@ -169,6 +170,27 @@ describe("signing listings and bids", () => {
     );
     expect(onItem.received[0]).toMatchObject({ assetType: TRADE_ASSET.COLLECTION_ITEM, itemId: "7" });
     expect(tradePrice(onItem)).toEqual({ kind: "mana", wei: 10n ** 18n });
+  });
+
+  it("a web2 account's in-app signer signs a Polygon bid: the OffChainMarketplace's typed data, for its own account", async () => {
+    const account = fakeWallet().address;
+    const asked: { domain: { name?: string; verifyingContract?: string; salt?: string }; primaryType: string }[] = [];
+    const provider = managedShopProvider(account, async (typed) => {
+      asked.push(typed as unknown as (typeof asked)[number]);
+      return `0x${"1".repeat(130)}`;
+    });
+    const bid = await createBidTrade(
+      { review: reviewAttempt(), provider, asset: { contractAddress: COLLECTION, chainId: CHAIN.POLYGON, tokenId: "42" }, priceWei: 10n ** 18n, expiresAtMs: NOW + 1000 },
+      deps,
+    );
+    const marketplace = latestOffChainMarketplace(CHAIN.POLYGON);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.primaryType).toBe("Trade");
+    expect(asked[0]!.domain.verifyingContract?.toLowerCase()).toBe(marketplace.address.toLowerCase());
+    // The marketplace's domain names its chain in its salt.
+    expect(BigInt(asked[0]!.domain.salt!)).toBe(BigInt(CHAIN.POLYGON));
+    expect(bid.signer.toLowerCase()).toBe(account.toLowerCase());
+    expect(bid.signature).toBe(`0x${"1".repeat(130)}`);
   });
 
   it("refuses a zero price and a past expiration before asking the wallet", async () => {

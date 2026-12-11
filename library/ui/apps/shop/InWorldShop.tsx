@@ -22,9 +22,9 @@ import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/body
 import { hostOr, shopClient } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput, validateName } from '@shop/names/name'
-import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
+import { Chip, ChevronDown, ChevronLeft, OptionMenu, openPopup, Pager, SearchField, showToast, Tabs, type TabItem } from '@hud/design'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
-import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFraming, Wearable } from '@explorer-core/engine/protocol'
+import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFraming, PreviewStageTheme, Wearable } from '@explorer-core/engine/protocol'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { splitName } from '@explorer-core/lib/identity'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
@@ -32,7 +32,7 @@ import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
 import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
 import { BackpackModal } from '@hud/features/backpack/BackpackModal'
-import type { ProfileState, ShopState } from '@hud/features/session/useEngineSession'
+import type { ProfileState, ShopState, TravelOutcome } from '@hud/features/session/useEngineSession'
 import allIcon from '@hud/assets/category-icons/all.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
 import emotesIcon from '@hud/assets/backpack/icon-emotes.webp'
@@ -47,13 +47,19 @@ import { homeQueries, useActiveCampaign, useCampaignRail, useNewest, useShopOutf
 import { campaignArt, campaignContracts, campaignText } from '@shop/model/campaign'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { DEFAULT_NAME_RESALE_FILTERS, NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale, type NameResaleFilters } from './namesQuery'
-import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
+import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useManaHeld, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { DEFAULT_LANDS_FILTERS, LANDS_KEY, landPageCount, useLands, type LandsFilters, type ShopLand } from './landsQuery'
-import { ClosedWidth, useCardColumns, useClosedWidth } from './cardColumns'
+import { hiddenBy } from '@explorer-core/engine/avatarHides'
+import { InWorldSearch } from './InWorldSearch'
+import { listingKey, priceTerms, sameListing, samePrice } from './listingKey'
+import { suggestedItemWithSale } from './searchSuggestions'
+import { ClosedWidth, useCardColumns, useClosedWidth, type CardColumns } from './cardColumns'
 import { Button, CampaignBanner, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
-import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
+import { CreditsPill, EmoteControls, LandFilterMenu, ManaPill, NameFilterMenu, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopConfirm, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopConfirmChoice, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
+import { HolidayLights } from './holiday/HolidayLights'
+import { Snowfall } from './holiday/Snowfall'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -102,7 +108,7 @@ export interface InWorldShopProps {
   focus: (focus: PreviewFocus) => void
   /** Where the page draws its stage image, for the engine to draw the same behind the avatar, and how the page
    *  draws the avatar; null restores the Backpack's backdrop. */
-  stage: (rect: Rect | null, framing?: PreviewStageFraming) => void
+  stage: (rect: Rect | null, framing?: PreviewStageFraming, theme?: PreviewStageTheme) => void
   /** The nametag the engine draws over the preview avatar; null takes it away. */
   nametag: (nametag: PreviewNametag | null) => void
   /** Plays an emote on the preview avatar (again on every call); null stops it. */
@@ -123,7 +129,43 @@ export interface InWorldShopProps {
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
    *  page doesn't hear when it ends. */
   emoteTryOn?: boolean
+  /** Takes the player to a parcel (the map's teleport): JUMP IN on a LAND card. Absent, LAND cards offer none. */
+  jumpIn?: (x: number, y: number) => TravelOutcome
+  /** The categories the Backpack forces to show over what would hide them (the engine draws them anyway). */
+  forceRender?: readonly string[]
 }
+
+/**
+ * Asks in the design system's Explorer modal (ui/ShopConfirm), on the HUD's popup layer: its scrim, focus trap and the
+ * Cancel key. Resolves the choice's id, or null when dismissed (a click outside it, the Cancel key).
+ */
+function askShop(title: string, body: React.ReactNode, choices: readonly ShopConfirmChoice[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const settle = (value: string | null): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    openPopup(
+      (close) => (
+        <ShopConfirm
+          title={title}
+          choices={choices}
+          onChoose={(id) => {
+            settle(id)
+            close()
+          }}
+        >
+          {body}
+        </ShopConfirm>
+      ),
+      { onClose: () => settle(null) }
+    )
+  })
+}
+
+const NO_FORCE_RENDER: readonly string[] = []
 
 /** Asks first, then opens the item on the web Shop in the browser. */
 async function openOnWeb(item: CatalogItem): Promise<void> {
@@ -139,25 +181,28 @@ async function openWebShop(
   copy?: { title: string; body: React.ReactNode }
 ): Promise<void> {
   if (url == null) return
-  const go = await showConfirm({
-    title: copy?.title ?? `You will be redirected to the web ${where}`,
-    body: copy?.body ?? (
-      <>
-        Continuing will open the link in your browser.
-        <br />
-        <span className={styles.link}>{url.split('?')[0]}</span>
-      </>
-    ),
-    confirmLabel: 'CONTINUE',
-    cancelLabel: 'CANCEL'
-  })
+  const go =
+    (await askShop(
+      copy?.title ?? `You will be redirected to the web ${where}`,
+      copy?.body ?? (
+        <>
+          Continuing will open the link in your browser.
+          <br />
+          <span className={styles.link}>{url.split('?')[0]}</span>
+        </>
+      ),
+      [
+        { id: 'cancel', label: 'CANCEL' },
+        { id: 'confirm', label: 'CONTINUE' }
+      ]
+    )) === 'confirm'
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
 /** How long an item asked for waits for the look to try it on before its panel opens without the try-on. */
 const ASKED_LOOK_WAIT_MS = 3000
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false, jumpIn, forceRender = NO_FORCE_RENDER }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -208,6 +253,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const campaignRead = useActiveCampaign(shop.open)
   const campaign = campaignRead.data ?? null
   const campaignId = campaign?.id ?? null
+  // The holiday campaign's decorations (lights under the bar, snow and a night stage), only while the catalogue shows
+  // the campaign's collections: the rest of the Shop stays as it is.
+  const holidays = campaign?.theme === 'holidays' && filters.contracts.length > 0
   const campaignScope = campaign != null ? [...campaignContracts(campaign)].sort() : []
   // A scope is the running campaign's collections as they were when it was opened: once the Shop reads others (another
   // campaign, an operator's edit, or none after it ended) the catalogue leaves it. Kept until the campaign is read, so a
@@ -219,7 +267,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [menu, setMenu] = useState<'sort' | 'filters' | null>(null)
   const [selected, setSelected] = useState<CatalogItem | null>(null)
   const [tryingOn, setTryingOn] = useState<string | null>(null)
-  // The emote playing on the avatar (an item id), which STOP EMOTE stops.
+  // A suggested item whose running sale is still being read (its listingKey): its panel shows, but BUY and ADD TO CART
+  // wait for the price they would charge.
+  const [pricing, setPricing] = useState<string | null>(null)
+  // A suggested item's confirmed row: the price it is sold at, from a strict read of its own (searchSuggestions), and when
+  // that read answered. Only the latest confirmation counts (`confirmRun`): an earlier one answering late changes nothing. Its panel shows this row, or a list's later copy that charges the same; a later copy that charges
+  // otherwise is confirmed again (below) before BUY and ADD TO CART come back.
+  const [confirmed, setConfirmed] = useState<{ key: string; item: CatalogItem; at: number } | null>(null)
+  // The emote playing on the avatar (its listingKey), which STOP EMOTE stops.
   const [playing, setPlaying] = useState<string | null>(null)
   const [cartOpen, setCartOpen] = useState(false)
   // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
@@ -451,6 +506,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const credits = useCreditsBalance(shop.open ? (capabilities?.buyer ?? null) : null)
   const buyCredits = useBuyCredits()
   const mana = useManaBalance(shop.open ? (capabilities?.buyer ?? null) : null)
+  // A web3 wallet is shown MANA; a managed account while the header's read names some (capabilities' `manaWhenHeld`).
+  const manaHeld = useManaHeld(shop.open ? (capabilities?.buyer ?? null) : null)
+  const showMana = capabilities?.mana === true || (capabilities?.manaWhenHeld === true && manaHeld)
   const ethereumMana = useEthereumManaBalance(shop.open ? (capabilities?.buyer ?? null) : null)
   // A simulated NAME's PREVIEW ON AVATAR: the NAME in the nametag over the avatar, on UNIQUE NAME, as it
   // would read once claimed. Nothing is saved: the profile's name stays as it is. Only the player who
@@ -502,7 +560,39 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [toast])
   // The panel shows the selected item as the listings now read it (its stock after a purchase), and its
   // own copy only while no listing holds it.
-  const shown = selected == null ? null : ([...items, ...(trending.data ?? []), ...(newest.data ?? []), ...favourites.items].find((i) => i.id === selected.id) ?? selected)
+  const pin = selected != null && confirmed?.key === listingKey(selected) ? confirmed : null
+  const copies: { list: readonly CatalogItem[] | undefined; at: number }[] = [
+    { list: items, at: grid.dataUpdatedAt },
+    { list: trending.data, at: trending.dataUpdatedAt },
+    { list: newest.data, at: newest.dataUpdatedAt },
+    { list: favourites.items, at: favourites.dataUpdatedAt }
+  ]
+  // A list's copy of the selected item; for a confirmed one, only a copy read after its confirmation.
+  const copy = selected == null ? undefined : copies.flatMap(({ list, at }) => (pin == null || at > pin.at ? (list ?? []) : [])).find((i) => sameListing(i, selected))
+  const disagrees = pin != null && copy != null && !samePrice(copy, pin.item)
+  const shown = selected == null ? null : pin == null ? (copy ?? selected) : copy != null && !disagrees ? copy : pin.item
+  // A later copy that charges otherwise than the confirmed row (a correct new price, or a browse read that lost the sale):
+  // the strict read decides, once per such copy, the confirmed row shown and BUY held until it answers.
+  const confirmPriceLatest = useRef<((item: CatalogItem) => void) | null>(null)
+  const confirmRun = useRef(0)
+  // The read of the confirmation on its way, aborted once it is retired: its answer would be dropped anyway.
+  const confirmRead = useRef<AbortController | null>(null)
+  // Leaving or replacing the selection (another pick, a card, closing the panel, another section) retires any
+  // confirmation on its way: its answer, success or failure, then belongs to no panel.
+  const retireConfirmation = (): void => {
+    confirmRun.current++
+    confirmRead.current?.abort()
+    confirmRead.current = null
+    setPricing(null)
+    setConfirmed(null)
+  }
+  const recheck = disagrees ? copy : undefined
+  const recheckLatest = useRef(recheck)
+  recheckLatest.current = recheck
+  const recheckKey = recheck == null || pin == null ? null : `${pin.key}@${pin.at}:${priceTerms(recheck)}`
+  useEffect(() => {
+    if (recheckKey != null && recheckLatest.current != null) confirmPriceLatest.current?.(recheckLatest.current)
+  }, [recheckKey])
 
   // Only a preview this page made is undone: the Backpack shares the preview avatar.
   const previewing = useRef(false)
@@ -532,6 +622,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     }
     setSelected(null)
     setTryingOn(null)
+    // a confirmation on its way belongs to no panel once the Shop closed
+    confirmRun.current++
+    confirmRead.current?.abort()
+    confirmRead.current = null
+    setPricing(null)
+    setConfirmed(null)
     // an item asked for and not opened yet is not wanted by the next opening
     setAskedUrn(null)
     setMenu(null)
@@ -555,6 +651,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     framingRef.current = framing
     pushStage.current?.()
   }, [framing])
+  // The holiday theme's night stage goes behind the avatar too, so its window shows the page's own stage.
+  const stageTheme: PreviewStageTheme | undefined = holidays ? 'holidays' : undefined
+  const stageThemeRef = useRef(stageTheme)
+  useLayoutEffect(() => {
+    stageThemeRef.current = stageTheme
+    pushStage.current?.()
+  }, [stageTheme])
   // LAND has no avatar to dress (the design's Lands frame): there the engine draws none, the backdrop has no hole for it and
   // the grid takes the page's width.
   const avatarShown = section !== 'lands'
@@ -572,7 +675,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const push = (): void => {
       const r = el.getBoundingClientRect()
       const scale = el.offsetHeight > 0 ? r.height / el.offsetHeight : 1
-      stage({ x: r.left, y: r.top - STAGE.top * scale, width: STAGE.width * scale, height: STAGE.height * scale }, framingRef.current)
+      stage({ x: r.left, y: r.top - STAGE.top * scale, width: STAGE.width * scale, height: STAGE.height * scale }, framingRef.current, stageThemeRef.current)
     }
     push()
     pushStage.current = push
@@ -617,6 +720,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     nametag(tagKey == null ? null : tagRef.current)
   }, [nametag, tagKey])
   useEffect(() => () => nametag(null), [nametag])
+  // The selection as of the last render, for a read that answers between renders (a suggested item's sale).
+  const selectedNow = useRef(selected)
+  selectedNow.current = selected
 
   // The item asked for opens its panel once read, tried on as a pick is: an emote at once, a wearable once the look it
   // dresses is known. One the catalogue does not list, or a read that failed, leaves the Shop on its home. The pick
@@ -654,9 +760,22 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const urn = tryOnUrn(item)
     if (urn == null || !lookKnown || item.category === 'emote') return
     previewTicket.current++
-    setTryingOn(item.id)
+    setTryingOn(listingKey(item))
     previewing.current = true
-    preview([...equipped.filter((w) => w.category !== item.wearableCategory).map((w) => w.urn), urn])
+    // Off with what it replaces, and with what would hide it (a skin, a one-piece that hides the legs): kept on, the
+    // tried item would be worn but not seen, its card saying TAKE OFF over an avatar that doesn't show it. "Would hide"
+    // as the engine draws it (hiddenBy): a category the Backpack forces to show is never hidden, so its hider stays on.
+    const category = item.wearableCategory
+    let look = equipped.filter((w) => w.category !== category)
+    if (category != null) {
+      const forced = [...forceRender]
+      // Each pass takes one hider off (it is worn, so the look shrinks), until nothing left hides the category.
+      for (let hider = hiddenBy(look, forced).get(category); hider != null; hider = hiddenBy(look, forced).get(category)) {
+        const off = hider
+        look = look.filter((w) => w.category !== off)
+      }
+    }
+    preview([...look.map((w) => w.urn), urn])
   }
   const takeOff = (): void => {
     setTryingOn(null)
@@ -666,18 +785,21 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const playEmote = (item: CatalogItem): void => {
     const urn = tryOnUrn(item)
     if (urn == null || !emoteTryOn) return
-    setPlaying(item.id)
+    setPlaying(listingKey(item))
     emoting.current = true
     emote(urn)
   }
+  // A card's TRY ON / STOP. Trying an item on picks it (its panel opens, any other card is left), so one card at a time
+  // is selected; stopping leaves it picked.
   const toggleTryOn = (item: CatalogItem): void => {
     // the player tries something on themselves: an item asked for and not opened yet is no longer wanted
     setAskedUrn(null)
-    if (item.category === 'emote') {
-      if (playing === item.id) stopEmote()
-      else playEmote(item)
-    } else if (tryingOn === item.id) takeOff()
-    else wearOn(item)
+    if (item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)) {
+      if (item.category === 'emote') stopEmote()
+      else takeOff()
+      return
+    }
+    select(item)
   }
   // An outfit dresses the avatar in what of it fits the player's body shape, over nothing else.
   const wearOutfit = async (outfit: OutfitSummary): Promise<void> => {
@@ -697,6 +819,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     // The engine's URN in whatever case it came; the outfit's fit is checked against the canonical one.
     const shape: BodyShapeUrn | null = body == null ? null : /basefemale$/i.test(body) ? BASE_FEMALE : BASE_MALE
     setSelected(null)
+    retireConfirmation()
     setTryingOn(`outfit:${outfit.id}`)
     previewing.current = true
     preview([...(body != null ? [body] : []), ...wornUrns(items, defaultWorn(items, shape), shape)])
@@ -788,6 +911,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     // Whatever is picked now, an outfit still loading, or an item asked for and not opened yet, is no longer wanted.
     previewTicket.current++
     setAskedUrn(null)
+    retireConfirmation()
     setSelected(item)
     if (item.category === 'emote') playEmote(item)
     else wearOn(item)
@@ -795,8 +919,41 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   selectLatest.current = select
   const closePanel = (): void => {
     setSelected(null)
+    retireConfirmation()
     takeOff()
     stopEmote()
+  }
+  // Confirms a suggested item's price by a fresh strict read: BUY and ADD TO CART wait for it. Its answer becomes the
+  // confirmed row while the item is still the one selected (not after another pick, nor once the Shop has closed and
+  // cleared the panel); a read that fails closes the panel, rather than offer a price it couldn't confirm.
+  const confirmPrice = (item: CatalogItem): void => {
+    const key = listingKey(item)
+    const run = ++confirmRun.current
+    confirmRead.current?.abort()
+    const reading = new AbortController()
+    confirmRead.current = reading
+    setPricing(key)
+    void suggestedItemWithSale(item, reading.signal).then((read) => {
+      // A later confirmation (another pick, this item picked again, a recheck) owns the panel now: this answer is not its.
+      if (run !== confirmRun.current) return
+      setPricing(null)
+      if (selectedNow.current == null || !sameListing(selectedNow.current, item)) return
+      if (read != null) {
+        // Kept under the read row's own key: a suggestion that named no network is the read's network row from here on.
+        setConfirmed({ key: listingKey(read.item), item: read.item, at: read.at })
+        setSelected((now) => (now != null && sameListing(now, item) ? read.item : now))
+      } else {
+        closePanel()
+        showToast("This item's price couldn't be loaded. Try again in a moment.", { tone: 'error' })
+      }
+    })
+  }
+  confirmPriceLatest.current = confirmPrice
+  // A suggested item opens at once, as the suggestion has it, and is tried on (select retires any earlier confirmation,
+  // this item's own included); its own confirmation starts after that change of selection.
+  const pickSuggestion = (item: CatalogItem): void => {
+    select(item)
+    confirmPrice(item)
   }
   const enterSection = (next: Section): void => {
     // the player chose where to go: an item asked for and not opened yet is no longer wanted
@@ -804,6 +961,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     reportedFilters.current = null
     setSection(next)
     setSelected(null)
+    retireConfirmation()
     takeOff()
     stopEmote()
     setMenu(null)
@@ -925,21 +1083,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       return
     }
     const url = webNameUrl(name)
-    const choice = await showDialog({
-      title: 'You will be redirected to the web Shop',
-      body: (
-        <>
-          Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
-          <br />
-          <span className={styles.link}>{url.split('?')[0]}</span>
-        </>
-      ),
-      actions: [
-        { id: 'cancel', label: 'CANCEL', variant: 'ghost' },
-        { id: 'check', label: 'CHECK EARLIER REQUEST', variant: 'ghost' },
-        { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
+    const choice = await askShop(
+      'You will be redirected to the web Shop',
+      <>
+        Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
+        <br />
+        <span className={styles.link}>{url.split('?')[0]}</span>
+      </>,
+      [
+        { id: 'cancel', label: 'CANCEL' },
+        { id: 'check', label: 'CHECK EARLIER REQUEST' },
+        { id: 'confirm', label: 'CONTINUE' }
       ]
-    })
+    )
     if (choice === 'check') void purchase.buyName(name, 'live', input, { operation: earlier })
     else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
   }
@@ -991,6 +1147,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       // LAND with no open sale order (listed For Rent, not for sale) is only viewed there
       body: land.priceWei != null ? 'LAND purchases require MANA and can only be completed in the web Shop.' : 'This LAND opens on its page in the web Shop.'
     })
+  // JUMP IN on a LAND card: the player goes to its parcel and the Shop closes behind them. Over the lobby the pick closes
+  // every page itself ('lobby'), and a refused one leaves the Shop open (the lobby says why).
+  const jumpToLand = (land: ShopLand): void => {
+    if (land.parcel == null || jumpIn == null) return
+    if (jumpIn(land.parcel.x, land.parcel.y) === 'sent' && shop.open) shop.toggle()
+  }
   // A NAME on resale is bought on its page on the web Marketplace.
   const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
 
@@ -1013,13 +1175,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const itemPanel =
     shown != null ? (
       <SelectedItemPanel
-        key={shown.id}
+        key={listingKey(shown)}
         item={shown}
-        showMana={capabilities?.mana === true}
+        showMana={showMana}
         onClose={closePanel}
         onOpenOnWeb={() => void openOnWeb(shown)}
-        onBuy={(input) => buy(shown, input)}
-        onAddToCart={addToCart(shown)}
+        onBuy={pricing === listingKey(shown) ? undefined : (input) => buy(shown, input)}
+        onAddToCart={pricing === listingKey(shown) ? undefined : addToCart(shown)}
         saved={shownSaved}
         onSave={favouriteIds.data != null ? toggleFavourite(shown, shownSaved) : undefined}
       />
@@ -1063,8 +1225,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       </MainMenuShell>
     )
   return shell(
-      <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
-        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || !avatarShown || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+      <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page} data-theme={holidays ? 'holidays' : undefined}>
+        <div ref={backdrop} className={`${styles.backdrop} ${avatarShown ? '' : styles.landBackdrop} ${noEngine || !avatarShown || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        {holidays && (
+          <div className={styles.snow}>
+            <Snowfall depth="back" area="parent" />
+          </div>
+        )}
         {modal && <div ref={engineClip} className={styles.engineClip} aria-hidden="true" />}
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
@@ -1126,11 +1293,22 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   ))}
               </div>
             )}
-            {searchPlaceholder != null && (
-              <div className={styles.searchWrap}>
-                <SearchField variant="light" value={draft} onChange={typeSearch} placeholder={searchPlaceholder} />
-              </div>
-            )}
+            {searchPlaceholder != null &&
+              (isCatalogue(section) || section === 'all' ? (
+                <InWorldSearch
+                  className={styles.searchWrap}
+                  value={draft}
+                  onChange={typeSearch}
+                  placeholder={searchPlaceholder}
+                  onPickItem={pickSuggestion}
+                  // The grid's count once it answers this very text, in this section with its filters, as "Results for" says.
+                  resultsCount={isCatalogue(section) && filters.search !== '' && filters.search === draft.trim().toLowerCase() && grid.data != null && !stale ? total : null}
+                />
+              ) : (
+                <div className={styles.searchWrap}>
+                  <SearchField variant="light" value={draft} onChange={typeSearch} placeholder={searchPlaceholder} />
+                </div>
+              ))}
             {credits != null && <CreditsPill credits={credits} onBuy={buyCredits && ((e) => buyCredits(pressedWith(e)))} />}
             {/* The MANA that pays for what the section sells: Ethereum's beside NAMEs and LAND, priced in it, once the buyer's
                 wallet is read there (shown as any balance is: none under a hundredth); Polygon's elsewhere, and where no
@@ -1190,6 +1368,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               )}
             </div>
           </div>
+          {holidays && <HolidayLights />}
         </header>
         {/* Mounted while the page is, so a screen reader announces the toast as it lands in it. */}
         <div className={styles.toast} role="status" aria-live="polite">
@@ -1229,7 +1408,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   marketplaceFlag ? (
                   <SectionBody scroller={resaleScroller} panel={resalePanel}>
                     {resales.isPending ? (
-                      <GridSkeleton className={styles.nameGrid} column={NAME_COLUMN} label="Loading the NAMEs on resale" />
+                      <GridSkeleton className={styles.nameGrid} columns={NAME_COLUMNS} label="Loading the NAMEs on resale" />
                     ) : resales.isError && resales.data == null ? (
                       <LoadError title="Couldn't load the NAMEs on resale" onRetry={() => void resales.refetch()} />
                     ) : resales.data.total === 0 ? (
@@ -1248,7 +1427,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       )
                     ) : (
                       <>
-                        <CardGrid className={styles.nameGrid} column={NAME_COLUMN} stale={resales.isPlaceholderData}>
+                        <CardGrid className={styles.nameGrid} columns={NAME_COLUMNS} stale={resales.isPlaceholderData}>
                           {resales.data.items.map((r) => (
                             <ShopNameCard
                               key={`${r.contract}:${r.tokenId}`}
@@ -1298,8 +1477,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     renderCard={(item: CatalogItem) => (
                       <ShopCard
                         item={item}
-                        selected={selected?.id === item.id}
-                        triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                        selected={selected != null && sameListing(selected, item)}
+                        triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}
                         lookKnown={lookKnown}
                         onSelect={() => select(item)}
                         onTryOn={() => toggleTryOn(item)}
@@ -1317,7 +1496,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             ) : section === 'lands' ? (
               <SectionBody scroller={landsScroller}>
                 {lands.isPending ? (
-                  <GridSkeleton label="Loading the LAND on sale" />
+                  <GridSkeleton label="Loading the LAND on sale" className={styles.landGrid} columns={null} />
                 ) : lands.isError && lands.data == null ? (
                   <LoadError title="Couldn't load the LAND on sale" onRetry={() => void lands.refetch()} />
                 ) : lands.data.total === 0 ? (
@@ -1336,9 +1515,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   )
                 ) : (
                   <>
-                    <CardGrid stale={lands.isPlaceholderData}>
+                    <CardGrid stale={lands.isPlaceholderData} className={styles.landGrid} columns={null}>
                       {lands.data.lands.map((land) => (
-                        <LandCard key={`${land.contract}:${land.tokenId}`} land={land} onSelect={() => void openLand(land)} />
+                        <LandCard
+                          key={`${land.contract}:${land.tokenId}`}
+                          land={land}
+                          onSelect={() => void openLand(land)}
+                          onJumpIn={land.parcel != null && jumpIn != null ? () => jumpToLand(land) : undefined}
+                        />
                       ))}
                     </CardGrid>
                     <Pager variant="shop" className={styles.pager} page={landsPage} count={landPageCount(lands.data.total)} onChange={setLandsPage} />
@@ -1391,10 +1575,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                         <CardGrid stale={favourites.isPlaceholderData}>
                           {favourites.items.map((item) => (
                             <ShopCard
-                              key={item.id}
+                              key={listingKey(item)}
                               item={item}
-                              selected={selected?.id === item.id}
-                              triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                              selected={selected != null && sameListing(selected, item)}
+                              triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}
                               lookKnown={lookKnown}
                               onSelect={() => select(item)}
                               onTryOn={() => toggleTryOn(item)}
@@ -1420,6 +1604,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   variant="dark"
                   selected
                   clearOnly
+                  accent={holidays ? 'holidays' : 'campaign'}
+                  accentColors={campaign?.accent ? [campaign.accent.from, campaign.accent.to] : undefined}
                   label={campaignName || 'Campaign'}
                   clearLabel={`Show the whole Shop, not only ${campaignName || 'the campaign'}`}
                   onClear={() => patch({ contracts: [] })}
@@ -1441,7 +1627,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             {filters.search !== '' && (
               <div className={styles.results}>
                 <button type="button" className={styles.back} aria-label="Exit search" onClick={clearSearch}>
-                  <ChevronLeft size={18} />
+                  <ChevronLeft size={32} />
                 </button>
                 <span>
                   Results for ‘{filters.search}’{grid.data != null && !stale ? ` (${total})` : ''}
@@ -1470,10 +1656,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   <CardGrid stale={stale}>
                     {items.map((item) => (
                       <ShopCard
-                        key={item.id}
+                        key={listingKey(item)}
                         item={item}
-                        selected={selected?.id === item.id}
-                        triedOn={item.category === 'emote' ? playing === item.id : tryingOn === item.id}
+                        selected={selected != null && sameListing(selected, item)}
+                        triedOn={item.category === 'emote' ? playing === listingKey(item) : tryingOn === listingKey(item)}
                         lookKnown={lookKnown}
                         onSelect={() => select(item)}
                         onTryOn={() => toggleTryOn(item)}
@@ -1491,6 +1677,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
             )}
           </section>
         </div>
+        {holidays && (
+          <div className={`${styles.snow} ${styles.snowFront}`}>
+            <Snowfall depth="front" area="parent" />
+          </div>
+        )}
       </div>
   )
 }
@@ -1500,10 +1691,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
  * state or its grid and pager, and the item panel at its right while one is open.
  */
 function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<HTMLDivElement | null>; panel?: React.ReactNode; children: React.ReactNode }): React.JSX.Element {
-  // The grids space their columns by the width with no panel open, and keep it while one is (cardColumns.ts).
-  const closedWidth = useClosedWidth(scroller, panel != null)
+  // The grids size their columns by the scroller's width with no panel open, which the sizer keeps whether one is open
+  // or not (cardColumns.ts).
+  const sizer = useRef<HTMLDivElement>(null)
+  const closedWidth = useClosedWidth(sizer)
   return (
     <div className={`${styles.body} ${panel != null ? styles.withPanel : ''}`.trim()}>
+      <div ref={sizer} className={styles.closedWidth} aria-hidden />
       <div className={styles.scrollWrap}>
         <div ref={scroller} className={styles.scroller}>
           <ClosedWidth.Provider value={closedWidth}>{children}</ClosedWidth.Provider>
@@ -1515,14 +1709,17 @@ function SectionBody({ scroller, panel, children }: { scroller: React.RefObject<
   )
 }
 
-/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's 203px cards, RESALE NAME's 197px ones. */
-const CARD_COLUMN = 203
-const NAME_COLUMN = 197
+/** The grids' columns, as InWorldShop.module.css draws them: the catalogue's cards at least 187px wide and 32px apart (the
+ *  design's Shop grid, six to the row), RESALE NAME's at least 197px and 20px apart. Null is a grid the CSS alone lays
+ *  out (Lands', whose columns follow the row's current width). */
+const CARD_COLUMNS: CardColumns = { min: 187, gap: 32 }
+const NAME_COLUMNS: CardColumns = { min: 197, gap: 20 }
 
 /** A grid's placeholder cards while its first page loads. */
-function GridSkeleton({ label, count = 12, className = styles.grid, column = CARD_COLUMN }: { label: string; count?: number; className?: string; column?: number }): React.JSX.Element {
+function GridSkeleton({ label, count = 12, className = styles.grid, columns = CARD_COLUMNS }: { label: string; count?: number; className?: string; columns?: CardColumns | null }): React.JSX.Element {
+  const style = useCardColumns(columns)
   return (
-    <div className={className} style={useCardColumns(column)} role="status" aria-label={label}>
+    <div className={className} style={style} role="status" aria-label={label}>
       {Array.from({ length: count }, (_, i) => (
         <ShopCardSkeleton key={i} />
       ))}
@@ -1536,9 +1733,10 @@ function LoadError({ title, onRetry }: { title: string; onRetry: () => void }): 
 }
 
 /** A page of cards, dimmed and busy while the next page loads in its place. */
-function CardGrid({ stale, className = styles.grid, column = CARD_COLUMN, children }: { stale: boolean; className?: string; column?: number; children: React.ReactNode }): React.JSX.Element {
+function CardGrid({ stale, className = styles.grid, columns = CARD_COLUMNS, children }: { stale: boolean; className?: string; columns?: CardColumns | null; children: React.ReactNode }): React.JSX.Element {
+  const style = useCardColumns(columns)
   return (
-    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={useCardColumns(column)} aria-busy={stale}>
+    <div className={`${className} ${stale ? styles.stale : ''}`.trim()} style={style} aria-busy={stale}>
       {children}
     </div>
   )

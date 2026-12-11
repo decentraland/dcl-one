@@ -195,6 +195,21 @@
   --toggle-knob-shadow: none;
 }
 
+/* The launch values the gate no longer asks about. Each came from a link: break it anywhere so a
+   long one cannot widen the grid, and set it apart from the Explorer's own words. */
+.allowed {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text);
+}
+.allowedValue {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .empty {
   padding: 40px;
   text-align: center;
