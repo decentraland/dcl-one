@@ -3,7 +3,9 @@
 // One probe per page load, shared by every preview on it (as shop@ae3083ac's useMeasuredMbps), and its reading kept
 // for the tab's session: a reload or another item page opened in it decides at once, so its preview starts sooner.
 
+import { useEffect, useState } from "react";
 import { measureDownlinkMbps } from "@web-core/connection-speed";
+import type { PreviewDeviceState } from "@shop/detail/lib/frameRenderer";
 
 import { pickRenderer, type RendererDecision } from "./pickRenderer";
 
@@ -66,6 +68,26 @@ export function decidePreviewDevice(decided: (decision: RendererDecision) => voi
   return () => {
     live = false;
   };
+}
+
+/**
+ * The device as a preview needs it: null before the client has read it (or while `enabled` is off, so a page with nothing
+ * to preview pays for no probe); then `webgl` at once, and `full` once the device decision is made, after the link probe
+ * where only the link was left to decide.
+ */
+export function usePreviewDeviceState(enabled = true): PreviewDeviceState | null {
+  const [state, setState] = useState<PreviewDeviceState | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    setState({ webgl: pickRenderer().reason !== "no-webgl", full: null });
+    const stop = decidePreviewDevice((decision) => setState({ webgl: decision.reason !== "no-webgl", full: decision.renderer === "full" }));
+    // Turned off: back to null, as before the client read the device; a decision still on its way is dropped.
+    return () => {
+      stop();
+      setState(null);
+    };
+  }, [enabled]);
+  return state;
 }
 
 /** Forgets the page's probe reading and the tab's stored one (tests). */

@@ -1,11 +1,18 @@
-// An avatar dressed in a set of items, in the wearable-preview iframe: the fitting room and the outfit pages, as
-// decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview where the
-// `shop-bevy-avatar-preview` flag and the device allow it, then Unity where the `unity-wearable-preview` flag does,
-// Babylon otherwise; a renderer that fails or stays silent is not asked for again for the rest of the stage's life.
-// Covered until the preview has drawn what it was last sent.
+// An avatar dressed in a set of items, in the preview iframe: the fitting room and the outfit pages, as
+// decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview on every device
+// with WebGL; Unity only once Bevy failed, with the `unity-wearable-preview` flag on and a full device. A renderer that
+// fails to start or stays silent is not asked for again for the rest of the stage's life; one that errors after its
+// frame has drawn is not asked again for those options only. Where neither can draw the stage shows its still image.
+// Covered until the preview has drawn what it was last sent. A stage that asks for `babylonOnly` (the names hero) draws
+// with wearable-preview's Babylon and nothing else.
 
 import { useState, type ReactNode } from 'react'
-import { frameRenderer, rendererOptions } from '../../../../shop/detail/lib/frameRenderer'
+import {
+  frameRenderer,
+  rendererOptions,
+  type FrameRenderer,
+  type PreviewDeviceState
+} from '../../../../shop/detail/lib/frameRenderer'
 import PreviewFrame, {
   previewBase,
   UNITY_LOAD_TIMEOUT_MS,
@@ -13,16 +20,16 @@ import PreviewFrame, {
 } from './PreviewFrame'
 
 export type AvatarStageProps = {
-  device: 'none' | 'full' | 'lite' | null
+  /** What the page knows of the device; null until it has read it on the client. */
+  device: PreviewDeviceState | null
   unityFlag: boolean | null
-  bevyFlag: boolean | null
   /** What to draw. The renderer is the stage's to pick. */
   options: Omit<PreviewFrameOptions, 'unity' | 'bevy' | 'unityMode'>
   /** Unity's mode, and Bevy's: `builder`, the default, draws a mannequin in exactly these items. */
   unityMode?: 'builder' | 'marketplace'
   /** Over the stage until the preview has drawn what it was last sent. */
   cover?: ReactNode
-  /** In the preview's place when it cannot draw: no WebGL, or Babylon failed. The cover when absent. */
+  /** In the preview's place when it cannot draw: no WebGL, or every renderer failed. The cover when absent. */
   unavailable?: ReactNode
   /**
    * The preview stays invisible until it has drawn what it was last sent, then fades in: for a stage with no cover,
@@ -30,9 +37,15 @@ export type AvatarStageProps = {
    */
   hiddenUntilDrawn?: boolean
   /**
-   * How long Babylon may go without drawing before the stage gives way to `unavailable`, counted from its start and only
-   * while the page is visible. None by default: Babylon is the last renderer, so a preview that never answers stays as
-   * it is, covered or hidden.
+   * Wearable-preview's Babylon only, never Bevy or Unity: for the names hero, whose fixed camera is calibrated to
+   * Babylon. The Shop's own stages leave it off. A Babylon failure keeps the stage on `unavailable` for this visit only:
+   * the next change of options tries again.
+   */
+  babylonOnly?: boolean
+  /**
+   * With `babylonOnly`: how long Babylon may go without drawing before the stage gives way to `unavailable`, counted
+   * from its start and only while the page is visible. None by default, so a preview that never answers stays as it is,
+   * covered or hidden.
    */
   babylonTimeoutMs?: number
 }
@@ -40,61 +53,68 @@ export type AvatarStageProps = {
 export function AvatarStage({
   device,
   unityFlag,
-  bevyFlag,
   options,
   unityMode = 'builder',
   cover = null,
   unavailable,
   hiddenUntilDrawn = false,
+  babylonOnly = false,
   babylonTimeoutMs
 }: AvatarStageProps) {
-  const full = device === 'full'
   // A renderer failing sends the stage to the next one for the rest of its life.
   const [bevyFailed, setBevyFailed] = useState(false)
   const [unityFailed, setUnityFailed] = useState(false)
+  // An error from a frame that has drawn is about the options it was last sent (a wearable that did not resolve): they
+  // stay without Bevy, and the next change of options asks again.
+  const optionsKey = `${unityMode}|${JSON.stringify(options)}`
+  const [erroredOptions, setErroredOptions] = useState<string | null>(null)
 
-  const renderer =
-    device === null || device === 'none'
+  const renderer: FrameRenderer | 'babylon' | 'none' | null =
+    device === null
       ? null
-      : frameRenderer(
-          full,
-          { bevy: bevyFlag, unity: unityFlag },
-          { bevy: bevyFailed, unity: unityFailed }
-        )
+      : babylonOnly
+        ? device.webgl
+          ? 'babylon'
+          : 'none'
+        : frameRenderer(device, unityFlag, {
+            bevy: bevyFailed || erroredOptions === optionsKey,
+            unity: unityFailed
+          })
   const settled = renderer !== null
   // The renderer and its mode are read once, from the mount URL: a new one is a new frame, drawn again from the start.
-  const frame = `${renderer === 'babylon' || renderer === null ? 'babylon' : `${renderer}:${unityMode}`}|${previewBase(options.urns)}`
+  const drawing = renderer === 'none' ? null : renderer
+  const frame = `${drawing === 'babylon' ? 'babylon' : drawing ? `${drawing}:${unityMode}` : 'none'}|${previewBase(options.urns)}`
   const scene = `${frame}|${JSON.stringify(options)}`
-  // Whether the preview has drawn or failed belongs to this visit to these options: coming back to options drawn or
-  // failed before starts over, covered and mounted. Reset during render, so no frame shows the last visit's answer.
+  // Whether the preview has drawn or (Babylon) failed belongs to this visit to these options: coming back to options
+  // drawn or failed before starts over, covered and mounted. Reset during render, so no frame shows the last visit's
+  // answer.
   const [visit, setVisit] = useState({ scene, drawn: false, failed: false })
   const current = visit.scene === scene ? visit : { scene, drawn: false, failed: false }
   if (current !== visit) setVisit(current)
   const answer = (change: { drawn: true } | { failed: true }) =>
     setVisit((v) => (v.scene === scene ? { ...v, ...change } : v))
-  // A Babylon failure keeps the stage down for this visit only: the next change tries again.
-  const mounted = settled && !current.failed
+  const mounted = drawing !== null && !current.failed
   const ready = mounted && current.drawn
 
-  if (device === 'none') return <>{unavailable ?? cover}</>
   return (
     <>
-      {mounted && renderer ? (
+      {mounted && drawing ? (
         <PreviewFrame
           key={frame}
-          options={{ ...options, ...rendererOptions(renderer, unityMode) }}
-          loadTimeoutMs={renderer === 'babylon' ? babylonTimeoutMs : UNITY_LOAD_TIMEOUT_MS}
+          options={drawing === 'babylon' ? options : { ...options, ...rendererOptions(drawing, unityMode) }}
+          loadTimeoutMs={drawing === 'babylon' ? babylonTimeoutMs : UNITY_LOAD_TIMEOUT_MS}
           concealed={hiddenUntilDrawn && !ready}
           onLoad={() => answer({ drawn: true })}
-          // A fresh iframe has drawn nothing yet, even for the same items (Unity booting again).
+          // A fresh iframe has drawn nothing yet, even for the same items (a renderer booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}
-          onError={() =>
-            renderer === 'bevy'
-              ? setBevyFailed(true)
-              : renderer === 'unity'
-                ? setUnityFailed(true)
-                : answer({ failed: true })
-          }
+          // `started`: the iframe that errored had answered before, so it booted and the error is about its scene.
+          onError={(_message, started) => {
+            if (drawing === 'babylon') answer({ failed: true })
+            else if (drawing === 'bevy') {
+              if (started) setErroredOptions(optionsKey)
+              else setBevyFailed(true)
+            } else setUnityFailed(true)
+          }}
         />
       ) : null}
       {ready ? null : settled && !mounted ? (unavailable ?? cover) : cover}

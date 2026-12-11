@@ -9,6 +9,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AvatarStage } from "@dcl/one-ui/apps/shop/preview";
+import type { PreviewDeviceState } from "@shop/detail/lib/frameRenderer";
 import { afterLoadIdle } from "@/data/lib/creators/idle";
 import { pickRenderer } from "../detail/lib/pickRenderer";
 
@@ -48,13 +49,13 @@ export function keepsSnapshot(): boolean {
 export default function NamesLiveAvatar({ account, snapshot }: { account: string; snapshot: ReactNode }) {
   // The server's HTML and the first render draw an empty box: the snapshot right after for a visit that keeps it, the
   // preview only once the page has loaded and gone idle.
-  const [device, setDevice] = useState<"lite" | "none" | null>(null);
+  const [device, setDevice] = useState<PreviewDeviceState | null>(null);
   useEffect(() => {
     if (keepsSnapshot()) {
-      setDevice("none");
+      setDevice({ webgl: false, full: false });
       return;
     }
-    return afterLoadIdle(() => setDevice("lite"));
+    return afterLoadIdle(() => setDevice({ webgl: true, full: false }));
   }, []);
   const options = useMemo(
     () => ({
@@ -71,10 +72,10 @@ export default function NamesLiveAvatar({ account, snapshot }: { account: string
     <AvatarStage
       device={device}
       unityFlag={false}
-      bevyFlag={false}
       options={options}
       unavailable={snapshot}
       hiddenUntilDrawn
+      babylonOnly
       babylonTimeoutMs={LIVE_AVATAR_WAIT_MS}
     />
   );

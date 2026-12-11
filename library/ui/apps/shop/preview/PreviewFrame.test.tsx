@@ -523,6 +523,17 @@ describe("the Bevy avatar preview", () => {
     expect(onLoad).toHaveBeenCalledWith("bevy");
   });
 
+  test("an error tells whether its iframe had answered before: a boot failure, or a scene's", () => {
+    const first = mount({ urns: [HOODIE], bevy: true });
+    fromBevy({ type: "error", payload: { message: "no start" } });
+    expect(first.onError).toHaveBeenLastCalledWith("no start", false);
+    cleanup();
+    const second = mount({ urns: [HOODIE], bevy: true });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    fromBevy({ type: "error", payload: { message: "no wearable" } });
+    expect(second.onError).toHaveBeenLastCalledWith("no wearable", true);
+  });
+
   test("an update goes whole, and scenes go one at a time: the answer for one the page left is not passed on", () => {
     const { onLoad, change } = mount({ urns: [HOODIE], disableFadeEffect: true, bevy: true });
     const win = frame().contentWindow!;
@@ -548,13 +559,22 @@ describe("the Bevy avatar preview", () => {
     expect(frame().contentWindow).toBe(win);
   });
 
+  test("an error after a load is reported to the page as one before it is", () => {
+    const { onLoad, onError } = mount({ urns: [HOODIE], bevy: true });
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    expect(onLoad).toHaveBeenCalledWith("bevy");
+    fromBevy({ type: "error", payload: { message: "the renderer panicked" } });
+    expect(onError).toHaveBeenCalledWith("the renderer panicked", true);
+  });
+
   test("a start that fails is reported whatever the page changed meanwhile, and nothing more is sent to it", () => {
     const { onError, change } = mount({ urns: [HOODIE], bevy: true });
     const posted = vi.spyOn(frame().contentWindow!, "postMessage");
     fromBevy({ type: "ready" });
     change({ urns: [HAT], bevy: true });
     fromBevy({ type: "error", payload: { message: "renderer failed to start" } });
-    expect(onError).toHaveBeenCalledWith("renderer failed to start");
+    expect(onError).toHaveBeenCalledWith("renderer failed to start", false);
     expect(posted.mock.calls.filter(([message]) => (message as { type?: string }).type === "update")).toEqual([]);
   });
 

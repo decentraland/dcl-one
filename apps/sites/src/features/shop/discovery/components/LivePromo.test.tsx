@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The home page's promo tile: a still picture, and over it the wearable-preview iframe's avatar while the tile is on
-// screen, as decentraland.org's Shop draws it.
+// The home page's promo tile: a still picture, and over it the Bevy avatar preview's avatar while the tile is on screen.
+// The tile never falls back to another renderer: where Bevy fails it keeps its picture.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
-const PREVIEW = "https://wearable-preview.decentraland.org";
 const EMOTE = "urn:decentraland:matic:collections-v2:0x0c956c74518ed34afb7b137d9ddfdaea7ca13751:0";
 const HOODIE = "urn:decentraland:matic:collections-v2:0xe9f388ae27c726c4772c85a194e9791b1a0a913c:0";
 
@@ -68,11 +67,12 @@ const frame = () => screen.queryByTitle("3D preview") as HTMLIFrameElement | nul
 const params = () => new URL(frame()!.src).searchParams;
 const fallback = () => screen.getByAltText("art");
 
-function fromPreview(data: unknown) {
+function fromBevy(data: unknown) {
   act(() => {
-    window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: PREVIEW }));
+    window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: window.location.origin }));
   });
 }
+const bevyDraws = () => fromBevy({ type: "load", payload: { renderer: "bevy" } });
 
 beforeEach(() => {
   observers = [];
@@ -82,7 +82,7 @@ beforeEach(() => {
   resetMeasuredLinkForTests();
   vi.stubGlobal("IntersectionObserver", FakeIO);
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
-  // The tile draws with Babylon as upstream's does, whatever this flag says.
+  // The Unity flag is on, and the tile does not read it.
   primeRemoteFlags({ "dapps-unity-wearable-preview": true });
 });
 afterEach(() => {
@@ -112,13 +112,15 @@ describe("LivePromo", () => {
     expect(env.probes).toBe(1);
   });
 
-  it("mounts upstream's Babylon avatar in the iframe once the tile nears the screen, with nothing of three.js", () => {
+  it("mounts the Bevy avatar preview in the iframe once the tile nears the screen, with nothing of three.js", () => {
     tile();
     expect(frame()).toBeNull();
     expect(observers[0]?.init?.rootMargin).toBe("200px");
 
     intersect(true);
-    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+    expect(new URL(frame()!.src).origin).toBe(window.location.origin);
+    expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
+    expect(params().get("mode")).toBe("marketplace");
     expect(params().getAll("urn")).toEqual([EMOTE, HOODIE]);
     expect(params().get("profile")).toBe("default");
     expect(params().get("type")).toBe("avatar");
@@ -134,13 +136,13 @@ describe("LivePromo", () => {
     tile();
     intersect(true);
     const posted = vi.spyOn(frame()!.contentWindow!, "postMessage");
-    fromPreview({ type: "ready" });
+    fromBevy({ type: "ready" });
     expect(fallback().hasAttribute("data-hidden")).toBe(false);
 
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    bevyDraws();
     expect(fallback().hasAttribute("data-hidden")).toBe(true);
     expect(screen.getByTestId("promo").hasAttribute("data-crest")).toBe(true);
-    fromPreview({ type: "emote_event", payload: { type: "animation_end" } });
+    fromBevy({ type: "emote_event", payload: { type: "animation_end" } });
     const methods = posted.mock.calls.map(([message]) => (message as { payload?: { method?: string } }).payload?.method);
     expect(methods).toEqual(["disableSound", "play"]);
   });
@@ -148,7 +150,7 @@ describe("LivePromo", () => {
   it("drops the iframe off screen, and back on screen keeps the picture until the new one draws", () => {
     tile();
     intersect(true);
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    bevyDraws();
     expect(fallback().hasAttribute("data-hidden")).toBe(true);
 
     intersect(false);
@@ -158,14 +160,14 @@ describe("LivePromo", () => {
     intersect(true);
     expect(frame()).not.toBeNull();
     expect(fallback().hasAttribute("data-hidden")).toBe(false);
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    bevyDraws();
     expect(fallback().hasAttribute("data-hidden")).toBe(true);
   });
 
   it("keeps the picture for good once the avatar fails", () => {
     tile();
     intersect(true);
-    fromPreview({ type: "error", payload: { message: "not found" } });
+    fromBevy({ type: "error", payload: { message: "not found" } });
     expect(frame()).toBeNull();
     expect(fallback().hasAttribute("data-hidden")).toBe(false);
 
@@ -188,36 +190,20 @@ describe("LivePromo", () => {
     expect(frame()).toBeNull();
   });
 
-  it("with the Bevy flag on draws with Bevy, and Bevy failing gives way to Babylon, covered until it draws", () => {
-    primeRemoteFlags({ "dapps-shop-bevy-avatar-preview": true });
+  it("keeps the picture and mounts no other frame when Bevy fails, drawn or not, whatever the Unity flag says", () => {
     tile();
     intersect(true);
-    expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
-    expect(params().get("mode")).toBe("marketplace");
-    expect(params().get("zoom")).toBe("100");
-    const fromBevy = (data: unknown) =>
-      act(() => {
-        window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: window.location.origin }));
-      });
-    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    bevyDraws();
     expect(fallback().hasAttribute("data-hidden")).toBe(true);
 
     fromBevy({ type: "error", payload: { message: "lost the device" } });
-    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
-    expect(params().has("mode")).toBe(false);
+    expect(frame()).toBeNull();
     expect(fallback().hasAttribute("data-hidden")).toBe(false);
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    expect(fallback().hasAttribute("data-hidden")).toBe(true);
   });
 
   it("under Bevy a frame that boots again is covered by the picture until its replacement draws", () => {
-    primeRemoteFlags({ "dapps-shop-bevy-avatar-preview": true });
     tile();
     intersect(true);
-    const fromBevy = (data: unknown) =>
-      act(() => {
-        window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: window.location.origin }));
-      });
     fromBevy({ type: "ready" });
     fromBevy({ type: "load", payload: { renderer: "bevy" } });
     expect(fallback().hasAttribute("data-hidden")).toBe(true);
@@ -242,12 +228,12 @@ describe("LivePromo", () => {
     expect(frame()).toBeNull();
   });
 
-  it("waits for the flags before mounting, so it never loads one renderer and then the other", () => {
+  it("mounts Bevy without waiting for any flag", () => {
     primeRemoteFlags(null);
     vi.stubGlobal("fetch", () => new Promise(() => {}));
     tile();
     intersect(true);
-    expect(frame()).toBeNull();
+    expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
   });
 
   it("draws the fitting room's drifting backdrop under the avatar while on screen, at tiling 1", async () => {

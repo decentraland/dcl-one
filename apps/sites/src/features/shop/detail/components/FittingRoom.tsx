@@ -4,7 +4,7 @@
 // shopper with an avatar wears them on her own avatar when at least one of them fits her body, anyone else
 // on a default mannequin of a body the cart fits. Her avatar keeps its saved outfit under the ticked items,
 // so unticking one shows what she already wears in that slot, and an item she already wears stays on. The 3D
-// preview is the wearable-preview iframe; the list works without it, and the stage says when it can't draw.
+// preview is the Bevy avatar preview at /avatar-preview/ (Unity only as the flagged fallback); the list works without it, and the stage says when it can't draw.
 
 import { ShopFittingRoom } from "@dcl/one-ui";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
