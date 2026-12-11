@@ -259,4 +259,25 @@ describe('when a responsive semi-transparent SearchBar is drawn at a desktop and
       expect({ height: box.height, icon: box.icon }).toEqual(expected)
     }
   )
+
+  it('at 1440px with a coarse pointer should draw md/mobile (40px), as a tablet does', async () => {
+    await session.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    // Touch emulation is how DevTools makes the primary pointer coarse; the media emulation has no pointer feature.
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 })
+    try {
+      await evaluate(
+        `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`
+      )
+      expect(await evaluate<boolean>(`matchMedia('(pointer: coarse)').matches`)).toBe(true)
+      const box = await measure('responsive')
+      expect({ height: box.height, icon: box.icon }).toEqual({ height: 40, icon: 22 })
+    } finally {
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    }
+  })
 })
