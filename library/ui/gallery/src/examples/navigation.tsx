@@ -735,6 +735,10 @@ export const navigationEntries: GalleryEntry[] = [
               { kind: 'header', name: 'Aria', tag: '#a3f1', address: '0x1234567890abcdef1234' },
               { kind: 'separator' },
               { label: 'View profile' },
+              {
+                label: 'Make owner',
+                disabledReason: 'Ownership can only be transferred to users who own a NAME.'
+              },
               { kind: 'toggle', label: 'Mute', checked: true },
               { kind: 'title', label: 'Sort by' },
               { kind: 'option', label: 'Newest', checked: true },
