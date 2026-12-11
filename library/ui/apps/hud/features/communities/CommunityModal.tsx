@@ -4,8 +4,8 @@
 // (places/events/photos) arrives via the bridge `communityDetail` relay; the announcements
 // (Announcements.tsx), the members and the Members tab's sections are read a page at a time.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, KebabMenu, Plus, Tabs, Trash, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -23,13 +23,19 @@ import privateIcon from '../../assets/lobby/private-icn.png'
 import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
 import invitesRequestImage from '../../assets/communities/invites-request-img.png'
 import bannedImage from '../../assets/communities/banned-img.png'
+import placesEmptyImage from '../../assets/communities/places-empty-img.png'
+import photosEmptyImage from '../../assets/communities/photos-empty-img.png'
+import addPlaceIcon from '../../assets/events/add-icn-gradient.png'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { relationshipOf, type Relationship } from '@explorer-core/lib/relationship'
 import { knownUserColor } from '../session/profileStore'
 import { isMemberRole, memberActions, roleLabel } from '@explorer-core/features/communities/roles'
 import { useOptionalSession, useSession } from '../session/SessionContext'
 import { openPlaceDetail } from '../places/PlaceDetail'
-import { PlaceActionButtons, PlaceJumpIn, travelToPlace, usePlaceActions } from '../places/PlaceActions'
+import { travelToPlace } from '../places/PlaceActions'
+import { PlaceCard as BrowsePlaceCard } from '../places/PlaceCard'
+import { usePhotoViewer } from '../gallery/usePhotoViewer'
+import { travelToPhoto } from '../gallery/reelActions'
 import { openCommunityEditModal } from './CommunityCreateModal'
 import { RequestRowActions } from './RequestRowActions'
 import { openPassport } from '../profile/Passport'
@@ -44,11 +50,11 @@ import type {
   CommunityMemberAction,
   CommunityMemberSection,
   CommunityRequestMember,
-  CommunityPhoto,
   CommunityPlace,
-  DiscoverPlace
+  DiscoverPlace,
+  GalleryPhoto
 } from '@explorer-core/engine/protocol'
-import type { CommunityMemberSectionRead, CommunityMembers, CommunityPosts } from '../session/useEngineSession'
+import type { CommunityMemberSectionRead, CommunityMembers, CommunityPhotos, CommunityPosts } from '../session/useEngineSession'
 import { Announcements } from './Announcements'
 import { LoadMore } from './LoadMore'
 import { inCommunityStream, startCallWith, streamAct, streamGate, streamLive, streamPending } from '../voiceChat/callGate'
@@ -56,7 +62,7 @@ import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, ScrollThumb, Skeleton, Spinner } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, PlaceCard as SharedPlaceCard, ScrollThumb, Skeleton, Spinner } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -65,6 +71,20 @@ const TABS: TabItem<Tab>[] = [
   { id: 'places', label: 'PLACES' },
   { id: 'photos', label: 'PHOTOS' }
 ]
+// Owners and moderators see a plus beside PLACES: a mark that places can be linked, the tab itself
+// still only opens the Places tab.
+const MANAGER_TABS: TabItem<Tab>[] = TABS.map((t) =>
+  t.id === 'places'
+    ? {
+        ...t,
+        iconAfter: (
+          <span className={styles.placesPlus} aria-hidden>
+            <Plus size={21} />
+          </span>
+        )
+      }
+    : t
+)
 
 function compact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
@@ -98,14 +118,6 @@ function Description({ text }: { text: string }): React.JSX.Element {
   return <p ref={ref} className={styles.desc} title={text}>{text}</p>
 }
 
-function PinIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
-      <path d="M12 21s7-5.7 7-11a7 7 0 1 0-14 0c0 5.3 7 11 7 11z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <circle cx="12" cy="10" r="2.4" stroke="currentColor" strokeWidth="1.7" />
-    </svg>
-  )
-}
 /** The row's friendship buttons: Add Friend, Accept Friend, Request
  *  Sent (Cancel Request on hover) and Blocked (Unblock on hover). Friends get none. */
 export type FriendAction = 'add' | 'accept' | 'cancel' | 'unblock'
@@ -240,45 +252,39 @@ function MoreRows({ count, total, loadingMore, onLoadMore }: { count: number; to
   )
 }
 
-/** A linked place: cover, name, like rate and position, and delete for a place the user owns. With
- *  the places service's row and a session, hovering (or focusing)
- *  shows Like, Dislike, Favorite, Set as Home, Share and JUMP IN, and a press on the card opens
- *  Place Detail. A jump closes the community card (`onTravelled`). */
+/** A linked place, drawn as the Places page draws one: with the places service's row and a
+ *  session, hovering it shows the place's actions and JUMP IN, and a press opens Place Detail; a
+ *  place the user owns also shows delete while hovered. A jump closes the community card
+ *  (`onTravelled`). */
 function PlaceCard({ place, onDelete, deleting = false, onTravelled }: { place: CommunityPlace; onDelete?: () => void; deleting?: boolean; onTravelled: () => void }): React.JSX.Element {
   const session = useOptionalSession()
-  if (session == null || place.detail == null) return <PlaceCardFace place={place} onDelete={onDelete} deleting={deleting} />
-  return <ActionablePlaceCard place={place} detail={place.detail} onDelete={onDelete} deleting={deleting} onTravelled={onTravelled} />
-}
-
-/** `likeRate`: what a vote on the card returned, over the row's. */
-function PlaceCardFace({ place, onDelete, deleting, actions, onOpen, likeRate = place.likeRate }: { place: CommunityPlace; onDelete?: () => void; deleting: boolean; actions?: React.ReactNode; onOpen?: () => void; likeRate?: number | null }): React.JSX.Element {
   return (
-    <div className={`${styles.place} ${actions != null ? styles.placeActionable : ''}`.trim()} onClick={onOpen}>
-      <div className={styles.placeCover} style={{ background: place.thumbnail ? undefined : nameColor(place.id) }}>
-        {place.thumbnail && <img src={place.thumbnail} alt="" />}
-        {onOpen != null && (
-          <Button appearance="hud" size="bare" variant="clear" radius="md" className={styles.placeOpen} aria-label={`Open ${place.title}`} onClick={(e) => { e.stopPropagation(); onOpen() }} />
-        )}
-        {onDelete != null && (
-          <button type="button" className={styles.placeDelete} aria-label={`Delete ${place.title}`} disabled={deleting} onClick={(e) => { e.stopPropagation(); onDelete() }}>
-            <Trash size={14} />
-          </button>
-        )}
-      </div>
-      <span className={styles.placeName} title={place.title}>{place.title}</span>
-      <div className={styles.placeMeta}>
-        {likeRate != null && <span className={styles.placeLike}>👍 {Math.round(likeRate * 100)}%</span>}
-        {place.positions && <span className={styles.placePos}><PinIcon /> {place.positions}</span>}
-      </div>
-      {actions}
+    <div className={styles.placeTile}>
+      {session != null && place.detail != null ? (
+        <LinkedPlaceCard detail={place.detail} likeRate={place.likeRate} onTravelled={onTravelled} />
+      ) : (
+        <SharedPlaceCard
+          product="explorer"
+          title={place.title}
+          image={place.thumbnail}
+          lazyCover
+          coords={place.positions}
+          rating={place.likeRate != null ? Math.round(place.likeRate * 100) : undefined}
+        />
+      )}
+      {onDelete != null && (
+        <Button appearance="hud" size="bare" variant="clear" className={styles.placeDelete} aria-label={`Delete ${place.title}`} disabled={deleting} onClick={onDelete}>
+          <MaskIcon src={deleteIcon} size={24} />
+        </Button>
+      )}
     </div>
   )
 }
 
-function ActionablePlaceCard({ place, detail, onDelete, deleting, onTravelled }: { place: CommunityPlace; detail: DiscoverPlace; onDelete?: () => void; deleting: boolean; onTravelled: () => void }): React.JSX.Element {
+/** `likeRate`: the community row's, for a catalogue row that has none. */
+function LinkedPlaceCard({ detail: row, likeRate, onTravelled }: { detail: DiscoverPlace; likeRate?: number; onTravelled: () => void }): React.JSX.Element {
+  const detail = useMemo(() => (row.like_rate == null && likeRate != null ? { ...row, like_rate: likeRate } : row), [row, likeRate])
   const session = useSession()
-  // the row came from a signed read, so it already carries the user's votes and favourite
-  const actions = usePlaceActions(detail, { readSigned: false, sharedAccess: true })
   // as the Places, Map and Gallery pages: a jump that goes ahead closes the Communities page too
   const travel = (to: DiscoverPlace): boolean => {
     const outcome = travelToPlace(to, session.map)
@@ -287,42 +293,71 @@ function ActionablePlaceCard({ place, detail, onDelete, deleting, onTravelled }:
     onTravelled()
     return true
   }
-  const open = (): void => openPlaceDetail({ place: detail, onJumpIn: travel })
-  return (
-    <PlaceCardFace
-      place={place}
-      onDelete={onDelete}
-      deleting={deleting}
-      onOpen={open}
-      likeRate={actions.counts.likeRate}
-      actions={
-        <div className={styles.placeActions} onClick={(e) => e.stopPropagation()}>
-          <div className={styles.placeButtons}>
-            <PlaceActionButtons actions={actions} iconSize={20} toggle={styles.placeToggle} share={styles.placeToggle} />
-          </div>
-          <PlaceJumpIn actions={actions} iconSize={20} className={styles.placeJump} onJumpIn={() => travel(detail)} />
-        </div>
-      }
-    />
-  )
+  // the row came from a signed read, so it already carries the user's votes and favourite
+  return <BrowsePlaceCard place={detail} signedRow onClick={() => openPlaceDetail({ place: detail, onJumpIn: travel })} onTravel={travel} />
 }
 
 /** The first tile in the card's Places grid for owners and moderators: opens the
  *  Edit Community form, where places are linked. */
 function AddPlaceTile({ onClick }: { onClick: () => void }): React.JSX.Element {
   return (
-    <button type="button" className={styles.addPlace} onClick={onClick}>
-      <Plus size={22} />
-      <span>ADD PLACE</span>
-    </button>
+    <Button appearance="hud" size="bare" variant="clear" className={styles.addPlace} onClick={onClick}>
+      <img src={addPlaceIcon} alt="" className={styles.addPlaceIcon} />
+      ADD PLACE
+    </Button>
   )
 }
 
-function PhotoTile({ photo }: { photo: CommunityPhoto }): React.JSX.Element {
+/** A photo of the Photos tab: a press opens it in the photo viewer. */
+function PhotoTile({ photo, label, onOpen }: { photo: GalleryPhoto; label: string; onOpen: () => void }): React.JSX.Element {
   return (
-    <a className={styles.photo} href={photo.url} target="_blank" rel="noreferrer">
-      <img src={photo.thumbnail ?? photo.url} alt="" loading="lazy" />
-    </a>
+    <Button appearance="hud" size="bare" variant="clear" className={styles.photo} aria-label={label} onClick={onOpen}>
+      <img src={photo.thumbnailUrl ?? photo.url} alt="" loading="lazy" />
+    </Button>
+  )
+}
+
+export const NO_PLACES = 'No Places linked to this Community yet.'
+export const NO_PHOTOS = 'No photos here yet!'
+
+/** The Photos tab: the public photos taken at the community's places, a page at a time. */
+function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { photos: CommunityPhotos | null; manager: boolean; onOpen: (index: number) => void; onLoadMore: () => void; onRetry: () => void; onEdit?: () => void }): React.JSX.Element {
+  if (photos == null || photos.loading) return <div className={styles.empty}>Loading…</div>
+  // photos that could not be read say so, rather than claiming there are none
+  if (photos.failed) {
+    return <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: onRetry }]} />
+  }
+  if (photos.photos.length === 0) {
+    return (
+      <div className={styles.sectionEmpty}>
+        <EmptyState
+          className={styles.photosEmpty}
+          icon={<img src={photosEmptyImage} alt="" className={styles.sectionEmptyImage} />}
+          title={NO_PHOTOS}
+          subtitle={
+            manager ? (
+              <>
+                Public photos taken at LANDs or Worlds linked to your Community will appear here. Open the{' '}
+                {onEdit != null ? <Button variant="inline" onClick={onEdit}>Community Editor</Button> : 'Community Editor'} to link your Places to this Community.
+              </>
+            ) : undefined
+          }
+        />
+      </div>
+    )
+  }
+  return (
+    <>
+      <div className={styles.photoGrid}>
+        {photos.photos.map((ph, i) => <PhotoTile key={ph.id} photo={ph} label={`Open photo ${i + 1}`} onOpen={() => onOpen(i)} />)}
+      </div>
+      {!photos.done && <LoadMore count={photos.photos.length} onVisible={onLoadMore} />}
+      {photos.loadingMore && (
+        <div className={styles.loadingMore}>
+          <Spinner variant="thin" size={20} />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -373,6 +408,9 @@ const ROW_LOOK = { accept: `${styles.rowBtn} ${styles.rowAccept}`, quiet: `${sty
 const NO_SECTIONS: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>> = {}
 
 export const LINK_COPIED = 'Link successfully copied!'
+
+// The viewer reads the next page of photos this many before the last one held.
+const PHOTOS_AHEAD = 3
 
 /** The community's page on the site, with the utm fields that tell this client's shared links
  *  apart. */
@@ -433,6 +471,10 @@ export function CommunityModal({
   onLoadMoreSection,
   onManageRequest,
   onUnban,
+  photos = null,
+  onOpenPhoto = () => undefined,
+  onLoadMorePhotos = () => undefined,
+  onRetryPhotos = () => undefined,
   posts = null,
   onLoadMorePosts,
   onPost,
@@ -500,6 +542,12 @@ export function CommunityModal({
   /** Answer a member's join request, or cancel an invite sent to them. */
   onManageRequest?: (member: CommunityRequestMember, intention: 'accepted' | 'rejected' | 'cancelled') => void
   onUnban?: (member: CommunityRequestMember) => void
+  /** The Photos tab, read a page at a time (null until the card's places are read); a press on a
+   *  photo opens it by its index. */
+  photos?: CommunityPhotos | null
+  onOpenPhoto?: (index: number) => void
+  onLoadMorePhotos?: () => void
+  onRetryPhotos?: () => void
   /** The Announcements tab, read a page at a time, and what can be done there. */
   posts?: CommunityPosts | null
   onLoadMorePosts?: () => void
@@ -762,7 +810,9 @@ export function CommunityModal({
           </div>
         </header>
 
-        <Tabs variant="underline" className={styles.tabs} items={TABS} value={tab} onChange={setTab} aria-label="Community sections" />
+        <div className={styles.tabsRow}>
+          <Tabs variant="underline" className={styles.tabs} items={canModify ? MANAGER_TABS : TABS} value={tab} onChange={setTab} aria-label="Community sections" />
+        </div>
 
         {tab === 'members' && memberTabs.length > 1 && <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />}
         <div className={styles.tabScroll}>
@@ -869,11 +919,13 @@ export function CommunityModal({
                   />
                 ))}
               </div>
-            ) : <div className={styles.empty}>No places shared yet.</div>
-          ) : detail.photos.length > 0 ? (
-            <div className={styles.photoGrid}>{detail.photos.map((ph) => <PhotoTile key={ph.id} photo={ph} />)}</div>
+            ) : (
+              <div className={styles.sectionEmpty}>
+                <EmptyState icon={<img src={placesEmptyImage} alt="" className={styles.sectionEmptyImage} />} title={NO_PLACES} />
+              </div>
+            )
           ) : (
-            <div className={styles.empty}>No photos shared yet.</div>
+            <Photos photos={photos} manager={canModify} onOpen={onOpenPhoto} onLoadMore={onLoadMorePhotos} onRetry={onRetryPhotos} onEdit={onEdit} />
           )}
         </div>
         <ScrollThumb target={scroller} className={styles.tabThumb} />
@@ -928,6 +980,42 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
   const session = useSession()
   const { communities, friends, chat, voiceChat } = session
   const { loadDetail } = communities
+  // the photo shown in the viewer, by its place in the card's photos
+  const [viewing, setViewing] = useState<number | null>(null)
+  const photos = communities.photos?.id === communityId ? communities.photos : null
+  const viewed = viewing != null ? photos?.photos[viewing] : undefined
+  usePhotoViewer(
+    photos != null && viewing != null && viewed != null
+      ? {
+          photos: photos.photos,
+          index: viewing,
+          meta: session.gallery.metas[viewed.id],
+          // other players' photos: nothing to publish or delete
+          canEdit: false,
+          onIndex: (index) => {
+            setViewing(index)
+            // stepping towards the last photo held reads the next page
+            if (index >= photos.photos.length - PHOTOS_AHEAD) communities.loadMorePhotos()
+          },
+          onLoadMeta: session.gallery.loadPhoto,
+          loadWearables: session.gallery.loadWearables,
+          onClose: () => setViewing(null),
+          onViewPerson: (u) => openPassport(u.address),
+          // as a place's JUMP IN: a jump that goes ahead closes the viewer, the card and the page
+          onJumpIn: (place) => {
+            const outcome = travelToPhoto(place, session.map)
+            if (outcome === 'refused') return
+            setViewing(null)
+            if (outcome === 'sent' && communities.open) communities.toggle()
+            onClose()
+          }
+        }
+      : null
+  )
+  // the photos were read again (the card's places changed): the viewer does not come back by itself
+  useEffect(() => {
+    if (viewing != null && viewed == null) setViewing(null)
+  }, [viewing, viewed])
 
   const { fetch } = communities
   // My Communities and the browse grid only hold what the Communities page read; a card opened
@@ -1058,6 +1146,10 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       onLoadMoreSection={(section) => communities.loadMoreMemberSection(communityId, section)}
       onManageRequest={(m, intention) => communities.manageRequest(communityId, m.requestId, intention, m.address)}
       onUnban={(m) => communities.unban(communityId, m.address)}
+      photos={photos}
+      onOpenPhoto={setViewing}
+      onLoadMorePhotos={communities.loadMorePhotos}
+      onRetryPhotos={communities.retryPhotos}
       posts={communities.posts?.id === communityId ? communities.posts : null}
       onLoadMorePosts={communities.loadMorePosts}
       onPost={(content) => communities.createPost(communityId, content)}

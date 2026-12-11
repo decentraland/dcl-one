@@ -52,7 +52,8 @@
   .card {
     --footer-scale: min(100cqw, 358px);
     --card-height: calc(var(--cover-rest) + var(--footer-scale) * 99 / 358);
-    --cover-rest: calc(100cqw * 201 / 358);
+    /* A host may set --dcl-place-cover-ratio (height / width) for a taller or shorter cover. */
+    --cover-rest: calc(100cqw * var(--dcl-place-cover-ratio, 201 / 358));
     --cover-revealed: calc(var(--cover-rest) - var(--footer-scale) * 78 / 358);
     --cover-loading: calc(var(--cover-rest) + var(--footer-scale) * 25 / 358);
     --rest-gap: var(--dcl-space-12);
