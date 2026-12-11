@@ -551,6 +551,12 @@ crate::shared::send_sync_once! {
         /// The dapps flags document whose `platform_user_moderators` variant
         /// lists the moderator wallets; `serve` attaches it once.
         platform_moderator_flags: std::sync::OnceLock<Arc<crate::shared::feature_flags::Snapshot>>,
+        /// The listed rooms the destinations feed's live rosters read (`live_participants`);
+        /// `None` keeps a failed listing.
+        listed_rooms:
+            crate::shared::cache::TtlMap<(), Option<Arc<std::collections::HashSet<String>>>>,
+        /// The last listing failed: the next failure is not warned again.
+        listing_failing: std::sync::atomic::AtomicBool,
     }
 }
 
@@ -606,6 +612,11 @@ impl CommsState {
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
+            listed_rooms: crate::shared::cache::TtlMap::bounded(
+                admission::handlers::LISTED_ROOMS_TTL,
+                1,
+            ),
+            listing_failing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1174,6 +1185,11 @@ pub(crate) async fn service_token_layer(
 /// social's MLS routes, behind the social writes switch).
 pub fn router(state: SharedState) -> Router {
     room_authority_router(&state)
+        .route(
+            admission::avatar_policy::PATH,
+            post(admission::avatar_policy::authorize)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
         .route("/ping", get(admission::handlers::ping))
         .route("/status", get(admission::handlers::status))
         .route(

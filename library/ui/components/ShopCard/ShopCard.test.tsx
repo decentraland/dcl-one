@@ -796,3 +796,17 @@ describe('ShopDiscountBadge', () => {
     })
   })
 })
+
+describe('ShopCard note', () => {
+  it("draws a suggestion's note under the creator, marking the card for its hover room", () => {
+    setup({ note: 'Because you own one' })
+    expect(screen.getByTestId('card-note')).toHaveTextContent('Because you own one')
+    expect(screen.getByRole('article')).toHaveAttribute('data-note')
+  })
+
+  it('draws no note, and no mark, when there is none', () => {
+    setup()
+    expect(screen.queryByTestId('card-note')).toBeNull()
+    expect(screen.getByRole('article')).not.toHaveAttribute('data-note')
+  })
+})
