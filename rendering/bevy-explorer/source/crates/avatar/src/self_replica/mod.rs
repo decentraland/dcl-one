@@ -229,12 +229,6 @@ const INPUTS: &[DebugInput<'static>] = &[
         kind: DebugInputKind::Toggle,
     },
     DebugInput {
-        label: "Old pacing: rate set every frame (off: held per segment, 1 within 30 ms)",
-        field: "tuning.oldPacing",
-        command: "/self_replica old-pacing {value}",
-        kind: DebugInputKind::Toggle,
-    },
-    DebugInput {
         label: "Correction spring (off: snap)",
         field: "tuning.spring",
         command: "/self_replica spring {value}",
@@ -456,7 +450,6 @@ struct GhostSettings {
     adaptive_delay: bool,
     fixed_delay_ms: f64,
     dilation: bool,
-    old_pacing: bool,
     spring: bool,
     extrapolation: bool,
     linear: bool,
@@ -520,7 +513,6 @@ impl Default for GhostSettings {
             adaptive_delay: shipped.fixed_delay.is_none(),
             fixed_delay_ms: DEFAULT_FIXED_DELAY_MS,
             dilation: shipped.dilation,
-            old_pacing: shipped.old_pacing,
             spring: shipped.spring,
             extrapolation: shipped.extrapolation,
             linear: shipped.linear,
@@ -539,7 +531,6 @@ impl GhostSettings {
             delay_mode: self.delay_mode,
             fixed_delay: (!self.adaptive_delay).then_some(self.fixed_delay_ms / 1000.0),
             dilation: self.dilation,
-            old_pacing: self.old_pacing,
             spring: self.spring,
             extrapolation: self.extrapolation,
             linear: self.linear,
@@ -553,7 +544,6 @@ impl GhostSettings {
             "adaptiveDelay": self.adaptive_delay,
             "fixedDelayMs": self.fixed_delay_ms,
             "dilation": self.dilation,
-            "oldPacing": self.old_pacing,
             "spring": self.spring,
             "extrapolation": self.extrapolation,
             "linear": self.linear,
@@ -594,7 +584,6 @@ impl GhostSettings {
             }
             "adaptive-delay" => &mut self.adaptive_delay,
             "dilation" => &mut self.dilation,
-            "old-pacing" => &mut self.old_pacing,
             "spring" => &mut self.spring,
             "extrapolation" => &mut self.extrapolation,
             "linear" => &mut self.linear,
@@ -604,8 +593,7 @@ impl GhostSettings {
             other => {
                 return Err(format!(
                     "action `{other}`: use start, stop, status, drain, record, save, delay-mode, \
-                     adaptive-delay, fixed-delay-ms, dilation, old-pacing, spring, extrapolation, \
-                     linear, \
+                     adaptive-delay, fixed-delay-ms, dilation, spring, extrapolation, linear, \
                      old-edges, silence-probe, shift-loss, shift-loss-mode, offset, gizmos, \
                      freeze-camera, hide-avatar, trim-start or trim-end"
                 ))
@@ -1239,12 +1227,10 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
 /// other actions set, with their value, how the ghost plays and what reaches it, the ghost alone,
 /// for this run and the next: `delay-mode` (`smooth` or `responsive`), `adaptive-delay` (on: the
 /// measured delay; off: `fixed-delay-ms`), `fixed-delay-ms`, `dilation` (off: the playhead plays at
-/// rate 1), `old-pacing` (on: the rate follows the playhead's error every frame and a falling
-/// delay applies at once), `spring` (off: corrections snap), `extrapolation` (off: the ghost
-/// holds its newest
+/// rate 1), `spring` (off: corrections snap), `extrapolation` (off: the ghost holds its newest
 /// state), `linear` (on: straight lines between states), `old-edges` (on: each segment starts on
-/// its sent velocity and steps it at an edge), `silence-probe` (off: no resync request
-/// when silent in motion), `shift-loss` (on: the player's unreliable sends are lost while Shift
+/// its sent velocity and steps it at an edge), `silence-probe` (off: no resync request when
+/// silent in motion), `shift-loss` (on: the player's unreliable sends are lost while Shift
 /// is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst apply only while Shift
 /// is held, the default; `full`: every unreliable send is lost while it is held) and `offset`
 /// (metres east of where it plays the ghost is drawn, 0 included; a running ghost moves there).
@@ -1269,8 +1255,8 @@ struct SelfReplicaCommand {
     /// start: the seed of the network model's draws (1 by default)
     #[arg(long)]
     seed: Option<u64>,
-    /// start: the ghost's delay mode, `smooth` (remote avatars' own, the default) or
-    /// `responsive`, as `delay-mode` sets it
+    /// start: the ghost's delay mode, `responsive` (remote avatars' own, the default) or
+    /// `smooth`, as `delay-mode` sets it
     #[arg(long)]
     delay_mode: Option<String>,
     /// start: write the recording to this file as it goes instead of keeping it for `drain`;
@@ -2388,8 +2374,8 @@ mod tests {
         );
     }
 
-    /// `--delay-mode responsive` plays the ghost in that mode from its first state on, not from
-    /// the frame after
+    /// `--delay-mode smooth` plays the ghost in that mode from its first state on, not from the
+    /// frame after
     #[test]
     fn the_ghost_plays_in_its_delay_mode_from_its_first_state() {
         let (mut app, player) = app();
@@ -2397,7 +2383,7 @@ mod tests {
             &mut app,
             Net::N1,
             StartOptions {
-                delay_mode: Some(DelayMode::Responsive),
+                delay_mode: Some(DelayMode::Smooth),
                 ..options(1.0)
             },
         )
@@ -2410,7 +2396,7 @@ mod tests {
             .map(|frame| &frame["ghost"]["play"]["mode"])
             .collect();
         assert!(modes.len() > 30, "{} frames with the ghost", modes.len());
-        assert!(modes.iter().all(|mode| *mode == "responsive"), "{modes:?}");
+        assert!(modes.iter().all(|mode| *mode == "smooth"), "{modes:?}");
     }
 
     /// a scene animation reaches the ghost from the wallet that sent it, which the packet names,
@@ -2927,20 +2913,20 @@ mod tests {
         start_run(&mut app, Net::N1, 0.0);
         play(&mut app, player, twin, 2.0, east);
         let ghost_before = ghost(&mut app);
-        set(&mut app, "delay-mode", "responsive").unwrap();
+        set(&mut app, "delay-mode", "smooth").unwrap();
         let frames = play(&mut app, player, twin, 2.0, east);
         assert_eq!(ghost(&mut app), ghost_before);
         let (ghost, twin) = frames.last().unwrap();
-        assert_eq!(ghost.probe.mode, DelayMode::Responsive);
-        assert_eq!(twin.probe.mode, DelayMode::Smooth);
+        assert_eq!(ghost.probe.mode, DelayMode::Smooth);
+        assert_eq!(twin.probe.mode, DelayMode::Responsive);
         assert!(
-            ghost.probe.target_delay < twin.probe.target_delay,
+            ghost.probe.target_delay > twin.probe.target_delay,
             "{ghost:?} {twin:?}"
         );
         let lines = drain_all(&mut app);
         let marks: Vec<&Value> = lines.iter().filter(|l| l["type"] == "tuning").collect();
         assert_eq!(marks.len(), 1);
-        assert_eq!(marks[0]["tuning"]["delayMode"], "responsive");
+        assert_eq!(marks[0]["tuning"]["delayMode"], "smooth");
     }
 
     /// a fixed delay replaces the measured one on the ghost, which then plays that far behind;
@@ -2959,23 +2945,20 @@ mod tests {
         let (ghost, twin) = frames.last().unwrap();
         assert_eq!(ghost.probe.target_delay, 0.3);
         assert!(twin.probe.target_delay < 0.29, "{twin:?}");
-        // the playhead, ahead of its goal, slows down to it: 3 s on it plays the fixed delay,
-        // within the 15 ms its dilation stops at, and the real avatar within the 30 ms band of
-        // its own
+        // the playhead, ahead of its goal, slows down to it: 3 s on it plays the fixed delay
         let behind = (twin.pos.x - ghost.pos.x) / SPEED;
         let expected = 0.3 - twin.probe.target_delay as f32;
-        assert!((behind - expected).abs() < 0.05, "{behind} s, {expected} s");
+        assert!((behind - expected).abs() < 0.03, "{behind} s, {expected} s");
     }
 
     /// without dilation the ghost's playhead plays at rate 1 every frame, while the real avatar's
-    /// dilates toward its measured delay: the stall moves its goal past the 30 ms band within
-    /// which it plays at rate 1
+    /// dilates toward its measured delay
     #[test]
     fn without_dilation_the_ghost_plays_at_rate_one() {
         let (mut app, player, twin) = app_with_twin(false);
         set(&mut app, "dilation", "off").unwrap();
-        start_run(&mut app, Net::N4, 0.0);
-        let frames = play(&mut app, player, twin, 4.0, east);
+        start_run(&mut app, Net::N1, 0.0);
+        let frames = play(&mut app, player, twin, 3.0, east);
         assert!(frames.len() > 150);
         assert!(frames
             .iter()
@@ -3241,10 +3224,8 @@ mod tests {
         settings.set("extrapolation", "OFF").unwrap();
         settings.set("fixed-delay-ms", "250").unwrap();
         settings.set("adaptive-delay", "off").unwrap();
-        settings.set("old-pacing", "on").unwrap();
         let playback = settings.playback();
         assert!(!playback.spring && !playback.extrapolation);
-        assert!(playback.old_pacing);
         assert_eq!(playback.fixed_delay, Some(0.25));
         assert_eq!(
             GhostSettings::default().playback(),
@@ -3259,7 +3240,7 @@ mod tests {
         assert!(delay_mode("fast")
             .unwrap_err()
             .contains("responsive or smooth"));
-        assert_eq!(DelayMode::default(), DelayMode::Smooth);
+        assert_eq!(DelayMode::default(), DelayMode::Responsive);
         assert!(impair::profiles().any(|(name, _)| name == "n4"));
         assert_eq!(
             label(

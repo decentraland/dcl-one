@@ -550,15 +550,16 @@ impl RemoteTimeline {
         let theta = clock
             .theta_for(&newest.sample)
             .unwrap_or(newest.sample.received_secs - newest.sample.server_secs);
-        let path = &self.buffer;
+        let buffer = &self.buffer;
+        let at_rest = |a: f64, b: f64| buffer.at_rest(a, b);
         self.step = Some(match self.tuning {
-            None => self.delay.advance(now_real, theta, dt_real, path),
+            None => self.delay.advance(now_real, theta, dt_real, at_rest),
             Some(tuning) => {
                 let target = tuning
                     .fixed_delay
                     .unwrap_or_else(|| self.delay.target_delay());
                 self.delay
-                    .advance_to(now_real, theta, dt_real, path, target, tuning.dilation)
+                    .advance_to(now_real, theta, dt_real, at_rest, target, tuning.dilation)
             }
         });
     }
@@ -1295,9 +1296,7 @@ mod tests {
             let now = real_now(&app);
             let timeline = timeline(&app, avatar);
             let step = timeline.step.unwrap();
-            // In motion the playhead never jumps; standing, it may jump to its goal once, which
-            // draws the same pose (the drift check below).
-            if now > 1.0 && !(s_stop..s_resume).contains(&step.t_play) {
+            if now > 1.0 {
                 assert!(!step.hard_reset, "the playhead jumped at {now}");
             }
             let delay = timeline.delay.target_delay();
@@ -2144,25 +2143,9 @@ mod tests {
         let timeline = RemoteTimeline::tuned(None, needs.prior(Tier::Mid, 0.0));
         assert_eq!(timeline.delay.mode(), DelayMode::default());
         let target = timeline.delay.target_delay();
-        // Every need lies in the 300-305 ms bucket; the smooth mode plays its 95th percentile
-        // plus 10 ms. A cold start would be 220 ms.
-        assert!((0.300..=0.320).contains(&target), "starts at {target}");
-    }
-
-    /// Every avatar paces its playhead by segment; the ghost's old pacing toggles it alone.
-    #[test]
-    fn the_old_pacing_applies_to_a_tuned_avatar_alone() {
-        use crate::remote_timeline::delay::Pacing;
-        let shipped = RemoteTimeline::tuned(None, None);
-        assert_eq!(shipped.delay.pacing(), Pacing::Segment);
-        let old = PlaybackTuning {
-            old_pacing: true,
-            ..Default::default()
-        };
-        let mut ghost = RemoteTimeline::tuned(Some(&old), None);
-        assert_eq!(ghost.delay.pacing(), Pacing::Frame);
-        ghost.tune(PlaybackTuning::default());
-        assert_eq!(ghost.delay.pacing(), Pacing::Segment);
+        // Every need lies in the 300-305 ms bucket; the responsive mode plays its 60th
+        // percentile. A cold start would be 150 ms.
+        assert!((0.300..=0.305).contains(&target), "starts at {target}");
     }
 
     /// States on their sender's own clock are measured for the avatar alone: their needs count
@@ -2183,14 +2166,14 @@ mod tests {
         assert!(clock.needs.prior(Tier::Mid, 0.0).is_none());
     }
 
-    /// A sender that stops while its playhead still trails a delay that fell: once the playhead
-    /// passes the stop the path is at rest, and the playhead jumps to the measured delay's goal
-    /// there, drawing the avatar where it stood, instead of following the fall at 20 ms a second.
+    /// A sender that stops while its playhead still catches up a delay that fell: once the
+    /// playhead passes the stop the path is at rest, and the playhead jumps to its goal there,
+    /// drawing the avatar where it stood, instead of speeding through the rest.
     #[test]
-    fn a_playhead_behind_a_fallen_delay_jumps_to_its_goal_once_the_avatar_stops() {
+    fn a_playhead_catching_up_jumps_to_its_goal_once_the_avatar_stops() {
         let (mut app, avatar) = app_with_avatar(FRAME);
         // The smooth cold start is 80 ms above what this network needs: after the first pairs the
-        // delay the playhead aims at falls toward the measured one for seconds.
+        // playhead speeds up for over a second.
         app.world_mut().entity_mut(avatar).insert(PlaybackTuning {
             delay_mode: DelayMode::Smooth,
             ..Default::default()
@@ -2219,7 +2202,12 @@ mod tests {
                 continue;
             }
             if !caught_up {
-                assert!(step.hard_reset, "the playhead plays on past the stop");
+                assert!(
+                    before.rate > 1.0,
+                    "the playhead was not catching up at the stop: rate {}",
+                    before.rate
+                );
+                assert!(step.hard_reset, "the playhead dilates past the stop");
                 let offset = timeline.pose.unwrap().offset.length();
                 assert!(offset < 1e-6, "the jump left an offset of {offset} m");
                 caught_up = true;
