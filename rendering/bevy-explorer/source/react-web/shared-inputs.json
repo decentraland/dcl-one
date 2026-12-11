@@ -13217,7 +13217,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
-      "sha256": "6f00050f34979dcdc59c2a87c39eb58ff202f56e2abd77a158485b744f9023b5"
+      "sha256": "5c8b0ff3383122bab219246f8fa79fbd83a6045806400800cf7c2d5f68bbc3cf"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/project.ts",
@@ -13549,7 +13549,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
-      "sha256": "f8fc0de4968ad74abb72899c768b07d28e4134bca150592ea0c4695c191f74ca"
+      "sha256": "cd3f69afab711a309d7fcdc6c0283d86b178369d55b916437f0923116557a864"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
@@ -13965,7 +13965,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "df9ab51a8a45a24ecdd42fd3f8e7720c66e983954880c390be447cd3b829c98e"
+      "sha256": "60a726b6e4cd38f892370e496fd2c5e70dab4ea42f50a07a9bfb231b13d7496e"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14005,7 +14005,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "ddff8b1198ae1ed46de239451b4eebdf661282651f193882c7981ae3b2f76a03"
+      "sha256": "e958cd6e67541e15cd8eb2dc7494df32b6750c5d1f078493bbc44c29514742f0"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -16469,7 +16469,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "1f2aa5737c67c94731af630522650e37de316d1559844519b9003e69591153ed"
+      "sha256": "288db8ec98d21dbb3863740f736d31bb5c3b3d4f2c5eaf8fc462dd9021f36d11"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
@@ -17617,11 +17617,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "bcc822a141b137371126519a3938fda63e541222e6041027bcad297e41acc3a3"
+      "sha256": "23da15c9d21f5c4e349ff8f01639318803c6fbf6b3f330c8e31f7d89018bde0d"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "5032f994dd8d739587e0c4a8157106361c2965d25d769ba0550492b34c5c600e"
+      "sha256": "7da37f2f9801083621d7b53134ef365bcae35acbe35cef019a99f23e5b8ed6e8"
     },
     {
       "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
@@ -17981,7 +17981,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "af8dcd3f094243fd35fe87357ac00bd6c163e928ac6fc45c155de7481b236b9f"
+      "sha256": "18e307d248fdb77f3088ede03f52ffdaa32252737d93d554cf7c6563fcff3765"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18777,7 +18777,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "88dcd11e786b173f9b8bd0a199542e69b0009c9bc08bc3ba233fdbbc2870d207"
+      "sha256": "500ae47bd38b8b7bc0a8cce792f9dcc6d26ed8a6fdc4ce6e74bd31c14a0037bd"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -21253,11 +21253,11 @@
     },
     {
       "path": "library/ui/components/Chip/Chip.module.css",
-      "sha256": "7449bac095a356e2e114731633312a4ffba0389f45d80b1454c3d7ffaed4e7e4"
+      "sha256": "793856123f0195a8a66a21a5be7d6e753f2afb1a97da9d9a6399a6087bb8d472"
     },
     {
       "path": "library/ui/components/Chip/Chip.tsx",
-      "sha256": "033fdaa5b47941b2761b081082bfd60fe80e64b3b465ce133275ed42d1d4250e"
+      "sha256": "daa8b5ea149641ad3dc4e49f9b09aa5f3c97826d9e1491c5653379cf500d30b5"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",
