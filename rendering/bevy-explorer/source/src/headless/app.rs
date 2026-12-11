@@ -175,11 +175,6 @@ pub fn assemble(
         // emote metadata (the loop flag scenes are told) resolves through the collectible
         // manager; no clip or sound is ever loaded here
         .add_plugins(EmoteMetadataPlugin)
-        // the render-free part of the avatar stack: foreign avatar bevy transforms (without
-        // these, engine-side position logic — scene membership, avatar colliders, trigger
-        // areas — sees every remote player at the origin), profile info and emote reports
-        // in scene crdt
-        .add_plugins(AvatarCorePlugin)
         .add_plugins(DuiPlugin)
         .add_plugins(SystemBridgePlugin { bare: true });
 
@@ -195,6 +190,11 @@ pub fn assemble(
         .add_plugins(GizmoPlugin)
         .add_plugins(UtilsPlugin)
         .add_plugins(SceneRunnerPlugin)
+        // the render-free part of the avatar stack: foreign avatar bevy transforms (without
+        // these, engine-side position logic — scene membership, avatar colliders, trigger
+        // areas — sees every remote player at the origin), profile info, emote reports and
+        // AvatarAttach in scene crdt. After SceneRunnerPlugin, which owns crdt registration.
+        .add_plugins(AvatarCorePlugin)
         // tweens drive transforms (moving platforms → colliders), so they run headless
         // like AnimatorPlugin; texture-move no-ops without material components
         .add_plugins(TweenPlugin)
@@ -447,5 +447,14 @@ mod tests {
         assert!(shows(true, "https://realm.example.test/main"));
         assert!(shows(false, "http://127.0.0.1:8000"));
         assert!(!shows(false, "https://realm.example.test/main"));
+    }
+
+    #[test]
+    fn the_scene_server_attaches_to_comms_players() {
+        let app = assembled(false, "https://realm.example.test/main");
+        assert_eq!(
+            *app.world().resource::<avatar::attach::AttachTargets>(),
+            avatar::attach::AttachTargets::Players
+        );
     }
 }

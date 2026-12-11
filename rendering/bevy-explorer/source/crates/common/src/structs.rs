@@ -184,8 +184,13 @@ pub struct AttachPoints {
 }
 
 impl AttachPoints {
+    /// Bone anchors' rest transform before they are parented to their bone.
+    fn bone_rest_transform() -> Transform {
+        Transform::from_rotation(Quat::from_rotation_y(PI))
+    }
+
     pub fn new(commands: &mut Commands) -> Self {
-        let inverted_transform = Transform::from_rotation(Quat::from_rotation_y(PI));
+        let inverted_transform = Self::bone_rest_transform();
         let default_visibility = Visibility::default();
         let default_bundle = (inverted_transform, default_visibility);
         Self {
@@ -229,6 +234,48 @@ impl AttachPoints {
             right_foot: commands.spawn(default_bundle).id(),
             right_toe_base: commands.spawn(default_bundle).id(),
         }
+    }
+
+    /// Anchors for a player without a body: [`Self::new`]'s anchors, with each bone anchor raised
+    /// on the root's vertical axis to about its height over the feet on a standing avatar.
+    pub fn new_without_body(commands: &mut Commands) -> Self {
+        let points = Self::new(commands);
+        for (bone, height) in points.standing_bone_heights() {
+            commands.entity(bone).insert(Transform {
+                translation: Vec3::Y * height,
+                ..Self::bone_rest_transform()
+            });
+        }
+        points
+    }
+
+    fn standing_bone_heights(&self) -> [(Entity, f32); 24] {
+        [
+            (self.head, 1.65),
+            (self.neck, 1.5),
+            (self.spine, 1.05),
+            (self.spine_1, 1.2),
+            (self.spine_2, 1.35),
+            (self.hip, 0.95),
+            (self.left_shoulder, 1.45),
+            (self.left_arm, 1.4),
+            (self.left_forearm, 1.15),
+            (self.left_hand, 0.9),
+            (self.left_hand_index, 0.8),
+            (self.right_shoulder, 1.45),
+            (self.righ_arm, 1.4),
+            (self.right_forearm, 1.15),
+            (self.right_hand, 0.9),
+            (self.right_hand_index, 0.8),
+            (self.left_thigh, 0.9),
+            (self.left_shin, 0.5),
+            (self.left_foot, 0.1),
+            (self.left_toe_base, 0.0),
+            (self.right_thigh, 0.9),
+            (self.right_shin, 0.5),
+            (self.right_foot, 0.1),
+            (self.right_toe_base, 0.0),
+        ]
     }
 
     /// AttachPoints entities ordered by their protocol id
