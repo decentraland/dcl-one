@@ -51,8 +51,9 @@ const OFFSET_SNAP: f64 = 100.0;
 /// path is drawn at most 1.7 times the sender's speed: Unity Explorer's catch-up, which divides a
 /// queued segment's time by at most 1.7 (`MaxSpeedUpTimeDivider`), and what its players are used
 /// to. Valve's `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed,
-/// and snap past a few metres instead.
-const CLOSING_SHARE: f64 = 0.7;
+/// and snap past a few metres instead. A start after a gap runs the path the gap hid within the
+/// same 1.7 times (`buffer::start_secs`).
+pub(super) const CLOSING_SHARE: f64 = 0.7;
 /// The slowest an offset is capped to close at, m/s, for a sender standing or walking: Unity
 /// Explorer's `MaxBlendSpeed`, a jog. Below 0.3 m a correction from rest never reaches it.
 const CLOSING_FLOOR: f64 = 5.0;
@@ -989,32 +990,34 @@ fn grounded_at(points: &[Point], t: f64) -> bool {
 }
 
 /// The fastest a correction's offset closes at for a path through `points`, m/s:
-/// [`CLOSING_SHARE`] times the fastest the sender moved over them, no lower than
-/// [`CLOSING_FLOOR`]. A point's speed is the larger of its sent velocity and, at the end of a gap
-/// (a pair longer than the regular stream's interval: samples lost, or a pause), the gap's chord
-/// over its length, as Unity Explorer runs to the first state after a gap over the gap's time.
-/// Without a velocity a regular pair's chord stands for it. A regular pair that is a snap moves
-/// nobody, nor does a teleport. The buffer keeps a handful of points, so this is a few lengths.
+/// [`CLOSING_SHARE`] times the fastest the sender moved over them ([`sender_speed`]), no lower
+/// than [`CLOSING_FLOOR`]. The buffer keeps a handful of points, so this is a few lengths.
 fn closing_cap(points: &[Point]) -> f64 {
-    let speed = points
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let sent = p.velocity.map_or(0.0, Vec3::length);
-            let chord = match i.checked_sub(1) {
-                Some(j)
-                    if !p.teleport
-                        && p.s > points[j].s
-                        && (!p.continuous || (p.velocity.is_none() && !p.snap)) =>
-                {
-                    (p.position - points[j].position).length() / (p.s - points[j].s) as f32
-                }
-                _ => 0.0,
-            };
-            sent.max(chord)
-        })
+    let speed = (0..points.len())
+        .map(|i| sender_speed(points, i))
         .fold(0.0f32, f32::max);
     (CLOSING_SHARE * f64::from(speed)).max(CLOSING_FLOOR)
+}
+
+/// How fast the sender moved at point `i` of `points` by its packets, m/s: the larger of its sent
+/// velocity and, at the end of a gap (a pair longer than the regular stream's interval: samples
+/// lost, or a pause), the gap's chord over its length, as Unity Explorer runs to the first state
+/// after a gap over the gap's time. Without a velocity a regular pair's chord stands for it. A
+/// regular pair that is a snap moves nobody, nor does a teleport.
+pub(super) fn sender_speed(points: &[Point], i: usize) -> f32 {
+    let p = &points[i];
+    let sent = p.velocity.map_or(0.0, Vec3::length);
+    let chord = match i.checked_sub(1) {
+        Some(j)
+            if !p.teleport
+                && p.s > points[j].s
+                && (!p.continuous || (p.velocity.is_none() && !p.snap)) =>
+        {
+            (p.position - points[j].position).length() / (p.s - points[j].s) as f32
+        }
+        _ => 0.0,
+    };
+    sent.max(chord)
 }
 
 /// The pairs `(a, b)` the playhead passed moving from `from` to `to` whose end `b` is a snap but
@@ -2034,6 +2037,48 @@ mod tests {
                 assert!(sideways < 0.005, "{edge:?} at {t}: {sideways} m across");
             }
         }
+    }
+
+    /// The fastest the path moves over `[from, to]`, m/s.
+    fn fastest(buffer: &SampleBuffer, from: f64, to: f64) -> f32 {
+        millis(from, to)
+            .map(|t| pose_at(buffer, t, EdgeMode::default()).velocity.length())
+            .fold(0.0f32, f32::max)
+    }
+
+    #[test]
+    fn a_start_after_a_gap_runs_the_hidden_path_at_most_1_7_times_the_sender_s_speed() {
+        // A jog at 5 m/s along x, its stop sent at 0.4 s, and nothing more until a state 8 m on
+        // at 2.4 s, jogging again: the start the buffer adds runs those 8 m at most 1.7 × 5 m/s,
+        // not in 0.1 s, and starts after the stop.
+        let jog = Vec3::X * 5.0;
+        let stop = Vec3::X * 1.75;
+        let buffer = buffer_of(
+            (0..4)
+                .map(|k| {
+                    let s = 0.1 * k as f64;
+                    (s, moving(jog * s as f32, jog, true))
+                })
+                .chain([
+                    (0.4, moving(stop, Vec3::ZERO, true)),
+                    (2.4, moving(stop + Vec3::X * 8.0, jog, true)),
+                ]),
+        );
+        let start = buffer.points().iter().find(|p| p.synthetic).unwrap().s;
+        assert!(start >= 0.4, "starts at {start}, before the stop");
+        let drawn = fastest(&buffer, 0.4, 2.4);
+        assert!(drawn <= 1.7 * 5.0 + 0.01, "drawn at {drawn} m/s");
+
+        // Standing, then a state 8 m on 2 s later sent at 1 m/s: the gap's chord, 4 m/s, is the
+        // sender's speed, and a start from rest within 1.7 times it would begin before the gap
+        // did, so the pair is drawn across the whole gap.
+        let buffer = buffer_of([
+            (0.0, moving(Vec3::ZERO, Vec3::ZERO, true)),
+            (2.0, moving(Vec3::X * 8.0, Vec3::X, true)),
+        ]);
+        assert!(buffer.points().iter().all(|p| !p.synthetic && p.s >= 0.0));
+        let drawn = fastest(&buffer, 0.0, 2.0);
+        assert!(drawn <= 1.7 * 4.0 + 0.01, "drawn at {drawn} m/s");
     }
 
     /// A jump count that changes between two grounded samples (a sender's jump clip ending) is

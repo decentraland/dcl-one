@@ -214,13 +214,12 @@ macro_rules! bad_network_cells {
     };
 }
 
-// Each cell lists no miss, so each is held to the bounds. The receiver misses them in two ways,
-// and the cells that show it fail until the receiver is fixed rather than list the miss:
-// - a start after a gap is drawn as a dash (jog, zigzag and jump under N7, N8 and N10): when the
-//   state before the gap rests, or its pair looks overstated, the buffer puts the synthetic start
-//   at most `START_MAX_SECS` before the first state after the gap (`buffer::start_secs`), so the
-//   path covers all the travel the gap hid in 0.1 s, and the sampler caps only corrections, not
-//   the path;
+// Each cell lists no miss, so each is held to the bounds. A start after a gap (jog, zigzag and
+// jump under N7, N8 and N10) runs the travel the gap hid no faster than 1.7 times the sender's
+// speed by its packets, the gap's chord over its length at least, and starts no earlier than the
+// gap began (`buffer::start_secs`), so the path keeps to the bound corrections keep to. The
+// receiver still misses the bounds one way, and the cell that shows it fails until the receiver
+// is fixed rather than list the miss:
 // - an avatar in the air through an outage hangs (`jump_n9`): with no collider under it the
 //   descent comes down to the last grounded point (`curve::last_floor`), which the buffer drops
 //   once the playhead is 0.6 s past the newest states and keeps only the three newest, all in

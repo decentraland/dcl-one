@@ -1,6 +1,11 @@
 use bevy::math::Vec3;
 
-use super::{curve::overstated, delay::Tier, state::Announced, wrap_angle, Sample, SampleKind};
+use super::{
+    curve::{overstated, sender_speed, CLOSING_SHARE},
+    delay::Tier,
+    state::Announced,
+    wrap_angle, Sample, SampleKind,
+};
 
 /// Samples kept: three seconds at 10 Hz, enough for the far tier through a stall.
 pub(crate) const CAPACITY: usize = 32;
@@ -16,6 +21,9 @@ const REST_YAW: f32 = 0.01;
 /// Bounds of the acceleration a start from rest is given, seconds.
 const START_MIN_SECS: f64 = 1.0 / 60.0;
 const START_MAX_SECS: f64 = 0.1;
+/// A start from rest reaches at most this many times the sender's speed from its packets: the
+/// catch-up's bound, so the travel a gap hid is run over as a correction would be, not dashed.
+const START_SPEED_SHARE: f64 = 1.0 + CLOSING_SHARE;
 /// A pair is a discontinuity, not interpolated, with the pose snapping at its end, when it is
 /// longer than this and lands further than this from where its own velocities carry its start,
 /// `Δs·(v0 + v1)/2`, m. Motion as fast as its velocities say is not cut, across lost deltas too;
@@ -282,6 +290,8 @@ impl SampleBuffer {
     fn rebuild(&mut self) {
         self.points.clear();
         let interval_cap = self.tier.interval_cap();
+        // The fastest the sender moved over the points built so far, m/s.
+        let mut fastest = 0.0f32;
         for k in 0..self.entries.len() {
             let Entry { sample, resolved } = self.entries[k];
             let mut point = Point {
@@ -308,19 +318,27 @@ impl SampleBuffer {
                             > SNAP_DISTANCE);
                 point.continuous = gap <= interval_cap;
                 if !point.snap && !point.continuous && self.rests_before_pause(k - 1) {
-                    self.points.push(Point {
-                        s: sample.server_secs - start_secs(jump, sample.pose.velocity),
-                        velocity: Some(Vec3::ZERO),
-                        snap: false,
-                        teleport: false,
-                        continuous: false,
-                        synthetic: true,
-                        ..previous
-                    });
-                    point.continuous = true;
+                    // The sender's speed by its packets: the points before, this one's velocity
+                    // and the gap's chord over its length.
+                    let speed = fastest
+                        .max(sample.pose.velocity.map_or(0.0, Vec3::length))
+                        .max(jump.length() / gap as f32);
+                    if let Some(lead) = start_secs(jump, sample.pose.velocity, speed, gap) {
+                        self.points.push(Point {
+                            s: sample.server_secs - lead,
+                            velocity: Some(Vec3::ZERO),
+                            snap: false,
+                            teleport: false,
+                            continuous: false,
+                            synthetic: true,
+                            ..previous
+                        });
+                        point.continuous = true;
+                    }
                 }
             }
             self.points.push(point);
+            fastest = fastest.max(sender_speed(&self.points, self.points.len() - 1));
         }
         self.revision += 1;
     }
@@ -341,15 +359,30 @@ fn unexplained(jump: Vec3, v0: Option<Vec3>, v1: Option<Vec3>, gap: f64) -> Vec3
     Vec3::select(trusted, jump - predicted, jump)
 }
 
-/// How long before the first moving sample after a rest the avatar starts: the time to cover
-/// `jump` from standing to `velocity` at constant acceleration, `2·|Δp|/|v|`, within a frame and
-/// 100 ms; 100 ms without a velocity.
-fn start_secs(jump: Vec3, velocity: Option<Vec3>) -> f64 {
-    let speed = velocity.map_or(0.0, Vec3::length);
-    if speed < REST_SPEED {
-        return START_MAX_SECS;
-    }
-    (2.0 * f64::from(jump.length()) / f64::from(speed)).clamp(START_MIN_SECS, START_MAX_SECS)
+/// How long before the first moving sample after a rest, `gap` seconds after the state before
+/// it, the avatar starts: the time to cover `jump` from standing to `velocity` at constant
+/// acceleration, `2·|Δp|/|v|`, within a frame and 100 ms (100 ms without a velocity), and no
+/// less than the same start to [`START_SPEED_SHARE`] times `speed`, the sender's speed by its
+/// packets, the gap's chord over its length at least. A start from rest at constant acceleration
+/// ends at twice its mean speed, and the cubic drawn through it moves no faster than that or the
+/// sent velocity, so the travel the gap hid is drawn no faster than the catch-up's bound. `None`
+/// when that takes the whole gap: the start would lie before the gap began, and the pair is
+/// drawn across the gap instead.
+fn start_secs(jump: Vec3, velocity: Option<Vec3>, speed: f32, gap: f64) -> Option<f64> {
+    let length = f64::from(jump.length());
+    let sent = velocity.map_or(0.0, Vec3::length);
+    let start = if sent < REST_SPEED {
+        START_MAX_SECS
+    } else {
+        (2.0 * length / f64::from(sent)).clamp(START_MIN_SECS, START_MAX_SECS)
+    };
+    let catch_up = if speed > 0.0 {
+        2.0 * length / (START_SPEED_SHARE * f64::from(speed))
+    } else {
+        0.0
+    };
+    let lead = start.max(catch_up);
+    (lead < gap).then_some(lead)
 }
 
 #[cfg(test)]
