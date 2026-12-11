@@ -824,6 +824,7 @@ struct Loaders<'w, 's> {
     wearables: CollectibleManager<'w, 's, Wearable>,
     emotes: CollectibleManager<'w, 's, Emote>,
     gltfs: Res<'w, Assets<Gltf>>,
+    clips: Res<'w, Assets<AnimationClip>>,
     server: Res<'w, AssetServer>,
     analytics: EventReader<'w, 's, RuntimeAnalytics>,
 }
@@ -1428,9 +1429,24 @@ fn emote_ready(urn: &str, body: &str, own: bool, loaders: &mut Loaders) -> Resul
         });
     }
     match emote.avatar_animation(&loaders.gltfs) {
-        Ok(Some(_)) => Ok(true),
+        Ok(Some(clip)) => clip_ready(
+            loaders.clips.get(clip.id()).map(AnimationClip::duration),
+            &what,
+            own,
+        ),
         Ok(None) => Err(Failure::input(format!("{what} has no avatar animation"))),
         Err(_) => Ok(false),
+    }
+}
+
+/// A clip not loaded yet is waited for; one loaded with no length never plays, so the frames
+/// that seek through it would never come.
+fn clip_ready(duration: Option<f32>, what: &str, own: bool) -> Result<bool, Failure> {
+    match duration {
+        None => Ok(false),
+        Some(duration) if duration > 0.0 => Ok(true),
+        Some(_) if own => Err(Failure::input(format!("{what} has no length"))),
+        Some(_) => Err(Failure::retry(format!("{what} has no length"))),
     }
 }
 
@@ -1718,6 +1734,22 @@ mod tests {
         app.update();
         assert_eq!(fps(&app), IDLE_FPS);
         assert_eq!(changed(&app), inserted);
+    }
+
+    #[test]
+    fn a_clip_with_no_length_is_the_items_fault_and_one_not_loaded_is_waited_for() {
+        assert_eq!(clip_ready(None, "x", true), Ok(false));
+        assert_eq!(clip_ready(Some(1.5), "x", true), Ok(true));
+        let own = clip_ready(Some(0.0), "the emote", true).unwrap_err();
+        assert_eq!(
+            (own.message.as_str(), own.retryable),
+            ("the emote has no length", false)
+        );
+        assert!(
+            clip_ready(Some(0.0), "the pose p", false)
+                .unwrap_err()
+                .retryable
+        );
     }
 
     #[test]
