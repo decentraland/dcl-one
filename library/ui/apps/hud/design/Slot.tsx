@@ -1,6 +1,11 @@
+// Slot — the Backpack's category slot, ported from the Slot set of Figma's Explorer library (not in the DCL-ONE
+// Design System, so it has no mapping): the category's glyph and a 70px preview of the equipped item on its rarity,
+// orange while it filters the catalogue. The slot is one button with `aria-pressed`; its unequip button and hide
+// toggle are buttons beside it, never inside it. The Backpack is its only host.
 import { useState, type CSSProperties, type ReactNode } from 'react'
-import rarityStyles from '../WearableCard/rarity.module.css'
-import type { WearableCardRarity } from '../WearableCard/WearableCard'
+import type { WearableCardRarity } from '@dcl/one-ui'
+// the shared WearableCard's rarity tones (--item-rarity), so a slot's preview matches the item cards
+import rarityStyles from '../../../components/WearableCard/rarity.module.css'
 import styles from './Slot.module.css'
 
 export type SlotLabels = {
