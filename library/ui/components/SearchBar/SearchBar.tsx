@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import styles from './SearchBar.module.css'
+import { pressedWith } from '../ContextMenu/pressedWith'
 import { isComposingKey } from './isComposingKey'
 
 // When a pointer last pressed in each document, unless a key other than a modifier came after it. A HUD field that
@@ -194,7 +195,7 @@ export function SearchBar({
         if (semi) field.current?.focus()
         // The HUD's clear goes with the text, so a keyboard press would drop the focus to the page: it stays on the
         // box, in place for the keyboard, and the HUD gives the game its keys back since no text field has the focus.
-        else if (hud && event.detail === 0 && box.current) {
+        else if (hud && pressedWith(event) === 'keyboard' && box.current) {
           box.current.tabIndex = -1
           box.current.focus({ preventScroll: true })
         }

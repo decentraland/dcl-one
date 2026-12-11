@@ -22200,7 +22200,7 @@
     },
     {
       "path": "library/ui/components/SearchBar/SearchBar.tsx",
-      "sha256": "fea494a8a1da4da3be7018eeecf781c0815ee4ef5e40a5fcfc983d2818c2cb22"
+      "sha256": "cfcdd9b26b7fd7a6c98658a9e4800fc145f188219e37c2e4afa8a73ee274195a"
     },
     {
       "path": "library/ui/components/SearchBar/isComposingKey.ts",
@@ -84908,6 +84908,21 @@
     {
       "from": "library/ui/components/ScrollThumb/ScrollThumb.tsx",
       "to": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/SearchBar/SearchBar.tsx",
+      "to": "library/ui/components/ContextMenu/pressedWith.ts",
       "kind": "test:runtime"
     },
     {
