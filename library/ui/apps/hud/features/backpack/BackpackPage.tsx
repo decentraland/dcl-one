@@ -51,6 +51,7 @@ import { withUtm } from '@explorer-core/lib/utm'
 import { siteUrl } from '@hud-host'
 
 const NAMES_URL = siteUrl('/marketplace/names/claim')
+const WORLDS_URL = siteUrl('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space')
 
 type BackpackTab = 'wearables' | 'emotes'
 const BACKPACK_TABS: TitleBarSection[] = [
@@ -254,7 +255,8 @@ function NameBanner(): React.JSX.Element {
       <div className={styles.nameBannerText}>
         <h2 className={styles.nameBannerTitle}>Unlock 5 more Outfit slots by getting a NAME!</h2>
         <p className={styles.nameBannerBody}>
-          NAMEs are unique Decentraland usernames that come with a <em>World</em>, the ability to create Communities, 5 more Outfits slots,
+          NAMEs are unique Decentraland usernames that come with a{' '}
+          <a className={styles.nameBannerLink} href={WORLDS_URL} target="_blank" rel="noopener noreferrer">World</a>, the ability to create Communities, 5 more Outfits slots,
           and 100 Voting Power in the DAO.
         </p>
         <p className={styles.nameBannerBody}>Get your own for the full Decentraland experience!</p>

@@ -109,6 +109,13 @@ describe('backpack outfits', () => {
     expect(screen.getByText('Unlock 5 more Outfit slots by getting a NAME!')).toBeInTheDocument()
   })
 
+  it('the NAME banner links World to the post about Worlds, in a new tab', () => {
+    renderOutfits(5)
+    const link = screen.getByRole('link', { name: 'World' })
+    expect(link.getAttribute('href')).toMatch(/\/blog\/about-decentraland\/decentraland-worlds-your-own-virtual-space$/)
+    expect(link).toHaveAttribute('target', '_blank')
+  })
+
   it('the slots say they are loading until the saved outfits arrive', () => {
     renderOutfits(5, false)
     expect(screen.getByRole('region', { name: 'Saved outfits' })).toHaveAttribute('aria-busy', 'true')

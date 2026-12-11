@@ -855,6 +855,11 @@
 .outfitDelete:hover {
   background: var(--fill-faint);
 }
+/* The delete button shows only on a hovered or keyboard-focused outfit, as EQUIP does. */
+.outfitFull:not(:hover):not(:has(:focus-visible)) .outfitDelete {
+  opacity: 0;
+  pointer-events: none;
+}
 .outfitEquipBtn {
   position: absolute;
   left: 10px;
@@ -919,9 +924,14 @@
   font-size: var(--type-16);
   line-height: 19px;
 }
-.nameBannerBody em {
+.nameBannerLink {
   color: var(--brand);
-  font-style: normal;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nameBannerLink:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 .nameBannerCta {
   display: flex;
