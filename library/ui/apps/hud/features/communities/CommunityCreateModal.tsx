@@ -9,6 +9,7 @@
 
 import { Button, CharCounter, CoverUploader, Dropdown, FieldError, InputExplorerNames, MaskIcon, ScrollThumb, Spinner } from '@dcl/one-ui'
 import { useEffect, useId, useRef, useState } from 'react'
+import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { openPopup, showConfirm, showToast } from '../../design'
 import type { Community, CommunityPlaceOption, CommunityPlaceOptionsMessage } from '@explorer-core/engine/protocol'
 import closeIcon from '../../assets/events/close-icn-thin.png'
@@ -178,9 +179,28 @@ export function CommunityCreateModal({
   // An open list shows in full. The shared Dropdown draws its list inside the field, so the scroller would cut
   // it at its edges: on opening, the scroller moves just enough to hold the whole list, and the CSS drops the
   // fade while a list is open. The list stays with its field when the form scrolls.
+  // While a list is open it is also a cancel layer, as `@hud/design`'s Dropdown makes its own: the engine's
+  // Cancel (key or gamepad) closes the list and not the form. This form's dropdowns take no `whileOpen`, so the
+  // layer follows the list's `hidden`, and closes it through its own trigger.
   useEffect(() => {
     const area = scroller.current
     if (area == null) return
+    const layers = new Map<HTMLElement, () => void>()
+    const release = (list: HTMLElement) => {
+      layers.get(list)?.()
+      layers.delete(list)
+    }
+    const track = (list: HTMLElement) => {
+      if (layers.has(list)) return
+      layers.set(
+        list,
+        registerCancelLayer(() => {
+          release(list)
+          const trigger = area.querySelector<HTMLElement>(`[aria-controls="${CSS.escape(list.id)}"]`)
+          if (trigger?.getAttribute('aria-expanded') === 'true') trigger.click()
+        })
+      )
+    }
     const reveal = (list: HTMLElement) => {
       const box = area.getBoundingClientRect()
       const at = list.getBoundingClientRect()
@@ -190,19 +210,31 @@ export function CommunityCreateModal({
       else if (at.top < box.top) area.scrollTop -= (box.top - at.top) / scale
     }
     const watch = new MutationObserver((changes) => {
-      for (const { target } of changes)
-        if (target instanceof HTMLElement && target.getAttribute('role') === 'listbox' && !target.hidden) reveal(target)
+      for (const { target } of changes) {
+        if (!(target instanceof HTMLElement) || target.getAttribute('role') !== 'listbox') continue
+        if (target.hidden) release(target)
+        else {
+          reveal(target)
+          track(target)
+        }
+      }
     })
     watch.observe(area, { subtree: true, attributes: true, attributeFilter: ['hidden'] })
-    return () => watch.disconnect()
+    return () => {
+      watch.disconnect()
+      for (const list of [...layers.keys()]) release(list)
+    }
   }, [loadingPlaces])
   const isEdit = editing != null
   // as unity-explorer: on edit only the owner may change the name, membership and discoverability
   const ownerFields = !isEdit || editing.role === 'owner'
   const shownPfp = pfp ?? editing?.thumbnail ?? null
+  // The lengths of what is sent: the trimmed text, so trailing spaces neither count nor block.
+  const nameLength = name.trim().length
+  const descriptionLength = description.trim().length
   // A moderator cannot change the name, so a stored name past the limit does not block their SAVE.
-  const nameOver = ownerFields && name.length > NAME_MAX
-  const descriptionOver = description.length > DESCRIPTION_MAX
+  const nameOver = ownerFields && nameLength > NAME_MAX
+  const descriptionOver = descriptionLength > DESCRIPTION_MAX
   const valid = name.trim() !== '' && description.trim() !== '' && !nameOver && !descriptionOver
   const baseId = useId()
   const ids = { name: `${baseId}-name`, description: `${baseId}-description` }
@@ -358,7 +390,17 @@ export function CommunityCreateModal({
   // it in. stopPropagation keeps a click on the card from reaching the scrim. While the content check runs
   // the fields keep their look but take no input (inert), and the progress row stands in for the actions.
   return (
-    <div className={styles.form} role="dialog" aria-modal="true" aria-label={title} aria-busy={saving} onClick={(e) => e.stopPropagation()}>
+    <div
+      className={styles.form}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      aria-busy={saving}
+      onClick={(e) => e.stopPropagation()}
+      // A picture dropped beside the uploader is not opened by the browser in place of the HUD.
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
+    >
       <h2 className={styles.formTitle}>{title}</h2>
 
       {loadingPlaces ? (
@@ -366,7 +408,7 @@ export function CommunityCreateModal({
           <Spinner variant="light" size={30} />
         </div>
       ) : (
-        <>
+        <div className={styles.scrollArea}>
           <div ref={scroller} className={styles.scroll} inert={saving}>
             <div className={styles.fields}>
               <div className={styles.picture}>
@@ -394,7 +436,7 @@ export function CommunityCreateModal({
                   aria-describedby={described(ids.name, nameOver)}
                   onChange={(e) => setName(e.target.value)}
                 />
-                <LimitLine id={ids.name} length={name.length} max={NAME_MAX} over={nameOver} />
+                <LimitLine id={ids.name} length={nameLength} max={NAME_MAX} over={nameOver} />
               </div>
 
               <Dropdown
@@ -432,7 +474,7 @@ export function CommunityCreateModal({
                 aria-describedby={described(ids.description, descriptionOver)}
                 onChange={(e) => setDescription(e.target.value)}
               />
-              <LimitLine id={ids.description} length={description.length} max={DESCRIPTION_MAX} over={descriptionOver} />
+              <LimitLine id={ids.description} length={descriptionLength} max={DESCRIPTION_MAX} over={descriptionOver} />
               </div>
 
               <div className={styles.places}>
@@ -480,7 +522,7 @@ export function CommunityCreateModal({
           <div className={styles.scrollTrack}>
             <ScrollThumb target={scroller} tone="dark" length={200} />
           </div>
-        </>
+        </div>
       )}
 
       {saving ? (

@@ -12,6 +12,7 @@ import { fakeProfileState, fakeSession } from '../harness'
 import type { CardAction } from '../../features/communities/MemberMenu'
 import { setPlaceLike } from '@explorer-core/features/map/mapApi'
 import { pending, sessionId } from '@explorer-core/lib/analytics'
+import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 
 vi.mock('@explorer-core/features/map/mapApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@explorer-core/features/map/mapApi')>()),
@@ -822,6 +823,49 @@ describe('community create modal', () => {
     expect(screen.getByRole('button', { name: 'CREATE' })).toBeDisabled()
   })
 
+  it('counts the text that is sent: a 30-character name with a trailing space is not past the limit', async () => {
+    const { communities } = renderCreate()
+    await fill(`${'x'.repeat(30)} `)
+    expect(screen.getByText('30/30')).toBeInTheDocument()
+    expect(screen.queryByText('Character limit reached')).toBeNull()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveAttribute('aria-invalid', 'true')
+    await userEvent.click(screen.getByRole('button', { name: 'CREATE' }))
+    expect(communities.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'x'.repeat(30) }))
+  })
+
+  it('blocks CREATE on a description past 500 characters', async () => {
+    renderCreate()
+    await userEvent.type(screen.getByLabelText(/community name/i), 'Builders')
+    fireEvent.change(screen.getByLabelText(/description/i), { target: { value: 'x'.repeat(501) } })
+    expect(screen.getByText('501/500')).toBeInTheDocument()
+    expect(screen.getByText('Character limit reached')).toBeInTheDocument()
+    expect(screen.getByLabelText(/description/i)).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'CREATE' })).toBeDisabled()
+  })
+
+  it('reads a picture dropped on the uploader, and keeps a drop elsewhere on the form from the browser', async () => {
+    renderCreate()
+    const gif = new File(['GIF89a'], 'pic.gif', { type: 'image/gif' })
+    const uploader = screen.getByLabelText('Profile picture').closest('[data-state]') as HTMLElement
+    fireEvent.drop(uploader, { dataTransfer: { files: [gif] } })
+    // the dropped file reached the picture's checks, which refuse a GIF
+    expect(await screen.findByText('Invalid image file selected. Please check file type and size.')).toBeInTheDocument()
+    const title = screen.getByRole('heading', { name: 'Create a Community' })
+    expect(fireEvent.dragOver(title, { dataTransfer: { files: [gif] } })).toBe(false)
+    expect(fireEvent.drop(title, { dataTransfer: { files: [gif] } })).toBe(false)
+  })
+
+  it("closes an open list on the engine's Cancel, and leaves the form open", async () => {
+    renderCreate()
+    const membership = screen.getByRole('combobox', { name: /membership/i })
+    await userEvent.click(membership)
+    expect(membership).toHaveAttribute('aria-expanded', 'true')
+    await waitFor(() => expect(dispatchCancelLayer()).toBe(true))
+    expect(membership).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('dialog', { name: 'Create a Community' })).toBeInTheDocument()
+    expect(dispatchCancelLayer()).toBe(false)
+  })
+
   it('links the Content Policy and the Code of Ethics under the form', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     renderCreate()
@@ -1018,6 +1062,13 @@ describe('community edit', () => {
     expect(screen.getByRole('combobox', { name: /membership/i })).toBeDisabled()
     expect(screen.getByRole('combobox', { name: /discoverability/i })).toBeDisabled()
     expect(screen.getByLabelText(/description/i)).toBeEnabled()
+  })
+
+  it("holds an owner's SAVE on a name past the limit", async () => {
+    renderEdit(owned)
+    fireEvent.change(screen.getByLabelText(/community name/i), { target: { value: 'x'.repeat(31) } })
+    expect(screen.getByText('Character limit reached')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeDisabled()
   })
 
   it("does not hold a moderator's SAVE on a stored name past the limit they cannot change", () => {
