@@ -1466,6 +1466,34 @@ mod tests {
         }
     }
 
+    /// The first moving state after a rest, on the position grid: the sender started 7 mm along
+    /// -z at 0.4 m/s, and the grid puts it half a step off on both axes. The start is not read
+    /// from the grid's error: the avatar leaves the spot it stood on no earlier than the sender
+    /// did and does not slide across its course.
+    #[test]
+    fn a_start_after_rest_on_the_grid_does_not_start_early_or_sideways() {
+        let rest = quantize(Vec3::new(14.9, 0.0, -25.13));
+        let observed = rest + Vec3::new(HALF_STEP.x, 0.0, -HALF_STEP.z);
+        let on_grid = |position, velocity| Pose {
+            half_step: HALF_STEP,
+            ..moving(position, velocity, true)
+        };
+        let s_b = 1.0;
+        let buffer = buffer_of([
+            (0.0, on_grid(rest, Vec3::ZERO)),
+            (s_b, on_grid(observed, Vec3::new(0.0, 0.0, -0.4))),
+        ]);
+        for edge in MODES {
+            let at = |t| pose_at(&buffer, t, edge).position;
+            let moved = at(s_b - 0.034).distance(rest);
+            assert!(moved < 0.005, "{edge:?} left {moved} m early");
+            for t in millis(s_b - 0.1, s_b) {
+                let sideways = (at(t).x - rest.x).abs();
+                assert!(sideways < 0.005, "{edge:?} at {t}: {sideways} m across");
+            }
+        }
+    }
+
     /// A jump count that changes between two grounded samples (a sender's jump clip ending) is
     /// no edge: the walk is drawn as it is without the change.
     #[test]

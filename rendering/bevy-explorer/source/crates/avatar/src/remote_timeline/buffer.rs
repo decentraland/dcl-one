@@ -244,12 +244,19 @@ impl SampleBuffer {
             return observed;
         };
         let gap = sample.server_secs - previous.sample.server_secs;
-        let both_at_rest = v0.length() < REST_SPEED && v1.length() < REST_SPEED;
-        // Across a pause or a loss the velocities say nothing about the path between.
-        if gap > self.tier.interval_cap() && !both_at_rest {
+        let rested = v0.length() < REST_SPEED;
+        let predicted = if gap <= self.tier.interval_cap() || (rested && v1.length() < REST_SPEED) {
+            previous.resolved + (v0 + v1) * (0.5 * gap as f32)
+        } else if rested {
+            // A start after a pause at rest: its first state is often millimetres from the rest
+            // spot, and the grid puts it up to half a step off on each axis. The point of its box
+            // nearest the rest spot keeps the grid's error out of the start's length and course.
+            previous.resolved
+        } else {
+            // Across a pause or a loss in motion the velocities say nothing about the path
+            // between.
             return observed;
-        }
-        let predicted = previous.resolved + (v0 + v1) * (0.5 * gap as f32);
+        };
         let half_step = sample.pose.half_step;
         predicted.clamp(observed - half_step, observed + half_step)
     }
