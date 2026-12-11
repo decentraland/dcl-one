@@ -169,6 +169,23 @@ describe('BevyRenderer scene run/freeze', () => {
     expect(seen).toEqual([false]); // subscribers told it's frozen again
   });
 
+  describe('when a paused scene is reset', () => {
+    let received: { paused?: boolean }[];
+
+    beforeEach(async () => {
+      received = [];
+      renderer.setSceneResetter(async options => {
+        received.push(options);
+      });
+      await renderer.sceneRun.reset({ paused: true });
+      await renderer.sceneRun.reset();
+    });
+
+    it('should pass whether it lands paused to the resetter', () => {
+      expect(received).toEqual([{ paused: true }, {}]);
+    });
+  });
+
   describe('when a Play waits on a hot reload', () => {
     let changes: boolean[];
 

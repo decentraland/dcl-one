@@ -38,9 +38,18 @@ export interface SceneRunBridge {
   markRunPending(): void;
   /** Stop/reset (#1376): ask the agent to restart the inspected scene to its
    * initial state (via the engine's scene-scoped `reload`). Fast — no engine
-   * reboot. The caller re-asserts freeze afterwards. */
-  reset(): void;
+   * reboot. The caller re-asserts freeze afterwards. `paused`: land paused, not
+   * stopped. Returns the reset's id, which `onResetComplete` reports back. */
+  reset(options?: { paused?: boolean }): number;
   disconnect(): void;
+}
+
+/** The agent's answer to a reset: `id` is the one `reset` returned (absent from an
+ * agent that predates it), `reloaded` false when the agent did not reload the scene. */
+export interface ResetResult {
+  ok: boolean;
+  id?: number;
+  reloaded: boolean;
 }
 
 export interface SceneRunBridgeOptions {
@@ -50,7 +59,7 @@ export interface SceneRunBridgeOptions {
    * The host uses this to re-enable Play (#1420) and replay editor overrides +
    * animation pause (#1421) exactly when the scene is ready.
    */
-  onResetComplete?: (ok: boolean) => void;
+  onResetComplete?: (result: ResetResult) => void;
   /**
    * Called when the agent reports a runtime error in the inspected scene
    * (`scene-error`): a throw in main() or a system (#1448). The host notifies the
@@ -81,8 +90,11 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
       const env = data as Partial<BusEnvelope>;
       if (env.to !== 'page' || !env.msg || typeof env.msg !== 'object') return;
       const msg = env.msg as AgentToPage;
-      if (msg.kind === 'reset-complete') options.onResetComplete?.(msg.ok);
-      else if (msg.kind === 'scene-error') options.onSceneError?.(msg.message);
+      if (msg.kind === 'reset-complete') {
+        options.onResetComplete?.({ ok: msg.ok, id: msg.id, reloaded: msg.reloaded !== false });
+      } else if (msg.kind === 'scene-error') {
+        options.onSceneError?.(msg.message);
+      }
     };
   }
 
@@ -94,11 +106,16 @@ export function createSceneRunBridge(options: SceneRunBridgeOptions = {}): Scene
     if (next) setStopped(false);
   };
 
-  const reset = (): void => {
-    const msg: PageToScene = { kind: 'reset-scene' };
+  let lastResetId = 0;
+  const reset = (options: { paused?: boolean } = {}): number => {
+    const id = ++lastResetId;
+    const msg: PageToScene = options.paused
+      ? { kind: 'reset-scene', id, paused: true }
+      : { kind: 'reset-scene', id };
     const envelope: BusEnvelope = { to: 'scene', msg };
     channel.postMessage(envelope);
-    setStopped(true);
+    if (!options.paused) setStopped(true);
+    return id;
   };
 
   return {
