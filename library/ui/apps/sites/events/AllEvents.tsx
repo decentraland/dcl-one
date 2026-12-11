@@ -125,12 +125,22 @@ function DayColumn({ day }: { day: AllEventsDay }) {
   )
 }
 
-function DayList({ days, direction }: { days: readonly AllEventsDay[]; direction?: PageDirection }) {
+function DayList({
+  days,
+  direction
+}: {
+  days: readonly AllEventsDay[]
+  direction?: PageDirection
+}) {
   const { text } = useEventsCopy()
   const cards = days.flatMap((day) => day.cards)
   if (!cards.length) return <p className={styles.message}>{text('No events this day.')}</p>
   return (
-    <ul className={styles.list} data-direction={direction} aria-label={days[0] && text('Events for {day}', { day: days[0].fullLabel })}>
+    <ul
+      className={styles.list}
+      data-direction={direction}
+      aria-label={days[0] && text('Events for {day}', { day: days[0].fullLabel })}
+    >
       {cards.map((card) => (
         <li key={card.id}>
           <UpcomingCard {...card} />
@@ -258,7 +268,10 @@ function AllEvents({
             <>
               {layout !== 'columns' && (
                 <div className={layout === 'responsive' ? styles.narrowList : undefined}>
-                  <DayList days={layout === 'responsive' ? days.slice(0, 1) : days} direction={direction} />
+                  <DayList
+                    days={layout === 'responsive' ? days.slice(0, 1) : days}
+                    direction={direction}
+                  />
                 </div>
               )}
               {layout !== 'list' && (
