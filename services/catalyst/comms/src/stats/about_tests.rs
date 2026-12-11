@@ -17,7 +17,7 @@ impl Clock for ManualClock {
 fn member(wallet: &str, realm: Option<&str>, parcel: Option<(i32, i32)>) -> Member {
     Member {
         wallet: wallet.into(),
-        realm: realm.map(str::to_string),
+        realm: realm.map(Into::into),
         position: [0.0; 3],
         parcel,
         updated_ms: 1,

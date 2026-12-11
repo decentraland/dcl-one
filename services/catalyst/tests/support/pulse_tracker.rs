@@ -75,7 +75,7 @@ impl World {
         self.members.insert(
             peer,
             Member {
-                wallet: wallet.to_ascii_lowercase(),
+                wallet: wallet.to_ascii_lowercase().into(),
                 realm: Some("test-realm".into()),
                 position: [1.0, 0.0, 1.0],
                 parcel: Some((0, 0)),
