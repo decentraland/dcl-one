@@ -34,8 +34,6 @@ explorer = [
   "dep:alloy-core",
   "dep:wallet",
   "dep:ban_block",
-  "dep:chrono",
-  "dep:wasm-bindgen",
 ]
 
 [dependencies]
@@ -70,12 +68,6 @@ bevy_console = { workspace = true }
 rapier3d-f64 = { workspace = true, optional = true }
 bevy_dui = { workspace = true, optional = true }
 alloy-core = { workspace = true, optional = true }
-# the self replica's saved recordings are named by the local time
-chrono = { workspace = true, optional = true }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-# the page function that downloads a self replica recording
-wasm-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
 # the embedded ghost body, for the idle-bones test

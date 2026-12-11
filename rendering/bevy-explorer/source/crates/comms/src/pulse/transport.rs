@@ -78,7 +78,7 @@ pub fn collapse_inputs(frames: Vec<PulseFrame>) -> Vec<PulseFrame> {
 /// layer drains the queue once a frame, and a receive time taken there would count a slow frame
 /// of this client as network lateness.
 #[derive(Debug, PartialEq)]
-pub struct PulseInbound {
+pub(crate) struct PulseInbound {
     pub bytes: Vec<u8>,
     /// The monotonic clock `Time<Real>` also reads.
     pub received_at: Instant,
@@ -248,7 +248,7 @@ pub struct PulseLink {
     outbound: mpsc::Sender<PulseFrame>,
     pub(super) traffic: crate::traffic::PayloadTraffic,
     pub(super) uplink: UplinkReport,
-    pub inbound: mpsc::Receiver<PulseInbound>,
+    pub(crate) inbound: mpsc::Receiver<PulseInbound>,
     pub status: mpsc::Receiver<PulseStatus>,
 }
 
@@ -289,7 +289,7 @@ impl PulseLink {
 /// Driver end of the boundary (moved into the native thread / wasm task).
 pub struct PulseDriverChannels {
     pub outbound: mpsc::Receiver<PulseFrame>,
-    pub inbound: mpsc::Sender<PulseInbound>,
+    pub(crate) inbound: mpsc::Sender<PulseInbound>,
     pub status: mpsc::Sender<PulseStatus>,
     pub uplink: UplinkReport,
 }

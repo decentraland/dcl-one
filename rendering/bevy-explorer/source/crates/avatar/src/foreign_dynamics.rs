@@ -49,10 +49,7 @@ use comms::{
     global_crdt::{
         process_transport_updates, ForeignPlayer, PlayerPositionEvent, PlayerSceneAnimEvent,
     },
-    pulse::{
-        plugin::{SendSilenceProbes, SilenceProbe},
-        PulseSampleKind,
-    },
+    pulse::{plugin::SilenceProbe, PulseSampleKind},
 };
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
 use scene_runner::{
@@ -177,8 +174,7 @@ pub(crate) fn add_playback_systems(app: &mut App) {
                 advance_remote_playheads,
                 sample_remote_poses,
                 write_remote_poses,
-                // in the frame the probes go out
-                silence_probe::probe_silent_avatars.before(SendSilenceProbes),
+                silence_probe::probe_silent_avatars,
             )
                 .chain()
                 // Apply the rejoin pose before PostLoop visibility can reveal the avatar.
@@ -1069,7 +1065,6 @@ mod tests {
     fn event(avatar: Entity, s: f64, x: f32, speed: f32) -> PlayerPositionEvent {
         PlayerPositionEvent {
             player: avatar,
-            time: 0.0,
             timestamp: s,
             translation: DclTranslation::from_bevy_translation(Vec3::new(x, 0.0, 0.0)),
             rotation: DclQuat::default(),

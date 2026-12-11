@@ -618,7 +618,7 @@ impl PulseDecoder {
 
     /// [`Self::handle_at`] for a message the transport read at `received_at`, which only the
     /// receipts of its states carry.
-    pub fn handle_received(
+    pub(crate) fn handle_received(
         &mut self,
         msg: pulse::ServerMessage,
         now: Instant,

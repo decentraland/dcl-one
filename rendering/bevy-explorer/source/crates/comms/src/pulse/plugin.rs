@@ -32,6 +32,7 @@ use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, Task};
 use common::{
     bounds_calc::scene_regions,
+    sets::PostUpdateSets,
     structs::{CurrentRealm, EmoteMask, OutOfWorld, PlayerTeleported, PrimaryUser, WorldHold},
     util::{TaskCompat, TaskExt},
 };
@@ -55,7 +56,6 @@ use super::transport::{
     PulseTransportConfig,
 };
 use super::{LocalEmote, PulseCtx, PulseDecoder, PulseEvent, PulseParcelGrid, PulseReceipt};
-use crate::broadcast_position::broadcast_position;
 use crate::global_crdt::{
     process_transport_updates, CrdtContexts, GlobalCrdtState, NetworkUpdate, PlayerMessage,
     PlayerUpdate, SceneRealms,
@@ -609,7 +609,9 @@ struct PulseOutbox(mpsc::Receiver<NetworkMessage>);
 /// nothing has come since. Pulse drops inputs that change nothing, so a still player sends nothing,
 /// and a lost delta that stopped the player looks the same. The playback raises one every frame
 /// while the silence lasts; [`send_silence_probes`] sends one `Resync` for a silence when the
-/// decoder lets it ([`PulseDecoder::probe_at`]), within [`SilenceProbeBudget`].
+/// decoder lets it ([`PulseDecoder::probe_at`]), within [`SilenceProbeBudget`]. A probe raised
+/// after the send in a frame goes in the next one, unless a newer state has ended its silence by
+/// then.
 #[derive(Event, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SilenceProbe {
     pub address: Address,
@@ -617,19 +619,14 @@ pub struct SilenceProbe {
     pub seq: u32,
 }
 
-/// Where [`SilenceProbe`]s are sent: a system that raises them runs before it, so they go in the
-/// frame they are raised.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SendSilenceProbes;
-
 /// Silence probes the client sends at most within any second: the server does not limit resync
 /// requests, so the client does. A probe over the limit is dropped, and the playback raises it
 /// again the next frame while its silence lasts.
-pub const SILENCE_PROBES_PER_SECOND: usize = 10;
+pub(crate) const SILENCE_PROBES_PER_SECOND: usize = 10;
 
 /// When the client's silence probes of the last second went.
 #[derive(Resource, Default)]
-pub struct SilenceProbeBudget(VecDeque<Instant>);
+pub(crate) struct SilenceProbeBudget(VecDeque<Instant>);
 
 impl SilenceProbeBudget {
     /// Whether a probe can go at `now`.
@@ -678,14 +675,8 @@ impl Plugin for PulsePlugin {
                 .after(crate::process_realm_change),
         );
         send_at_end_of_frame(app);
-        // After the pump, so a probe sees what came in this frame. The playback that raises the
-        // probes runs before it.
-        app.add_systems(
-            Update,
-            send_silence_probes
-                .in_set(SendSilenceProbes)
-                .after(pump_pulse),
-        );
+        // After the pump, so a probe sees what came in this frame.
+        app.add_systems(Update, send_silence_probes.after(pump_pulse));
         // Only a server listens, so only a server pays for keeping the listener's routing in step
         // with its scenes — a client has no server contexts to route to and would sweep every
         // entity definition it loads for nothing. Latched by the headless binary before the app
@@ -960,12 +951,13 @@ fn follow_realm(
     }
 }
 
-/// Drains the outbox again after [`broadcast_position`], which sends the player's frame at the end
-/// of the frame, once its pose is final: the movement goes to the server in the frame it was taken
-/// in. The drain in `Update` takes what the rest of the engine sends.
+/// Drains the outbox again after `broadcast_position` (`PostUpdateSets::Broadcast`), which sends the
+/// player's frame at the end of the frame, once its pose is final: the movement goes to the server
+/// in the frame it was taken in. The drain in `Update` takes what the rest of the engine sends.
 ///
-/// The player's teleports are offered before that frame, so a teleport made anywhere in `Update`
-/// goes ahead of the first movement from its new position: peers snap to it rather than glide.
+/// The player's teleports are offered beside that frame, from this frame's pose, and the drain lets
+/// them out first: a teleport made anywhere in `Update` goes ahead of the first movement from its
+/// new position, so peers snap to it rather than glide.
 fn send_at_end_of_frame(app: &mut App) {
     app.add_systems(
         PostUpdate,
@@ -974,8 +966,8 @@ fn send_at_end_of_frame(app: &mut App) {
                 pulse_teleport_on_local_move,
                 pulse_teleport_on_grid_reentry.after(pulse_teleport_on_local_move),
             )
-                .before(broadcast_position),
-            drain_pulse_outbox.after(broadcast_position),
+                .in_set(PostUpdateSets::Broadcast),
+            drain_pulse_outbox.in_set(PostUpdateSets::OutboxDrain),
         ),
     );
 }

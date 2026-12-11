@@ -2644,20 +2644,19 @@ pub fn play_scene_driven_sounds(
             continue;
         }
         for content_hash in &active.sounds {
-            let load = || {
+            #[cfg(feature = "explorer")]
+            let preloaded = preloaded_audio
+                .iter()
+                .find(|p| p.scene_hash == active.scene_hash && &p.content_hash == content_hash)
+                .map(|p| p.handle.clone());
+            #[cfg(not(feature = "explorer"))]
+            let preloaded = None;
+            let handle = preloaded.unwrap_or_else(|| {
                 ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
                     &active.scene_hash,
                     content_hash,
                 )
-            };
-            #[cfg(feature = "explorer")]
-            let handle = preloaded_audio
-                .iter()
-                .find(|p| p.scene_hash == active.scene_hash && &p.content_hash == content_hash)
-                .map(|p| p.handle.clone())
-                .unwrap_or_else(load);
-            #[cfg(not(feature = "explorer"))]
-            let handle = load();
+            });
             let audio_entity = commands
                 .spawn((
                     Transform::default(),

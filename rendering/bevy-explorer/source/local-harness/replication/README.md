@@ -36,6 +36,16 @@ The self replica plays what this client sends other players back through a model
 and the remote-avatar receive path, drawn as a ghost (`/self_replica`, `/net_impair`: the Explorer
 readme, "Agents and tests"). Player and ghost share one clock, so no clock offset is estimated.
 
+`/self_replica` and `/net_impair` are preview-only commands, as `/noclip` is, and the debug
+panel's "Self replica" section shows in preview alone. Preview is the engine's `PreviewMode`: the
+`--preview` launch option natively, the `preview` entry-url parameter on the web
+(`http://localhost:5173/?preview&...`), or the editor. The engine registers the commands only when
+it starts in preview, and runs them only while the player is in the realm it started in: preview
+holds that realm. Preview also keeps failed assets from backing off, asks for no asset manifests,
+keeps scenes' geometry and colliders past their parcels, and opens the realm's preview socket,
+which a deployed world does not answer (the engine retries it every 5 s); none of that changes
+the sender or the playback. The recorder below opens the page with `?preview`.
+
 1. Build and serve the web client: `just wasm` (the Explorer readme, "Web client"). It serves
    `http://localhost:5173/` with the movement scene's preview on :8101, which the page runs as its
    default portable.
@@ -45,7 +55,8 @@ readme, "Agents and tests"). Player and ghost share one clock, so no clock offse
    node local-harness/replication/self-replica.mjs --out sr-after
    ```
 
-   It signs in a guest (`?guest=1`) on the Locomotion Track (world `sdk7testscenes.dcl.eth` on
+   It opens the page in preview (`?preview`) and signs in a guest (`?guest=1`) on the
+   Locomotion Track (world `sdk7testscenes.dcl.eth` on
    `decentraland.zone`, parcel 20,40: open, flat ground) and plays every cell, 4 conditions × 6
    scenarios × 2 modes, in about 20 minutes. It writes one `<profile>__<mode>__<scenario>.jsonl`
    recording and a `.meta.json` per cell, then `table.md`. `--dry-run` prints the cells and each
@@ -113,7 +124,8 @@ spread is worth a look:
 Under `n2-nr` one run moves E P95 by 5–10 cm and Δv P99 by about 1.5 m/s, so compare that row
 over several runs.
 
-By hand: `/net_impair n2-nr`, then `/self_replica start --offset 1` (`/remote_playback
+By hand, in a page opened with `?preview` (natively, `--preview`): `/net_impair n2-nr`, then
+`/self_replica start --offset 1` (`/remote_playback
 delay-mode smooth` first for the other mode; `/remote_playback reset` brings the defaults back),
 and walk, jog, turn, stop and jump; the ghost, a metre east, follows without stepping back,
 popping or running past a stop. `/self_replica drain` until empty gives the same

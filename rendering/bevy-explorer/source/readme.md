@@ -430,8 +430,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `extrapolation-ms`, `snap-m`, `offscreen-snap`, `closing-share`, `closing-floor` and
   `turn-to-course`; a value out of its range is refused, changing nothing. The debug panel's
   "Multiplayer snapshot interpolation" section sets the same keys.
-- What other players see of the player: `/self_replica start [--offset <m>] [--seed <n>]
-  [--out <path>]` shows a ghost of the player, drawn `--offset`
+- What other players see of the player (preview only, as `/noclip`): `/self_replica start
+  [--offset <m>] [--seed <n>]` shows a ghost of the player, drawn `--offset`
   metres east of where it plays (0 by default: on the player). It plays what this client sends
   other players, sent back through a model of the network between two clients (the Pulse
   server's ticks and teleports included) and the receive path of remote avatars, on a clock of
@@ -442,14 +442,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
   clip and clip weights, and the ghost's playback delay, playhead, the time the player sent what
   it plays (`tSent`), rate, hard resets and extrapolation; a `net` line when the conditions
-  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `footer` on stop), or `--out`
-  writes them to a file instead (native only), which the stop closes. `/self_replica status`
-  replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and `/self_replica stop`
-  removes the ghost. `/self_replica record` starts recording a part of the run and
-  `/self_replica save [--out <path>]` (or `stop`) saves it as a file of its own, with
-  `trim-start` and `trim-end` seconds (1 each by default) cut off its ends: natively to `--out`,
-  else `self-replica-<time>.jsonl` in the working directory; on the web the browser downloads it.
-  The reply names the file and counts its lines, and `drain` still has the whole run.
+  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `footer` on stop).
+  `/self_replica status` replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and
+  `/self_replica stop` removes the ghost.
   `/self_replica freeze-camera on|off` holds the camera where it is, over any scene's camera, and
   `/self_replica hide-avatar on|off` stops drawing the player's avatar; neither changes input or
   movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
@@ -466,11 +461,13 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback
   under delay and jitter alone. Without arguments it replies the current conditions. The
   recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
+  `/net_impair` is preview only too, and so is the debug panel's "Self replica" section.
   `local-harness/replication/self-replica.mjs` plays scripted movements under these conditions
   in both delay modes, set with `/remote_playback delay-mode`, and tabulates the recordings; its
   README, "Reproducing the measurements", covers it, the replication rig's table and live
   sessions by hand.
-- The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
+- The preview-only commands (`/jump`, `/speed`, `/move_player_to`, `/self_replica`,
+  `/net_impair`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC
 server on `127.0.0.1` that runs console commands from outside the process, off unless started with

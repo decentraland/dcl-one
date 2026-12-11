@@ -66,7 +66,6 @@ fn deliver(
                 positions.write(position_event(
                     &movement,
                     *avatar,
-                    now,
                     timestamp,
                     teleport,
                     Some(receipt),

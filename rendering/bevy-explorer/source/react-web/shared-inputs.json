@@ -13295,7 +13295,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "83cf3a14af9e09733d458a8bbb1e152271eba134e7d016feadbc6866a8254029"
+      "sha256": "27ff6b373bac366c7d8ae068e7a056e4927f049cbd791d58cd97c9662fb7ce01"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",

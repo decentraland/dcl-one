@@ -1444,7 +1444,6 @@ dependencies = [
  "bevy_console",
  "bevy_dui",
  "bevy_kira_audio",
- "chrono",
  "clap",
  "collectibles",
  "common",
@@ -1470,7 +1469,6 @@ dependencies = [
  "tokio",
  "ui_core",
  "wallet",
- "wasm-bindgen",
 ]
 
 [[package]]

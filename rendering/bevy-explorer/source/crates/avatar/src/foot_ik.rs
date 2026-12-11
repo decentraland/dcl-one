@@ -78,7 +78,7 @@ pub struct FootIkConfig {
 }
 
 /// How far the hips drop by default to plant a foot below the avatar, m.
-pub const MAX_PELVIS_DROP: f32 = 0.4;
+pub(crate) const MAX_PELVIS_DROP: f32 = 0.4;
 
 impl Default for FootIkConfig {
     fn default() -> Self {

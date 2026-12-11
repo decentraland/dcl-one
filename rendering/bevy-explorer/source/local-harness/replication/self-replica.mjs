@@ -9,7 +9,8 @@
 //     [--realm sdk7testscenes.dcl.eth] [--base-domain decentraland.zone] [--position 20,40]
 //     [--seed 1] [--offset 1] [--fps 60] [--headed] [--no-table] [--dry-run]
 //
-// One Chrome (the web driver's, a temporary profile, muted) signs in as a guest (`?guest=1`) and
+// One Chrome (the web driver's, a temporary profile, muted) opens the page in preview mode
+// (`?preview`, which the commands need) and signs in as a guest (`?guest=1`), and
 // plays every cell: profiles x scenarios x modes, the modes of a scenario back to back. A cell
 // that fails or comes back incomplete gets a new Chrome and one retry. Per cell it writes
 // `<profile>__<mode>__<scenario>.jsonl` (the recording) and `.meta.json` (the replies, the marks
@@ -224,6 +225,8 @@ export function cells(o) {
 export function pageUrl(o) {
   const page = new URL(o.url)
   page.searchParams.set('guest', '1')
+  // preview mode: /self_replica and /net_impair are preview-only commands
+  page.searchParams.set('preview', '')
   page.searchParams.set('baseDomain', o.baseDomain)
   page.searchParams.set('realm', o.realm)
   page.searchParams.set('position', o.position.join(','))

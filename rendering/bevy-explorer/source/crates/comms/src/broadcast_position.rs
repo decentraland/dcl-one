@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use common::{
     dynamics::landed,
     movement_clip::ClipMotion,
+    sets::PostUpdateSets,
     structs::{
         AvatarDynamicState, HeadSync, LocomotionSpeeds, MoveKind, PointAtSync, PrimaryUser,
         SceneDrivenAnim, SceneDrivenAnimationRequest,
@@ -33,7 +34,7 @@ impl Plugin for BroadcastPositionPlugin {
         // propagated, the frame goes out with that pose, velocity and time stamp, of one frame.
         app.add_systems(
             PostUpdate,
-            broadcast_position.after(TransformSystem::TransformPropagate),
+            broadcast_position.in_set(PostUpdateSets::Broadcast),
         );
     }
 }
@@ -98,20 +99,6 @@ pub struct Outgoing {
     pub scene_driven_animation: Option<rfc4::SceneDrivenAnimation>,
     /// The player's position in wire coordinates, for Archipelago.
     pub dcl_position: DclTranslation,
-}
-
-/// The frames `broadcast_position` sends, copied as they go out while this resource exists: the
-/// self replica inserts it to play this client's own player back as another player's.
-#[derive(Resource, Default)]
-pub struct SentFrames(pub Vec<SentFrame>);
-
-/// What one sent frame put on the wire for the other players' avatars.
-#[derive(Debug, Clone)]
-pub struct SentFrame {
-    /// The movement, as Pulse takes it.
-    pub movement: rfc4::Movement,
-    /// The scene-driven animation packet, as LiveKit takes it.
-    pub scene_driven_animation: Option<rfc4::SceneDrivenAnimation>,
 }
 
 /// The local player's sender from frame to frame: which frames go out and what each carries.
@@ -343,9 +330,8 @@ impl PositionSender {
     }
 }
 
-/// Sends the local player's frame, at the end of the frame, when the pacing lets it go. Other
-/// systems that take what it sent order after it.
-pub fn broadcast_position(
+/// Sends the local player's frame, at the end of the frame, when the pacing lets it go.
+fn broadcast_position(
     player: Query<
         (
             &GlobalTransform,
@@ -362,7 +348,6 @@ pub fn broadcast_position(
     mut last_index: Local<u32>,
     time: Res<Time>,
     wallet: Res<Wallet>,
-    tap: Option<ResMut<SentFrames>>,
 ) {
     // An authoritative server has no avatar to announce — hammurabi's reportPosition is
     // a no-op. Suppress so clients never see a ghost server player.
@@ -393,12 +378,6 @@ pub fn broadcast_position(
     };
 
     debug!("sending movement: {movement_uncompressed:?}");
-    if let Some(mut tap) = tap {
-        tap.0.push(SentFrame {
-            movement: movement_uncompressed.clone(),
-            scene_driven_animation: scene_driven_animation.clone(),
-        });
-    }
 
     // Movement rides each rfc4 packet to exactly its consumer: `Movement` to Pulse alone (its routing
     // transport bridges it into a `PlayerStateInput`), and `Position` to Archipelago, which clusters
@@ -504,15 +483,21 @@ pub(crate) mod tests {
     }
 
     /// A player that moves 1 m every frame, as the player's movement moves it: in `PostUpdate`,
-    /// before the transforms propagate. Frames last 100 ms, so each one has a regular slot.
+    /// before the transforms propagate. Frames last 100 ms, so each one has a regular slot. The
+    /// send sets run after the propagation, as `scene_runner` configures them.
     pub(crate) fn app_moving_the_player() -> App {
         let mut app = App::new();
         app.add_plugins((TimePlugin, TransformPlugin))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 100,
             )))
+            .configure_sets(
+                PostUpdate,
+                (PostUpdateSets::Broadcast, PostUpdateSets::OutboxDrain)
+                    .chain()
+                    .after(TransformSystem::TransformPropagate),
+            )
             .init_resource::<Wallet>()
-            .init_resource::<SentFrames>()
             .add_plugins(BroadcastPositionPlugin)
             .add_systems(
                 PostUpdate,
@@ -542,41 +527,31 @@ pub(crate) mod tests {
     #[test]
     fn a_sent_frame_carries_the_pose_of_its_own_frame() {
         let mut app = app_moving_the_player();
+        let context = app.world_mut().spawn_empty().id();
+        let (sender, mut out) = mpsc::channel(16);
+        app.world_mut().spawn(Transport {
+            transport_type: TransportType::Archipelago,
+            sender,
+            control: None,
+            context,
+        });
         let mut sent = 0;
         for frame in 1..=10 {
             app.update();
-            let tapped = std::mem::take(&mut app.world_mut().resource_mut::<SentFrames>().0);
-            for out in &tapped {
-                assert_eq!(out.movement.position_x, frame as f32, "frame {frame}");
+            let positions: Vec<rfc4::Position> = std::iter::from_fn(|| out.try_recv().ok())
+                .filter_map(|message| message.message.to_rfc4())
+                .filter_map(|bytes| rfc4::Packet::decode(bytes.as_slice()).ok())
+                .filter_map(|packet| match packet.message {
+                    Some(rfc4::packet::Message::Position(position)) => Some(position),
+                    _ => None,
+                })
+                .collect();
+            for position in &positions {
+                assert_eq!(position.position_x, frame as f32, "frame {frame}");
             }
-            sent += tapped.len();
+            sent += positions.len();
         }
         assert!(sent >= 9, "{sent} of 10 frames went out");
-    }
-
-    /// a frame that goes out is copied to the tap while the tap exists, as it went out
-    #[test]
-    fn a_sent_frame_reaches_the_tap_as_it_went_out() {
-        let mut app = App::new();
-        app.add_plugins(TimePlugin)
-            .init_resource::<Wallet>()
-            .init_resource::<SentFrames>()
-            .add_plugins(BroadcastPositionPlugin);
-        app.world_mut().spawn((
-            PrimaryUser::default(),
-            GlobalTransform::from_xyz(7.0, 0.0, -5.0),
-            AvatarDynamicState::default(),
-        ));
-        // the first frame always goes out
-        app.update();
-        let tapped = &app.world().resource::<SentFrames>().0;
-        assert_eq!(tapped.len(), 1, "{tapped:?}");
-        // the wire's coordinates: z points the other way
-        assert_eq!(
-            (tapped[0].movement.position_x, tapped[0].movement.position_z),
-            (7.0, 5.0)
-        );
-        assert!(tapped[0].scene_driven_animation.is_none());
     }
 
     /// Whether the sender sends at `time` a player `x` m east, moving east at `speed` m/s.

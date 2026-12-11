@@ -667,9 +667,6 @@ impl LocalAudioSource {
 #[derive(Event, Clone)]
 pub struct PlayerPositionEvent {
     pub player: Entity,
-    /// Local receive time (`time.elapsed_secs_f64()`, virtual). Playback times the state by
-    /// `receipt` and `Time<Real>` instead.
-    pub time: f64,
     /// The source clock for this update, in seconds: the Pulse server tick, or the sender's own
     /// clock on the LiveKit path. Remote avatar playback orders the states of one source by it and
     /// plays them on it.
@@ -854,7 +851,6 @@ fn apply_foreign_movement(
     m: &rfc4::Movement,
     entity: Entity,
     scene_id: SceneEntityId,
-    now: f64,
     timestamp: f64,
     teleport: bool,
     receipt: Option<PulseReceipt>,
@@ -864,7 +860,7 @@ fn apply_foreign_movement(
 ) {
     debug!("movement data: {m:?}");
     commands.entity(entity).try_insert(movement_sync(m));
-    let event = position_event(m, entity, now, timestamp, teleport, receipt);
+    let event = position_event(m, entity, timestamp, teleport, receipt);
     let dcl_transform = DclTransformAndParent {
         translation: event.translation,
         rotation: event.rotation,
@@ -898,11 +894,10 @@ pub fn movement_sync(m: &rfc4::Movement) -> (HeadSync, PointAtSync) {
 }
 
 /// The [`PlayerPositionEvent`] a foreign player's [`rfc4::Movement`] gives `foreign_dynamics`:
-/// `now` is the local receive time and `timestamp` the source clock, in seconds (see the event).
+/// `timestamp` is the source clock, in seconds (see the event).
 pub fn position_event(
     m: &rfc4::Movement,
     player: Entity,
-    now: f64,
     timestamp: f64,
     teleport: bool,
     receipt: Option<PulseReceipt>,
@@ -922,7 +917,6 @@ pub fn position_event(
         .unwrap_or(Vec3::ZERO);
     PlayerPositionEvent {
         player,
-        time: now,
         timestamp,
         translation: DclTranslation::from_bevy_translation(pos),
         rotation: DclQuat::from_bevy_quat(rot),
@@ -1184,7 +1178,6 @@ pub fn process_transport_updates(
                             &movement,
                             entity,
                             scene_id,
-                            time.elapsed_secs_f64(),
                             timestamp,
                             teleport,
                             receipt,

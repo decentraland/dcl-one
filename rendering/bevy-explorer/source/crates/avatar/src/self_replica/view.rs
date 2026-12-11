@@ -5,15 +5,15 @@
 
 use bevy::prelude::*;
 use common::structs::{
-    CameraOverride, CinematicSettings, PrimaryCamera, PrimaryUser, PLAYER_CAMERA_FOV,
+    CameraHold, CameraOverride, CinematicSettings, HidePlayerAvatar, PLAYER_CAMERA_FOV,
 };
 use serde_json::{json, Value};
-
-use super::SelfReplica;
 
 /// The camera held at a pose: an entity standing there, which a cinematic camera looks from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct HeldCamera {
+    /// The camera held.
+    pub(super) camera: Entity,
     pub(super) anchor: Entity,
     /// vertical, radians
     pub(super) fov: f32,
@@ -54,18 +54,18 @@ impl View {
 }
 
 /// Hold the camera where it is now, or let it go. A held camera stays at that pose over any scene's
-/// camera until it is let go; letting it go hands the camera back to the player, or to the scene
-/// whose camera it was, from the next frame.
+/// camera until it is let go ([`CameraHold`]); letting it go hands the camera back to the player,
+/// or to the scene whose camera it was.
 pub(super) fn freeze_camera(
     commands: &mut Commands,
     view: &mut View,
-    camera: Option<(&GlobalTransform, &Projection, Mut<PrimaryCamera>)>,
+    camera: Option<(Entity, &GlobalTransform, &Projection)>,
     on: bool,
 ) -> Result<(), String> {
     match (on, view.camera) {
         (true, Some(_)) | (false, None) => Ok(()),
         (true, None) => {
-            let Some((transform, projection, _)) = camera else {
+            let Some((camera, transform, projection)) = camera else {
                 return Err("there is no camera to hold".to_owned());
             };
             let fov = match projection {
@@ -78,42 +78,41 @@ pub(super) fn freeze_camera(
                     transform.compute_transform(),
                 ))
                 .id();
-            view.camera = Some(HeldCamera { anchor, fov });
+            let held = HeldCamera {
+                camera,
+                anchor,
+                fov,
+            };
+            commands
+                .entity(camera)
+                .try_insert(CameraHold(held.cinematic()));
+            view.camera = Some(held);
             Ok(())
         }
         (false, Some(held)) => {
+            commands.entity(held.camera).try_remove::<CameraHold>();
             commands.entity(held.anchor).try_despawn();
             view.camera = None;
-            // until the scenes write the override again, nobody's: the anchor is gone
-            if let Some((_, _, mut camera)) = camera {
-                if matches!(
-                    &camera.scene_override,
-                    Some(CameraOverride::Cinematic(cine)) if cine.origin == held.anchor
-                ) {
-                    camera.scene_override = None;
-                }
-            }
             Ok(())
         }
     }
 }
 
-/// Every frame, after the scenes set the camera and before it moves: the held camera over theirs,
-/// and the player's avatar hidden while asked, after the player's own visibility is set.
-pub(super) fn hold_view(
-    replica: Res<SelfReplica>,
-    mut cameras: Query<&mut PrimaryCamera>,
-    mut players: Query<&mut Visibility, With<PrimaryUser>>,
-) {
-    let view = &replica.view;
-    if let Some(held) = view.camera {
-        for mut camera in cameras.iter_mut() {
-            camera.scene_override = Some(held.cinematic());
-        }
+/// Stop drawing the player's avatar, or draw it again ([`HidePlayerAvatar`]).
+pub(super) fn hide_avatar(
+    commands: &mut Commands,
+    view: &mut View,
+    player: Option<Entity>,
+    on: bool,
+) -> Result<(), String> {
+    let Some(player) = player else {
+        return Err("there is no player to hide".to_owned());
+    };
+    if on {
+        commands.entity(player).try_insert(HidePlayerAvatar);
+    } else {
+        commands.entity(player).try_remove::<HidePlayerAvatar>();
     }
-    if view.hide_avatar {
-        for mut visibility in players.iter_mut() {
-            visibility.set_if_neq(Visibility::Hidden);
-        }
-    }
+    view.hide_avatar = on;
+    Ok(())
 }

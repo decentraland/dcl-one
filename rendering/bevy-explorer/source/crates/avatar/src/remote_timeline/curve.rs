@@ -75,6 +75,10 @@ pub(super) const CLOSING_SHARE: f64 = 0.7;
 const CLOSING_FLOOR: f64 = 5.0;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
+/// The longest a frame settles the offsets, seconds: a longer one (a hidden tab, a dragged window)
+/// settles this long, as its capped steps would otherwise run by the hundred thousand. What is left
+/// of an offset closes over the next frames.
+const SETTLE_MAX_SECS: f64 = 0.5;
 /// An offset below this is dropped, m.
 const OFFSET_NEGLIGIBLE: f64 = 1e-6;
 /// Fritsch–Carlson: a cubic segment is monotone when its end slopes, as multiples of the
@@ -1233,6 +1237,7 @@ impl PoseSampler {
     /// `path_velocity` that stands on the ground or not. Each of the position's offsets closes no
     /// faster than [`closing_cap`].
     fn settle(&mut self, points: &[Point], path_velocity: Vec3, grounded: bool, dt: f64) {
+        let dt = dt.min(SETTLE_MAX_SECS);
         let negligible = OFFSET_NEGLIGIBLE * OFFSET_NEGLIGIBLE;
         let cap = if self.across.offset.length_squared() < negligible
             && self.height.offset.length_squared() < negligible
@@ -1255,15 +1260,9 @@ impl PoseSampler {
         } else {
             rate
         };
-        // Steps of at most 1/CAPPED_STEPS_PER_SEC while the cap may hold, so that a frame of any
-        // length enters and leaves the capped run at nearly the same time.
-        let steps = if cap.is_finite() {
-            (dt * CAPPED_STEPS_PER_SEC).ceil().max(1.0)
-        } else {
-            1.0
-        };
-        let h = dt / steps;
-        for _ in 0..steps as u32 {
+        let steps = settle_steps(dt, cap.is_finite());
+        let h = dt / f64::from(steps);
+        for _ in 0..steps {
             let (across, height) = (self.across.offset, self.height.offset);
             self.across.settle(rate, cap, h);
             self.height.settle(height_rate, cap, h);
@@ -1283,6 +1282,19 @@ impl PoseSampler {
             }
         }
         self.heading.settle(OFFSET_RATE, f64::INFINITY, dt);
+    }
+}
+
+/// The steps a settle of `dt` seconds takes: while the cap may hold (`capped`), steps of at most
+/// 1/[`CAPPED_STEPS_PER_SEC`], so that a frame of any length enters and leaves the capped run at
+/// nearly the same time; one otherwise. `dt` past [`SETTLE_MAX_SECS`] counts as that.
+fn settle_steps(dt: f64, capped: bool) -> u32 {
+    if capped {
+        (dt.min(SETTLE_MAX_SECS) * CAPPED_STEPS_PER_SEC)
+            .ceil()
+            .max(1.0) as u32
+    } else {
+        1
     }
 }
 
@@ -2967,6 +2979,23 @@ mod tests {
         let mut spring = Settling::default();
         spring.correct(offset, velocity);
         spring
+    }
+
+    /// A frame of 300 s (a hidden tab) settles an offset as a frame of half a second does, in a
+    /// half second's capped steps rather than 144 000 of them; the rest closes over the next
+    /// frames.
+    #[test]
+    fn a_long_frame_settles_as_half_a_second() {
+        let settled = |dt: f64| {
+            let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+            sampler.correct(DVec3::X * 20.0, DVec3::ZERO, 0.0);
+            sampler.settle(&[], Vec3::ZERO, false, dt);
+            sampler.across.offset
+        };
+        assert_eq!(settled(300.0), settled(SETTLE_MAX_SECS));
+        // still closing at its cap
+        assert!(settled(300.0).x > 10.0, "{}", settled(300.0));
+        assert_eq!(settle_steps(300.0, true), 240);
     }
 
     #[test]

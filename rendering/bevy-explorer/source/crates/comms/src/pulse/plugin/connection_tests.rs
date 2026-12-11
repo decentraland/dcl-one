@@ -2537,6 +2537,41 @@ fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
     }
 }
 
+/// A teleport owed since the player left the grid goes, on re-entry, from where the player stands
+/// at the end of that frame, as the movement after it does: not from the frame before's pose.
+#[test]
+fn a_teleport_on_reentry_goes_from_this_frames_pose() {
+    let (mut app, mut driver) = app_sending_the_player();
+    let parcel = |x: f32| {
+        PulseParcelGrid::default()
+            .encode_to_parcel(Vec3::new(x, 0.0, 0.0))
+            .unwrap()
+            .0
+    };
+    assert_ne!(parcel(15.0), parcel(16.0));
+    // frames 1 to 15 put the player at x = 1 to 15
+    for _ in 1..16 {
+        app.update();
+    }
+    while driver.outbound.try_recv().is_ok() {}
+    app.world_mut().resource_mut::<PulseSession>().teleport_owed = true;
+    // frame 16 puts it at x = 16, in the next parcel
+    app.update();
+    let teleported: Vec<i32> = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+        .filter(|sent| sent.kind == FrameKind::Teleport)
+        .filter_map(|sent| {
+            match pulse::ClientMessage::decode(sent.bytes.as_slice())
+                .ok()?
+                .message?
+            {
+                pulse::client_message::Message::Teleport(teleport) => Some(teleport.parcel_index),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(teleported, [parcel(16.0)]);
+}
+
 /// A teleport made in `Update`, even after the drain there, goes to the server in its own frame and
 /// ahead of that frame's movement, which already stands at the new position: peers snap to it
 /// rather than glide.

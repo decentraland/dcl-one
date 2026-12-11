@@ -88,7 +88,7 @@ mod tests {
     use common::structs::ForeignAvatar;
     use comms::{
         global_crdt::{position_event, PlayerPositionEvent, PlayerSceneAnimEvent},
-        pulse::{plugin::SendSilenceProbes, PulseReceipt, PulseSampleKind},
+        pulse::{PulseReceipt, PulseSampleKind},
     };
     use dcl_component::proto_components::kernel::comms::rfc4;
 
@@ -154,7 +154,7 @@ mod tests {
         };
         (
             received,
-            position_event(&movement, avatar, 0.0, s, false, receipt),
+            position_event(&movement, avatar, s, false, receipt),
         )
     }
 
@@ -296,40 +296,5 @@ mod tests {
             [Address::repeat_byte(1), Address::repeat_byte(2)],
             "{probes:?}"
         );
-    }
-
-    /// Stands in for the system that sends the probes.
-    fn send_silence_probes() {}
-
-    /// The playback raises its probes before comms sends them, whichever is added first: a probe
-    /// goes in the frame it is raised, never after a state that ended its silence.
-    #[test]
-    fn the_probes_are_raised_before_they_are_sent() {
-        for send_first in [true, false] {
-            let mut app = App::new();
-            app.add_plugins(MinimalPlugins)
-                .add_event::<PlayerPositionEvent>()
-                .add_event::<PlayerSceneAnimEvent>();
-            if send_first {
-                app.add_systems(Update, send_silence_probes.in_set(SendSilenceProbes));
-            }
-            add_playback_systems(&mut app);
-            if !send_first {
-                app.add_systems(Update, send_silence_probes.in_set(SendSilenceProbes));
-            }
-            let order: Vec<String> = app.world_mut().schedule_scope(Update, |world, schedule| {
-                schedule.initialize(world).unwrap();
-                schedule
-                    .systems()
-                    .unwrap()
-                    .map(|(_, system)| system.name().to_string())
-                    .collect()
-            });
-            let at = |name: &str| order.iter().position(|system| system.ends_with(name));
-            assert!(
-                at("probe_silent_avatars").unwrap() < at("send_silence_probes").unwrap(),
-                "{order:?}"
-            );
-        }
     }
 }

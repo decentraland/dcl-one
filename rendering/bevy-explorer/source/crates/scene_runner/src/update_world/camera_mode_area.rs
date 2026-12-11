@@ -11,8 +11,8 @@ use common::{
     dynamics::{PLAYER_COLLIDER_HEIGHT, PLAYER_COLLIDER_RADIUS},
     sets::SceneSets,
     structs::{
-        CameraOverride, CameraZoomLevel, CinematicSettings, PermissionState, PermissionType,
-        PrimaryCamera, PrimaryUser, PLAYER_CAMERA_FOV,
+        CameraHold, CameraOverride, CameraZoomLevel, CinematicSettings, PermissionState,
+        PermissionType, PrimaryCamera, PrimaryUser, PLAYER_CAMERA_FOV,
     },
 };
 use dcl_component::{
@@ -98,13 +98,19 @@ pub fn update_camera_mode_area(
     contexts: Query<&RendererSceneContext>,
     mut current_areas: Local<Vec<Entity>>,
     mut current_permissions: Local<HashMap<Entity, PermissionState>>,
-    mut camera: Query<&mut PrimaryCamera>,
+    mut camera: Query<(&mut PrimaryCamera, Option<&CameraHold>)>,
     mut perms: Permission<Entity>,
     mut toaster: Toaster,
 ) {
-    let Ok(mut camera) = camera.single_mut() else {
+    let Ok((mut camera, hold)) = camera.single_mut() else {
         return;
     };
+    // a debug tool's hold has the view over every scene's camera
+    if let Some(hold) = hold {
+        camera.scene_override = Some(hold.0.clone());
+        camera.scene_override_owner = None;
+        return;
+    }
 
     let (scenes, player_position) = player
         .single()
