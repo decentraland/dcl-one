@@ -6,9 +6,10 @@ import { Button } from '../../Button';
 import { Accordion, CheckboxField, RangeField, TextField } from '../../ui';
 import type { SculptKind } from '../../../lib/tools/terrain/session';
 import { MAX_STAMP_HEIGHT } from '../../../lib/tools/terrain/session';
+import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
 import type { StampMode } from '../../../lib/tools/terrain/stamps';
-import { AxisBlock, MasksBlock, useFilePicker } from './advanced';
-import { BrushBlock, Segmented, numberOf } from './controls';
+import { MasksBlock, useFilePicker } from './advanced';
+import { BrushBlock, CommitRange, Segmented, numberOf } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
@@ -20,7 +21,41 @@ const SCULPT: { value: SculptKind; label: string; hint: string }[] = [
   { value: 'flatten', label: 'Flatten', hint: 'Level to one height (4). Alt+click picks it.' },
   { value: 'ramp', label: 'Ramp', hint: 'Click a start, then an end (5). Esc cancels.' },
   { value: 'stamp', label: 'Stamp', hint: 'Press a shape into the ground (6). Drag to repeat.' },
+  { value: 'holes', label: 'Holes', hint: 'Cut through the ground (7). Shift fills.' },
 ];
+
+/** The hole brush's floor and the walls around holes. */
+const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+  <>
+    <p className={styles.hint}>
+      Drag to cut holes through the ground and its collider · Shift fills them. Use holes for cave
+      mouths and tunnels you build with models.
+    </p>
+    <CheckboxField
+      label="Dark floor under new holes"
+      checked={state.brush.holeFloor}
+      onChange={e => void perform({ type: 'setBrush', brush: { holeFloor: e.target.checked } })}
+    />
+    <p className={styles.hint}>
+      Turn it off to see into a cave you place below the hole. Cutting over a hole again changes its
+      floor.
+    </p>
+    <Accordion label="Hole walls">
+      <div className={styles.layerEditor}>
+        <CommitRange
+          label="Wall depth (m)"
+          min={0}
+          max={MAX_HOLE_WALL}
+          step={0.5}
+          value={state.holeWall}
+          disabled={busy}
+          onCommit={holeWall => void perform({ type: 'setLook', patch: { holeWall } })}
+        />
+        <p className={styles.hint}>Walls hang below a hole's rim, so its edge isn't paper thin.</p>
+      </div>
+    </Accordion>
+  </>
+);
 
 const STAMP_MODES: { value: StampMode; label: string; hint: string }[] = [
   { value: 'raise', label: 'Raise', hint: 'Adds the shape. Shift lowers.' },
@@ -144,8 +179,8 @@ export const SculptTab: React.FC<Props & { busy: boolean }> = ({ state, perform,
         <BrushBlock
           state={state}
           perform={perform}
-          strength={kind !== 'ramp' && kind !== 'stamp'}
-          falloff={kind !== 'ramp' && kind !== 'stamp'}
+          strength={kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes'}
+          falloff={kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes'}
           sizeLabel={kind === 'ramp' ? 'Half width (m)' : 'Size (m)'}
         />
         {kind === 'flatten' && (
@@ -196,15 +231,13 @@ export const SculptTab: React.FC<Props & { busy: boolean }> = ({ state, perform,
               : 'Click where the ramp starts.'}
           </p>
         )}
-        <Accordion label="Stroke axis">
-          <div className={styles.layerEditor}>
-            <AxisBlock
-              state={state}
-              perform={perform}
-            />
-            <p className={styles.hint}>X and Z switch it from the keyboard.</p>
-          </div>
-        </Accordion>
+        {kind === 'holes' && (
+          <HolesBlock
+            state={state}
+            perform={perform}
+            busy={busy}
+          />
+        )}
         <MasksBlock
           state={state}
           perform={perform}
@@ -212,7 +245,12 @@ export const SculptTab: React.FC<Props & { busy: boolean }> = ({ state, perform,
         />
       </section>
       <section className={styles.section}>
-        <span className={styles.label}>Fill</span>
+        <span
+          className={styles.label}
+          title="Sets the ground of the whole scene to one height, wiping out hills and hollows"
+        >
+          Level the whole scene
+        </span>
         <div className={styles.row}>
           <RangeField
             label="Height (m)"
@@ -228,10 +266,13 @@ export const SculptTab: React.FC<Props & { busy: boolean }> = ({ state, perform,
             disabled={busy}
             onClick={() => void perform({ type: 'fill', height: fill })}
           >
-            Fill
+            Level all
           </Button>
         </div>
-        <p className={styles.hint}>Sets all the ground to one height (scene edges still meet 0).</p>
+        <p className={styles.hint}>
+          Flattens all the ground to this height in one step (one undo). The scene's edges still
+          meet 0 m when the edge lock is on.
+        </p>
       </section>
     </>
   );

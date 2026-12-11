@@ -1,4 +1,6 @@
+import type { Coords } from './field';
 import type { TerrainField } from './field';
+import { CELL_HAND, CELL_LOCK, parcelKey } from './field';
 import { fbm } from './noise';
 
 /** Rolling ground from noise: `height` metres from its lowest to its highest point. */
@@ -122,11 +124,20 @@ export function greyAt(image: GreyImage, u: number, v: number): number {
   );
 }
 
-function fromImage(field: TerrainField, { image, low, high, fit, smooth }: HeightmapRecipe) {
-  const heights = new Float32Array(field.heights.length);
-  const spanX = field.xOf(field.columns - 1) - field.xOf(0);
-  const spanZ = field.zOf(field.rows - 1) - field.zOf(0);
-  // Crop: the image covers the scene's longer side at its own aspect, centred.
+/**
+ * The image's grey at a scene position, the image laid over the whole grid: stretched to
+ * it, or cropped (the image covers the scene's longer side at its own aspect, centred).
+ * The image's top is the scene's north edge.
+ */
+export function imageOverField(
+  field: TerrainField,
+  image: GreyImage,
+  fit: 'stretch' | 'crop',
+): (x: number, z: number) => number {
+  const x0 = field.xOf(0);
+  const z0 = field.zOf(0);
+  const spanX = field.xOf(field.columns - 1) - x0;
+  const spanZ = field.zOf(field.rows - 1) - z0;
   let scaleU = 1;
   let scaleV = 1;
   if (fit === 'crop') {
@@ -135,15 +146,50 @@ function fromImage(field: TerrainField, { image, low, high, fit, smooth }: Heigh
     if (imageAspect > sceneAspect) scaleU = sceneAspect / imageAspect;
     else scaleV = imageAspect / sceneAspect;
   }
+  return (x, z) =>
+    greyAt(image, 0.5 + ((x - x0) / spanX - 0.5) * scaleU, 0.5 + (0.5 - (z - z0) / spanZ) * scaleV);
+}
+
+function fromImage(field: TerrainField, { image, low, high, fit, smooth }: HeightmapRecipe) {
+  const heights = new Float32Array(field.heights.length);
+  const grey = imageOverField(field, image, fit);
   for (let row = 0; row < field.rows; row++) {
     for (let col = 0; col < field.columns; col++) {
-      const u = 0.5 + ((field.xOf(col) - field.xOf(0)) / spanX - 0.5) * scaleU;
-      // The image's top is the scene's north edge.
-      const v = 0.5 + (0.5 - (field.zOf(row) - field.zOf(0)) / spanZ) * scaleV;
-      heights[field.index(col, row)] = low + greyAt(image, u, v) * (high - low);
+      heights[field.index(col, row)] = low + grey(field.xOf(col), field.zOf(row)) * (high - low);
     }
   }
   return blur(field, heights, Math.round(Math.min(3, Math.max(0, smooth))));
+}
+
+/**
+ * Paint a layer where an image is light: each cell whose grey (laid over the scene as a
+ * heightmap is) reaches `threshold` takes the layer, as hand paint; darker cells keep
+ * what they had. Locked cells are left alone. Returns the parcels it changed.
+ */
+export function paintFromImage(
+  field: TerrainField,
+  layer: number,
+  { image, fit, threshold }: { image: GreyImage; fit: 'stretch' | 'crop'; threshold: number },
+): Coords[] {
+  const grey = imageOverField(field, image, fit);
+  const changed = new Map<string, Coords>();
+  for (let row = 0; row < field.cellRows; row++) {
+    for (let col = 0; col < field.cellColumns; col++) {
+      if (!field.ownsCell(col, row)) continue;
+      const i = field.cellIndex(col, row);
+      if (field.flags[i] & CELL_LOCK) continue;
+      const x = field.xOf(col) + field.cellSize / 2;
+      const z = field.zOf(row) + field.cellSize / 2;
+      if (grey(x, z) < threshold) continue;
+      const flags = field.flags[i] | CELL_HAND;
+      if (field.paint[i] === layer && field.flags[i] === flags) continue;
+      field.paint[i] = layer;
+      field.flags[i] = flags;
+      const parcel = field.parcelOfCell(col, row);
+      changed.set(parcelKey(parcel), parcel);
+    }
+  }
+  return [...changed.values()];
 }
 
 function blur(field: TerrainField, heights: Float32Array, passes: number): Float32Array {

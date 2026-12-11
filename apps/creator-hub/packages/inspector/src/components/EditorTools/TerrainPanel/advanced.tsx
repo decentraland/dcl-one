@@ -41,11 +41,18 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
   const mask = state.masks[tab];
   const set = (patch: Partial<typeof mask>) => void perform({ type: 'setMask', tab, mask: patch });
   return (
-    <Accordion label="Masks">
+    <Accordion label="Limit the brush">
       <div className={styles.layerEditor}>
-        <div className={styles.pair}>
+        <p className={styles.hint}>
+          Keep the brush off some ground: only on slopes in a range
+          {tab === 'scatter' ? ', only on some layers' : ''}, and never on the locked area.
+        </p>
+        <div
+          className={styles.pair}
+          title="The brush only works where the ground is this steep: 0° is flat, 90° a wall"
+        >
           <CommitRange
-            label="Only from (°)"
+            label="Slopes from (°)"
             min={0}
             max={90}
             step={1}
@@ -89,35 +96,18 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
           </div>
         )}
         <CheckboxField
-          label="Paint the locked area (L)"
+          label="Draw a locked area (L)"
           checked={state.brush.lockPaint}
           onChange={e => void perform({ type: 'setBrush', brush: { lockPaint: e.target.checked } })}
         />
         <p className={styles.hint}>
-          While on, the brush locks ground (outlined in red) and Shift unlocks it. No brush changes
-          locked ground.
+          While on, the brush marks ground as locked (outlined in red) and Shift unlocks it. No
+          brush changes locked ground.
         </p>
       </div>
     </Accordion>
   );
 };
-
-/** Free, X or Z: keep strokes on a line through where they start. */
-export const AxisBlock: React.FC<Props> = ({ state, perform }) => (
-  <>
-    <span className={styles.label}>Stroke axis</span>
-    <Segmented
-      label="Stroke axis"
-      value={state.brush.axis}
-      options={[
-        { value: 'free', label: 'Free' },
-        { value: 'x', label: 'X', hint: 'East–west line through the stroke start (X)' },
-        { value: 'z', label: 'Z', hint: 'North–south line through the stroke start (Z)' },
-      ]}
-      onChange={axis => void perform({ type: 'setBrush', brush: { axis } })}
-    />
-  </>
-);
 
 /** The panel header's view menu: contour lines, slope colours and the readout. */
 export const ViewMenu: React.FC<Props> = ({ state, perform }) => {
@@ -208,6 +198,9 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
   const rule = layer.rule;
   const setLayer = (patch: LayerPatch) => void perform({ type: 'setLayer', index, patch });
   const cover = layer.cover;
+  const coverKind = !cover
+    ? 'none'
+    : (COVER_PRESETS.find(preset => preset.texture === layer.texture)?.id ?? 'custom');
   return (
     <>
       <Accordion label="Automatic">
@@ -304,14 +297,35 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
       </Accordion>
       <Accordion label="Cover">
         <div className={styles.layerEditor}>
-          <CheckboxField
-            label="Lies on the ground (snow, sand)"
-            checked={!!cover}
+          <Segmented
+            label="Cover"
+            value={coverKind}
             disabled={busy}
-            onChange={e =>
-              setLayer({ cover: e.target.checked ? { depth: 0.1, maxSlope: 35 } : null })
-            }
+            options={[
+              { value: 'none', label: 'None', hint: 'The layer only colours the ground' },
+              ...COVER_PRESETS.map(preset => ({
+                value: preset.id,
+                label: preset.name,
+                hint: `Turns this layer into ${preset.name.toLowerCase()} lying on the ground`,
+              })),
+              ...(coverKind === 'custom'
+                ? [{ value: 'custom', label: 'Own texture', hint: 'A cover with its own texture' }]
+                : []),
+            ]}
+            onChange={kind => {
+              if (kind !== 'custom') {
+                void perform({
+                  type: 'setLayerCover',
+                  index,
+                  preset: kind === 'none' ? null : kind,
+                });
+              }
+            }}
           />
+          <p className={styles.hint}>
+            A cover lies on the ground and raises it a little, like snow or sand. None takes it
+            away; the layer keeps its paint.
+          </p>
           {cover && (
             <>
               <CommitRange
@@ -334,19 +348,6 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
               />
             </>
           )}
-          <div className={styles.buttons}>
-            {COVER_PRESETS.map(preset => (
-              <Button
-                key={preset.id}
-                variant="secondary"
-                size="sm"
-                disabled={busy || state.layers.length >= state.maxLayers}
-                onClick={() => void perform({ type: 'addCoverLayer', preset: preset.id })}
-              >
-                Add {preset.name.toLowerCase()} layer
-              </Button>
-            ))}
-          </div>
         </div>
       </Accordion>
     </>

@@ -84,6 +84,11 @@ export type GrassSettings = {
   budget: number;
   /** Linear RGB of the blades. */
   color: [number, number, number];
+  /**
+   * Linear RGB of the blades on one layer, by layer id, in place of `color`: grass on
+   * different layers keeps its own colour.
+   */
+  layerColors?: Record<string, [number, number, number]>;
   /** Grow none under the water bodies. */
   avoidWater: boolean;
 };
@@ -755,8 +760,22 @@ function decodeGrass(raw: unknown, layers: PaintLayer[]): GrassSettings {
     height: finite(g.height, DEFAULT_GRASS.height, 0.1, 2),
     budget: Math.round(finite(g.budget, DEFAULT_GRASS.budget, 0, MAX_GRASS_BUDGET)),
     color: rgb(g.color) ?? DEFAULT_GRASS.color,
+    ...decodeLayerColors(g.layerColors, layers),
     avoidWater: g.avoidWater !== false,
   };
+}
+
+function decodeLayerColors(
+  raw: unknown,
+  layers: PaintLayer[],
+): { layerColors?: Record<string, [number, number, number]> } {
+  if (!raw || typeof raw !== 'object') return {};
+  const colors: Record<string, [number, number, number]> = {};
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    const color = rgb(value);
+    if (color && layers.some(l => l.id === id)) colors[id] = color;
+  }
+  return Object.keys(colors).length ? { layerColors: colors } : {};
 }
 
 const STAMP_PATH = /^assets\/terrain\/src\/stamps\/[a-z0-9][a-z0-9_-]*\.(png|jpg)$/;

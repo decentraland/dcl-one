@@ -10,6 +10,7 @@ import {
   dropModel,
   dropOutside,
   eraseCopies,
+  fitsInScene,
   placeScatter,
   placementInScene,
   randomSource,
@@ -348,5 +349,12 @@ describe('scatter', () => {
         path === 'assets/a.gltf' ? gltf : path === 'assets/a.bin' ? bin : null,
       ),
     ).rejects.toThrow('still');
+  });
+
+  it('tells a model too wide for a one-parcel scene from one that fits', () => {
+    const field = new TerrainField(one, undefined, LEGACY_CELL_SIZE);
+    expect(fitsInScene(field, 8, 8, 6)).toBe(true);
+    expect(fitsInScene(field, 8, 8, 15.6)).toBe(false);
+    expect(fitsInScene(field, 2, 8, 6)).toBe(false);
   });
 });

@@ -130,6 +130,24 @@ export const BrushBlock: React.FC<
         onChange={kind => void perform({ type: 'setBrush', brush: { falloff: kind } })}
       />
     )}
+    <div className={styles.rowBetween}>
+      <span
+        className={styles.label}
+        title="Keep each stroke on a straight line through where it starts. X and Z switch it from the keyboard."
+      >
+        Stroke line
+      </span>
+      <Segmented
+        label="Stroke line"
+        value={state.brush.axis}
+        options={[
+          { value: 'free', label: 'Free', hint: 'Strokes follow the pointer' },
+          { value: 'x', label: 'X', hint: 'Keep strokes on an east–west line (X)' },
+          { value: 'z', label: 'Z', hint: 'Keep strokes on a north–south line (Z)' },
+        ]}
+        onChange={axis => void perform({ type: 'setBrush', brush: { axis } })}
+      />
+    </div>
   </>
 );
 

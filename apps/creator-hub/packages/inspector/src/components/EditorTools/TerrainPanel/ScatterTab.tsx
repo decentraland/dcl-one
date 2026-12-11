@@ -289,6 +289,43 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
               })
             }
           />
+          {state.layers
+            .filter(layer => grass.layers.includes(layer.id))
+            .map(layer => {
+              const own = grass.layerColors?.[layer.id];
+              const setOwn = (color: [number, number, number] | null) => {
+                const next = { ...grass.layerColors };
+                if (color) next[layer.id] = color;
+                else delete next[layer.id];
+                void perform({ type: 'setGrass', patch: { layerColors: next } });
+              };
+              return (
+                <div
+                  key={layer.id}
+                  className={styles.layerEditor}
+                >
+                  <CheckboxField
+                    label={`Own colour on ${layer.name}`}
+                    checked={!!own}
+                    disabled={busy}
+                    title="Grass on this layer keeps its own colour; the Colour above no longer changes it"
+                    onChange={e => setOwn(e.target.checked ? grass.color : null)}
+                  />
+                  {own && (
+                    <ColorPicker
+                      label={`Grass on ${layer.name}`}
+                      value={hexOfLinear(own)}
+                      disabled={busy}
+                      onChange={e => setOwn(linearOfHex(String(e.target.value)))}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          <p className={styles.hint}>
+            Colour is for all grass; give a layer its own colour to keep, say, dry grass on Dirt and
+            green grass on Grass.
+          </p>
           <CommitRange
             label="Triangles per parcel"
             min={0}

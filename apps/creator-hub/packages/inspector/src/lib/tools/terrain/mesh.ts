@@ -81,6 +81,13 @@ const TINT_STEP = 6;
 const VARIATION_SPAN = 4;
 /** A face steeper than this (its normal's y below it) takes its texture from the side. */
 const SIDE_PROJECTION_Y = 0.6;
+/**
+ * Half the span, in metres, of ground whose slope decides a face's projection: bumps smaller
+ * than this keep the texture from above, so it doesn't flip face by face on rough ground.
+ */
+const PROJECTION_SLOPE_SPAN = 1.5;
+/** A face this close to vertical (a hole wall, a sheer step) always takes its texture from the side. */
+const WALL_FACE_Y = 0.2;
 /** Walls around holes are a little darker than the ground above them. */
 const WALL_SHADE = 0.8;
 /**
@@ -175,7 +182,7 @@ export function buildChunkGeometry(
     ({ mesh: ground, parts } = withHoleBacking(field, parcel, ground, parts, groundOutline, wall));
   }
   if (options.projection) {
-    ({ mesh: ground, parts } = projectFaces(ground, parts, chunkOrigin(field, parcel)));
+    ({ mesh: ground, parts } = projectFaces(field, ground, parts, chunkOrigin(field, parcel)));
   }
   if (options.breakUp) {
     ({ mesh: ground, parts } = breakUpRepeats(ground, parts, chunkOrigin(field, parcel)));
@@ -1344,12 +1351,25 @@ export function cliffUv(along: number, y: number, axis: number): [number, number
  * project differently is split; the seam falls on a steep edge.
  */
 function projectFaces(
+  field: TerrainField,
   mesh: ChunkMesh,
   parts: ChunkPart[],
   origin: { x: number; z: number },
 ): { mesh: ChunkMesh; parts: ChunkPart[] } {
   if (!mesh.uvs) return { mesh, parts };
   const { positions } = mesh;
+  const [minX, maxX] = [field.xOf(0), field.xOf(field.columns - 1)];
+  const [minZ, maxZ] = [field.zOf(0), field.zOf(field.rows - 1)];
+  const heightAt = (x: number, z: number) =>
+    field.sample(Math.min(maxX, Math.max(minX, x)), Math.min(maxZ, Math.max(minZ, z)));
+  /** The ground's normal around a scene point, over PROJECTION_SLOPE_SPAN each way. */
+  const groundNormal = (x: number, z: number) => {
+    const s = PROJECTION_SLOPE_SPAN;
+    const nx = -(heightAt(x + s, z) - heightAt(x - s, z)) / (2 * s);
+    const nz = -(heightAt(x, z + s) - heightAt(x, z - s)) / (2 * s);
+    const length = Math.hypot(nx, 1, nz);
+    return [nx / length, 1 / length, nz / length];
+  };
   const axisOf = (a: number, b: number, c: number) => {
     const ab = [0, 1, 2].map(k => positions[b * 3 + k] - positions[a * 3 + k]);
     const ac = [0, 1, 2].map(k => positions[c * 3 + k] - positions[a * 3 + k]);
@@ -1359,8 +1379,17 @@ function projectFaces(
       ab[0] * ac[1] - ab[1] * ac[0],
     ];
     const length = Math.hypot(n[0], n[1], n[2]) || 1;
+    if (Math.abs(n[1]) / length < WALL_FACE_Y) return Math.abs(n[0]) >= Math.abs(n[2]) ? 1 : 2;
     if (Math.abs(n[1]) / length >= SIDE_PROJECTION_Y) return 0;
-    return Math.abs(n[0]) >= Math.abs(n[2]) ? 1 : 2;
+    let x = origin.x;
+    let z = origin.z;
+    for (const v of [a, b, c]) {
+      x += positions[v * 3] / 3;
+      z += positions[v * 3 + 2] / 3;
+    }
+    const ground = groundNormal(x, z);
+    if (ground[1] >= SIDE_PROJECTION_Y) return 0;
+    return Math.abs(ground[0]) >= Math.abs(ground[2]) ? 1 : 2;
   };
   const kept = new Map<string, number>();
   const order: Array<{ v: number; axis: number }> = [];

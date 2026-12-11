@@ -63,7 +63,7 @@ class TerrainPageObject {
     await slider.focus();
     await page.keyboard.press('Home');
     for (let i = 0; i < steps; i++) await page.keyboard.press('ArrowRight');
-    await page.getByRole('button', { name: 'Fill', exact: true }).click();
+    await page.getByRole('button', { name: 'Level all', exact: true }).click();
     await this.waitUntilSaved();
   }
 
@@ -84,14 +84,11 @@ class TerrainPageObject {
       .evaluateAll(radios => radios.map(r => r.textContent?.trim() ?? ''));
   }
 
-  /** Add a snow or sand layer from the layer editor's Cover section and wait until it is saved. */
+  /** Add a snow or sand cover layer from the Add layer picker and wait until it is saved. */
   async addCoverLayer(name: 'Snow' | 'Sand') {
     await this.tab('Paint');
-    await page.getByRole('radio', { name: 'Grass', exact: true }).click();
-    const add = page.getByRole('button', { name: `Add ${name.toLowerCase()} layer` });
-    // The section remembers whether it is open, so open it only when it is closed.
-    if (!(await add.isVisible())) await page.getByText('Cover', { exact: true }).click();
-    await add.click();
+    await page.getByRole('button', { name: 'Add a layer' }).click();
+    await page.getByRole('button', { name: `${name} cover`, exact: true }).click();
     await this.waitUntilSaved();
   }
 

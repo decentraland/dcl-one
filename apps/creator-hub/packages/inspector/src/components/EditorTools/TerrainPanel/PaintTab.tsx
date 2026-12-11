@@ -2,11 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { TbPlus, TbX } from 'react-icons/tb';
 
 import { Button } from '../../Button';
-import { Accordion, CheckboxField, Dropdown, TextField } from '../../ui';
+import { Accordion, Dropdown, RangeField, TextField } from '../../ui';
+import type { GreyImage } from '../../../lib/tools/terrain/generate';
+import { readHeightmap } from '../../../lib/tools/terrain/heightmap';
 import type { LayerTexture, PaintMode } from '../../../lib/tools/terrain/session';
 import { AUTO_LAYER } from '../../../lib/tools/terrain/session';
-import { BUILTIN_TEXTURES } from '../../../lib/tools/terrain/layers';
-import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
+import { BUILTIN_TEXTURES, COVER_PRESETS } from '../../../lib/tools/terrain/layers';
 import { LayerSettings, MasksBlock, TintField } from './advanced';
 import { BrushBlock, CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
@@ -97,7 +98,7 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
         ref={fileInput}
         className={styles.fileInput}
         type="file"
-        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
         aria-label="Import a layer texture"
         onChange={e => {
           void importFile(e.target.files?.[0]);
@@ -105,9 +106,16 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
         }}
       />
       <p className={styles.hint}>
-        Textures are PNG or JPEG, each side a power of two up to 1024 pixels. They repeat every 4 m.
-        A soft edge wanders into the neighbouring layers; 0 follows the grid.
+        Any PNG, JPEG or WebP image: one that isn't a power of two on each side, or is over 1024
+        pixels, is resized to fit. Textures repeat every 4 m. A soft edge wanders into the
+        neighbouring layers; 0 follows the grid.
       </p>
+      <PaintFromImage
+        state={state}
+        perform={perform}
+        busy={busy}
+        index={index}
+      />
       <LayerSettings
         state={state}
         perform={perform}
@@ -118,10 +126,106 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
   );
 };
 
+/**
+ * Paint the chosen layer from a greyscale image: white covers, black leaves the ground as
+ * it is, laid over the scene as a heightmap is.
+ */
+const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
+  state,
+  perform,
+  busy,
+  index,
+}) => {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [image, setImage] = useState<{ grey: GreyImage; name: string } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [fit, setFit] = useState<'stretch' | 'crop'>('stretch');
+  const [threshold, setThreshold] = useState(0.5);
+  const layer = state.layers[index];
+  const open = async (file: File | undefined) => {
+    if (!file) return;
+    setProblem(null);
+    try {
+      const grey = await readHeightmap(new Uint8Array(await file.arrayBuffer()), file.name);
+      setImage({ grey, name: file.name });
+    } catch (e) {
+      setImage(null);
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+  if (!layer) return null;
+  return (
+    <Accordion label="Paint from image…">
+      <div className={styles.layerEditor}>
+        <div className={styles.row}>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => fileInput.current?.click()}
+          >
+            {image ? 'Choose another…' : 'Choose an image…'}
+          </Button>
+          {image && <span className={styles.hint}>{image.name}</span>}
+        </div>
+        <input
+          ref={fileInput}
+          className={styles.fileInput}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+          aria-label="Image to paint the layer from"
+          onChange={e => {
+            void open(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+        {problem && <p className={styles.error}>{problem}</p>}
+        <Segmented
+          label="Fit"
+          value={fit}
+          options={[
+            { value: 'stretch', label: 'Stretch', hint: 'The whole image covers the scene' },
+            { value: 'crop', label: 'Crop', hint: 'Keeps the image’s shape, centred' },
+          ]}
+          onChange={value => setFit(value as 'stretch' | 'crop')}
+        />
+        <RangeField
+          label="Paint where lighter than (%)"
+          min={5}
+          max={95}
+          step={5}
+          value={Math.round(threshold * 100)}
+          onChange={e => setThreshold(Number((e.target as HTMLInputElement).value) / 100)}
+        />
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={busy || !image}
+          onClick={() =>
+            image &&
+            void perform({
+              type: 'paintLayerFromImage',
+              index,
+              image: image.grey,
+              fit,
+              threshold,
+            })
+          }
+        >
+          Paint {layer.name}
+        </Button>
+        <p className={styles.hint}>
+          A greyscale image, top edge north, laid over the scene like a heightmap: white ground
+          takes {layer.name}, black keeps what it has. Locked ground stays as it is. One undo step.
+        </p>
+      </div>
+    </Accordion>
+  );
+};
+
 const PAINT_MODES: { value: PaintMode; label: string; hint: string }[] = [
   { value: 'texture', label: 'Texture', hint: 'Paint a layer' },
   { value: 'tint', label: 'Tint', hint: 'Colour the ground; Shift removes the tint' },
-  { value: 'holes', label: 'Holes', hint: 'Cut through the ground; Shift fills' },
 ];
 
 /** The tint brush, and the colour variation over the whole terrain. */
@@ -172,45 +276,6 @@ const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
   </>
 );
 
-/** The hole brush and the walls around holes. */
-const HolesMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
-  <>
-    <BrushBlock
-      state={state}
-      perform={perform}
-      strength={false}
-      falloff={false}
-    />
-    <p className={styles.hint}>
-      Drag to cut holes through the ground and its collider · Shift fills them. Use holes for cave
-      mouths and tunnels you build with models.
-    </p>
-    <CheckboxField
-      label="Dark floor under new holes"
-      checked={state.brush.holeFloor}
-      onChange={e => void perform({ type: 'setBrush', brush: { holeFloor: e.target.checked } })}
-    />
-    <p className={styles.hint}>
-      Turn it off to see into a cave you place below the hole. Cutting over a hole again changes its
-      floor.
-    </p>
-    <Accordion label="Hole walls">
-      <div className={styles.layerEditor}>
-        <CommitRange
-          label="Wall depth (m)"
-          min={0}
-          max={MAX_HOLE_WALL}
-          step={0.5}
-          value={state.holeWall}
-          disabled={busy}
-          onCommit={holeWall => void perform({ type: 'setLook', patch: { holeWall } })}
-        />
-        <p className={styles.hint}>Walls hang below a hole's rim, so its edge isn't paper thin.</p>
-      </div>
-    </Accordion>
-  </>
-);
-
 /** Asks which texture a new layer starts with, then adds it as one undo step. */
 const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> = ({
   state,
@@ -253,6 +318,24 @@ const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> = ({
           </button>
         ))}
       </div>
+      <span className={styles.label}>Or a cover that lies on the ground</span>
+      <div className={styles.buttons}>
+        {COVER_PRESETS.map(preset => (
+          <Button
+            key={preset.id}
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            title={`A ${preset.name.toLowerCase()} layer that raises the ground a little and settles where ${preset.name.toLowerCase()} would`}
+            onClick={() => {
+              onDone();
+              void perform({ type: 'addCoverLayer', preset: preset.id });
+            }}
+          >
+            {preset.name} cover
+          </Button>
+        ))}
+      </div>
       <Dropdown
         label="Texture from the scene"
         placeholder={state.sceneImages.length ? 'Choose an image' : 'No images in the scene'}
@@ -283,14 +366,17 @@ const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> = ({
         ref={fileInput}
         className={styles.fileInput}
         type="file"
-        accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
         aria-label="Import a texture for the new layer"
         onChange={e => {
           void importFile(e.target.files?.[0]);
           e.target.value = '';
         }}
       />
-      <p className={styles.hint}>PNG or JPEG, each side a power of two up to 1024 pixels.</p>
+      <p className={styles.hint}>
+        Any PNG, JPEG or WebP image; it is resized to a power of two on each side, at most 1024
+        pixels, if it needs to be.
+      </p>
     </div>
   );
 };
@@ -404,13 +490,6 @@ export const PaintTab: React.FC<Props & { busy: boolean }> = ({ state, perform, 
     />
     {state.brush.paintMode === 'tint' && (
       <TintMode
-        state={state}
-        perform={perform}
-        busy={busy}
-      />
-    )}
-    {state.brush.paintMode === 'holes' && (
-      <HolesMode
         state={state}
         perform={perform}
         busy={busy}

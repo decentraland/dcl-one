@@ -23,10 +23,22 @@ import {
   sourcePath,
 } from './codec';
 import { TerrainField } from './field';
+import { WATER_DEPTH_COLOURS } from './water';
 import { writeGlb } from './glb';
 import type { Preset } from './generate';
 import { parcelsUsingLayer } from './layer-edits';
-import { GLTF, GROUND, LOCK, SCENE, TILE, TRANSFORM, startTerrainSession } from './session';
+import {
+  GLTF,
+  GROUND,
+  LOCK,
+  MATERIAL,
+  MESH_RENDERER,
+  SCENE,
+  TILE,
+  TRANSFORM,
+  TWEEN,
+  startTerrainSession,
+} from './session';
 
 const manifest: ToolManifest = {
   id: 'dcl.terrain',
@@ -36,7 +48,7 @@ const manifest: ToolManifest = {
   permissions: {
     files: [`${TERRAIN_DIR}/**`],
     readFiles: ['assets/**/*.png', 'assets/**/*.jpg', 'assets/**/*.jpeg', 'assets/**/*.glb'],
-    components: [TRANSFORM, GLTF, LOCK, GROUND, TILE, SCENE],
+    components: [TRANSFORM, GLTF, LOCK, GROUND, TILE, SCENE, MESH_RENDERER, MATERIAL, TWEEN],
   },
 };
 
@@ -50,7 +62,29 @@ const png = (width: number, height: number) => {
   );
   new DataView(bytes.buffer).setUint32(16, width);
   new DataView(bytes.buffer).setUint32(20, height);
+  bytes[24] = 8; // bit depth
+  bytes[25] = 2; // RGB
   return bytes;
+};
+
+/** A browser's image decoding and canvas, as far as `fitTexture` uses them. */
+const stubCanvas = () => {
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 2048, height: 2048, close() {} }));
+  vi.stubGlobal(
+    'OffscreenCanvas',
+    class {
+      constructor(
+        readonly width: number,
+        readonly height: number,
+      ) {}
+      getContext() {
+        return { drawImage() {} };
+      }
+      async convertToBlob() {
+        return new Blob([png(this.width, this.height) as BlobPart]);
+      }
+    },
+  );
 };
 
 const until = async (check: () => boolean, timeoutMs = 3000) => {
@@ -413,6 +447,34 @@ describe('the terrain session with model previews', () => {
       expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
       expect(srcsMatching(/0_0\./)).not.toEqual(ground);
       expect(session.getState().generating).toBe(false);
+      session.dispose();
+    });
+
+    it('should give water moving ripples, and a new style its own depth colours', async () => {
+      const session = await start('valley');
+      const Gltf = engine.getComponent(GLTF) as any;
+      const Mesh = engine.getComponent(MESH_RENDERER) as any;
+      const Tween = engine.getComponent(TWEEN) as any;
+      const [pond, water] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) =>
+        /water-/.test(v.src),
+      )!;
+      const [ripples, mesh] = [...engine.getEntitiesWith(Mesh)][0] as [Entity, any];
+      expect(mesh.mesh).toEqual({ $case: 'gltf', gltf: { gltfSrc: water.src, name: 'water' } });
+      expect((engine.getComponent(TRANSFORM) as any).get(ripples).parent).toBe(pond);
+      expect(Tween.get(ripples).mode.$case).toBe('textureMoveContinuous');
+
+      const read = () => decodeSettings(files.get(SETTINGS_PATH) ?? null).water[0];
+      const before = read();
+      await session.perform({ type: 'setWater', id: before.id, style: 'swamp' });
+      if (before.shallow) {
+        expect(read().shallow).toEqual(WATER_DEPTH_COLOURS.swamp.shallow);
+        expect(read().deep).toEqual(WATER_DEPTH_COLOURS.swamp.deep);
+      }
+      // The ripples follow the new model.
+      const [, after] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) =>
+        /water-/.test(v.src),
+      )!;
+      expect(Mesh.get(ripples).mesh.gltf.gltfSrc).toBe((after as any).src);
       session.dispose();
     });
 
@@ -795,17 +857,35 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
-    it('should refuse an image outside the texture rules and say why', async () => {
+    it('should resize an image outside the texture rules and say so', async () => {
+      stubCanvas();
+      try {
+        const session = await start();
+        await session.perform({
+          type: 'setLayerTexture',
+          index: 0,
+          image: { name: 'huge.png', bytes: png(2048, 2048) },
+        });
+        expect(session.getState().error).toBeNull();
+        expect(session.getState().hint).toBe(
+          'huge.png was resized from 2048 × 2048 to 1024 × 1024 pixels: textures need each side a power of two, at most 1024.',
+        );
+        expect(files.get(settings().layers[0].texture)).toEqual(png(1024, 1024));
+        session.dispose();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('should refuse a file that is not an image and say why', async () => {
       const session = await start();
       const commits = dataLayer.importAsset.mock.calls.length;
       await session.perform({
         type: 'setLayerTexture',
         index: 0,
-        image: { name: 'huge.png', bytes: png(2048, 2048) },
+        image: { name: 'notes.png', bytes: new Uint8Array([1, 2, 3]) },
       });
-      expect(session.getState().error).toBe(
-        'huge.png is 2048 × 2048 pixels; textures can be at most 1024 pixels on a side.',
-      );
+      expect(session.getState().error).toMatch(/notes\.png could not be read as an image/);
       expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
       expect(session.getState().status).toBe('ready');
       session.dispose();
@@ -895,14 +975,35 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
+    it('should turn a layer into a cover, change it and take it away, one undo step each', async () => {
+      const session = await start();
+      const commits = dataLayer.importAsset.mock.calls.length;
+      await session.perform({ type: 'setLayerCover', index: 3, preset: 'snow' });
+      expect(settings().layers[3]).toMatchObject({
+        name: 'Snow',
+        texture: `${TEXTURE_DIR}/snow.jpg`,
+        cover: { depth: 0.15, maxSlope: 35 },
+      });
+      await session.perform({ type: 'setLayerCover', index: 3, preset: 'sand' });
+      expect(settings().layers[3]).toMatchObject({
+        name: 'Sand',
+        texture: `${TEXTURE_DIR}/sand.jpg`,
+        cover: { depth: 0.05, maxSlope: 20 },
+      });
+      await session.perform({ type: 'setLayerCover', index: 3, preset: null });
+      expect(settings().layers[3].cover).toBeUndefined();
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 3);
+      session.dispose();
+    });
+
     it('should add no layer when its image is refused', async () => {
       const session = await start();
       const commits = dataLayer.importAsset.mock.calls.length;
       await session.perform({
         type: 'addLayer',
-        texture: { name: 'huge.png', bytes: png(2048, 2048) },
+        texture: { name: 'notes.png', bytes: new Uint8Array([1, 2, 3]) },
       });
-      expect(session.getState().error).toMatch(/at most 1024 pixels/);
+      expect(session.getState().error).toMatch(/could not be read as an image/);
       expect(dataLayer.importAsset.mock.calls.length).toBe(commits);
       expect(settings().layers).toHaveLength(4);
       session.dispose();

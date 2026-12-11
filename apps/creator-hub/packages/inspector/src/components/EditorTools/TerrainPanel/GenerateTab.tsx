@@ -29,16 +29,17 @@ function useLivePreview(perform: Props['perform'], recipe: GenerateRecipe | null
   }, [recipe]);
 }
 
-const ApplyBar: React.FC<{ busy: boolean; onApply(): void; onCancel(): void }> = ({
-  busy,
-  onApply,
-  onCancel,
-}) => (
+const ApplyBar: React.FC<{
+  busy: boolean;
+  canApply?: boolean;
+  onApply(): void;
+  onCancel(): void;
+}> = ({ busy, canApply = true, onApply, onCancel }) => (
   <div className={styles.buttons}>
     <Button
       variant="primary"
       size="sm"
-      disabled={busy}
+      disabled={busy || !canApply}
       onClick={onApply}
     >
       Apply
@@ -47,6 +48,7 @@ const ApplyBar: React.FC<{ busy: boolean; onApply(): void; onCancel(): void }> =
       variant="secondary"
       size="sm"
       disabled={busy}
+      title="Back to the other ways to make ground; the ground stays as it was"
       onClick={onCancel}
     >
       Cancel
@@ -267,7 +269,8 @@ const HeightmapForm: React.FC<Props & { busy: boolean; close(): void }> = ({
         {state.maxHeight.toFixed(1)} m.
       </p>
       <ApplyBar
-        busy={busy || !image}
+        busy={busy}
+        canApply={!!image}
         onApply={() => {
           close();
           void perform({ type: 'applyGenerate' });
@@ -386,11 +389,17 @@ export const GenerateTab: React.FC<Props & { busy: boolean }> = props => {
           close={close}
         />
       )}
-      <p className={styles.hint}>
-        {state.generating
-          ? 'Previewing in the viewport. Apply keeps it as one undo step.'
-          : 'Each one replaces the ground across the scene; Ctrl+Z brings the old one back.'}
-      </p>
+      {form === null ? (
+        <p className={styles.hint}>
+          Make new ground for the whole scene. You see it in the viewport before it's kept.
+        </p>
+      ) : (
+        state.generating && (
+          <p className={styles.hint}>
+            Apply keeps what the viewport shows (Ctrl+Z undoes it); Cancel puts the old ground back.
+          </p>
+        )
+      )}
     </section>
   );
 };

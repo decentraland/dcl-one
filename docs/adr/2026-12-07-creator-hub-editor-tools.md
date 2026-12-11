@@ -22,7 +22,8 @@ Editor tools are a small framework in the inspector (`packages/inspector/src/lib
 terrain is its first tool.
 
 1. **Tools bake to standard content.** A tool's output is files plus standard components
-   (`GltfContainer`, `Transform`). It adds no runtime code and no protocol component, so a
+   (`GltfContainer`, `Transform`, and for terrain water `MeshRenderer`, `Material` and
+   `Tween`). It adds no runtime code and no protocol component, so a
    deployed scene never needs the tool. A tool that cannot meet this needs its own decision.
 2. **A tool keeps its source data in the scene folder**, under `assets/<tool>/`. The baked
    models derive from it and can always be rebuilt.
@@ -163,12 +164,17 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   layer with the same texture, darker and shinier. A layer used in a chunk is one material.
 - **Cover:** a layer may lift the ground it covers by up to 0.5 m, thinning out above a slope,
   for snow or sand. The lift eases in over the layer's soft edge, and the collider, scatter,
-  grass and water use the lifted ground. Snow and Sand presets add such a layer.
+  grass and water use the lifted ground. Snow and Sand presets add such a layer, and a layer's
+  cover can be switched between none, snow and sand in one undo step. "Paint from image…"
+  paints a layer where a greyscale picture is lighter than a threshold, stretched or cropped
+  to the scene, in one undo step.
 - **Cliff texturing:** with it on, each face takes its texture from above or from the side
-  that faces it most, so cliffs do not stretch it. New terrain has it on; terrain made before
+  that faces it most, so cliffs do not stretch it. The ground's slope over 1.5 m each way
+  decides, not the face alone, so the texture does not flip triangle by triangle on rough
+  ground; a face within about 12° of vertical, such as a hole wall, always takes it from the side. New terrain has it on; terrain made before
   keeps it off until the creator turns it on. Cliff faces tile their texture every 8 m, turned
   a little against each axis, and shade it with large-scale noise, so the repeat does not show.
-- **Holes:** a paint mode marks cells as holes, and the ground and its collider are cut along
+- **Holes:** a sculpt mode marks cells as holes, and the ground and its collider are cut along
   a smooth outline traced over those cells (marching squares): a lone hole cell is a diamond, a
   diagonal row of them a straight slanted edge, and two holes that touch only at a corner keep
   the ground between them. The cut runs at the cell's full resolution near a hole in both
@@ -236,7 +242,13 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   and see-through amount go from a shallow to a deep colour over a depth the creator sets, on a
   1 m grid along the shore and large rectangles where it is deep. The Babylon viewport dims the
   sky that the water materials reflect to a quarter, because its sky is far brighter than
-  Explorer's and would wash the water out to white.
+  Explorer's and would wash the water out to white. Each body also has a child entity,
+  `Water <id> ripples`, a few centimetres above it: a `MeshRenderer` that draws the `water`
+  mesh of the body's own model, a `Material` with the shared normal map, and a continuous
+  texture-move `Tween`, so the surface moves in a running scene. Its speed and direction
+  depend on the style and the body. The three styles differ in colour, depth colours,
+  see-through amount and roughness: Lake is deep blue, Tropical clear turquoise and Swamp
+  murky olive.
 - **Scatter:** one model per parcel and scattered model,
   `assets/terrain/chunks/scatter/<x>_<y>-<model>.<hash>.glb`, repeating the source model's node
   tree once per copy while storing its meshes, materials and images once, so each copy costs only
@@ -269,7 +281,8 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   each, with one alpha-masked material on `chunks/grass/grass-card.png`, no collider, and the
   ground's tint at their base. A per-parcel triangle budget (default 1,000, up to 5,000) thins
   the tufts evenly instead of dropping some areas. Grass avoids water as scatter does, on by
-  default.
+  default. Each layer grass grows on may have its own grass colour, carried in the tufts'
+  vertex colours; the others use the scene's grass colour.
 - **Entities:** a locked `Terrain` entity with locked children holding the chunks, scatter and
   water models, found by their file paths. Scatter and water models do not collide. The entity
   tree reads the root's children from the editor's `Nodes` component; when the saved component
@@ -314,7 +327,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   no gaps. Previews are baked by the worker one request at a time, for the parcels changed
   since the last one. On release the session takes a snapshot of the field and queues the
   save; the worker bakes it and one `commit` writes it as one undo step. The next stroke can
-  start while that save is still running, and the panel shows that it is saving.
+  start while that save is still running, and the panel shows that it is saving. While the
+  scene preview runs in Bevy, the tool's overlays and pointer capture are off. Selecting another
+  entity in the scene tree closes the tool.
 - **Preview in Bevy without live meshes:** during a stroke the tool bakes each changed parcel at most every 150 ms,
   with heights rounded as for saving, writes the chunk and shows it on that parcel's entity.
   When the stroke is saved, the entities show their saved chunks again and the tool deletes the
@@ -350,15 +365,10 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - After an undo, the files the undone edit wrote stay in the scene folder for a redo, until a
   later load's cleanup.
 - While Generate previews, scattered copies and water are hidden.
-- Water is a still, see-through model: its surface does not move. Bevy can move a texture
-  continuously with a `Tween` on a `Material`, but only on the entity that carries the
-  `Material`; a `GltfContainer`'s nodes cannot take a tween. Moving water needs the water as a
-  `MeshRenderer` with a `Material` and a texture-move `Tween`. A plain plane cannot replace it:
-  bodies at different levels overlap one another's rectangles, a plane would cross unowned
-  parcels, and it loses the depth colours. The mesh would come from the water model through
-  `MeshRenderer`'s glTF mesh option, which the inspector's `@dcl/ecs` (7.29) lacks; the
-  editor also forwards no `Tween` to Bevy, and the Babylon viewport draws only primitive
-  meshes.
+- Water ripples move only in a running scene: the editor forwards no `Tween` to Bevy, and the
+  Babylon viewport draws only primitive meshes, so the surface is still while editing.
+  `MeshRenderer`'s glTF mesh option is in `@dcl/ecs` 7.35; a scene on an older SDK drops the
+  ripples and keeps the still water.
 - A texture already copied into a scene stays as it was when a starter texture changes; the
   creator picks the new file for the layer to use it.
 - In the Bevy editor, the engine's landscape ground draws red around and under the scene. The
@@ -376,10 +386,8 @@ toggle is shown and honoured only in non-production builds. A change reloads the
    store or from a file marked unverified, with the manifest's permissions shown first; the
    tools a project's data comes from recorded in `.editor/project.json`; older `apiVersion`s
    kept working within a major version.
-3. Moving water: bump the inspector's `@dcl/ecs` to a version with `MeshRenderer`'s glTF mesh
-   option (7.35 has it), bake each body as a `MeshRenderer` of its water model with a
-   `Material` and a continuous texture-move `Tween`, forward `Tween` to Bevy, and draw the glTF
-   mesh option in the Babylon viewport.
+3. Show the water's motion in the editor: forward `Tween` to Bevy, and draw `MeshRenderer`'s
+   glTF mesh option in the Babylon viewport.
 4. Find why the Bevy editor draws the landscape ground red around and under the scene, in the
    engine the inspector pins.
 5. A larger CC0 rock texture (1024 px or more, with less contrast) to replace the calmed

@@ -299,15 +299,30 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           </div>
           <Readout state={state} />
           <FirstRunHint />
+          {state.error && (
+            <p
+              className={styles.error}
+              role="alert"
+            >
+              {state.error}
+            </p>
+          )}
+          {state.hint && (
+            <p
+              className={styles.notice}
+              role="status"
+            >
+              {state.hint}
+            </p>
+          )}
           <div role="tabpanel">{React.createElement(tab, { state, perform, busy })}</div>
-          {state.hint && <p className={styles.notice}>{state.hint}</p>}
           <p className={styles.hint}>
             Left drag works the ground; right or middle drag moves the camera. Esc cancels a ramp or
             preview, or leaves the tool.
           </p>
         </>
       )}
-      {state.error && <p className={styles.error}>{state.error}</p>}
+      {!state.canSculpt && state.error && <p className={styles.error}>{state.error}</p>}
     </div>
   );
 };

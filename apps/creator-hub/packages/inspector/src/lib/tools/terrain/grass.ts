@@ -28,9 +28,15 @@ const SINK = 0.04;
 
 export type BakedGrass = { path: string; bytes: Uint8Array; triangles: number };
 
+/** Whether some layer's grass has a colour of its own, carried in the blades' vertex colours. */
+const hasLayerColors = (grass: GrassSettings) =>
+  !!grass.layerColors && Object.keys(grass.layerColors).length > 0;
+
 export const grassMaterial = (grass: GrassSettings): GlbMaterial => ({
   name: 'terrain_grass',
-  baseColor: [...grass.color, 1] as [number, number, number, number],
+  baseColor: hasLayerColors(grass)
+    ? [1, 1, 1, 1]
+    : ([...grass.color, 1] as [number, number, number, number]),
   roughness: 0.9,
   metallic: 0,
   texture: { uri: 'grass-card.png', mimeType: 'image/png' },
@@ -63,7 +69,7 @@ function grassCells(field: TerrainField, parcel: Coords, settings: TerrainSettin
     settings.grass.avoidWater && settings.water.length > 0
       ? waterLevels(field, settings.water)
       : null;
-  const cells: Array<{ col: number; row: number; tufts: number }> = [];
+  const cells: Array<{ col: number; row: number; tufts: number; layer: number }> = [];
   for (let r = 0; r < span; r++) {
     for (let c = 0; c < span; c++) {
       const col = col0 + c;
@@ -83,7 +89,7 @@ function grassCells(field: TerrainField, parcel: Coords, settings: TerrainSettin
         )
       )
         continue;
-      cells.push({ col, row, tufts: (density / 255) * perCell });
+      cells.push({ col, row, tufts: (density / 255) * perCell, layer: field.paint[cell] });
     }
   }
   return cells;
@@ -117,8 +123,15 @@ export function bakeGrass(
   const indices: number[] = [];
   const corner = chunkOrigin(field, parcel);
   let tufts = 0;
+  // With colours per layer the material is white and each blade carries its layer's colour.
+  const colorOf = (layer: number): readonly number[] => {
+    if (!hasLayerColors(grass)) return [1, 1, 1];
+    const id = settings.layers[layer]?.id;
+    return (id && grass.layerColors?.[id]) || grass.color;
+  };
 
-  for (const { col, row, tufts: expected } of cells) {
+  for (const { col, row, tufts: expected, layer } of cells) {
+    const blade = colorOf(layer);
     const share = expected * thin;
     const count = Math.floor(share) + (hash(col, row, 0) < share % 1 ? 1 : 0);
     for (let k = 0; k < count && tufts < most; k++) {
@@ -130,7 +143,9 @@ export function bakeGrass(
       const y = field.sample(x, z) + VISIBLE_LIFT - SINK;
       // The ground's tint at the tuft's foot carries into its blades.
       const v = field.vertexNear(x, z);
-      const tint = v >= 0 ? [0, 1, 2].map(i => srgbToLinear(field.tint[v * 3 + i])) : [1, 1, 1];
+      const tint = [0, 1, 2].map(
+        i => (v >= 0 ? srgbToLinear(field.tint[v * 3 + i]) : 1) * blade[i],
+      );
       for (let q = 0; q < 2; q++) {
         const a = turn + (q * Math.PI) / 2;
         const dx = Math.cos(a) * half;

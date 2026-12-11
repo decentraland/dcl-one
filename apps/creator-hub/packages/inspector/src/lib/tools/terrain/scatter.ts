@@ -118,7 +118,7 @@ export function copyReach(model: ScatterModel, source: Pick<ScatterSource, 'reac
 }
 
 /** Whether a copy reaching `reach` sideways from (x, z) stays on the scene's own ground. */
-function fitsInScene(field: TerrainField, x: number, z: number, reach: number): boolean {
+export function fitsInScene(field: TerrainField, x: number, z: number, reach: number): boolean {
   if (!field.containsPoint(x, z)) return false;
   if (reach <= 0) return true;
   for (const dx of [-reach, 0, reach]) {

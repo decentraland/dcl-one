@@ -502,6 +502,20 @@ describe('mesh detail on painted ground', () => {
 });
 
 describe('cliff texturing', () => {
+  it('keeps the texture from above on small steep bumps', () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    // Sharp half-metre bumps every other vertex: each face is steep, the ground is not.
+    for (let row = 0; row < field.rows; row++) {
+      for (let col = 0; col < field.columns; col++) {
+        field.heights[field.index(col, row)] = 2 + ((col + row) % 2) * 0.5;
+      }
+    }
+    const flat = { breakUpRepeats: false };
+    const top = chunkGeometry(field, one.parcels[0], settings({ ...flat, cliffProjection: false }));
+    const side = chunkGeometry(field, one.parcels[0], settings({ ...flat, cliffProjection: true }));
+    expect(side.ground.positions.length).toBe(top.ground.positions.length);
+  });
+
   it('textures steep faces from the side', () => {
     const field = new TerrainField(one, noEdges, 0.5);
     cliff(field);
@@ -611,6 +625,33 @@ describe('grass', () => {
     field.flags.fill(CELL_HOLE);
     expect(bakeGrass(field, one.parcels[0], s)).toBeNull();
     expect(TUFT_TRIANGLES).toBe(4);
+  });
+
+  it('keeps a colour of its own on a layer that has one', () => {
+    const field = new TerrainField(one, noEdges, 0.5);
+    field.grass.fill(255);
+    // Half the parcel grass, half dirt, grass growing on both.
+    for (let i = 0; i < field.paint.length / 2; i++) field.paint[i] = 1;
+    const grass = {
+      layers: ['grass', 'dirt'],
+      height: 0.4,
+      budget: 2000,
+      color: [0.2, 0.5, 0.1] as [number, number, number],
+      avoidWater: false,
+    };
+    const shared = bakeGrass(field, one.parcels[0], settings({ grass }))!;
+    const own = bakeGrass(
+      field,
+      one.parcels[0],
+      settings({ grass: { ...grass, layerColors: { dirt: [0.6, 0.5, 0.2] } } }),
+    )!;
+    expect(own.path).not.toBe(shared.path);
+    // Changing the shared colour leaves the dirt's grass alone, so only one file changes.
+    const json = (bytes: Uint8Array) => {
+      const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true);
+      return JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + length)));
+    };
+    expect(json(own.bytes).materials[0].pbrMetallicRoughness.baseColorFactor).toEqual([1, 1, 1, 1]);
   });
 });
 

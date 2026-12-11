@@ -21,9 +21,12 @@ const MAX_REGION = 1_000_000;
 
 /** Colour (linear RGBA) of each style; the alpha is how much of the ground it hides. */
 export const WATER_COLOURS: Record<WaterStyle, [number, number, number, number]> = {
-  lake: [0.1, 0.28, 0.38, 0.78],
-  tropical: [0.1, 0.55, 0.6, 0.65],
-  swamp: [0.18, 0.24, 0.12, 0.85],
+  // Deep blue, half clear.
+  lake: [0.03, 0.13, 0.32, 0.72],
+  // Bright turquoise, clear: the bed shows through.
+  tropical: [0.02, 0.6, 0.58, 0.45],
+  // Murky olive brown, almost opaque.
+  swamp: [0.14, 0.15, 0.04, 0.93],
 };
 
 /** The field vertex nearest a scene point, or -1 outside the field. */
@@ -269,9 +272,9 @@ export const WATER_DEPTH_COLOURS: Record<
   WaterStyle,
   { shallow: [number, number, number, number]; deep: [number, number, number, number] }
 > = {
-  lake: { shallow: [0.22, 0.42, 0.42, 0.35], deep: [0.04, 0.16, 0.26, 0.9] },
-  tropical: { shallow: [0.35, 0.8, 0.72, 0.25], deep: [0.03, 0.3, 0.45, 0.85] },
-  swamp: { shallow: [0.3, 0.32, 0.16, 0.6], deep: [0.1, 0.14, 0.06, 0.95] },
+  lake: { shallow: [0.16, 0.34, 0.45, 0.4], deep: [0.01, 0.06, 0.2, 0.92] },
+  tropical: { shallow: [0.45, 0.92, 0.78, 0.12], deep: [0.0, 0.32, 0.5, 0.72] },
+  swamp: { shallow: [0.24, 0.22, 0.07, 0.8], deep: [0.06, 0.07, 0.02, 0.98] },
 };
 export const DEFAULT_DEPTH_RANGE = 2;
 
@@ -426,7 +429,8 @@ const waterMaterial = (body: WaterBody): GlbMaterial => ({
   name: `water_${body.style}`,
   // With depth colours, the vertices carry the colour and how see-through it is.
   baseColor: depthColours(body) ? [1, 1, 1, 1] : WATER_COLOURS[body.style],
-  roughness: 0.08,
+  // A swamp's surface is dull; clear water shines.
+  roughness: body.style === 'swamp' ? 0.4 : 0.08,
   metallic: 0,
   normalTexture: { uri: textureUri(WATER_NORMAL_PATH), mimeType: 'image/png' },
   alphaMode: 'BLEND',
@@ -453,6 +457,71 @@ export function bakeWater(field: TerrainField, body: WaterBody): BakedWater | nu
     triangles: mesh.triangles,
   };
 }
+
+/** How each style's ripples drift: metres of texture a second, and how much they show. */
+const RIPPLE_MOTION: Record<WaterStyle, { speed: number; alpha: number }> = {
+  lake: { speed: 0.04, alpha: 0.18 },
+  tropical: { speed: 0.06, alpha: 0.14 },
+  swamp: { speed: 0.012, alpha: 0.1 },
+};
+
+/**
+ * The components of a body's moving ripples, a child entity just above its surface: the
+ * body's own mesh again (MeshRenderer's glTF mesh, so the outline matches), a faint
+ * material with the water's normal map, and a texture tween that drifts it for ever. All
+ * standard SDK components, so it moves in every Decentraland client without scene code.
+ */
+export function rippleComponents(body: WaterBody, src: string): Record<string, unknown> {
+  const motion = RIPPLE_MOTION[body.style];
+  // Each body drifts its own way, so neighbouring ponds don't move in step.
+  let h = 0;
+  for (const ch of body.id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const angle = 0.6 + (h % 628) / 100;
+  return {
+    'core::Transform': {
+      position: { x: 0, y: RIPPLE_LIFT, z: 0 },
+      rotation: { x: 0, y: 0, z: 0, w: 1 },
+      scale: { x: 1, y: 1, z: 1 },
+    },
+    'core::MeshRenderer': { mesh: { $case: 'gltf', gltf: { gltfSrc: src, name: 'water' } } },
+    'core::Material': {
+      material: {
+        $case: 'pbr',
+        pbr: {
+          albedoColor: { r: 0.85, g: 0.95, b: 1, a: motion.alpha },
+          bumpTexture: {
+            tex: {
+              $case: 'texture',
+              // The mesh's uvs repeat every 6 m; twice more, the ripples are 3 m across.
+              texture: { src: WATER_NORMAL_PATH, wrapMode: 0, tiling: { x: 2, y: 2 } },
+            },
+          },
+          roughness: 0.04,
+          metallic: 0,
+          specularIntensity: 1,
+          transparencyMode: 2,
+          castShadows: false,
+        },
+      },
+    },
+    'core::Tween': {
+      mode: {
+        $case: 'textureMoveContinuous',
+        textureMoveContinuous: {
+          direction: { x: Math.cos(angle), y: Math.sin(angle) },
+          speed: motion.speed,
+          movementType: 0,
+        },
+      },
+      duration: 0,
+      easingFunction: 0,
+      playing: true,
+    },
+  };
+}
+
+/** How far above its body's surface the ripple layer floats, metres. */
+export const RIPPLE_LIFT = 0.015;
 
 /** The water normal map's bytes, to copy into the scene. */
 export async function waterNormalBytes(): Promise<Uint8Array> {

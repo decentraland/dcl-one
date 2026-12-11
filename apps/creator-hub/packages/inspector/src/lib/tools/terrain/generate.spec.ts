@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 import { TerrainField, LEGACY_CELL_SIZE } from './field';
 import { fbm, valueNoise } from './noise';
-import { generate, heightPicture } from './generate';
+import { generate, heightPicture, paintFromImage } from './generate';
+import { CELL_HAND, CELL_LOCK } from './field';
 import { setHeights } from './brush';
 import { decodePngGrey } from './heightmap';
 import {
@@ -377,5 +378,22 @@ describe('heightPicture', () => {
     // Crop keeps the middle of the wide image: neither pure black nor pure white shows.
     expect(at(0, last)).toBeGreaterThan(0);
     expect(at(last, last)).toBeLessThan(255);
+  });
+});
+
+describe('paint from an image', () => {
+  it('paints the layer where the image is light, keeps the rest and locked ground', () => {
+    const f = new TerrainField(one, undefined, 0.5);
+    // White on the west half of the image, black on the east.
+    const image = { width: 2, height: 1, data: new Float32Array([1, 0]) };
+    f.flags[f.cellIndex(0, 5)] |= CELL_LOCK;
+    const changed = paintFromImage(f, 2, { image, fit: 'stretch', threshold: 0.5 });
+    expect(changed).toEqual([{ x: 0, y: 0 }]);
+    expect(f.paint[f.cellIndex(1, 5)]).toBe(2);
+    expect(f.flags[f.cellIndex(1, 5)] & CELL_HAND).toBe(CELL_HAND);
+    expect(f.paint[f.cellIndex(30, 5)]).toBe(0);
+    expect(f.paint[f.cellIndex(0, 5)]).toBe(0);
+    // Painting again changes nothing.
+    expect(paintFromImage(f, 2, { image, fit: 'stretch', threshold: 0.5 })).toEqual([]);
   });
 });
