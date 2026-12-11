@@ -1,7 +1,7 @@
 use bevy::math::Vec3;
 
 use super::{
-    curve::{overstated, sender_speed, CLOSING_SHARE},
+    curve::{overstated, sender_speed, stood, CLOSING_SHARE},
     delay::Tier,
     state::Announced,
     wrap_angle, Sample, SampleKind,
@@ -258,9 +258,10 @@ impl SampleBuffer {
     }
 
     /// Drops the `drop` oldest samples, keeping at least one, and keeps the height the newest
-    /// grounded one of them stood at, unless a snap lies after it: newest first, as the path's
-    /// own floor is read, each sample's height when it is grounded, else none past a snap that
-    /// ends at it. Without either among them the floor behind them stays.
+    /// one of them stood at (`curve::stood`: on the ground, and no take-off), unless a snap lies
+    /// after it: newest first, as the path's own floor is read, each sample's height when it
+    /// stood there, else none past a snap that ends at it. Without either among them the floor
+    /// behind them stays.
     fn drop_front(&mut self, drop: usize) {
         for k in (0..drop).rev() {
             if self.snaps(k + 1) {
@@ -268,7 +269,8 @@ impl SampleBuffer {
                 break;
             }
             let Entry { sample, resolved } = self.entries[k];
-            if sample.pose.grounded {
+            let next = self.entries[k + 1].sample.pose.grounded;
+            if stood(sample.pose.grounded, sample.pose.velocity, Some(next)) {
                 self.floor_behind = Some(resolved.y);
                 break;
             }

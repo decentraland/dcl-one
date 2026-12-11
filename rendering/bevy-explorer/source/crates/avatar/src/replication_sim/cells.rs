@@ -511,7 +511,7 @@ cells! {
 
     jog_scene_clean: Scenario::jog_start_stop(true), Net::N0 => [Latency(175.0), WeightsP95(0.306), ClipOffset(76.4)];
     jog_scene_n1: Scenario::jog_start_stop(true), Net::N1 => [Latency(175.0), WeightsP95(0.333), ClipOffset(83.3)];
-    jog_scene_n2: Scenario::jog_start_stop(true), Net::N2 => [Latency(240.0), Jerks(2.0), WeightsP95(0.417), ClipOffset(133.3)];
+    jog_scene_n2: Scenario::jog_start_stop(true), Net::N2 => [Latency(240.0), WeightsP95(0.417), ClipOffset(133.3)];
     jog_scene_n3: Scenario::jog_start_stop(true), Net::N3 => [Latency(240.0), WeightsP95(0.500), ClipOffset(166.7)];
     jog_scene_n4: Scenario::jog_start_stop(true), Net::N4 => [Latency(180.0), PosP95(147.3), ClipOffset(83.3)];
     jog_scene_n5_livekit_late: Scenario::jog_start_stop(true), Net::N5_LIVEKIT_LATE => [Latency(175.0), WeightsP95(0.410), ClipOffset(118.1)];

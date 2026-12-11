@@ -39,6 +39,11 @@ const OFF_THE_GROUND_M: f32 = 0.15;
 /// the playback's `CLOSING_SHARE` and `CLOSING_FLOOR`.
 const CLOSING_SHARE: f32 = 0.7;
 const CLOSING_FLOOR: f32 = 5.0;
+/// How far past [`catch_up_bound`] a frame may read, as a share of it. The playback closes a
+/// correction at that bound exactly, and a frame's step is read from `f32` positions some 650 m
+/// from the origin, a unit in the last place 6e-5 m, up to 0.2 % of a step at 144 frames a
+/// second, and against a speed read from the source's own `f32` positions.
+const CATCH_UP_ROUNDING: f64 = 0.005;
 /// How far a listed measure may move from its recorded value, as a share of it, before the cell
 /// fails as worse.
 const ON_THE_BAR: f64 = 0.15;
@@ -140,7 +145,7 @@ fn measures(d: &Degradation) -> [(Known, f64, f64, String); 3] {
         (
             Known::CatchUp,
             f64::from(d.catch_up),
-            1.0,
+            1.0 + CATCH_UP_ROUNDING,
             format!("catch-up at {:.2} of the bound", d.catch_up),
         ),
         (
@@ -217,11 +222,14 @@ macro_rules! bad_network_cells {
 // Each cell lists no miss, so each is held to the bounds. A start after a gap (jog, zigzag and
 // jump under N7, N8 and N10) runs the travel the gap hid no faster than 1.7 times the sender's
 // speed by its packets, the gap's chord over its length at least, and starts no earlier than the
-// gap began (`buffer::start_secs`), so the path keeps to the bound corrections keep to. An
-// avatar in the air through an outage (`jump_n9`) with no collider under it comes down to the
-// height it last stood at, which the buffer keeps when pruning drops every point it stood on
-// (`SampleBuffer::floor_behind`), so it does not hang at the extrapolation's height until states
-// come again.
+// gap began (`buffer::start_secs`). Path and correction together are drawn no faster than the
+// same bound (`curve::drawn_cap`): a correction closing on top of a start, a dilated playhead, and
+// a pair whose receive stamps N7's queue packed into milliseconds leave the rest behind. An
+// avatar placed by a late teleport that the playhead then jumps past (N8, N10) runs to the path
+// instead of snapping there (`curve::crosses_teleport`). An avatar in the air through an outage
+// (`jump_n9`) with no collider under it comes down to the height it last stood at, which the
+// buffer keeps when pruning drops every point it stood on (`SampleBuffer::floor_behind`), and
+// which is not its take-off, sent on the ground but already rising (`curve::stood`).
 bad_network_cells! {
     jog_n7: Scenario::jog_start_stop(false), Net::N7 => [];
     jog_n8: Scenario::jog_start_stop(false), Net::N8 => [];

@@ -498,11 +498,15 @@ fn rise_rate(previous: Vec3, current: Vec3, span: f32) -> f64 {
     }
 }
 
-/// Height of the newest grounded point after the newest snap; past the first point with neither,
-/// `behind`, the height the avatar stood at before it.
+/// Height of the newest point the avatar stood at ([`stood`]) after the newest snap; past the
+/// first point with neither, `behind`, the height the avatar stood at before it.
 fn last_floor(points: &[Point], behind: Option<f32>) -> Option<f32> {
-    for point in points.iter().rev() {
-        if point.grounded {
+    for (i, point) in points.iter().enumerate().rev() {
+        if stood(
+            point.grounded,
+            point.velocity,
+            points.get(i + 1).map(|next| next.grounded),
+        ) {
             return Some(point.position.y);
         }
         if point.snap {
@@ -510,6 +514,13 @@ fn last_floor(points: &[Point], behind: Option<f32>) -> Option<f32> {
         }
     }
     behind
+}
+
+/// Whether a state on the ground with `velocity`, followed by one `next_grounded` or by none,
+/// stands at its height: a take-off does not, the last state on the ground before one in the air
+/// and already rising, sent from the frame of the jump's impulse above the ground it left.
+pub(super) fn stood(grounded: bool, velocity: Option<Vec3>, next_grounded: Option<bool>) -> bool {
+    grounded && (next_grounded != Some(false) || velocity.is_none_or(|v| v.y <= REST_SPEED))
 }
 
 /// Whether an avatar on a path through `points` hangs in the air at `t`: in the air at the newest
@@ -614,7 +625,9 @@ pub(crate) struct RenderedPose {
 /// a large correction is run over at that speed, not snapped. A jump the path cannot draw (a snap
 /// point that is no teleport) is such a correction once the playhead passes it. A correction
 /// snaps instead past [`OFFSET_SNAP`], past [`OFFSET_UNSEEN_SNAP`] while neither the drawn avatar
-/// nor its path is in view, and at a teleport passed or arriving behind the playhead.
+/// nor its path is in view, and at a teleport passed or arriving behind the playhead. Path and
+/// offset together are drawn no faster across the ground than [`drawn_cap`]: what a frame would
+/// move past it, a path run faster than its sender went, stays behind as an offset.
 ///
 /// An avatar left in the air past the newest point does not hang there once the extrapolation's
 /// window is over: it comes down ([`descent`]) to the ground under it, the ground the caller
@@ -645,6 +658,8 @@ pub(crate) struct PoseSampler {
     /// The height the last frame's avatar, hanging in the air, came down to; `None` while it did
     /// not hang or knew no ground.
     floor: Option<f32>,
+    /// Where the last frame drew the avatar, path and offset.
+    drawn: Option<Vec3>,
 }
 
 impl PoseSampler {
@@ -662,6 +677,7 @@ impl PoseSampler {
             path: Vec::new(),
             path_behind: None,
             floor: None,
+            drawn: None,
         }
     }
 
@@ -763,6 +779,8 @@ impl PoseSampler {
         let now = self.evaluate(points, behind, step.t_play, floor)?;
         let revision = buffer.revision();
         let grounded = grounded_at(points, step.t_play);
+        // The pose starts here this frame, its step from the last frame not held to the cap.
+        let mut snapped = self.last.is_none();
         match self.last {
             None => self.clear(),
             Some((t_last, seen)) => {
@@ -816,6 +834,7 @@ impl PoseSampler {
                 {
                     self.snaps += 1;
                     self.clear();
+                    snapped = true;
                 }
                 if grounded {
                     let (low, high) = ground_under(now.velocity, self.across.offset);
@@ -837,7 +856,22 @@ impl PoseSampler {
             self.path_behind = behind;
         }
         self.last = Some((step.t_play, revision));
+        if let Some(drawn) = self.drawn.filter(|_| self.spring && !snapped) {
+            // The path itself may run faster than the cap: a playhead dilated or catching up, a
+            // start after a gap, a pair whose receive stamps the sender's uplink packed close.
+            // What the frame would move past the cap stays behind as an offset, which closes on
+            // the next frames within the same cap.
+            let step = horizontal(
+                now.position + (self.across.offset + self.height.offset).as_vec3() - drawn,
+            );
+            let reach = drawn_cap(points) * dt_real;
+            let length = f64::from(step.length());
+            if length > reach {
+                self.across.offset -= step.as_dvec3() * (1.0 - reach / length);
+            }
+        }
         let offset = (self.across.offset + self.height.offset).as_vec3();
+        self.drawn = Some(now.position + offset);
         let yaw_offset = self.heading.offset.x as f32;
         Some(RenderedPose {
             position: now.position + offset,
@@ -1019,6 +1053,25 @@ fn closing_cap(points: &[Point]) -> f64 {
     (CLOSING_SHARE * f64::from(speed)).max(CLOSING_FLOOR)
 }
 
+/// The fastest the avatar is drawn across the ground on a path through `points`, m/s: the
+/// sender's speed across the ground and a correction closing on top of it at [`CLOSING_SHARE`]
+/// of that speed, [`CLOSING_FLOOR`] at least; 1.7 times the speed, as Unity Explorer plays a
+/// backlog (`MaxSpeedUpTimeDivider`). A point's speed is its sent velocity across the ground, or
+/// without one the chord [`sender_speed`] reads. Where a velocity was sent, a gap's chord is not
+/// taken: it reads the server's receive stamps, which carry the jitter of the sender's uplink, so
+/// a queue that fills and drains packs states 100 ms apart into a few milliseconds and stretches
+/// the gaps around them.
+fn drawn_cap(points: &[Point]) -> f64 {
+    let speed = (0..points.len())
+        .map(|i| match points[i].velocity {
+            Some(velocity) => horizontal(velocity).length(),
+            None => sender_speed(points, i),
+        })
+        .fold(0.0f32, f32::max);
+    let speed = f64::from(speed);
+    speed + (CLOSING_SHARE * speed).max(CLOSING_FLOOR)
+}
+
 /// How fast the sender moved at point `i` of `points` by its packets, m/s: the larger of its sent
 /// velocity and, at the end of a gap (a pair longer than the regular stream's interval: samples
 /// lost, or a pause), the gap's chord over its length, as Unity Explorer runs to the first state
@@ -1058,21 +1111,28 @@ fn jumps_crossed(
     })
 }
 
-/// Whether the playhead passed a teleport moving from `from` to `to`, in either direction.
+/// Whether the playhead passed a teleport moving from `from` to `to`, in either direction. The
+/// first point is passed by no one: the path holds it before it, so the pose stands there already
+/// (an avatar placed by a teleport that arrived before any state after it).
 fn crosses_teleport(points: &[Point], from: f64, to: f64) -> bool {
     let (low, high) = if from <= to { (from, to) } else { (to, from) };
     points
         .iter()
+        .skip(1)
         .any(|p| p.teleport && p.s > low && p.s <= high)
 }
 
-/// Whether `points` holds a teleport at or before `t` that `old` did not: one that arrived after
-/// the playhead passed it.
+/// Whether `points` draws a teleport at `t` that `old` did not: one at or before `t`, or the first
+/// point, which the path holds before it, that arrived after the playhead passed it or found the
+/// pose elsewhere.
 fn teleport_arrived_behind(old: &[Point], points: &[Point], t: f64) -> bool {
-    points
-        .iter()
-        .take_while(|p| p.s <= t)
-        .any(|p| p.teleport && !old.iter().any(|q| q.teleport && q.s == p.s))
+    let drawn = |path: &[Point], i: usize| i == 0 || path[i].s <= t;
+    (0..points.len()).any(|i| {
+        let p = &points[i];
+        p.teleport
+            && drawn(points, i)
+            && !(0..old.len()).any(|j| old[j].teleport && old[j].s == p.s && drawn(old, j))
+    })
 }
 
 /// `angle` brought into `[−π, π)`, radians.
@@ -3319,5 +3379,136 @@ mod tests {
             previous = Some(pose);
         }
         assert!(reordered.is_some());
+    }
+
+    #[test]
+    fn an_avatar_left_in_the_air_comes_down_to_where_it_stood_not_to_its_take_off() {
+        // A client sends the frame of the jump's impulse on the ground and already rising, here
+        // 0.15 m above where it stood. Cut off near the apex with no ground found under it, the
+        // avatar comes down to the height it stood at, before and after the buffer is pruned
+        // past both, as the receiver prunes it 0.6 s behind the playhead.
+        let launch = Vec3::Y * JUMP_SPEED;
+        let take_off = Vec3::Y * 0.15;
+        for pruned in [false, true] {
+            let mut buffer = SampleBuffer::new(Tier::Near);
+            buffer.insert(sample(
+                -0.1,
+                SampleKind::Delta,
+                moving(Vec3::ZERO, Vec3::ZERO, true),
+            ));
+            buffer.insert(sample(
+                0.0,
+                SampleKind::Delta,
+                moving(take_off, launch, true),
+            ));
+            for k in 1..=4 {
+                let s = 0.1 * f64::from(k);
+                let (position, velocity) = ballistic(s, take_off, launch);
+                buffer.insert(sample(
+                    s,
+                    SampleKind::Delta,
+                    airborne(position, velocity, 1),
+                ));
+            }
+            let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+            let dt: f64 = 1.0 / 60.0;
+            let mut last = None;
+            for k in 0..=(2.0 / dt).round() as u32 {
+                let t = 0.3 + dt * f64::from(k);
+                last = sampler.sample(&buffer, &step(t, false), dt, in_view);
+                if pruned {
+                    buffer.prune(t - 0.6);
+                }
+            }
+            assert_eq!(buffer.points().iter().all(|p| !p.grounded), pruned);
+            let last = last.unwrap();
+            assert!(
+                last.position.y.abs() < 1e-4,
+                "pruned {pruned}: came down to {} m",
+                last.position.y
+            );
+        }
+    }
+
+    #[test]
+    fn a_pair_the_receive_stamps_packed_close_is_drawn_no_faster_than_the_catch_up() {
+        // A jog at 6 m/s along x, each state stamped as the server received it: the uplink's queue
+        // held the one sent at 0.5 s for 89 ms and let it go 11 ms before the next. The path
+        // covers that pair's 0.6 m in 11 ms; the avatar is drawn across the ground no faster than
+        // 6 m/s and 5 m/s of a closing correction on top, and reaches the path again.
+        let speed = 6.0;
+        let buffer = buffer_of((0..=20).map(|k| {
+            let s = 0.1 * f64::from(k);
+            let stamped = if k == 5 { s + 0.089 } else { s };
+            (
+                stamped,
+                moving(Vec3::X * speed * s as f32, Vec3::X * speed, true),
+            )
+        }));
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt: f64 = 1.0 / 60.0;
+        let mut previous: Option<RenderedPose> = None;
+        for k in 0..=(1.2 / dt).round() as u32 {
+            let t = 0.2 + dt * f64::from(k);
+            let pose = sampler
+                .sample(&buffer, &step(t, false), dt, in_view)
+                .unwrap();
+            if let Some(previous) = previous {
+                let drawn = (pose.position - previous.position).length() / dt as f32;
+                assert!(drawn <= speed + 5.0 + 1e-3, "{t}: drawn at {drawn} m/s");
+            }
+            previous = Some(pose);
+        }
+        assert!(previous.unwrap().offset.length() < 1e-3);
+    }
+
+    #[test]
+    fn a_hard_reset_past_the_teleport_an_avatar_stands_at_runs_over_rather_than_snaps() {
+        // The first state is a teleport, which the avatar is placed at; the next, 3 s on, is
+        // 12 m further at a jog. The playhead jumps past the teleport onto that path: the pose
+        // stood at the teleport already, so the way to the path is a correction run over, not
+        // a snap.
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        buffer.insert(sample(
+            0.0,
+            SampleKind::Teleport,
+            moving(Vec3::ZERO, Vec3::ZERO, true),
+        ));
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 30.0;
+        sampler.sample(&buffer, &step(-0.1, false), dt, in_view);
+        let jog = Vec3::X * 6.0;
+        buffer.insert(sample(
+            3.0,
+            SampleKind::Full,
+            moving(Vec3::X * 12.0, jog, true),
+        ));
+        let pose = sampler
+            .sample(&buffer, &step(2.8, true), dt, in_view)
+            .unwrap();
+        assert_eq!(sampler.snaps(), 0);
+        assert!(pose.position.x <= 11.0 * dt as f32 + 1e-4, "{pose:?}");
+
+        // A teleport that arrives ahead of the playhead older than every kept point is the first
+        // one, which the path holds before it: the pose snaps to it as it arrives.
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        buffer.insert(sample(
+            1.0,
+            SampleKind::Delta,
+            moving(Vec3::ZERO, Vec3::ZERO, true),
+        ));
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        sampler.sample(&buffer, &step(0.5, false), dt, in_view);
+        let far = Vec3::X * 50.0;
+        buffer.insert(sample(
+            0.8,
+            SampleKind::Teleport,
+            moving(far, Vec3::ZERO, true),
+        ));
+        let pose = sampler
+            .sample(&buffer, &step(0.5 + dt, false), dt, in_view)
+            .unwrap();
+        assert_eq!(sampler.snaps(), 1);
+        assert!((pose.position - far).length() < 1e-4, "{pose:?}");
     }
 }
