@@ -45,8 +45,10 @@ export type WearableCardProps = {
   rarity?: WearableCardRarity
   art?: WearableCardArt
   equipped?: boolean
-  /** Open in a detail panel: the card's pressed state, with no ring unless `pick`. */
+  /** Open in a detail panel: the card's pressed state, with no ring unless `pick` or `selectedRing`. */
   selected?: boolean
+  /** Draws a `selected` card's 4px ruby-to-lavender ring with its pink glow, as Figma's `backpack-item` does. Off by default. */
+  selectedRing?: boolean
   isNew?: boolean
   /** Shows the smart item badge. */
   isSmart?: boolean
@@ -99,6 +101,7 @@ export function WearableCard({
   art,
   equipped = false,
   selected = false,
+  selectedRing = false,
   isNew = false,
   isSmart = false,
   incompatible = false,
@@ -191,6 +194,7 @@ export function WearableCard({
           </span>
         )}
       </span>
+      {selectedRing && selected && !pick && <span className={styles.selectedRing} aria-hidden="true" />}
       <span
         className={[styles.ring, art?.ring == null && styles.plainRing].filter(Boolean).join(' ')}
         aria-hidden="true"

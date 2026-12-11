@@ -4917,6 +4917,102 @@
       ]
     },
     {
+      "setId": "10649:3118",
+      "name": "backpack-item",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "state": {
+          "type": "VARIANT",
+          "default": "loading",
+          "options": [
+            "loading",
+            "idle",
+            "equipped",
+            "selected",
+            "hover",
+            "hover-equipped",
+            "incompatible",
+            "incompatible-selected",
+            "incompatible-hover",
+            "multiple-items"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "10649:3117",
+          "name": "state=loading",
+          "props": {
+            "state": "loading"
+          }
+        },
+        {
+          "id": "10649:3114",
+          "name": "state=idle",
+          "props": {
+            "state": "idle"
+          }
+        },
+        {
+          "id": "10649:3115",
+          "name": "state=equipped",
+          "props": {
+            "state": "equipped"
+          }
+        },
+        {
+          "id": "10649:3113",
+          "name": "state=selected",
+          "props": {
+            "state": "selected"
+          }
+        },
+        {
+          "id": "10649:3112",
+          "name": "state=hover",
+          "props": {
+            "state": "hover"
+          }
+        },
+        {
+          "id": "10649:3108",
+          "name": "state=hover-equipped",
+          "props": {
+            "state": "hover-equipped"
+          }
+        },
+        {
+          "id": "10649:3116",
+          "name": "state=incompatible",
+          "props": {
+            "state": "incompatible"
+          }
+        },
+        {
+          "id": "10649:3111",
+          "name": "state=incompatible-selected",
+          "props": {
+            "state": "incompatible-selected"
+          }
+        },
+        {
+          "id": "10649:3110",
+          "name": "state=incompatible-hover",
+          "props": {
+            "state": "incompatible-hover"
+          }
+        },
+        {
+          "id": "10649:3109",
+          "name": "state=multiple-items",
+          "props": {
+            "state": "multiple-items"
+          }
+        }
+      ]
+    },
+    {
       "setId": "10652:4243",
       "name": "SmartItemBadge",
       "page": "",

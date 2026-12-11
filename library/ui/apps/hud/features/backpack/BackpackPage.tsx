@@ -788,6 +788,7 @@ export function BackpackPage({
                           equipped={w.equipped}
                           isSmart={w.isSmart}
                           selected={selected != null && 'urn' in selected && selected.urn === w.urn}
+                          selectedRing
                           incompatible={!isCompatible(w, backpack.bodyShape)}
                           unequippable={!REQUIRED_CATEGORIES.has(w.category)}
                           categoryIcon={<CategoryIcon category={w.category} size={16} />}
@@ -863,6 +864,7 @@ export function BackpackPage({
                           equipped={e.slot != null}
                           slotNumber={e.slot ?? undefined}
                           selected={selected != null && 'urn' in selected && selected.urn === e.urn}
+                          selectedRing
                           categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
                           onClick={() => selectEmote(e)}
                           onDoubleClick={() => {

@@ -382,6 +382,17 @@ describe('WearableCard', () => {
     })
   })
 
+  describe('when selected with the selected ring', () => {
+    it('should draw the ring only when asked', () => {
+      const { container, rerender } = render(<WearableCard name="Hat" selected />)
+      expect(container.querySelector('[class*="selectedRing"]')).toBeNull()
+      rerender(<WearableCard name="Hat" selected selectedRing />)
+      expect(container.querySelector('[class*="selectedRing"]')).not.toBeNull()
+      rerender(<WearableCard name="Hat" selectedRing />)
+      expect(container.querySelector('[class*="selectedRing"]')).toBeNull()
+    })
+  })
+
   describe('when the pointer enters and leaves', () => {
     it('should report each', async () => {
       const onHoverChange = vi.fn()
