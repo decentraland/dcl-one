@@ -1,18 +1,19 @@
-//! Pulse-owned legacy statistics, and the native member table beside them. The legacy
-//! heartbeat peers are never a source of admission or native membership; the member table
-//! comes only from Pulse's own sessions (see `Statistics::members`).
+//! Pulse-owned statistics: the legacy heartbeat peers, and the native member table beside
+//! them. The member table comes only from Pulse's own sessions (see `Statistics::members`);
+//! heartbeat peers are not part of it and are never a source of admission.
 use crate::protocol::bus::statistics::{
     Change, Event, Member, Observation, Peer, ProducerGrant, ProducerReply, ProducerRequest,
     Snapshot, Update,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 
 const MAX_RETAINED_CONNECTOR_GENERATIONS: usize = 4096;
 
 /// What a wallet's last published `Members` record said: the two fields whose change is
 /// worth a change record. `seen` is the pass that last listed the wallet.
 struct Published {
-    realm: Option<String>,
+    realm: Option<Arc<str>>,
     parcel: Option<(i32, i32)>,
     seen: u64,
 }
@@ -41,7 +42,7 @@ pub struct Statistics {
     /// Every current member with its current position, as of the last member pass.
     members: Vec<Member>,
     members_taken_at_ms: i64,
-    published: HashMap<String, Published>,
+    published: HashMap<Arc<str>, Published>,
     member_pass: u64,
 }
 impl Statistics {
@@ -309,7 +310,7 @@ impl Statistics {
         self.published.retain(|wallet, last| {
             let kept = last.seen == pass;
             if !kept {
-                removes.push(wallet.clone());
+                removes.push(wallet.to_string());
             }
             kept
         });
@@ -362,7 +363,9 @@ fn change_bytes(change: &Change) -> usize {
                     // budget tracks what the readers actually receive.
                     serde_json::to_vec(member).map_or_else(
                         |_| {
-                            member.wallet.len() + member.realm.as_ref().map_or(0, String::len) + 192
+                            member.wallet.len()
+                                + member.realm.as_ref().map_or(0, |realm| realm.len())
+                                + 192
                         },
                         |encoded| encoded.len() + 1,
                     )
@@ -997,8 +1000,8 @@ mod tests {
         updated_ms: i64,
     ) -> Member {
         Member {
-            wallet: wallet(number),
-            realm: realm.map(str::to_owned),
+            wallet: wallet(number).into(),
+            realm: realm.map(Into::into),
             position: [x, 0.0, 0.0],
             parcel,
             updated_ms,
@@ -1012,7 +1015,10 @@ mod tests {
                     upserts, removes, ..
                 },
                 ..
-            } => Some((upserts.into_iter().map(|m| m.wallet).collect(), removes)),
+            } => Some((
+                upserts.into_iter().map(|m| m.wallet.to_string()).collect(),
+                removes,
+            )),
             other => panic!("expected a members change: {other:?}"),
         }
     }
@@ -1196,7 +1202,7 @@ mod tests {
                     number,
                     Some("realm.example"),
                     Some((-12, 34)),
-                    1234.567_89,
+                    1234.5679,
                     1_700_000_000_000,
                 )
             })
@@ -1262,7 +1268,10 @@ mod tests {
             member(3, None, None, 0.0, 1),
         ]);
         assert_eq!(
-            sorted.iter().map(|m| m.wallet.clone()).collect::<Vec<_>>(),
+            sorted
+                .iter()
+                .map(|m| m.wallet.to_string())
+                .collect::<Vec<_>>(),
             [wallet(1), wallet(3)]
         );
     }

@@ -318,7 +318,7 @@ mod members {
     }
     fn member(i: usize, parcel: (i32, i32), updated_ms: i64) -> Member {
         Member {
-            wallet: wallet(i),
+            wallet: wallet(i).into(),
             realm: Some("main".into()),
             position: [
                 f64::from(parcel.0) * 16.0 + 1.5,
@@ -479,26 +479,59 @@ mod members {
     }
 
     #[test]
-    fn invalid_member_updates_leave_the_table_unchanged() {
+    fn a_bad_member_is_dropped_and_the_good_ones_still_apply() {
+        let mut stream = Stream::new();
+        let mut bad = member(9, (9, 9), 90);
+        bad.wallet = format!("0x{}", "AB".repeat(20)).into();
+        // A checkpoint carrying one bad member keeps the rest of its table.
+        stream.send(&Update::Snapshot {
+            revision: 0,
+            state: Snapshot {
+                members: vec![member(1, (1, 1), 10), bad.clone(), member(2, (2, 2), 20)],
+                taken_at_ms: 10,
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            sorted(&stream.reader.snapshot()),
+            vec![member(1, (1, 1), 10), member(2, (2, 2), 20)]
+        );
+        // The next revision is accepted, not treated as a gap, and its good records apply.
+        stream.send(&change(1, 100, vec![bad, member(3, (3, 3), 30)], &[2]));
+        let view = stream.reader.snapshot();
+        assert_eq!(
+            sorted(&view),
+            vec![member(1, (1, 1), 10), member(3, (3, 3), 30)]
+        );
+        assert_eq!(view.taken_at_ms, 100);
+        stream.send(&change(2, 200, vec![member(4, (4, 4), 40)], &[]));
+        assert_eq!(stream.reader.snapshot().members.len(), 3);
+    }
+
+    #[test]
+    fn a_held_snapshot_shares_member_strings_with_the_next_view() {
         let mut stream = Stream::new();
         stream.send(&Update::Snapshot {
             revision: 0,
             state: Snapshot {
-                members: vec![member(1, (1, 1), 10)],
+                members: vec![member(1, (1, 1), 10), member(2, (2, 2), 20)],
                 ..Default::default()
             },
         });
-        let mut upper = member(2, (2, 2), 20);
-        upper.wallet = format!("0x{}", "AB".repeat(20));
-        stream.send(&change(1, 100, vec![upper], &[]));
-        stream.send(&change(1, 100, vec![member(2, (2, 2), 20)], &[2]));
-        assert_eq!(
-            sorted(&stream.reader.snapshot()),
-            vec![member(1, (1, 1), 10)]
-        );
-        // The refused updates did not use up revision 1.
+        let held = stream.reader.snapshot();
         stream.send(&change(1, 100, vec![member(3, (3, 3), 30)], &[]));
-        assert_eq!(stream.reader.snapshot().members.len(), 2);
+        let next = stream.reader.snapshot();
+        assert_eq!(held.members.len(), 2);
+        assert_eq!(next.members.len(), 3);
+        let first = |view: &Snapshot| {
+            view.members
+                .iter()
+                .find(|m| m.wallet == member(1, (1, 1), 10).wallet)
+                .unwrap()
+                .wallet
+                .clone()
+        };
+        assert!(std::sync::Arc::ptr_eq(&first(&held), &first(&next)));
     }
 
     /// Deterministic spread of wallets and positions over the Pulse parcel grid.

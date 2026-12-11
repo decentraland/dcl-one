@@ -1185,7 +1185,7 @@ pub const DEFAULT_MAX_HANDSHAKE_ATTEMPTS: u8 = 2;
 
 pub const DEFAULT_MAX_EMOTE_DURATION_MS: u32 = 60_000;
 
-pub const DEFAULT_MAX_REALM_LENGTH: usize = 255;
+pub use crate::protocol::realm::DEFAULT_MAX_REALM_LENGTH;
 
 pub const DEFAULT_SCENE_LISTENER_MAX_PARCELS: usize = 4096;
 

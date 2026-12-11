@@ -1,6 +1,8 @@
 //! Internal legacy statistics observations and atomic full-state transfers.
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const OBSERVATIONS_SUBJECT: &str = "archipelago.statistics.observations.v2";
 pub const PRODUCER_SUBJECT: &str = "archipelago.statistics.producer.v2";
@@ -18,9 +20,9 @@ pub struct Peer {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Member {
     /// `0x` followed by 40 lower-case hexadecimal digits.
-    pub wallet: String,
+    pub wallet: Arc<str>,
     /// The realm the session stated; none for a session that has not stated one.
-    pub realm: Option<String>,
+    pub realm: Option<Arc<str>>,
     /// Global position in metres, as the session last reported it.
     #[serde(with = "position_bits")]
     pub position: [f64; 3],
@@ -31,7 +33,9 @@ pub struct Member {
 }
 impl Member {
     /// Whether the record is well formed: the wallet is canonical, a stated realm is
-    /// non-empty and within the length Pulse's handshake enforces, and the position is finite.
+    /// non-empty, and the position is finite. A realm has no length rule here: the
+    /// handshake limit is configurable (zero means unlimited), so the stream accepts
+    /// every realm the server can admit; the frame size bounds it.
     pub fn valid(&self) -> bool {
         valid_wallet(&self.wallet)
             && self.realm.as_deref().is_none_or(valid_realm)
@@ -46,27 +50,50 @@ fn valid_wallet(wallet: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 fn valid_realm(realm: &str) -> bool {
-    use crate::pulse::hardening::DEFAULT_MAX_REALM_LENGTH;
     !realm.is_empty()
-        && crate::pulse::server::validate::realm_length(realm, DEFAULT_MAX_REALM_LENGTH)
 }
-/// No wallet appears twice, so that applying the records in any order gives one result.
-fn unique_wallets<'a>(mut wallets: impl Iterator<Item = &'a str>) -> Option<HashSet<&'a str>> {
+/// Keep the well-formed records, and the first of any wallet that repeats.
+fn retain_members(members: &mut Vec<Member>) -> usize {
+    let before = members.len();
     let mut seen = HashSet::new();
-    wallets.all(|wallet| seen.insert(wallet)).then_some(seen)
+    members.retain(|member| member.valid() && seen.insert(member.wallet.clone()));
+    before - members.len()
 }
-fn valid_members(members: &[Member]) -> bool {
-    members.iter().all(Member::valid)
-        && unique_wallets(members.iter().map(|member| member.wallet.as_str())).is_some()
+/// Drop the leaves that are not canonical wallets or repeat, then those that an upsert of
+/// the same wallet overrides (removals apply first, so the upsert wins).
+fn retain_removes(removes: &mut Vec<String>, upserts: &[Member]) -> usize {
+    let before = removes.len();
+    let upserted: HashSet<&str> = upserts.iter().map(|member| &*member.wallet).collect();
+    let mut seen = HashSet::new();
+    removes.retain(|wallet| {
+        valid_wallet(wallet) && !upserted.contains(wallet.as_str()) && seen.insert(wallet.clone())
+    });
+    before - removes.len()
 }
-fn valid_member_change(upserts: &[Member], removes: &[String]) -> bool {
-    valid_members(upserts)
-        && removes.iter().all(|wallet| valid_wallet(wallet))
-        && unique_wallets(removes.iter().map(String::as_str)).is_some_and(|removed| {
-            upserts
-                .iter()
-                .all(|member| !removed.contains(member.wallet.as_str()))
-        })
+static DROPPED_MEMBER_RECORDS: AtomicU64 = AtomicU64::new(0);
+static LAST_DROP_WARNING_MS: AtomicU64 = AtomicU64::new(0);
+const DROP_WARNING_INTERVAL_MS: u64 = 10_000;
+/// Count member records dropped as malformed and warn at most once per interval.
+fn report_dropped(dropped: usize) {
+    let total =
+        DROPPED_MEMBER_RECORDS.fetch_add(dropped as u64, Ordering::Relaxed) + dropped as u64;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        });
+    let last = LAST_DROP_WARNING_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= DROP_WARNING_INTERVAL_MS
+        && LAST_DROP_WARNING_MS
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        tracing::warn!(
+            dropped,
+            total,
+            "statistics update carried malformed member records; they were dropped"
+        );
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Event {
@@ -214,6 +241,20 @@ impl Update {
             Self::Snapshot { revision, .. } | Self::Change { revision, .. } => *revision,
         }
     }
+    /// Remove malformed member records, keeping the rest of the update; returns how many
+    /// were dropped. One bad record never costs the other members, peers or islands.
+    fn sanitize(&mut self) -> usize {
+        match self {
+            Self::Snapshot { state, .. } => retain_members(&mut state.members),
+            Self::Change {
+                change: Change::Members {
+                    upserts, removes, ..
+                },
+                ..
+            } => retain_members(upserts) + retain_removes(removes, upserts),
+            Self::Change { .. } => 0,
+        }
+    }
     fn valid(&self) -> bool {
         use crate::protocol::pulse::decentraland::kernel::comms::v3::{
             IslandStatusMessage, ServiceDiscoveryMessage,
@@ -223,7 +264,6 @@ impl Update {
             Self::Snapshot { state, .. } => {
                 IslandStatusMessage::decode(state.islands.as_slice()).is_ok()
                     && ServiceDiscoveryMessage::decode(state.discovery.as_slice()).is_ok()
-                    && valid_members(&state.members)
             }
             Self::Change {
                 change: Change::Islands(bytes),
@@ -233,12 +273,6 @@ impl Update {
                 change: Change::Discovery(bytes),
                 ..
             } => ServiceDiscoveryMessage::decode(bytes.as_slice()).is_ok(),
-            Self::Change {
-                change: Change::Members {
-                    upserts, removes, ..
-                },
-                ..
-            } => valid_member_change(upserts, removes),
             _ => true,
         }
     }
@@ -457,7 +491,11 @@ impl Assembler {
             return None;
         }
         let completed = slot.take()?;
-        let update: Update = serde_json::from_slice(&completed.bytes).ok()?;
+        let mut update: Update = serde_json::from_slice(&completed.bytes).ok()?;
+        let dropped = update.sanitize();
+        if dropped > 0 {
+            report_dropped(dropped);
+        }
         if !update.valid() || (!active && !matches!(update, Update::Snapshot { .. })) {
             return None;
         }
