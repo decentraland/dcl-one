@@ -227,7 +227,8 @@
     height: 48px;
     padding: 0 var(--dcl-space-12);
     border: 1.5px solid var(--dcl-transparencies-white-40);
-    background: var(--dcl-transparencies-white-5, rgb(255 255 255 / 0.05));
+    /* Figma's White 5: the design system has no colour variable for it (foundations/colors.css comes from Figma). */
+    background: rgb(255 255 255 / 0.05);
     color: var(--dcl-text-primary);
     font-weight: 400;
     font-size: var(--dcl-font-size-body-md);
@@ -238,17 +239,6 @@
     .root[data-variant='semiTransparent'] .control:hover:not(:disabled) {
       background: var(--dcl-transparencies-white-10);
     }
-  }
-
-  .chevron {
-    flex: none;
-    width: 24px;
-    height: 24px;
-    fill: currentColor;
-  }
-
-  .control[aria-expanded='true'] .chevron {
-    transform: rotate(180deg);
   }
 
   .root[data-variant='dark'] .value[data-placeholder] {
