@@ -70,8 +70,9 @@ message PlayerState {
 // A state the server sends carries it only to an observer that set the scene-animation bit of
 // `protocol_features` (1 << 5).
 //
-// In PlayerStateInput: present while a clip plays, absent when none does. `playback_time` and
-// `sounds` are sent only on the input that carries the seek or the sounds; the counts are not sent.
+// In PlayerStateInput: present while a clip plays, absent when none does. A field left out reads as
+// its default: speed 1, no transition, no flags, no lean. `playback_time` and `sounds` are sent only
+// on the input that carries the seek or the sounds; the counts are not sent.
 //
 // In a full state: the clip the server holds, and how many seeks and sets of sounds it has
 // accepted. In a SceneAnimationChange of a PlayerStateDeltaTier0: only what differs from the change

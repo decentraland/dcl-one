@@ -75,7 +75,9 @@ message PlayerStateDeltaTier0 {
 
   // Every change of the subject's scene-driven animation since the baseline, oldest first. Empty:
   // nothing changed. Sent only to an observer that set the scene-animation bit of
-  // `protocol_features` (1 << 5). Not carried by PlayerStateDeltaBatch.
+  // `protocol_features` (1 << 5). Not carried by PlayerStateDeltaBatch. At most 8, in at most 900
+  // bytes: past that the oldest are left out. A receiver holds a change whose SceneContentKey it has
+  // not been sent yet, and may drop it once a later change of the subject can play.
   repeated SceneAnimationChange scene_animation_changes = 23;
 }
 

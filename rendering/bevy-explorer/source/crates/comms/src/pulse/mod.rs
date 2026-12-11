@@ -1790,15 +1790,28 @@ pub(crate) fn scene_animation_input(
     if anim.idle() {
         flags |= Flags::SafIdle as u32;
     }
+    // The server reads a field an input leaves out as its default: speed 1, no transition, no
+    // flags, upright.
+    let unless = |code: u32, default: u32| (code != default).then_some(code);
     Some(A {
         clip: indices.index_of(scene, content, now),
-        speed: Some(A::speed_quantized(anim.speed.unwrap_or(1.0))),
-        transition_seconds: Some(A::transition_seconds_quantized(
-            anim.transition_seconds.unwrap_or(0.0),
-        )),
-        flags: Some(flags),
-        tilt_pitch: Some(A::tilt_pitch_quantized(anim.tilt_pitch())),
-        tilt_roll: Some(A::tilt_roll_quantized(anim.tilt_roll())),
+        speed: unless(
+            A::speed_quantized(anim.speed.unwrap_or(1.0)),
+            A::speed_quantized(1.0),
+        ),
+        transition_seconds: unless(
+            A::transition_seconds_quantized(anim.transition_seconds.unwrap_or(0.0)),
+            A::transition_seconds_quantized(0.0),
+        ),
+        flags: unless(flags, Flags::SafNone as u32),
+        tilt_pitch: unless(
+            A::tilt_pitch_quantized(anim.tilt_pitch()),
+            A::tilt_pitch_quantized(0.0),
+        ),
+        tilt_roll: unless(
+            A::tilt_roll_quantized(anim.tilt_roll()),
+            A::tilt_roll_quantized(0.0),
+        ),
         playback_time: anim.playback_time.filter(|seek| seek.is_finite()),
         seek_count: None,
         sounds: anim

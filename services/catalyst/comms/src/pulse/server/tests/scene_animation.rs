@@ -557,8 +557,59 @@ fn a_registration_over_its_budget_is_dropped_not_refused() {
 fn a_new_connection_on_the_same_peer_id_holds_no_registrations() {
     let mut srv = observed_pair();
     assert!(srv.board.scene_content(1).get(WALK).is_some());
-    srv.board.clear_active(1);
+    srv.remove_peer_state(1);
     assert!(srv.board.scene_content(1).get(WALK).is_none());
+}
+
+/// a connection's registrations outlive its avatar: entering a World that checks admission
+/// suspends the avatar, and the inputs after it name both a file registered before and one
+/// registered while the check ran
+#[tokio::test(start_paused = true)]
+async fn registrations_are_kept_through_a_world_admission() {
+    struct Gate;
+
+    #[async_trait::async_trait]
+    impl AvatarAuthority for Gate {
+        fn is_public_realm(&self, realm: &str) -> bool {
+            realm == "city"
+        }
+
+        async fn admit(&self, _: &str, _: &str, _: &str) -> AvatarAdmissionVerdict {
+            AvatarAdmissionVerdict::Allowed(std::time::Duration::from_secs(10))
+        }
+    }
+
+    let teleport = |realm| {
+        client_msg(client_message::Message::Teleport(teleport_request(
+            0, realm,
+        )))
+    };
+    let mut srv = PulseServer::new().with_avatar_authority(Arc::new(Gate));
+    authed(&mut srv, 1, "wallet-1");
+    srv.dispatch(1, 0, &teleport("city"), 0, 1000);
+    assert_eq!(
+        srv.dispatch(1, 0, &registration(WALK, "walk"), 0, 1010),
+        Action::Applied
+    );
+
+    srv.dispatch(1, 0, &teleport("world"), 0, 1100);
+    assert!(srv.board.try_read(1).is_none(), "suspended for the check");
+    assert_eq!(
+        srv.dispatch(1, 0, &registration(JUMP, "jump"), 0, 1110),
+        Action::Applied
+    );
+
+    for _ in 0..3 {
+        if let Some(update) = srv.avatar_admissions.as_mut().unwrap().completed().await {
+            srv.apply_avatar_update(update, 1200);
+        }
+    }
+    for (at, index, content) in [(1300, WALK, "walk"), (1400, JUMP, "jump")] {
+        srv.dispatch(1, 0, &input(Some(clip(index))), 0, at);
+        let state = srv.board.try_read(1).expect("admitted");
+        let held = state.scene_animation.clip.as_ref().expect("a clip");
+        assert_eq!(&*held.content.content_hash, content);
+    }
 }
 
 /// a teleport keeps the clip, and the observer is told its key before the state that names it

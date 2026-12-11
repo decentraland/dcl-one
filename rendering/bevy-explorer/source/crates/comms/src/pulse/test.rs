@@ -2354,6 +2354,44 @@ fn a_change_waits_for_the_key_of_its_clip() {
     assert!(decoder.handle(key(STEP, "step")).is_empty());
 }
 
+/// a change that can play supersedes an earlier one still waiting for the key of another file:
+/// the earlier one is dropped, and its key releases nothing when it arrives
+#[test]
+fn a_change_that_can_play_supersedes_one_waiting_for_another_key() {
+    let mut decoder = PulseDecoder::new(PulseParcelGrid::default());
+    assert!(decoder.handle(key(RUN, "run")).is_empty());
+    decoder.handle(server_msg(joined(5, (1.0, 2.0, 3.0), 0)));
+
+    use pulse::SceneAnimationChange as Change;
+    let waiting = Change {
+        age_ms: 150,
+        animation: Some(walk_clip()),
+        position_x: Some(Change::position_x_quantized(4.0)),
+        position_y: Some(Change::position_y_quantized(2.0)),
+        position_z: Some(Change::position_z_quantized(3.0)),
+        ..Default::default()
+    };
+    let playable = Change {
+        animation: Some(pulse::SceneAnimation {
+            clip: Some(RUN),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let events = decoder.handle(server_msg(
+        pulse::server_message::Message::PlayerStateDelta(pulse::PlayerStateDeltaTier0 {
+            subject_id: SUBJECT,
+            baseline_seq: 5,
+            new_seq: 8,
+            server_tick: 2000,
+            scene_animation_changes: vec![waiting, playable],
+            ..Default::default()
+        }),
+    ));
+    assert_eq!(rider(events), Some(walk_clip_rider("run")));
+    assert!(decoder.handle(key(WALK, "walk")).is_empty());
+}
+
 #[test]
 fn a_full_state_brings_the_clip_only_when_it_changed_and_never_its_seek_or_sounds() {
     let full = |sequence: u32, anim: pulse::SceneAnimation| {
@@ -2407,6 +2445,9 @@ fn an_outgoing_rider_registers_its_files_once_and_names_them_by_index() {
             clip: Some(1),
             playback_time: Some(0.5),
             sounds: vec![2],
+            // left out: the server reads speed 1 and no pitch
+            speed: None,
+            tilt_pitch: None,
             ..walk_clip()
         }
     );
@@ -2427,6 +2468,20 @@ fn an_outgoing_rider_registers_its_files_once_and_names_them_by_index() {
     let again = scene_animation_input(&walk_rider(), &mut indices, 0.0).unwrap();
     assert_eq!(again.clip, Some(1));
     assert!(indices.take_unsent().is_empty());
+
+    // a clip at every default is its index alone
+    let plain = rfc4::SceneDrivenAnimation {
+        scene_hash: Some("scene".into()),
+        content_hash: Some("walk".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        scene_animation_input(&plain, &mut indices, 0.0),
+        Some(pulse::SceneAnimation {
+            clip: Some(1),
+            ..Default::default()
+        })
+    );
 
     let clear = rfc4::SceneDrivenAnimation {
         scene_hash: Some(String::new()),

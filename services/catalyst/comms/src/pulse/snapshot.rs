@@ -394,7 +394,6 @@ impl SnapshotBoard {
         let p = &mut self.peers[id as usize];
         p.active = false;
         p.last_seq = NO_SEQ;
-        p.scene_content = SceneContentRegistry::default();
         for slot in p.ring.iter_mut() {
             *slot = PeerSnapshot::default();
         }
@@ -403,7 +402,8 @@ impl SnapshotBoard {
         }
     }
 
-    /// The scene files the peer's connection registered.
+    /// The scene files the peer's connection registered. They outlive the avatar's state: a
+    /// suspended avatar keeps them, and the connection's end drops them.
     pub fn scene_content(&self, id: u32) -> &SceneContentRegistry {
         &self.peers[id as usize].scene_content
     }

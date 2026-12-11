@@ -964,7 +964,8 @@ fn drain_pulse_outbox(
             };
             let frame = message.message.to_pulse(&mut ctx);
             // The files an input names for the first time are registered ahead of it, reliably.
-            // An input that does not go out leaves them unregistered.
+            // An input that does not go out leaves them unregistered, and so does a registration
+            // the link's queue has no room for.
             let registrations = session.scene_content.take_unsent();
             let (Some(frame), true) = (frame, registrations.is_empty() || session.sends_inputs())
             else {
@@ -972,18 +973,7 @@ fn drain_pulse_outbox(
                 continue;
             };
             if let Some(link) = session.link.as_mut() {
-                for registration in registrations {
-                    link.send(PulseFrame {
-                        bytes: pulse::ClientMessage {
-                            message: Some(pulse::client_message::Message::SceneContent(
-                                registration,
-                            )),
-                        }
-                        .encode_to_vec(),
-                        reliability: PulseReliability::Reliable,
-                        kind: FrameKind::Control,
-                    });
-                }
+                send_registrations(link, &mut session.scene_content, registrations);
             }
             if DiscreteEventPacer::paces(frame.kind) {
                 // Out at once if the bucket allows, ahead of what was queued after it. The
@@ -1011,6 +1001,32 @@ impl PulseSession {
     fn sends_inputs(&self) -> bool {
         self.link.is_some() && matches!(self.state, Connection::Established)
     }
+}
+
+/// Queue `registrations` on the link, reliably. One the queue has no room for is forgotten, so its
+/// file is registered afresh when an input next names it.
+fn send_registrations(
+    link: &mut PulseLink,
+    indices: &mut SceneContentIndices,
+    registrations: Vec<pulse::SceneContentRegistration>,
+) {
+    let mut unsent = Vec::new();
+    for registration in registrations {
+        let sent = link.send(PulseFrame {
+            bytes: pulse::ClientMessage {
+                message: Some(pulse::client_message::Message::SceneContent(
+                    registration.clone(),
+                )),
+            }
+            .encode_to_vec(),
+            reliability: PulseReliability::Reliable,
+            kind: FrameKind::Control,
+        });
+        if !sent {
+            unsent.push(registration);
+        }
+    }
+    indices.forget(unsent);
 }
 
 /// Tell the engine whether the Pulse server carries scene-driven animation: only an accepted
@@ -2623,9 +2639,37 @@ async fn build_auth_chain(wallet: &Wallet, server_id: &str) -> Result<Vec<u8>, S
 #[cfg(test)]
 mod tests {
     use super::{
-        configure_pulse, lsd_realm_key, parse_certificate_hash, PulseConfig, DEFAULT_PULSE_PORT,
+        configure_pulse, lsd_realm_key, parse_certificate_hash, send_registrations, transport,
+        FrameKind, PulseConfig, PulseFrame, PulseReliability, SceneContentIndices,
+        DEFAULT_PULSE_PORT,
     };
     use bevy::prelude::*;
+
+    /// a registration the link's queue has no room for is forgotten: the next input that names the
+    /// file registers it again, under a new index
+    #[test]
+    fn a_registration_the_queue_refuses_is_made_again() {
+        let mut indices = SceneContentIndices::default();
+        let (mut link, _driver) = transport::pulse_channels(1);
+
+        let sent = indices.index_of("scene", "walk", 0.0).unwrap();
+        let registrations = indices.take_unsent();
+        send_registrations(&mut link, &mut indices, registrations);
+        assert_eq!(indices.index_of("scene", "walk", 1.0), Some(sent), "held");
+
+        // the queue's one place is taken
+        let refused = indices.index_of("scene", "jump", 2.0).unwrap();
+        let registrations = indices.take_unsent();
+        send_registrations(&mut link, &mut indices, registrations);
+        let again = indices.index_of("scene", "jump", 3.0).unwrap();
+        assert!(again > refused);
+        assert_eq!(indices.take_unsent().len(), 1);
+        assert!(!link.send(PulseFrame {
+            bytes: Vec::new(),
+            reliability: PulseReliability::Reliable,
+            kind: FrameKind::Control,
+        }));
+    }
 
     /// Hex in either case, or the base64 the Pulse dev server logs — the same digest; anything
     /// that is not exactly 32 bytes is refused.

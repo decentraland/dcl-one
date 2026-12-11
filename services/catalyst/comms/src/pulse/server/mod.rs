@@ -1095,6 +1095,8 @@ impl PulseServer {
                 msg,
                 client_message::Message::Teleport(_)
                     | client_message::Message::ProfileAnnouncement(_)
+                    // The sender names a registered file by its index for the whole connection.
+                    | client_message::Message::SceneContent(_)
             )
             && !self.avatar_admitted(peer)
         {
@@ -2112,6 +2114,8 @@ impl PulseServer {
         self.pre_auth.release_on_disconnect(peer);
         self.corrupted_limiter.release(peer);
         self.board.clear_active(peer);
+        // The next connection on this peer id registers its own.
+        std::mem::take(self.board.scene_content_mut(peer));
         self.grids.remove(peer);
         self.identity.remove(peer);
         self.profiles.remove(peer);

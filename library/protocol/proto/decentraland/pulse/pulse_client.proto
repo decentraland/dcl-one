@@ -145,7 +145,8 @@ message ClientMessage {
 //
 // An index is used once: each registration takes the next one, from 1. The server holds the latest
 // 256 of a connection, so registering index N retires index N - 256; a sender that needs a retired
-// file registers it again under a new index. The server accepts 20 registrations a second from a
+// file registers it again under a new index. The server holds them until the connection ends,
+// whatever becomes of the sender's avatar. The server accepts 20 registrations a second from a
 // connection, 64 at once, and drops one over that.
 message SceneContentRegistration {
   uint32 index = 1;
