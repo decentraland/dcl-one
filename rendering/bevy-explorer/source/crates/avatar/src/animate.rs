@@ -63,8 +63,9 @@ use scene_runner::{
     permissions::Permission,
 };
 
+#[cfg(feature = "explorer")]
+use crate::foreign_dynamics::RemoteGait;
 use crate::{
-    foreign_dynamics::RemoteGait,
     material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
     AVATAR_DITHER_BASE_OPACITY,
@@ -858,10 +859,10 @@ pub fn animate(
             Option<&mut LastEmoteCommand>,
             Option<Ref<SceneDrivenAnim>>,
             Has<PrimaryUser>,
-            Option<&RemoteGait>,
         ),
         Without<FrozenPose>,
     >,
+    #[cfg(feature = "explorer")] remote_gaits: Query<&RemoteGait>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
@@ -884,7 +885,6 @@ pub fn animate(
         last_emote,
         maybe_scene_anim,
         is_player,
-        remote_gait,
     ) in avatars.iter_mut()
     {
         let Some((mut active_emote, mut anim_state, mut masked)) = active_emote else {
@@ -1146,9 +1146,14 @@ pub fn animate(
                     (damped_velocity * (Vec3::X + Vec3::Z)).dot(gt.forward().as_vec3());
                 // A remote avatar shows the gait its sender sends; every other avatar, and a
                 // remote one on the far tier, the gait of its speed.
-                let gait = remote_gait
+                #[cfg(feature = "explorer")]
+                let gait = remote_gaits
+                    .get(avatar_ent)
+                    .ok()
                     .and_then(|gait| gait.move_kind())
                     .unwrap_or_else(|| fallback_gait(damped_velocity_len));
+                #[cfg(not(feature = "explorer"))]
+                let gait = fallback_gait(damped_velocity_len);
                 let (urn, speed) = match gait_clip(gait) {
                     Some((urn, clip_speed)) => (urn, directional_velocity_len / clip_speed),
                     None => (&*URN_IDLE, 1.0),
@@ -2639,19 +2644,20 @@ pub fn play_scene_driven_sounds(
             continue;
         }
         for content_hash in &active.sounds {
-            #[cfg(feature = "explorer")]
-            let preloaded = preloaded_audio
-                .iter()
-                .find(|p| p.scene_hash == active.scene_hash && &p.content_hash == content_hash)
-                .map(|p| p.handle.clone());
-            #[cfg(not(feature = "explorer"))]
-            let preloaded = None;
-            let handle = preloaded.unwrap_or_else(|| {
+            let load = || {
                 ipfas.load_scene_content_hash::<bevy_kira_audio::AudioSource>(
                     &active.scene_hash,
                     content_hash,
                 )
-            });
+            };
+            #[cfg(feature = "explorer")]
+            let handle = preloaded_audio
+                .iter()
+                .find(|p| p.scene_hash == active.scene_hash && &p.content_hash == content_hash)
+                .map(|p| p.handle.clone())
+                .unwrap_or_else(load);
+            #[cfg(not(feature = "explorer"))]
+            let handle = load();
             let audio_entity = commands
                 .spawn((
                     Transform::default(),
