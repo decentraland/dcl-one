@@ -325,14 +325,20 @@ def imported_paths(base_text, current_text):
 # The library-first Sites and Shop surfaces use these controls both through the public entry and
 # directly from library/ui/apps. A component's own CSS and prop-selected variants belong to it.
 CONTROL_SURFACES = ('apps/sites/', 'library/ui/apps/sites/', 'library/ui/apps/shop/')
+# The in-world Shop follows the Explorer HUD kit (docs/ui-standards.md, Composition), not the library-first rules.
+IN_WORLD_SHOP = ('library/ui/apps/shop/ui/', 'library/ui/apps/shop/InWorldShop.tsx', 'library/ui/apps/shop/ShopItems.tsx')
 SHARED_CONTROLS = {'Button', 'JumpInCTA', 'ButtonDownload', 'ButtonSplit'}
-# border-width and border-radius are dimensions a consumer may set; the other border longhands are paint.
-PAINT = re.compile(r'(?:-[a-z]+-)?(?:background(?:-[\w-]+)?|'
+# Paint longhands only: border width and radius, background size or position and outline offset are dimensions a
+# consumer may set. The custom properties are the ones Button paints from.
+PAINT = re.compile(r'(?:-[a-z]+-)?(?:background(?:-(?:color|image))?|'
                    r'border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-(?:color|style))?|'
-                   r'box-shadow|outline(?:-[\w-]+)?|color|opacity|filter|fill|stroke)', re.I)
+                   r'border-image(?:-[\w-]+)?|box-shadow|text-shadow|outline(?:-(?:color|style))?|color|opacity|'
+                   r'(?:backdrop-)?filter|fill|stroke|all|'
+                   r'--(?:button-(?:background|border|color|hover|pressed)|'
+                   r'dcl-(?:bg|border|brand|feedback|neutrals|icon|text)-[\w-]+))', re.I)
 # Matches a class on the control itself with optional state classes, pseudo-classes and attributes, and a
 # pseudo-element. Combinators, including a space before a descendant's :hover, are deliberately outside this check.
-CONTROL_SELECTOR = re.compile(r'\.(?P<name>[\w-]+)(?:\.[\w-]+|:(?!:)[\w-]+(?:\([^()]*\))?|\[[^\]]+\])*'
+CONTROL_SELECTOR = re.compile(r'\.(?P<name>[\w-]+)(?:\.[\w-]+|:(?!:)[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?|\[[^\]]+\])*'
                               r'(?P<pseudo>::before|::after)?')
 CSS_TOKENS = re.compile(r"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^{};'"/]+|.""", re.S)
 
@@ -459,22 +465,27 @@ def bound_scripts(modules, ref=None):
         if error.returncode != 1:
             raise
         files = ''
-    return {p.removeprefix(f'{ref}:') if ref else p for p in files.split('\0')
-            if p.endswith(COMPONENT_EXTENSIONS)}
+    found = {p.removeprefix(f'{ref}:') if ref else p for p in files.split('\0')}
+    return {p for p in found if p.endswith(COMPONENT_EXTENSIONS) and not p.startswith(IN_WORLD_SHOP)}
 
 
 def paint_families(css, names):
-    """(class, pseudo-element, property family) of each bound class's paint.
+    """(class, pseudo-element, state, property family) of each bound class's paint.
 
-    A family rather than the exact property and state, so splitting a shorthand into longhands, retokening it or
-    tightening its selector (:hover to :hover:not([data-disabled])) is not new paint."""
+    A family rather than the exact property, and a state without its :not() guards, so splitting a shorthand into
+    longhands, retokening it or narrowing :hover to :hover:not([data-disabled]) is not new paint."""
     return {paint_family(name, selector, prop) for name in names for selector, prop in control_paint(css, name)}
 
 
 def paint_family(name, selector, prop):
     pseudo = selector.rpartition('::')[2] if selector.endswith(('::before', '::after')) else ''
-    plain = re.sub(r'^-[a-z]+-', '', prop)
-    return name, pseudo, 'box-shadow' if plain.startswith('box-') else plain.split('-')[0]
+    suffix = re.sub(r':not\((?:[^()]|\([^()]*\))*\)', '', selector[len(name) + 1:].removesuffix(f'::{pseudo}'))
+    state = frozenset(':focus' if token.startswith(':focus') else token
+                      for token in re.findall(r':[\w-]+|\.[\w-]+|\[[^\]]+\]', suffix)
+                      if token not in (':is', ':where'))
+    plain = re.sub(r'^-[a-z]+-', '', prop.lower())
+    family = plain if plain.startswith('--') else 'box-shadow' if plain.startswith('box-') else plain.split('-')[0]
+    return name, pseudo, state, family
 
 
 def module_renames(staged, base):
@@ -493,6 +504,7 @@ def control_override_issues(changed, untracked, current, previous, staged, base=
     scripts = {p for p in changed if p.startswith(CONTROL_SURFACES) and p.endswith(COMPONENT_EXTENSIONS)}
     scripts.update(bound_scripts({posixpath.basename(p) for p in changed if p.endswith('.module.css')},
                                  '' if staged else None))
+    scripts = {p for p in scripts if not p.startswith(IN_WORLD_SHOP)}
     bindings = {}
     for script in sorted(scripts):
         for module, name in shared_control_classes(script, current(script)):
@@ -522,12 +534,12 @@ def control_override_issues(changed, untracked, current, previous, staged, base=
             continue
         old_names = names_then.get(origin[module], set())
         before = paint_families(previous(origin[module]), old_names)
-        # Paint a base class no longer carries can follow it to its new name.
+        # Paint a base class no longer carries can follow it to a class this change binds, in the same state.
         released = {key[1:] for key in before - paint_families(css, old_names)}
         for name in sorted(names_now[module]):
             for selector, prop in sorted(control_paint(css, name)):
                 key = paint_family(name, selector, prop)
-                if key in before or key[1:] in released:
+                if key in before or (name not in old_names and key[1:] in released):
                     continue
                 issues.append(f'{module}: {selector} sets {prop} on a shared control in {bindings[module][name]}; '
                               'use its appearance or state variant')
