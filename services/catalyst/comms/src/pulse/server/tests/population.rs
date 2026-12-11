@@ -231,7 +231,7 @@ fn the_member_pass_hands_the_members_to_the_population_publisher_and_to_nothing_
 }
 
 #[test]
-fn a_record_the_readers_would_refuse_is_never_published() {
+fn a_record_the_readers_would_drop_is_never_published() {
     let mut srv = PulseServer::new();
     placed(&mut srv, 1, A, Some("genesis"), (0, 0), (1.0, 1.0));
     placed(&mut srv, 2, B, Some(""), (0, 0), (1.0, 1.0));

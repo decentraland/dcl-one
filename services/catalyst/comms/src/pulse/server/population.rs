@@ -55,12 +55,12 @@ impl PulseServer {
                     parcel,
                     updated_ms: now_ms,
                 };
-                // A record the readers would refuse must never reach the stream: one bad record
-                // would stop every `serve` from applying it.
+                // A record the readers would drop is left out here, so what Pulse publishes is
+                // what every reader keeps.
                 if member.valid() {
                     Some(member)
                 } else {
-                    tracing::warn!("a member record readers would refuse was left out of the pass");
+                    tracing::warn!("a member record readers would drop was left out of the pass");
                     None
                 }
             })

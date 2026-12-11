@@ -36,8 +36,12 @@ pub struct Statistics {
     discovery: Vec<u8>,
     revision: u64,
     changes: VecDeque<Update>,
+    /// The accounted size of each queued change, in queue order, computed once when queued.
+    change_sizes: VecDeque<usize>,
     checkpoint: Option<Update>,
     pending_bytes: usize,
+    /// Whether the producer has sent its first update, so a later snapshot is a recovery.
+    started: bool,
     recovery: bool,
     /// Every current member with its current position, as of the last member pass.
     members: Vec<Member>,
@@ -208,13 +212,23 @@ impl Statistics {
             return;
         }
         self.pending_bytes += bytes;
+        self.change_sizes.push_back(bytes);
         self.changes.push_back(Update::Change {
             revision: self.revision,
             change,
         });
     }
+    /// Whether an update was produced before; the first snapshot is a cold start, not a
+    /// recovery.
+    pub fn has_started(&self) -> bool {
+        self.started
+    }
+    pub fn mark_started(&mut self) {
+        self.started = true;
+    }
     pub fn require_recovery(&mut self) {
         self.changes.clear();
+        self.change_sizes.clear();
         self.checkpoint = None;
         self.pending_bytes = 0;
         self.recovery = true;
@@ -244,8 +258,8 @@ impl Statistics {
             return self.checkpoint.take();
         }
         let update = self.changes.pop_front();
-        if let Some(Update::Change { change, .. }) = &update {
-            self.pending_bytes -= change_bytes(change);
+        if update.is_some() {
+            self.pending_bytes -= self.change_sizes.pop_front().unwrap_or(0);
         }
         update
     }
@@ -267,8 +281,8 @@ impl Statistics {
     /// carries the position. A pass with nothing to report records nothing, so a steady crowd
     /// never fills the change backlog.
     ///
-    /// `current` must come from `sorted_members`: sorted by wallet, one record each, which is
-    /// what `Update::valid` requires of a snapshot. Returns whether a change was recorded.
+    /// `current` must come from `sorted_members`: sorted by wallet, one record each, so a snapshot
+    /// lists every wallet once and applying changes in any order gives one result. Returns whether a change was recorded.
     pub fn members(&mut self, taken_at_ms: i64, current: Vec<Member>) -> bool {
         debug_assert!(
             current

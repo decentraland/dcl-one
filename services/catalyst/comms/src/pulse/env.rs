@@ -824,15 +824,13 @@ fn nats_url_from_env() -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-fn cluster_feed_from_env_with_generation(
-    control_audience: Option<&str>,
-    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
-) -> anyhow::Result<Arc<dyn ClusterFeedPublisher>> {
-    let Some(url) = nats_url_from_env()? else {
-        tracing::info!("cluster feed in stats-only mode: no broker URL set");
-        return Ok(Arc::new(NoopClusterFeedPublisher));
-    };
-    let options = NatsFeedOptions {
+/// The feed options both Pulse feeds read from the environment: the cluster feed and the
+/// statistics-only feed differ only in `statistics_only`.
+fn nats_feed_options_from_env(
+    url: String,
+    statistics_only: bool,
+) -> anyhow::Result<NatsFeedOptions> {
+    Ok(NatsFeedOptions {
         url,
         server_name: env_or("PULSE_NATS_SERVER_NAME", DEFAULT_SERVER_NAME.to_string())?,
         commit_hash: commit_hash_from_env(),
@@ -841,8 +839,19 @@ fn cluster_feed_from_env_with_generation(
             DEFAULT_DISCOVERY_INTERVAL_MS,
         )?,
         capacity: env_or("PULSE_NATS_CHANNEL_CAPACITY", DEFAULT_CHANNEL_CAPACITY)?,
-        statistics_only: false,
+        statistics_only,
+    })
+}
+
+fn cluster_feed_from_env_with_generation(
+    control_audience: Option<&str>,
+    generation: Option<Arc<dyn crate::interfaces::PulseGeneration>>,
+) -> anyhow::Result<Arc<dyn ClusterFeedPublisher>> {
+    let Some(url) = nats_url_from_env()? else {
+        tracing::info!("cluster feed in stats-only mode: no broker URL set");
+        return Ok(Arc::new(NoopClusterFeedPublisher));
     };
+    let options = nats_feed_options_from_env(url, false)?;
     if options.capacity == 0 {
         tracing::warn!(
             "PULSE_NATS_CHANNEL_CAPACITY is not positive: each assignment evicts the previous one, \
@@ -890,12 +899,7 @@ fn population_feed_from_env_with_generation(
     let Some(url) = nats_url_from_env()? else {
         return Ok(None);
     };
-    let options = NatsFeedOptions {
-        url,
-        server_name: env_or("PULSE_NATS_SERVER_NAME", DEFAULT_SERVER_NAME.to_string())?,
-        statistics_only: true,
-        ..NatsFeedOptions::default()
-    };
+    let options = nats_feed_options_from_env(url, true)?;
     tracing::info!(server_name = %options.server_name, "statistics stream publishing without clustering");
     Ok(Some(Arc::new(NatsClusterFeed::spawn_with_generation(
         options, generation,
