@@ -95,7 +95,7 @@ export default function LandPreview({ tiles, parcels, estateId, chainId, name, c
   };
 
   return (
-    <div ref={frame} className="shop-landpdp__preview" data-testid="land-preview" data-view={scene ? "scene" : "map"}>
+    <div ref={frame} className="shop-landpdp__preview" data-testid="land-preview">
       <div className="shop-landpdp__view">
       {scene ? (
         // fewer permissions than /play gives its own frame: with no HUD (hud=0) there is no voice chat to

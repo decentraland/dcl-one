@@ -390,8 +390,8 @@ pub fn handle_player_move_requests(
                     continue;
                 }
                 // a move off the bounds is refused before the player is asked to allow it, as a
-                // teleport or a realm change is; the check runs again once allowed (below), since
-                // the player may have moved while the question was open
+                // teleport or a realm change is. The same check runs again once allowed (below): a
+                // guard of one parcel lookup on the path that writes the player's position
                 if let (Some(bounds), Ok(scene)) = (bounds.as_deref(), scenes.get(scene_ent)) {
                     if !bounds_allow(bounds, scene_move_target(&pending, scene.base)) {
                         warn!(
@@ -638,10 +638,16 @@ fn bounded_step(bounds: &PlayerBounds, from: Vec3, target: Vec3, t: f32) -> Opti
 /// most, at a corner.
 const OFF_SET_TOLERANCE: f32 = PlayerBounds::WALL_OFFSET;
 
+/// The last position on the set of a run held to its parcels (`--bounds`) where [`hold_on_set`]
+/// saw the player: where it puts back a player that leaves the set. Kept on the player, from its
+/// first frame on the set.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct LastHeldPosition(pub Vec3);
+
 /// Belt and braces for a run held to its parcels (`--bounds`): whatever moved the player (a scene's
 /// push, a platform, a path no check knows of), a centre more than [`OFF_SET_TOLERANCE`] off the set
-/// goes back to the last position that was on it, at rest. With none yet, the landing runs again,
-/// which puts the player on the set. A landing under way is left to place the player.
+/// goes back to its [`LastHeldPosition`], at rest. With none yet, the landing runs again, which puts
+/// the player on the set. A landing under way is left to place the player.
 fn hold_on_set(
     mut commands: Commands,
     bounds: Res<PlayerBounds>,
@@ -650,13 +656,13 @@ fn hold_on_set(
             Entity,
             &mut Transform,
             &mut AvatarDynamicState,
+            Option<&mut LastHeldPosition>,
             Has<OutOfWorld>,
         ),
         With<PrimaryUser>,
     >,
-    mut last_held: Local<Option<Vec3>>,
 ) {
-    let Ok((entity, mut transform, mut dynamics, landing)) = player.single_mut() else {
+    let Ok((entity, mut transform, mut dynamics, last_held, landing)) = player.single_mut() else {
         return;
     };
     if landing {
@@ -664,15 +670,22 @@ fn hold_on_set(
     }
     let at = transform.translation;
     if bounds.holds_point(at) {
-        *last_held = Some(at);
+        match last_held {
+            Some(mut held) => {
+                held.set_if_neq(LastHeldPosition(at));
+            }
+            None => {
+                commands.entity(entity).try_insert(LastHeldPosition(at));
+            }
+        }
         return;
     }
     if near_set(&bounds, at) {
         return;
     }
-    match *last_held {
+    match last_held {
         Some(held) => {
-            transform.translation = held;
+            transform.translation = held.0;
             dynamics.velocity = Vec3::ZERO;
         }
         None => {
@@ -748,7 +761,8 @@ pub fn update_player_move(
                 Some(bounds) => match bounded_step(bounds, *from, active.target, t) {
                     Some(at) => transform.translation = at,
                     // the target itself can't be written: the move fails where the player
-                    // stands, rather than report an arrival it never made
+                    // stands, rather than report an arrival it never made. A guard: a target
+                    // that passed `bounds_allow` is always written
                     None if t >= 1.0 => {
                         active.response.send(false);
                         release_timed_move(&mut dynamics, &mut movement_control);
@@ -4293,6 +4307,9 @@ mod player_move_tests {
         let held = Vec3::new(8.0, 0.0, -8.0);
         let (mut app, player) = holding(held);
         let at = |app: &App| app.world().get::<Transform>(player).unwrap().translation;
+        // the place is kept on the player itself
+        let kept = |app: &App| app.world().get::<LastHeldPosition>(player).copied();
+        assert_eq!(kept(&app), Some(LastHeldPosition(held)));
         // over the wall tops and off the set, as a scene's push could take it: back, at rest
         place(
             &mut app,
@@ -4312,6 +4329,7 @@ mod player_move_tests {
         // anywhere on the set, at any height, is where it last stood
         let high = Vec3::new(15.9, 9_000.0, -0.1);
         place(&mut app, player, high, Vec3::ZERO);
+        assert_eq!(kept(&app), Some(LastHeldPosition(high)));
         place(&mut app, player, Vec3::new(30.0, 0.0, -8.0), Vec3::ZERO);
         assert_eq!(at(&app), high);
     }

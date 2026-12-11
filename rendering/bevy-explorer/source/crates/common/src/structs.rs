@@ -2874,8 +2874,9 @@ impl PlayerBounds {
     pub const WALL_BOTTOM: f32 = -20.0;
     pub const WALL_TOP: f32 = 10_000.0;
     pub const WALL_HALF_THICKNESS: f32 = 0.25;
-    /// The highest a move may put the player: a body set down here stays under the walls' top, so it
-    /// cannot fall past them and steer off the set.
+    /// The highest a move may put the player, so a move never sets the body down above the walls.
+    /// Anything that lifts it over them afterwards (a jump, a scene's push) is caught by the
+    /// restricted actions' per-frame backstop, which puts a player off the set back on it.
     pub const MOVE_CEILING: f32 = Self::WALL_TOP - crate::dynamics::PLAYER_COLLIDER_HEIGHT;
     /// How far out of the set's edge each wall's inner face stands: the avatar's radius, so a body
     /// whose centre is on a parcel of the set never reaches a wall.

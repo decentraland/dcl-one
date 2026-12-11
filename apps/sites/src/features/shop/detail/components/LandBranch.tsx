@@ -237,6 +237,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
   const description = land.kind === "parcel" || land.kind === "estate" ? land.description : null;
   // A parcel's own coordinates; an estate's north-west parcel.
   const coordinates = useMemo(() => (land.kind === "parcel" ? { x: land.x, y: land.y } : northWestOf(parcels)), [land, parcels]);
+  const sceneHref = useMemo(() => (dissolved ? null : sceneViewHref(parcels)), [dissolved, parcels]);
   const ownEstateId = land.kind === "estate" ? nft.tokenId : land.kind === "parcel" ? (land.estate?.tokenId ?? null) : null;
   const estateId = isEstate ? nft.tokenId : null;
   // The estate as the map draws it, so the Near and Road access rows and the nearby cards describe what it highlights.
@@ -264,7 +265,7 @@ function LandTokenView({ result, tiles, account, backTo, onSignIn, onChanged }: 
           name={nft.name}
           coordinates={dissolved ? null : coordinates}
           jumpInHref={coordinates && !dissolved ? jumpInHref(coordinates.x, coordinates.y) : null}
-          sceneHref={dissolved ? null : sceneViewHref(parcels)}
+          sceneHref={sceneHref}
           dissolved={dissolved}
         />
         <div className="shop-landpdp__info">
