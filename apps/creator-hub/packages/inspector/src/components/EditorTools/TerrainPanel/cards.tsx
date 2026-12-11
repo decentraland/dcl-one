@@ -37,17 +37,24 @@ import rollingArt from './presets/rolling.jpg';
 import valleyArt from './presets/valley.jpg';
 import islandArt from './presets/island.jpg';
 
+import { SculptProfile, usePreview } from './preview';
+
 import styles from './Overlay.module.css';
 
 type CardProps = Props & { busy: boolean; openMore(): void };
 
 // Pictures of each preset as the tool makes it on a 3×3 scene, taken in the Bevy viewport from
 // one camera in a low morning sun so the slopes shade, cropped inside the scene.
-export const PRESETS: { preset: Preset; label: string; art: string }[] = [
-  { preset: 'flat', label: 'Flat', art: flatArt },
-  { preset: 'rolling', label: 'Rolling hills', art: rollingArt },
-  { preset: 'valley', label: 'Valley with pond', art: valleyArt },
-  { preset: 'island', label: 'Island', art: islandArt },
+export const PRESETS: { preset: Preset; label: string; art: string; line: string }[] = [
+  { preset: 'flat', label: 'Flat', art: flatArt, line: 'Level ground to build on' },
+  { preset: 'rolling', label: 'Rolling hills', art: rollingArt, line: 'Soft hills all over' },
+  {
+    preset: 'valley',
+    label: 'Valley with pond',
+    art: valleyArt,
+    line: 'High sides around a low middle with a pond',
+  },
+  { preset: 'island', label: 'Island', art: islandArt, line: 'Land in the middle, water around' },
 ];
 
 /** A labelled slider with its value beside it, small enough for a card. */
@@ -142,6 +149,7 @@ const KIND_TILES: { kind: SculptKind; label: string; icon: React.ReactNode; titl
 ];
 
 export const SculptCard: React.FC<CardProps> = ({ state, perform }) => {
+  const hover = usePreview();
   const kind = state.brush.kind;
   const plain = kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes';
   return (
@@ -157,8 +165,12 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform }) => {
             type="button"
             role="radio"
             aria-checked={kind === tile.kind}
-            title={`${tile.title} (${i + 1})`}
             className={styles.tile}
+            {...hover({
+              id: `sculpt-${tile.kind}`,
+              art: <SculptProfile kind={tile.kind} />,
+              line: tile.title,
+            })}
             onClick={() => void perform({ type: 'setBrush', brush: { kind: tile.kind } })}
           >
             {tile.icon}
@@ -208,6 +220,7 @@ export const SculptCard: React.FC<CardProps> = ({ state, perform }) => {
 };
 
 export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore }) => {
+  const hover = usePreview();
   const [adding, setAdding] = useState(false);
   const tint = state.brush.paintMode === 'tint';
   const performRef = useRef(perform);
@@ -229,8 +242,12 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore 
           role="radio"
           aria-checked={!tint && state.brush.layer === AUTO_LAYER}
           aria-label="Auto"
-          title="Auto: hands ground back to the layers' slope rules (0)"
           className={styles.swatch}
+          {...hover({
+            id: 'paint-auto',
+            art: <span className={`${styles.previewSwatch} ${styles.swatchAuto}`}>A</span>,
+            line: "Hands the ground back to the layers' slope rules",
+          })}
           onClick={() => pickLayer(AUTO_LAYER)}
         >
           <span className={`${styles.swatchArt} ${styles.swatchAuto}`}>A</span>
@@ -244,8 +261,17 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore 
             role="radio"
             aria-checked={!tint && state.brush.layer === index}
             aria-label={layer.name}
-            title={index < 9 ? `${layer.name} (${index + 1})` : layer.name}
             className={styles.swatch}
+            {...hover({
+              id: `paint-${layer.id}`,
+              art: (
+                <span
+                  className={styles.previewSwatch}
+                  style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
+                />
+              ),
+              line: `Paints ${layer.name}. Shift paints it away`,
+            })}
             onClick={() => pickLayer(index)}
           >
             <span
@@ -320,6 +346,7 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore 
 };
 
 export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
+  const hover = usePreview();
   const [adding, setAdding] = useState(false);
   const grass = state.brush.scatterMode === 'grass';
   const performRef = useRef(perform);
@@ -418,10 +445,21 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
                   aria-pressed={picked(i)}
                   className={styles.model}
                   data-problem={m.problem ? true : undefined}
-                  title={
-                    m.problem ??
-                    `${m.name}: ${m.copies} placed · ${m.triangles.toLocaleString()} triangles each${i < 9 ? ` (${i + 1})` : ''}`
-                  }
+                  {...hover({
+                    id: `scatter-${m.id}`,
+                    art: art ? (
+                      <img
+                        src={art}
+                        alt=""
+                        className={`${styles.previewImage} ${styles.previewModel}`}
+                      />
+                    ) : (
+                      <TbTree size={40} />
+                    ),
+                    line:
+                      m.problem ??
+                      `${m.name}: ${m.copies} placed, ${m.triangles.toLocaleString()} triangles each`,
+                  })}
                   onClick={() => toggle(i)}
                 >
                   {art ? (
@@ -489,47 +527,66 @@ const SPHERES: Record<WaterStyle, string> = {
   swamp: 'radial-gradient(circle at 35% 30%, #d8e3a8, #7a8c45 55%, #2f3a18)',
 };
 
-export const WaterCard: React.FC<CardProps> = ({ state, perform }) => (
-  <>
-    <div
-      className={styles.spheres}
-      role="radiogroup"
-      aria-label="Water style"
-    >
-      {WATER_STYLES.map(style => (
-        <button
-          key={style}
-          type="button"
-          role="radio"
-          aria-checked={state.brush.waterStyle === style}
-          className={styles.sphereTile}
-          title={`New water looks like a ${STYLE_LABELS[style].toLowerCase()}`}
-          onClick={() => void perform({ type: 'setBrush', brush: { waterStyle: style } })}
-        >
-          <span
-            className={styles.sphere}
-            style={{ background: SPHERES[style] }}
-          />
-          {STYLE_LABELS[style]}
-        </button>
-      ))}
-    </div>
-    <p
-      className={styles.status}
-      aria-live="polite"
-    >
-      {state.waterHover === null
-        ? 'Click inside a hollow to fill it'
-        : state.waterHover === 'runs-off'
-          ? 'Runs off the scene from here'
-          : `Fills to ${state.waterHover.toFixed(2)} m · click`}
-    </p>
-  </>
-);
+const WATER_LINES: Record<WaterStyle, string> = {
+  lake: 'Clear blue water, for lakes and ponds',
+  tropical: 'Bright turquoise, clear in the shallows',
+  swamp: 'Murky green, for bogs and marshes',
+};
+
+export const WaterCard: React.FC<CardProps> = ({ state, perform }) => {
+  const hover = usePreview();
+  return (
+    <>
+      <div
+        className={styles.spheres}
+        role="radiogroup"
+        aria-label="Water style"
+      >
+        {WATER_STYLES.map(style => (
+          <button
+            key={style}
+            type="button"
+            role="radio"
+            aria-checked={state.brush.waterStyle === style}
+            className={styles.sphereTile}
+            {...hover({
+              id: `water-${style}`,
+              art: (
+                <span
+                  className={styles.previewSphere}
+                  style={{ background: SPHERES[style] }}
+                />
+              ),
+              line: WATER_LINES[style],
+            })}
+            onClick={() => void perform({ type: 'setBrush', brush: { waterStyle: style } })}
+          >
+            <span
+              className={styles.sphere}
+              style={{ background: SPHERES[style] }}
+            />
+            {STYLE_LABELS[style]}
+          </button>
+        ))}
+      </div>
+      <p
+        className={styles.status}
+        aria-live="polite"
+      >
+        {state.waterHover === null
+          ? 'Click inside a hollow to fill it'
+          : state.waterHover === 'runs-off'
+            ? 'Runs off the scene from here'
+            : `Fills to ${state.waterHover.toFixed(2)} m · click`}
+      </p>
+    </>
+  );
+};
 
 const newSeed = () => 1 + Math.floor(Math.random() * 9999);
 
 export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMore }) => {
+  const hover = usePreview();
   const [picked, setPicked] = useState<Preset | 'hills' | null>(null);
   // Leaving Generate with a preview open puts the ground back.
   const performRef = useRef(perform);
@@ -554,6 +611,17 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
             aria-checked={picked === p.preset}
             className={styles.preset}
             disabled={busy}
+            {...hover({
+              id: `generate-${p.preset}`,
+              art: (
+                <img
+                  src={p.art}
+                  alt=""
+                  className={styles.previewImage}
+                />
+              ),
+              line: p.line,
+            })}
             onClick={() => {
               setPicked(p.preset);
               void perform({

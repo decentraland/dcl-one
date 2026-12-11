@@ -25,6 +25,7 @@ import { PaintMore } from './PaintTab';
 import { ScatterMore } from './ScatterTab';
 import { SculptMore } from './SculptTab';
 import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from './onCanvas';
+import { PreviewSlot, usePreviewSlot } from './preview';
 import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
@@ -193,6 +194,34 @@ const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) 
   );
 };
 
+/** A note by the toolbar; a passing one goes by itself, an error stays until closed. */
+const Toast: React.FC<{ text: string; error?: boolean }> = ({ text, error }) => {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    if (error) return;
+    const timer = setTimeout(() => setShown(false), 8000);
+    return () => clearTimeout(timer);
+  }, [error]);
+  if (!shown) return null;
+  return (
+    <div
+      className={`${styles.toast} ${styles.toastRow}`}
+      data-kind={error ? 'error' : undefined}
+      role={error ? 'alert' : 'status'}
+    >
+      <span>{text}</span>
+      <button
+        type="button"
+        className={styles.iconButton}
+        aria-label="Dismiss"
+        onClick={() => setShown(false)}
+      >
+        <TbX />
+      </button>
+    </div>
+  );
+};
+
 type Popover = 'more' | 'view' | 'settings' | 'budget' | null;
 
 const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
@@ -202,11 +231,13 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
     if (root) setHost(root.parentElement);
   }, []);
   const shortcuts = useHeldQuestionMark(host);
+  const previews = usePreviewSlot();
   const busy = state.saving || state.status === 'loading';
   const toggle = (which: Popover) => setPopover(popover === which ? null : which);
   // A new tool starts with its card alone.
   useEffect(() => {
     setPopover(current => (current === 'more' ? null : current));
+    previews.show(null);
   }, [state.mode]);
   useEffect(() => setPopover(null), [state.status]);
 
@@ -353,14 +384,17 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
                 <TbDots />
               </button>
             </header>
-            <tool.Card
-              state={state}
-              perform={perform}
-              busy={busy}
-              openMore={() => setPopover('more')}
-            />
+            <previews.Provider value={previews.show}>
+              <tool.Card
+                state={state}
+                perform={perform}
+                busy={busy}
+                openMore={() => setPopover('more')}
+              />
+            </previews.Provider>
           </section>
         )}
+        <PreviewSlot preview={previews.preview} />
         <div
           className={styles.toasts}
           aria-live="polite"
@@ -384,21 +418,17 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
             </div>
           )}
           {state.error && (
-            <p
-              className={styles.toast}
-              data-kind="error"
-              role="alert"
-            >
-              {state.error}
-            </p>
+            <Toast
+              key={state.error}
+              text={state.error}
+              error
+            />
           )}
           {state.hint && (
-            <p
-              className={styles.toast}
-              role="status"
-            >
-              {state.hint}
-            </p>
+            <Toast
+              key={state.hint}
+              text={state.hint}
+            />
           )}
         </div>
       </div>
