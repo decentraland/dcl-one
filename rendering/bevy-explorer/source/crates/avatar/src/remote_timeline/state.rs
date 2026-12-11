@@ -114,8 +114,8 @@ impl Locomotion {
 }
 
 /// The sender's `movement_blend` at server time `t`: linear between the two points around it,
-/// as the Unity client blends it; the first point's before it, the last one's past it and the
-/// previous point's up to a snap.
+/// so the gait eases from one sent blend to the next instead of stepping; the first point's
+/// before it, the last one's past it and the previous point's up to a snap.
 fn blend_at(points: &[Point], t: f64) -> Option<f32> {
     let next = points.partition_point(|p| p.s <= t);
     let Some(a) = next.checked_sub(1).map(|i| &points[i]) else {

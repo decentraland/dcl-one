@@ -12,10 +12,11 @@ pub(crate) const CAPACITY: usize = 32;
 /// Two samples closer than this in server time are the same state sent twice (an emote's full
 /// state carries the server time of the delta before it); the later replaces the earlier.
 const DUPLICATE_SECS: f64 = 0.0005;
-/// Below this speed a sample is at rest, m/s.
-pub(crate) const REST_SPEED: f32 = 0.05;
+// Below this speed a sample is at rest, m/s: the sender's own bound, so a state it sends as a
+// stop is at rest here too.
+pub(crate) use comms::pulse::REST_SPEED;
 /// Points of a span at rest lie this close to its first one, m.
-const REST_POSITION: f32 = 0.01;
+pub(super) const REST_POSITION: f32 = 0.01;
 /// Points of a span at rest head this close to its first one, radians: about half a degree.
 const REST_YAW: f32 = 0.01;
 /// Bounds of the acceleration a start from rest is given, seconds.

@@ -1,5 +1,5 @@
 //! The ghost's trajectory drawn in the world while `/self_replica gizmos on`: the pose it was drawn
-//! at over the last second (yellow, as the Unity Explorer's self replica trails its clone), the
+//! at over the last second (yellow, a trail behind the ghost that shows how it moved), the
 //! states that reached it over the last seconds, each a sphere coloured by how it came (white in
 //! the regular stream, cyan for a start from rest the buffer made, red for a snap or a teleport,
 //! grey otherwise) with an arrow of its velocity, the path the playback draws through the states

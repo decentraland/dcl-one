@@ -67,8 +67,9 @@ const HARD_RESET_SECS: f64 = 0.250;
 /// Rate a playhead more than [`HARD_RESET_SECS`] behind its goal plays at, in motion, until it
 /// reaches the goal (a goal moved on: the clock floor falling as late deliveries end, or the
 /// delay falling). The avatar runs along the received path at most 1.7 times as fast as its
-/// sender went, as Unity Explorer plays a backlog of queued states (`MaxSpeedUpTimeDivider`),
-/// instead of jumping there and closing the jump as an offset.
+/// sender went, the bound a correction is run over within as well: faster reads as a different
+/// motion rather than the sender's own hurried. It runs there instead of jumping and closing the
+/// jump as an offset.
 const RATE_CATCH_UP: f64 = 1.7;
 /// Longest catch-up at [`RATE_CATCH_UP`], real seconds. A playhead further behind than it works
 /// off in this time, [`CATCH_UP_BEHIND_SECS`], jumps to its goal instead. 700 ms of backlog

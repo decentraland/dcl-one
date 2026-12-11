@@ -1,7 +1,7 @@
 use bevy::math::{DVec3, Vec3};
 
 use super::{
-    buffer::{Point, SampleBuffer, REST_SPEED},
+    buffer::{Point, SampleBuffer, REST_POSITION, REST_SPEED},
     delay::PlayheadStep,
     wrap_angle,
 };
@@ -64,22 +64,23 @@ const BRAKING_CONE_COS: f32 = 0.866_025_4;
 /// is lies in the camera's view: nobody sees it jump, and running there would show it late. Only
 /// a correction this large is checked, in the frame it happens.
 const OFFSET_UNSEEN_SNAP: f64 = 4.0;
-/// A correction past this snaps even in view, m: Unity Explorer's `MinTeleportDistance`
-/// (`RemotePlayersMovementSystem.cs`). A nearer one in view is run over.
+/// A correction past this snaps even in view, m: running 100 m at a catch-up's pace takes
+/// seconds, during which the avatar shows somewhere its sender left long ago. A nearer one in
+/// view is run over.
 const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the sender's recent speed (see
 /// [`closing_cap`]), so the avatar catching its path is drawn at most 1.7 times the sender's
-/// speed, path and offset together ([`drawn_cap`]): Unity Explorer's catch-up, which divides a
-/// queued segment's time by at most 1.7 (`MaxSpeedUpTimeDivider`), and what its players are used
-/// to. Valve's `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed,
-/// and snap past a few metres instead. A start after a gap runs the path the gap hid within the
-/// same 1.7 times (`buffer::start_secs`).
+/// speed, path and offset together ([`drawn_cap`]): a walk caught up at that pace still reads as
+/// the sender's walk hurried, while a faster one reads as a different motion. Valve's
+/// `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed, and snap
+/// past a few metres instead. A start after a gap runs the path the gap hid within the same 1.7
+/// times (`buffer::start_secs`).
 pub(super) const CLOSING_SHARE: f64 = 0.7;
 /// How fast a correction closes, m/s, for a sender that stands: by its packets it moves slower
 /// than [`REST_SPEED`], the speed the buffer reads a sample at rest below, so 1.7 times its speed
-/// would never reach it. Unity Explorer's `MaxBlendSpeed`, a jog. A sender that moves, however
-/// slowly, is caught at 1.7 times its speed and no faster. Below 0.3 m a correction from rest
-/// never reaches it.
+/// would never reach it. 5 m/s is a jog, a pace a standing avatar plausibly covers ground at. A
+/// sender that moves, however slowly, is caught at 1.7 times its speed and no faster. Below
+/// 0.3 m a correction from rest never reaches it.
 const CLOSING_FLOOR: f64 = 5.0;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
@@ -106,8 +107,9 @@ pub(crate) enum EdgeMode {
     /// the sent velocity,
     /// except across an edge, where the sender's velocity changed in the frame of the edge and the
     /// end slope is the one just before it under constant acceleration, `2·Δp/Δs − v_start` from
-    /// the sent start velocity, and at a point at rest (slower than [`REST_SPEED`]), where it is
-    /// zero. On an edge segment or one ending at rest only the end slope is clamped monotone
+    /// the sent start velocity, and at a point at rest (sent slower than [`REST_SPEED`], and not
+    /// carried by the ground it stands on: see [`carried`]), where it is zero. On an edge segment
+    /// or one ending at rest only the end slope is clamped monotone
     /// (Fritsch–Carlson's square), and a start slope steeper than that square allows eases out to
     /// its rest along `1 − (1 − u)^α` instead of overshooting: a take-off does not dip under the
     /// ground, a landing does not sink under it, and a stop arrives at rest without passing its
@@ -325,10 +327,11 @@ fn start_slope(points: &[Point], i: usize) -> [f64; 3] {
 }
 
 /// The slope segment `i` ends on, per unit of its parameter, and the axes on which the segment is
-/// clamped monotone ([`eased`]): the sent velocity; on an edge axis `2·Δp/Δs − v_start` from the
-/// sent start velocity, so this stays a function of the pair alone; at rest zero. Its end slope is
-/// clamped into Fritsch–Carlson's square on an edge axis, at rest and after a synthetic start,
-/// except on the vertical axis between two airborne points.
+/// clamped monotone ([`eased`]): the sent velocity ([`tangent`]); on an edge axis
+/// `2·Δp/Δs − v_start` from the sent start velocity, so this stays a function of the pair alone;
+/// at rest (sent at rest and not [`carried`]) zero. Its end slope is clamped into
+/// Fritsch–Carlson's square on an edge axis, at rest and after a synthetic start, except on the
+/// vertical axis between two airborne points.
 fn end_slope(points: &[Point], i: usize) -> ([f64; 3], [bool; 3]) {
     let (a, b) = (&points[i], &points[i + 1]);
     let span = b.s - a.s;
@@ -343,7 +346,7 @@ fn end_slope(points: &[Point], i: usize) -> ([f64; 3], [bool; 3]) {
         _ => (0.0, 0.0),
     };
     let contact = edge_pair(a, b);
-    let rest = b.velocity.is_some_and(|v| v.length() < REST_SPEED);
+    let rest = b.velocity.is_some_and(|v| v.length() < REST_SPEED) && !carried(points, i + 1);
     let airborne = !a.grounded && !b.grounded;
     let mut m1 = [0.0; 3];
     let mut clamped = [false; 3];
@@ -414,12 +417,29 @@ fn unexplained_hole(a: &Point, b: &Point) -> bool {
 }
 
 /// Slope at point `k` of segment `i`, per unit of the segment's parameter, on one axis of the
-/// position: the sent velocity, or without one a Catmull-Rom slope.
+/// position: the sent velocity, or without one, or at a [`carried`] point, a Catmull-Rom slope.
 fn tangent(points: &[Point], k: usize, i: usize, span: f64, axis: usize) -> f64 {
     match points[k].velocity {
-        Some(velocity) => f64::from(velocity[axis]) * span,
-        None => catmull_rom(points, k, i, |p| f64::from(p.position[axis])),
+        Some(velocity) if !carried(points, k) => f64::from(velocity[axis]) * span,
+        _ => catmull_rom(points, k, i, |p| f64::from(p.position[axis])),
     }
+}
+
+/// Whether point `k` was carried rather than at rest: it and the two points before it were sent
+/// slower than [`REST_SPEED`], while both pairs of the regular stream ending at it moved further
+/// than [`REST_POSITION`]. A player on a moving platform, a lift or a vehicle sends the velocity
+/// of its own walk, zero while it stands, and the position the ground carries it to. One such
+/// pair is no carry yet: a push or a correction of a standing player sends the same.
+fn carried(points: &[Point], k: usize) -> bool {
+    if k < 2 {
+        return false;
+    }
+    let still = |p: &Point| p.velocity.is_some_and(|v| v.length() < REST_SPEED);
+    let moved = |a: &Point, b: &Point| {
+        b.continuous && !b.snap && b.position.distance(a.position) >= REST_POSITION
+    };
+    let (a, b, c) = (&points[k - 2], &points[k - 1], &points[k]);
+    still(a) && still(b) && still(c) && moved(a, b) && moved(b, c)
 }
 
 /// Slope at point `k` of segment `i` from its neighbours, `Δs·(x_{k+1} − x_{k−1})/(s_{k+1} −
@@ -468,7 +488,8 @@ fn hermite(chord: f64, m0: f64, m1: f64, u: f64) -> (f64, f64) {
 }
 
 /// Past the newest point: its velocity for [`EXTRAPOLATE_LINEAR_SECS`], then slowing to a halt,
-/// so the offset never exceeds `v·0.2 s`. Without a velocity, the chord of a regular last pair.
+/// so the offset never exceeds `v·0.2 s`. Without a velocity, or at a [`carried`] point, the
+/// chord of a regular last pair.
 /// No horizontal velocity the newest pair's own travel does not confirm, across a pause too (see
 /// [`overstated`]).
 /// A grounded avatar does not extrapolate vertically, and a falling one stops at the height it
@@ -486,12 +507,12 @@ fn extrapolate(points: &[Point], t: f64, behind: Option<f32>) -> CurvePose {
     let n = points.len() - 1;
     let last = &points[n];
     let mut velocity = match last.velocity {
-        Some(velocity) => velocity,
-        None if n > 0 && last.continuous && !last.snap => {
+        Some(velocity) if !carried(points, n) => velocity,
+        _ if n > 0 && last.continuous && !last.snap => {
             let previous = &points[n - 1];
             (last.position - previous.position) / (last.s - previous.s) as f32
         }
-        None => Vec3::ZERO,
+        _ => Vec3::ZERO,
     };
     if overstated(points) {
         velocity = Vec3::Y * velocity.y;
@@ -679,11 +700,24 @@ pub(super) fn stood(grounded: bool, velocity: Option<Vec3>, next_grounded: Optio
 }
 
 /// Whether an avatar on a path through `points` hangs in the air at `t`: in the air at the newest
-/// point, and past it by more than the extrapolation's window.
+/// point, and past it by more than the extrapolation's window, unless it [`hovers`] there.
 fn hangs_at(points: &[Point], t: f64) -> bool {
     points
         .last()
         .is_some_and(|last| !last.grounded && t - last.s > DESCENT_AFTER_SECS)
+        && !hovers(points)
+}
+
+/// Whether the newest pair of `points` holds still in the air: both points off the ground, sent
+/// slower than [`REST_SPEED`] and within [`REST_POSITION`] of each other, with no snap between
+/// them. Its sender stands in the air (a scene's controller, no gravity, an edge the ground probe
+/// misses) and sends nothing more until it moves; a falling body is sent falling.
+fn hovers(points: &[Point]) -> bool {
+    let [.., a, b] = points else {
+        return false;
+    };
+    let still = |p: &Point| !p.grounded && p.velocity.is_some_and(|v| v.length() < REST_SPEED);
+    still(a) && still(b) && !b.snap && b.position.distance(a.position) < REST_POSITION
 }
 
 /// How far below its extrapolation an avatar in the air at the newest of `points` is drawn
@@ -787,8 +821,9 @@ pub(crate) struct RenderedPose {
 ///
 /// An avatar left in the air past the newest point does not hang there once the extrapolation's
 /// window is over: it comes down ([`descent`]) to the ground under it, the ground the caller
-/// found there or else the height it last stood at, and stops on it. When samples come again the
-/// path's change is a correction like any other, closed at the cap, not snapped.
+/// found there or else the height it last stood at, and stops on it; one sent holding still in the
+/// air stays there ([`hovers`]). When samples come again the path's change is a correction like
+/// any other, closed at the cap, not snapped.
 ///
 /// While a correction is run over (see [`Self::turn_to_course`]) the avatar turns to face the way
 /// it is drawn moving across the ground, at the sender's own rate of turn, and turns back to the
@@ -1273,13 +1308,13 @@ fn closing_cap(points: &[Point]) -> f64 {
 }
 
 /// The fastest the avatar is drawn across the ground on a path through `points`, m/s: 1.7 times
-/// the sender's speed across the ground, path and a correction closing on top of it together, as
-/// Unity Explorer plays a backlog (`MaxSpeedUpTimeDivider`); [`CLOSING_FLOOR`] when it stood
-/// throughout. A point's speed is its sent velocity across the ground, or without one the chord
-/// [`sender_speed`] reads. Where a velocity was sent, a gap's chord is not taken: it reads the
-/// server's receive stamps, which carry the jitter of the sender's uplink, so a queue that fills
-/// and drains packs states 100 ms apart into a few milliseconds and stretches the gaps around
-/// them.
+/// the sender's speed across the ground, path and a correction closing on top of it together: a
+/// backlog played faster than that reads as another motion rather than the sender's own;
+/// [`CLOSING_FLOOR`] when it stood throughout. A point's speed is its sent velocity across the
+/// ground, or without one, or at a [`carried`] point, the chord [`sender_speed`] reads. Where a
+/// velocity was sent and not carried, a gap's chord is not taken: it reads the server's receive
+/// stamps, which carry the jitter of the sender's uplink, so a queue that fills and drains packs
+/// states 100 ms apart into a few milliseconds and stretches the gaps around them.
 fn drawn_cap(points: &[Point]) -> f64 {
     catch_up(top_speed_across(points), 1.0 + CLOSING_SHARE)
 }
@@ -1289,8 +1324,8 @@ fn drawn_cap(points: &[Point]) -> f64 {
 fn top_speed_across(points: &[Point]) -> f32 {
     (0..points.len())
         .map(|i| match points[i].velocity {
-            Some(velocity) => horizontal(velocity).length(),
-            None => sender_speed(points, i),
+            Some(velocity) if !carried(points, i) => horizontal(velocity).length(),
+            _ => sender_speed(points, i),
         })
         .fold(0.0f32, f32::max)
 }
@@ -1311,9 +1346,10 @@ fn course_turn_rate(points: &[Point]) -> f64 {
 
 /// How fast the sender moved at point `i` of `points` by its packets, m/s: the larger of its sent
 /// velocity and, at the end of a gap (a pair longer than the regular stream's interval: samples
-/// lost, or a pause), the gap's chord over its length, as Unity Explorer runs to the first state
-/// after a gap over the gap's time. Without a velocity a regular pair's chord stands for it. A
-/// regular pair that is a snap moves nobody, nor does a teleport.
+/// lost, or a pause), the gap's chord over its length: the sender covered that ground in that
+/// time, so running it over no faster than that keeps it its own pace. Without a velocity, or at a
+/// [`carried`] point, a regular pair's chord stands for it. A regular pair that is a snap moves
+/// nobody, nor does a teleport.
 pub(super) fn sender_speed(points: &[Point], i: usize) -> f32 {
     let p = &points[i];
     let sent = p.velocity.map_or(0.0, Vec3::length);
@@ -1321,7 +1357,7 @@ pub(super) fn sender_speed(points: &[Point], i: usize) -> f32 {
         Some(j)
             if !p.teleport
                 && p.s > points[j].s
-                && (!p.continuous || (p.velocity.is_none() && !p.snap)) =>
+                && (!p.continuous || ((p.velocity.is_none() || carried(points, i)) && !p.snap)) =>
         {
             (p.position - points[j].position).length() / (p.s - points[j].s) as f32
         }
@@ -3164,6 +3200,25 @@ mod tests {
         assert!((speed - CLOSING_FLOOR as f32).abs() < 1e-3, "{speed}");
     }
 
+    #[test]
+    fn an_avatar_held_still_in_the_air_stays_there() {
+        // Held 2 m up over ground at 0 and sent at rest there, then nothing: neither a fall sent
+        // nor one measured, so a second on it is still drawn where it was held.
+        let held = Vec3::Y * 2.0;
+        let buffer =
+            buffer_of((0..=2).map(|k| (0.1 * f64::from(k), airborne(held, Vec3::ZERO, 0))));
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt: f64 = 1.0 / 60.0;
+        for k in 0..=(1.0 / dt).round() as u32 {
+            let t = 0.2 + dt * f64::from(k);
+            let ground = sampler.hangs(&buffer, t).then_some(0.0);
+            let pose = sampler
+                .sample_on(&buffer, &step(t, false), dt, in_view, ground)
+                .unwrap();
+            assert!((pose.position.y - held.y).abs() < 1e-4, "{t}: {pose:?}");
+        }
+    }
+
     /// Offsets on `buffer` from a hard reset of `back` seconds at `t`, for `frames` frames at
     /// 60 fps after it.
     fn after_reset(buffer: &SampleBuffer, t: f64, back: f64, frames: usize) -> Vec<Vec3> {
@@ -3461,7 +3516,7 @@ mod tests {
     #[test]
     fn a_jump_in_view_is_run_over_at_most_1_7_times_the_sender_s_speed() {
         // 30 m in one pair at 8 m/s: the offset closes at 0.7 × 8 = 5.6 m/s, so the avatar is
-        // drawn at most 1.7 × 8 = 13.6 m/s, as Unity Explorer catches up. A pair of the regular
+        // drawn at most 1.7 × 8 = 13.6 m/s, the catch-up's bound. A pair of the regular
         // stream that jumps is no speed of the sender's.
         let speed = 8.0;
         let samples = run_with_jump(speed, 30.0);
@@ -3535,6 +3590,48 @@ mod tests {
             "drawn at {fastest} m/s"
         );
         assert!(left < 1e-3, "{left} m left");
+    }
+
+    /// A player standing on a platform that carries it along x at `speed`, sampled at 10 Hz for
+    /// 2 s: the sent velocity leaves the ground's motion out, so every state is sent at rest.
+    fn carried_at(speed: f32) -> SampleBuffer {
+        buffer_of((0..=20).map(|k| {
+            let s = 0.1 * k as f64;
+            (s, moving(Vec3::X * speed * s as f32, Vec3::ZERO, true))
+        }))
+    }
+
+    #[test]
+    fn a_carried_player_does_not_stop_at_each_state() {
+        // Carried at 3 m/s: from the third state on the path keeps the platform's speed through
+        // every state and past the newest, instead of coming to rest at each one.
+        let buffer = carried_at(3.0);
+        for t in millis(0.2, 2.1) {
+            let velocity = pose_at(&buffer, t, EdgeMode::default()).velocity;
+            let speed = horizontal(velocity).length();
+            assert!((speed - 3.0).abs() < 0.01, "at {t}: {speed} m/s");
+        }
+    }
+
+    #[test]
+    fn a_carried_player_faster_than_the_floor_speed_is_not_left_behind() {
+        // Carried at 8 m/s, past the 5 m/s a standing sender is caught up at: the cap reads the
+        // platform's speed from the states' chords, so the avatar is drawn on its path and no
+        // offset builds up behind it.
+        let speed = 8.0;
+        let buffer = carried_at(speed);
+        let cap = drawn_cap(buffer.points());
+        assert!(cap >= 1.7 * f64::from(speed) - 1e-3, "{cap}");
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt: f64 = 1.0 / 60.0;
+        for k in 0..=(1.6 / dt).round() as u32 {
+            let t = 0.3 + dt * f64::from(k);
+            let pose = sampler
+                .sample(&buffer, &step(t, false), dt, in_view)
+                .unwrap();
+            assert!(pose.offset.length() < 1e-3, "{t}: {pose:?}");
+        }
+        assert_eq!(sampler.snaps(), 0);
     }
 
     /// A run north, the way a yaw of zero faces, at `speed` for 10 s at 10 Hz, that is `aside` m

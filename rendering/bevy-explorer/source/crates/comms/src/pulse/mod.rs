@@ -29,6 +29,7 @@ use dcl_component::proto_components::{kernel::comms::rfc4, pulse};
 
 pub mod grant;
 pub(crate) mod movement_pacing;
+pub use movement_pacing::REST_SPEED;
 pub mod pacing;
 pub mod plugin;
 pub mod reconnect;

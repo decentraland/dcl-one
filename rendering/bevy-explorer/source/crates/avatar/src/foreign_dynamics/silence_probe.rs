@@ -15,14 +15,10 @@
 
 use bevy::prelude::*;
 use common::structs::PlayerAddress;
-use comms::pulse::plugin::SilenceProbe;
+use comms::pulse::{plugin::SilenceProbe, REST_SPEED};
 
 use super::{RemoteTimeline, SENDER_CLOCK_EPOCH};
 
-/// A newest state faster than this, m/s, moves; the self replica's server model takes a subject
-/// as standing below the same speed. A lost stop from a slower state leaves the avatar a few
-/// centimetres off, but the probe costs one request a silence, so it asks anyway.
-pub(crate) const PROBE_MIN_SPEED: f32 = 0.05;
 /// The silence that starts a probe, in delta intervals of the avatar's cadence: a single lost
 /// delta leaves a gap of two.
 const PROBE_SILENCE_INTERVALS: f64 = 3.0;
@@ -48,10 +44,13 @@ impl RemoteTimeline {
     pub(crate) fn silent_after_motion(&self, now_real: f64) -> Option<u32> {
         let newest = self.newest?;
         let sample = newest.sample;
+        // A state the sender would not send as a stop moves. A lost stop from a slower state
+        // leaves the avatar a few centimetres off, but the probe costs one request a silence, so
+        // it asks anyway.
         let moving = sample
             .pose
             .velocity
-            .is_some_and(|velocity| velocity.length() > PROBE_MIN_SPEED);
+            .is_some_and(|velocity| velocity.length() >= REST_SPEED);
         // a far-tier state carries no velocity, so never moves here
         if !moving {
             return None;
