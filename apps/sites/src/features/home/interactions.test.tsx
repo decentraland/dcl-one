@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Carousel, type CarouselLabels, CatchTheVibe, ComeHangOut, WeeklyRituals } from "@dcl/one-ui";
@@ -247,6 +248,35 @@ describe("carousel pointer lifecycle", () => {
     });
   });
 
+  describe("when capture is lost during a pressed mouse drag", () => {
+    it("should finish the swipe on pointer up", () => {
+      const { container } = renderCarousel();
+      const carousel = container.querySelector(
+        '[aria-roledescription="carousel"]',
+      )!;
+      const pointer = { pointerType: "mouse", clientY: 100 };
+      fireEvent.pointerDown(carousel, {
+        ...pointer,
+        button: 0,
+        buttons: 1,
+        clientX: 100,
+      });
+      fireEvent.pointerMove(carousel, {
+        ...pointer,
+        buttons: 1,
+        clientX: 47,
+      });
+      fireEvent.lostPointerCapture(carousel, {
+        ...pointer,
+        buttons: 1,
+        clientX: 38,
+      });
+      expect(carousel.getAttribute("data-dragging")).toBe("true");
+      fireEvent.pointerUp(carousel, { ...pointer, buttons: 0, clientX: 38 });
+      expect(screen.getByRole("group", { name: "2 of 2" })).toBeTruthy();
+    });
+  });
+
   describe("when a slide link is clicked or touched vertically", () => {
     it("should preserve normal anchor clicks and vertical touch while suppressing native drag", () => {
       const { container } = renderCarousel();
@@ -284,6 +314,73 @@ describe("carousel pointer lifecycle", () => {
       });
       expect(screen.getByRole("group", { name: "1 of 2" })).toBeTruthy();
     });
+  });
+
+  describe("when a pointer starts on the mobile clip controls", () => {
+    beforeEach(() => {
+      wide = false;
+      clips = ["A", "B", "C"].map((name) => ({
+        ...clips[0]!,
+        id: name,
+        creator: { name },
+      }));
+      renderVibe();
+    });
+
+    function slideControl(name: string) {
+      return within(screen.getByRole("group", { name: "1 of 3" })).getByRole(
+        "button",
+        { name },
+      );
+    }
+
+    function swipe(control: Element, dx: number, pointerType = "touch") {
+      const start = { pointerType, buttons: 1, clientX: 100, clientY: 100 };
+      const end = { ...start, clientX: start.clientX + dx };
+      fireEvent.pointerDown(control, start);
+      fireEvent.pointerMove(control, end);
+      fireEvent.pointerUp(control, { ...end, buttons: 0 });
+    }
+
+    it.each(["mouse", "touch"])(
+      "should advance from the play overlay with %s without playing the old clip",
+      (pointerType) => {
+        const control = slideControl("Play: A");
+        swipe(control, -90, pointerType);
+        expect(fireEvent.click(control)).toBe(false);
+        expect(screen.getByRole("group", { name: "2 of 3" })).toBeTruthy();
+        expect(play).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["Pause: A", "touch"],
+      ["Mute", "touch"],
+      ["Pause: A", "mouse"],
+    ])(
+      "should go back from the playing clip's %s control with %s",
+      (name, pointerType) => {
+        fireEvent.click(slideControl("Play: A"));
+        swipe(slideControl(name), 90, pointerType);
+        expect(screen.getByRole("group", { name: "3 of 3" })).toBeTruthy();
+        expect(play).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("should leave the next clip stopped when it slides under the pointer", () => {
+      swipe(slideControl("Play: A"), -90, "mouse");
+      const next = screen.getByRole("group", { name: "2 of 3" });
+      fireEvent.mouseEnter(within(next).getByRole("button", { name: "Play: B" }));
+      expect(play).not.toHaveBeenCalled();
+    });
+
+    it.each(["mouse", "touch"])(
+      "should keep a %s drag on a pagination button out of slide navigation",
+      (pointerType) => {
+        swipe(screen.getByRole("button", { name: "Slide 2" }), -90, pointerType);
+        expect(screen.getByRole("group", { name: "1 of 3" })).toBeTruthy();
+      },
+    );
   });
 
   describe("when the controls wrap around", () => {

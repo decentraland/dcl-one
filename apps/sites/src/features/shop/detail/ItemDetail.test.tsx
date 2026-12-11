@@ -674,7 +674,10 @@ describe("an item sold out (Figma pdp-buy-section, type=not-on-sale)", () => {
     expect(links.length).toBeGreaterThan(0);
     expect(links.length).toBeLessThanOrEqual(3);
     for (const link of links) expect(link).toHaveAccessibleName();
-    expect(within(similar).getByRole("link", { name: /view all/i })).toBeTruthy();
+    // The rail shows what's on sale, and so does the list its View all opens.
+    const all = new URL(within(similar).getByRole("link", { name: /view all/i }).getAttribute("href")!, "http://shop.test");
+    expect(all.searchParams.get("status")).toBe("on_sale");
+    expect(all.pathname).toBe(`/shop/collection/${BOOK.collection}`);
   });
 });
 
