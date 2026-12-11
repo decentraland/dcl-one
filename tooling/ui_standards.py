@@ -49,6 +49,7 @@ import argparse
 import json
 import posixpath
 import re
+from collections import Counter
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -326,11 +327,11 @@ def imported_paths(base_text, current_text):
 # directly from library/ui/apps. A component's own CSS and prop-selected variants belong to it.
 CONTROL_SURFACES = ('apps/sites/', 'library/ui/apps/sites/', 'library/ui/apps/shop/')
 SHARED_CONTROLS = {'Button', 'JumpInCTA', 'ButtonDownload', 'ButtonSplit'}
-PAINT = re.compile(r'(?:background(?:-[\w-]+)?|border(?:-(?:color|style|width|radius))?|'
-                   r'box-shadow|outline(?:-[\w-]+)?|color|opacity|filter|fill|stroke)')
-# Matches a class on the control itself with optional state selectors and a pseudo-element.
-# Combinators, including a space before a descendant's :hover, are deliberately outside this check.
-CONTROL_SELECTOR = re.compile(r'\.(?P<name>[\w-]+)(?::[\w-]+(?:\([^()]*\))?|\[[^\]]+\])*'
+PAINT = re.compile(r'(?:-[a-z]+-)?(?:background(?:-[\w-]+)?|border(?:-[\w-]+)?|'
+                   r'box-shadow|outline(?:-[\w-]+)?|color|opacity|filter|fill|stroke)', re.I)
+# Matches a class on the control itself with optional state classes, pseudo-classes and attributes, and a
+# pseudo-element. Combinators, including a space before a descendant's :hover, are deliberately outside this check.
+CONTROL_SELECTOR = re.compile(r'\.(?P<name>[\w-]+)(?:\.[\w-]+|:(?!:)[\w-]+(?:\([^()]*\))?|\[[^\]]+\])*'
                               r'(?P<pseudo>::before|::after)?')
 CSS_TOKENS = re.compile(r"""/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^{};'"/]+|.""", re.S)
 
@@ -356,7 +357,10 @@ def shared_control_classes(path, source):
             continue
         for position, original in enumerate(names_):
             if original in SHARED_CONTROLS and (spec == '@dcl/one-ui' or
-                    target.removesuffix('.tsx') == f'library/ui/components/{original}/{original}'):
+                    target.removesuffix('.tsx') == f'library/ui/components/{original}/{original}' or
+                    target.removesuffix('.ts') in ('library/ui', 'library/ui/index')):
+                if position and names_[position - 1] == 'as':
+                    continue
                 alias = names_[position + 1:position + 3]
                 controls.add(alias[1] if len(alias) == 2 and alias[0] == 'as' else original)
     if not controls or not modules:
@@ -388,9 +392,11 @@ def normalize_selector(selector):
     depth = 0
     for piece in re.findall(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^"\']+', selector):
         if piece[0] in '"\'':
-            out.append(piece)
+            # One quote style, as formatters rewrite it; the value itself is kept as written.
+            out.append(f'"{piece[1:-1]}"' if piece[0] == "'" and '"' not in piece else piece)
             continue
         text = re.sub(r'\s*([(),>+~])\s*', r'\1', re.sub(r'\s+', ' ', piece))
+        text = re.sub(r'(?<!:):(before|after)\b', r'::\1', text, flags=re.I)
         chars = []
         for char in text:
             if char == ' ' and depth:
@@ -433,40 +439,78 @@ def control_paint(css, name):
                 selector = normalize_selector(selector)
                 match = CONTROL_SELECTOR.fullmatch(selector)
                 if match and match['name'] == name and (PAINT.fullmatch(prop) or
-                                                        (match['pseudo'] and prop == 'content')):
-                    found.add((selector, prop))
+                                                        (match['pseudo'] and prop.lower() == 'content')):
+                    found.add((selector, prop.lower()))
         if token == '}' and len(stack) > 1:
             stack.pop()
     return found
 
 
-def control_override_issues(changed, untracked, current, previous, staged):
-    """Compare both ends of a binding so changing only the JSX or only the CSS runs the guard."""
+def bound_scripts(modules, ref=None):
+    """Scripts in the control surfaces that name one of these modules, in the working tree or at ref."""
+    if not modules:
+        return set()
+    patterns = [arg for name in sorted(modules) for arg in ('-e', name)]
+    where = (ref,) if ref else ('--cached',) if ref == '' else ('--untracked',)
+    try:
+        files = git('grep', '-lzF', *patterns, *where, '--', *CONTROL_SURFACES)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        files = ''
+    return {p.removeprefix(f'{ref}:') if ref else p for p in files.split('\0')
+            if p.endswith(COMPONENT_EXTENSIONS)}
+
+
+def generic_paint(css, names):
+    """Paint of each bound class, keyed without the class name so moving or renaming a binding keeps its key."""
+    keys = Counter()
+    for name in names:
+        for selector, prop in control_paint(css, name):
+            keys[('.&' + selector[len(name) + 1:], prop)] += 1
+    return keys
+
+
+def control_override_issues(changed, untracked, current, previous, staged, base='HEAD'):
+    """Compare both ends of a binding so changing only the JSX or only the CSS runs the guard.
+
+    The base side is every binding of the module at base, so a moved or renamed binding adds no paint."""
     scripts = {p for p in changed if p.startswith(CONTROL_SURFACES) and p.endswith(COMPONENT_EXTENSIONS)}
-    modules = {posixpath.basename(p) for p in changed if p.endswith('.module.css')}
-    if modules:
-        patterns = [arg for name in sorted(modules) for arg in ('-e', name)]
-        try:
-            files = git('grep', *(('--cached',) if staged else ()), '-lzF', *patterns, '--', *CONTROL_SURFACES)
-        except subprocess.CalledProcessError as error:
-            if error.returncode != 1:
-                raise
-            files = ''
-        scripts.update(p for p in files.split('\0') if p.endswith(COMPONENT_EXTENSIONS))
-    issues = []
+    scripts.update(bound_scripts({posixpath.basename(p) for p in changed if p.endswith('.module.css')},
+                                 '' if staged else None))
+    bindings = {}
     for script in sorted(scripts):
-        bindings = shared_control_classes(script, current(script))
-        if not bindings:
+        for module, name in shared_control_classes(script, current(script)):
+            bindings.setdefault(module, {}).setdefault(name, script)
+    if not bindings:
+        return []
+    names_now = {module: set(names) for module, names in bindings.items()}
+    basenames = {posixpath.basename(m) for m in bindings}
+    for script in sorted(bound_scripts(basenames, '' if staged else None) - scripts):
+        for module, name in shared_control_classes(script, current(script)):
+            if module in names_now:
+                names_now[module].add(name)
+                bindings[module].setdefault(name, script)
+    names_then = {}
+    for script in sorted(bound_scripts(basenames, base)):
+        if script in untracked:
             continue
-        old = shared_control_classes(script, previous(script)) if script not in untracked else set()
-        for module, name in sorted(bindings):
-            try:
-                css = current(module)
-            except (OSError, subprocess.CalledProcessError):
-                continue
-            before = control_paint(previous(module), name) if (module, name) in old else set()
-            for selector, prop in sorted(control_paint(css, name) - before):
-                issues.append(f'{module}: {selector} sets {prop} on a shared control in {script}; '
+        for module, name in shared_control_classes(script, previous(script)):
+            names_then.setdefault(module, set()).add(name)
+    issues = []
+    for module in sorted(bindings):
+        try:
+            css = current(module)
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        before = generic_paint(previous(module), sorted(names_then.get(module, ())))
+        for name in sorted(names_now[module]):
+            for selector, prop in sorted(control_paint(css, name)):
+                key = ('.&' + selector[len(name) + 1:], prop)
+                if before[key]:
+                    before[key] -= 1
+                    continue
+                issues.append(f'{module}: {selector} sets {prop} on a shared control in {bindings[module][name]}; '
                               'use its appearance or state variant')
     return issues
 
@@ -506,7 +550,7 @@ def check(base='HEAD', staged=False):
     changed = names(diff, '--name-only', '--diff-filter=ACMR', '--end-of-options', base, '--') | untracked
     added = new_files(diff, base) | untracked
     exempt, issues = imported_paths(existing(at_base, IMPORTED), existing(current, IMPORTED))
-    issues.extend(control_override_issues(changed, untracked, current, previous, staged))
+    issues.extend(control_override_issues(changed, untracked, current, previous, staged, base))
     imported = exempt & added
     for name in sorted(added - imported):
         if is_ui_source(name) and is_component_stylesheet(name, tracked):
