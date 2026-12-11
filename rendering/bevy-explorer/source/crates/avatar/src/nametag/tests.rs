@@ -1485,7 +1485,10 @@ fn nametag_shader_compiles() {
             render_resource::{Extent3d, TextureDimension, TextureFormat},
         },
     };
-    use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app, render_target};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, headless_app,
+        render_target,
+    };
 
     use super::layout::Tail;
 
@@ -1569,6 +1572,7 @@ fn nametag_shader_compiles() {
     ));
 
     compile_pipelines(&mut app);
+    assert_web_binding_budget::<NametagMaterial>(&app);
     assert!(
         fragment_pipelines(&app, "embedded://shaders/nametag.wgsl") >= 1,
         "the nametag was not drawn"

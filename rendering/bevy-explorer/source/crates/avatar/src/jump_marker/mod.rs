@@ -366,7 +366,9 @@ mod tests {
     #[ignore = "needs a GPU; run with --ignored"]
     fn jump_marker_pipeline_compiles() {
         use bevy::render::camera::RenderTarget;
-        use pipeline_test::{compile_pipelines, headless_app, render_target};
+        use pipeline_test::{
+            assert_web_binding_budget, compile_pipelines, headless_app, render_target,
+        };
 
         let mut app = headless_app();
         app.add_plugins((
@@ -408,6 +410,7 @@ mod tests {
 
         // a few frames queue the pipeline; then it compiles in the background
         let ok = compile_pipelines(&mut app);
+        assert_web_binding_budget::<JumpMarkerMaterial>(&app);
         assert!(ok >= 1, "no pipeline compiled");
     }
 }

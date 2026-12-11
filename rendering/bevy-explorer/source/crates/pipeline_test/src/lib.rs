@@ -20,8 +20,9 @@ use bevy::{
         camera::RenderTarget,
         pipelined_rendering::PipelinedRenderingPlugin,
         render_resource::{
-            CachedPipelineState, Extent3d, PipelineCache, PipelineDescriptor, TextureDimension,
-            TextureFormat, TextureUsages, TextureViewDescriptor, TextureViewDimension,
+            BindingType, BufferBindingType, CachedPipelineState, Extent3d, PipelineCache,
+            PipelineDescriptor, ShaderStages, TextureDimension, TextureFormat, TextureUsages,
+            TextureViewDescriptor, TextureViewDimension,
         },
         renderer::RenderDevice,
         settings::{WgpuLimits, WgpuSettings},
@@ -49,8 +50,9 @@ pub fn headless_app_without_embedded_assets() -> App {
     app
 }
 
-/// `headless_app` held to WebGPU's default limits, so a material that binds more than the web
-/// allows fails here too, and with meshes batched on the CPU, as on the web: the GPU batching
+/// `headless_app` held to WebGPU's default limits, so a material that binds more in one bind
+/// group than the web allows fails here too (`assert_web_binding_budget` checks a pipeline's
+/// bind groups together), and with meshes batched on the CPU, as on the web: the GPU batching
 /// needs more storage buffers than those limits.
 pub fn web_limited_app() -> App {
     let mut app = App::new();
@@ -242,6 +244,176 @@ pub fn fragment_pipelines(app: &App, path: &str) -> usize {
             ) && matches!(pipeline.state, CachedPipelineState::Ok(_))
         })
         .count()
+}
+
+/// Per-stage binding counts for one stage of a pipeline layout.
+#[derive(Clone, Copy, Default)]
+struct StageBindings {
+    sampled_textures: u32,
+    samplers: u32,
+    uniform_buffers: u32,
+    storage_buffers: u32,
+    storage_textures: u32,
+}
+
+impl StageBindings {
+    const fn add(self, other: Self) -> Self {
+        Self {
+            sampled_textures: self.sampled_textures + other.sampled_textures,
+            samplers: self.samplers + other.samplers,
+            uniform_buffers: self.uniform_buffers + other.uniform_buffers,
+            storage_buffers: self.storage_buffers + other.storage_buffers,
+            storage_textures: self.storage_textures + other.storage_textures,
+        }
+    }
+}
+
+/// Bindings the mesh view (group 0) and worst-case morphed/skinned mesh layout (group 1) occupy
+/// in a web build, for a camera with the depth and normal prepasses (as the client's has while
+/// the avatar outline is on), no irradiance volumes and no binding arrays:
+/// - fragment: 9 sampled textures (point/directional shadow maps, SSAO, diffuse/specular env
+///   cubes, tonemapping LUT, depth/normal prepasses, transmission), 5 samplers, 7 uniform buffers
+///   (6 dynamic), 4 storage buffers (3 clustered forward + mesh model).
+/// - vertex: 1 sampled texture (morph targets), 3 uniform buffers (view, globals, dynamic morph
+///   weights), 3 storage buffers (visibility ranges, mesh model, skinning).
+const WEB_BASE_FRAGMENT: StageBindings = StageBindings {
+    sampled_textures: 9,
+    samplers: 5,
+    uniform_buffers: 7,
+    storage_buffers: 4,
+    storage_textures: 0,
+};
+
+const WEB_BASE_VERTEX: StageBindings = StageBindings {
+    sampled_textures: 1,
+    samplers: 0,
+    uniform_buffers: 3,
+    storage_buffers: 3,
+    storage_textures: 0,
+};
+
+/// Dynamic uniform buffers in group 0 (view, lights, fog, light probes, SSR, env map) plus
+/// group 1 (morph weights).
+const WEB_BASE_DYNAMIC_UNIFORMS: u32 = 7;
+
+/// Panics if the main pass of a mesh with material `M` exceeds any WebGPU default binding limit
+/// (`WgpuLimits::default()`), which a browser holds some devices to.
+///
+/// Checks sampled textures, samplers, uniform buffers, storage buffers and storage textures in
+/// both the vertex and fragment stages, plus dynamic uniform and storage buffers over the whole
+/// pipeline, using the material's non-bindless layout (as on the web). On native, Bevy's
+/// `constrained_limits` leaves binding arrays enabled so `StandardMaterial` stays bindless and
+/// does not catch a web budget overflow on its own.
+pub fn assert_web_binding_budget<M: Material>(app: &App) {
+    let device = app.sub_app(RenderApp).world().resource::<RenderDevice>();
+    // the web has no bindless materials
+    let entries = M::bind_group_layout_entries(device, true);
+    let mut vertex = StageBindings::default();
+    let mut fragment = StageBindings::default();
+    let mut dynamic_uniforms = 0u32;
+    let mut dynamic_storages = 0u32;
+
+    for entry in &entries {
+        let count = entry.count.map_or(1, |c| c.get());
+        if let BindingType::Buffer {
+            ty,
+            has_dynamic_offset: true,
+            ..
+        } = entry.ty
+        {
+            match ty {
+                BufferBindingType::Uniform => dynamic_uniforms += count,
+                BufferBindingType::Storage { .. } => dynamic_storages += count,
+            }
+        }
+        for (stage, target) in [
+            (ShaderStages::VERTEX, &mut vertex),
+            (ShaderStages::FRAGMENT, &mut fragment),
+        ] {
+            if !entry.visibility.contains(stage) {
+                continue;
+            }
+            match entry.ty {
+                BindingType::Texture { .. } => target.sampled_textures += count,
+                BindingType::Sampler(_) => target.samplers += count,
+                BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    ..
+                } => target.uniform_buffers += count,
+                BindingType::Buffer {
+                    ty: BufferBindingType::Storage { .. },
+                    ..
+                } => target.storage_buffers += count,
+                BindingType::StorageTexture { .. } => target.storage_textures += count,
+                BindingType::AccelerationStructure => {}
+            }
+        }
+    }
+
+    let limits = WgpuLimits::default();
+    let name = std::any::type_name::<M>();
+    for (stage_name, base, material) in [
+        ("vertex", WEB_BASE_VERTEX, vertex),
+        ("fragment", WEB_BASE_FRAGMENT, fragment),
+    ] {
+        let total = base.add(material);
+        for (kind, base_n, mat_n, total_n, limit) in [
+            (
+                "sampled textures",
+                base.sampled_textures,
+                material.sampled_textures,
+                total.sampled_textures,
+                limits.max_sampled_textures_per_shader_stage,
+            ),
+            (
+                "samplers",
+                base.samplers,
+                material.samplers,
+                total.samplers,
+                limits.max_samplers_per_shader_stage,
+            ),
+            (
+                "uniform buffers",
+                base.uniform_buffers,
+                material.uniform_buffers,
+                total.uniform_buffers,
+                limits.max_uniform_buffers_per_shader_stage,
+            ),
+            (
+                "storage buffers",
+                base.storage_buffers,
+                material.storage_buffers,
+                total.storage_buffers,
+                limits.max_storage_buffers_per_shader_stage,
+            ),
+            (
+                "storage textures",
+                base.storage_textures,
+                material.storage_textures,
+                total.storage_textures,
+                limits.max_storage_textures_per_shader_stage,
+            ),
+        ] {
+            assert!(
+                total_n <= limit,
+                "{name} ({stage_name}): base {base_n} + material {mat_n} = {total_n} {kind}, \
+                 exceeds WebGPU default limit of {limit}",
+            );
+        }
+    }
+    assert!(
+        WEB_BASE_DYNAMIC_UNIFORMS + dynamic_uniforms
+            <= limits.max_dynamic_uniform_buffers_per_pipeline_layout,
+        "{name}: base {WEB_BASE_DYNAMIC_UNIFORMS} + material {dynamic_uniforms} dynamic uniform \
+         buffers exceeds WebGPU default limit of {}",
+        limits.max_dynamic_uniform_buffers_per_pipeline_layout,
+    );
+    assert!(
+        dynamic_storages <= limits.max_dynamic_storage_buffers_per_pipeline_layout,
+        "{name}: material {dynamic_storages} dynamic storage buffers exceeds WebGPU default limit \
+         of {}",
+        limits.max_dynamic_storage_buffers_per_pipeline_layout,
+    );
 }
 
 /// How long `update_until` waits before it fails.

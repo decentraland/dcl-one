@@ -205,13 +205,13 @@ pub(crate) type TreeMaterial = ExtendedMaterial<TreeSway>;
 #[derive(Asset, TypePath, AsBindGroup, Clone, Default)]
 pub(crate) struct TreeSway {
     /// Speed, strength, frequency and turbulence of the sway.
-    #[uniform(100)]
+    #[uniform(100, visibility(vertex))]
     sway: Vec4,
     /// Direction in the layout's frame (x east, z north).
-    #[uniform(101)]
+    #[uniform(101, visibility(vertex))]
     direction: Vec4,
     /// Speed, strength and frequency of the flutter; w is 1 while the surface sways, else 0.
-    #[uniform(102)]
+    #[uniform(102, visibility(vertex))]
     flutter: Vec4,
 }
 

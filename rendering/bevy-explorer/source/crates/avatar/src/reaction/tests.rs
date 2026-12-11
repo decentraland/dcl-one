@@ -1314,7 +1314,10 @@ fn reaction_shader_compiles() {
         },
         render::camera::RenderTarget,
     };
-    use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app, render_target};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, fragment_pipelines, headless_app,
+        render_target,
+    };
     use scene_runner::update_world::text_shape::TextQuad;
 
     let mut app = headless_app();
@@ -1366,6 +1369,7 @@ fn reaction_shader_compiles() {
     ));
 
     compile_pipelines(&mut app);
+    assert_web_binding_budget::<ReactionMaterial>(&app);
     assert!(
         fragment_pipelines(&app, "embedded://shaders/reaction.wgsl") >= 1,
         "the reaction was not drawn"

@@ -797,7 +797,9 @@ fn landscape_tree_shader_compiles() {
             RenderApp,
         },
     };
-    use pipeline_test::{compile_pipelines, headless_app, render_target};
+    use pipeline_test::{
+        assert_web_binding_budget, compile_pipelines, headless_app, render_target,
+    };
 
     use super::{
         embed_shaders,
@@ -877,6 +879,8 @@ fn landscape_tree_shader_compiles() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let ok = compile_pipelines(&mut app);
+    assert_web_binding_budget::<TreeMaterial>(&app);
+    assert_web_binding_budget::<StoneMaterial>(&app);
     // whether a pipeline's fragment shader is the stones' variant
     let is_stone = |descriptor: &PipelineDescriptor| {
         let PipelineDescriptor::RenderPipelineDescriptor(descriptor) = descriptor else {

@@ -1278,7 +1278,9 @@ mod test {
             bake::ImposterBakeMaterialPlugin, ImposterBakeBundle, ImposterBakeCamera,
             ImposterBakePlugin,
         };
-        use pipeline_test::{compile_pipelines, fragment_pipelines, headless_app};
+        use pipeline_test::{
+            assert_web_binding_budget, compile_pipelines, fragment_pipelines, headless_app,
+        };
         use scene_material::{SceneBound, SceneMaterial, EMPTY_SCENE_CELLS};
         use scene_runner::update_world::text_shape::{TextSdf, TextSdfMaterial, TextSdfParams};
 
@@ -1337,6 +1339,7 @@ mod test {
         });
 
         compile_pipelines(&mut app);
+        assert_web_binding_budget::<TextSdfMaterial>(&app);
         assert!(
             fragment_pipelines(&app, "embedded://shaders/text_sdf_baker.wgsl") >= 1,
             "no text_sdf_baker.wgsl pipeline compiled"

@@ -157,7 +157,8 @@ The `pipeline_test` crate holds the setup these tests share:
    the embedded assets. The graphics-only harness skips gamepad discovery so
    GPU tests can run without access to the host's input devices.
    `web_limited_app()` is the same held to WebGPU's default limits, with meshes batched on the
-   CPU as on the web, so a material that binds more than the web allows fails natively too.
+   CPU as on the web, so a material that binds more in one bind group than the web allows fails
+   natively too.
 2. A camera rendering to `render_target(&mut app)`, with `DepthPrepass` and `NormalPrepass`,
    and a shadowing `DirectionalLight`, so the prepass and shadow variants compile too.
    `spawn_prepass_cameras(&mut app, from, looking_at)` spawns that camera with a stand-in sky
@@ -167,7 +168,10 @@ The `pipeline_test` crate holds the setup these tests share:
 4. `compile_pipelines(&mut app)` updates until the `RenderApp`'s `PipelineCache` has nothing
    pending and panics on a pipeline in an error state. `fragment_pipelines(&app, path)` counts
    the compiled pipelines whose fragment stage is one shader.
-5. For bind groups the cache does not check, such as those a render graph node builds each
+5. `assert_web_binding_budget::<M>(&app)` for each material: checks sampled textures, samplers,
+   uniform buffers, storage buffers, storage textures and dynamic buffers over the web build's
+   non-bindless layout against `WgpuLimits::default()` (see [platforms](platforms.md#web)).
+6. For bind groups the cache does not check, such as those a render graph node builds each
    frame: `gpu_errors(&app)` before the frames, and an assertion that it stayed empty after
    frames that draw with them.
 

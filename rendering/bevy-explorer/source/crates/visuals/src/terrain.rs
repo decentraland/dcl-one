@@ -203,15 +203,9 @@ pub struct TerrainExtension {
     pub terrain_steps: Handle<Image>,
     #[uniform(101)]
     pub terrain: TerrainParams,
-    #[texture(102)]
+    #[texture(102, dimension = "2d_array")]
     #[sampler(103)]
-    pub ground_splat: Handle<Image>,
-    #[texture(104)]
-    #[sampler(105)]
-    pub ground_colour: Handle<Image>,
-    #[texture(106)]
-    #[sampler(107)]
-    pub sand_colour: Handle<Image>,
+    pub ground_textures: Handle<Image>,
 }
 
 impl TerrainExtension {
@@ -219,9 +213,7 @@ impl TerrainExtension {
         Self {
             terrain_steps: TERRAIN_TEXTURE,
             terrain: TerrainParams::default(),
-            ground_splat: textures.splat.clone(),
-            ground_colour: textures.ground.clone(),
-            sand_colour: textures.sand.clone(),
+            ground_textures: textures.ground.clone(),
         }
     }
 }
