@@ -53,6 +53,9 @@ use wallet::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
+/// Allocations of this size and over are mapped on their own and unmapped when freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
 /// Malloc arenas in the engine.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_ARENAS: u8 = 2;
@@ -413,6 +416,12 @@ fn tune_for_server() {
         // SAFETY: mallopt takes integers and changes no memory we hold
         if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
             eprintln!("[headless] could not limit malloc arenas");
+        }
+        // a fixed threshold: glibc otherwise raises it as large blocks are freed, and a scene's
+        // load-time buffers then stay in the heap until the next trim instead of being unmapped
+        // SAFETY: as above
+        if unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_ALLOC_BYTES) } != 1 {
+            eprintln!("[headless] could not fix the malloc mmap threshold");
         }
         // glibc keeps freed memory inside its arenas: a scene that finished loading or was
         // removed leaves its peak behind until it is trimmed back to the OS. Started after the

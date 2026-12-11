@@ -409,7 +409,7 @@ export const actionEntries: GalleryEntry[] = [
               </Button>
             </div>
             <div className={layout.strip}>
-              {(['sm', 'md', 'lg'] as const).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as const).map((size) => (
                 <Button
                   key={size}
                   appearance="hud"
@@ -588,7 +588,8 @@ export const actionEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'Light and dark, at rest, selected, and selected with a clear button',
+        title:
+          'Light and dark, at rest, selected, and selected with a clear button; then dark pills with the plain label',
         render: () => (
           <div className={layout.rows}>
             <div className={layout.strip}>
@@ -611,6 +612,11 @@ export const actionEntries: GalleryEntry[] = [
                 icon={<GeneralStar size={24} aria-hidden="true" />}
                 selected
               />
+            </div>
+            <div className={layout.strip}>
+              <Chip variant="dark" labelStyle="plain" label="All" selected />
+              <Chip variant="dark" labelStyle="plain" label="Explorer" />
+              <Chip variant="dark" labelStyle="plain" label="Collector" />
             </div>
           </div>
         )
@@ -1121,6 +1127,17 @@ export const actionEntries: GalleryEntry[] = [
           <div className={layout.row}>
             <FriendCTA status="add" viewport="mobile" />
             <FriendCTA status="sent" viewport="mobile" loading />
+          </div>
+        )
+      },
+      {
+        id: 'fixed-width',
+        title: 'Fixed width',
+        note: 'Stays 170px when hover or focus shows the longer text, so nothing beside it moves.',
+        render: () => (
+          <div className={layout.row}>
+            <FriendCTA status="sent" fixedWidth />
+            <FriendCTA status="friend" fixedWidth />
           </div>
         )
       }

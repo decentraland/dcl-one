@@ -727,6 +727,24 @@ export const cardEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'note',
+        title: "A suggestion's note",
+        note: 'The reason a suggestion was made, one line under the creator: on a hovering desktop it shows with the actions, and the card grows by its height.',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              name="Suggested gloves"
+              image={covers.wearable}
+              rarity="rare"
+              creator={people.ada}
+              price={<ShopCardPrice kind="credits" amount="120" />}
+              note="Because you own items from this creator"
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
         id: 'price-start',
         title: 'Price leading its row',
         note: 'priceAlign="start", as the NAMEs card draws it (no tags before the price).',
