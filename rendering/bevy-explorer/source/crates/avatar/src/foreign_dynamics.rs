@@ -18,13 +18,17 @@
 //! The scene's movement clip is still applied from the newest received state, not from the
 //! playhead.
 
-use bevy::{ecs::entity::EntityHashMap, prelude::*};
+use bevy::{
+    ecs::entity::EntityHashMap,
+    prelude::*,
+    render::primitives::{Frustum, Sphere},
+};
 
 use common::{
     sets::SceneSets,
     structs::{
-        avatar_tilt_quat, AvatarDynamicState, ForeignAvatar, MoveKind, SceneDrivenAnim,
-        SceneDrivenAnimationRequest,
+        avatar_tilt_quat, AvatarDynamicState, ForeignAvatar, MoveKind, PrimaryCamera,
+        SceneDrivenAnim, SceneDrivenAnimationRequest,
     },
     util::QuatNormalizeExt,
 };
@@ -535,9 +539,10 @@ impl RemoteTimeline {
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
     /// local virtual time and `dt` its virtual length, then drops the samples it no longer needs.
-    fn sample(&mut self, dt_real: f64, dt: f64, now: f64) {
+    /// `in_view` tells whether an avatar standing at a position is in the camera's view.
+    fn sample(&mut self, dt_real: f64, dt: f64, now: f64, in_view: impl Fn(Vec3) -> bool) {
         let Some(step) = self.step else { return };
-        self.pose = self.sampler.sample(&self.buffer, &step, dt_real);
+        self.pose = self.sampler.sample(&self.buffer, &step, dt_real, in_view);
         self.locomotion = self
             .states
             .advance(self.buffer.points(), &step, dt_real.min(dt), now);
@@ -839,16 +844,34 @@ fn advance_remote_playheads(
     }
 }
 
+/// A remote avatar standing at a position is in view when a sphere this far above it, m, of
+/// [`AVATAR_RADIUS`], touches the camera's frustum: it holds the body and the nametag.
+const AVATAR_MIDDLE: f32 = 1.0;
+const AVATAR_RADIUS: f32 = 1.5;
+
 fn sample_remote_poses(
     mut timelines: Query<&mut RemoteTimeline>,
+    camera: Query<&Frustum, With<PrimaryCamera>>,
     real: Res<Time<Real>>,
     time: Res<Time>,
 ) {
     let dt_real = real.delta_secs_f64();
     let dt = time.delta_secs_f64();
     let now = time.elapsed_secs_f64();
+    // Last frame's frustum, asked only for a correction past the unseen snap's size. Without one
+    // camera everything counts as in view, so nothing snaps for being unseen.
+    let frustum = camera.single().ok();
+    let in_view = |position: Vec3| {
+        frustum.is_none_or(|frustum| {
+            let sphere = Sphere {
+                center: (position + Vec3::Y * AVATAR_MIDDLE).into(),
+                radius: AVATAR_RADIUS,
+            };
+            frustum.intersects_sphere(&sphere, true)
+        })
+    };
     for mut timeline in timelines.iter_mut() {
-        timeline.sample(dt_real, dt, now);
+        timeline.sample(dt_real, dt, now, in_view);
     }
 }
 

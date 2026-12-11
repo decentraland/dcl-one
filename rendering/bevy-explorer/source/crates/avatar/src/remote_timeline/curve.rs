@@ -36,8 +36,24 @@ const BRAKING_SPEED_LOSS: f32 = 0.5;
 /// A braking pair's deceleration points back along the course within 30°, as the cosine: a turn
 /// also loses speed while the velocity swings round, but keeps moving.
 const BRAKING_CONE_COS: f32 = 0.866_025_4;
-/// A correction larger than this is not smoothed: the avatar snaps.
-const OFFSET_SNAP: f64 = 4.0;
+/// A correction past this, m, snaps when neither the avatar where it is drawn nor where its path
+/// is lies in the camera's view: nobody sees it jump, and running there would show it late. Only
+/// a correction this large is checked, in the frame it happens.
+const OFFSET_UNSEEN_SNAP: f64 = 4.0;
+/// A correction past this snaps even in view, m: Unity Explorer's `MinTeleportDistance`
+/// (`RemotePlayersMovementSystem.cs`). A nearer one in view is run over.
+const OFFSET_SNAP: f64 = 100.0;
+/// An offset closes no faster than this many times the sender's recent speed, and never slower
+/// than [`CLOSING_FLOOR`], m/s. At 1 the avatar catching its path is drawn at most twice the
+/// sender's speed, near Unity Explorer's catch-up of 1.7 times (`MaxSpeedUpTimeDivider`); Valve's
+/// `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed, and snap
+/// past a few metres instead.
+const CLOSING_SHARE: f64 = 1.0;
+/// The slowest an offset is capped to close at, m/s, for a sender at rest or walking: Unity
+/// Explorer's `MaxBlendSpeed`, a jog. Below 0.3 m a correction from rest never reaches it.
+const CLOSING_FLOOR: f64 = 5.0;
+/// While an offset may close at its cap, its spring is stepped at least this often a second.
+const CAPPED_STEPS_PER_SEC: f64 = 480.0;
 /// An offset below this is dropped, m.
 const OFFSET_NEGLIGIBLE: f64 = 1e-6;
 /// Fritsch–Carlson: a cubic segment is monotone when its end slopes, as multiples of the
@@ -519,9 +535,14 @@ pub(crate) struct RenderedPose {
 /// [`GROUND_HEIGHT_MAX`] above it, and a height above it settles twice as fast. On level ground the
 /// ground under it is the path's height. On a slope an avatar drawn ahead of the path or behind it
 /// may also stand on the line the path's velocity climbs, so it follows the slope instead of
-/// rising off it. A correction over 4 m, passing a snap point of the path and a snap point arriving
-/// behind the playhead snap instead. The springs are solved in closed form, so how much of a
-/// correction is left depends on the time since it, not on the frames drawn in between.
+/// rising off it. The springs are solved in closed form, so how much of a correction is left
+/// depends on the time since it, not on the frames drawn in between.
+///
+/// The position's offset closes no faster than [`closing_cap`], from the speeds the sender sent:
+/// a large correction is run over at that speed, not snapped. A jump the path cannot draw (a snap
+/// point that is no teleport) is such a correction once the playhead passes it. A correction
+/// snaps instead past [`OFFSET_SNAP`], past [`OFFSET_UNSEEN_SNAP`] while neither the drawn avatar
+/// nor its path is in view, and at a teleport passed or arriving behind the playhead.
 pub(crate) struct PoseSampler {
     edge: EdgeMode,
     yaw: YawMode,
@@ -568,8 +589,9 @@ impl PoseSampler {
         self.extrapolate = extrapolate;
     }
 
-    /// Corrections snapped rather than settled so far: past [`OFFSET_SNAP`], at a snap point of
-    /// the path, and every correction once the springs are off.
+    /// Corrections snapped rather than settled so far: past [`OFFSET_SNAP`], past
+    /// [`OFFSET_UNSEEN_SNAP`] out of view, at a teleport, and every correction once the springs
+    /// are off.
     pub(crate) fn snaps(&self) -> u64 {
         self.snaps
     }
@@ -589,12 +611,14 @@ impl PoseSampler {
     }
 
     /// The pose to draw for a frame of `dt_real` real seconds that moved the playhead by `step`;
-    /// `None` while the buffer is empty.
+    /// `None` while the buffer is empty. `in_view` tells whether a position is in the camera's
+    /// view; it is asked only in a frame with a correction over [`OFFSET_UNSEEN_SNAP`].
     pub(crate) fn sample(
         &mut self,
         buffer: &SampleBuffer,
         step: &PlayheadStep,
         dt_real: f64,
+        in_view: impl Fn(Vec3) -> bool,
     ) -> Option<RenderedPose> {
         let points = buffer.points();
         let now = self.evaluate(points, step.t_play)?;
@@ -603,7 +627,9 @@ impl PoseSampler {
         match self.last {
             None => self.clear(),
             Some((t_last, seen)) => {
-                self.settle(now.velocity, grounded, dt_real);
+                self.settle(points, now.velocity, grounded, dt_real);
+                // The largest correction this frame, m.
+                let mut corrected = 0.0f64;
                 if seen != revision || step.hard_reset {
                     // Where the old path would have been drawn this frame.
                     let t_old = if step.hard_reset {
@@ -613,23 +639,39 @@ impl PoseSampler {
                     };
                     if let Some(old) = self.evaluate(&self.path, t_old) {
                         let jump = (old.position - now.position).as_dvec3();
-                        let change = (old.velocity - now.velocity).as_dvec3();
-                        let level = DVec3::new(1.0, 0.0, 1.0);
-                        self.across.correct(jump * level, change * level);
-                        self.height.correct(jump * DVec3::Y, change * DVec3::Y);
-                        let turn = f64::from(wrap_angle(old.yaw - now.yaw));
-                        let heading = self.heading.offset.x;
-                        let turn = wrap_angle_f64(heading + turn) - heading;
-                        self.heading.correct(DVec3::X * turn, DVec3::ZERO);
+                        self.correct(
+                            jump,
+                            (old.velocity - now.velocity).as_dvec3(),
+                            old.yaw - now.yaw,
+                        );
+                        corrected = corrected.max(jump.length());
+                    }
+                }
+                if !step.hard_reset {
+                    // A jump the path cannot draw, passed by the playhead, becomes an offset. A
+                    // hard reset's correction holds it already, as does one for a jump the old
+                    // path lacked.
+                    for (a, b) in jumps_crossed(points, t_last, step.t_play) {
+                        if seen == revision || self.path.iter().any(|q| q.snap && q.s == b.s) {
+                            let jump = (a.position - b.position).as_dvec3();
+                            self.correct(jump, DVec3::ZERO, a.yaw - b.yaw);
+                            corrected = corrected.max(jump.length());
+                        }
                     }
                 }
                 let offset = self.across.offset + self.height.offset;
                 let unsprung = !self.spring
                     && (offset.length() > OFFSET_NEGLIGIBLE
                         || self.heading.offset.x.abs() > OFFSET_NEGLIGIBLE);
+                let unseen = corrected > OFFSET_UNSEEN_SNAP
+                    && offset.length() > OFFSET_UNSEEN_SNAP
+                    && !in_view(now.position + offset.as_vec3())
+                    && !in_view(now.position);
                 if offset.length() > OFFSET_SNAP
-                    || crosses_snap(points, t_last, step.t_play)
-                    || (seen != revision && snap_arrived_behind(&self.path, points, step.t_play))
+                    || unseen
+                    || crosses_teleport(points, t_last, step.t_play)
+                    || (seen != revision
+                        && teleport_arrived_behind(&self.path, points, step.t_play))
                     || unsprung
                 {
                     self.snaps += 1;
@@ -666,15 +708,36 @@ impl PoseSampler {
         })
     }
 
+    /// Adds a correction: the old path drawn `jump` away from the new one, moving `change` faster,
+    /// turned `turn` radians from it.
+    fn correct(&mut self, jump: DVec3, change: DVec3, turn: f32) {
+        let level = DVec3::new(1.0, 0.0, 1.0);
+        self.across.correct(jump * level, change * level);
+        self.height.correct(jump * DVec3::Y, change * DVec3::Y);
+        let turn = f64::from(wrap_angle(turn));
+        let heading = self.heading.offset.x;
+        let turn = wrap_angle_f64(heading + turn) - heading;
+        self.heading.correct(DVec3::X * turn, DVec3::ZERO);
+    }
+
     fn clear(&mut self) {
         self.across = Settling::default();
         self.height = Settling::default();
         self.heading = Settling::default();
     }
 
-    /// Moves the offsets `dt` seconds along their springs, for a path moving at `path_velocity`
-    /// that stands on the ground or not.
-    fn settle(&mut self, path_velocity: Vec3, grounded: bool, dt: f64) {
+    /// Moves the offsets `dt` seconds along their springs, for a path through `points` moving at
+    /// `path_velocity` that stands on the ground or not. Each of the position's offsets closes no
+    /// faster than [`closing_cap`].
+    fn settle(&mut self, points: &[Point], path_velocity: Vec3, grounded: bool, dt: f64) {
+        let negligible = OFFSET_NEGLIGIBLE * OFFSET_NEGLIGIBLE;
+        let cap = if self.across.offset.length_squared() < negligible
+            && self.height.offset.length_squared() < negligible
+        {
+            f64::INFINITY
+        } else {
+            closing_cap(points)
+        };
         let rate = if path_velocity.length() < REST_SPEED {
             2.0 * OFFSET_RATE
         } else {
@@ -684,14 +747,39 @@ impl PoseSampler {
             let (_, high) = ground_under(path_velocity, self.across.offset);
             self.height.offset.y > high + OFFSET_NEGLIGIBLE
         };
-        self.across.settle(rate, dt);
         let height_rate = if above_ground {
             2.0 * OFFSET_RATE
         } else {
             rate
         };
-        self.height.settle(height_rate, dt);
-        self.heading.settle(OFFSET_RATE, dt);
+        // Steps of at most 1/CAPPED_STEPS_PER_SEC while the cap may hold, so that a frame of any
+        // length enters and leaves the capped run at nearly the same time.
+        let steps = if cap.is_finite() {
+            (dt * CAPPED_STEPS_PER_SEC).ceil().max(1.0)
+        } else {
+            1.0
+        };
+        let h = dt / steps;
+        for _ in 0..steps as u32 {
+            let (across, height) = (self.across.offset, self.height.offset);
+            self.across.settle(rate, cap, h);
+            self.height.settle(height_rate, cap, h);
+            // One cap on the whole position, so its height keeps its share: an avatar on a slope
+            // stays on it.
+            let moved = (self.across.offset - across) + (self.height.offset - height);
+            let reach = cap * h;
+            if moved.length() > reach {
+                let share = reach / moved.length();
+                self.across.offset = across + (self.across.offset - across) * share;
+                self.height.offset = height + (self.height.offset - height) * share;
+            }
+            let speed = (self.across.velocity + self.height.velocity).length();
+            if speed > cap {
+                self.across.velocity *= cap / speed;
+                self.height.velocity *= cap / speed;
+            }
+        }
+        self.heading.settle(OFFSET_RATE, f64::INFINITY, dt);
     }
 }
 
@@ -734,14 +822,18 @@ impl Settling {
     /// `o(t) = e^(−r·t)·(o + (v + r·o)·t)`. At a constant rate the offset never closes faster
     /// than the spring returns it, so the floor stays and a frame of `a + b` seconds moves it
     /// exactly as a frame of `a` and one of `b`. A rate lower than the last frame's raises the
-    /// floor to the speed the offset closes at.
-    fn settle(&mut self, rate: f64, dt: f64) {
+    /// floor to the speed the offset closes at, but no higher than closes it at `cap`, m/s: the
+    /// caller holds the offset's speed to that cap.
+    fn settle(&mut self, rate: f64, cap: f64, dt: f64) {
         let length_sq = self.offset.length_squared();
         if length_sq < OFFSET_NEGLIGIBLE * OFFSET_NEGLIGIBLE {
             *self = Self::default();
             return;
         }
-        self.floor = self.floor.max(-self.velocity.dot(self.offset) / length_sq);
+        self.floor = self
+            .floor
+            .max(-self.velocity.dot(self.offset) / length_sq)
+            .min(cap / length_sq.sqrt());
         let rate = rate.max(self.floor);
         let j = self.velocity + self.offset * rate;
         let dt = dt.max(0.0);
@@ -776,19 +868,58 @@ fn grounded_at(points: &[Point], t: f64) -> bool {
     points.get(i).is_some_and(|p| p.grounded) && points.get(i + 1).is_none_or(|p| p.grounded)
 }
 
-/// Whether the playhead passed a snap point moving from `from` to `to`, in either direction.
-fn crosses_snap(points: &[Point], from: f64, to: f64) -> bool {
-    let (low, high) = if from <= to { (from, to) } else { (to, from) };
-    points.iter().any(|p| p.snap && p.s > low && p.s <= high)
+/// The fastest a correction's offset closes at for a path through `points`, m/s:
+/// [`CLOSING_SHARE`] times the fastest the sender moved over them, no lower than
+/// [`CLOSING_FLOOR`]. A point's speed is its sent velocity, or without one its pair's chord; a
+/// snap's pair moves nobody. The buffer keeps a handful of points, so this is a few lengths.
+fn closing_cap(points: &[Point]) -> f64 {
+    let speed = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match (p.velocity, i.checked_sub(1)) {
+            (Some(velocity), _) => velocity.length(),
+            (None, Some(j)) if !p.snap && p.s > points[j].s => {
+                (p.position - points[j].position).length() / (p.s - points[j].s) as f32
+            }
+            _ => 0.0,
+        })
+        .fold(0.0f32, f32::max);
+    (CLOSING_SHARE * f64::from(speed)).max(CLOSING_FLOOR)
 }
 
-/// Whether `points` holds a snap point at or before `t` that `old` did not: a teleport that
-/// arrived after the playhead passed it.
-fn snap_arrived_behind(old: &[Point], points: &[Point], t: f64) -> bool {
+/// The pairs `(a, b)` the playhead passed moving from `from` to `to` whose end `b` is a snap but
+/// no teleport: the path held `a` and jumps to `b`. Passed backwards, `(b, a)`.
+fn jumps_crossed(
+    points: &[Point],
+    from: f64,
+    to: f64,
+) -> impl Iterator<Item = (Point, Point)> + '_ {
+    let (low, high) = if from <= to { (from, to) } else { (to, from) };
+    points.windows(2).filter_map(move |pair| {
+        let (a, b) = (pair[0], pair[1]);
+        (b.snap && !b.teleport && b.s > low && b.s <= high).then_some(if from <= to {
+            (a, b)
+        } else {
+            (b, a)
+        })
+    })
+}
+
+/// Whether the playhead passed a teleport moving from `from` to `to`, in either direction.
+fn crosses_teleport(points: &[Point], from: f64, to: f64) -> bool {
+    let (low, high) = if from <= to { (from, to) } else { (to, from) };
+    points
+        .iter()
+        .any(|p| p.teleport && p.s > low && p.s <= high)
+}
+
+/// Whether `points` holds a teleport at or before `t` that `old` did not: one that arrived after
+/// the playhead passed it.
+fn teleport_arrived_behind(old: &[Point], points: &[Point], t: f64) -> bool {
     points
         .iter()
         .take_while(|p| p.s <= t)
-        .any(|p| p.snap && !old.iter().any(|q| q.snap && q.s == p.s))
+        .any(|p| p.teleport && !old.iter().any(|q| q.teleport && q.s == p.s))
 }
 
 /// `angle` brought into `[−π, π)`, radians.
@@ -812,6 +943,11 @@ mod tests {
     };
 
     const GRAVITY: f32 = -20.0;
+
+    /// A camera that sees everything.
+    fn in_view(_: Vec3) -> bool {
+        true
+    }
     const JUMP_SPEED: f32 = 8.9;
     const MODES: [EdgeMode; 2] = [EdgeMode::OneSidedHermite, EdgeMode::Linear];
 
@@ -1983,7 +2119,7 @@ mod tests {
                 rate: 1.0,
                 hard_reset: reset,
             };
-            if let Some(pose) = sampler.sample(&buffer, &step, dt) {
+            if let Some(pose) = sampler.sample(&buffer, &step, dt, in_view) {
                 frames.push((now, pose));
             }
         }
@@ -2019,8 +2155,10 @@ mod tests {
         for (fps, frames) in &runs[1..] {
             let other = common(frames.as_slice());
             assert_eq!(other.len(), reference.len());
+            // Exact but where an offset closes at its cap, which is stepped at 480 Hz: there
+            // within a millimetre.
             for ((now, a), (_, b)) in reference.iter().zip(&other) {
-                assert!((*a - *b).length() < 1e-5, "{fps} fps at {now}: {a} vs {b}");
+                assert!((*a - *b).length() < 1e-3, "{fps} fps at {now}: {a} vs {b}");
             }
         }
     }
@@ -2071,7 +2209,7 @@ mod tests {
         // 5.8 times its size a second.
         let after = |t: f64| {
             let mut spring = settling(DVec3::X, DVec3::ZERO);
-            spring.settle(OFFSET_RATE, t);
+            spring.settle(OFFSET_RATE, f64::INFINITY, t);
             spring
         };
         assert!((after(0.1).offset.x - 0.531).abs() < 1e-3);
@@ -2089,10 +2227,10 @@ mod tests {
         ] {
             for split in [0.001, 0.01, 0.05, 0.083, 0.2] {
                 let mut whole = settling(x, v);
-                whole.settle(OFFSET_RATE, 0.3);
+                whole.settle(OFFSET_RATE, f64::INFINITY, 0.3);
                 let mut parts = settling(x, v);
-                parts.settle(OFFSET_RATE, split);
-                parts.settle(OFFSET_RATE, 0.3 - split);
+                parts.settle(OFFSET_RATE, f64::INFINITY, split);
+                parts.settle(OFFSET_RATE, f64::INFINITY, 0.3 - split);
                 assert!(
                     (whole.offset - parts.offset).length() < 1e-9
                         && (whole.velocity - parts.velocity).length() < 1e-9,
@@ -2116,7 +2254,7 @@ mod tests {
             let mut spring = settling(x0, v0);
             for _ in 0..120 {
                 let previous = spring.offset;
-                spring.settle(OFFSET_RATE, 1.0 / 120.0);
+                spring.settle(OFFSET_RATE, f64::INFINITY, 1.0 / 120.0);
                 assert!(
                     spring.offset.dot(x0) >= 0.0,
                     "{x0} at {v0}: {previous} to {}",
@@ -2132,12 +2270,12 @@ mod tests {
         let mut spring = settling(DVec3::X, DVec3::ZERO);
         for frame in 0..120 {
             let rate = if frame < 6 { 2.0 } else { 1.0 } * OFFSET_RATE;
-            spring.settle(rate, 1.0 / 120.0);
+            spring.settle(rate, f64::INFINITY, 1.0 / 120.0);
             assert!(spring.offset.x >= 0.0, "{frame}: {}", spring.offset);
         }
         // Closing fast keeps its speed at the start.
         let mut spring = settling(DVec3::X * 0.1, DVec3::X * -8.0);
-        spring.settle(OFFSET_RATE, 1e-6);
+        spring.settle(OFFSET_RATE, f64::INFINITY, 1e-6);
         assert!(
             (spring.velocity.x + 8.0).abs() < 1e-3,
             "{}",
@@ -2155,8 +2293,8 @@ mod tests {
         let turn = bevy::math::DQuat::from_rotation_y(0.7);
         let mut turned = settling(turn * x, turn * v);
         for frame in 0..30 {
-            plain.settle(OFFSET_RATE, 1.0 / 60.0);
-            turned.settle(OFFSET_RATE, 1.0 / 60.0);
+            plain.settle(OFFSET_RATE, f64::INFINITY, 1.0 / 60.0);
+            turned.settle(OFFSET_RATE, f64::INFINITY, 1.0 / 60.0);
             assert!(
                 (turn * plain.offset - turned.offset).length() < 1e-12,
                 "{frame}: {} vs {}",
@@ -2180,7 +2318,9 @@ mod tests {
             if reset {
                 t -= 0.1;
             }
-            let pose = sampler.sample(&buffer, &step(t, reset), dt).unwrap();
+            let pose = sampler
+                .sample(&buffer, &step(t, reset), dt, in_view)
+                .unwrap();
             if reset {
                 assert!((pose.offset.x - 0.4).abs() < 1e-4, "{}", pose.offset);
             }
@@ -2290,11 +2430,16 @@ mod tests {
     fn after_reset(buffer: &SampleBuffer, t: f64, back: f64, frames: usize) -> Vec<Vec3> {
         let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
         let dt = 1.0 / 60.0;
-        sampler.sample(buffer, &step(t, false), dt);
+        sampler.sample(buffer, &step(t, false), dt, in_view);
         let mut t = t + dt - back;
         let mut offsets = Vec::new();
         for k in 0..=frames {
-            offsets.push(sampler.sample(buffer, &step(t, k == 0), dt).unwrap().offset);
+            offsets.push(
+                sampler
+                    .sample(buffer, &step(t, k == 0), dt, in_view)
+                    .unwrap()
+                    .offset,
+            );
             t += dt;
         }
         offsets
@@ -2321,7 +2466,7 @@ mod tests {
         let mut buffer = buffer_of(run_on(0.1));
         let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
         let dt = 1.0 / 60.0;
-        sampler.sample(&buffer, &step(0.5, false), dt);
+        sampler.sample(&buffer, &step(0.5, false), dt, in_view);
         for (s, pose) in run_on(0.0) {
             assert_eq!(
                 buffer.insert(sample(s, SampleKind::Delta, pose)),
@@ -2330,7 +2475,12 @@ mod tests {
         }
         for k in 0..=12 {
             let offset = sampler
-                .sample(&buffer, &step(0.5 + dt * f64::from(k + 1), false), dt)
+                .sample(
+                    &buffer,
+                    &step(0.5 + dt * f64::from(k + 1), false),
+                    dt,
+                    in_view,
+                )
                 .unwrap()
                 .offset;
             let up = settled(0.1, 2.0 * OFFSET_RATE, dt * f64::from(k));
@@ -2377,13 +2527,18 @@ mod tests {
         let mut buffer = buffer_of(platform(Vec3::ZERO));
         let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
         let dt = 1.0 / 60.0;
-        sampler.sample(&buffer, &step(0.5, false), dt);
+        sampler.sample(&buffer, &step(0.5, false), dt, in_view);
         for (s, pose) in platform(Vec3::new(-0.05, 1.0, 0.0)) {
             buffer.insert(sample(s, SampleKind::Delta, pose));
         }
         for k in 0..=12 {
             let offset = sampler
-                .sample(&buffer, &step(0.5 + dt * f64::from(k + 1), false), dt)
+                .sample(
+                    &buffer,
+                    &step(0.5 + dt * f64::from(k + 1), false),
+                    dt,
+                    in_view,
+                )
                 .unwrap()
                 .offset;
             assert!(offset.y >= -0.05 - 1e-4, "{k}: {offset}");
@@ -2397,7 +2552,7 @@ mod tests {
             buffer_of((0..10).map(|k| (0.1 * k as f64, moving(Vec3::ZERO, Vec3::ZERO, true))));
         let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
         let dt = 1.0 / 60.0;
-        sampler.sample(&buffer, &step(1.2, false), dt);
+        sampler.sample(&buffer, &step(1.2, false), dt, in_view);
         buffer.insert(sample(
             1.0,
             SampleKind::Delta,
@@ -2405,7 +2560,12 @@ mod tests {
         ));
         for k in 0..=12 {
             let offset = sampler
-                .sample(&buffer, &step(1.2 + dt * f64::from(k + 1), false), dt)
+                .sample(
+                    &buffer,
+                    &step(1.2 + dt * f64::from(k + 1), false),
+                    dt,
+                    in_view,
+                )
                 .unwrap()
                 .offset;
             let left = settled(-0.3, 2.0 * OFFSET_RATE, dt * f64::from(k));
@@ -2490,15 +2650,22 @@ mod tests {
     }
 
     #[test]
-    fn a_hard_reset_is_smoothed_unless_it_is_large() {
-        for (speed, smoothed) in [(1.5, true), (30.0, false)] {
+    fn a_hard_reset_is_smoothed_unless_it_is_large_and_out_of_view() {
+        // The playhead jumps 200 ms back: 0.3 m at a walk, smoothed in view or not; 6 m at
+        // 30 m/s, smoothed in view and snapped out of it.
+        for (speed, seen, smoothed) in [
+            (1.5, true, true),
+            (1.5, false, true),
+            (30.0, true, true),
+            (30.0, false, false),
+        ] {
             let buffer = run_at(speed);
             let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
             let dt = 1.0 / 60.0;
-            sampler.sample(&buffer, &step(0.5, true), dt);
-            // The playhead jumps 200 ms back: 0.3 m at a walk, 6 m at 30 m/s.
+            let camera = |_: Vec3| seen;
+            sampler.sample(&buffer, &step(0.5, true), dt, camera);
             let pose = sampler
-                .sample(&buffer, &step(0.5 + dt - 0.2, true), dt)
+                .sample(&buffer, &step(0.5 + dt - 0.2, true), dt, camera)
                 .unwrap();
             let path = speed * (0.5 + dt - 0.2) as f32;
             if smoothed {
@@ -2511,6 +2678,115 @@ mod tests {
         }
     }
 
+    /// A run at `speed` along x, sampled at 10 Hz for 6 s, that is `jump` further on from 1.0 s
+    /// than its velocities carry it: a jump the path cannot draw, and no teleport.
+    fn run_with_jump(speed: f32, jump: f32) -> Vec<(f64, Pose)> {
+        (0..=60)
+            .map(|k| {
+                let s = 0.1 * k as f64;
+                let x = speed * s as f32 + if k >= 10 { jump } else { 0.0 };
+                (s, moving(Vec3::X * x, Vec3::X * speed, true))
+            })
+            .collect()
+    }
+
+    /// Plays `samples` at 60 fps from 0.5 s to 5.9 s, each received 150 ms ahead of the playhead,
+    /// seen by `camera`. Returns the frames, the sampler and how often the camera was asked.
+    fn play_jump(
+        samples: &[(f64, Pose)],
+        camera: impl Fn(Vec3) -> bool,
+    ) -> (Vec<(f64, RenderedPose)>, PoseSampler, usize) {
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut pending = samples.iter().peekable();
+        let asked = std::cell::Cell::new(0);
+        let dt: f64 = 1.0 / 60.0;
+        let mut frames = Vec::new();
+        for k in 0..=(5.4 / dt).round() as u32 {
+            let t = 0.5 + dt * f64::from(k);
+            while let Some((s, pose)) = pending.next_if(|(s, _)| *s <= t + 0.15 + 1e-9) {
+                buffer.insert(sample(*s, SampleKind::Delta, *pose));
+            }
+            let looked = |position| {
+                asked.set(asked.get() + 1);
+                camera(position)
+            };
+            let pose = sampler
+                .sample(&buffer, &step(t, false), dt, looked)
+                .unwrap();
+            frames.push((t, pose));
+        }
+        (frames, sampler, asked.get())
+    }
+
+    #[test]
+    fn a_jump_in_view_is_run_over_no_faster_than_the_closing_cap() {
+        // 30 m at 8 m/s: the cap is the sender's 8 m/s, so the avatar is drawn at most 16 m/s.
+        let speed = 8.0;
+        let samples = run_with_jump(speed, 30.0);
+        let cap = closing_cap(buffer_of(samples.iter().copied()).points());
+        assert_eq!(cap, 8.0);
+        let (frames, sampler, asked) = play_jump(&samples, in_view);
+        assert_eq!(sampler.snaps(), 0);
+        let largest = frames
+            .iter()
+            .map(|(_, pose)| pose.offset.length())
+            .fold(0.0f32, f32::max);
+        assert!(
+            largest > 30.0,
+            "the jump is drawn as an offset: {largest} m"
+        );
+        let dt = 1.0 / 60.0;
+        for w in frames.windows(2) {
+            let ((_, a), (now, b)) = (w[0], w[1]);
+            let drawn = (b.position - a.position).length() / dt as f32;
+            assert!(
+                drawn <= speed + cap as f32 + 0.01,
+                "{now}: drawn at {drawn} m/s"
+            );
+            // The frame of the correction moves the offset onto the jump, not the avatar.
+            if b.offset.length() > a.offset.length() {
+                continue;
+            }
+            let closing = (b.offset - a.offset).length() / dt as f32;
+            assert!(
+                closing <= cap as f32 + 0.01,
+                "{now}: closing at {closing} m/s"
+            );
+        }
+        let (now, last) = frames.last().unwrap();
+        assert!(last.offset.length() < 1e-3, "{now}: {}", last.offset);
+        // The camera is asked in the frame of the correction only.
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_jump_out_of_view_snaps_in_its_frame() {
+        let (frames, sampler, _) = play_jump(&run_with_jump(8.0, 30.0), |_| false);
+        assert_eq!(sampler.snaps(), 1);
+        let crossing = frames.iter().position(|(t, _)| *t >= 1.0).unwrap();
+        let (t, pose) = frames[crossing];
+        assert_eq!(pose.offset, Vec3::ZERO);
+        assert!(
+            (pose.position.x - (8.0 * t as f32 + 30.0)).abs() < 1e-3,
+            "{t}: {pose:?}"
+        );
+        assert!(frames.iter().all(|(_, pose)| pose.offset == Vec3::ZERO));
+    }
+
+    #[test]
+    fn a_jump_past_100_m_snaps_in_view() {
+        let (frames, sampler, _) = play_jump(&run_with_jump(8.0, 120.0), in_view);
+        assert_eq!(sampler.snaps(), 1);
+        let crossing = frames.iter().position(|(t, _)| *t >= 1.0).unwrap();
+        let (t, pose) = frames[crossing];
+        assert_eq!(pose.offset, Vec3::ZERO);
+        assert!(
+            (pose.position.x - (8.0 * t as f32 + 120.0)).abs() < 1e-3,
+            "{t}: {pose:?}"
+        );
+    }
+
     #[test]
     fn passing_a_teleport_clears_the_offset() {
         let speed = 4.0;
@@ -2520,7 +2796,7 @@ mod tests {
         // Extrapolating past the run's end at 1.0 s.
         let mut t = 1.0;
         while t < 1.1 {
-            sampler.sample(&buffer, &step(t, false), dt);
+            sampler.sample(&buffer, &step(t, false), dt, in_view);
             t += dt;
         }
         let target = Vec3::new(10.0, 0.0, 2.0);
@@ -2529,11 +2805,15 @@ mod tests {
             SampleKind::Teleport,
             moving(target, Vec3::ZERO, true),
         ));
-        let pose = sampler.sample(&buffer, &step(t, false), dt).unwrap();
+        let pose = sampler
+            .sample(&buffer, &step(t, false), dt, in_view)
+            .unwrap();
         assert!(pose.offset.length() > 0.1, "{}", pose.offset);
         while t < 1.2 {
             t += dt;
-            let pose = sampler.sample(&buffer, &step(t, false), dt).unwrap();
+            let pose = sampler
+                .sample(&buffer, &step(t, false), dt, in_view)
+                .unwrap();
             if t >= 1.2 {
                 assert_eq!(pose.offset, Vec3::ZERO);
                 assert_eq!(pose.position, target);
@@ -2552,7 +2832,7 @@ mod tests {
         let dt = 1.0 / 60.0;
         let mut t = 0.5;
         while t < 0.65 {
-            sampler.sample(&buffer, &step(t, false), dt);
+            sampler.sample(&buffer, &step(t, false), dt, in_view);
             t += dt;
         }
         // Two metres aside, at a time the playhead has already passed.
@@ -2562,7 +2842,9 @@ mod tests {
             SampleKind::Teleport,
             moving(target, Vec3::ZERO, true),
         ));
-        let pose = sampler.sample(&buffer, &step(t, false), dt).unwrap();
+        let pose = sampler
+            .sample(&buffer, &step(t, false), dt, in_view)
+            .unwrap();
         assert_eq!(pose.offset, Vec3::ZERO);
         assert_eq!(pose.position, target);
     }
@@ -2582,10 +2864,10 @@ mod tests {
         }));
         let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
         let dt = 1.0 / 60.0;
-        sampler.sample(&buffer, &step(0.3, true), dt);
+        sampler.sample(&buffer, &step(0.3, true), dt, in_view);
         // The playhead jumps 200 ms back, 36° of the turn: from 207° to 171°.
         let pose = sampler
-            .sample(&buffer, &step(0.3 + dt - 0.2, true), dt)
+            .sample(&buffer, &step(0.3 + dt - 0.2, true), dt, in_view)
             .unwrap();
         let shown = start + rate * (0.3 + dt) as f32;
         assert!(
@@ -2603,9 +2885,11 @@ mod tests {
         let mut t = 0.3 + dt - 0.2;
         for _ in 0..60 {
             t += dt;
-            sampler.sample(&buffer, &step(t, false), dt);
+            sampler.sample(&buffer, &step(t, false), dt, in_view);
         }
-        let settled = sampler.sample(&buffer, &step(t + dt, false), dt).unwrap();
+        let settled = sampler
+            .sample(&buffer, &step(t + dt, false), dt, in_view)
+            .unwrap();
         assert!(settled.yaw_offset.abs() < 1e-3, "{}", settled.yaw_offset);
     }
 
@@ -2639,7 +2923,7 @@ mod tests {
                     reordered = Some(now);
                 }
             }
-            let Some(pose) = sampler.sample(&buffer, &step(now - 0.08, false), dt) else {
+            let Some(pose) = sampler.sample(&buffer, &step(now - 0.08, false), dt, in_view) else {
                 continue;
             };
             if let Some(previous) = previous {

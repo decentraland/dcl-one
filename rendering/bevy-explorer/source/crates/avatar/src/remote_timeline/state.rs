@@ -227,6 +227,7 @@ mod tests {
             announced,
             movement_blend: None,
             snap: false,
+            teleport: false,
             continuous: true,
             synthetic: false,
         }

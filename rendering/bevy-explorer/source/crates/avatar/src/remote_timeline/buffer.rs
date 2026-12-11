@@ -49,6 +49,10 @@ pub(crate) struct Point {
     /// The pair ending here is a discontinuity (a teleport, or a long jump its velocities do
     /// not explain): the pose holds the previous point and snaps here.
     pub(crate) snap: bool,
+    /// The sender sent this point as a teleport: its snap is drawn as one at any distance, on
+    /// screen or not. Another snap is a jump the path cannot draw, which the sampler may run
+    /// over instead.
+    pub(crate) teleport: bool,
     /// The pair ending here belongs to the regular stream, so its chord is a velocity.
     pub(crate) continuous: bool,
     /// Synthesized by the buffer: the moment an avatar at rest starts moving.
@@ -290,6 +294,7 @@ impl SampleBuffer {
                 announced: sample.pose.announced,
                 movement_blend: sample.pose.movement_blend,
                 snap: false,
+                teleport: sample.kind == SampleKind::Teleport,
                 continuous: false,
                 synthetic: false,
             };
@@ -297,7 +302,7 @@ impl SampleBuffer {
                 let gap = sample.server_secs - previous.s;
                 let jump = resolved - previous.position;
                 point.yaw = previous.yaw + wrap_angle(sample.pose.yaw - previous.yaw);
-                point.snap = sample.kind == SampleKind::Teleport
+                point.snap = point.teleport
                     || (jump.length() > SNAP_DISTANCE
                         && unexplained(jump, previous.velocity, point.velocity, gap).length()
                             > SNAP_DISTANCE);
@@ -307,6 +312,7 @@ impl SampleBuffer {
                         s: sample.server_secs - start_secs(jump, sample.pose.velocity),
                         velocity: Some(Vec3::ZERO),
                         snap: false,
+                        teleport: false,
                         continuous: false,
                         synthetic: true,
                         ..previous
