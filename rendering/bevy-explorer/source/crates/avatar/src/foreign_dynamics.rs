@@ -441,6 +441,7 @@ impl RemoteTimeline {
             self.buffer.reset(self.cadence.tier());
             self.cadence.restart();
             self.states.restart();
+            self.delay.restart();
             self.newest = None;
             if sample.kind == SampleKind::Teleport {
                 // The pose starts from the new clock's first state instead of easing from the old
