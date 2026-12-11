@@ -299,8 +299,10 @@
   }
 
   /* Remind Me uses its Figma palette. See a11y exception eventcard-reminder-on-contrast
-     (docs/ui-standards.md), pending Design sign-off. */
-  .day:not(.isLive):has(.action[aria-pressed='true']) {
+     (docs/ui-standards.md), pending Design sign-off. A small card takes it only with `reminderSurface`
+     (Sites Events), and with the day card's glow geometry, so both sizes read as the same state. */
+  .day:not(.isLive):has(.action[aria-pressed='true']),
+  .reminderSurface:not(.isLive):has(.action[aria-pressed='true']) {
     background:
       radial-gradient(33% 25% at 50% 115%, rgb(227 85 255 / 0.35), rgb(227 85 255 / 0.105) 60%, transparent),
       radial-gradient(53% 37% at 50% 115%, rgb(227 85 255 / 0.5), rgb(227 85 255 / 0.125) 60%, transparent),
@@ -629,7 +631,8 @@
   }
 
   /* The pressed reminder turns the whole card to the Remind Me surface, so its glyph stays white. */
-  .day .action[aria-pressed='true'] {
+  .day .action[aria-pressed='true'],
+  .reminderSurface .action[aria-pressed='true'] {
     color: var(--dcl-neutrals-snow);
   }
 
@@ -727,27 +730,6 @@
       transition: opacity var(--event-card-motion);
     }
 
-    .day.hasActions:is(:hover, :focus-within) .media {
-      margin-bottom: calc(-1 * var(--dcl-space-64));
-    }
-
-    .day.hasActions:is(:hover, :focus-within) .cover {
-      height: calc(100% - var(--dcl-space-64));
-    }
-
-    .day.hasActions:is(:hover, :focus-within) .cover img {
-      /* The design keeps the subject slightly above the thumbnail's centre on reveal. */
-      object-position: 50% 45%;
-    }
-
-    .day.hasActions:is(:hover, :focus-within) .body {
-      min-height: 160px; /* the design's text block with its actions; no token */
-    }
-
-    .day.hasActions:is(:hover, :focus-within) .decor {
-      opacity: 0;
-    }
-
     /* A small card folds the host away (and a live one its time) and opens the 32px actions row under
        the time, each row's height and opacity changing together; the actions also rise 8px.
        A folded row clips its content. */
@@ -764,11 +746,6 @@
       flex: none;
       height: var(--dcl-space-12);
       transition: height var(--event-card-motion);
-    }
-
-    .small.hasActions:hover .body::before,
-    .small.hasActions:focus-within .body::before {
-      height: 0;
     }
 
     .reveal {
@@ -791,22 +768,8 @@
       transform: translateY(8px);
     }
 
-    .showOnHover .revealInner,
-    .hasActions:hover .hideOnHover .revealInner,
-    .hasActions:focus-within .hideOnHover .revealInner {
+    .showOnHover .revealInner {
       overflow: hidden;
-    }
-
-    .hasActions:hover .showOnHover,
-    .hasActions:focus-within .showOnHover {
-      grid-template-rows: 1fr;
-      opacity: 1;
-      transform: translateY(0);
-    }
-
-    .hasActions:hover .showOnHover .revealInner,
-    .hasActions:focus-within .showOnHover .revealInner {
-      overflow: visible;
     }
 
     /* Keep the whole action row visible while it fades out, then clip the collapsed grid. */
@@ -814,15 +777,56 @@
       transition: overflow 0s var(--event-card-motion-duration) allow-discrete;
     }
 
-    .day.hasActions:hover .showOnHover .revealInner,
-    .day.hasActions:focus-within .showOnHover .revealInner {
-      transition-delay: 0s;
-    }
+    /* An action's menu may move pointer and focus into a portal. Keep its anchor and the rest of
+       the revealed card in place until the menu closes. */
+    .hasActions:is(:hover, :focus-within, :has(:where(.actions [aria-haspopup='menu'])[aria-expanded='true'])) {
+      &.day .media {
+        margin-bottom: calc(-1 * var(--dcl-space-64));
+      }
 
-    .hasActions:hover .hideOnHover,
-    .hasActions:focus-within .hideOnHover {
-      grid-template-rows: 0fr;
-      opacity: 0;
+      &.day .cover {
+        height: calc(100% - var(--dcl-space-64));
+      }
+
+      &.day .cover img {
+        /* The design keeps the subject slightly above the thumbnail's centre on reveal. */
+        object-position: 50% 45%;
+      }
+
+      &.day .body {
+        min-height: 160px; /* the design's text block with its actions; no token */
+      }
+
+      &.day .decor {
+        opacity: 0;
+      }
+
+      &.small .body::before {
+        height: 0;
+      }
+
+      .showOnHover {
+        grid-template-rows: 1fr;
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .showOnHover .revealInner {
+        overflow: visible;
+      }
+
+      &.day .showOnHover .revealInner {
+        transition-delay: 0s;
+      }
+
+      .hideOnHover {
+        grid-template-rows: 0fr;
+        opacity: 0;
+      }
+
+      .hideOnHover .revealInner {
+        overflow: hidden;
+      }
     }
   }
 
