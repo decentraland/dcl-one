@@ -20882,19 +20882,19 @@
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.module.css",
-      "sha256": "4df4592d13053446d38829d63888839acc2ff9e19c43e27ee9697aab81fe961c"
+      "sha256": "fc3d41fdc99c900d6ffe1ac277fe62ce9412855f0780b7c7086bbc5f3c135c25"
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.tsx",
-      "sha256": "06c9821a184d8d3d03275e6d4b166eeb5e02ee80dfaff333fcf5a92c9cf10756"
+      "sha256": "7fa491ae6736c1cfc98c18cae73c948e0bc8be999ac54fe7b1e89e09a43a86e0"
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.module.css",
-      "sha256": "d8f5a1aec4ef043989950568ebb3a2c7f479a4dfc3e044efa21d8177ba9ad86e"
+      "sha256": "18f645bffd8ce6aa79b057d25b8b22ccbca015911d3cc147832c42f4028ea27f"
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "sha256": "c98915341ff4a68abcc1aeae36a0df43d31d36541c54cfe413157c6224603597"
+      "sha256": "4e0ba02eadb25ae629c9952eb1c967d74039f0e03080b901891801a3e0df5359"
     },
     {
       "path": "library/ui/apps/sites/index.ts",
@@ -21155,10 +21155,6 @@
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
       "sha256": "c83c6345baf1e2ce9fd6a49fded7141afb999c9093eea0853cb8b99353bae946"
-    },
-    {
-      "path": "library/ui/apps/sites/shared/cssUrl.ts",
-      "sha256": "787de652c40cde429c9bec8c9b0f42a936783ac2c12587a3bc2e2f193acf7719"
     },
     {
       "path": "library/ui/apps/sites/shared/useShareMenu.ts",
@@ -21650,11 +21646,11 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "42d52e23e4f8ed703c7e35d039518135726183f7c1a77298f5e702dfb9f3a80f"
+      "sha256": "69a8650b38beb2c8dff23c5480ad1201d9e2aad34a51b92101d8c609c046b6c1"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
-      "sha256": "c17bdae2e66d192d1121398f11bfa763a8b7a1b7045d7d58e1375211fd3f6cd9"
+      "sha256": "a87ecc87ea17e13731cd723f568d0ac07254da748a72c42f57f8a8e5e41ce635"
     },
     {
       "path": "library/ui/components/EventEntry/EventEntry.module.css",
@@ -75448,18 +75444,18 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
+      "from": "library/ui/apps/sites/home/WeeklyRituals.tsx",
+      "to": "library/ui/components/EventCard/EventCard.tsx",
       "kind": "native:runtime"
     },
     {
-      "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
+      "from": "library/ui/apps/sites/home/WeeklyRituals.tsx",
+      "to": "library/ui/components/EventCard/EventCard.tsx",
       "kind": "production:runtime"
     },
     {
-      "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
+      "from": "library/ui/apps/sites/home/WeeklyRituals.tsx",
+      "to": "library/ui/components/EventCard/EventCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -75494,21 +75490,6 @@
     },
     {
       "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/apps/sites/shared/cssUrl.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/apps/sites/shared/cssUrl.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/apps/sites/shared/cssUrl.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/home/WhatsOn.tsx",
       "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
@@ -75539,32 +75520,32 @@
     },
     {
       "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/EventCard/EventCard.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/EventCard/EventCard.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "to": "library/ui/components/EventCard/EventCard.tsx",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/home/WhatsOn.tsx",
-      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81985,6 +81966,21 @@
     {
       "from": "library/ui/components/EventCard/EventCard.tsx",
       "to": "library/ui/components/EventCard/EventCard.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventCard/EventCard.tsx",
+      "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
       "kind": "test:runtime"
     },
     {
@@ -92845,11 +92841,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/shared/Carousel.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/shared/cssUrl.ts",
       "kind": "type"
     },
     {
