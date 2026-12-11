@@ -1,13 +1,12 @@
-//! What the self replica reads of a remote avatar's playback, and the settings it changes on its
-//! ghost alone ([`PlaybackTuning`]).
+//! What the self replica and the debug reports read of a remote avatar's playback.
 
 use bevy::prelude::*;
 
-use super::{new_sampler, RemoteTimeline};
+use super::RemoteTimeline;
 use crate::remote_timeline::{
     buffer::Point,
-    curve::{evaluate, EdgeMode, PoseSampler, YawMode},
-    delay::{DelayController, DelayMode, NeedPrior, Tier},
+    curve::{evaluate, YawMode},
+    delay::{DelayMode, Tier},
 };
 
 /// One frame of a remote avatar's playback, as [`RemoteTimeline::probe`] reads it after the
@@ -94,116 +93,25 @@ impl RemoteTimeline {
     }
 
     /// Where the path through the kept points is at server time `t`, before any correction, as
-    /// this avatar's playback draws it: its segments as tuned, and held at the newest point past
-    /// it when it does not extrapolate. `None` while nothing is kept.
+    /// this avatar's playback draws it: its segments as the remote playback settings draw them,
+    /// and held at the newest point past it when they do not extrapolate. `None` while nothing is
+    /// kept.
     pub(crate) fn path_at(&self, t: f64) -> Option<Vec3> {
-        let tuning = self.tuning.unwrap_or_default();
-        let edge = tuning.edge();
+        let shaping = self.sampler.shaping();
         let points = self.buffer.points();
         let t = match points.last() {
-            Some(last) if !tuning.extrapolation => t.min(last.s),
+            Some(last) if !shaping.extrapolate => t.min(last.s),
             _ => t,
         };
         evaluate(
             points,
             t,
-            edge,
+            shaping.edge,
             YawMode::default(),
             self.buffer.floor_behind(),
+            shaping.reach,
         )
         .map(|pose| pose.position)
-    }
-
-    /// A new avatar's playback, tuned as `tuning` says, else as shipped, from its session's
-    /// `prior`.
-    pub(super) fn tuned(tuning: Option<&PlaybackTuning>, prior: Option<NeedPrior>) -> Self {
-        let Some(tuning) = tuning else {
-            return Self::new(prior);
-        };
-        let mut timeline = Self::new(None);
-        timeline.delay = DelayController::new(tuning.delay_mode, timeline.cadence.tier(), prior);
-        timeline.tune(*tuning);
-        timeline
-    }
-
-    /// Plays as `tuning` says from this frame on, without starting over.
-    pub(super) fn tune(&mut self, tuning: PlaybackTuning) {
-        if self.delay.mode() != tuning.delay_mode {
-            self.delay.set_mode(tuning.delay_mode);
-        }
-        tune_sampler(&mut self.sampler, &tuning);
-        self.tuning = Some(tuning);
-    }
-
-    /// A new sampler, tuned as this avatar's playback is.
-    pub(super) fn fresh_sampler(&self) -> PoseSampler {
-        let mut sampler = new_sampler();
-        if let Some(tuning) = &self.tuning {
-            tune_sampler(&mut sampler, tuning);
-        }
-        sampler
-    }
-}
-
-fn tune_sampler(sampler: &mut PoseSampler, tuning: &PlaybackTuning) {
-    sampler.tune(tuning.edge(), tuning.spring, tuning.extrapolation);
-}
-
-/// How the self replica's ghost plays, where it plays otherwise than every remote avatar: only the
-/// ghost carries it, so a real remote avatar's playback is as shipped. The default is the shipped
-/// playback; the ghost takes a change from the next frame on.
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PlaybackTuning {
-    pub(crate) delay_mode: DelayMode,
-    /// A delay held fixed, seconds, instead of the measured one.
-    pub(crate) fixed_delay: Option<f64>,
-    /// The playhead dilates toward its goal; without, it plays at rate 1 and reaches a moved goal
-    /// only by a jump.
-    pub(crate) dilation: bool,
-    /// Corrections settle on a spring; without, each one snaps.
-    pub(crate) spring: bool,
-    /// The pose runs past the newest state; without, it holds there.
-    pub(crate) extrapolation: bool,
-    /// Segments are straight lines between the states instead of curves through their velocities.
-    pub(crate) linear: bool,
-    /// The curves start each segment on its sent velocity and step it at an edge
-    /// ([`EdgeMode::OneSidedHermite`]) instead of sharing one slope at each state.
-    pub(crate) old_edges: bool,
-}
-
-impl PlaybackTuning {
-    /// How the segments are drawn.
-    fn edge(&self) -> EdgeMode {
-        if self.linear {
-            EdgeMode::Straight
-        } else if self.old_edges {
-            EdgeMode::OneSidedHermite
-        } else {
-            EdgeMode::default()
-        }
-    }
-}
-
-impl Default for PlaybackTuning {
-    fn default() -> Self {
-        Self {
-            delay_mode: DelayMode::default(),
-            fixed_delay: None,
-            dilation: true,
-            spring: true,
-            extrapolation: true,
-            linear: false,
-            old_edges: false,
-        }
-    }
-}
-
-/// Retunes the ghost's playback when its tuning changes.
-pub(super) fn retune_playback(
-    mut timelines: Query<(&PlaybackTuning, &mut RemoteTimeline), Changed<PlaybackTuning>>,
-) {
-    for (tuning, mut timeline) in &mut timelines {
-        timeline.tune(*tuning);
     }
 }
 

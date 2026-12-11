@@ -1,5 +1,6 @@
 // The self-replica matrix: scripted movements of the player under `/net_impair` conditions and
-// both delay modes, each recorded with `/self_replica`, then the table of self-replica-table.py.
+// both delay modes (`/remote_playback`, the defaults otherwise), each recorded with
+// `/self_replica`, then the table of self-replica-table.py.
 // See README.md, "Reproducing the measurements".
 //
 //   node local-harness/replication/self-replica.mjs [--url http://localhost:5173/] [--out <dir>]
@@ -297,12 +298,14 @@ export async function runCell(driver, o, cell) {
   await still()
   if ((await json('/world_state')).keyboardClaimed === true) await con('/press_key Escape')
 
-  // --- the conditions, then the replica
+  // --- the conditions and the playback settings, then the replica
   meta.replies.netImpair = await json(`/net_impair ${cell.profile}`)
+  await con('/remote_playback reset')
+  meta.replies.playback = await json(`/remote_playback delay-mode ${cell.mode}`)
   let started
   for (let attempt = 0; ; attempt++) {
     try {
-      started = await con(`/self_replica start --offset ${o.offset} --seed ${o.seed} --delay-mode ${cell.mode}`)
+      started = await con(`/self_replica start --offset ${o.offset} --seed ${o.seed}`)
       break
     } catch (e) {
       if (!/no avatar yet/.test(e.message) || attempt > 60) throw e

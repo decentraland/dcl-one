@@ -4,6 +4,9 @@
 //! avatars (`foreign_dynamics`, then `animate`). It shows, and records, what another player sees
 //! of this one.
 //!
+//! The ghost plays by the remote playback settings every remote avatar plays by
+//! (`foreign_dynamics::RemotePlayback`, `/remote_playback`): the self replica has none of its own.
+//!
 //! The ghost is a remote avatar to that receive path and to nothing else: it is no
 //! `ForeignPlayer`, so comms holds nothing of it, scenes do not see it and nothing of it goes out.
 //! Its states play on a clock of their own, as a sender's own clock does, apart from the Pulse
@@ -67,9 +70,9 @@ use wallet::Wallet;
 
 use crate::{
     animate::{ActiveEmote, ActiveEmoteSource, AvatarAnimPlayer},
-    foreign_dynamics::{PlaybackTuning, RemoteTimeline, SENDER_CLOCK_EPOCH},
+    foreign_dynamics::{RemotePlayback, RemoteTimeline, SENDER_CLOCK_EPOCH},
     link_sim::{LinkSpec, Net, SenderFrames},
-    remote_timeline::{buffer::Point, delay::DelayMode},
+    remote_timeline::buffer::Point,
     AvatarSelection, AvatarShape,
 };
 use impair::{from_now, impairment_json, Changes, Impairment};
@@ -201,58 +204,6 @@ const INPUTS: &[DebugInput<'static>] = &[
         },
     },
     DebugInput {
-        label: "Ghost delay mode",
-        field: "tuning.delayMode",
-        command: "/self_replica delay-mode {value}",
-        kind: DebugInputKind::Select(&[("Smooth", "smooth"), ("Responsive", "responsive")]),
-    },
-    DebugInput {
-        label: "Measured playback delay (off: fixed)",
-        field: "tuning.adaptiveDelay",
-        command: "/self_replica adaptive-delay {value}",
-        kind: DebugInputKind::Toggle,
-    },
-    DebugInput {
-        label: "Fixed playback delay (ms)",
-        field: "tuning.fixedDelayMs",
-        command: "/self_replica fixed-delay-ms {value}",
-        kind: DebugInputKind::Number {
-            min: 0.0,
-            max: MAX_FIXED_DELAY_MS,
-            step: 1.0,
-        },
-    },
-    DebugInput {
-        label: "Time dilation (off: rate 1)",
-        field: "tuning.dilation",
-        command: "/self_replica dilation {value}",
-        kind: DebugInputKind::Toggle,
-    },
-    DebugInput {
-        label: "Correction spring (off: snap)",
-        field: "tuning.spring",
-        command: "/self_replica spring {value}",
-        kind: DebugInputKind::Toggle,
-    },
-    DebugInput {
-        label: "Extrapolation (off: hold the newest state)",
-        field: "tuning.extrapolation",
-        command: "/self_replica extrapolation {value}",
-        kind: DebugInputKind::Toggle,
-    },
-    DebugInput {
-        label: "Linear interpolation (off: curves)",
-        field: "tuning.linear",
-        command: "/self_replica linear {value}",
-        kind: DebugInputKind::Toggle,
-    },
-    DebugInput {
-        label: "Old edge tangents (off: one slope shared at each state)",
-        field: "tuning.oldEdges",
-        command: "/self_replica old-edges {value}",
-        kind: DebugInputKind::Toggle,
-    },
-    DebugInput {
         label: "Silence probe (resync request)",
         field: "tuning.silenceProbe",
         command: "/self_replica silence-probe {value}",
@@ -373,11 +324,6 @@ const INPUTS: &[DebugInput<'static>] = &[
 ];
 /// The most seconds `trim-start` and `trim-end` cut.
 const MAX_TRIM_SECS: f64 = 60.0;
-/// The longest fixed playback delay the ghost takes, milliseconds.
-const MAX_FIXED_DELAY_MS: f64 = 2000.0;
-/// The ghost's fixed playback delay until one is set, milliseconds: about what the smooth delay
-/// settles on in ordinary conditions ([`DelayMode::Smooth`]).
-const DEFAULT_FIXED_DELAY_MS: f64 = 180.0;
 /// How far east the ghost is drawn from where it plays by default, metres: on the player, so the
 /// two are compared in place.
 const DEFAULT_OFFSET_EAST: f32 = 0.0;
@@ -439,21 +385,11 @@ fn add_replica_systems(app: &mut App) {
 #[derive(Component)]
 pub(crate) struct SelfReplicaGhost;
 
-/// What the debug panel sets of how the ghost plays and of what reaches it, kept from one run to
-/// the next. The default is what ships: the playback every remote avatar has, and the silence
-/// probe it sends.
+/// What the debug panel sets of what reaches the ghost and where it is drawn, kept from one run to
+/// the next. How it plays is the remote playback settings' ([`RemotePlayback`]), as for every
+/// remote avatar. The default is what ships: the silence probe every remote avatar sends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GhostSettings {
-    delay_mode: DelayMode,
-    /// The playhead plays the measured delay behind the newest state, else
-    /// [`Self::fixed_delay_ms`].
-    adaptive_delay: bool,
-    fixed_delay_ms: f64,
-    dilation: bool,
-    spring: bool,
-    extrapolation: bool,
-    linear: bool,
-    old_edges: bool,
     /// The ghost asks the server model for its state when it is silent in motion.
     silence_probe: bool,
     /// What the player sends unreliable is lost on its way while Shift is held.
@@ -507,16 +443,7 @@ fn offset_east(value: &str) -> Result<f32, String> {
 
 impl Default for GhostSettings {
     fn default() -> Self {
-        let shipped = PlaybackTuning::default();
         Self {
-            delay_mode: shipped.delay_mode,
-            adaptive_delay: shipped.fixed_delay.is_none(),
-            fixed_delay_ms: DEFAULT_FIXED_DELAY_MS,
-            dilation: shipped.dilation,
-            spring: shipped.spring,
-            extrapolation: shipped.extrapolation,
-            linear: shipped.linear,
-            old_edges: shipped.old_edges,
             silence_probe: true,
             shift_loss: false,
             shift_loss_mode: ShiftLossMode::default(),
@@ -526,28 +453,8 @@ impl Default for GhostSettings {
 }
 
 impl GhostSettings {
-    fn playback(&self) -> PlaybackTuning {
-        PlaybackTuning {
-            delay_mode: self.delay_mode,
-            fixed_delay: (!self.adaptive_delay).then_some(self.fixed_delay_ms / 1000.0),
-            dilation: self.dilation,
-            spring: self.spring,
-            extrapolation: self.extrapolation,
-            linear: self.linear,
-            old_edges: self.old_edges,
-        }
-    }
-
     fn json(&self) -> Value {
         json!({
-            "delayMode": record::delay_mode_name(self.delay_mode),
-            "adaptiveDelay": self.adaptive_delay,
-            "fixedDelayMs": self.fixed_delay_ms,
-            "dilation": self.dilation,
-            "spring": self.spring,
-            "extrapolation": self.extrapolation,
-            "linear": self.linear,
-            "oldEdges": self.old_edges,
             "silenceProbe": self.silence_probe,
             "shiftLoss": self.shift_loss,
             "shiftLossMode": self.shift_loss_mode.name(),
@@ -558,22 +465,6 @@ impl GhostSettings {
     /// Sets the setting `action` names to `value`, as `/self_replica <action> <value>` does.
     fn set(&mut self, action: &str, value: &str) -> Result<(), String> {
         let flag = match action {
-            "delay-mode" => {
-                self.delay_mode = delay_mode(value)?;
-                return Ok(());
-            }
-            "fixed-delay-ms" => {
-                let ms: f64 = value
-                    .parse()
-                    .map_err(|_| format!("fixed-delay-ms `{value}`: give milliseconds"))?;
-                if !(0.0..=MAX_FIXED_DELAY_MS).contains(&ms) {
-                    return Err(format!(
-                        "fixed-delay-ms {ms} is not between 0 and {MAX_FIXED_DELAY_MS}"
-                    ));
-                }
-                self.fixed_delay_ms = ms;
-                return Ok(());
-            }
             "shift-loss-mode" => {
                 self.shift_loss_mode = ShiftLossMode::named(value)?;
                 return Ok(());
@@ -582,20 +473,14 @@ impl GhostSettings {
                 self.offset_east = offset_east(value)?;
                 return Ok(());
             }
-            "adaptive-delay" => &mut self.adaptive_delay,
-            "dilation" => &mut self.dilation,
-            "spring" => &mut self.spring,
-            "extrapolation" => &mut self.extrapolation,
-            "linear" => &mut self.linear,
-            "old-edges" => &mut self.old_edges,
             "silence-probe" => &mut self.silence_probe,
             "shift-loss" => &mut self.shift_loss,
             other => {
                 return Err(format!(
-                    "action `{other}`: use start, stop, status, drain, record, save, delay-mode, \
-                     adaptive-delay, fixed-delay-ms, dilation, spring, extrapolation, linear, \
-                     old-edges, silence-probe, shift-loss, shift-loss-mode, offset, gizmos, \
-                     freeze-camera, hide-avatar, trim-start or trim-end"
+                    "action `{other}`: use start, stop, status, drain, record, save, \
+                     silence-probe, shift-loss, shift-loss-mode, offset, gizmos, freeze-camera, \
+                     hide-avatar, trim-start or trim-end; /remote_playback sets how the ghost \
+                     plays, with every remote avatar"
                 ))
             }
         };
@@ -851,18 +736,7 @@ pub(crate) struct SelfReplica {
 struct StartOptions {
     offset_east: f32,
     seed: u64,
-    /// The delay mode to set before the start, else the one set.
-    delay_mode: Option<DelayMode>,
     out: Option<String>,
-}
-
-/// The delay mode a name gives: `responsive` or `smooth`.
-fn delay_mode(name: &str) -> Result<DelayMode, String> {
-    match name.to_ascii_lowercase().as_str() {
-        "responsive" => Ok(DelayMode::Responsive),
-        "smooth" => Ok(DelayMode::Smooth),
-        other => Err(format!("delay mode `{other}`: use responsive or smooth")),
-    }
 }
 
 // On the web the engine runs on a worker, which cannot download: the page saves the file
@@ -910,6 +784,7 @@ fn save_text_file(out: Option<String>, text: &str) -> Result<String, String> {
 fn record(
     replica: &mut SelfReplica,
     impairment: &Impairment,
+    playback: &RemotePlayback,
     real: &Time<Real>,
 ) -> Result<Value, String> {
     let SelfReplica {
@@ -926,7 +801,7 @@ fn record(
         return Err("a part is being recorded: /self_replica save first".to_owned());
     }
     let from = run.now_ms(real) / 1000.0;
-    let header = header_json(run.seed, run.offset_east, settings, impairment);
+    let header = header_json(run.seed, run.offset_east, settings, impairment, playback);
     recording.capture = Some(Capture::new(from, header));
     Ok(json!({
         "recording": true,
@@ -1021,12 +896,14 @@ fn set_view(
     Ok(view.json())
 }
 
-/// The recording's first line, or a part's: the run and the conditions as they stand.
+/// The recording's first line, or a part's: the run, the conditions and the remote playback
+/// settings as they stand.
 fn header_json(
     seed: u64,
     offset_east: f32,
     settings: &GhostSettings,
     impairment: &Impairment,
+    playback: &RemotePlayback,
 ) -> Value {
     json!({
         "type": "header",
@@ -1035,8 +912,9 @@ fn header_json(
         "tickMs": TICK_SECS * 1000.0,
         "seed": seed,
         "offsetEast": offset_east,
-        "delayMode": record::delay_mode_name(settings.delay_mode),
+        "delayMode": playback.delay_mode.name(),
         "tuning": settings.json(),
+        "playback": playback.json(),
         "net": impairment_json(impairment),
     })
 }
@@ -1070,6 +948,7 @@ fn start(
     replica: &mut SelfReplica,
     player: (&GlobalTransform, &AvatarShape),
     impairment: &Impairment,
+    playback: &RemotePlayback,
     real: &Time<Real>,
     wallet: Option<Address>,
     options: StartOptions,
@@ -1081,9 +960,6 @@ fn start(
         ));
     }
     let mut recording = open_out(options.out)?;
-    if let Some(mode) = options.delay_mode {
-        replica.settings.delay_mode = mode;
-    }
     replica.settings.offset_east = options.offset_east;
     let settings = replica.settings;
     let (transform, shape) = player;
@@ -1102,8 +978,6 @@ fn start(
             Propagate(RenderLayers::default()),
             HeadSync::default(),
             PointAtSync::default(),
-            // how it plays from its first state
-            settings.playback(),
             shape.clone(),
             AvatarSelection {
                 scene: None,
@@ -1119,7 +993,13 @@ fn start(
     let clock = real.first_update().unwrap_or(real.startup())
         + Duration::from_secs_f64(start_real.max(0.0));
     let wallet = wallet.unwrap_or(Address::ZERO);
-    let header = header_json(options.seed, options.offset_east, &settings, impairment);
+    let header = header_json(
+        options.seed,
+        options.offset_east,
+        &settings,
+        impairment,
+        playback,
+    );
     recording.begin(header.to_string());
     let reply = json!({
         "started": true,
@@ -1127,8 +1007,9 @@ fn start(
         "net": impairment_json(impairment),
         "seed": options.seed,
         "offsetEast": options.offset_east,
-        "delayMode": record::delay_mode_name(settings.delay_mode),
+        "delayMode": playback.delay_mode.name(),
         "tuning": settings.json(),
+        "playback": playback.json(),
         "out": recording.out,
     });
     replica.recording = recording;
@@ -1156,12 +1037,11 @@ fn start(
 }
 
 /// Set one of the ghost's settings, as `/self_replica <action> <value>` does: a running ghost
-/// plays by it from the next frame on, and the change is marked in the recording. A running ghost
+/// takes it from the next frame on, and the change is marked in the recording. A running ghost
 /// moves to a new offset as a teleport of the player to where it stands, sent with the next frame
 /// ([`send_to_loopback`]): the states from that teleport on are drawn at the new offset, and the
 /// ghost cuts there when its playhead reaches it.
 fn tune(
-    commands: &mut Commands,
     replica: &mut SelfReplica,
     action: &str,
     value: Option<&str>,
@@ -1177,7 +1057,6 @@ fn tune(
         ..
     } = replica;
     if let Some(run) = run {
-        commands.entity(run.ghost).try_insert(settings.playback());
         if action == "offset" {
             run.pending_offset = Some(settings.offset_east);
         }
@@ -1224,13 +1103,10 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
 /// refused while it runs; `drain` replies the oldest of the recording's lines not yet drained
 /// (JSON Lines, the header first), at most `--max-lines` of them: drain until the reply is empty;
 /// `status` replies JSON; `stop` removes the ghost and ends the recording with its footer. The
-/// other actions set, with their value, how the ghost plays and what reaches it, the ghost alone,
-/// for this run and the next: `delay-mode` (`smooth` or `responsive`), `adaptive-delay` (on: the
-/// measured delay; off: `fixed-delay-ms`), `fixed-delay-ms`, `dilation` (off: the playhead plays at
-/// rate 1), `spring` (off: corrections snap), `extrapolation` (off: the ghost holds its newest
-/// state), `linear` (on: straight lines between states), `old-edges` (on: each segment starts on
-/// its sent velocity and steps it at an edge), `silence-probe` (off: no resync request when
-/// silent in motion), `shift-loss` (on: the player's unreliable sends are lost while Shift
+/// ghost plays as every remote avatar does, by the settings `/remote_playback` sets. The other
+/// actions set, with their value, what reaches the ghost and where it is drawn, the ghost alone,
+/// for this run and the next: `silence-probe` (off: no resync request when silent in motion),
+/// `shift-loss` (on: the player's unreliable sends are lost while Shift
 /// is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst apply only while Shift
 /// is held, the default; `full`: every unreliable send is lost while it is held) and `offset`
 /// (metres east of where it plays the ghost is drawn, 0 included; a running ghost moves there).
@@ -1255,10 +1131,6 @@ struct SelfReplicaCommand {
     /// start: the seed of the network model's draws (1 by default)
     #[arg(long)]
     seed: Option<u64>,
-    /// start: the ghost's delay mode, `responsive` (remote avatars' own, the default) or
-    /// `smooth`, as `delay-mode` sets it
-    #[arg(long)]
-    delay_mode: Option<String>,
     /// start: write the recording to this file as it goes instead of keeping it for `drain`;
     /// save: the file the part is saved to (native client only)
     #[arg(long)]
@@ -1274,6 +1146,7 @@ fn self_replica_command(
     mut commands: Commands,
     mut replica: ResMut<SelfReplica>,
     impairment: Res<Impairment>,
+    playback: Res<RemotePlayback>,
     player: Query<(&GlobalTransform, Option<&AvatarShape>), With<PrimaryUser>>,
     ghosts: Query<(&GlobalTransform, Option<&RemoteTimeline>), With<SelfReplicaGhost>>,
     real: Res<Time<Real>>,
@@ -1298,7 +1171,6 @@ fn self_replica_command(
                 Ok(StartOptions {
                     offset_east,
                     seed: command.seed.unwrap_or(1),
-                    delay_mode: command.delay_mode.as_deref().map(delay_mode).transpose()?,
                     out: command.out.clone(),
                 })
             })();
@@ -1311,6 +1183,7 @@ fn self_replica_command(
                     &mut replica,
                     (transform, shape),
                     &impairment,
+                    &playback,
                     &real,
                     wallet.address(),
                     options,
@@ -1338,7 +1211,7 @@ fn self_replica_command(
                 None => input.reply_ok(json!({"stopped": false}).to_string()),
             }
         }
-        "record" => match record(&mut replica, &impairment, &real) {
+        "record" => match record(&mut replica, &impairment, &playback, &real) {
             Ok(reply) => input.reply_ok(reply.to_string()),
             Err(e) => input.reply_failed(e),
         },
@@ -1366,7 +1239,7 @@ fn self_replica_command(
         }
         "status" => {
             let shift = shift_held(keys.as_deref());
-            input.reply_ok(status(&replica, &impairment, &ghosts, shift).to_string())
+            input.reply_ok(status(&replica, &impairment, &playback, &ghosts, shift).to_string())
         }
         "drain" => match command.max_lines.unwrap_or(DEFAULT_DRAIN_LINES) {
             0 => input.reply_failed("--max-lines 0 drains nothing: give at least 1"),
@@ -1375,13 +1248,7 @@ fn self_replica_command(
             )),
             n => input.reply_ok(replica.recording.drain(n)),
         },
-        action => match tune(
-            &mut commands,
-            &mut replica,
-            action,
-            command.value.as_deref(),
-            &real,
-        ) {
+        action => match tune(&mut replica, action, command.value.as_deref(), &real) {
             Ok(reply) => input.reply_ok(reply.to_string()),
             Err(e) => input.reply_failed(e),
         },
@@ -1391,6 +1258,7 @@ fn self_replica_command(
 fn status(
     replica: &SelfReplica,
     impairment: &Impairment,
+    playback: &RemotePlayback,
     ghosts: &Query<(&GlobalTransform, Option<&RemoteTimeline>), With<SelfReplicaGhost>>,
     shift_held: bool,
 ) -> Value {
@@ -1409,8 +1277,9 @@ fn status(
             "saved": replica.saved,
         },
         "view": replica.view.json(),
-        "delayMode": record::delay_mode_name(replica.settings.delay_mode),
+        "delayMode": playback.delay_mode.name(),
         "tuning": replica.settings.json(),
+        "playback": playback.json(),
         "shiftLoss": { "held": shift_held },
         "unavailable": {
             "ghost": STOPPED,
@@ -1965,6 +1834,7 @@ fn playing_clips(
 fn record_frame(
     mut replica: ResMut<SelfReplica>,
     real: Res<Time<Real>>,
+    playback: Res<RemotePlayback>,
     player: Query<
         (
             &GlobalTransform,
@@ -1993,6 +1863,16 @@ fn record_frame(
     let Some(run) = run.as_mut() else {
         return;
     };
+    if playback.is_changed() {
+        recording.push(
+            json!({
+                "type": "playback",
+                "t": run.now_ms(&real) / 1000.0,
+                "playback": playback.json(),
+            })
+            .to_string(),
+        );
+    }
     let Ok((transform, dynamics, emote, anim_player, scene_anim)) = player.single() else {
         return;
     };
@@ -2083,6 +1963,7 @@ mod tests {
     use crate::{
         foreign_dynamics::{add_playback_systems, PlaybackProbe},
         link_sim::{LinkSpec, Net},
+        remote_timeline::delay::DelayMode,
     };
 
     /// 60 frames a second.
@@ -2135,7 +2016,6 @@ mod tests {
         StartOptions {
             offset_east,
             seed: 1,
-            delay_mode: None,
             out: None,
         }
     }
@@ -2151,6 +2031,7 @@ mod tests {
                 move |mut commands: Commands,
                       mut replica: ResMut<SelfReplica>,
                       impairment: Res<Impairment>,
+                      playback: Res<RemotePlayback>,
                       player: Query<(&GlobalTransform, &AvatarShape), With<PrimaryUser>>,
                       real: Res<Time<Real>>| {
                     start(
@@ -2158,6 +2039,7 @@ mod tests {
                         &mut replica,
                         player.single().unwrap(),
                         &impairment,
+                        &playback,
                         &real,
                         None,
                         options.clone(),
@@ -2374,22 +2256,17 @@ mod tests {
         );
     }
 
-    /// `--delay-mode smooth` plays the ghost in that mode from its first state on, not from the
-    /// frame after
+    /// in the smooth delay mode of the remote playback settings the ghost plays that mode from its
+    /// first state on, not from the frame after, and the recording's header says so
     #[test]
-    fn the_ghost_plays_in_its_delay_mode_from_its_first_state() {
+    fn the_ghost_plays_in_the_settings_delay_mode_from_its_first_state() {
         let (mut app, player) = app();
-        try_start(
-            &mut app,
-            Net::N1,
-            StartOptions {
-                delay_mode: Some(DelayMode::Smooth),
-                ..options(1.0)
-            },
-        )
-        .unwrap();
+        set_playback(&mut app, "delay-mode", "smooth");
+        try_start(&mut app, Net::N1, options(1.0)).unwrap();
         walk(&mut app, player, 1.5);
         let lines = drain_all(&mut app);
+        assert_eq!(lines[0]["delayMode"], "smooth");
+        assert_eq!(lines[0]["playback"]["delayMode"], "smooth");
         let modes: Vec<&Value> = frames(&lines)
             .into_iter()
             .filter(|frame| !frame["ghost"].is_null())
@@ -2549,12 +2426,19 @@ mod tests {
             .run_system_once(
                 |replica: Res<SelfReplica>,
                  impairment: Res<Impairment>,
+                 playback: Res<RemotePlayback>,
                  ghosts: Query<
                     (&GlobalTransform, Option<&RemoteTimeline>),
                     With<SelfReplicaGhost>,
                 >,
                  keys: Option<Res<ButtonInput<KeyCode>>>| {
-                    status(&replica, &impairment, &ghosts, shift_held(keys.as_deref()))
+                    status(
+                        &replica,
+                        &impairment,
+                        &playback,
+                        &ghosts,
+                        shift_held(keys.as_deref()),
+                    )
                 },
             )
             .unwrap()
@@ -2596,6 +2480,7 @@ mod tests {
         assert!(past["kind"].is_string() && past["kind"] != "idle", "{past}");
         assert!((past["vel"][0].as_f64().unwrap() - f64::from(SPEED)).abs() < 0.1);
         assert_eq!(running["tuning"], GhostSettings::default().json());
+        assert_eq!(running["playback"], RemotePlayback::default().json());
         assert_eq!(running["shiftLoss"]["held"], false);
 
         stop_run(&mut app);
@@ -2750,8 +2635,8 @@ mod tests {
     }
 
     /// A remote avatar beside the ghost that is handed every state the ghost is handed and plays
-    /// them as every real remote avatar does: it carries no tuning. `pulse` hands them on the
-    /// Pulse connection's clock, as a real player's come, rather than on the ghost's own.
+    /// them as every real remote avatar does. `pulse` hands them on the Pulse connection's clock,
+    /// as a real player's come, rather than on the ghost's own.
     #[derive(Resource)]
     struct Twin {
         entity: Entity,
@@ -2878,14 +2763,20 @@ mod tests {
         )
     }
 
+    /// Set one of the remote playback settings, as `/remote_playback <key> <value>` does.
+    fn set_playback(app: &mut App, key: &str, value: &str) {
+        app.world_mut()
+            .resource_mut::<RemotePlayback>()
+            .set(key, value)
+            .unwrap();
+    }
+
     /// Set one of the ghost's settings as `/self_replica <action> <value>` does.
     fn set(app: &mut App, action: &'static str, value: &'static str) -> Result<Value, String> {
         app.world_mut()
             .run_system_once(
-                move |mut commands: Commands,
-                      mut replica: ResMut<SelfReplica>,
-                      real: Res<Time<Real>>| {
-                    tune(&mut commands, &mut replica, action, Some(value), &real)
+                move |mut replica: ResMut<SelfReplica>, real: Res<Time<Real>>| {
+                    tune(&mut replica, action, Some(value), &real)
                 },
             )
             .unwrap()
@@ -2905,133 +2796,165 @@ mod tests {
         }
     }
 
-    /// the delay mode changes on the running ghost, which is not spawned again and is marked in
-    /// the recording; the real avatar keeps the shipped mode
+    /// a delay mode set mid-run reaches every remote avatar, the real one beside the ghost as much
+    /// as the ghost, which is not spawned again: both move to its delay without a jump of the
+    /// playhead and keep drawing the same frames, and the recording marks the change
     #[test]
-    fn the_delay_mode_changes_on_the_running_ghost_alone() {
+    fn a_playback_setting_reaches_every_remote_avatar_the_ghost_among_them() {
         let (mut app, player, twin) = app_with_twin(false);
         start_run(&mut app, Net::N1, 0.0);
-        play(&mut app, player, twin, 2.0, east);
+        let before = play(&mut app, player, twin, 2.0, east);
         let ghost_before = ghost(&mut app);
-        set(&mut app, "delay-mode", "smooth").unwrap();
+        set_playback(&mut app, "delay-mode", "smooth");
         let frames = play(&mut app, player, twin, 2.0, east);
         assert_eq!(ghost(&mut app), ghost_before);
-        let (ghost, twin) = frames.last().unwrap();
-        assert_eq!(ghost.probe.mode, DelayMode::Smooth);
-        assert_eq!(twin.probe.mode, DelayMode::Responsive);
+        for (ghost, twin) in &frames {
+            assert_eq!(ghost.probe.mode, DelayMode::Smooth);
+            assert_eq!(twin.probe.mode, DelayMode::Smooth);
+            assert_eq!(ghost.pos, twin.pos);
+            // the longer delay is reached by slowing down, not by a jump back
+            assert!(
+                !ghost.probe.hard_reset && !twin.probe.hard_reset,
+                "{twin:?}"
+            );
+        }
+        let (responsive, smooth) = (&before.last().unwrap().1, &frames.last().unwrap().1);
         assert!(
-            ghost.probe.target_delay > twin.probe.target_delay,
-            "{ghost:?} {twin:?}"
+            smooth.probe.target_delay > responsive.probe.target_delay,
+            "{responsive:?} {smooth:?}"
         );
+        assert!(frames
+            .iter()
+            .any(|(_, twin)| twin.probe.rate.is_some_and(|rate| rate < 1.0)));
         let lines = drain_all(&mut app);
-        let marks: Vec<&Value> = lines.iter().filter(|l| l["type"] == "tuning").collect();
+        let marks: Vec<&Value> = lines.iter().filter(|l| l["type"] == "playback").collect();
         assert_eq!(marks.len(), 1);
-        assert_eq!(marks[0]["tuning"]["delayMode"], "smooth");
+        assert_eq!(marks[0]["playback"]["delayMode"], "smooth");
     }
 
-    /// a fixed delay replaces the measured one on the ghost, which then plays that far behind;
-    /// the real avatar keeps its measured delay
+    /// a fixed delay replaces the measured one on every remote avatar, which then plays that far
+    /// behind; `reset` brings the measured one back to both
     #[test]
-    fn a_fixed_delay_holds_the_ghost_and_not_a_real_avatar() {
+    fn a_fixed_delay_holds_every_remote_avatar() {
         let (mut app, player, twin) = app_with_twin(false);
         start_run(&mut app, Net::N1, 0.0);
-        play(&mut app, player, twin, 1.0, east);
-        set(&mut app, "fixed-delay-ms", "300").unwrap();
-        // the number alone changes nothing while the measured delay is on
-        let measured = play(&mut app, player, twin, 0.5, east);
-        assert!(measured.iter().all(|(g, t)| g.pos == t.pos));
-        set(&mut app, "adaptive-delay", "off").unwrap();
+        // how far behind the player the twin was drawn at the end of `frames`, s
+        let lag = |app: &App, frames: &[(Drawn, Drawn)]| {
+            let player_x = app.world().get::<Transform>(player).unwrap().translation.x;
+            (player_x - frames.last().unwrap().1.pos.x) / SPEED
+        };
+        let frames = play(&mut app, player, twin, 1.5, east);
+        let measured = frames.last().unwrap().1.probe.target_delay;
+        let measured_lag = lag(&app, &frames);
+        assert!(measured < 0.29, "{measured}");
+        set_playback(&mut app, "fixed-delay-ms", "300");
+        set_playback(&mut app, "adaptive-delay", "off");
         let frames = play(&mut app, player, twin, 3.0, east);
-        let (ghost, twin) = frames.last().unwrap();
+        let (ghost, twin_drawn) = frames.last().unwrap();
         assert_eq!(ghost.probe.target_delay, 0.3);
-        assert!(twin.probe.target_delay < 0.29, "{twin:?}");
-        // the playhead, ahead of its goal, slows down to it: 3 s on it plays the fixed delay
-        let behind = (twin.pos.x - ghost.pos.x) / SPEED;
-        let expected = 0.3 - twin.probe.target_delay as f32;
-        assert!((behind - expected).abs() < 0.03, "{behind} s, {expected} s");
+        assert_eq!(twin_drawn.probe.target_delay, 0.3);
+        assert_eq!(ghost.pos, twin_drawn.pos);
+        // the playhead, ahead of its goal, slowed down to it: 3 s on it plays the fixed delay
+        let later = lag(&app, &frames) - measured_lag;
+        let expected = 0.3 - measured as f32;
+        assert!((later - expected).abs() < 0.04, "{later} s, {expected} s");
+        *app.world_mut().resource_mut::<RemotePlayback>() = RemotePlayback::default();
+        let frames = play(&mut app, player, twin, 0.5, east);
+        let (ghost, twin) = frames.last().unwrap();
+        assert!(ghost.probe.target_delay < 0.29 && twin.probe.target_delay < 0.29);
     }
 
-    /// without dilation the ghost's playhead plays at rate 1 every frame, while the real avatar's
-    /// dilates toward its measured delay
+    /// without dilation every remote avatar's playhead plays at rate 1 every frame, where with it
+    /// they dilate toward their measured delay
     #[test]
-    fn without_dilation_the_ghost_plays_at_rate_one() {
+    fn without_dilation_every_remote_avatar_plays_at_rate_one() {
         let (mut app, player, twin) = app_with_twin(false);
-        set(&mut app, "dilation", "off").unwrap();
         start_run(&mut app, Net::N1, 0.0);
+        let dilated = play(&mut app, player, twin, 3.0, east);
+        assert!(dilated
+            .iter()
+            .any(|(ghost, twin)| ghost.probe.rate != Some(1.0) && twin.probe.rate != Some(1.0)));
+        set_playback(&mut app, "dilation", "off");
         let frames = play(&mut app, player, twin, 3.0, east);
         assert!(frames.len() > 150);
         assert!(frames
             .iter()
-            .all(|(ghost, _)| ghost.probe.rate == Some(1.0)));
-        assert!(frames
-            .iter()
-            .any(|(_, twin)| twin.probe.rate.is_some_and(|rate| rate != 1.0)));
+            .all(|(ghost, twin)| ghost.probe.rate == Some(1.0) && twin.probe.rate == Some(1.0)));
     }
 
-    /// without the spring the ghost's corrections snap, none left under its pose, while the real
-    /// avatar's settle
+    /// without the spring every remote avatar's corrections snap, none left under its pose
     #[test]
-    fn without_the_spring_the_ghosts_corrections_snap() {
+    fn without_the_spring_every_remote_avatars_corrections_snap() {
         let (mut app, player, twin) = app_with_twin(false);
         // the stall leaves both extrapolating, and their paths corrected after it
         start_run(&mut app, Net::N4, 0.0);
-        set(&mut app, "spring", "off").unwrap();
+        set_playback(&mut app, "spring", "off");
         let frames = play(&mut app, player, twin, 4.0, circle);
         assert!(frames
             .iter()
-            .all(|(ghost, _)| ghost.probe.correction.unwrap_or(0.0) == 0.0));
-        assert!(frames.last().unwrap().0.snaps > 0);
-        assert!(frames
-            .iter()
-            .any(|(_, twin)| twin.probe.correction.unwrap_or(0.0) > 0.05));
+            .all(|(ghost, twin)| ghost.probe.correction.unwrap_or(0.0) == 0.0
+                && twin.probe.correction.unwrap_or(0.0) == 0.0));
+        let (ghost, twin) = frames.last().unwrap();
+        assert!(ghost.snaps > 0 && twin.snaps > 0, "{ghost:?} {twin:?}");
     }
 
-    /// without extrapolation the ghost holds its newest state through a stall, standing, while
-    /// the real avatar runs on past it
+    /// with the spring, as shipped, the same stall leaves corrections under the poses
     #[test]
-    fn without_extrapolation_the_ghost_holds_its_newest_state() {
+    fn with_the_spring_the_same_corrections_settle() {
         let (mut app, player, twin) = app_with_twin(false);
         start_run(&mut app, Net::N4, 0.0);
-        set(&mut app, "extrapolation", "off").unwrap();
-        let frames = play(&mut app, player, twin, 3.5, east);
-        let past_newest = |drawn: &Drawn| drawn.probe.extrapolating == Some(true);
-        let held: Vec<&Drawn> = frames
-            .iter()
-            .map(|(g, _)| g)
-            .filter(|g| past_newest(g))
-            .collect();
-        assert!(
-            held.len() > 10,
-            "{} frames past the newest state",
-            held.len()
-        );
-        assert!(held.iter().all(|ghost| ghost.vel == Vec3::ZERO), "{held:?}");
+        let frames = play(&mut app, player, twin, 4.0, circle);
         assert!(frames
             .iter()
-            .any(|(_, twin)| past_newest(twin) && twin.vel.length() > 1.0));
+            .any(|(ghost, twin)| ghost.probe.correction.unwrap_or(0.0) > 0.05
+                && twin.probe.correction.unwrap_or(0.0) > 0.05));
     }
 
-    /// linear interpolation cuts the ghost's path inside a circle the real avatar's curves follow
+    /// without extrapolation every remote avatar holds its newest state through a stall, standing
     #[test]
-    fn linear_interpolation_cuts_the_ghosts_path_inside_the_curve() {
+    fn without_extrapolation_every_remote_avatar_holds_its_newest_state() {
+        let (mut app, player, twin) = app_with_twin(false);
+        start_run(&mut app, Net::N4, 0.0);
+        set_playback(&mut app, "extrapolation", "off");
+        let frames = play(&mut app, player, twin, 3.5, east);
+        let past_newest = |drawn: &Drawn| drawn.probe.extrapolating == Some(true);
+        let picks: [fn(&(Drawn, Drawn)) -> Drawn; 2] = [|f| f.0, |f| f.1];
+        for pick in picks {
+            let held: Vec<Drawn> = frames.iter().map(pick).filter(|d| past_newest(d)).collect();
+            assert!(
+                held.len() > 10,
+                "{} frames past the newest state",
+                held.len()
+            );
+            assert!(held.iter().all(|drawn| drawn.vel == Vec3::ZERO), "{held:?}");
+        }
+    }
+
+    /// linear interpolation cuts every remote avatar's path inside a circle its curves follow
+    #[test]
+    fn linear_interpolation_cuts_every_remote_avatars_path_inside_the_curve() {
         let (mut app, player, twin) = app_with_twin(false);
         start_run(&mut app, Net::N0, 0.0);
-        set(&mut app, "linear", "on").unwrap();
-        let frames = play(&mut app, player, twin, 3.0, circle);
+        let curves = play(&mut app, player, twin, 3.0, circle);
+        set_playback(&mut app, "edges", "linear");
+        let lines = play(&mut app, player, twin, 3.0, circle);
         let centre = Vec3::X * RADIUS;
-        // how far inside the circle each one is drawn on average, once both play in motion
-        let inside = |pick: fn(&(Drawn, Drawn)) -> &Drawn| {
+        // how far inside the circle each one is drawn on average, once it plays in motion
+        let inside = |frames: &[(Drawn, Drawn)], pick: fn(&(Drawn, Drawn)) -> &Drawn| {
             let late = &frames[frames.len() / 3..];
             late.iter()
                 .map(|frame| RADIUS - (pick(frame).pos - centre).length())
                 .sum::<f32>()
                 / late.len() as f32
         };
-        let (ghost, twin) = (inside(|f| &f.0), inside(|f| &f.1));
-        assert!(
-            ghost > twin + 0.006,
-            "ghost {ghost} m inside, twin {twin} m"
-        );
+        let picks: [fn(&(Drawn, Drawn)) -> &Drawn; 2] = [|f| &f.0, |f| &f.1];
+        for pick in picks {
+            let (curved, straight) = (inside(&curves, pick), inside(&lines, pick));
+            assert!(
+                straight > curved + 0.006,
+                "linear {straight} m inside, curves {curved} m"
+            );
+        }
     }
 
     /// without the silence probe the ghost does not ask after a lost stop and runs past it; a
@@ -3204,40 +3127,38 @@ mod tests {
         assert!(after - before > 0.15, "{before} s, then {after} s");
     }
 
-    /// a setting takes only the values it names
+    /// a setting takes only the values it names; the playback settings are no longer the ghost's
     #[test]
     fn settings_refuse_what_they_do_not_take() {
         let mut settings = GhostSettings::default();
         assert!(settings
-            .set("fixed-delay-ms", "5000")
+            .set("offset", "500")
             .unwrap_err()
-            .contains("between"));
+            .contains("within"));
         assert!(settings
-            .set("spring", "maybe")
+            .set("silence-probe", "maybe")
             .unwrap_err()
             .contains("on or off"));
         assert!(settings
             .set("warp", "on")
             .unwrap_err()
             .contains("shift-loss"));
-        settings.set("spring", "false").unwrap();
-        settings.set("extrapolation", "OFF").unwrap();
-        settings.set("fixed-delay-ms", "250").unwrap();
-        settings.set("adaptive-delay", "off").unwrap();
-        let playback = settings.playback();
-        assert!(!playback.spring && !playback.extrapolation);
-        assert_eq!(playback.fixed_delay, Some(0.25));
-        assert_eq!(
-            GhostSettings::default().playback(),
-            PlaybackTuning::default()
-        );
+        for moved in ["delay-mode", "spring", "fixed-delay-ms", "linear"] {
+            assert!(settings
+                .set(moved, "on")
+                .unwrap_err()
+                .contains("/remote_playback"));
+        }
+        settings.set("silence-probe", "OFF").unwrap();
+        settings.set("shift-loss", "on").unwrap();
+        assert!(!settings.silence_probe && settings.shift_loss);
     }
 
     #[test]
     fn delay_modes_and_profiles_are_named() {
-        assert_eq!(delay_mode("smooth"), Ok(DelayMode::Smooth));
-        assert_eq!(delay_mode("Responsive"), Ok(DelayMode::Responsive));
-        assert!(delay_mode("fast")
+        assert_eq!(DelayMode::named("smooth"), Ok(DelayMode::Smooth));
+        assert_eq!(DelayMode::named("Responsive"), Ok(DelayMode::Responsive));
+        assert!(DelayMode::named("fast")
             .unwrap_err()
             .contains("responsive or smooth"));
         assert_eq!(DelayMode::default(), DelayMode::Responsive);
@@ -3414,7 +3335,10 @@ mod tests {
             .run_system_once(
                 |mut replica: ResMut<SelfReplica>,
                  impairment: Res<Impairment>,
-                 real: Res<Time<Real>>| record(&mut replica, &impairment, &real),
+                 playback: Res<RemotePlayback>,
+                 real: Res<Time<Real>>| {
+                    record(&mut replica, &impairment, &playback, &real)
+                },
             )
             .unwrap()
     }

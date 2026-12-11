@@ -4,7 +4,8 @@
 //! Every frame, in order:
 //! 1. [`ingest_remote_samples`] turns each [`PlayerPositionEvent`] into a sample of the avatar's
 //!    [`RemoteTimeline`]: its clock floor, delay statistics and sample buffer.
-//! 2. [`advance_remote_playheads`] moves each playhead toward `now − offset − delay` on real time.
+//! 2. [`advance_remote_playheads`] moves each playhead toward `now − offset − delay` on real time,
+//!    as the remote playback settings ([`RemotePlayback`]) of this frame say.
 //! 3. [`sample_remote_poses`] reads each path at its playhead, and steps the movement state
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
 //! 4. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
@@ -97,7 +98,9 @@ const BLEND_IDLE: f32 = 0.05;
 const TILT_BLEND_SECS: f32 = 0.1;
 
 pub(crate) mod playback_probe;
-pub(crate) use playback_probe::{PlaybackProbe, PlaybackTuning};
+pub(crate) use playback_probe::PlaybackProbe;
+pub(crate) mod remote_playback;
+pub(crate) use remote_playback::RemotePlayback;
 pub(crate) mod silence_probe;
 
 pub struct PlayerMovementPlugin;
@@ -149,6 +152,7 @@ impl Plugin for PlayerMovementPlugin {
                     kind: DebugInputKind::Text,
                 }],
             });
+        remote_playback::add_remote_playback_console(app);
         add_playback_systems(app);
         // The scenes' colliders only in the Explorer: without them an avatar hanging in the air
         // comes down to the height it last stood at.
@@ -163,25 +167,26 @@ impl Plugin for PlayerMovementPlugin {
 
 pub(crate) fn add_playback_systems(app: &mut App) {
     app.add_event::<SilenceProbe>();
-    app.init_resource::<PulseClock>().add_systems(
-        Update,
-        (
-            ingest_remote_samples,
-            playback_probe::retune_playback,
-            update_foreign_scene_anim,
-            advance_remote_playheads,
-            sample_remote_poses,
-            write_remote_poses,
-            // in the frame the probes go out
-            silence_probe::probe_silent_avatars.before(SendSilenceProbes),
-        )
-            .chain()
-            // Apply the rejoin pose before PostLoop visibility can reveal the avatar.
-            .after(process_transport_updates)
-            // the jump take-off clip restarts on the frame `jump_time` is set, so the
-            // animation must see that frame
-            .before(SceneSets::PostLoop),
-    );
+    app.init_resource::<PulseClock>()
+        .init_resource::<RemotePlayback>()
+        .add_systems(
+            Update,
+            (
+                ingest_remote_samples,
+                update_foreign_scene_anim,
+                advance_remote_playheads,
+                sample_remote_poses,
+                write_remote_poses,
+                // in the frame the probes go out
+                silence_probe::probe_silent_avatars.before(SendSilenceProbes),
+            )
+                .chain()
+                // Apply the rejoin pose before PostLoop visibility can reveal the avatar.
+                .after(process_transport_updates)
+                // the jump take-off clip restarts on the frame `jump_time` is set, so the
+                // animation must see that frame
+                .before(SceneSets::PostLoop),
+        );
 }
 
 #[derive(Resource, Default)]
@@ -415,8 +420,6 @@ pub(crate) struct RemoteTimeline {
     states: StateSampler,
     /// This frame's movement state, from [`sample_remote_poses`].
     locomotion: Option<Locomotion>,
-    /// How the self replica's ghost plays otherwise than shipped; `None` for every other avatar.
-    tuning: Option<PlaybackTuning>,
     /// This frame's ground under the avatar, m, from [`find_remote_ground`]: looked for only
     /// while it hangs in the air past its newest state, `None` otherwise or with no collider
     /// under it.
@@ -438,7 +441,6 @@ impl RemoteTimeline {
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
-            tuning: None,
             ground: None,
         }
     }
@@ -454,11 +456,20 @@ impl RemoteTimeline {
     }
 
     /// The delay the playhead plays behind the newest state's server time, seconds: the measured
-    /// target, or the ghost's fixed one.
+    /// target, or the fixed one the remote playback settings hold.
     pub(crate) fn target_delay(&self) -> f64 {
-        self.tuning
-            .and_then(|tuning| tuning.fixed_delay)
-            .unwrap_or_else(|| self.delay.target_delay())
+        self.delay.target_delay()
+    }
+
+    /// Plays as `playback` says from now on, without starting over: its delay mode and fixed
+    /// delay, which the playhead reaches as it reaches any new target, and how the pose is drawn
+    /// and corrected.
+    fn follow(&mut self, playback: &RemotePlayback) {
+        if self.delay.mode() != playback.delay_mode {
+            self.delay.set_mode(playback.delay_mode);
+        }
+        self.delay.set_fixed(playback.fixed_delay());
+        self.sampler.tune(playback.shaping);
     }
 
     /// Takes in one received state, `frame_dt_real` being the real length of the frame that
@@ -489,7 +500,9 @@ impl RemoteTimeline {
             if sample.kind == SampleKind::Teleport {
                 // The pose starts from the new clock's first state instead of easing from the old
                 // path, however short the distance.
-                self.sampler = self.fresh_sampler();
+                let shaping = *self.sampler.shaping();
+                self.sampler = new_sampler();
+                self.sampler.tune(shaping);
             }
         }
         let clock = if sample.clock_epoch == SENDER_CLOCK_EPOCH {
@@ -537,8 +550,16 @@ impl RemoteTimeline {
         newest
     }
 
-    /// Moves the playhead for a frame `dt_real` long ending at `now_real`, real seconds.
-    fn advance(&mut self, now_real: f64, dt_real: f64, pulse_clock: &ClockFloor) {
+    /// Moves the playhead for a frame `dt_real` long ending at `now_real`, real seconds, as
+    /// `playback` says.
+    fn advance(
+        &mut self,
+        now_real: f64,
+        dt_real: f64,
+        pulse_clock: &ClockFloor,
+        playback: &RemotePlayback,
+    ) {
+        self.follow(playback);
         let Some(newest) = self.newest else { return };
         let clock = if newest.sample.clock_epoch == SENDER_CLOCK_EPOCH {
             &self.sender_clock
@@ -552,16 +573,10 @@ impl RemoteTimeline {
             .unwrap_or(newest.sample.received_secs - newest.sample.server_secs);
         let buffer = &self.buffer;
         let at_rest = |a: f64, b: f64| buffer.at_rest(a, b);
-        self.step = Some(match self.tuning {
-            None => self.delay.advance(now_real, theta, dt_real, at_rest),
-            Some(tuning) => {
-                let target = tuning
-                    .fixed_delay
-                    .unwrap_or_else(|| self.delay.target_delay());
-                self.delay
-                    .advance_to(now_real, theta, dt_real, at_rest, target, tuning.dilation)
-            }
-        });
+        self.step = Some(
+            self.delay
+                .advance_to(now_real, theta, dt_real, at_rest, &playback.pace),
+        );
     }
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
@@ -767,14 +782,11 @@ fn ingest_remote_samples(
     mut commands: Commands,
     mut move_events: EventReader<PlayerPositionEvent>,
     mut players: Query<
-        (
-            Option<&mut RemoteTimeline>,
-            Option<&mut PendingSceneAnim>,
-            Option<&PlaybackTuning>,
-        ),
+        (Option<&mut RemoteTimeline>, Option<&mut PendingSceneAnim>),
         With<ForeignAvatar>,
     >,
     mut pulse_clock: ResMut<PulseClock>,
+    playback: Res<RemotePlayback>,
     real: Res<Time<Real>>,
 ) {
     let frame_dt_real = real.delta_secs_f64();
@@ -782,7 +794,7 @@ fn ingest_remote_samples(
     // frame reaches it.
     let mut first_seen = EntityHashMap::<RemoteTimeline>::default();
     for ev in move_events.read() {
-        let Ok((timeline, pending, mode)) = players.get_mut(ev.player) else {
+        let Ok((timeline, pending)) = players.get_mut(ev.player) else {
             continue;
         };
         let received = Received::from_event(ev, &real);
@@ -791,7 +803,10 @@ fn ingest_remote_samples(
                 .entry(ev.player)
                 .or_insert_with(|| {
                     let prior = pulse_clock.prior(Cadence::default().tier(), &received.sample);
-                    RemoteTimeline::tuned(mode, prior)
+                    let mut timeline = RemoteTimeline::new(prior);
+                    // in the settings' delay mode from its first state
+                    timeline.follow(&playback);
+                    timeline
                 })
                 .ingest(received, frame_dt_real, &mut pulse_clock);
             continue;
@@ -864,12 +879,13 @@ fn update_foreign_scene_anim(
 fn advance_remote_playheads(
     mut timelines: Query<&mut RemoteTimeline>,
     pulse_clock: Res<PulseClock>,
+    playback: Res<RemotePlayback>,
     real: Res<Time<Real>>,
 ) {
     let now_real = real.elapsed_secs_f64();
     let dt_real = real.delta_secs_f64();
     for mut timeline in timelines.iter_mut() {
-        timeline.advance(now_real, dt_real, &pulse_clock.floor);
+        timeline.advance(now_real, dt_real, &pulse_clock.floor, &playback);
     }
 }
 
@@ -2087,14 +2103,10 @@ mod tests {
     #[test]
     fn an_avatar_first_heard_in_a_settled_session_starts_on_its_delay() {
         let (mut app, walker) = app_with_avatar(FRAME);
-        let smooth = PlaybackTuning {
-            delay_mode: DelayMode::Smooth,
-            ..Default::default()
-        };
-        app.world_mut().entity_mut(walker).insert(smooth);
+        app.world_mut().resource_mut::<RemotePlayback>().delay_mode = DelayMode::Smooth;
         let newcomer = app
             .world_mut()
-            .spawn((ForeignAvatar, Transform::default(), smooth))
+            .spawn((ForeignAvatar, Transform::default()))
             .id();
         let mut states = walk(&app, walker, (SERVER_AHEAD + 0.5, 0.0), 30, 0, SERVER_AHEAD);
         let r_first = 2.5;
@@ -2140,7 +2152,7 @@ mod tests {
         for _ in 0..50 {
             needs.insert(Tier::Mid, 0.3, 0.0);
         }
-        let timeline = RemoteTimeline::tuned(None, needs.prior(Tier::Mid, 0.0));
+        let timeline = RemoteTimeline::new(needs.prior(Tier::Mid, 0.0));
         assert_eq!(timeline.delay.mode(), DelayMode::default());
         let target = timeline.delay.target_delay();
         // Every need lies in the 300-305 ms bucket; the responsive mode plays its 60th
@@ -2174,10 +2186,7 @@ mod tests {
         let (mut app, avatar) = app_with_avatar(FRAME);
         // The smooth cold start is 80 ms above what this network needs: after the first pairs the
         // playhead speeds up for over a second.
-        app.world_mut().entity_mut(avatar).insert(PlaybackTuning {
-            delay_mode: DelayMode::Smooth,
-            ..Default::default()
-        });
+        app.world_mut().resource_mut::<RemotePlayback>().delay_mode = DelayMode::Smooth;
         let s0 = SERVER_AHEAD + 0.5;
         let mut states = walk(&app, avatar, (s0, 0.0), 10, 0, SERVER_AHEAD);
         let s_stop = s0 + 1.0;

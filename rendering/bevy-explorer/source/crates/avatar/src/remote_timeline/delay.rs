@@ -49,6 +49,39 @@ const HITCH_FRAME_SECS: f64 = 0.100;
 /// a tempo change in a walk cycle.
 const RATE_MIN: f64 = 0.90;
 const RATE_MAX: f64 = 1.06;
+/// How a playhead moves toward its goal: the shipped values are the constants above, and the remote
+/// playback settings change them at run time for every remote avatar at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pace {
+    /// The playhead dilates toward its goal; without, it plays at rate 1 and reaches a moved goal
+    /// only by a jump, from more than [`HARD_RESET_SECS`] behind it.
+    pub(crate) dilation: bool,
+    /// The dilation's rate bounds ([`RATE_MIN`], [`RATE_MAX`]).
+    pub(crate) rate_min: f64,
+    pub(crate) rate_max: f64,
+    /// The rate a playhead far behind in motion catches up at ([`RATE_CATCH_UP`]).
+    pub(crate) catch_up_rate: f64,
+    /// How far behind its goal in motion a playhead starts catching up, seconds
+    /// ([`HARD_RESET_SECS`]).
+    pub(crate) catch_up_after: f64,
+    /// How far behind its goal in motion a playhead jumps forward to it instead, seconds
+    /// ([`CATCH_UP_BEHIND_SECS`]).
+    pub(crate) jump_ahead: f64,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            dilation: true,
+            rate_min: RATE_MIN,
+            rate_max: RATE_MAX,
+            catch_up_rate: RATE_CATCH_UP,
+            catch_up_after: HARD_RESET_SECS,
+            jump_ahead: CATCH_UP_BEHIND_SECS,
+        }
+    }
+}
+
 /// Rate change per second of playhead error. At this gain a 30 ms error, what a new avatar
 /// starts with in a settled session, is worked off in about 0.6 s; within 5 ms of steady
 /// jitter of the delay the rate moves by under 1.5 %.
@@ -88,8 +121,8 @@ pub(crate) enum DelayMode {
     /// The 60th percentile of the need, about 145 ms on tier 0 at 10 Hz with 10 ms of network
     /// jitter and a 60 Hz receiver. Lower latency; the rest of the segments end in a short
     /// extrapolation (up to 100 ms), so sharp turns and stops lose their shape and are
-    /// corrected afterwards. Remote avatars play the default; the self replica can play its
-    /// ghost in either mode to compare them.
+    /// corrected afterwards. The default; the remote playback settings switch every remote
+    /// avatar to either mode.
     #[default]
     Responsive,
     /// The 95th percentile plus 10 ms, about 180 ms in the same conditions. Nearly every
@@ -99,6 +132,23 @@ pub(crate) enum DelayMode {
 }
 
 impl DelayMode {
+    /// The mode's name in commands and recordings.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            DelayMode::Responsive => "responsive",
+            DelayMode::Smooth => "smooth",
+        }
+    }
+
+    /// The mode a name gives: `responsive` or `smooth`, in any case.
+    pub(crate) fn named(name: &str) -> Result<Self, String> {
+        match name.to_ascii_lowercase().as_str() {
+            "responsive" => Ok(DelayMode::Responsive),
+            "smooth" => Ok(DelayMode::Smooth),
+            other => Err(format!("delay mode `{other}`: use responsive or smooth")),
+        }
+    }
+
     fn quantile(self) -> f64 {
         match self {
             DelayMode::Responsive => 0.60,
@@ -398,7 +448,10 @@ pub(crate) struct DelayController {
     /// Delay raised by the fast attack, 0 when none. Decays toward the quantile with the
     /// histogram's memory.
     attack: f64,
+    /// The measured target delay, seconds: what underruns are measured against.
     target: f64,
+    /// A delay held fixed instead of the measured one, seconds; `None` plays the measured one.
+    fixed: Option<f64>,
     playhead: Option<f64>,
     /// A new clock came since the last frame: the playhead's server time and the goal's may be
     /// any distance apart, either way.
@@ -422,6 +475,7 @@ impl DelayController {
             held: None,
             attack: 0.0,
             target: 0.0,
+            fixed: None,
             playhead: None,
             new_clock: false,
             catching_up: false,
@@ -454,9 +508,17 @@ impl DelayController {
         self.retarget();
     }
 
-    /// Target delay behind the server clock, seconds.
+    /// Plays a fixed delay of `fixed` seconds from now on instead of the measured one, or the
+    /// measured one again with `None`. The needs go on being measured either way; the playhead
+    /// reaches the new target as it reaches any new target.
+    pub(crate) fn set_fixed(&mut self, fixed: Option<f64>) {
+        self.fixed = fixed;
+    }
+
+    /// Target delay behind the server clock, seconds: the fixed one when one is set, else the
+    /// measured one.
     pub(crate) fn target_delay(&self) -> f64 {
-        self.target
+        self.fixed.unwrap_or(self.target)
     }
 
     /// Takes in one of this avatar's samples; `theta` is the offset of the [`ClockFloor`] of
@@ -600,12 +662,8 @@ impl DelayController {
         self.catching_up = false;
     }
 
-    /// Moves the playhead by a frame of `dt_real` real seconds toward its goal,
-    /// `now_real − theta − target`, all in seconds. `at_rest(a, b)` tells whether the avatar's
-    /// path holds still between the server times `a` and `b`: then the playhead jumps to its
-    /// goal at any error past the dead zone, as the pose drawn does not change. In motion it
-    /// dilates, catches up at [`RATE_CATCH_UP`] from more than [`HARD_RESET_SECS`] behind, and
-    /// only jumps forward, from more than [`CATCH_UP_BEHIND_SECS`] behind.
+    /// [`Self::advance_to`] at the shipped [`Pace`].
+    #[cfg(test)]
     pub(crate) fn advance(
         &mut self,
         now_real: f64,
@@ -613,11 +671,16 @@ impl DelayController {
         dt_real: f64,
         at_rest: impl FnOnce(f64, f64) -> bool,
     ) -> PlayheadStep {
-        self.advance_to(now_real, theta, dt_real, at_rest, self.target, true)
+        self.advance_to(now_real, theta, dt_real, at_rest, &Pace::default())
     }
 
-    /// [`Self::advance`] toward the goal of `target` rather than the measured one, and at rate 1
-    /// throughout unless `dilate`: the playhead then reaches a moved goal only by jumps (more than
+    /// Moves the playhead by a frame of `dt_real` real seconds toward its goal,
+    /// `now_real − theta − target`, all in seconds, at `pace`. `at_rest(a, b)` tells whether the
+    /// avatar's path holds still between the server times `a` and `b`: then the playhead jumps to
+    /// its goal at any error past the dead zone, as the pose drawn does not change. In motion it
+    /// dilates, catches up at the pace's catch-up rate from more than its catch-up threshold
+    /// behind, and only jumps forward, from more than its jump-ahead behind. Without dilation it
+    /// plays at rate 1 throughout and reaches a moved goal only by jumps (more than
     /// [`HARD_RESET_SECS`] behind it, at rest, on a new clock), and never catches up.
     pub(crate) fn advance_to(
         &mut self,
@@ -625,17 +688,17 @@ impl DelayController {
         theta: f64,
         dt_real: f64,
         at_rest: impl FnOnce(f64, f64) -> bool,
-        target: f64,
-        dilate: bool,
+        pace: &Pace,
     ) -> PlayheadStep {
-        let goal = now_real - theta - target;
+        let goal = now_real - theta - self.target_delay();
+        let dilate = pace.dilation;
         let new_clock = std::mem::take(&mut self.new_clock);
         let jumps = self.playhead.is_none_or(|t_play| {
             let error = goal - (t_play + dt_real);
             let too_far = if new_clock {
                 error.abs() > HARD_RESET_SECS
             } else if dilate {
-                error > CATCH_UP_BEHIND_SECS
+                error > pace.jump_ahead
             } else {
                 error > HARD_RESET_SECS
             };
@@ -646,11 +709,11 @@ impl DelayController {
                 let error = goal - (t_play + dt_real);
                 // Far behind in motion the playhead runs along the path until it reaches its goal.
                 self.catching_up =
-                    dilate && error > 0.0 && (self.catching_up || error > HARD_RESET_SECS);
+                    dilate && error > 0.0 && (self.catching_up || error > pace.catch_up_after);
                 let rate = if self.catching_up {
-                    RATE_CATCH_UP
+                    pace.catch_up_rate
                 } else if dilate {
-                    dilation_rate(error)
+                    dilation_rate(error, pace)
                 } else {
                     1.0
                 };
@@ -686,12 +749,13 @@ impl DelayController {
     }
 }
 
-/// Playback rate for a playhead `error` seconds behind its goal (negative: ahead).
-fn dilation_rate(error: f64) -> f64 {
+/// Playback rate for a playhead `error` seconds behind its goal (negative: ahead), within the
+/// rate bounds of `pace`.
+fn dilation_rate(error: f64, pace: &Pace) -> f64 {
     if error.abs() < DILATION_DEAD_ZONE_SECS {
         return 1.0;
     }
-    1.0 + (error * DILATION_GAIN_PER_SEC).clamp(RATE_MIN - 1.0, RATE_MAX - 1.0)
+    1.0 + (error * DILATION_GAIN_PER_SEC).clamp(pace.rate_min - 1.0, pace.rate_max - 1.0)
 }
 
 #[cfg(test)]
@@ -1300,10 +1364,10 @@ mod tests {
 
     #[test]
     fn the_rate_stays_within_its_bounds() {
-        assert_eq!(dilation_rate(0.2), RATE_MAX);
-        assert_eq!(dilation_rate(-0.2), RATE_MIN);
-        assert_eq!(dilation_rate(0.003), 1.0);
-        assert!((dilation_rate(0.01) - 1.03).abs() < 1e-12);
+        assert_eq!(dilation_rate(0.2, &Pace::default()), RATE_MAX);
+        assert_eq!(dilation_rate(-0.2, &Pace::default()), RATE_MIN);
+        assert_eq!(dilation_rate(0.003, &Pace::default()), 1.0);
+        assert!((dilation_rate(0.01, &Pace::default()) - 1.03).abs() < 1e-12);
 
         let mut rng = StdRng::seed_from_u64(11);
         let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);

@@ -79,7 +79,8 @@ there rather than meet the table's numbers.
 
 Delay modes (`--modes`): `responsive`, the default of remote avatars, plays the 60th percentile of
 what late updates needed; `smooth` plays their 95th percentile plus 10 ms. Each cell starts the
-ghost with `--delay-mode`, so both run in every matrix.
+ghost after `/remote_playback delay-mode <mode>` (every other setting at its default, after
+`/remote_playback reset`), so both run in every matrix.
 
 The table gives, per condition and mode, the median over the scenarios of:
 
@@ -112,9 +113,10 @@ spread is worth a look:
 Under `n2-nr` one run moves E P95 by 5–10 cm and Δv P99 by about 1.5 m/s, so compare that row
 over several runs.
 
-By hand: `/net_impair n2-nr`, then `/self_replica start --offset 1` (add `--delay-mode smooth`
-for the other mode), and walk, jog, turn, stop and jump; the ghost, a metre east, follows without
-stepping back, popping or running past a stop. `/self_replica drain` until empty gives the same
+By hand: `/net_impair n2-nr`, then `/self_replica start --offset 1` (`/remote_playback
+delay-mode smooth` first for the other mode; `/remote_playback reset` brings the defaults back),
+and walk, jog, turn, stop and jump; the ghost, a metre east, follows without stepping back,
+popping or running past a stop. `/self_replica drain` until empty gives the same
 recording.
 
 ### Two live sessions

@@ -19,24 +19,15 @@ const EDGE_SPEED_CHANGE: f32 = 3.0;
 /// and the cubic through the velocities would loop.
 const HOLE_MISMATCH: f32 = 0.1;
 const HOLE_MISMATCH_SHARE: f32 = 0.25;
-/// Past the newest sample the avatar keeps its velocity this long, then slows to a halt over
-/// the same time constant: it never goes further than `v·(LINEAR + FADE)`, 200 ms of travel.
-/// Braking and a rise only shorten that.
-const EXTRAPOLATE_LINEAR_SECS: f64 = 0.1;
-const EXTRAPOLATE_FADE_SECS: f64 = 0.1;
-/// An avatar in the air at the newest sample hangs there once the extrapolation's window has
-/// passed, seconds past that sample; from then on it comes down to the ground ([`descent`]).
-const DESCENT_AFTER_SECS: f64 = EXTRAPOLATE_LINEAR_SECS + EXTRAPOLATE_FADE_SECS;
-/// An offset across the ground no longer than this many seconds of the sender's speed is what an
+/// Past the newest sample the avatar keeps its velocity for half this, then slows to a halt over
+/// the other half as a time constant: it never goes further than `v·0.2 s`, 200 ms of travel.
+/// Braking and a rise only shorten that. An avatar in the air at the newest sample hangs there
+/// once this window has passed; from then on it comes down to the ground ([`descent`]). And an
+/// offset across the ground no longer than this many seconds of the sender's speed is what an
 /// extrapolation alone leaves when the sender stopped or turned: the avatar is not run to it facing
 /// its course ([`PoseSampler::turn_to_course`]). A stop drawn past by up to `v·0.2 s` closes
 /// backwards, and the avatar would turn round for it.
-const EXTRAPOLATE_REACH_SECS: f64 = EXTRAPOLATE_LINEAR_SECS + EXTRAPOLATE_FADE_SECS;
-/// The avatar turns to face its drawn course while the offset closes faster than this share of the
-/// speed it is drawn at: the share a catch-up at its cap ([`CLOSING_SHARE`]) has of the drawn speed
-/// when it runs along the path, `0.7 / 1.7`. A smaller share turns the drawn course less than
-/// `asin(0.41)`, 24°, off the path's, which reads as a run rather than a sidestep.
-const COURSE_SHARE: f64 = CLOSING_SHARE / (1.0 + CLOSING_SHARE);
+const EXTRAPOLATE_REACH_SECS: f64 = 0.2;
 /// How fast the avatar turns to its course and back, rad/s: the fastest the sender turned between
 /// its regular samples, no slower than half a turn a second and no faster than a whole one. Half a
 /// turn a second turns back from a running catch-up's course, `atan(0.7)`, 35° off the path's, in
@@ -95,6 +86,77 @@ const MONOTONE_SIDE: f64 = 3.0;
 /// A chord shorter than this is flat for the monotone clamp, m or radians.
 const FLAT_CHORD: f64 = 1e-6;
 
+/// How the pose is drawn from the path and how its corrections close: the shipped values are the
+/// constants above, and the remote playback settings change them at run time for every remote
+/// avatar at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shaping {
+    pub(crate) edge: EdgeMode,
+    /// Corrections settle on the springs; without, each one snaps.
+    pub(crate) spring: bool,
+    /// Past the newest point the path runs on ([`extrapolate`]); without, it holds there.
+    pub(crate) extrapolate: bool,
+    /// How long past the newest point the path runs on, seconds ([`EXTRAPOLATE_REACH_SECS`]):
+    /// the first half at the newest velocity, the second fading it out. An avatar in the air
+    /// comes down once it has passed ([`descent`]).
+    pub(crate) reach: f64,
+    /// A correction past this snaps even in view, m ([`OFFSET_SNAP`]).
+    pub(crate) snap: f64,
+    /// A correction past [`OFFSET_UNSEEN_SNAP`] snaps while neither the avatar nor its path is in
+    /// the camera's view.
+    pub(crate) unseen_snap: bool,
+    /// An offset closes no faster than this share of the sender's speed ([`CLOSING_SHARE`]).
+    pub(crate) closing_share: f64,
+    /// How fast a correction closes for a sender that stands, m/s ([`CLOSING_FLOOR`]).
+    pub(crate) closing_floor: f64,
+    /// The avatar turns to face its drawn course while a correction is run over
+    /// ([`PoseSampler::turn_to_course`]).
+    pub(crate) turn_to_course: bool,
+}
+
+impl Default for Shaping {
+    fn default() -> Self {
+        Self {
+            edge: EdgeMode::default(),
+            spring: true,
+            extrapolate: true,
+            reach: EXTRAPOLATE_REACH_SECS,
+            snap: OFFSET_SNAP,
+            unseen_snap: true,
+            closing_share: CLOSING_SHARE,
+            closing_floor: CLOSING_FLOOR,
+            turn_to_course: true,
+        }
+    }
+}
+
+impl Shaping {
+    /// Whether a path drawn as `other` stands elsewhere than drawn as this: its segments, or what
+    /// it draws past the newest point.
+    fn draws_otherwise(&self, other: &Shaping) -> bool {
+        self.edge != other.edge
+            || self.extrapolate != other.extrapolate
+            || self.reach != other.reach
+    }
+
+    /// The avatar turns to face its drawn course while the offset closes faster than this share
+    /// of the speed it is drawn at: the share a catch-up at its cap has of the drawn speed when it
+    /// runs along the path, `0.7 / 1.7` as shipped. A smaller share turns the drawn course less
+    /// than `asin(0.41)`, 24°, off the path's, which reads as a run rather than a sidestep.
+    fn course_share(&self) -> f64 {
+        self.closing_share / (1.0 + self.closing_share)
+    }
+
+    /// `share` times the sender's `speed`, m/s, or the closing floor for a sender that stands.
+    fn catch_up(&self, speed: f32, share: f64) -> f64 {
+        if speed < REST_SPEED {
+            self.closing_floor
+        } else {
+            share * f64::from(speed)
+        }
+    }
+}
+
 /// How a segment that crosses an edge is drawn. An edge is a take-off or a landing (the grounded
 /// state changes), a jump impulse (the jump count changes), or a velocity change larger than
 /// [`EDGE_SPEED_CHANGE`].
@@ -120,7 +182,7 @@ pub(crate) enum EdgeMode {
     /// Each segment starts on the sent velocity, and on an axis whose velocity changed by more
     /// than [`EDGE_SPEED_CHANGE`], or across a take-off, landing or jump impulse, ends on
     /// `2·Δp/Δs − v_start`, with both end slopes clamped monotone: the velocity steps at the
-    /// points of an edge. Only the self replica's ghost plays it, to compare against
+    /// points of an edge. The remote playback settings switch to it, to compare against
     /// [`Self::SharedTangent`].
     OneSidedHermite,
     /// A straight line across every edge segment, and across a segment with an idle end. No
@@ -132,8 +194,8 @@ pub(crate) enum EdgeMode {
     #[cfg(test)]
     Plain,
     /// A straight line across every segment, edge or not: plain linear interpolation between the
-    /// received states, which ignores their velocities. Only the self replica's ghost plays it, to
-    /// compare against the curves.
+    /// received states, which ignores their velocities. The remote playback settings switch to it,
+    /// to compare against the curves.
     Straight,
 }
 
@@ -165,13 +227,14 @@ pub(crate) struct CurvePose {
 /// The pose of the path through `points` at server time `t`: before the first point, the first
 /// point; between two points, their segment; past the last, a bounded extrapolation. `behind` is
 /// the height the avatar stood at before the first point, if it is known
-/// ([`SampleBuffer::floor_behind`]).
+/// ([`SampleBuffer::floor_behind`]), and `reach` how long past the last point it runs on, seconds.
 pub(crate) fn evaluate(
     points: &[Point],
     t: f64,
     edge: EdgeMode,
     yaw: YawMode,
     behind: Option<f32>,
+    reach: f64,
 ) -> Option<CurvePose> {
     let first = points.first()?;
     if t <= first.s {
@@ -179,7 +242,7 @@ pub(crate) fn evaluate(
     }
     let i = points.partition_point(|p| p.s <= t) - 1;
     if i + 1 == points.len() {
-        return Some(extrapolate(points, t, behind));
+        return Some(extrapolate(points, t, behind, reach));
     }
     let (a, b) = (&points[i], &points[i + 1]);
     if b.snap {
@@ -487,8 +550,8 @@ fn hermite(chord: f64, m0: f64, m1: f64, u: f64) -> (f64, f64) {
     (value, derivative)
 }
 
-/// Past the newest point: its velocity for [`EXTRAPOLATE_LINEAR_SECS`], then slowing to a halt,
-/// so the offset never exceeds `v·0.2 s`. Without a velocity, or at a [`carried`] point, the
+/// Past the newest point: its velocity for half the `reach` ([`EXTRAPOLATE_REACH_SECS`] as
+/// shipped), then slowing to a halt, so the offset never exceeds `v·reach`. Without a velocity, or at a [`carried`] point, the
 /// chord of a regular last pair.
 /// No horizontal velocity the newest pair's own travel does not confirm, across a pause too (see
 /// [`overstated`]).
@@ -503,7 +566,7 @@ fn hermite(chord: f64, m0: f64, m1: f64, u: f64) -> (f64, f64) {
 ///   and halts at zero instead of turning back;
 /// - rising (both points airborne, rising and slowing): it slows at the pair's rate, under the
 ///   same fade, and holds its height there, at or under the apex.
-fn extrapolate(points: &[Point], t: f64, behind: Option<f32>) -> CurvePose {
+fn extrapolate(points: &[Point], t: f64, behind: Option<f32>, reach: f64) -> CurvePose {
     let n = points.len() - 1;
     let last = &points[n];
     let mut velocity = match last.velocity {
@@ -528,8 +591,8 @@ fn extrapolate(points: &[Point], t: f64, behind: Option<f32>) -> CurvePose {
                 rise_rate(previous, current, span),
             )
         });
-    let (travel, speed) = braked_travel(ahead, braking);
-    let (rise, rise_speed) = braked_travel(ahead, rising);
+    let (travel, speed) = braked_travel(ahead, braking, reach);
+    let (rise, rise_speed) = braked_travel(ahead, rising, reach);
     let (travel, rise) = (travel as f32, rise as f32);
     let mut position = last.position + horizontal(velocity) * travel + Vec3::Y * velocity.y * rise;
     let mut velocity =
@@ -637,10 +700,10 @@ fn braking_rate(previous: Vec3, current: Vec3, span: f32) -> f64 {
 
 /// Distance covered past the newest point per unit of its velocity, and the share of that
 /// velocity left, `ahead` seconds on: the velocity slowing linearly at `rate` (a share of itself
-/// per second) to a halt, under the extrapolation's fade, `1` for [`EXTRAPOLATE_LINEAR_SECS`]
-/// and then `e^{−t/FADE}`.
-fn braked_travel(ahead: f64, rate: f64) -> (f64, f64) {
-    let (linear_secs, fade) = (EXTRAPOLATE_LINEAR_SECS, EXTRAPOLATE_FADE_SECS);
+/// per second) to a halt, under the extrapolation's fade, `1` for half the `reach` and then
+/// `e^{−t/FADE}`, `FADE` the other half.
+fn braked_travel(ahead: f64, rate: f64, reach: f64) -> (f64, f64) {
+    let (linear_secs, fade) = (0.5 * reach, 0.5 * reach);
     let stop = if rate > 0.0 {
         1.0 / rate
     } else {
@@ -700,11 +763,12 @@ pub(super) fn stood(grounded: bool, velocity: Option<Vec3>, next_grounded: Optio
 }
 
 /// Whether an avatar on a path through `points` hangs in the air at `t`: in the air at the newest
-/// point, and past it by more than the extrapolation's window, unless it [`hovers`] there.
-fn hangs_at(points: &[Point], t: f64) -> bool {
+/// point, and past it by more than the extrapolation's window, `reach` seconds, unless it
+/// [`hovers`] there.
+fn hangs_at(points: &[Point], t: f64, reach: f64) -> bool {
     points
         .last()
-        .is_some_and(|last| !last.grounded && t - last.s > DESCENT_AFTER_SECS)
+        .is_some_and(|last| !last.grounded && t - last.s > reach)
         && !hovers(points)
 }
 
@@ -728,24 +792,25 @@ fn hovers(points: &[Point]) -> bool {
 /// without a step in speed. `g` is the avatar's own downward acceleration, measured on its newest
 /// airborne pair ([`measured_fall`]): no gravity is assumed, as a scene may move its player
 /// otherwise. An avatar sent neither falling nor speeding up downward (no velocities, or a rise
-/// held at its apex with no acceleration measured) comes down at [`CLOSING_FLOOR`], the slowest a
-/// correction closes at.
-fn descent(points: &[Point], ahead: f64) -> (f32, f32) {
+/// held at its apex with no acceleration measured) comes down at the closing floor
+/// ([`CLOSING_FLOOR`] as shipped), the slowest a correction closes at. The window is `shaping`'s
+/// reach ([`EXTRAPOLATE_REACH_SECS`] as shipped).
+fn descent(points: &[Point], ahead: f64, shaping: &Shaping) -> (f32, f32) {
     let Some(last) = points.last() else {
         return (0.0, 0.0);
     };
-    let tau = ahead - DESCENT_AFTER_SECS;
+    let tau = ahead - shaping.reach;
     if last.grounded || tau <= 0.0 {
         return (0.0, 0.0);
     }
     let gravity = f64::from(measured_fall(points));
     let sent = f64::from(last.velocity.map_or(0.0, |v| -v.y).max(0.0));
     let fall = if sent < f64::from(REST_SPEED) && gravity <= 0.0 {
-        CLOSING_FLOOR
+        shaping.closing_floor
     } else {
         sent
     };
-    let fade = EXTRAPOLATE_FADE_SECS;
+    let fade = 0.5 * shaping.reach;
     let ramp = 1.0 - (-tau / fade).exp();
     let depth = fall * (tau - fade * ramp) + 0.5 * gravity * tau * tau;
     let speed = fall * ramp + gravity * tau;
@@ -830,12 +895,12 @@ pub(crate) struct RenderedPose {
 /// sender's heading at that rate as the offset closes: the gait follows the path's speed, and an
 /// avatar run aside facing its path would read as a sidestep. A snap turns nothing.
 pub(crate) struct PoseSampler {
-    edge: EdgeMode,
+    /// How the path is drawn and its corrections close, from the remote playback settings.
+    shaping: Shaping,
+    /// How the last frame drew the path: a change of the segments or of what is drawn past the
+    /// newest point is a correction like any other.
+    drawn_shaping: Shaping,
     yaw: YawMode,
-    /// Corrections settle on the springs; without, each one snaps.
-    spring: bool,
-    /// Past the newest point the path runs on ([`extrapolate`]); without, it holds there.
-    extrapolate: bool,
     /// Corrections snapped rather than settled, since the sampler was made.
     snaps: u64,
     /// The position's offset across the ground, x and z.
@@ -862,11 +927,14 @@ pub(crate) struct PoseSampler {
 
 impl PoseSampler {
     pub(crate) fn new(edge: EdgeMode, yaw: YawMode) -> Self {
-        Self {
+        let shaping = Shaping {
             edge,
+            ..Shaping::default()
+        };
+        Self {
+            shaping,
+            drawn_shaping: shaping,
             yaw,
-            spring: true,
-            extrapolate: true,
             snaps: 0,
             across: Settling::default(),
             height: Settling::default(),
@@ -884,37 +952,42 @@ impl PoseSampler {
     /// point and the extrapolation's window: then it comes down to the ground, which
     /// [`Self::sample_on`] takes.
     pub(crate) fn hangs(&self, buffer: &SampleBuffer, t: f64) -> bool {
-        self.extrapolate && hangs_at(buffer.points(), t)
+        self.shaping.extrapolate && hangs_at(buffer.points(), t, self.shaping.reach)
     }
 
-    /// Draws the path's segments as `edge` does, from the next frame on; settles corrections on
-    /// the springs or snaps each one (`spring`), and runs past the newest point or holds there
-    /// (`extrapolate`). [`Self::new`] settles and runs on.
-    pub(crate) fn tune(&mut self, edge: EdgeMode, spring: bool, extrapolate: bool) {
-        self.edge = edge;
-        self.spring = spring;
-        self.extrapolate = extrapolate;
+    /// Draws and corrects the path as `shaping` says from the next frame drawn on. A change of
+    /// how the path is drawn (its segments, what it draws past the newest point) moves the path
+    /// under the avatar, which that frame takes as a correction: it closes on the springs, or
+    /// snaps without them.
+    pub(crate) fn tune(&mut self, shaping: Shaping) {
+        self.shaping = shaping;
     }
 
-    /// Corrections snapped rather than settled so far: past [`OFFSET_SNAP`], past
-    /// [`OFFSET_UNSEEN_SNAP`] out of view, at a teleport, and every correction once the springs
-    /// are off.
+    /// How the path is drawn and its corrections close.
+    pub(crate) fn shaping(&self) -> &Shaping {
+        &self.shaping
+    }
+
+    /// Corrections snapped rather than settled so far: past the snap distance ([`OFFSET_SNAP`]),
+    /// past [`OFFSET_UNSEEN_SNAP`] out of view, at a teleport, and every correction once the
+    /// springs are off.
     pub(crate) fn snaps(&self) -> u64 {
         self.snaps
     }
 
-    /// The path through `points`, with the height `behind` them ([`evaluate`]), at `t`, held at
-    /// the newest point past it when the sampler does not extrapolate. Past the newest point an
-    /// avatar in the air comes down to `floor`, when one is given and it is above it
-    /// ([`descent`]).
+    /// The path through `points`, with the height `behind` them ([`evaluate`]), at `t`, drawn as
+    /// `shaping` says: held at the newest point past it when it does not extrapolate. Past the
+    /// newest point an avatar in the air comes down to `floor`, when one is given and it is above
+    /// it ([`descent`]).
     fn evaluate(
         &self,
+        shaping: &Shaping,
         points: &[Point],
         behind: Option<f32>,
         t: f64,
         floor: Option<f32>,
     ) -> Option<CurvePose> {
-        if !self.extrapolate {
+        if !shaping.extrapolate {
             if let Some(last) = points.last().filter(|last| t > last.s) {
                 return Some(CurvePose {
                     extrapolating: true,
@@ -922,10 +995,10 @@ impl PoseSampler {
                 });
             }
         }
-        let mut pose = evaluate(points, t, self.edge, self.yaw, behind)?;
+        let mut pose = evaluate(points, t, shaping.edge, self.yaw, behind, shaping.reach)?;
         if let (Some(floor), Some(last)) = (floor, points.last()) {
             if pose.extrapolating && pose.position.y > floor {
-                let (depth, speed) = descent(points, t - last.s);
+                let (depth, speed) = descent(points, t - last.s, shaping);
                 let y = (pose.position.y - depth).max(floor);
                 pose.velocity.y = if y > floor {
                     pose.velocity.y - speed
@@ -975,7 +1048,9 @@ impl PoseSampler {
         };
         // The old path is drawn on as the last frame drew it, down to its floor.
         let old_floor = std::mem::replace(&mut self.floor, floor);
-        let now = self.evaluate(points, behind, step.t_play, floor)?;
+        let shaping = self.shaping;
+        let drawn_shaping = std::mem::replace(&mut self.drawn_shaping, shaping);
+        let now = self.evaluate(&shaping, points, behind, step.t_play, floor)?;
         let revision = buffer.revision();
         let grounded = grounded_at(points, step.t_play);
         // The pose starts here this frame, its step from the last frame not held to the cap.
@@ -990,15 +1065,20 @@ impl PoseSampler {
                 closed = before - self.across.offset.length();
                 // The largest correction this frame, m.
                 let mut corrected = 0.0f64;
-                if seen != revision || step.hard_reset {
+                if seen != revision || step.hard_reset || drawn_shaping.draws_otherwise(&shaping) {
                     // Where the old path would have been drawn this frame.
                     let t_old = if step.hard_reset {
                         t_last + dt_real
                     } else {
                         step.t_play
                     };
-                    if let Some(old) = self.evaluate(&self.path, self.path_behind, t_old, old_floor)
-                    {
+                    if let Some(old) = self.evaluate(
+                        &drawn_shaping,
+                        &self.path,
+                        self.path_behind,
+                        t_old,
+                        old_floor,
+                    ) {
                         let jump = (old.position - now.position).as_dvec3();
                         self.correct(
                             jump,
@@ -1021,14 +1101,15 @@ impl PoseSampler {
                     }
                 }
                 let offset = self.across.offset + self.height.offset;
-                let unsprung = !self.spring
+                let unsprung = !shaping.spring
                     && (offset.length() > OFFSET_NEGLIGIBLE
                         || self.heading.offset.x.abs() > OFFSET_NEGLIGIBLE);
-                let unseen = corrected > OFFSET_UNSEEN_SNAP
+                let unseen = shaping.unseen_snap
+                    && corrected > OFFSET_UNSEEN_SNAP
                     && offset.length() > OFFSET_UNSEEN_SNAP
                     && !in_view(now.position + offset.as_vec3())
                     && !in_view(now.position);
-                if offset.length() > OFFSET_SNAP
+                if offset.length() > shaping.snap
                     || unseen
                     || crosses_teleport(points, t_last, step.t_play)
                     || (seen != revision
@@ -1059,7 +1140,7 @@ impl PoseSampler {
             self.path_behind = behind;
         }
         self.last = Some((step.t_play, revision));
-        if let Some(drawn) = self.drawn.filter(|_| self.spring && !snapped) {
+        if let Some(drawn) = self.drawn.filter(|_| shaping.spring && !snapped) {
             // The path itself may run faster than the cap: a playhead dilated or catching up, a
             // start after a gap, a pair whose receive stamps the sender's uplink packed close.
             // What the frame would move past the cap stays behind as an offset, which closes on
@@ -1067,7 +1148,7 @@ impl PoseSampler {
             let step = horizontal(
                 now.position + (self.across.offset + self.height.offset).as_vec3() - drawn,
             );
-            let reach = drawn_cap(points) * dt_real;
+            let reach = drawn_cap(points, &shaping) * dt_real;
             let length = f64::from(step.length());
             if length > reach {
                 self.across.offset -= step.as_dvec3() * (1.0 - reach / length);
@@ -1115,9 +1196,10 @@ impl PoseSampler {
 
     /// Turns `dt` seconds' worth toward the drawn course, `course` being the velocity the avatar
     /// is drawn at across the ground, while a correction is run over: the offset across the ground
-    /// is longer than an extrapolation alone leaves ([`EXTRAPOLATE_REACH_SECS`] of the sender's
-    /// speed, or of [`CLOSING_FLOOR`] for a sender that stands) and closes, at `closing` m/s,
-    /// faster than [`COURSE_SHARE`] of the drawn speed. Otherwise it turns back to `heading`, the
+    /// is longer than an extrapolation alone leaves (the reach, [`EXTRAPOLATE_REACH_SECS`] as
+    /// shipped, of the sender's speed, or of the closing floor for a sender that stands) and
+    /// closes, at `closing` m/s, faster than the course share ([`Shaping::course_share`]) of the
+    /// drawn speed. Otherwise, or with the turn to the course off, it turns back to `heading`, the
     /// path's and its correction's. Either way at [`course_turn_rate`].
     fn turn_to_course(
         &mut self,
@@ -1127,11 +1209,13 @@ impl PoseSampler {
         closing: f64,
         dt: f64,
     ) {
+        let shaping = &self.shaping;
         let speed = f64::from(course.length());
         let offset = self.across.offset.length();
-        let running = speed > f64::from(REST_SPEED)
-            && closing > COURSE_SHARE * speed
-            && offset > catch_up(top_speed_across(points), 1.0) * EXTRAPOLATE_REACH_SECS;
+        let running = shaping.turn_to_course
+            && speed > f64::from(REST_SPEED)
+            && closing > shaping.course_share() * speed
+            && offset > shaping.catch_up(top_speed_across(points), 1.0) * shaping.reach;
         let target = if running {
             wrap_angle_f64(f64::from((-course.x).atan2(-course.z) - heading))
         } else {
@@ -1155,7 +1239,7 @@ impl PoseSampler {
         {
             f64::INFINITY
         } else {
-            closing_cap(points)
+            closing_cap(points, &self.shaping)
         };
         let rate = if path_velocity.length() < REST_SPEED {
             2.0 * OFFSET_RATE
@@ -1287,24 +1371,15 @@ fn grounded_at(points: &[Point], t: f64) -> bool {
     points.get(i).is_some_and(|p| p.grounded) && points.get(i + 1).is_none_or(|p| p.grounded)
 }
 
-/// `share` times the sender's `speed`, m/s, or [`CLOSING_FLOOR`] for a sender that stands.
-fn catch_up(speed: f32, share: f64) -> f64 {
-    if speed < REST_SPEED {
-        CLOSING_FLOOR
-    } else {
-        share * f64::from(speed)
-    }
-}
-
-/// The fastest a correction's offset closes at for a path through `points`, m/s:
-/// [`CLOSING_SHARE`] times the fastest the sender moved over them ([`sender_speed`]), or
-/// [`CLOSING_FLOOR`] when it stood throughout. The buffer keeps a handful of points, so this is a
-/// few lengths.
-fn closing_cap(points: &[Point]) -> f64 {
+/// The fastest a correction's offset closes at for a path through `points`, m/s: the closing
+/// share ([`CLOSING_SHARE`] as shipped) times the fastest the sender moved over them
+/// ([`sender_speed`]), or the closing floor ([`CLOSING_FLOOR`] as shipped) when it stood
+/// throughout. The buffer keeps a handful of points, so this is a few lengths.
+fn closing_cap(points: &[Point], shaping: &Shaping) -> f64 {
     let speed = (0..points.len())
         .map(|i| sender_speed(points, i))
         .fold(0.0f32, f32::max);
-    catch_up(speed, CLOSING_SHARE)
+    shaping.catch_up(speed, shaping.closing_share)
 }
 
 /// The fastest the avatar is drawn across the ground on a path through `points`, m/s: 1.7 times
@@ -1315,8 +1390,8 @@ fn closing_cap(points: &[Point]) -> f64 {
 /// velocity was sent and not carried, a gap's chord is not taken: it reads the server's receive
 /// stamps, which carry the jitter of the sender's uplink, so a queue that fills and drains packs
 /// states 100 ms apart into a few milliseconds and stretches the gaps around them.
-fn drawn_cap(points: &[Point]) -> f64 {
-    catch_up(top_speed_across(points), 1.0 + CLOSING_SHARE)
+fn drawn_cap(points: &[Point], shaping: &Shaping) -> f64 {
+    shaping.catch_up(top_speed_across(points), 1.0 + shaping.closing_share)
 }
 
 /// The fastest the sender moved across the ground over `points` by its packets, m/s, as
@@ -1464,7 +1539,15 @@ mod tests {
     }
 
     fn pose_at(buffer: &SampleBuffer, t: f64, edge: EdgeMode) -> CurvePose {
-        evaluate(buffer.points(), t, edge, YawMode::Smooth, None).unwrap()
+        evaluate(
+            buffer.points(),
+            t,
+            edge,
+            YawMode::Smooth,
+            None,
+            EXTRAPOLATE_REACH_SECS,
+        )
+        .unwrap()
     }
 
     /// Times from `from` to `to` in 1 ms steps.
@@ -2570,9 +2653,16 @@ mod tests {
         });
         let buffer = buffer_of(samples);
         let yaw = |t: f64, mode| {
-            evaluate(buffer.points(), t, EdgeMode::default(), mode, None)
-                .unwrap()
-                .yaw
+            evaluate(
+                buffer.points(),
+                t,
+                EdgeMode::default(),
+                mode,
+                None,
+                EXTRAPOLATE_REACH_SECS,
+            )
+            .unwrap()
+            .yaw
         };
         let worst_error = |mode| {
             millis(0.0, 1.0)
@@ -2811,6 +2901,65 @@ mod tests {
         // the hard reset, 0.82 s on, its spring's tail is under a centimetre.
         let settled = frames.last().unwrap().1;
         assert!(settled.offset.length() < 1e-2, "{}", settled.offset);
+    }
+
+    /// Switching how the path is drawn mid-segment moves the path under the avatar: the frame of
+    /// the switch draws the avatar where the old segments would have, the difference becomes a
+    /// correction, and the avatar settles onto the new segments on the spring.
+    #[test]
+    fn switching_the_segments_mid_path_settles_instead_of_popping() {
+        let arrivals: Vec<Arrival> = walker()
+            .into_iter()
+            .map(|a| Arrival {
+                r: a.sample.server_secs + 0.02,
+                ..a
+            })
+            .collect();
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let mut kept = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut switched = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut pending = arrivals.iter().peekable();
+        let dt = 1.0 / 60.0;
+        let switch_at = 60;
+        for k in 0..=120 {
+            let now = f64::from(k) * dt;
+            while let Some(arrival) = pending.next_if(|a| a.r <= now + 1e-9) {
+                buffer.insert(arrival.sample);
+            }
+            if k == switch_at {
+                switched.tune(Shaping {
+                    edge: EdgeMode::Straight,
+                    ..Shaping::default()
+                });
+            }
+            let step = PlayheadStep {
+                t_play: now - 0.15,
+                rate: 1.0,
+                hard_reset: false,
+            };
+            let (Some(a), Some(b)) = (
+                kept.sample(&buffer, &step, dt, in_view),
+                switched.sample(&buffer, &step, dt, in_view),
+            ) else {
+                continue;
+            };
+            let straight = pose_at(&buffer, step.t_play, EdgeMode::Straight).position;
+            if k == switch_at {
+                // the segments differ here by more than a pop would hide
+                assert!((a.position - straight).length() > 2e-3, "{k}");
+                assert!(
+                    (a.position - b.position).length() < 1e-5,
+                    "the switch moved the avatar {} m at once",
+                    (a.position - b.position).length()
+                );
+                assert!(b.offset.length() > 2e-3, "{}", b.offset);
+            }
+            if k == 120 {
+                // 1 s on the spring has settled it onto the straight segments
+                assert!((b.position - straight).length() < 1e-3, "{}", b.offset);
+                assert_eq!(switched.snaps(), 0);
+            }
+        }
     }
 
     /// A spring holding a correction of `offset` moving at `velocity`.
@@ -3156,7 +3305,7 @@ mod tests {
             let pose = sampler
                 .sample(&buffer, &step(t, false), dt, in_view)
                 .unwrap();
-            if let Some(previous) = previous.filter(|_| t > 0.4 + DESCENT_AFTER_SECS) {
+            if let Some(previous) = previous.filter(|_| t > 0.4 + EXTRAPOLATE_REACH_SECS) {
                 assert!(
                     pose.position.y <= previous.position.y + 1e-5,
                     "{t}: rose from {} to {} m",
@@ -3191,12 +3340,23 @@ mod tests {
             }))
         };
         let gliding = sinking(Some(Vec3::Y * -2.0));
-        assert_eq!(descent(gliding.points(), 0.1), (0.0, 0.0));
-        let (_, speed) = descent(gliding.points(), DESCENT_AFTER_SECS + 1.0);
+        assert_eq!(
+            descent(gliding.points(), 0.1, &Shaping::default()),
+            (0.0, 0.0)
+        );
+        let (_, speed) = descent(
+            gliding.points(),
+            EXTRAPOLATE_REACH_SECS + 1.0,
+            &Shaping::default(),
+        );
         assert!((speed - 2.0).abs() < 1e-3, "{speed}");
         // Sent no velocity at all (the far tier): it comes down at the floor speed.
         let unknown = sinking(None);
-        let (_, speed) = descent(unknown.points(), DESCENT_AFTER_SECS + 1.0);
+        let (_, speed) = descent(
+            unknown.points(),
+            EXTRAPOLATE_REACH_SECS + 1.0,
+            &Shaping::default(),
+        );
         assert!((speed - CLOSING_FLOOR as f32).abs() < 1e-3, "{speed}");
     }
 
@@ -3520,7 +3680,10 @@ mod tests {
         // stream that jumps is no speed of the sender's.
         let speed = 8.0;
         let samples = run_with_jump(speed, 30.0);
-        let cap = closing_cap(buffer_of(samples.iter().take(20).copied()).points());
+        let cap = closing_cap(
+            buffer_of(samples.iter().take(20).copied()).points(),
+            &Shaping::default(),
+        );
         assert!((cap - 5.6).abs() < 1e-6, "{cap}");
         let (frames, sampler, asked) = play_jump(&samples, in_view);
         assert_eq!(sampler.snaps(), 0);
@@ -3620,7 +3783,7 @@ mod tests {
         // offset builds up behind it.
         let speed = 8.0;
         let buffer = carried_at(speed);
-        let cap = drawn_cap(buffer.points());
+        let cap = drawn_cap(buffer.points(), &Shaping::default());
         assert!(cap >= 1.7 * f64::from(speed) - 1e-3, "{cap}");
         let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
         let dt: f64 = 1.0 / 60.0;
@@ -3750,10 +3913,10 @@ mod tests {
         let buffer = buffer_of(run(0, 10, 0.0).chain(run(30, 35, 22.0)));
         let gap = buffer.points().iter().find(|p| p.s > 2.9).unwrap();
         assert!(gap.snap && !gap.continuous, "{gap:?}");
-        let cap = closing_cap(buffer.points());
+        let cap = closing_cap(buffer.points(), &Shaping::default());
         assert!((cap - 0.7 * 15.0).abs() < 1e-3, "{cap}");
         // Without the gap, the sender's own 4 m/s, with no floor raising it.
-        let cap = closing_cap(buffer_of(run(0, 10, 0.0)).points());
+        let cap = closing_cap(buffer_of(run(0, 10, 0.0)).points(), &Shaping::default());
         assert!((cap - 0.7 * 4.0).abs() < 1e-3, "{cap}");
     }
 

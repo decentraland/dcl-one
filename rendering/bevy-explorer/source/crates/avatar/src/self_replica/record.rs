@@ -2,16 +2,19 @@
 //!
 //! - `header`, first: `format` ([`FORMAT`]), `clock` (what `t` counts), `tickMs` (the server
 //!   model's tick), `seed`, `offsetEast` (metres the ghost is drawn east of where it plays; its
-//!   recorded `pos` has it taken off), `delayMode`, `tuning` (how the ghost plays and what reaches
-//!   it, as `/self_replica status` reports it) and `net` (the conditions, as `/net_impair` reports
-//!   them).
+//!   recorded `pos` has it taken off), `delayMode`, `tuning` (what reaches the ghost and where it is
+//!   drawn, as `/self_replica status` reports it), `playback` (how every remote avatar plays, the
+//!   ghost among them, as `/remote_playback show` reports it) and `net` (the conditions, as
+//!   `/net_impair` reports them).
 //! - `frame`, one a rendered frame from the first after the start: `i`, `t` and `dt` (real
 //!   seconds since the start, the one clock of both sides), `player` and `ghost` ([`Side`]; `ghost`
 //!   is null until its first state arrived; its `play` is [`playback_json`]'s), and `io`: what the
 //!   frame sent (`sent` frames, `sentAnims` of them with a scene animation packet) and what reached
 //!   the ghost (`movements`, `teleports` of them flagged as a teleport, `anims`).
 //! - `net`, when `/net_impair` changes the conditions mid-run: `t` and `net`.
-//! - `tuning`, when the debug panel changes how the ghost plays mid-run: `t` and `tuning`.
+//! - `tuning`, when the debug panel changes what reaches the ghost mid-run: `t` and `tuning`.
+//! - `playback`, when `/remote_playback` changes how remote avatars play mid-run: `t` and
+//!   `playback`.
 //! - `teleport`, when the player is moved at once: `t`, `pos` (engine space, where it was moved to)
 //!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
 //! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
@@ -19,7 +22,7 @@
 //!
 //! A part of a run recorded from `record` to `save` ([`Capture`]) is saved as a file of its own in
 //! the same format, on the run's clock: its header is the run's as it stood at the window's start
-//! (the conditions and tuning changed before it folded in) with `window` (`from` and `to`, the
+//! (the conditions, tuning and playback changed before it folded in) with `window` (`from` and `to`, the
 //! seconds it keeps, and the `trimStart` and `trimEnd` cut off its ends); then the lines whose `t`
 //! is in the window; then its footer: `frames` and `dropped` (of the window) and `links` (the run's
 //! so far).
@@ -31,7 +34,7 @@ use common::structs::MoveKind;
 use serde_json::{json, Value};
 
 use crate::foreign_dynamics::{PlaybackProbe, RemoteGait};
-use crate::remote_timeline::{buffer::Point, delay::DelayMode, state::Announced};
+use crate::remote_timeline::{buffer::Point, state::Announced};
 
 use super::{loopback::LoopbackStats, move_kind_name, server::CLOCK_START_MS, MAX_WAITING_LINES};
 
@@ -166,13 +169,6 @@ pub(super) fn side_json(side: &Side) -> Value {
     })
 }
 
-pub(super) fn delay_mode_name(mode: DelayMode) -> &'static str {
-    match mode {
-        DelayMode::Responsive => "responsive",
-        DelayMode::Smooth => "smooth",
-    }
-}
-
 /// The movement a state of the path shows: what it announces, else falling off the ground, else
 /// the gait of its blend; `None` where the far tier sends no blend.
 fn point_kind(point: &Point) -> Option<&'static str> {
@@ -214,7 +210,7 @@ fn yaw_degrees(radians: f32) -> f32 {
 pub(super) fn playback_json(probe: &PlaybackProbe, t_sent: Option<f64>) -> Value {
     let server_zero = CLOCK_START_MS / 1000.0;
     json!({
-        "mode": delay_mode_name(probe.mode),
+        "mode": probe.mode.name(),
         "d": round(probe.target_delay, 4),
         "tPlay": probe.t_play.map(|t| round(t, 4)),
         "tSrc": probe.t_play.map(|t| round(t - server_zero, 4)),
@@ -368,9 +364,10 @@ impl Capture {
             if t < window.0 {
                 // what changed before the window is how it starts
                 match value["type"].as_str() {
-                    Some("tuning") => {
-                        header["delayMode"] = value["tuning"]["delayMode"].clone();
-                        header["tuning"] = value["tuning"].clone();
+                    Some("tuning") => header["tuning"] = value["tuning"].clone(),
+                    Some("playback") => {
+                        header["delayMode"] = value["playback"]["delayMode"].clone();
+                        header["playback"] = value["playback"].clone();
                     }
                     Some("net") => header["net"] = value["net"].clone(),
                     _ => {}
@@ -476,7 +473,7 @@ mod tests {
             clips: Some(vec![clip("Walk", 1.0, 0.3, 1.2)]),
         };
         let probe = PlaybackProbe {
-            mode: DelayMode::Responsive,
+            mode: crate::remote_timeline::delay::DelayMode::Responsive,
             target_delay: 0.145,
             t_play: Some(CLOCK_START_MS / 1000.0 + 2.5),
             rate: Some(1.0),
@@ -523,8 +520,12 @@ mod tests {
     /// starts it as the window starts and a footer that counts its frames
     #[test]
     fn a_saved_part_keeps_its_trimmed_window_from_header_to_footer() {
-        let header =
-            json!({"type": "header", "delayMode": "smooth", "tuning": {"delayMode": "smooth"}});
+        let header = json!({
+            "type": "header",
+            "delayMode": "smooth",
+            "playback": {"delayMode": "smooth"},
+            "tuning": {"shiftLoss": false},
+        });
         let mut capture = Capture::new(10.0, header);
         let frame = |t: f64| json!({"type": "frame", "t": t}).to_string();
         for i in 0..=50 {
@@ -532,9 +533,11 @@ mod tests {
         }
         // changed in the trimmed start: the header takes it
         capture.push(
-            &json!({"type": "tuning", "t": 10.5, "tuning": {"delayMode": "responsive"}})
+            &json!({"type": "playback", "t": 10.5, "playback": {"delayMode": "responsive"}})
                 .to_string(),
         );
+        capture
+            .push(&json!({"type": "tuning", "t": 10.6, "tuning": {"shiftLoss": true}}).to_string());
         // changed inside the window: kept as a line
         capture.push(&json!({"type": "net", "t": 12.0, "net": {"name": "n1"}}).to_string());
         let saved = capture.finish(15.0, Trim::default(), json!({"pulseUp": {}}));
@@ -547,6 +550,8 @@ mod tests {
         let header = &lines[0];
         assert_eq!(header["type"], "header");
         assert_eq!(header["delayMode"], "responsive");
+        assert_eq!(header["playback"]["delayMode"], "responsive");
+        assert_eq!(header["tuning"]["shiftLoss"], true);
         assert_eq!(
             header["window"],
             json!({"from": 11.0, "to": 14.0, "trimStart": 1.0, "trimEnd": 1.0})

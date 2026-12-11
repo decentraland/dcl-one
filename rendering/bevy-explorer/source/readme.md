@@ -420,19 +420,29 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   which does not mean the scene there is ready (`/teleport --wait` waits for that).
   `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
   a scene holds the camera.
+- How remote avatars play: `/remote_playback show` replies the settings every remote avatar plays
+  by as one line of JSON, with `changed` (the keys that differ from the defaults) and `avatars`;
+  `/remote_playback <key> <value>` sets one for every remote avatar from the next frame on, the self
+  replica's ghost among them, and replies as `show`; `/remote_playback reset` restores the defaults,
+  the shipped playback. The keys: `delay-mode responsive|smooth`, `adaptive-delay on|off` (off:
+  `fixed-delay-ms`), `fixed-delay-ms`, `dilation`, `rate-min`, `rate-max`, `catch-up-rate`,
+  `catch-up-after-ms`, `jump-ahead-ms`, `edges shared|old|linear`, `spring`, `extrapolation`,
+  `extrapolation-ms`, `snap-m`, `offscreen-snap`, `closing-share`, `closing-floor` and
+  `turn-to-course`; a value out of its range is refused, changing nothing. The debug panel's
+  "Multiplayer snapshot interpolation" section sets the same keys.
 - What other players see of the player: `/self_replica start [--offset <m>] [--seed <n>]
-  [--delay-mode responsive|smooth] [--out <path>]` shows a ghost of the player, drawn `--offset`
+  [--out <path>]` shows a ghost of the player, drawn `--offset`
   metres east of where it plays (0 by default: on the player). It plays what this client sends
   other players, sent back through a model of the network between two clients (the Pulse
   server's ticks and teleports included) and the receive path of remote avatars, on a clock of
-  its own; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
+  its own, by the settings `/remote_playback` sets; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
   `self_replica start` as the holder. It records the player and the ghost frame by frame on one
   clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
   most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one
   `frame` per rendered frame with each side's position, yaw, velocity, movement state, selected
   clip and clip weights, and the ghost's playback delay, playhead, the time the player sent what
   it plays (`tSent`), rate, hard resets and extrapolation; a `net` line when the conditions
-  change; a `teleport` line when the player is moved at once; a `footer` on stop), or `--out`
+  change; a `playback` line when `/remote_playback` changes the settings; a `teleport` line when the player is moved at once; a `footer` on stop), or `--out`
   writes them to a file instead (native only), which the stop closes. `/self_replica status`
   replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and `/self_replica stop`
   removes the ghost. `/self_replica record` starts recording a part of the run and
@@ -457,8 +467,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   under delay and jitter alone. Without arguments it replies the current conditions. The
   recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
   `local-harness/replication/self-replica.mjs` plays scripted movements under these conditions
-  in both delay modes and tabulates the recordings; its README, "Reproducing the measurements",
-  covers it, the replication rig's table and live sessions by hand.
+  in both delay modes, set with `/remote_playback delay-mode`, and tabulates the recordings; its
+  README, "Reproducing the measurements", covers it, the replication rig's table and live
+  sessions by hand.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC
