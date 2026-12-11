@@ -45,28 +45,30 @@ function pageParams(params: URLSearchParams, page: number): URLSearchParams {
 
 export type ItemsProps = {
   contracts?: string[];
+  itemIds?: string[];
   hideNames?: boolean;
   seo?: { title?: string };
   lockStatus?: FilterStatus;
   paginated?: boolean;
 };
 
-export default function Items({ contracts, hideNames = false, seo, lockStatus, paginated = true }: ItemsProps = {}) {
+export default function Items({ contracts, itemIds, hideNames = false, seo, lockStatus, paginated = true }: ItemsProps = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { rawQuery, q } = itemsQuery(searchParams);
   useSeo({ title: seo?.title ?? (rawQuery ? seoSearchTitle(rawQuery) : SEO_TITLE) });
 
   const flags = useShopFlags();
-  const marketplace = useMarketplace();
-  const marketplaceAccess = useMarketplaceAccess();
+  const marketplace = useMarketplace("mana");
+  // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on.
+  const nameResaleAccess = useMarketplaceAccess("web3");
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
   const setFilters = (patch: Partial<ItemsFilterState>) => patchFilters(paginated ? { ...patch, page: null } : patch);
   const page = paginated ? itemsPageIndex(searchParams) : 0;
   const { subCategory, rarities, priceMin, priceMax, smart } = filterState;
-  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, hideNames, lockStatus, marketplace });
+  const { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, creators, collection, sortOptions, sortOption, key, fetchPage } = itemsGrid(filterState, q, flags.creatorSales, { contracts, itemIds, hideNames, lockStatus, marketplace });
   const emoteFilters = emoteFilterBindings(category, filterState, setFilters);
   useScrollTopOnChange(`${category}:${subCategory ?? ""}:${page}`);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -113,8 +115,8 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   // NAMEs: the resale browse for a visitor with the Marketplace (NAME resale is its), else the claim page; while the
   // access is unread nothing is sent anywhere.
   if (category === "names") {
-    if (marketplaceAccess === "pending") return null;
-    return <Navigate to={marketplaceAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
+    if (nameResaleAccess === "pending") return null;
+    return <Navigate to={nameResaleAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
   }
 
   const pickCategory = (key: string) => setFilters({ category: key, subCategory: null, ...emoteFilters.resetFor(key) });

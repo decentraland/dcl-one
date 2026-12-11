@@ -37,6 +37,15 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   evaluates an expression in the page at the end, or from the start with `PROBE_EARLY=1`;
   `INIT_JS` runs before the page's own scripts (hiding `navigator.gpu` tests the WebGL2
   fallback); `TIMELINE` captures the page at set seconds after it opens.
+  `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
+  (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft, and
+  an optional `category`, `hat` by default),
+  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `rejects`, `sameAs` and
+  `differsFrom` (two results are, or are not, equal: two screenshots are the same bytes),
+  `alphaZero` (a screenshot's corners, bottom row, edges or top fifth are fully transparent) and
+  `alphaSome` (something is drawn there) expectations on their results), saves each screenshot a step
+  returns as `<outPrefix>-step<index>.png`, and exits 0 only when every expectation holds.
+  The `update-replaces` scenario reads the page's debug log, so it runs with `debug=1` (its `query` sets it).
 - `tools/package.py`: lays a build out for publication (below): the page, and every file it loads
   under a content-hashed name; `--max-wasm-gzip` fails it over a size limit.
 - `tools/serve.py`: serves `web/` with `Cache-Control: no-cache` for iteration, or with `--dist <dir>`
@@ -84,7 +93,7 @@ Commands, as JSON objects with an `op`:
 | `outfit` | `bodyShape`, `wearables[]`, `skin`, `hair`, `eyes` (`#rrggbb`), `forceRender[]` (categories no other wearable hides), `hideFace` (no eyes, eyebrows or mouth) | the avatar; the first one spawns it |
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
-| `view` | `item` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over |
+| `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over. `instant` switches at once, keeping the turn, zoom and pan it leaves, and an instant switch back to that view puts them back |
 | `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view) | the orbit camera; unset fields keep their value |
 | `zoomBy` | `radius` (m) | a step in the Babylon preview's metres (its orbit stands 3.5 m off), positive pulls back, within the zoom range |
 | `background` | `color` (`#rrggbb` or null for transparent) | the clear colour |
@@ -95,8 +104,8 @@ Commands, as JSON objects with an `op`:
 | `sound` | `enabled` | emote sound on or off |
 | `light` | `illuminance` (lux), `ambient`, `exposure` (stops), `yaw`, `pitch` (radians, relative to the camera), `shadow` (0..1), `shadowReach` (metres) | the light rig; unset fields keep their value. The toon shading ignores ambient light: `exposure` is what brightens or darkens the avatar |
 | `collectible` | `kind` (`wearable` or `emote`), `urn`, `definition` (an entity definition json, by url), `files` (name to url) | an item not on the catalyst; send it before the outfit or emote naming the urn |
-| `screenshot` | `id`, `width`, `height` (optional) | a PNG: with a size, rendered off screen at exactly that size (up to 4096 a side) by a camera copying the live one, its vertical framing kept and the requested aspect setting the width; without, the canvas as it is. Fails with `requestFailed` while a load is under way |
-| `metrics` | `id` | triangle, material, texture and mesh counts |
+| `screenshot` | `id`, `width`, `height` (optional) | a PNG: with a size, rendered off screen at exactly that size (up to 4096 a side) by a camera following the live one, its vertical framing kept and the requested aspect setting the width, without the floors and the scene boundaries; without, the canvas as it is. Fails with `requestFailed` while a load is under way |
+| `metrics` | `id` | the item view's wearable alone: its triangles, distinct materials and textures, its meshes (`meshes` and `bodies`) and `entities` 1. Fails with `requestFailed` `No requested item is loaded` when there is no such item or its model has not loaded, and `The preview is reloading` from an outfit command until `load` or while a mesh is not in place |
 
 Events reach `onEvent` as JSON strings with a `type`: `load` (the avatar is dressed and
 visible), `error {message}`, `emote {event, urn, time, length, sound}` (`event` is `play`,
@@ -120,6 +129,17 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through
 `/lambdas/profiles/{id}`, so the engine only receives urns.
+
+A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
+address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
+`load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
+from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
+random). This holds for any id the catalyst answers with a 404 or no avatar, except
+`default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Any
+other failed lookup (network error, a 5xx answer) posts `error` too. Builder mode, which takes only
+a body shape from a profile, never posts `error` for it: when the lookup gives no body shape (a
+missing profile, a missing stock profile, a failed lookup, or a shape that is not one of the two),
+it keeps its male body.
 
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,
 `fist-pump`, `head-explode`) or to the poses in `web/emotes/` (`fashion`, `fashion-2..4`,
@@ -172,14 +192,40 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   it (each view shows its own floor); centred and fitted to its height and its widest turn with a 5%
   margin, and turning on both axes (the tilt eases back upright). A switch glides the camera from
   one subject to the other in 0.3 s, eased, as the renderer blends its cameras. The view switcher
-  (`disableSwitcher` hides it) and the view it opens on: `type`, else the one last picked (kept in
-  the page's storage, as the renderer keeps it), else the item. An item with no representation for
-  the avatar's body shape locks the view to it, shown in the body shape it was made for, with the
-  renderer's tooltip. The previewed items' categories are force-rendered on the avatar.
+  (`disableSwitcher` hides it) is the Shop's design rather than the renderer's (Figma's
+  segmented-switch-icon md: on the avatar, then the item alone, 16px in from the top right, a
+  radio group). The view it opens on: `type`, else the one last picked (kept in the page's storage,
+  as the renderer keeps it), else the item; a view picked on the switcher holds for that item while
+  the page's `type` stays the same. A page with neither `mode` nor `type` that offers no switcher
+  (`disableSwitcher`, or controls hidden by `hideControls`, `zoom`, `wheelZoom`,
+  `showThumbnailBoundaries` or a static camera, as the creators' thumbnail editor mounts it) opens
+  on the item instead of the stored view, since its visitor cannot pick one. An item with no
+  representation for the avatar's body shape locks the view to it, shown in the body shape it was
+  made for, with the renderer's tooltip. The previewed items' categories are force-rendered on the
+  avatar.
 
 - its screenshots: `getScreenshot(width, height)` renders the view off screen at exactly that size
-  with the live look and vertical framing, no controls; without a size, the canvas as it is; an
-  invalid size, one over 4096, or a request while loading fails as the renderer's does.
+  with the live look and vertical framing, no controls, and nothing under the subject (no floor
+  shadow or glow, no scene boundaries; the live view keeps them). The background is the live
+  one: with `disableBackground` the subject stands alone on a transparent background, as the
+  renderer's; otherwise the background colour fills it, and in authentication mode the platform
+  is still drawn under the avatar. On a page that names neither `mode` nor `type`, a
+  sized screenshot of a wearable that has an item view captures the item view, whichever view the
+  visitor last picked. When the page shows the avatar, the visitor sees the item view for the few
+  frames of the capture, then the avatar again with its turn, zoom and pan as they were;
+  overlapping screenshots share one switch, and a view change or update during a capture reaches
+  the engine when the last capture ends. Without a size,
+  the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
+  renderer's does.
+- its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the
+  item's hidden body or the stage, and rejects with `No requested item is loaded` when there is
+  none, the text hosts read as "the model is not in yet". From an `update` until its `load` it
+  rejects with `The preview is reloading`, the text hosts ask again on: the page while it applies
+  the update, the module from the outfit command on (`tools/scenarios/metrics.json` checks no
+  item, a hat, the t-shirt read while it loads and after it; `metrics-creators.json`, with the
+  creators pages' options, checks no item and a hat). Only the item view's wearable counts: an emote item, several items, builder
+  mode or a facial feature (eyes, eyebrows, mouth: drawn as masks on the body's head, not as a
+  model of its own) have none.
 
 - its builder mode (the publishing tool, which takes its thumbnails from it): not the profile's outfit, but the
   page's own items and the requested urns (the page's win a category), dressed with the renderer's
