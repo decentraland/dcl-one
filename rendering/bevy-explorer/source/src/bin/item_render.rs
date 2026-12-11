@@ -15,7 +15,8 @@
 //! The base body and the eyes, eyebrows and mouth it always wears come from `--realm`, else
 //! `DCL_PEER_BASE`; one of them is required, so a renderer never falls back to a public catalyst.
 //! The item's own files are read from disk only: each file's folder is registered as a `file://`
-//! root and the item's urn points at them.
+//! root and the item's urn points at them; a uri inside the item that its files do not list is
+//! not fetched.
 //!
 //! A job, one JSON object:
 //!
@@ -701,6 +702,10 @@ fn main() -> AppExit {
         realm.clone(),
         comms::LocalSceneCommsPlugin,
     );
+    // a glTF's uri missing from the item's content map is not fetched as a url or a file of its own
+    app.world()
+        .resource::<ipfs::IpfsResource>()
+        .require_scene_content_map();
     picture::add_avatar_plugins(&mut app);
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         FRAME_SECONDS,
