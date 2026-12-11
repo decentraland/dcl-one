@@ -5,6 +5,7 @@ import * as auth from '@explorer-core/features/auth/sso'
 import { PlacesBrowser } from '../features/places/PlacesBrowser'
 import { clearPlacesCache, type DiscoverPlace } from '@explorer-core/features/places/placesApi'
 import { isEditableTarget } from '../lib/bindingLabels'
+import { renderSettled } from './harness'
 
 const place = (id: string, title: string, extra: Partial<DiscoverPlace> = {}): DiscoverPlace => ({
   id,
@@ -79,8 +80,8 @@ describe('when a Places section tab is chosen', () => {
 describe('when the Places browser shows its category chips', () => {
   beforeEach(servePlaces)
 
-  it('should list them in the product order, with All first, Featured after it and Shop last', () => {
-    render(<PlacesBrowser onPick={vi.fn()} />)
+  it('should list them in the product order, with All first, Featured after it and Shop last', async () => {
+    await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
 
     const chips = within(screen.getByRole('group', { name: 'Categories' })).getAllByRole('button')
 
@@ -368,8 +369,8 @@ describe('places browser', () => {
       vi.stubGlobal('fetch', fetchMock)
     })
 
-    it('should be the search box named Search places, a text field that keeps typed keys from the game', () => {
-      render(<PlacesBrowser onPick={vi.fn()} />)
+    it('should be the search box named Search places, a text field that keeps typed keys from the game', async () => {
+      await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
       const field = screen.getByRole('searchbox', { name: 'Search places' })
       expect(field).toHaveAttribute('placeholder', 'Search')
       expect(isEditableTarget(field)).toBe(true)
@@ -401,8 +402,8 @@ describe('places browser', () => {
       expect(await screen.findByRole('button', { name: /Busy Club/ }, { timeout: 2000 })).toBeInTheDocument()
     })
 
-    it('should leave Enter and Escape of an IME composition to the composition: no early search, no emptied query', () => {
-      render(<PlacesBrowser onPick={vi.fn()} />)
+    it('should leave Enter and Escape of an IME composition to the composition: no early search, no emptied query', async () => {
+      await renderSettled(<PlacesBrowser onPick={vi.fn()} />)
       const field = screen.getByRole('searchbox', { name: 'Search places' })
       fireEvent.change(field, { target: { value: 'plaza' } })
       fireEvent.keyDown(field, { key: 'Enter', code: 'Enter', isComposing: true })
