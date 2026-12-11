@@ -17856,11 +17856,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
-      "sha256": "9eeaac721aedab4c45923890f9d0f64941c192dedf8293e984228239bcd1cb71"
+      "sha256": "6cff3ea0e9d247f50b69f506a93025681cdff3bfbd640ecca0e844e08239e318"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "bf863125994f47fa98ab3abb5101e1798a41074714c764de5890b287cb37db71"
+      "sha256": "61eff787f53ec3eb639028370b2c5ab8bb9eea5f37fdc8e4342ff0a82ee292ab"
     },
     {
       "path": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
