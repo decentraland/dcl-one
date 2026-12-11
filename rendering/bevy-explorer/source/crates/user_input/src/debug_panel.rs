@@ -29,7 +29,6 @@ impl Plugin for InputDebugPanelPlugin {
         app.add_console_command::<CameraState, _>(camera_state)
             .add_console_command::<CameraMode, _>(camera_mode)
             .add_console_command::<MovementState, _>(movement_state)
-            .add_preview_console_command::<CameraSensitivity, _>(camera_sensitivity)
             .add_preview_console_command::<CameraCollisions, _>(camera_collisions)
             .add_preview_debug_inputs(DebugSection {
                 title: "Camera",
@@ -41,7 +40,6 @@ impl Plugin for InputDebugPanelPlugin {
                     ("Blending between levels", "blending"),
                     ("Far clip (m)", "far"),
                     ("Vertical FOV (degrees)", "fov"),
-                    ("Running widening (degrees)", "runFov"),
                     ("Scene override", "override"),
                     ("Collision: desired distance (m)", "desiredDistance"),
                     ("Collision: distance (m)", "collidedDistance"),
@@ -59,16 +57,6 @@ impl Plugin for InputDebugPanelPlugin {
                             ("Third person", "third_person"),
                             ("Drone", "drone"),
                         ]),
-                    },
-                    DebugInput {
-                        label: "Look sensitivity",
-                        field: "sensitivity",
-                        command: "/camera_sensitivity {value}",
-                        kind: DebugInputKind::Number {
-                            min: 0.01,
-                            max: 100.0,
-                            step: 0.01,
-                        },
                     },
                     DebugInput {
                         label: "Camera collisions",
@@ -186,30 +174,6 @@ fn camera_mode(
     );
 }
 
-/// Set look sensitivity for the player's camera in preview.
-#[derive(clap::Parser, ConsoleCommand)]
-#[command(name = "/camera_sensitivity")]
-struct CameraSensitivity {
-    value: f32,
-}
-
-fn camera_sensitivity(
-    mut cmd: ConsoleCommand<CameraSensitivity>,
-    mut camera: Query<&mut PrimaryCamera>,
-) {
-    let Some(Ok(args)) = cmd.take() else { return };
-    if !(0.01..=100.0).contains(&args.value) {
-        cmd.reply_failed("sensitivity must be in 0.01..=100");
-        return;
-    }
-    if let Ok(mut camera) = camera.single_mut() {
-        camera.sensitivity = args.value;
-        cmd.reply_ok(format!("camera sensitivity {}", args.value));
-    } else {
-        cmd.reply_failed("player camera unavailable");
-    }
-}
-
 /// Turn the third-person camera's collisions on or off in preview.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/camera_collisions")]
@@ -255,7 +219,6 @@ fn camera_state(
         .map(|level| zoom.shoulder_offset(level).to_array());
     cmd.reply_ok(
         json!({
-            "sensitivity": camera.sensitivity,
             "level": level_name(camera.level),
             "levelInEffect": zoom.level().map(level_name),
             "shoulder": format!("{:?}", camera.shoulder),
@@ -263,7 +226,6 @@ fn camera_state(
             "blending": zoom.blending(),
             "far": far,
             "fov": fov,
-            "runFov": zoom.run_fov(),
             "override": camera.scene_override.is_some(),
             "collisions": collision.enabled,
             "desiredDistance": state.desired_distance,

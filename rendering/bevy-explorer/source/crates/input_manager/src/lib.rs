@@ -352,17 +352,6 @@ impl InputManager<'_, '_> {
         })
     }
 
-    /// The mouse's part of `get_analog(POINTER_SET, ..)`: this frame's mouse motion after the
-    /// pointer sensitivity, without the stick or keys bound to the pointer.
-    pub fn mouse_motion(&self) -> Vec2 {
-        self.axis_data.raw_mouse
-            * self
-                .map
-                .sensitivities
-                .get(&POINTER_SET.label)
-                .unwrap_or(&1.0)
-    }
-
     /// This frame's edges of `action` for a [`TapOrHold`]: its press and its state read at
     /// `priority`, its release at any.
     pub fn press_edges<T: Into<Action>>(&self, action: T, priority: InputPriority) -> PressEdges {

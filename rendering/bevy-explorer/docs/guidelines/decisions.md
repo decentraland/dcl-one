@@ -864,16 +864,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   better than a late answer. A share of the target frame, not a fixed time, keeps the cap the same
   part of the main thread at any frame rate. See [Interaction](interaction.md#scene-raycasts).
 
-- **Only the mouse turns the player camera at unity-explorer's gains.** Each zoom level turns its
-  yaw and pitch as unity-explorer's axes do: the gain per pointer unit, the acceleration and
-  deceleration times, and the slowdown over the last tenth of the pitch range are its own. The
-  speed is kept per second, so a long frame turns by the motion it carried; that is
-  unity-explorer's turn at a steady frame rate. The gamepad stick and the camera keys keep this
-  engine's speed, `sensitivity / 1000` radians per input unit, through the same easing:
-  unity-explorer's stick turns a tenth of a degree a frame at full tilt, and it has no camera
-  keys. One Pointer sensitivity setting scales both axes, where unity-explorer has a horizontal
+- **The player camera turns at this engine's look speed, through unity-explorer's easing.** Each
+  zoom level eases its yaw and pitch as unity-explorer's axes do: the acceleration and
+  deceleration times and the slowdown over the last tenth of the pitch range are its own, and the
+  speed is kept per second, so a long frame turns by the motion it carried. The mouse, the gamepad
+  stick and the camera keys turn 0.005 radians per input unit after the sensitivity settings.
+  unity-explorer's mouse gain, a tenth of a degree per unit, is not used: what one unit of mouse
+  motion is in each client (raw device counts or accelerated points, physical or logical pixels,
+  the web build's pointer-lock movement) has not been compared, so the same gain may not turn the
+  same. One Pointer sensitivity setting scales both axes, where unity-explorer has a horizontal
   and a vertical slider. The Camera smoothing setting stays: Smoothed is unity-explorer's easing,
   Raw turns at once and Drunk keeps its heavy filter.
+- **The camera's field of view does not widen while running.** unity-explorer adds up to 15
+  degrees in first and third person while the avatar runs.
 - **The zoom levels have no gamepad D-pad or stick binding.** unity-explorer steps the level with
   D-pad up and down and cycles it with the right stick pressed down. Here the D-pad is the scene's
   actions 1 and 3 and the right stick turns the camera, so the bumpers step the level, as they
@@ -1043,8 +1046,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   mode is on and the player camera's depth comes back when it closes.
 - **The photo camera looks through the player camera's settings.** unity-explorer turns it by a
   rotation speed times the frame time, which depends on the frame rate and ignores the sensitivity
-  setting; here the pointer delta goes through the player camera's sensitivity and smoothing
-  settings, `sensitivity / 1000` radians per pointer unit scaled by 0.17, which matches the Unity
+  setting; here the pointer delta goes through the Pointer sensitivity and Camera smoothing
+  settings and turns at the player camera's look speed scaled by 0.17, which matches the Unity
   feel at 60 fps. Smoothed is the light filter here, not the player camera's axis easing.
 - **The photo camera's wheel zoom is per line, and a held zoom button zooms per second.**
   unity-explorer scales the scroll delta by 50 everywhere but macOS, per frame; here a wheel line

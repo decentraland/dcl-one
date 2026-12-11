@@ -118,7 +118,7 @@ fn each_level_has_its_field_of_view_and_pitch_range() {
 
 #[test]
 fn first_person_sits_at_the_focus_and_looks_where_the_player_aims() {
-    let pose = level_pose(FirstPerson, FOCUS, 0.3, -0.2, 0.0, Vec2::ZERO, 0.0);
+    let pose = level_pose(FirstPerson, FOCUS, 0.3, -0.2, 0.0, Vec2::ZERO);
     assert_eq!(pose.position, FOCUS);
     let expected = Quat::from_euler(EulerRot::YXZ, 0.3, -0.2, 0.0);
     assert!(same_rotation(pose.rotation, expected));
@@ -129,7 +129,7 @@ fn an_orbiting_camera_sits_on_its_ring_and_frames_the_focus_at_its_screen_height
     for (level, orbit) in [(ThirdPerson, &THIRD_PERSON), (Drone, &DRONE)] {
         for (ring, value) in [(0, 0.0), (1, 0.5), (2, 1.0)] {
             let pitch = pitch_of_orbit_value(value);
-            let pose = level_pose(level, FOCUS, 0.0, pitch, 0.0, Vec2::ZERO, 0.0);
+            let pose = level_pose(level, FOCUS, 0.0, pitch, 0.0, Vec2::ZERO);
             let from_focus = pose.position - FOCUS;
             assert!(close(from_focus.y, orbit.rings[ring].height, 1e-4));
             assert!(close(from_focus.z, orbit.rings[ring].radius, 1e-4));
@@ -150,7 +150,7 @@ fn an_orbiting_camera_sits_on_its_ring_and_frames_the_focus_at_its_screen_height
 
 #[test]
 fn the_heading_turns_the_orbit_around_the_focus() {
-    let pose = level_pose(ThirdPerson, FOCUS, FRAC_PI_2, 0.0, 0.0, Vec2::ZERO, 0.0);
+    let pose = level_pose(ThirdPerson, FOCUS, FRAC_PI_2, 0.0, 0.0, Vec2::ZERO);
     let from_focus = pose.position - FOCUS;
     // a quarter turn left puts the camera, which was behind on +z, on +x
     assert!(close(from_focus.x, 4.5, 1e-4) && close(from_focus.z, 0.0, 1e-4));
@@ -158,8 +158,8 @@ fn the_heading_turns_the_orbit_around_the_focus() {
 
 #[test]
 fn the_shoulder_offset_shifts_the_camera_and_its_aim_together() {
-    let centred = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO, 0.0);
-    let shifted = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::new(0.6, 0.0), 0.0);
+    let centred = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO);
+    let shifted = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::new(0.6, 0.0));
     assert!(close((shifted.position - centred.position).x, 0.6, 1e-4));
     assert!(same_rotation(shifted.rotation, centred.rotation));
     assert!(close((shifted.look_at.unwrap() - FOCUS).x, 0.6, 1e-4));
@@ -211,7 +211,7 @@ fn the_shoulder_offset_moves_at_four_metres_a_second_while_the_cursor_is_locked(
 #[test]
 fn leaving_first_person_keeps_the_aim() {
     let pitch = -30f32.to_radians();
-    let (yaw, carried) = carry_view(FirstPerson, ThirdPerson, 1.2, pitch, 0.0);
+    let (yaw, carried) = carry_view(FirstPerson, ThirdPerson, 1.2, pitch);
     assert_eq!((yaw, carried), (1.2, pitch));
     // 30 degrees down is a third of the way from the middle ring to the top
     assert!(close(orbit_value(carried), 0.5 + 30.0 / 180.0, 1e-6));
@@ -220,9 +220,9 @@ fn leaving_first_person_keeps_the_aim() {
 #[test]
 fn entering_first_person_keeps_looking_where_the_third_person_camera_looked() {
     for pitch in [-1.0, -0.3, 0.0, 0.4, 1.2] {
-        let third = level_pose(ThirdPerson, FOCUS, 0.7, pitch, 0.0, Vec2::ZERO, 0.0);
-        let (yaw, carried) = carry_view(ThirdPerson, FirstPerson, 0.7, pitch, 0.0);
-        let first = level_pose(FirstPerson, FOCUS, yaw, carried, 0.0, Vec2::ZERO, 0.0);
+        let third = level_pose(ThirdPerson, FOCUS, 0.7, pitch, 0.0, Vec2::ZERO);
+        let (yaw, carried) = carry_view(ThirdPerson, FirstPerson, 0.7, pitch);
+        let first = level_pose(FirstPerson, FOCUS, yaw, carried, 0.0, Vec2::ZERO);
         assert!(same_rotation(first.rotation, third.rotation), "{pitch}");
     }
 }
@@ -231,7 +231,7 @@ fn entering_first_person_keeps_looking_where_the_third_person_camera_looked() {
 fn changing_orbit_keeps_the_cameras_direction_from_the_focus() {
     for (from, to) in [(ThirdPerson, Drone), (Drone, ThirdPerson)] {
         for pitch in [-1.2f32, -0.5, 0.0, 0.5, 1.2] {
-            let (yaw, carried) = carry_view(from, to, 0.4, pitch, 0.0);
+            let (yaw, carried) = carry_view(from, to, 0.4, pitch);
             assert_eq!(yaw, 0.4);
             let before = orbit_point(orbit(from).unwrap(), orbit_value(pitch));
             let after = orbit_point(orbit(to).unwrap(), orbit_value(carried));
@@ -268,7 +268,7 @@ fn a_level_change_blends_for_half_a_second_and_lands_on_the_new_level() {
     run(&mut zoom, BLEND_SECS / 2.0 + FRAME);
     assert!(!zoom.blending());
     let end = zoom.pose(FOCUS, yaw, pitch, 0.0).unwrap();
-    let drone = level_pose(Drone, FOCUS, yaw, pitch, 0.0, Vec2::ZERO, 0.0);
+    let drone = level_pose(Drone, FOCUS, yaw, pitch, 0.0, Vec2::ZERO);
     assert!(end.position.distance(drone.position) < 1e-5);
     assert!(close(end.fov.to_degrees(), 70.0, 1e-4));
 }
@@ -294,8 +294,8 @@ fn the_blend_eases_in_and_out() {
 
 #[test]
 fn blending_between_orbits_swings_around_the_focus_and_keeps_it_framed() {
-    let a = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO, 0.0);
-    let b = level_pose(ThirdPerson, FOCUS, PI, 0.0, 0.0, Vec2::ZERO, 0.0);
+    let a = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO);
+    let b = level_pose(ThirdPerson, FOCUS, PI, 0.0, 0.0, Vec2::ZERO);
     let half = blend_poses(&a, &b, 0.5);
     // halfway round, not through the player
     assert!(close(
@@ -312,8 +312,8 @@ fn blending_between_orbits_swings_around_the_focus_and_keeps_it_framed() {
 
 #[test]
 fn blending_with_first_person_goes_straight() {
-    let first = level_pose(FirstPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO, 0.0);
-    let third = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO, 0.0);
+    let first = level_pose(FirstPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO);
+    let third = level_pose(ThirdPerson, FOCUS, 0.0, 0.0, 0.0, Vec2::ZERO);
     let half = blend_poses(&first, &third, 0.5);
     assert!(half
         .position
@@ -373,7 +373,7 @@ fn a_scene_camera_taking_or_returning_the_view_does_not_blend() {
 
 #[test]
 fn rotation_to_target_and_back_recovers_the_camera() {
-    let pose = level_pose(ThirdPerson, FOCUS, 0.9, -0.6, 0.0, Vec2::new(0.6, 0.1), 0.0);
+    let pose = level_pose(ThirdPerson, FOCUS, 0.9, -0.6, 0.0, Vec2::new(0.6, 0.1));
     let look = pose.look_at.unwrap();
     let facing = Transform::IDENTITY
         .looking_to(look - pose.position, Vec3::Y)
@@ -416,15 +416,7 @@ fn steps_that_keep_interrupting_the_blend_stay_continuous_and_then_land() {
     run(&mut zoom, BLEND_SECS + FRAME);
     assert!(!zoom.blending());
     let end = zoom.pose(FOCUS, yaw, pitch, 0.0).unwrap();
-    let settled = level_pose(
-        level,
-        FOCUS,
-        yaw,
-        pitch,
-        0.0,
-        zoom.shoulder_offset(level),
-        0.0,
-    );
+    let settled = level_pose(level, FOCUS, yaw, pitch, 0.0, zoom.shoulder_offset(level));
     assert!(end.position.distance(settled.position) < 1e-5);
 }
 
@@ -480,47 +472,6 @@ fn steps_with_no_frame_between_them_keep_the_camera_finite() {
     assert!(!zoom.blending());
     let pose = zoom.pose(FOCUS, yaw, pitch, 0.0).unwrap();
     assert!(pose.position.is_finite() && pose.rotation.is_finite() && pose.fov.is_finite());
-}
-
-/// Running at full speed widens first and third person by 15 degrees, at 15 degrees a second,
-/// and stopping narrows them at 20 a second; the drone keeps its own view.
-#[test]
-fn running_widens_the_first_and_third_person_views() {
-    let mut zoom = settled(ThirdPerson);
-    zoom.update_run_fov(0.5, true, 10.0);
-    assert!(close(zoom.run_fov(), 7.5, 1e-5));
-    zoom.update_run_fov(2.0, true, 10.0);
-    assert!(close(zoom.run_fov(), 15.0, 1e-5));
-    let pose = zoom.pose(FOCUS, 0.0, 0.0, 0.0).unwrap();
-    assert!(close(pose.fov, 75f32.to_radians(), 1e-5));
-
-    // half the speed asks for half the widening, reached at the widening rate
-    zoom.update_run_fov(0.1, true, 5.0);
-    assert!(close(zoom.run_fov(), 13.5, 1e-5));
-    zoom.update_run_fov(0.1, false, 5.0);
-    assert!(close(zoom.run_fov(), 11.5, 1e-5));
-
-    let mut first = settled(FirstPerson);
-    first.update_run_fov(1.0, true, 20.0);
-    let pose = first.pose(FOCUS, 0.0, 0.0, 0.0).unwrap();
-    assert!(close(pose.fov, 75f32.to_radians(), 1e-5));
-
-    let mut drone = settled(Drone);
-    drone.update_run_fov(1.0, true, 10.0);
-    let pose = drone.pose(FOCUS, 0.0, 0.0, 0.0).unwrap();
-    assert!(close(pose.fov, 70f32.to_radians(), 1e-5));
-}
-
-/// A wider view keeps the focus at its height on screen.
-#[test]
-fn a_widened_view_keeps_the_focus_framed() {
-    for pitch in [-0.6, 0.0, 0.5] {
-        let pose = level_pose(ThirdPerson, FOCUS, 0.0, pitch, 0.0, Vec2::ZERO, 15.0);
-        let to_focus = pose.rotation.inverse() * (FOCUS - pose.position);
-        let screen_y = 0.5 - 0.5 * (to_focus.y / -to_focus.z) / (pose.fov / 2.0).tan();
-        let expected = across_rings(THIRD_PERSON.screen_y, orbit_value(pitch));
-        assert!(close(screen_y, expected, 1e-4), "{pitch}: {screen_y}");
-    }
 }
 
 /// Between first person and the drone, which only a scene's camera mode switches, each level

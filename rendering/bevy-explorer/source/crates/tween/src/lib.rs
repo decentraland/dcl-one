@@ -608,9 +608,9 @@ fn add_system_tween(app: &mut App) {
     );
 }
 
-/// The share of a system tween done at `t` of its time: it starts and ends at rest, on the curve
-/// the player camera blends between its zoom levels by.
-fn ease_in_out(t: f32) -> f32 {
+/// The share of a system tween done at `t` of its time: it starts and ends at rest. The player
+/// camera blends between its zoom levels on the same curve.
+pub fn ease_in_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

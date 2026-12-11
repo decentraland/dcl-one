@@ -1,6 +1,6 @@
 //! What the file name of a clip that a scene plays says about the avatar's motion.
 
-use crate::structs::{MoveKind, SceneDrivenAnim};
+use crate::structs::MoveKind;
 
 /// The file name of a clip without folder and extension.
 fn clip_stem(src: &str) -> &str {
@@ -78,24 +78,6 @@ impl ClipMotion {
         } else {
             Self::None
         }
-    }
-
-    /// What the primary player's animation shows: the clip of the scene that drives it, else
-    /// their move kind.
-    pub fn of_player(anim: Option<&SceneDrivenAnim>, kind: MoveKind) -> Self {
-        match anim.and_then(|anim| anim.active.as_ref()) {
-            Some(anim) if anim.movement_scene => Self::of_clip(&anim.src),
-            Some(anim) => Self::of_other_scene_clip(&anim.src),
-            None => Self::of_move_kind(kind),
-        }
-    }
-
-    /// Whether the glider is out: opening, open or closing.
-    pub fn glider_out(self) -> bool {
-        matches!(
-            self,
-            Self::GlideOpening | Self::Gliding | Self::GlideClosing
-        )
     }
 
     pub fn of_move_kind(kind: MoveKind) -> Self {

@@ -520,6 +520,10 @@ pub enum CameraShoulder {
     Left,
 }
 
+/// Radians the player camera turns per pointer unit after the pointer sensitivity setting, and
+/// per unit of camera stick or key input.
+pub const LOOK_RADIANS_PER_UNIT: f32 = 0.005;
+
 // main camera entity
 #[derive(Component)]
 pub struct PrimaryCamera {
@@ -527,7 +531,6 @@ pub struct PrimaryCamera {
     /// The player's own zoom level; a scene's override wins while it is set.
     pub level: CameraZoomLevel,
     pub shoulder: CameraShoulder,
-    pub sensitivity: f32,
     // impl details (todo: move to separate private struct)
     pub initialized: bool,
     pub yaw: f32,
@@ -625,7 +628,6 @@ impl CameraOverride {
 impl Default for PrimaryCamera {
     fn default() -> Self {
         Self {
-            sensitivity: 5.0,
             initialized: Default::default(),
             yaw: Default::default(),
             pitch: Default::default(),
