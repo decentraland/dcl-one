@@ -13,11 +13,13 @@ export enum CommsMessage {
 
 // The engine's MAX_BINARY_MESSAGE_BYTES, type byte included: a 13 KiB receive buffer less a
 // length byte and a 42-byte sender address
+// Keep in sync with MAX_BINARY_MESSAGE_BYTES in rendering/bevy-explorer/source/crates/dcl_types/src/lib.rs
 export const MAX_BINARY_MESSAGE_BYTES = 13 * 1024 - 1 - 42
 
 /**
  * Binary sends passed to the engine in one tick. The engine allows 512 per tick, shared with
- * string sends and topic publishes, which must stay within the other 64; sends past 512 are lost.
+ * string sends and topic publishes, which must stay within the other 64. Past 512, older engines
+ * fail the call and lose the rest of the tick's sends; newer ones drop and count each extra send.
  */
 export const MAX_BINARY_SENDS_PER_TICK = 448
 
@@ -64,7 +66,7 @@ export function BinaryMessageBus<T extends CommsMessage>(
       mapping.set(message, callback)
     },
     emit: <K extends T>(message: K, value: Uint8Array, toPeerAddress?: string[]) => {
-      // The engine would not deliver it, and older engines also drop the rest of its batch.
+      // The engine would not deliver it: older engines also fail the rest of its batch, newer ones drop and count only it.
       if (value.byteLength + 1 > MAX_BINARY_MESSAGE_BYTES) {
         console.error(
           `Comms message type ${message} is ${value.byteLength + 1} bytes, over the ${MAX_BINARY_MESSAGE_BYTES}-byte limit; dropped`
