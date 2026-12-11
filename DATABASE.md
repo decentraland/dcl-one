@@ -13803,7 +13803,12 @@ A cursor move or the passage of time writes no row. An update of
 `land_authz.token_right` that leaves `token_address`, `token_id`, `owner` and
 `updated_block` as they were captures nothing, since the rows read no other
 column of it, so a backfill of another column never overflows. Its trigger
-still fires on each row.
+still fires on each row. An update of `land_authz.authz_event` that leaves
+`token_address`, `token_id`, `kind`, `block_number`, `log_index` and
+`block_time` as they were captures nothing either, since the rows read no
+other column of it: the land-authz transfer-parties repair, which sets only
+`from_address` and `tx_hash`, never overflows, while a block-time repair
+still captures the transfer's token.
 
 **Bounds of a commit phase.** A source transaction that touches a whole
 network (a trade verdict rewind and its refold, a full NFT fold) would
@@ -13822,7 +13827,9 @@ with its capture rows. Build and recompute pages, prune batches and
 missing-set batches set `shop.account_listing_bounded` and never overflow:
 each is bounded by construction. The land-authz rights' time fill changes
 no column the listing reads, and its batches of 1,000 rights would stay
-under the bound even if each captured.
+under the bound even if each captured. The land-authz transfer-parties
+repair changes no column of `land_authz.authz_event` the listing reads
+either, so a window of it captures nothing at any size.
 
 While any network has `dirty > clean`, every default Account page, and the
 page of every seller, reads the exact page (reason `network_recompute`). The

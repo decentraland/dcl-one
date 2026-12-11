@@ -3038,3 +3038,322 @@ async fn the_token_right_guard_step_brings_a_migrated_database_to_the_bootstrap(
     assert_eq!(definition().await, fresh);
     db.drop().await;
 }
+
+/// Transfers of RIGHTS tokens 1..=5,000 in land_authz.authz_event at blocks
+/// 101..=5,100, indexed without their sender and transaction (as rows indexed
+/// before step 0073 are), and an approval of token 1 at block 99, written
+/// before the build turns capture on; the rows are built and served.
+async fn seed_transfers_and_serve(pool: &PgPool) -> i64 {
+    seed(pool).await;
+    exec(
+        pool,
+        &format!(
+            "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             SELECT 100 + g, 0, 1700000000 + g, '{RIGHTS}', 'transfer', g, '{OTHER}' FROM generate_series(1, 5000) g;
+             INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+             VALUES (99, 0, 1700000000, '{RIGHTS}', 'approval', 1, '{OTHER}')"
+        ),
+    )
+    .await;
+    let epoch = build(pool).await.unwrap();
+    activate(pool, epoch).await.unwrap();
+    epoch
+}
+
+/// An update of land_authz.authz_event that leaves the six columns the rows
+/// read (token_address, token_id, kind, block_number, log_index, block_time)
+/// as they were captures nothing: one of any other column, alone; the
+/// transfer-parties repair's sender and transaction together; the six set to
+/// their own values; on a transfer and on an approval. The repair of every
+/// transfer in one transaction, past the capture bound, leaves both networks
+/// clean and the rows served.
+#[tokio::test]
+async fn an_authz_event_update_that_keeps_the_read_columns_captures_nothing() {
+    let Some(db) = OwnDb::create("account_authz_event_guard").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let epoch = seed_transfers_and_serve(pool).await;
+    let row = |set: &str, block: u32| {
+        format!(
+            "UPDATE land_authz.authz_event SET {set} WHERE block_number = {block} AND log_index = 0"
+        )
+    };
+    for set in [
+        format!("from_address = '{SELLER}'"),
+        "tx_hash = '0x01'".to_owned(),
+        format!("from_address = '{SELLER}', tx_hash = '0x01'"),
+        format!("account = '{SELLER}'"),
+        "operator = '0x00000000000000000000000000000000000000c3'".to_owned(),
+        "approved = true".to_owned(),
+        "token_address = token_address, token_id = token_id, kind = kind, block_number = block_number, \
+         log_index = log_index, block_time = block_time"
+            .to_owned(),
+    ] {
+        for block in [101, 99] {
+            assert_eq!(
+                token_right_captures(pool, &row(&set, block)).await,
+                [],
+                "{set} on {block}"
+            );
+        }
+    }
+    // The transfer-parties repair of all 5,000 transfers in one transaction,
+    // as `repair_transfer_parties` writes them: two captures each would be
+    // past the bound.
+    exec(
+        pool,
+        "UPDATE land_authz.authz_event e SET from_address = '0x0000000000000000000000000000000000000000',
+             tx_hash = '0x' || lpad(to_hex(e.block_number), 64, '0')
+         WHERE e.kind = 'transfer' AND (e.from_address IS NULL OR e.tx_hash IS NULL)",
+    )
+    .await;
+    assert_eq!(networks(pool).await, net_state((0, 0), (0, 0)));
+    let overflows: i64 = sqlx::query_scalar(
+        "SELECT sum(overflow_captures)::bigint FROM shop.account_listing_network",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(overflows, 0);
+    let mut conn = pool.acquire().await.unwrap();
+    assert!(matches!(mode(&mut conn, Utc::now()).await.unwrap(), Mode::Serving(e) if e == epoch));
+    drop(conn);
+    db.drop().await;
+}
+
+/// Each of the six columns the rows read, set to a new value, still captures
+/// as before: the block time (the block-time repair), the position and the
+/// token capture the transfer's key twice (old and new), a kind change only
+/// the side that is a transfer, a new key both keys; an insert and a delete
+/// of a transfer capture its key.
+#[tokio::test]
+async fn each_read_column_of_an_authz_event_still_captures() {
+    let Some(db) = OwnDb::create("account_authz_event_reads").await else {
+        return;
+    };
+    let pool = &db.pool;
+    seed_transfers_and_serve(pool).await;
+    let key = |contract: &str, token: u32| format!("ethereum:{contract}:{token}");
+    let token = |key: &str| ("token".to_owned(), key.to_owned(), None::<String>);
+    let row = |set: &str, block: u32| {
+        format!(
+            "UPDATE land_authz.authz_event SET {set} WHERE block_number = {block} AND log_index = 0"
+        )
+    };
+    let elsewhere = "0x00000000000000000000000000000000000001a2";
+    let (k1, k2) = (key(RIGHTS, 1), key(RIGHTS, 2));
+    for (sql, want) in [
+        (row("block_time = block_time + 1", 101), vec![token(&k1), token(&k1)]),
+        (row("block_number = 90000", 101), vec![token(&k1), token(&k1)]),
+        (row("log_index = 7", 101), vec![token(&k1), token(&k1)]),
+        (row("kind = 'approval'", 101), vec![token(&k1)]),
+        (row("kind = 'transfer'", 99), vec![token(&k1)]),
+        (row("token_id = 9999", 101), vec![token(&k1), token(&key(RIGHTS, 9999))]),
+        (
+            row(&format!("token_address = '{elsewhere}'"), 101),
+            vec![token(&k1), token(&key(elsewhere, 1))],
+        ),
+        (
+            format!(
+                "INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account)
+                 VALUES (90000, 0, 1800000000, '{RIGHTS}', 'transfer', 9999, '{SELLER}')"
+            ),
+            vec![token(&key(RIGHTS, 9999))],
+        ),
+        (
+            "DELETE FROM land_authz.authz_event WHERE block_number = 102 AND log_index = 0".to_owned(),
+            vec![token(&k2)],
+        ),
+    ] {
+        let mut want = want;
+        want.sort();
+        assert_eq!(token_right_captures(pool, &sql).await, want, "{sql}");
+    }
+    db.drop().await;
+}
+
+/// The authz_event guard's columns are the columns of land_authz.authz_event
+/// the rows read: the schema names the table only in its two install rows
+/// (the capture and the truncate guard) and in the subqueries of
+/// `account_listing_identities`, and the `e.` columns those subqueries read
+/// are exactly the six the guard compares. The capture function reads no
+/// other column of the row either.
+#[test]
+fn the_authz_event_guard_compares_every_column_the_rows_read() {
+    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
+    let function = |name: &str| {
+        let start = SCHEMA
+            .find(&format!("CREATE FUNCTION {name}("))
+            .unwrap_or_else(|| panic!("the schema creates {name}"));
+        let len = SCHEMA[start..].find("\n$$;").expect("the function ends");
+        (start, &SCHEMA[start..start + len])
+    };
+    let (at, identities) = function("shop.account_listing_identities");
+    let table = "land_authz.authz_event";
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let columns = |text: &str, prefix: &str| -> std::collections::BTreeSet<String> {
+        text.match_indices(prefix)
+            .filter(|(i, _)| !text[..*i].ends_with(word))
+            .map(|(i, _)| {
+                let rest = &text[i + prefix.len()..];
+                rest[..rest.find(|c: char| !word(c)).unwrap_or(rest.len())].to_owned()
+            })
+            .collect()
+    };
+    let (mut rows, mut triggers) = (0, 0);
+    let mut read = std::collections::BTreeSet::new();
+    let mut subqueries = 0;
+    for (i, _) in SCHEMA.match_indices(table) {
+        let after = &SCHEMA[i + table.len()..];
+        if SCHEMA[..i].ends_with("('") && after.starts_with("', '") {
+            rows += 1;
+        } else if SCHEMA[..i].ends_with(" ON ") && after.starts_with(" FOR EACH ") {
+            triggers += 1;
+        } else if (at..at + identities.len()).contains(&i)
+            && after
+                .strip_prefix(" e")
+                .is_some_and(|rest| !rest.starts_with(word))
+        {
+            // The subquery around this read, as `e`: from its `(SELECT` to
+            // the parenthesis that closes it.
+            let start = SCHEMA[..i].rfind("(SELECT").expect("a subquery");
+            let mut depth = 0;
+            let end = SCHEMA[start..]
+                .char_indices()
+                .find_map(|(j, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    (depth == 0).then_some(start + j)
+                })
+                .expect("the subquery closes");
+            let subquery = &SCHEMA[start..end];
+            assert!(
+                !subquery.contains("e.*"),
+                "an `e.*` read takes every column"
+            );
+            read.extend(columns(subquery, "e."));
+            subqueries += 1;
+        } else {
+            panic!(
+                "{table} named outside its install rows and account_listing_identities' `e`: {}",
+                &SCHEMA[i.saturating_sub(80)..i + table.len()]
+            );
+        }
+    }
+    assert_eq!(
+        (rows, triggers, subqueries),
+        (2, 2, 3),
+        "a new reference to {table}: check the columns the guard compares"
+    );
+    let (_, capture) = function("shop.account_listing_capture_authz_event");
+    let compared = capture
+        .split_once("IF (NEW.")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(list, _)| format!("NEW.{list}"))
+        .expect("the guard compares NEW's columns");
+    let guard: std::collections::BTreeSet<String> = compared
+        .split(", ")
+        .map(|c| c.trim_start_matches("NEW.").to_owned())
+        .collect();
+    assert_eq!(read, guard);
+    assert!(
+        guard.contains("block_time"),
+        "the block-time repair is a change"
+    );
+    assert!(
+        capture.contains(&format!(
+            "IS NOT DISTINCT FROM ({})",
+            compared.replace("NEW.", "OLD.")
+        )),
+        "the guard compares OLD's same columns, NULL as a value"
+    );
+    let own: std::collections::BTreeSet<String> = columns(capture, "OLD.")
+        .union(&columns(capture, "NEW."))
+        .cloned()
+        .collect();
+    assert!(
+        own.is_subset(&guard),
+        "the capture reads {own:?}, the guard compares {guard:?}"
+    );
+}
+
+/// The step that puts the guard on the authz_event capture function.
+macro_rules! authz_event_guard_step {
+    () => {
+        "0136_shop_account_listing_authz_event_guard"
+    };
+}
+
+/// The authz_event guard's step replaces the capture function with exactly
+/// the definition a fresh database is bootstrapped with: its language,
+/// volatility, security, settings and body.
+#[test]
+fn the_authz_event_guard_step_carries_the_bootstrap_definition() {
+    const SCHEMA: &str = include_str!("../../../../../schemas/35_shop_account_listing.sql");
+    const STEP: &str = include_str!(concat!(
+        "../../../../../schemas/migrations/",
+        authz_event_guard_step!(),
+        ".sql"
+    ));
+    let head = "CREATE FUNCTION shop.account_listing_capture_authz_event()";
+    let start = SCHEMA.find(head).expect("the bootstrap creates it");
+    let len = SCHEMA[start..].find("\n$$;").expect("it ends") + "\n$$;".len();
+    let definition = &SCHEMA[start + "CREATE FUNCTION ".len()..start + len];
+    assert!(
+        STEP.contains(&format!("CREATE OR REPLACE FUNCTION {definition}\n")),
+        "{} must replace the function with the bootstrap's definition exactly:\n\n{definition}\n",
+        authz_event_guard_step!()
+    );
+    assert_eq!(STEP.matches("CREATE OR REPLACE FUNCTION").count(), 1);
+    assert!(
+        !STEP.contains("CREATE FUNCTION "),
+        "{} creates nothing",
+        authz_event_guard_step!()
+    );
+}
+
+/// A database migrated from the authz_event capture function without its
+/// guard, the guard's step unrecorded, ends with the definition a fresh one
+/// has, as PostgreSQL prints it whole (language, volatility, security,
+/// settings and body).
+#[tokio::test]
+async fn the_authz_event_guard_step_brings_a_migrated_database_to_the_bootstrap() {
+    let Some(db) = OwnDb::create("account_authz_event_step").await else {
+        return;
+    };
+    let pool = &db.pool;
+    let definition = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT pg_get_functiondef('shop.account_listing_capture_authz_event()'::regprocedure)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let fresh = definition().await;
+    let guard = fresh
+        .find("    -- The rows read only")
+        .expect("the guard's comment");
+    let after = fresh
+        .find("    IF shop.account_listing_overflowed('ethereum')")
+        .expect("the body after the guard");
+    let older = format!("{}{}", &fresh[..guard], &fresh[after..]);
+    exec(pool, &older).await;
+    sqlx::query("DELETE FROM meta.schema_steps WHERE step = $1")
+        .bind(authz_event_guard_step!())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_ne!(definition().await, fresh);
+    let done =
+        crate::db::schema_migrate::migrate(pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+    assert_eq!(done.steps, [authz_event_guard_step!()]);
+    assert_eq!(definition().await, fresh);
+    db.drop().await;
+}
