@@ -42,7 +42,7 @@ fn placed(
 }
 
 fn wallets(members: &[crate::protocol::bus::statistics::Member]) -> Vec<&str> {
-    let mut wallets: Vec<&str> = members.iter().map(|m| m.wallet.as_str()).collect();
+    let mut wallets: Vec<&str> = members.iter().map(|m| &*m.wallet).collect();
     wallets.sort_unstable();
     wallets
 }
@@ -61,7 +61,7 @@ fn a_member_is_the_lower_cased_wallet_with_its_realm_position_and_parcel() {
     let members = srv.member_records(1_234);
     assert_eq!(members.len(), 1);
     let member = &members[0];
-    assert_eq!(member.wallet, A, "lower-cased");
+    assert_eq!(&*member.wallet, A, "lower-cased");
     assert_eq!(member.realm.as_deref(), Some("genesis"));
     assert_eq!(member.position, [50.5, 0.0, -60.25]);
     assert_eq!(member.parcel, Some((3, -4)));

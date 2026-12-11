@@ -513,8 +513,8 @@ async fn statistics_topology_is_retained_even_above_the_old_single_frame_cap() {
 
 fn member(number: usize, realm: Option<&str>) -> crate::protocol::bus::statistics::Member {
     crate::protocol::bus::statistics::Member {
-        wallet: format!("0x{number:040x}"),
-        realm: realm.map(str::to_owned),
+        wallet: format!("0x{number:040x}").into(),
+        realm: realm.map(Into::into),
         position: [1.0, 0.0, 2.0],
         parcel: Some((0, 0)),
         updated_ms: 7,
@@ -539,7 +539,7 @@ async fn a_statistics_only_feed_carries_the_members_and_each_start_is_a_new_prod
     assert_eq!(
         view.members
             .iter()
-            .map(|m| (m.wallet.as_str(), m.realm.as_deref()))
+            .map(|m| (&*m.wallet, m.realm.as_deref()))
             .collect::<Vec<_>>(),
         [
             ("0x0000000000000000000000000000000000000001", Some("realm")),

@@ -299,7 +299,7 @@ fn wallet(i: u32) -> String {
 }
 fn member(i: u32) -> Member {
     Member {
-        wallet: wallet(i),
+        wallet: wallet(i).into(),
         realm: Some("main".into()),
         position: [-0.01 + f64::from(i), 1.25, 16.5],
         parcel: Some((i32::try_from(i).unwrap() - 150, 3)),
@@ -398,6 +398,31 @@ fn a_snapshot_from_a_producer_without_members_decodes_with_none() {
     assert_eq!(state, Snapshot::default());
 }
 
+/// Sanitize a copy and return what is left of its members and how many were dropped.
+fn sanitized(update: &Update) -> (Update, usize) {
+    let mut copy = update.clone();
+    let dropped = copy.sanitize();
+    (copy, dropped)
+}
+fn kept_upserts(update: &Update) -> Vec<Member> {
+    match update {
+        Update::Change {
+            change: Change::Members { upserts, .. },
+            ..
+        } => upserts.clone(),
+        _ => panic!("not a member change"),
+    }
+}
+fn kept_removes(update: &Update) -> Vec<String> {
+    match update {
+        Update::Change {
+            change: Change::Members { removes, .. },
+            ..
+        } => removes.clone(),
+        _ => panic!("not a member change"),
+    }
+}
+
 #[test]
 fn wallets_must_be_canonical_lower_case() {
     let good = member(1);
@@ -417,48 +442,82 @@ fn wallets_must_be_canonical_lower_case() {
         "",
     ] {
         assert!(!bad(wallet).valid(), "{wallet}");
-        assert!(
-            !snapshot_update(Snapshot {
-                members: vec![bad(wallet)],
-                ..Default::default()
-            })
-            .valid()
-        );
-        assert!(!members_change(vec![bad(wallet)], vec![]).valid());
-        assert!(!members_change(vec![], vec![wallet.into()]).valid());
+        let mut state = with_members(2);
+        state.members.push(bad(wallet));
+        let (Update::Snapshot { state: kept, .. }, dropped) = sanitized(&snapshot_update(state))
+        else {
+            panic!()
+        };
+        assert_eq!((kept.members, dropped), (members(2), 1), "{wallet}");
+        let (change, dropped) = sanitized(&members_change(
+            vec![member(5), bad(wallet)],
+            vec![wallet.into(), self::wallet(6)],
+        ));
+        assert_eq!(dropped, 2, "{wallet}");
+        assert_eq!(kept_upserts(&change), vec![member(5)]);
+        assert_eq!(kept_removes(&change), vec![self::wallet(6)]);
     }
 }
 
 #[test]
-fn duplicate_wallets_and_upsert_with_remove_are_refused() {
+fn duplicate_wallets_keep_the_first_and_an_upsert_overrides_its_removal() {
     let mut twice = members(2);
     twice[1].wallet = twice[0].wallet.clone();
-    assert!(
-        !snapshot_update(Snapshot {
-            members: twice.clone(),
-            ..Default::default()
-        })
-        .valid()
-    );
-    assert!(!members_change(twice, vec![]).valid());
-    assert!(!members_change(vec![], vec![wallet(1), wallet(1)]).valid());
-    assert!(!members_change(vec![member(1)], vec![wallet(1)]).valid());
-    assert!(members_change(vec![member(1)], vec![wallet(2)]).valid());
-    assert!(members_change(vec![], vec![]).valid());
+    let (Update::Snapshot { state: kept, .. }, dropped) = sanitized(&snapshot_update(Snapshot {
+        members: twice.clone(),
+        ..Default::default()
+    })) else {
+        panic!()
+    };
+    assert_eq!((kept.members, dropped), (vec![twice[0].clone()], 1));
+    let (change, dropped) = sanitized(&members_change(twice, vec![wallet(7), wallet(7)]));
+    assert_eq!(dropped, 2);
+    assert_eq!(kept_upserts(&change).len(), 1);
+    assert_eq!(kept_removes(&change), vec![wallet(7)]);
+    let (change, dropped) = sanitized(&members_change(vec![member(1)], vec![wallet(1), wallet(2)]));
+    assert_eq!(dropped, 1);
+    assert_eq!(kept_upserts(&change), vec![member(1)]);
+    assert_eq!(kept_removes(&change), vec![wallet(2)]);
+    assert_eq!(sanitized(&members_change(vec![], vec![])).1, 0);
 }
 
 #[test]
-fn realms_must_be_non_empty_and_within_the_handshake_limit() {
-    use crate::pulse::hardening::DEFAULT_MAX_REALM_LENGTH;
-    let with_realm = |realm: Option<String>| Member { realm, ..member(1) };
+fn realms_must_be_non_empty_but_have_no_length_rule() {
+    use crate::protocol::realm::DEFAULT_MAX_REALM_LENGTH;
+    let with_realm = |realm: Option<&str>| Member {
+        realm: realm.map(Into::into),
+        ..member(1)
+    };
     assert!(with_realm(None).valid());
-    assert!(with_realm(Some("main".into())).valid());
-    assert!(with_realm(Some("r".repeat(DEFAULT_MAX_REALM_LENGTH))).valid());
-    assert!(!with_realm(Some(String::new())).valid());
-    assert!(!with_realm(Some("r".repeat(DEFAULT_MAX_REALM_LENGTH + 1))).valid());
-    // The handshake counts UTF-16 code units: 128 astral characters are 256 units.
-    assert!(!with_realm(Some("\u{1F600}".repeat(128))).valid());
-    assert!(with_realm(Some("\u{1F600}".repeat(127))).valid());
+    assert!(with_realm(Some("main")).valid());
+    assert!(!with_realm(Some("")).valid());
+    // The handshake limit is configurable and zero means unlimited, so the stream accepts
+    // whatever the server can admit.
+    assert!(with_realm(Some(&"r".repeat(DEFAULT_MAX_REALM_LENGTH + 1))).valid());
+    assert!(with_realm(Some(&"r".repeat(5000))).valid());
+}
+
+#[test]
+fn the_realm_length_rule_counts_utf16_units_and_zero_is_unlimited() {
+    use crate::protocol::realm::{DEFAULT_MAX_REALM_LENGTH, realm_length};
+    assert!(realm_length(
+        &"r".repeat(DEFAULT_MAX_REALM_LENGTH),
+        DEFAULT_MAX_REALM_LENGTH
+    ));
+    assert!(!realm_length(
+        &"r".repeat(DEFAULT_MAX_REALM_LENGTH + 1),
+        DEFAULT_MAX_REALM_LENGTH
+    ));
+    // 128 astral characters are 256 UTF-16 units.
+    assert!(!realm_length(
+        &"\u{1F600}".repeat(128),
+        DEFAULT_MAX_REALM_LENGTH
+    ));
+    assert!(realm_length(
+        &"\u{1F600}".repeat(127),
+        DEFAULT_MAX_REALM_LENGTH
+    ));
+    assert!(realm_length(&"r".repeat(5000), 0));
 }
 
 #[test]
@@ -468,41 +527,94 @@ fn positions_must_be_finite() {
             let mut m = member(1);
             m.position[axis] = value;
             assert!(!m.valid());
-            assert!(
-                !snapshot_update(Snapshot {
-                    members: vec![m.clone()],
-                    ..Default::default()
-                })
-                .valid()
-            );
-            assert!(!members_change(vec![m], vec![]).valid());
+            let (change, dropped) = sanitized(&members_change(vec![m, member(2)], vec![]));
+            assert_eq!(dropped, 1);
+            assert_eq!(kept_upserts(&change), vec![member(2)]);
         }
     }
 }
 
 #[test]
-fn an_invalid_members_update_never_commits_in_the_assembler() {
+fn malformed_member_records_are_dropped_and_the_update_still_commits() {
     let producer = uuid::Uuid::new_v4();
     let mut assembler = Assembler::default();
     let now = std::time::Instant::now();
-    let good = snapshot_update(with_members(2));
-    let mut upper = with_members(2);
-    upper.members[1].wallet = format!("0x{}", "AB".repeat(20));
-    let refused = [
-        snapshot_update(upper),
-        members_change(vec![member(1)], vec![wallet(1)]),
-        members_change(vec![member(3), member(3)], vec![]),
-    ];
-    for frame in Frames::new(&good, producer, 1, MAX_FRAME_BYTES).unwrap() {
-        assert!(assembler.receive_update(&frame, now).is_some());
+    let mut dirty = with_members(3);
+    dirty.members[1].wallet = format!("0x{}", "AB".repeat(20)).into();
+    let mut received = None;
+    for frame in Frames::new(
+        &snapshot_update(dirty.clone()),
+        producer,
+        1,
+        MAX_FRAME_BYTES,
+    )
+    .unwrap()
+    {
+        received = assembler.receive_update(&frame, now);
     }
-    for (offset, update) in refused.iter().enumerate() {
-        for frame in Frames::new(update, producer, 2 + offset as u64, MAX_FRAME_BYTES).unwrap() {
-            assert!(assembler.receive_update(&frame, now).is_none());
-        }
+    let Some((_, Update::Snapshot { state, .. })) = received else {
+        panic!("a checkpoint with one bad member was refused")
+    };
+    assert_eq!(state.members, vec![member(0), member(2)]);
+    assert_eq!(state.taken_at_ms, dirty.taken_at_ms);
+    let change = members_change(
+        vec![
+            member(5),
+            Member {
+                realm: Some("".into()),
+                ..member(6)
+            },
+        ],
+        vec![wallet(0)],
+    );
+    let mut received = None;
+    for frame in Frames::new(&change, producer, 2, MAX_FRAME_BYTES).unwrap() {
+        received = assembler.receive_update(&frame, now);
     }
-    let fine = members_change(vec![member(3)], vec![wallet(0)]);
-    for frame in Frames::new(&fine, producer, 5, MAX_FRAME_BYTES).unwrap() {
-        assert!(assembler.receive_update(&frame, now).is_some());
-    }
+    let Some((_, applied)) = received else {
+        panic!("a change with one bad member was refused")
+    };
+    assert_eq!(kept_upserts(&applied), vec![member(5)]);
+    assert_eq!(kept_removes(&applied), vec![wallet(0)]);
+}
+
+/// Pinned wire forms: a change here is a change to what every reader decodes.
+#[test]
+fn member_wire_forms_are_pinned() {
+    let member = Member {
+        wallet: "0x00000000000000000000000000000000000000a1".into(),
+        realm: Some("genesis".into()),
+        position: [1.5, 0.0, -2.25],
+        parcel: Some((3, -4)),
+        updated_ms: 1_700_000_000_000,
+    };
+    let placed_nowhere = Member {
+        wallet: "0x00000000000000000000000000000000000000b2".into(),
+        realm: None,
+        position: [0.0; 3],
+        parcel: None,
+        updated_ms: 1_700_000_000_001,
+    };
+    assert_eq!(
+        serde_json::to_string(&member).unwrap(),
+        r#"{"wallet":"0x00000000000000000000000000000000000000a1","realm":"genesis","position":[4609434218613702656,0,13835621005235585024],"parcel":[3,-4],"updated_ms":1700000000000}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&placed_nowhere).unwrap(),
+        r#"{"wallet":"0x00000000000000000000000000000000000000b2","realm":null,"position":[0,0,0],"parcel":null,"updated_ms":1700000000001}"#
+    );
+    let update = Update::Change {
+        revision: 7,
+        change: Change::Members {
+            taken_at_ms: 1_700_000_000_002,
+            upserts: vec![member],
+            removes: vec!["0x00000000000000000000000000000000000000c3".into()],
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&update).unwrap(),
+        r#"{"Change":{"revision":7,"change":{"Members":{"taken_at_ms":1700000000002,"upserts":[{"wallet":"0x00000000000000000000000000000000000000a1","realm":"genesis","position":[4609434218613702656,0,13835621005235585024],"parcel":[3,-4],"updated_ms":1700000000000}],"removes":["0x00000000000000000000000000000000000000c3"]}}}}"#
+    );
+    let decoded: Update = serde_json::from_str(&serde_json::to_string(&update).unwrap()).unwrap();
+    assert_eq!(decoded, update);
 }
