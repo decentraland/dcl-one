@@ -45,6 +45,13 @@ impl From<PbVisibilityComponent> for VisibilityComponent {
     }
 }
 
+impl VisibilityComponent {
+    /// Unset means visible, the protocol default; prost's `visible()` returns false for it.
+    pub fn is_visible(&self) -> bool {
+        self.0.visible.unwrap_or(true)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
 #[component(immutable)]
 #[require(Visibility)]
@@ -60,8 +67,7 @@ fn visibility_component_on_insert(
         unreachable!("Infallible query.");
     };
 
-    // unset means visible (proto default); prost's `visible()` returns false
-    *visibility = match visibility_component.visible.unwrap_or(true) {
+    *visibility = match visibility_component.is_visible() {
         true => Visibility::Visible,
         false => Visibility::Hidden,
     };

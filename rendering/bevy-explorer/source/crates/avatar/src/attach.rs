@@ -82,7 +82,7 @@ pub fn update_attached(
 
             //restore visiblity after it got overwritten by the attach-parent
             let required_visibility = match visibility_component.get(removed) {
-                Ok(VisibilityComponent(inner)) => match inner.visible.unwrap_or(true) {
+                Ok(component) => match component.is_visible() {
                     true => Visibility::Visible,
                     false => Visibility::Hidden,
                 },
