@@ -3464,7 +3464,10 @@ Invariants:
   the subgraph walks them in (`orderBy: id`). An absence older than 30
   minutes, or one whose pass start was overwritten by the next pass, answers
   503. Under the index both date from the published fold (`folded_at`): a
-  fold stamps `mirrored_at` only on the rows it changes, so a row untouched
+  fold that resumes from the stored rows writes, and stamps `mirrored_at`
+  on, only the collection rows and item rows whose values its events
+  change (a rebuild, or a collection folded again from its creation,
+  writes every row it folds), so a row untouched
   for months is as fresh as the publication that stands behind it, and a
   contract the published catalogue lacks is absent as of that fold. A guard
   reads no catalogue row for a collection without a contract address.
@@ -14769,7 +14772,7 @@ The grouped item reads (the catalogue grid, the home rails) verify every open tr
 **What owes a refresh** (`shop.item_offer_dirty`), each written in the writer's own transaction; every statement-level trigger counts its rows first and journals one `rebuild` past 10,000:
 - `shop.trade_chain_state`: each row's trade on either side, on both networks, unfiltered (`trade`);
 - `shop.trade_cancellations`: any row (`rebuild`), since a cancellation names a signature, not a trade;
-- `shop.items`: an inserted or deleted row's key, and an update's key (both keys when it moves) only when a decided or stored column changes (`item`). The row-level `WHEN` lists the key, name, image, rarity, item type, category, body shapes, the four emote columns, creator, availability, approval, store minter, price, created time, chain and testnet flag. The items mirror upserts every row on every tick and the indexers rewrite `updated_at`, `owners`, the listing aggregates and `mirrored_at`: those writes pay the `WHEN` comparison and journal nothing. On dcl.dev, three snapshots 76 s apart found 438 items and 42 collections changed in unlisted columns only, 0 in a listed one;
+- `shop.items`: an inserted or deleted row's key, and an update's key (both keys when it moves) only when a decided or stored column changes (`item`). The row-level `WHEN` lists the key, name, image, rarity, item type, category, body shapes, the four emote columns, creator, availability, approval, store minter, price, created time, chain and testnet flag. The items mirror upserts every row on every tick, and the collections index rewrites every row of a rebuild and of a collection it folds again from its creation, but of a resumed collection only the rows its events change: a write that changes only unlisted columns, such as `updated_at` or `mirrored_at`, pays the `WHEN` comparison and journals nothing. On dcl.dev, three snapshots 76 s apart found 438 items and 42 collections changed in unlisted columns only, 0 in a listed one;
 - `shop.collections`: an inserted or deleted row, and an update of its minters, chain or testnet flag, the item orders' checks (`collection`);
 - the listing-legs drain of each network, in its own transaction: every trade its batch names, every leg id and `shop.nft` key it consumed, under the drained network, or one `rebuild` of that network;
 - an offline `TRUNCATE` of those sources (`rebuild`). Online, `shop.items` now refuses it too (`shop.refuse_online_truncate`, under `shop.trade_listing_offline_reset`), as the verdicts, the cancellations and `shop.collections` already did.

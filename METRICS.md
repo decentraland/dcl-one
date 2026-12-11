@@ -1261,6 +1261,31 @@ publication within its 30-minute window, and descriptive reads whatever its
 age. An authorizing read still refuses while catalogue events are walked
 past the publication, as before.
 
+## Collections publication writes only the changed rows (2026-12-12)
+
+A publication that resumes a collection from the stored rows (`collections_projection::advance`, the Polygon incremental path) upserts only the collection and item rows its events change. Before, it upserted the collection row and every item of each collection an event touched, so one mint in a collection of K items rewrote K + 1 rows under the exclusive catalogue lock and the `collections` cursor row. Rebuilds and collections folded again from their creation still write every row (DATABASE.md, "Builder chain state workload" and "The item offers: what the grouped item reads will read").
+
+**Before,** on the proof-of-concept deployment, 2026-12-12 (cumulative `pg_stat_statements` counters, and the Polygon mints of the preceding ~43,200 blocks, about a day):
+
+- The index's item upsert wrote 74,889 rows in 1,772 calls, 42.3 rows a call; its collection upsert wrote 7,473 rows in the same number of calls, 4.2 a call. The item upsert is the one statement of every catalogue write of the index (a rebuild, the Ethereum fold and a resume alike), so the counter does not separate resumes from whole writes.
+- 650 mints landed in 60 collections a day. The minted collections held 2 items at the median, 9 at p90 and 17 at most; weighted by mints, 5.6 items. So a resumed publication rewrote up to 5.6 item rows and the collection row for each mint: up to 650 × 5.6, about 3,600 item rows a day, where it now writes the minted item alone.
+
+**After,** local, synthetic: one publication through the walk's path (cursor update, catalogue lock, projection, commit) over 6,200 collections of 2 items plus the minted ones, on PostgreSQL 18, debug build. Rows from `pg_stat_xact_user_tables` inside the publishing transaction, WAL from `pg_current_wal_insert_lsn()` around it, time as the median of 7 runs:
+
+| One publication | Item rows written before / after | WAL before / after | Time before / after |
+| --- | ---: | ---: | ---: |
+| one mint, 1 item | 1 / 1 | 1.4 KB / 1.2 KB | 9.5 / 8.2 ms |
+| one mint, 10 items | 10 / 1 | 5.9 KB / 1.2 KB | 9.0 / 7.8 ms |
+| one mint, 100 items | 100 / 1 | 160 KB / 1.3 KB | 18.4 / 12.1 ms |
+| one mint, 1,000 items | 1,000 / 1 | 1.7 MB / 1.2 KB | 74.3 / 19.9 ms |
+| 50 mints in 50 collections of 100 | 5,000 / 50 | 8.5 MB / 86 KB | 367 / 66 ms |
+
+A mint no longer rewrites the collection row. Before, 84 % of the rewritten item rows at 100 items, and 98 % at 1,000, were not HOT updates, so each added an entry to every `shop.items` index. The item offer journal gets one row per mint either way: the trigger's `WHEN` already dropped the unchanged rows. The catalogue lock and the cursor row are held for the whole publication, so their hold time is the time column. The time after still grows with the collection's size, because the fold reads and resumes every item of a touched collection; only the write is cut. At the deployment's 5.6 items per mint the gain is the 1-to-10-item rows of the table, about 1 ms and a few KB per mint; it grows with the size of the collections minted. An approval change or a creatorship transfer still rewrites every item it changes.
+
+Unchanged: the check for walked collections without a row runs on every publication. At 6,200 collections and 5.6 million logged events it reads about 6,250 buffers, 4.5 to 5.5 ms warm and 72 to 152 ms with cold shared buffers.
+
+**To measure after the deploy:** the item upsert's rows per call in `pg_stat_statements`, taken as a difference over a day and set against the day's mints; on resumes it approaches the number of item rows the events change.
+
 ## Sales coverage of collections without an NFT watch (2026-12-06)
 
 **Before:** every check of a network's sales publication (each read that

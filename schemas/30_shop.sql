@@ -20929,8 +20929,9 @@ REFERENCING NEW TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_i
 CREATE TRIGGER items_item_offer_delete AFTER DELETE ON shop.items
 REFERENCING OLD TABLE AS written FOR EACH STATEMENT EXECUTE FUNCTION shop.note_item_offer_items();
 -- The columns the decision reads or a row stores, and nothing else: the
--- item mirror and the indexers rewrite the others (`updated_at`, `owners`,
--- the listing aggregates, `mirrored_at`) on every pass.
+-- item mirror rewrites the others (`updated_at`, `mirrored_at`) on every
+-- pass, and the collections index on every row of a rebuild or of a
+-- collection it folds again from its creation.
 CREATE TRIGGER items_item_offer_update AFTER UPDATE ON shop.items FOR EACH ROW
 WHEN (ROW(OLD.network, OLD.contract_address, OLD.item_id, OLD.name, OLD.image, OLD.rarity, OLD.item_type,
           OLD.category, OLD.body_shapes, OLD.emote_loop, OLD.emote_has_sound, OLD.emote_has_geometry,
