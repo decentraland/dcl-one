@@ -113,10 +113,10 @@ DO $displace$ DECLARE r record; BEGIN
   END IF;
   SELECT d.id, d.upstream_id INTO r FROM item_displaced d JOIN builder.items i ON i.id = d.id
    WHERE i.is_published OR i.in_catalyst OR i.blockchain_item_id IS NOT NULL
-      OR EXISTS (SELECT 1 FROM builder.item_curations k WHERE k.item_id = d.id AND k.status = 'approved')
+      OR EXISTS (SELECT 1 FROM builder.item_curations k WHERE k.item_id = d.id)
    ORDER BY d.id LIMIT 1;
   IF FOUND THEN RAISE EXCEPTION
-    'builder-server/item: the node''s own item % holds the URN item part of upstream item %, and it was published (published, deployed, or an approved curation), which the import does not delete; resolve it on the node, then run again',
+    'builder-server/item: the node''s own item % holds the URN item part of upstream item %, and it was submitted or published (a curation, or published or deployed), which the import does not delete; resolve it on the node, then run again',
     r.id, r.upstream_id;
   END IF;
   FOR r IN SELECT d.id, d.upstream_id, d.part FROM item_displaced d ORDER BY d.id, d.upstream_id LOOP

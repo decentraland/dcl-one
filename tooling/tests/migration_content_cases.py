@@ -1741,7 +1741,8 @@ class ContentMigrationCases:
         self.assertEqual(self.adopted_rows(db), [])
 
     def node_collection(self, db, collection, urn_part=None, contract='NULL', linked='NULL, NULL', item=None):
-        """A collection (third-party when `urn_part`) and optionally an item with a cheque, made on the node."""
+        """A collection (third-party when `urn_part`) and optionally an item with a cheque, made on the node and
+        never submitted for curation."""
         tp = f"'{self.PROVIDER}:{urn_part}', '{self.PROVIDER}'" if urn_part else 'NULL, NULL'
         script = (f"INSERT INTO builder.collections (id, name, eth_address, salt, urn_suffix, third_party_id, contract_address, "
                   f"linked_contract_address, linked_contract_network) VALUES ('{collection}', 'Node', '{self.STRANGER}', '', "
@@ -1749,8 +1750,6 @@ class ContentMigrationCases:
         if item:
             script += (f"INSERT INTO builder.items (id, collection_id, eth_address, name, type, urn_suffix) VALUES "
                        f"('{item}', '{collection}', '{self.STRANGER}', 'Node hat', 'wearable', '{self.PROVIDER}:{urn_part}:nodehat');\n"
-                       f"INSERT INTO builder.item_curations (id, item_id, status, content_hash) "
-                       f"VALUES (gen_random_uuid(), '{item}', 'pending', '{self.HASH}');\n"
                        f"INSERT INTO builder.slot_usage_cheques (id, collection_id, third_party_id, signature, salt, qty) "
                        f"VALUES ('f0000000-0000-4000-8000-0000000000c1', '{collection}', '{self.PROVIDER}', '{self.SIGNATURE}', "
                        f"'0x{'78' * 32}', 1);\n")
@@ -1779,8 +1778,14 @@ class ContentMigrationCases:
                                               WHERE id = 'f0000000-0000-4000-8000-0000000000c1';\n""").split(),
                              [theirs, f'{self.PROVIDER}:caps', '0', '0', 't'])
             self.assertNotIn('slot_usage_cheques', self.keep_untouched(db))
-        # A third-party publication on the node leaves approved curations (and no publication row).
+        # A third-party submission on the node leaves pending curations, approved once reviewed (and no
+        # publication row).
         for case, published in (
+                ('pending submission',
+                 f"INSERT INTO builder.item_curations (id, item_id, status, content_hash) "
+                 f"VALUES (gen_random_uuid(), '{item}', 'pending', '{self.HASH}'); "
+                 f"INSERT INTO builder.collection_curations (id, collection_id, status) "
+                 f"VALUES (gen_random_uuid(), '{mine}', 'pending')"),
                 ('approved collection curation',
                  f"INSERT INTO builder.collection_curations (id, collection_id, status, created_at, updated_at) "
                  f"VALUES (gen_random_uuid(), '{mine}', 'approved', '2026-03-01', '2026-03-02')"),
@@ -1794,7 +1799,7 @@ class ContentMigrationCases:
                 before = self.builder_digest(db)
                 with self.assertRaisesRegex(harness.migrate.MigrationError,
                                             f"the node's own collection {mine} holds the URN {self.PROVIDER}:caps of "
-                                            f"upstream collection {theirs}, and it was published"):
+                                            f"upstream collection {theirs}, and it was submitted or published"):
                     self.content_load(db, 'builder-server', 'collection', [upstream], keep=True)
                 self.assertEqual(self.builder_digest(db), before)
         with self.subTest(case='holder in the batch'):
@@ -1897,6 +1902,8 @@ class ContentMigrationCases:
                                           f"WHERE id IN ('{mine}', '{theirs}');\n").strip(), theirs)
             self.assertEqual(self.sql(db, f"SELECT count(*) FROM dcl_migration.builder_imported WHERE id = '{mine}';\n").strip(), '0')
         for case, published in (
+                ('pending curation', f"INSERT INTO builder.item_curations (id, item_id, status, content_hash) "
+                                     f"VALUES (gen_random_uuid(), '{mine}', 'pending', '{self.HASH}')"),
                 ('approved curation', f"INSERT INTO builder.item_curations (id, item_id, status, content_hash, created_at, "
                                       f"updated_at) VALUES (gen_random_uuid(), '{mine}', 'approved', '{self.HASH}', "
                                       f"'2026-03-01', '2026-03-02')"),
@@ -1907,7 +1914,7 @@ class ContentMigrationCases:
                 before = self.builder_digest(db)
                 with self.assertRaisesRegex(harness.migrate.MigrationError,
                                             f"the node's own item {mine} holds the URN item part of upstream item {theirs}, "
-                                            "and it was published"):
+                                            "and it was submitted or published"):
                     self.content_load(db, 'builder-server', 'item', [upstream], keep=True)
                 self.assertEqual(self.builder_digest(db), before)
 

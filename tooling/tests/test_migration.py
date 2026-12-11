@@ -1103,6 +1103,14 @@ class HttpBlobCopy(unittest.TestCase):
             with self.assertRaises(ValueError, msg=base):
                 blobs.HttpSource(base)
 
+    def test_when_the_base_carries_a_query_or_fragment_it_should_refuse_it_without_naming_it(self):
+        for base in ('https://bucket.example.test/contents?X-Amz-Signature=sk-example123',
+                     'https://bucket.example.test/contents#sk-example123'):
+            with self.subTest(base=base), self.assertRaisesRegex(ValueError, 'query or fragment') as refused:
+                blobs.HttpSource(base, opener=self.http)
+            self.assertNotIn('sk-example123', str(refused.exception))
+        self.assertEqual(self.http.requests, [])
+
     def test_when_the_base_carries_credentials_it_should_refuse_it_without_naming_them(self):
         for base in ('https://jane:sk-example123@bucket.example.test/contents',
                      'https://sk-example123@bucket.example.test/contents',

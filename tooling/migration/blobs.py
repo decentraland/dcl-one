@@ -397,7 +397,10 @@ class HttpSource:
         if '@' in parsed.netloc:
             # Not echoed: it would name the credentials.
             raise ValueError('the base URL carries a user or password; pass a public URL without credentials')
-        if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.query or parsed.fragment:
+        if parsed.query or parsed.fragment:
+            # Not echoed: a query may carry a token.
+            raise ValueError('the base URL carries a query or fragment; pass the URL that ends at the prefix')
+        if parsed.scheme not in ('http', 'https') or not parsed.netloc:
             raise ValueError(f'{base!r} is not an http(s) base URL')
         self.base = base.rstrip('/')
         self.opener = opener or urllib.request.urlopen

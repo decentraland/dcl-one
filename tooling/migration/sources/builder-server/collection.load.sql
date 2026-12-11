@@ -80,16 +80,17 @@ DO $displace$ DECLARE r record; BEGIN
     'builder-server/collection: the node''s own collection % holds the % of upstream collection %, and it has a publication or a validation request, which the import does not delete; resolve it on the node, then run again',
     r.id, r.held, r.upstream_id;
   END IF;
-  -- What a publication leaves on the collection's rows (a third-party one writes neither table above).
+  -- What a submission or publication leaves on the collection's rows (a third-party one writes neither
+  -- table above): a curation of any status, as the node's own "submitted" test (ITEM_CURATED).
   SELECT d.id, d.upstream_id, d.held INTO r FROM collection_displaced d
    WHERE EXISTS (SELECT 1 FROM builder.items i
                   WHERE i.collection_id = d.id AND (i.is_published OR i.in_catalyst OR i.blockchain_item_id IS NOT NULL))
-      OR EXISTS (SELECT 1 FROM builder.collection_curations k WHERE k.collection_id = d.id AND k.status = 'approved')
+      OR EXISTS (SELECT 1 FROM builder.collection_curations k WHERE k.collection_id = d.id)
       OR EXISTS (SELECT 1 FROM builder.item_curations k JOIN builder.items i ON i.id = k.item_id
-                  WHERE i.collection_id = d.id AND k.status = 'approved')
+                  WHERE i.collection_id = d.id)
    ORDER BY d.id LIMIT 1;
   IF FOUND THEN RAISE EXCEPTION
-    'builder-server/collection: the node''s own collection % holds the % of upstream collection %, and it was published (a published or deployed item, or an approved curation), which the import does not delete; resolve it on the node, then run again',
+    'builder-server/collection: the node''s own collection % holds the % of upstream collection %, and it was submitted or published (a curation, or a published or deployed item), which the import does not delete; resolve it on the node, then run again',
     r.id, r.held, r.upstream_id;
   END IF;
   FOR r IN SELECT d.id, d.upstream_id, d.held FROM collection_displaced d ORDER BY d.id, d.upstream_id LOOP

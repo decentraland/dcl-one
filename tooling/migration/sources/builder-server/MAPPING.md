@@ -176,12 +176,13 @@ that `collection` moves with its third-party collection stay the node's.
   with no collection. The ledger rows of everything deleted are forgotten.
   The step refuses, naming the collection, to delete a collection that has a
   `builder.collection_publications` or `builder.validation_requests` row, an
-  item with `is_published`, `in_catalyst` or `blockchain_item_id` set, or an
-  approved collection or item curation; and, naming the item, an item a
+  item with `is_published`, `in_catalyst` or `blockchain_item_id` set, or a
+  collection or item curation of any status; and, naming the item, an item a
   validation request names, an item with one of those columns set, or an item
-  with an approved curation: resolve those on the node, then run again. A
-  third-party publication writes neither of those two tables, so its approved
-  curations are what stop the step.
+  with a curation: resolve those on the node, then run again. A third-party
+  publication writes neither of those two tables: its submission writes a
+  slot cheque with pending curations, which stop the step while they wait in
+  the curators' queue as once approved.
 
 How each unique key of the builder tables (`schemas/50_create.sql`) meets an
 upstream row in this mode:

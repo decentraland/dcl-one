@@ -236,7 +236,7 @@ between; see MAPPING.md "Start over" and "Re-runs". `run builder-server --keep-n
 imports into a node that took builder writes: the node keeps its own rows,
 upstream wins where an upstream row shares an id or a key with one (the
 node's row is deleted, refused when it has a publication, a validation
-request, a published or deployed item or an approved curation), and such a
+request, a curation, or a published or deployed item), and such a
 node can no longer start over: its full pass is `--keep-node-rows --restart`;
 see MAPPING.md "Keeping the node's rows". A plain rerun only catches up, so
 the final cutover sync is always a full pass: a start-over and a run, or
