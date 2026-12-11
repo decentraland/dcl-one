@@ -378,10 +378,15 @@ pub(crate) fn process_crdt_lww_updates<
         &mut CrdtStateComponent<CrdtLWWState, D>,
         &DeletedSceneEntities,
     )>,
+    late_movement: Option<Res<crate::late_movement::LateMovement>>,
 ) where
     <C as TryFrom<D>>::Error: std::fmt::Display,
 {
-    for (_root, scene_context, mut updates, deleted_entities) in scenes.iter_mut() {
+    let late_owner = late_movement.and_then(|late_movement| late_movement.applying());
+    for (root, scene_context, mut updates, deleted_entities) in scenes.iter_mut() {
+        if late_owner.is_some_and(|owner| owner != root) {
+            continue;
+        }
         // avoid triggering change detection when there is nothing to do
         if updates.last_write.is_empty() && deleted_entities.0.is_empty() {
             continue;
@@ -451,8 +456,13 @@ fn process_crdt_go_updates<
         &DeletedSceneEntities,
     )>,
     mut existing: Query<&mut C>,
+    late_movement: Option<Res<crate::late_movement::LateMovement>>,
 ) {
-    for (_root, scene_context, mut updates, deleted_entities) in scenes.iter_mut() {
+    let late_owner = late_movement.and_then(|late_movement| late_movement.applying());
+    for (root, scene_context, mut updates, deleted_entities) in scenes.iter_mut() {
+        if late_owner.is_some_and(|owner| owner != root) {
+            continue;
+        }
         // avoid triggering change detection when there is nothing to do
         if updates.0.is_empty() && deleted_entities.0.is_empty() {
             continue;

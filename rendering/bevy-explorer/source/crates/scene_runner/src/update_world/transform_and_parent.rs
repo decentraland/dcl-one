@@ -97,9 +97,14 @@ pub(crate) fn process_transform_and_parent_updates(
     )>,
     primaries: PrimaryEntities,
     mut scene_entities: Query<(&mut Transform, &mut TargetParent), With<SceneEntity>>,
+    late_movement: Option<Res<crate::late_movement::LateMovement>>,
     // mut restricted_actions: EventWriter<RpcCall>,
 ) {
+    let late_owner = late_movement.and_then(|late_movement| late_movement.applying());
     for (root, mut scene_context, mut updates, deleted_entities) in scenes.iter_mut() {
+        if late_owner.is_some_and(|owner| owner != root) {
+            continue;
+        }
         // avoid triggering change detection when there is nothing to do
         if updates.last_write.is_empty() && deleted_entities.0.is_empty() {
             continue;
