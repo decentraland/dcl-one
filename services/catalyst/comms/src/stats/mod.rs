@@ -123,6 +123,9 @@ impl Reader {
                 }
                 replica.index_peers(&state);
                 replica.index_members(&state);
+                if replica.producer.is_some_and(|known| known != producer) {
+                    reader.population.producer_replaced();
+                }
                 reader.population.replace(&state);
                 *reader.visible.write() = Arc::new(state);
                 replica.producer = Some(producer);

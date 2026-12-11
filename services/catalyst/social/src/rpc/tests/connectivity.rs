@@ -76,8 +76,7 @@ async fn a_members_status_reaches_its_co_members_in_each_community() {
             .unwrap();
     }
     ctx.topology()
-        .receive(&pulse_frame(vec![x.clone()]))
-        .unwrap();
+        .set_members_for_tests(pulse_members(vec![x.clone()]).iter().map(String::as_str));
     let generation = ctx.topology().snapshot().generation;
     let mut receivers: Vec<_> = [&first_peer, &second_peer, &stranger]
         .iter()
@@ -140,12 +139,11 @@ async fn a_live_update_published_after_subscribing_follows_the_snapshot() {
         .await
         .unwrap();
     seed_profiles(&server.state.ctx, &[&bob]).await;
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![alice.clone(), bob.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![alice.clone(), bob.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     let mut updates = subscribed(
         &server,
         &alice,
@@ -236,7 +234,7 @@ async fn a_membership_change_reaches_the_departed_wallet_and_the_members() {
             .is_none()
     );
 
-    ctx.topology().apply_world_event("PA_world", &joiner, true);
+    add_pulse_member(ctx.topology(), &joiner);
     let got = next_update(&mut updates).await;
     assert_eq!(
         (got.member.map(|m| m.address), got.status),
@@ -326,12 +324,11 @@ async fn rpc_friend_connectivity_preserves_a_profile_larger_than_sixteen_kib() {
         .apply_friendship_action(&me, &friend, "accept", true, None, None)
         .await
         .unwrap();
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), friend.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.clone(), friend.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     let mut updates = subscribed(
         &server,
         &me,
@@ -418,12 +415,11 @@ async fn a_large_guarded_profile_retires_a_real_socket_that_stops_reading() {
     gate.pause_after_response.store(true, Ordering::SeqCst);
     let _ = social.get_friendship_status(&friend).await;
     assert!(gate.paused.load(Ordering::SeqCst));
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), friend.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.clone(), friend.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     server.state.ctx.pubsub().publish(
         &me,
         SocialEvent::FriendConnectivity(FriendConnectivityUpdate {
@@ -477,12 +473,11 @@ async fn rpc_connectivity_enriches_historical_aliases_but_guards_the_requested_a
         .apply_friendship_action(&me, &actor, "accept", true, None, None)
         .await
         .unwrap();
-    server
-        .state
-        .ctx
-        .topology()
-        .receive(&pulse_frame(vec![me.clone(), actor.clone()]))
-        .unwrap();
+    server.state.ctx.topology().set_members_for_tests(
+        pulse_members(vec![me.clone(), actor.clone()])
+            .iter()
+            .map(String::as_str),
+    );
     assert!(!server.state.ctx.topology().snapshot().is_online(&alias));
     let mut updates = subscribed(
         &server,

@@ -565,10 +565,7 @@ pub(super) async fn comms_states(
         .statistics
         .population()
         .set_genesis_realm(&worlds::node_realm_name(config));
-    // Social reads the union of Pulse islands and World presence from events and recovery.
-    gatekeeper
-        .presence
-        .attach_topology(archipelago.feed.topology.clone());
+    // Social's online status (`archipelago.feed.topology`) reads that same view.
     if primary {
         gatekeeper.start_island_feed(jobs, archipelago.clone());
     }

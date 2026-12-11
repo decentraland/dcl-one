@@ -84,10 +84,6 @@ impl Projection {
             None,
             state.gatekeeper.clone(),
         ));
-        state
-            .gatekeeper
-            .presence
-            .attach_topology(state.feed.topology.clone());
         social.start_topology(&jobs, state.feed.topology.clone());
         let files = std::env::temp_dir().join(format!(
             "catalyst-public-projections-{}",
@@ -488,8 +484,7 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         catalyst::shared::test_wait::until(async || fixture.social.ctx.is_online(wallet)).await
     );
     // Hold the real feed alive but stop tracker passes: its independent discovery
-    // timer stays healthy while no replacement topology reaches the subscriber.
-    let received = fixture.state.feed.topology.snapshot().received_at;
+    // timer stays healthy while no replacement member set reaches the subscriber.
     // Subscribe after passes stop and flush before choosing a source-time floor:
     // neither the HTTP cache nor queued older discovery can satisfy this proof.
     let observer = async_nats::connect(fixture._broker.url()).await.unwrap();
@@ -517,18 +512,15 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
     }
     let stopped_at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let advancing_before_expiry = advancing_discovery(&mut discovery, stopped_at).await;
+    // Social holds the last state while the population is silent (five minutes at most),
+    // so the wallet stays online here.
     assert!(fixture.social.ctx.is_online(wallet));
-    assert_eq!(fixture.state.feed.topology.snapshot().received_at, received);
-    assert!(
-        catalyst::shared::test_wait::until(async || !fixture.social.ctx.is_online(wallet)).await
-    );
     let expired_at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
     let advancing_after_expiry = advancing_discovery(&mut discovery, expired_at).await;
     assert!(advancing_after_expiry > advancing_before_expiry);
     eprintln!(
-        "independent discovery source times: stopped_floor={stopped_at} before_expiry={advancing_before_expiry} expired_floor={expired_at} after_expiry={advancing_after_expiry}; topology receipt unchanged"
+        "independent discovery source times: stopped_floor={stopped_at} before_expiry={advancing_before_expiry} expired_floor={expired_at} after_expiry={advancing_after_expiry}; social holds the last state"
     );
-    assert_eq!(fixture.state.feed.topology.snapshot().received_at, received);
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
     assert_eq!(
         fixture.get("/core-status").await["userCount"],

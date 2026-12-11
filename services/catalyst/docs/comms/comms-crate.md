@@ -38,7 +38,7 @@ separate from the current runtime described here.
 | `gatekeeper::reports` | `serve` | the player report intake at `/report-user` (`/api/reports/players/presign`, the evidence `PUT`s, `/api/reports/players`); the moderator token reads `/api/reports` |
 | `gatekeeper::webhook`, `events` | every `serve` | the LiveKit webhook with PostgreSQL event/session authority, conditional voice SQL and durable effect/handoff recovery, including fleet-disabled replicas; a typed `RoomEvent` to `RoomEventSink` and `RoomEventStore`, with canonical room events published on `comms.room_events.v1`. SQL locks end before provider calls; already admitted calls retain their external uncertainty. See `DATABASE.md` “LiveKit webhook authority and recovery workload” |
 | `gatekeeper::bus` | `serve` | `serve`'s one NATS link |
-| `presence`, `topology` | every `serve` | `/live-data`, `/wallet/{w}/connected-world`, capacity counts from LiveKit occupancy; social online from Pulse's topology united with World join/leave events and LiveKit reads |
+| `presence`, `topology` | every `serve` | `/live-data`, `/wallet/{w}/connected-world`, capacity counts from LiveKit occupancy; `topology`: social online status from the population view (a wallet is online while it is a member; the last state is held through a stale or unavailable view, for 5 minutes of unavailability, then nobody is online; 30 s grace after a Pulse restart) |
 | `protocol` | all | Pulse proto, legacy archipelago, `bus`, `room_authority`: the only module the services share |
 | `rooms`, `world_identity`, `access`, `limits` (from `shared`), `worlds_envelope`, `writes`, `signed_fetch`, `deny_list` | library | the vocabulary worlds and social use |
 | `catalyst-message-router` (its own crate) | `catalyst-message-router` | community chat: a LiveKit participant on the private messages room that relays a member's message to the community's members (§ Message router) |
@@ -358,7 +358,8 @@ timer delays the healthy change path. A gap retains the previous view until a
 watermarked complete recovery arrives. HTTP, about/realms and each archive pass
 retain one immutable snapshot across projection and content I/O. Cold state remains an empty
 successful view, and an outage retains the last complete snapshot without public peer expiry.
-Social keeps its existing topology subscription, united with World presence, and LiveKit keeps occupancy authority.
+Social online status reads the population view alone: LiveKit room events and reads no longer feed it, and LiveKit keeps occupancy authority.
+A member placed outside Pulse's parcel grid (a World scene beyond it) is still online; it sits on an edge parcel of that World.
 Hot-scene HTTP and archive enrichment use serve's existing content pool and shared
 content denylist, preserving selected local document order before projection,
 stable count sorting and top-100 selection. Thumbnails name `CONTENT_URL`, or
@@ -443,7 +444,7 @@ Types, subjects and caps: `comms::protocol::bus`. Record reviewed channel contra
 | Complete selection discovery | `serve` → current Pulse, reply on private `_INBOX.` | `pulse.{source_uuid_without_hyphens}.selection_view` | one immutable view shared for 30 s; ≤49,146 targets and 8 MiB canonical entries; ≤256 entries and 64 KiB per reply | exact source/epoch/request/view IDs, ordered pages, count and digest; incomplete transfer seeds nothing | `serve` pub, Pulse sub on its own UUID; both pub/sub `_INBOX.>` |
 | Selection retirement | gatekeeper → Pulse, reply on private `_INBOX.` | `peer.{wallet}.selection_retirement` | exact source/session/version and optional observed identity; each direction ≤64 KiB; 2 s deadline | negative-only complete-view proof; unknown retains retry | `serve` pub, Pulse sub; both pub/sub `_INBOX.>` |
 | Takeover completion | gatekeeper → Pulse | `peer.{wallet}.takeover_completed` | 1–4096 bytes; ID 1–64 bytes | resend identical ID/cutoff until authoritative acknowledgment | `serve` pub, Pulse sub |
-| Islands snapshot | Pulse → social topology in every `serve` | `engine.islands` | 1 MiB, 1 s | next snapshot; online expires 5 s after the last valid one | Pulse pub, `serve` sub |
+| Islands snapshot | Pulse → connector (island assignment) in every `serve` | `engine.islands` | 1 MiB, 1 s | next snapshot; no online status is derived from it | Pulse pub, `serve` sub |
 | Discovery beacon | Pulse → retained connector discovery subscription | `engine.discovery` | 10 s | next beacon; no statistics cache | Pulse pub, `serve` sub |
 | Statistics producer control | connector ↔ Pulse | `archipelago.statistics.producer.v2`, private `_INBOX` replies | ≤64 KiB and broker limit; existing bounded request queue/deadline | lazy incarnation probe, candidate grant, exact confirmation; idempotent registration only | `serve` request/private reply sub, Pulse sub/private reply pub |
 | Statistics observation | connector → Pulse | `archipelago.statistics.observations.v2` | ≤64 KiB and broker limit; queue 1,024; 2 s including registration | Pulse incarnation/generation and increasing cursor; at most once; no event retry | `serve` pub, Pulse sub |
@@ -969,8 +970,7 @@ on recovery, without claiming Comms' queue. A changed access revision invalidate
 an old carried secret grant; a delayed hint cannot invalidate a connection
 admitted under the replacement revision. Unknown authority keeps existing
 connections and refuses fresh admission. Every serve also invalidates occupancy
-when it receives a recognized room join/leave, before any optional topology
-lookup. Complete presence reads remain the lost-event recovery path.
+when it receives a recognized room join/leave. Complete presence reads remain the lost-event recovery path.
 
 ## Room recovery observations
 

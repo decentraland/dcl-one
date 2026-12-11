@@ -1,7 +1,7 @@
 //! The state every procedure shares: the queries, the fan-out, the voice
 //! runtime, profile enrichment, the connection identities and the presence
 //! counters. Socket counters track transports. Online state comes from the shared
-//! topology of Pulse islands and World presence.
+//! topology, which reads the population view (Pulse's native sessions).
 
 use crate::comms::gatekeeper::voice::rooms::VoiceRooms;
 use crate::rpc::db::{Db, VoiceNotification};
