@@ -605,7 +605,7 @@ describe('community card place actions', () => {
   it('opens Place Detail from the card', async () => {
     renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf() })
     await openPlaces()
-    await userEvent.click(screen.getByRole('button', { name: 'Open Plaza' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plaza' }))
     expect(screen.getByRole('dialog', { name: 'Plaza' })).toBeInTheDocument()
   })
 
@@ -651,7 +651,7 @@ describe('community card place actions', () => {
     renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', detail: detailOf({ user_like: false }) })
     await openPlaces()
     expect(screen.getByRole('button', { name: 'Like' })).toHaveAttribute('aria-pressed', 'false')
-    await userEvent.click(screen.getByRole('button', { name: 'Open Plaza' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Plaza' }))
     const detail = screen.getByRole('dialog', { name: 'Plaza' })
     await userEvent.click(within(detail).getByRole('button', { name: 'Like' }))
     expect(setPlaceLike).toHaveBeenLastCalledWith('pl-1', true)
@@ -668,10 +668,10 @@ describe('community card place actions', () => {
     vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'pl-1', like_rate: 0.6 })
     renderCard({ id: 'pl-1', title: 'Plaza', positions: '3,4', likeRate: 0.5, detail: detailOf({ user_like: false }) }, 'member', session)
     await openPlaces()
-    expect(screen.getByText('👍 50%')).toBeInTheDocument()
+    expect(screen.getByText('50%')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Like' }))
-    expect(await screen.findByText('👍 60%')).toBeInTheDocument()
-    expect(screen.queryByText('👍 75%')).toBeNull()
+    expect(await screen.findByText('60%')).toBeInTheDocument()
+    expect(screen.queryByText('75%')).toBeNull()
   })
 
   it("asks a World's access once for a while, not on each return to PLACES", async () => {

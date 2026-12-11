@@ -1978,8 +1978,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({
         kind: 'communityDetail',
         id: msg.id,
-        // the mock user owns the first, so an owner or moderator can delete it from the card
-        places: [
+        // the mock user owns the first, so an owner or moderator can delete it from the card; Toxic
+        // Events, where the mock user is a member, has none, so its tab shows the members' empty text
+        places: msg.id === 'c5' ? [] : [
           {
             id: 'pl1',
             title: 'Music Festival Main Stage',

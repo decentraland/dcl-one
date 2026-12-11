@@ -2430,6 +2430,14 @@
         {
           "name": "notification-icn.png",
           "kind": "regular"
+        },
+        {
+          "name": "photos-empty-img.png",
+          "kind": "regular"
+        },
+        {
+          "name": "places-empty-img.png",
+          "kind": "regular"
         }
       ]
     },
@@ -6420,6 +6428,10 @@
         },
         {
           "name": "communities.memberMenu.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "communities.photos.test.tsx",
           "kind": "regular"
         },
         {
@@ -13326,7 +13338,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/communities.ts",
-      "sha256": "4bf24d2199440a767a8a79a55285e34e4fbbb6e9153711bcf6f8425128c15b04"
+      "sha256": "a19fb7daf933b5fd2694eaf1f2fb5f87f87f9d34f2bea73e06403aea39064316"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/connectivity.ts",
@@ -13662,7 +13674,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeCommunities.test.ts",
-      "sha256": "54d604ae69f60b9c905574b9e99577485619a3cd89a87a2faaee037e266af69c"
+      "sha256": "6c21e1da36c69d6063c2027fa08cb7db33aa9ab8e37fb92a9c32285e1cde5e2f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeConnectivity.test.tsx",
@@ -14162,7 +14174,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "4b6720e9cc5496dd2380f06638b7c707af7ef1715e608afb7cd0f431c58e76f4"
+      "sha256": "20ad70a9e09f189e51557136ad0c630435b316878a835106434e667069f0d2cb"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14202,7 +14214,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "a078f8a03ac77bc19e6a17c43288e82612b90ca336036afb021324e2cbab0dca"
+      "sha256": "6fcbda265366b085b6a9e969eb12597c32683325b6e779be3ed4c259cc10a602"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -15407,6 +15419,14 @@
     {
       "path": "library/ui/apps/hud/assets/communities/notification-icn.png",
       "sha256": "7d17e572049aca58b338c17b45bd125ad1efe0a4d32551475200c1282b75641a"
+    },
+    {
+      "path": "library/ui/apps/hud/assets/communities/photos-empty-img.png",
+      "sha256": "efe0e9b00ca83bba2f6fa6aab32e488626be222e3dc0f81e594181677d4a9798"
+    },
+    {
+      "path": "library/ui/apps/hud/assets/communities/places-empty-img.png",
+      "sha256": "2346f4d4a00a40fa87ee45b225f19471abcb74d9c8d6c7de5925218ba65b3dc9"
     },
     {
       "path": "library/ui/apps/hud/assets/credits/pack-chest.webp",
@@ -16934,11 +16954,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.module.css",
-      "sha256": "d5747af66467610fd8b9a15a4464e44c62285ad192f0c805225c7263ff01068c"
+      "sha256": "4c2cd0f46666523b8cd4f7d9cf04c164980bbd85e65ec92510aaaa267d99828b"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
-      "sha256": "0b36658d04014ed9001bb766726d3b6b96df5d84ed7f978794637b807c6f0f5d"
+      "sha256": "3ec133fc6dc206acb7bbd2e769219bb21d85cafcfbc8b50db2300174d0eca07a"
     },
     {
       "path": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
@@ -17738,7 +17758,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceCard.tsx",
-      "sha256": "b6bd589e3b4c9cce08384600975945948caf40a3aa28a482b7b1b638a48f62fd"
+      "sha256": "675446aaea80bff98c7ad06bd89ad3bb0fd29b2dd008d77df262fe107fb8b2c0"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
@@ -17910,7 +17930,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "9fe6322abb5c32e381ca80b4078ec37e8b85fc6f8bae7d1944325458c0fe4900"
+      "sha256": "ce54a2b314a1e13d16615855da1b1c28448d52dd92f31bb5420ba480adcd6df4"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18366,7 +18386,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "d711d9d6a8a1b0790c72688fea8f864597723c66149c832be5da7143a4e8eb51"
+      "sha256": "2bd3b7f67e745a86eac5698e1cfa827689ec2bc4504842dd4caf37f9b585ef5b"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -18514,15 +18534,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.announcements.test.tsx",
-      "sha256": "45a1e2379f44cd1f7a828deddaab423c724d598a694d4dc65d7763c35cf42df9"
+      "sha256": "3add3de2818b8d49e431ab8abff0a957c0cbeefac41159bcb991190ddcf1ace9"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "e0feb5df61ad440e05180928fcdcbaa917156bb20138cc8fa1912f010dd74638"
+      "sha256": "bbe104c8d32234e71372f7a72c60c3e497df8262547690460ab23fc14bae22c3"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
-      "sha256": "0aeaa404f0511dd5706e40799ced0e70b437a66858afece36a4718d1df504ee2"
+      "sha256": "d55f4eafe592d7a81e2fc758080ad90aa4a3706bce0eff813a22f56309afe4bd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.join.test.tsx",
@@ -18533,8 +18553,12 @@
       "sha256": "8abaafa3708d8ecc3c2a0abf6d89aa920351101399271d01ac24223fb76ad5dd"
     },
     {
+      "path": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "sha256": "aebaf8014601a9b291e55915afe84535714521cfd3a5605d148c5c2311e8e63a"
+    },
+    {
       "path": "library/ui/apps/hud/test/hosted/communities.test.tsx",
-      "sha256": "168d18b5bc174929854ed993b852bb8df2f251eb65513653f8e9398611efd010"
+      "sha256": "39210701f28aa5340b5703e3460b4be5556c7df6aceb84abb50bb0f7c7fbc960"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.render.test.tsx",
@@ -22006,7 +22030,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "52eda8bc5ca5530d7eebaeb58a3323a4375703dfb61e78270cc0e0dbbb58eef6"
+      "sha256": "e58065f4b65467cfb3f37a6a3fa8c0d08b4cca04b85a91293be65e179f7c0094"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -33305,6 +33329,51 @@
     },
     {
       "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/communities/photos-empty-img.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/communities/photos-empty-img.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/communities/photos-empty-img.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/communities/places-empty-img.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/communities/places-empty-img.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/communities/places-empty-img.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/events/add-icn-gradient.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/events/add-icn-gradient.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/assets/events/add-icn-gradient.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
       "to": "library/ui/apps/hud/assets/events/link-icn.png",
       "kind": "native:runtime"
     },
@@ -33590,6 +33659,36 @@
     },
     {
       "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/gallery/usePhotoViewer.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/gallery/usePhotoViewer.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/gallery/usePhotoViewer.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
       "to": "library/ui/apps/hud/features/places/PlaceActions.tsx",
       "kind": "native:runtime"
     },
@@ -33601,6 +33700,21 @@
     {
       "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
       "to": "library/ui/apps/hud/features/places/PlaceActions.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceCard.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceCard.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "to": "library/ui/apps/hud/features/places/PlaceCard.tsx",
       "kind": "test:runtime"
     },
     {
@@ -57570,6 +57684,81 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/communities.memberMenu.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -91605,6 +91794,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/communities.photos.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/communities.test.tsx",
       "kind": "type"
     },
@@ -95686,6 +95880,36 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/communities/notification-icn.png",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/communities/photos-empty-img.png",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/communities/photos-empty-img.png",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/communities/photos-empty-img.png",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/communities/places-empty-img.png",
+      "kind": "native:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/communities/places-empty-img.png",
+      "kind": "production:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/hud/assets/communities/places-empty-img.png",
       "kind": "test:asset"
     },
     {

@@ -4,8 +4,8 @@
 // (places/events/photos) arrives via the bridge `communityDetail` relay; the announcements
 // (Announcements.tsx), the members and the Members tab's sections are read a page at a time.
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Avatar, Icon, KebabMenu, Plus, Tabs, Trash, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Avatar, KebabMenu, Plus, Tabs, VerifiedBadge, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
@@ -23,15 +23,17 @@ import privateIcon from '../../assets/lobby/private-icn.png'
 import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
 import invitesRequestImage from '../../assets/communities/invites-request-img.png'
 import bannedImage from '../../assets/communities/banned-img.png'
+import placesEmptyImage from '../../assets/communities/places-empty-img.png'
+import photosEmptyImage from '../../assets/communities/photos-empty-img.png'
+import addPlaceIcon from '../../assets/events/add-icn-gradient.png'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { relationshipOf, type Relationship } from '@explorer-core/lib/relationship'
 import { knownUserColor } from '../session/profileStore'
 import { isMemberRole, memberActions, roleLabel } from '@explorer-core/features/communities/roles'
 import { useOptionalSession, useSession } from '../session/SessionContext'
 import { openPlaceDetail } from '../places/PlaceDetail'
-import { PlaceActionButtons, PlaceJumpIn, travelToPlace, usePlaceActions } from '../places/PlaceActions'
-import { useCreatorName } from '../places/useCreatorName'
-import { placeCreator } from '@explorer-core/features/places/placesApi'
+import { travelToPlace } from '../places/PlaceActions'
+import { PlaceCard as BrowsePlaceCard } from '../places/PlaceCard'
 import { usePhotoViewer } from '../gallery/usePhotoViewer'
 import { travelToPhoto } from '../gallery/reelActions'
 import { openCommunityEditModal } from './CommunityCreateModal'
@@ -60,7 +62,7 @@ import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, ScrollThumb, Skeleton, Spinner } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, MenusAdd, MenusBanMember, MenusBlock, MenusGrantOp, MenusPending, MenusRemoveMember, MenusRevokeOp, MenusTransferCommunity, MenusUnfriend, PlaceCard as SharedPlaceCard, ScrollThumb, Skeleton, Spinner } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -116,14 +118,6 @@ function Description({ text }: { text: string }): React.JSX.Element {
   return <p ref={ref} className={styles.desc} title={text}>{text}</p>
 }
 
-function PinIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
-      <path d="M12 21s7-5.7 7-11a7 7 0 1 0-14 0c0 5.3 7 11 7 11z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <circle cx="12" cy="10" r="2.4" stroke="currentColor" strokeWidth="1.7" />
-    </svg>
-  )
-}
 /** The row's friendship buttons: Add Friend, Accept Friend, Request
  *  Sent (Cancel Request on hover) and Blocked (Unblock on hover). Friends get none. */
 export type FriendAction = 'add' | 'accept' | 'cancel' | 'unblock'
@@ -258,48 +252,39 @@ function MoreRows({ count, total, loadingMore, onLoadMore }: { count: number; to
   )
 }
 
-/** A linked place: cover, name, like rate and position, and delete for a place the user owns. With
- *  the places service's row and a session, hovering (or focusing)
- *  shows Like, Dislike, Favorite, Set as Home, Share and JUMP IN, and a press on the card opens
- *  Place Detail. A jump closes the community card (`onTravelled`). */
+/** A linked place, drawn as the Places page draws one: with the places service's row and a
+ *  session, hovering it shows the place's actions and JUMP IN, and a press opens Place Detail; a
+ *  place the user owns also shows delete while hovered. A jump closes the community card
+ *  (`onTravelled`). */
 function PlaceCard({ place, onDelete, deleting = false, onTravelled }: { place: CommunityPlace; onDelete?: () => void; deleting?: boolean; onTravelled: () => void }): React.JSX.Element {
   const session = useOptionalSession()
-  if (session == null || place.detail == null) return <PlaceCardFace place={place} onDelete={onDelete} deleting={deleting} />
-  return <ActionablePlaceCard place={place} detail={place.detail} onDelete={onDelete} deleting={deleting} onTravelled={onTravelled} />
-}
-
-/** `likeRate`: what a vote on the card returned, over the row's. `owner`: the place's creator,
- *  under its title. */
-function PlaceCardFace({ place, onDelete, deleting, actions, onOpen, likeRate = place.likeRate, owner }: { place: CommunityPlace; onDelete?: () => void; deleting: boolean; actions?: React.ReactNode; onOpen?: () => void; likeRate?: number | null; owner?: string | null }): React.JSX.Element {
   return (
-    <div className={`${styles.place} ${actions != null ? styles.placeActionable : ''}`.trim()} onClick={onOpen}>
-      <div className={styles.placeCover} style={{ background: place.thumbnail ? undefined : nameColor(place.id) }}>
-        {place.thumbnail && <img src={place.thumbnail} alt="" />}
-        {onOpen != null && (
-          <Button appearance="hud" size="bare" variant="clear" radius="md" className={styles.placeOpen} aria-label={`Open ${place.title}`} onClick={(e) => { e.stopPropagation(); onOpen() }} />
-        )}
-        {onDelete != null && (
-          <button type="button" className={styles.placeDelete} aria-label={`Delete ${place.title}`} disabled={deleting} onClick={(e) => { e.stopPropagation(); onDelete() }}>
-            <Trash size={14} />
-          </button>
-        )}
-      </div>
-      <span className={styles.placeName} title={place.title}>{place.title}</span>
-      {owner != null && owner !== '' && <span className={styles.placeOwner} title={owner}>{owner}</span>}
-      <div className={styles.placeMeta}>
-        {likeRate != null && <span className={styles.placeLike}>👍 {Math.round(likeRate * 100)}%</span>}
-        {place.positions && <span className={styles.placePos}><PinIcon /> {place.positions}</span>}
-      </div>
-      {actions}
+    <div className={styles.placeTile}>
+      {session != null && place.detail != null ? (
+        <LinkedPlaceCard detail={place.detail} likeRate={place.likeRate} onTravelled={onTravelled} />
+      ) : (
+        <SharedPlaceCard
+          product="explorer"
+          title={place.title}
+          image={place.thumbnail}
+          lazyCover
+          coords={place.positions}
+          rating={place.likeRate != null ? Math.round(place.likeRate * 100) : undefined}
+        />
+      )}
+      {onDelete != null && (
+        <Button appearance="hud" size="bare" variant="clear" className={styles.placeDelete} aria-label={`Delete ${place.title}`} disabled={deleting} onClick={onDelete}>
+          <MaskIcon src={deleteIcon} size={24} />
+        </Button>
+      )}
     </div>
   )
 }
 
-function ActionablePlaceCard({ place, detail, onDelete, deleting, onTravelled }: { place: CommunityPlace; detail: DiscoverPlace; onDelete?: () => void; deleting: boolean; onTravelled: () => void }): React.JSX.Element {
+/** `likeRate`: the community row's, for a catalogue row that has none. */
+function LinkedPlaceCard({ detail: row, likeRate, onTravelled }: { detail: DiscoverPlace; likeRate?: number; onTravelled: () => void }): React.JSX.Element {
+  const detail = useMemo(() => (row.like_rate == null && likeRate != null ? { ...row, like_rate: likeRate } : row), [row, likeRate])
   const session = useSession()
-  // the row came from a signed read, so it already carries the user's votes and favourite
-  const actions = usePlaceActions(detail, { readSigned: false, sharedAccess: true })
-  const owner = useCreatorName(placeCreator(detail))
   // as the Places, Map and Gallery pages: a jump that goes ahead closes the Communities page too
   const travel = (to: DiscoverPlace): boolean => {
     const outcome = travelToPlace(to, session.map)
@@ -308,44 +293,25 @@ function ActionablePlaceCard({ place, detail, onDelete, deleting, onTravelled }:
     onTravelled()
     return true
   }
-  const open = (): void => openPlaceDetail({ place: detail, onJumpIn: travel })
-  return (
-    <PlaceCardFace
-      place={place}
-      onDelete={onDelete}
-      deleting={deleting}
-      onOpen={open}
-      likeRate={actions.counts.likeRate}
-      owner={owner}
-      actions={
-        <div className={styles.placeActions} onClick={(e) => e.stopPropagation()}>
-          <div className={styles.placeButtons}>
-            <PlaceActionButtons actions={actions} iconSize={20} toggle={styles.placeToggle} share={styles.placeToggle} />
-          </div>
-          <PlaceJumpIn actions={actions} iconSize={20} className={styles.placeJump} onJumpIn={() => travel(detail)} />
-          {/* a World that lets only its invited players in says so where JUMP IN would be */}
-          {actions.access === 'denied' && <span className={styles.placeInviteOnly}>Invited only</span>}
-        </div>
-      }
-    />
-  )
+  // the row came from a signed read, so it already carries the user's votes and favourite
+  return <BrowsePlaceCard place={detail} signedRow onClick={() => openPlaceDetail({ place: detail, onJumpIn: travel })} onTravel={travel} />
 }
 
 /** The first tile in the card's Places grid for owners and moderators: opens the
  *  Edit Community form, where places are linked. */
 function AddPlaceTile({ onClick }: { onClick: () => void }): React.JSX.Element {
   return (
-    <button type="button" className={styles.addPlace} onClick={onClick}>
-      <Plus size={22} />
-      <span>ADD PLACE</span>
-    </button>
+    <Button appearance="hud" size="bare" variant="clear" className={styles.addPlace} onClick={onClick}>
+      <img src={addPlaceIcon} alt="" className={styles.addPlaceIcon} />
+      ADD PLACE
+    </Button>
   )
 }
 
 /** A photo of the Photos tab: a press opens it in the photo viewer. */
 function PhotoTile({ photo, label, onOpen }: { photo: GalleryPhoto; label: string; onOpen: () => void }): React.JSX.Element {
   return (
-    <Button appearance="hud" size="bare" variant="clear" radius="md" className={styles.photo} aria-label={label} onClick={onOpen}>
+    <Button appearance="hud" size="bare" variant="clear" className={styles.photo} aria-label={label} onClick={onOpen}>
       <img src={photo.thumbnailUrl ?? photo.url} alt="" loading="lazy" />
     </Button>
   )
@@ -363,19 +329,21 @@ function Photos({ photos, manager, onOpen, onLoadMore, onRetry, onEdit }: { phot
   }
   if (photos.photos.length === 0) {
     return (
-      <EmptyState
-        variant="inline"
-        icon={<Icon name="gallery" size={56} />}
-        title={NO_PHOTOS}
-        subtitle={
-          manager ? (
-            <>
-              Public photos taken at LANDs or Worlds linked to your Community will appear here. Open the{' '}
-              {onEdit != null ? <Button variant="inline" onClick={onEdit}>Community Editor</Button> : 'Community Editor'} to link your Places to this Community.
-            </>
-          ) : undefined
-        }
-      />
+      <div className={styles.sectionEmpty}>
+        <EmptyState
+          className={styles.photosEmpty}
+          icon={<img src={photosEmptyImage} alt="" className={styles.sectionEmptyImage} />}
+          title={NO_PHOTOS}
+          subtitle={
+            manager ? (
+              <>
+                Public photos taken at LANDs or Worlds linked to your Community will appear here. Open the{' '}
+                {onEdit != null ? <Button variant="inline" onClick={onEdit}>Community Editor</Button> : 'Community Editor'} to link your Places to this Community.
+              </>
+            ) : undefined
+          }
+        />
+      </div>
     )
   }
   return (
@@ -951,7 +919,11 @@ export function CommunityModal({
                   />
                 ))}
               </div>
-            ) : <div className={styles.empty}>{NO_PLACES}</div>
+            ) : (
+              <div className={styles.sectionEmpty}>
+                <EmptyState icon={<img src={placesEmptyImage} alt="" className={styles.sectionEmptyImage} />} title={NO_PLACES} />
+              </div>
+            )
           ) : (
             <Photos photos={photos} manager={canModify} onOpen={onOpenPhoto} onLoadMore={onLoadMorePhotos} onRetry={onRetryPhotos} onEdit={onEdit} />
           )}

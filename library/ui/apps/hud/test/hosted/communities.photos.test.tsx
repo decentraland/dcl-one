@@ -121,7 +121,7 @@ describe('community card photos', () => {
     for (const role of ['owner', 'moderator']) {
       const s = renderCard(role, { photos: held([]) })
       await openTab('PHOTOS')
-      expect(screen.getByText(NO_PHOTOS).closest('[data-variant="inline"]')).toHaveTextContent(
+      expect(screen.getByText(NO_PHOTOS).parentElement).toHaveTextContent(
         'Public photos taken at LANDs or Worlds linked to your Community will appear here. Open the Community Editor to link your Places to this Community.'
       )
       await userEvent.click(screen.getByRole('button', { name: 'Community Editor' }))
