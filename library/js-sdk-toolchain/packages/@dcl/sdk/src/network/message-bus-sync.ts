@@ -4,7 +4,14 @@ import type { SendBinaryRequest, SendBinaryResponse } from '~system/Communicatio
 
 import { syncFilter } from './filter'
 import { engineToCrdt } from './state'
-import { BinaryMessageBus, CommsMessage } from './binary-message-bus'
+import {
+  BinaryMessageBus,
+  CommsMessage,
+  MAX_BINARY_SENDS_PER_TICK,
+  sendCost,
+  takeSendBatch
+} from './binary-message-bus'
+import type { PeerMessages } from './binary-message-bus'
 import { fetchProfile } from './utils'
 import { entityUtils } from './entities'
 import { createServerValidator } from './server'
@@ -30,6 +37,9 @@ const isTestEnvironment = (): boolean => {
     return false
   }
 }
+
+// Ticks the send queue may stay backed up before a warning.
+export const BACKLOG_WARNING_TICKS = 30
 
 /**
  * The engine is to be one built for scenes with an authoritative server, as the SDK's `engine`
@@ -59,16 +69,20 @@ export function addSyncTransport(
   const entityDefinitions = entityUtils(engine, myProfile)
 
   // List of MessageBuss messsages to be sent on every frame to comms
-  const pendingMessageBusMessagesToSend: { data: Uint8Array[]; address: string[] }[] = []
+  const pendingMessageBusMessagesToSend: PeerMessages[] = []
 
   const binaryMessageBus = BinaryMessageBus((data, address) => {
     pendingMessageBusMessagesToSend.push({ data: [data], address: address ?? [] })
   })
 
-  function getMessagesToSend(): typeof pendingMessageBusMessagesToSend {
-    const messages = [...pendingMessageBusMessagesToSend]
-    pendingMessageBusMessagesToSend.length = 0
-    return messages
+  // Both sends of a tick share the engine's budget; what doesn't fit waits for the next tick.
+  let budgetLeft = 0
+  // Consecutive ticks that spent the budget and left sends queued; logged once per backlog.
+  let backlogTicks = 0
+  function getMessagesToSend(): PeerMessages[] {
+    const batch = takeSendBatch(pendingMessageBusMessagesToSend, budgetLeft)
+    budgetLeft -= sendCost(batch)
+    return batch
   }
   const players = definePlayerHelper(engine)
 
@@ -98,6 +112,7 @@ export function addSyncTransport(
           }
         }
       }
+      budgetLeft = MAX_BINARY_SENDS_PER_TICK
       const peerMessages = getMessagesToSend()
       const response = await sendBinary({ data: [], peerData: peerMessages })
       binaryMessageBus.__processMessages(response.data)
@@ -106,6 +121,12 @@ export function addSyncTransport(
       if (replies.length) {
         const next = await sendBinary({ data: [], peerData: replies })
         binaryMessageBus.__processMessages(next.data)
+      }
+      backlogTicks = budgetLeft === 0 && pendingMessageBusMessagesToSend.length ? backlogTicks + 1 : 0
+      if (backlogTicks === BACKLOG_WARNING_TICKS) {
+        console.error(
+          `[MessageBus] ${sendCost(pendingMessageBusMessagesToSend)} sends have been waiting for ${BACKLOG_WARNING_TICKS} ticks; the scene sends more than ${MAX_BINARY_SENDS_PER_TICK} per tick`
+        )
       }
     },
     type: name
