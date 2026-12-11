@@ -1,7 +1,7 @@
 use bevy::math::{DVec3, Vec3};
 
 use super::{
-    buffer::{Point, SampleBuffer, REST_SPEED},
+    buffer::{Point, SampleBuffer},
     delay::PlayheadStep,
     wrap_angle,
 };
@@ -50,13 +50,7 @@ pub(crate) enum EdgeMode {
     OneSidedHermite,
     /// A straight line across every edge segment, and across a segment with an idle end. No
     /// cubic can dip on such a segment, but it cuts any apex inside it short.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "kept to compare with the default in tests; playback uses the default"
-        )
-    )]
+    #[cfg(test)]
     Linear,
     /// The sent velocities as slopes on every segment, edges included: the control the tests
     /// measure the edge modes against.
@@ -73,13 +67,7 @@ pub(crate) enum YawMode {
     Smooth,
     /// Each sample's heading from the moment the playhead reaches it until the next one: turns
     /// lag by up to a segment and step once per sample.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "kept to compare with the default in tests; playback uses the default"
-        )
-    )]
+    #[cfg(test)]
     Stepped,
 }
 
@@ -119,6 +107,7 @@ pub(crate) fn evaluate(
     let u = (t - a.s) / span;
     let (position, velocity) = segment_position(points, i, u, edge);
     let yaw = match yaw {
+        #[cfg(test)]
         YawMode::Stepped => a.yaw,
         YawMode::Smooth => {
             let chord = f64::from(b.yaw - a.yaw);
@@ -166,7 +155,9 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
         m1 = chord;
     } else {
         match edge {
+            #[cfg(test)]
             EdgeMode::Linear => {
+                use super::buffer::REST_SPEED;
                 let idle = |p: &Point| p.velocity.is_some_and(|v| v.length() < REST_SPEED);
                 if edge_pair || idle(a) || idle(b) {
                     m0 = chord;

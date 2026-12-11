@@ -94,13 +94,9 @@ impl DelayMode {
 /// avatar's deltas every 100, 100 or 200 ms, on a 50, 100 or 200 ms tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tier {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "playback tells the tiers apart by their cadence, which the near and middle tiers share, and plays both as the middle tier"
-        )
-    )]
+    /// Playback tells the tiers apart by their cadence, which the near and middle tiers share, and
+    /// plays both as the middle tier; only the tests drive the near tier.
+    #[cfg(test)]
     Near,
     Mid,
     Far,
@@ -111,7 +107,9 @@ impl Tier {
     /// pair is a pause or a loss, not a measure of the network.
     pub(crate) fn interval_cap(self) -> f64 {
         match self {
-            Tier::Near | Tier::Mid => 0.25,
+            #[cfg(test)]
+            Tier::Near => 0.25,
+            Tier::Mid => 0.25,
             Tier::Far => 0.45,
         }
     }
@@ -120,6 +118,7 @@ impl Tier {
     /// jitter, 100 + 50 + 20, 100 + 100 + 20 and 200 + 200 + 20 ms.
     fn cold_start_delay(self) -> f64 {
         match self {
+            #[cfg(test)]
             Tier::Near => 0.17,
             Tier::Mid => 0.22,
             Tier::Far => 0.42,

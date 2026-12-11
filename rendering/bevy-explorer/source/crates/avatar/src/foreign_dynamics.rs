@@ -330,7 +330,7 @@ struct PulseClock(ClockFloor);
 /// ([`Locomotion::movement_blend`]). `None` where the server sends none (the far tier): the
 /// animation then reads the gait from the drawn speed.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
-pub(crate) struct RemoteGait(pub(crate) Option<f32>);
+pub struct RemoteGait(pub(crate) Option<f32>);
 
 impl RemoteGait {
     /// The gait the sender shows, as its blend defines it: 0 idle, up to 1 walk, up to 2 jog,
