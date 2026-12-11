@@ -32,7 +32,7 @@ describe('body shape', () => {
     const onEquip = vi.fn()
     render(<WearableCard name="Beard" incompatible onEquip={onEquip} />)
     expect(screen.queryByText('EQUIP')).toBeNull()
-    expect(screen.getByText('Incompatible with body shape')).toBeInTheDocument()
+    expect(screen.getByText('Not compatible with equipped body shape.')).toBeInTheDocument()
   })
 
   it('the backpack marks items that do not fit the current body shape', () => {
@@ -44,7 +44,7 @@ describe('body shape', () => {
       list: [{ urn: 'urn:beard', name: 'Beard', rarity: 'base', category: 'facial_hair', equipped: false, bodyShapes: [MALE] }]
     }
     render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
-    expect(screen.getByRole('button', { name: 'Beard' })).toHaveTextContent('Incompatible with body shape')
+    expect(screen.getByRole('button', { name: 'Beard' })).toHaveTextContent('Not compatible with equipped body shape.')
   })
 
   it('an equipped body shape cannot be unequipped from the grid', () => {

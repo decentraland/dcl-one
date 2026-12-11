@@ -400,7 +400,7 @@ fails saying so otherwise.
 
 `specs/backpack-emotes.test.ts` also covers the emote the Backpack plays on its own avatar: a
 click on a slot that holds an emote plays it on the avatar `/avatar_state all` reports as
-`preview`, and the Wearables tab stops it.
+`preview`, and switching to the Wearables section stops it.
 
 ### The QA Automation Suite
 

@@ -26,7 +26,7 @@ function renderBackpack(initialTab: 'wearables' | 'emotes' = 'wearables') {
   }
 }
 
-const search = (): HTMLElement => screen.getByPlaceholderText('Search item')
+const search = (): HTMLElement => screen.getByPlaceholderText('Search')
 const pick = (option: string): void => {
   if (screen.queryByRole('menuitemradio', { name: option }) == null) fireEvent.click(screen.getByRole('button', { name: /filter & sort/i }))
   fireEvent.click(screen.getByRole('menuitemradio', { name: option }))
@@ -58,15 +58,15 @@ describe('backpack reopening', () => {
 
   it('opens on the tab its opener asked for', () => {
     const { reopen } = renderBackpack('emotes')
-    fireEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Wearables' }))
     reopen()
-    expect(screen.getByRole('tab', { name: 'Emotes' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: 'Emotes' })).toHaveAttribute('aria-current', 'true')
   })
 
   it('a search does not follow to the other tab', () => {
     renderBackpack()
     fireEvent.change(search(), { target: { value: 'jacket' } })
-    fireEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(search()).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Emote 00' })).toBeInTheDocument()
   })

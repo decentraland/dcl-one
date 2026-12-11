@@ -382,6 +382,32 @@ describe('WearableCard', () => {
     })
   })
 
+  describe('when selected with the selected ring', () => {
+    it('should draw the ring only when asked', () => {
+      const { container, rerender } = render(<WearableCard name="Hat" selected />)
+      expect(container.querySelector('[class*="selectedRing"]')).toBeNull()
+      rerender(<WearableCard name="Hat" selected selectedRing />)
+      expect(container.querySelector('[class*="selectedRing"]')).not.toBeNull()
+      rerender(<WearableCard name="Hat" selectedRing />)
+      expect(container.querySelector('[class*="selectedRing"]')).toBeNull()
+    })
+
+    it('should replace the equipped ring of a selected equipped card', () => {
+      const { container } = render(<WearableCard name="Hat" equipped selected selectedRing />)
+      expect(container.querySelector('[class*="selectedRing"]')).not.toBeNull()
+      expect(card('Hat').className).not.toMatch(/equipped/)
+    })
+  })
+
+  describe('when drawn at the design size', () => {
+    it('should take the 120px class only when asked', () => {
+      const { rerender } = render(<WearableCard name="Hat" />)
+      expect(card('Hat').className).not.toMatch(/size120/)
+      rerender(<WearableCard name="Hat" size={120} />)
+      expect(card('Hat').className).toMatch(/size120/)
+    })
+  })
+
   describe('when the pointer enters and leaves', () => {
     it('should report each', async () => {
       const onHoverChange = vi.fn()

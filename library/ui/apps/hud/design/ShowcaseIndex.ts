@@ -52,6 +52,7 @@ export const SHOWCASE_INDEX = [
   { name: 'Avatar', title: 'Avatar', components: ['Avatar'] },
   { name: 'WearableCard', title: 'WearableCard (backpack)', components: ['WearableCard'] },
   { name: 'WearableCardPick', title: 'WearableCard pick (gift picker)', components: ['WearableCard'] },
+  { name: 'Slot', title: 'Slot (backpack category: empty · filled per rarity · selected · hidden · shown anyway)', components: ['Slot'] },
   { name: 'EquippedItemCard', title: 'EquippedItemCard (Explore Shop page)', components: ['Icon'] },
   { name: 'ShopCardTile', title: 'ShopCard tile (passport items: ribbon, price and actions under the lifted card)', components: ['Icon'] },
   { name: 'Toast', title: 'Toast (plain · error · keyed progress · action + dismiss)', components: ['ToastHost'] },

@@ -25,6 +25,7 @@ export { PopupHost, openPopup, closeTopPopup, hasOpenPopup, subscribePopups, top
 export * from './Glyphs'
 export { preloadRarityPanels, rarityOf, rarityPanel, rarityTile } from './rarityArt'
 export { Chip } from './Chip'
+export { Slot, type SlotLabels, type SlotProps } from './Slot'
 export { Pager } from './Pager'
 export { OptionMenu, type OptionSection } from './OptionMenu'
 export { HintsButton, type Hint } from './HintsButton'

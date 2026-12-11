@@ -18,6 +18,11 @@
   font-family: inherit;
   cursor: pointer;
 }
+/* Figma backpack-item's 120px tile: the 126px card and every part of it at 120/126, filling its grid cell. */
+.size120 {
+  zoom: calc(120 / 126);
+  margin: 0;
+}
 .card:hover {
   z-index: 2;
   transform: scale(1.1);
@@ -184,6 +189,28 @@
 }
 .equipped .ring {
   display: block;
+}
+/* Figma's backpack-item `selected`: a 4px cerise ring outside the tile with a 4px pink glow (#fb2aff, no token). */
+.selectedRing {
+  position: absolute;
+  inset: -4px;
+  box-sizing: border-box;
+  padding: 4px;
+  border-radius: 16.6px;
+  background: var(--dcl-gradient-cerise);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  filter: drop-shadow(0 0 2px #fb2aff);
+  pointer-events: none;
+}
+.card:hover .selectedRing {
+  display: none;
+}
+@media (forced-colors: active) {
+  .selectedRing {
+    background: Highlight;
+  }
 }
 .card:hover .ring {
   display: none;

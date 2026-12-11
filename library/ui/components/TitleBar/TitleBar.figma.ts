@@ -14,6 +14,6 @@ const variant = instance.getEnum('section', {
 export default {
   example: figma.tsx`<TitleBar${variant} sections={sections} activeId={activeId} onSelect={onSelect} />`,
   imports: ["import { TitleBar } from '@dcl/one-ui'"],
-  id: 'TitleBar',
+  id: 'title-bar',
   metadata: { nestable: true }
 }

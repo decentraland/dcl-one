@@ -61,7 +61,7 @@ export const CATEGORIES = [
 ] as const
 export type Category = (typeof CATEGORIES)[number]
 
-export const SEARCH: Selector = { name: 'Search item', role: 'textbox' }
+export const SEARCH: Selector = { name: 'Search', role: 'textbox' }
 /** The pager shows only past one page. Its `Pages` landmark is a bare `nav`, which the HUD matcher
  *  gives no role, so the pager is known by its next arrow. */
 export const PAGER: Selector = { name: 'Next page', role: 'button' }
@@ -97,8 +97,8 @@ function bodyStart(entries: HudEntry[]): number {
 }
 
 // The wearables grid follows the breadcrumb (All, the category chip and its clear box, the search
-// chip and its clear box, the colour button); the pager and the hover buttons are not cards.
-const CHIP_END = new RegExp(`^(All|Clear search|Clear (${CATEGORIES.join('|')})|(Skin|Hair|Eye) color)$`)
+// chip and its clear box `Clear "<term>"`, the colour button); the pager and the hover buttons are not cards.
+const CHIP_END = new RegExp(`^(All|Clear ".*"|Clear (${CATEGORIES.join('|')})|(Skin|Hair|Eye) color)$`)
 const NOT_A_CARD = /^(EQUIP|UNEQUIP|Previous page|Next page|\d+)$/
 
 /** The wearable cards on screen, in grid order (top-left first). Empty while the grid loads. */
@@ -131,6 +131,9 @@ export async function emoteCards(explorer: Explorer): Promise<Card[]> {
       slots += 1
       start = i
     } else if (slots === 10 && EMOTE_CHIP.test(entry.name)) {
+      start = i
+    } else if (slots === 10 && start === i - 2 && /^Clear ".*"$/.test(entry.name)) {
+      // the search term's chip follows the slot's chip in the breadcrumb: its label and its clear button
       start = i
     }
   })
@@ -385,11 +388,11 @@ export async function waitForOutfitSlots(explorer: Explorer, timeoutMs = 20_000)
  *  changed them starts again from here. */
 export async function showWearableGrid(explorer: Explorer): Promise<void> {
   const { hud } = explorer
-  await hud.click({ name: 'Wearables', role: 'tab' })
+  await hud.click({ name: 'Wearables', role: 'button' })
   await hud.click({ name: 'Categories', role: 'tab' })
-  // A search that found nothing hides the breadcrumb, and with it the `All` chip, so empty the search first.
+  // Empty the search first, so the grid that follows is the whole catalogue.
   await searchFor(explorer, '')
-  // The `All` chip clears the category and the search together; it shows once there are items or a load.
+  // The `All` chip clears the category and the search together; the breadcrumb shows it unless the load failed.
   await hud.wait({ name: 'All', role: 'button' }, { timeoutMs: GRID_TIMEOUT_MS })
   await hud.click({ name: 'All', role: 'button' })
   await waitForCards(explorer, wearableCards)
@@ -405,13 +408,13 @@ export async function openBackpack(explorer: Explorer, view: BackpackView): Prom
   if (view === 'wearables') {
     await showWearableGrid(explorer)
   } else if (view === 'emotes') {
-    await hud.click({ name: 'Emotes', role: 'tab' })
+    await hud.click({ name: 'Emotes', role: 'button' })
     await searchFor(explorer, '')
     await waitForCards(explorer, emoteCards)
     await firstPage(explorer)
     await waitForCards(explorer, emoteCards)
   } else {
-    await hud.click({ name: 'Wearables', role: 'tab' })
+    await hud.click({ name: 'Wearables', role: 'button' })
     await hud.click({ name: 'Saved Outfits', role: 'tab' })
     await waitForOutfitSlots(explorer)
   }

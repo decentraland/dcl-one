@@ -53,7 +53,7 @@ describe('backpack emote preview', () => {
   it('leaving the Emotes tab stops the emote it played, once', async () => {
     const { emote } = renderBackpack()
     await userEvent.click(screen.getByRole('button', { name: 'Dance' }))
-    await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Wearables' }))
     expect(emote.mock.calls).toEqual([['urn:dance'], [null]])
   })
 
@@ -66,7 +66,7 @@ describe('backpack emote preview', () => {
 
   it('stops nothing when it played nothing, so the lobby avatar keeps its own emote', async () => {
     const { emote, close } = renderBackpack()
-    await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Wearables' }))
     close()
     expect(emote).not.toHaveBeenCalled()
   })

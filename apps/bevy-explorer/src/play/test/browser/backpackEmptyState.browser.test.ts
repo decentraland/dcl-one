@@ -35,21 +35,23 @@ const STATES = [
 async function show(modal: boolean, state: (typeof STATES)[number]) {
   await evaluate(`window.renderBackpack(${JSON.stringify({ modal, failed: state.failed })})`);
   if (state.search) {
-    await until(`document.querySelector('input[placeholder="Search item"]')`);
-    await evaluate(`document.querySelector('input[placeholder="Search item"]').focus()`);
+    await until(`document.querySelector('input[placeholder="Search"]')`);
+    await evaluate(`document.querySelector('input[placeholder="Search"]').focus()`);
     await page.send("Input.insertText", { text: "zzqq" });
   }
   await until(`document.querySelector('[aria-label=Catalog]')?.textContent.includes(${JSON.stringify(state.text)})`);
 }
 
 /** The catalogue's grid area, the card around it, every line of text the empty state draws, and the empty state's
- *  controls that something else covers at their centre. */
+ *  controls that something else covers at their centre. The breadcrumb above the empty state is left out: it starts
+ *  at the grid's left edge, not centred. */
 const layout = () =>
   evaluate<Layout>(`(() => {
     const area = document.querySelector('[aria-label=Catalog]');
     const card = area.closest('.' + window.backpackCardClass);
+    const empty = area.querySelector('.' + window.backpackEmptyClass);
     const box = (r) => ({ left: r.left, right: r.right });
-    const walker = document.createTreeWalker(area, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(empty, NodeFilter.SHOW_TEXT);
     const text = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!node.textContent.trim()) continue;
@@ -57,7 +59,7 @@ const layout = () =>
       range.selectNodeContents(node);
       for (const r of range.getClientRects()) text.push(box(r));
     }
-    const covered = [...area.querySelectorAll('a, button')].filter((el) => {
+    const covered = [...empty.querySelectorAll('a, button')].filter((el) => {
       const r = el.getBoundingClientRect();
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return !el.contains(hit);

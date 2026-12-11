@@ -50,7 +50,7 @@ scenario(
   'the base avatar slots are on screen and the engine renders a base wearable in each',
   async ({ explorer }) => {
     await openWithKey(explorer, 'backpack')
-    await explorer.hud.click({ name: 'Wearables', role: 'tab' })
+    await explorer.hud.click({ name: 'Wearables', role: 'button' })
     await explorer.hud.click({ name: 'Categories', role: 'tab' })
     for (const { tile } of SLOTS) {
       assert.ok(await explorer.hud.isVisible({ name: tile, role: 'button', index: 0 }), `the ${tile} slot should be on screen`)

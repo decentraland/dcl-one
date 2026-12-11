@@ -21,7 +21,7 @@ describe('backpack empty and loading states', () => {
 
   it('an empty search has its own message', async () => {
     renderBackpack()
-    fireEvent.change(screen.getByPlaceholderText('Search item'), { target: { value: 'zzqq' } })
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'zzqq' } })
     expect(await screen.findByText(/meets this category or search criteria/, {}, { timeout: 2000 })).toBeInTheDocument()
   })
 
@@ -39,7 +39,7 @@ describe('backpack empty and loading states', () => {
     renderBackpack({ list: [{ urn: 'urn:t', name: 'Blue Shirt', rarity: 'base', category: 'upper_body', equipped: false }], total: 1 })
     const catalog = screen.getByRole('region', { name: 'Catalog' })
     expect(catalog).toHaveAttribute('aria-busy', 'false')
-    fireEvent.change(screen.getByPlaceholderText('Search item'), { target: { value: 'Shirt' } })
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'Shirt' } })
     expect(catalog).toHaveAttribute('aria-busy', 'true')
     expect(screen.getByRole('button', { name: 'Blue Shirt' })).toBeInTheDocument()
     await waitFor(() => expect(catalog).toHaveAttribute('aria-busy', 'false'), { timeout: 2000 })
@@ -85,11 +85,27 @@ describe('backpack tabs', () => {
   it('switching tab clears the selected item', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, list: [{ urn: 'urn:t', name: 'Blue Shirt', rarity: 'base', category: 'upper_body', equipped: false }], total: 1 }
-    render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    // an emote to list: beside an empty emote grid there is no detail panel
+    const emotes = { ...s.emotes, list: [{ urn: 'urn:e', name: 'Wave', rarity: 'base' }] }
+    render(<BackpackPage backpack={backpack} emotes={emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Blue Shirt' }))
     expect(screen.queryByText('No item selected')).toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: /emotes/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByText('No item selected')).toBeInTheDocument()
+  })
+
+  it('an emote search shows its term after the slot in the breadcrumb, and clearing it drops the term', async () => {
+    const s = fakeSession()
+    const emotes = { ...s.emotes, list: [{ urn: 'urn:e', name: 'Wave', rarity: 'base' }, { urn: 'urn:f', name: 'Clap', rarity: 'base' }] }
+    render(<BackpackPage backpack={{ ...s.backpack, open: true }} emotes={emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
+    expect(screen.getByRole('button', { name: /Emote 1$/ })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'wav' } })
+    await screen.findByRole('button', { name: 'wav' })
+    expect(screen.getByRole('button', { name: /Emote 1$/ })).toHaveAttribute('aria-pressed', 'false')
+    // the term's own clear button in the breadcrumb, named apart from the search field's Clear search
+    fireEvent.click(screen.getByRole('button', { name: 'Clear "wav"' }))
+    expect(screen.queryByRole('button', { name: 'wav' })).toBeNull()
   })
 })
 
@@ -105,6 +121,13 @@ describe('backpack outfits', () => {
     renderOutfits(5)
     expect(screen.getAllByRole('button', { name: /^Save outfit in slot/ })).toHaveLength(5)
     expect(screen.getByText('Unlock 5 more Outfit slots by getting a NAME!')).toBeInTheDocument()
+  })
+
+  it('the NAME banner links World to the post about Worlds, in a new tab', () => {
+    renderOutfits(5)
+    const link = screen.getByRole('link', { name: 'World' })
+    expect(link.getAttribute('href')).toMatch(/\/blog\/about-decentraland\/decentraland-worlds-your-own-virtual-space$/)
+    expect(link).toHaveAttribute('target', '_blank')
   })
 
   it('the slots say they are loading until the saved outfits arrive', () => {

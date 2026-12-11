@@ -5,6 +5,7 @@ import { BackpackPage } from '../../features/backpack/BackpackPage'
 import type { Emote, Outfit, OutfitSlot, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
+import { clickSound } from '../../features/sound/uiSounds'
 import { fakeProfileState, fakeSession, soundsPlayed } from '../harness'
 
 const wearable = (over: Partial<Wearable> = {}): Wearable => ({
@@ -43,6 +44,36 @@ function renderBackpack(over: Partial<BackpackState> = {}, modal = false, emoteL
 }
 
 describe('backpack page clicks', () => {
+  // The HUD sits over the game: a section a pointer clicked keeps no focus for Space to press again, and a press of
+  // the section already shown keeps the search and the selection.
+  it('a pointer click on a section switches to it and leaves no focus on it', async () => {
+    renderBackpack()
+    const emotes = screen.getByRole('button', { name: 'Emotes' })
+    await userEvent.click(emotes)
+    expect(emotes).toHaveAttribute('aria-current', 'true')
+    expect(emotes).not.toHaveFocus()
+  })
+
+  it('a keyboard press on a section keeps the focus on it', () => {
+    renderBackpack()
+    const emotes = screen.getByRole('button', { name: 'Emotes' })
+    emotes.focus()
+    // Enter and Space click the focused button with no click count (`detail` 0)
+    fireEvent.click(emotes, { detail: 0 })
+    expect(emotes).toHaveAttribute('aria-current', 'true')
+    expect(emotes).toHaveFocus()
+  })
+
+  it('a press of the section already shown keeps the selected item', async () => {
+    renderBackpack()
+    await userEvent.click(screen.getByRole('button', { name: 'Cool Hat' }))
+    expect(screen.queryByText('No item selected')).not.toBeInTheDocument()
+    const wearables = screen.getByRole('button', { name: 'Wearables' })
+    wearables.focus()
+    fireEvent.click(wearables, { detail: 0 })
+    expect(screen.queryByText('No item selected')).not.toBeInTheDocument()
+  })
+
   it('clicking a wearable card selects it (shows detail; does not equip or preview)', async () => {
     const backpack = renderBackpack()
     expect(screen.getByText('No item selected')).toBeInTheDocument()
@@ -158,19 +189,19 @@ describe('backpack page clicks', () => {
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('tab', { name: /saved outfits/i }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).not.toHaveBeenCalled()
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(vi.mocked(backpack.restoreOutfitPreview)).toHaveBeenCalledTimes(1)
   })
 
   it('switching to the Emotes tab shows the equipped emotes', async () => {
     renderBackpack()
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByText('Wave')).toBeInTheDocument()
   })
 
   it("the detail panel shows an emote's description, and says so when it has none", async () => {
     renderBackpack({}, false, [WAVE, { urn: 'urn:clap', name: 'Clap', description: 'A slow, sincere clap.' }])
-    await userEvent.click(screen.getByRole('tab', { name: 'Emotes' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     await userEvent.click(screen.getByRole('button', { name: 'Clap' }))
     expect(screen.getByText('A slow, sincere clap.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Wave' }))
@@ -217,6 +248,12 @@ describe('backpack sounds', () => {
     )
     return () => soundsPlayed(session)
   }
+
+  it('the Wearables and Emotes switch sounds as a tab: the other section selects, the shown one is silent', () => {
+    renderSounding('wearables')
+    expect(clickSound(screen.getByRole('button', { name: 'Emotes' }))).toBe('tabSelect')
+    expect(clickSound(screen.getByRole('button', { name: 'Wearables' }))).toBeNull()
+  })
 
   it('a double click that puts a wearable on sounds it; one on a worn item does not', async () => {
     const played = renderSounding('wearables')

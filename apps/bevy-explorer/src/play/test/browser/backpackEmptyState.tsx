@@ -32,9 +32,11 @@ document.documentElement.style.setProperty('--ui-scale', '1')
 document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{animation:none!important;transition:none!important}' }))
 
 let root: Root | undefined
-// The test renders the Backpack it measures, `window.renderBackpack({ modal, failed })`, and finds its card by class.
+// The test renders the Backpack it measures, `window.renderBackpack({ modal, failed })`, and finds its card and its
+// empty state by class.
 Object.assign(window, {
   backpackCardClass: styles.card,
+  backpackEmptyClass: styles.emptyState,
   renderBackpack({ modal, failed }: { modal: boolean; failed: boolean }) {
     root?.unmount()
     root = createRoot(document.getElementById('root')!)
