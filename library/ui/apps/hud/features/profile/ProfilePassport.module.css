@@ -693,7 +693,7 @@
   padding: 0 10px 0 8px;
   border-radius: var(--r-md);
   background: var(--passport-link-bg);
-  color: var(--passport-link-icon);
+  color: var(--passport-link);
   font-size: var(--type-18);
   font-weight: var(--fw-semibold);
   text-decoration: none;
@@ -703,7 +703,7 @@
 }
 .linkIcon {
   flex: none;
-  color: var(--passport-link-icon);
+  color: var(--passport-link);
 }
 
 /* An empty tab's mark, passed to the shared empty state: an outlined 70px tile around its glyph. */

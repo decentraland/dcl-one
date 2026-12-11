@@ -1,8 +1,8 @@
 // The dialog that adds one link to the passport's links: a title and an address. It only hands the
 // link back; the Links section saves it with the rest of its changes.
 
-import { Button } from '@dcl/one-ui'
-import { useState } from 'react'
+import { Button, FieldError } from '@dcl/one-ui'
+import { useId, useState } from 'react'
 import { ModalShell, TextInput, openPopup } from '../../design'
 import { LINK_TITLE_MAX, isValidLinkUrl } from '@explorer-core/features/profile/profileFields'
 import styles from './AddLinkModal.module.css'
@@ -18,8 +18,15 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
   const link = { title: title.trim(), url: url.trim() }
   // The passport draws a link as a real anchor, so only an address that opens can be added.
   const canAdd = link.title !== '' && isValidLinkUrl(link.url)
+  const urlRefused = link.url !== '' && !isValidLinkUrl(link.url)
+  const hintId = useId()
+  // Enter in a field is this dialog's key, taken whether or not the link can be added yet, so nothing
+  // behind the dialog acts on the same press.
   const addOnEnter = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Enter' && canAdd) onAdd(link)
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    e.stopPropagation()
+    if (canAdd) onAdd(link)
   }
 
   return (
@@ -57,9 +64,16 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
         value={url}
         onChange={setUrl}
         onKeyDown={addOnEnter}
-        invalid={link.url !== '' && !isValidLinkUrl(link.url)}
+        invalid={urlRefused}
+        aria-describedby={urlRefused ? hintId : undefined}
         placeholder="Enter URL"
       />
+      {/* Why SAVE is held back, said as it happens. */}
+      <div aria-live="polite">
+        <FieldError id={hintId} surface="explorer">
+          {urlRefused ? 'Enter a full address that starts with http:// or https://' : undefined}
+        </FieldError>
+      </div>
     </ModalShell>
   )
 }

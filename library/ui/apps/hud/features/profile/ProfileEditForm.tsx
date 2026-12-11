@@ -4,7 +4,7 @@
 // field-by-field save would deploy eleven times for one visit.
 
 import { Button, CharCounter, DateField, Dropdown, FieldLabel, GeneralLink } from '@dcl/one-ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Close, ControlButton, TextArea, TextInput } from '../../design'
 import type { Profile, ProfileEdit, ProfileInfo } from '@explorer-core/engine/protocol'
 import { FIELD_OPTIONS } from '@explorer-core/features/profile/profileFieldOptions'
@@ -127,17 +127,24 @@ function InfoCell({
     kind === 'select' && value !== '' && !options.includes(value) ? 'stored' : false
   )
   const FieldIcon = FIELD_ICONS[key]
+  // The label above is the control's own: a click on it reaches the control, whichever of the three it is.
+  const id = useId()
+  // The clear mark leaves with the choice it clears, so the keyboard goes to the list that takes its place.
+  const [cleared, setCleared] = useState(0)
+  useEffect(() => {
+    if (cleared > 0) document.getElementById(id)?.focus()
+  }, [cleared, id])
 
   return (
     <div className={styles.cell}>
       <div className={styles.cellHead}>
-        <FieldLabel variant="caps" icon={<FieldIcon size={20} />}>
+        <FieldLabel variant="caps" htmlFor={id} icon={<FieldIcon size={20} />}>
           {label}
         </FieldLabel>
         {/* How a choice is taken back: the list has no blank entry. */}
         {kind === 'select' && (typed !== false || value !== '') && (
           <ControlButton
-            size="sm"
+            size="xs"
             variant="solid"
             className={styles.clear}
             aria-label={`Clear ${label}`}
@@ -145,6 +152,7 @@ function InfoCell({
             onClick={() => {
               setTyped(false)
               onChange('')
+              setCleared((n) => n + 1)
             }}
           >
             <Close size={16} strokeWidth={3} />
@@ -156,6 +164,7 @@ function InfoCell({
           entry="text"
           variant="light"
           fieldSize="control"
+          id={id}
           label={label}
           value={value}
           onChange={onChange}
@@ -165,6 +174,7 @@ function InfoCell({
       ) : kind === 'select' && typed === false ? (
         <Dropdown
           className={styles.control}
+          controlId={id}
           label={label}
           labelHidden
           placeholder="Select"
@@ -180,7 +190,7 @@ function InfoCell({
       ) : (
         <TextInput
           className={styles.control}
-          aria-label={label}
+          id={id}
           variant="light"
           size="control"
           autoFocus={typed === 'picked'}
@@ -203,6 +213,15 @@ function useFocusOnOpen(): React.RefObject<HTMLElement | null> {
   }, [])
   return root
 }
+
+/** Dismissing the error removes the button that was pressed: the keyboard stays in the editor. */
+const dismissInto = (root: React.RefObject<HTMLElement | null>, dismiss: () => void) => (): void => {
+  dismiss()
+  root.current?.focus({ preventScroll: true })
+}
+
+/** A link in the editor: `id` tells two links with the same title and address apart while they are drawn. */
+type LinkDraft = ProfileLink & { id: number }
 
 /** About Me and the info fields, in place of their read-only text. */
 export function ProfileInfoEditor({
@@ -232,7 +251,7 @@ export function ProfileInfoEditor({
 
   return (
     <section ref={root} tabIndex={-1} className={styles.editor} aria-label="Edit profile">
-      <SaveError error={error} onDismiss={onDismissError} />
+      <SaveError error={error} onDismiss={dismissInto(root, onDismissError)} />
       <p className={styles.help}>Use this space to describe yourself in a few words.</p>
       <div className={styles.about}>
         <TextArea
@@ -281,42 +300,66 @@ export function ProfileLinksEditor({
 }: ProfileEditorProps): React.JSX.Element {
   const root = useFocusOnOpen()
   const [base] = useState(() => linksOf(profile))
-  const [links, setLinks] = useState(base)
+  const nextId = useRef(0)
+  const [drafts, setDrafts] = useState<LinkDraft[]>(() => base.map((link) => ({ ...link, id: nextId.current++ })))
+  const links = drafts.map(({ title, url }) => ({ title, url }))
   const dirty = JSON.stringify(links) !== JSON.stringify(base)
   useEffect(() => {
     onDirtyChange(dirty)
   }, [dirty, onDirtyChange])
 
+  // A remove mark leaves with its link, and ADD leaves with the last link allowed: the keyboard goes to the
+  // link now in that place, else the last one, else ADD.
+  const list = useRef<HTMLDivElement>(null)
+  const focusAt = useRef<number | null>(null)
+  useEffect(() => {
+    const at = focusAt.current
+    focusAt.current = null
+    if (at == null || list.current == null) return
+    const removes = list.current.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove link"]')
+    const next = removes[Math.min(at, removes.length - 1)] ?? list.current.querySelector<HTMLButtonElement>('button[aria-label="Add link"]')
+    next?.focus()
+  }, [drafts])
+  const remove = (at: number): void => {
+    focusAt.current = at
+    setDrafts((current) => current.filter((_, i) => i !== at))
+  }
+
   const add = async (): Promise<void> => {
     const link = await askForLink()
-    if (link != null) setLinks((current) => (current.length < MAX_LINKS ? [...current, link] : current))
+    if (link == null) return
+    setDrafts((current) => {
+      if (current.length >= MAX_LINKS) return current
+      if (current.length + 1 === MAX_LINKS) focusAt.current = current.length
+      return [...current, { ...link, id: nextId.current++ }]
+    })
   }
 
   return (
     <section ref={root} tabIndex={-1} className={styles.editor} aria-label="Edit links">
-      <SaveError error={error} onDismiss={onDismissError} />
+      <SaveError error={error} onDismiss={dismissInto(root, onDismissError)} />
       <p className={styles.help}>
         Add a maximum of {MAX_LINKS} links to promote your personal website or social networks.
       </p>
-      <div className={passportStyles.links}>
-        {links.map((link, i) => (
-          <span key={i} className={`${passportStyles.link} ${styles.chip}`}>
+      <div ref={list} className={passportStyles.links}>
+        {drafts.map((link, i) => (
+          <span key={link.id} className={`${passportStyles.link} ${styles.chip}`}>
             <GeneralLink size={22} className={passportStyles.linkIcon} aria-hidden="true" />
             {link.title}
             <ControlButton
-              size="sm"
+              size="xs"
               variant="solid"
               className={styles.clear}
               // Named by its title, the one thing the chip shows; a link saved with none is told by its place.
               aria-label={`Remove link ${link.title || i + 1}`}
               disabled={saving}
-              onClick={() => setLinks(links.filter((_, at) => at !== i))}
+              onClick={() => remove(i)}
             >
               <Close size={16} strokeWidth={3} />
             </ControlButton>
           </span>
         ))}
-        {links.length < MAX_LINKS && (
+        {drafts.length < MAX_LINKS && (
           <Button size="md" variant="text" className={styles.add} aria-label="Add link" disabled={saving} onClick={() => void add()}>
             + ADD
           </Button>

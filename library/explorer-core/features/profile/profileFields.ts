@@ -36,13 +36,15 @@ export function fieldText(field: ProfileField, value: string): string {
 }
 
 // Limits, matched to unity-explorer so the same profile is editable in both clients: the
-// description field's characterLimit (400), the add-link modal's title limit (15, url unlimited)
-// and LINKS_MAX_AMOUNT (5). A name is 15 — the length the DCL account site allows.
+// description field's characterLimit (400), the add-link modal's title limit (15, url unlimited),
+// LINKS_MAX_AMOUNT (5) and the 20 characters of the field every typed value goes into (a
+// profession, a hobby, a real name, and a choice its list does not have). A name is 15 — the
+// length the DCL account site allows.
 export const DESCRIPTION_MAX = 400
 export const LINK_TITLE_MAX = 15
 export const MAX_LINKS = 5
 export const NAME_MAX = 15
-/** A typed field (a profession, or a choice the lists do not have) is as short as a list's longest entries. */
+/** What can be typed into a field. A longer value another client stored is shown whole and kept until edited. */
 export const INFO_TEXT_MAX = 20
 
 /** Unclaimed names are the alphanumeric subset — anything else can't be deployed. (A CLAIMED name

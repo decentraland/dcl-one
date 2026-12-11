@@ -58,7 +58,6 @@ export type PassportAvatarSlot = {
 }
 type Tab = PassportTab
 const PASSPORT_TABS: TabItem<Tab>[] = (['overview', 'badges', 'photos', 'creations'] as const).map((t) => ({ id: t, label: t.toUpperCase() }))
-// A single selected-but-disabled tab: the same bar, holding the same height, with nothing to switch to.
 // unity-explorer's name colour presets (UI/ColorPicker/NameColors.asset), in its order.
 const NAME_COLOR_PRESETS = [
   '#a140ff', '#d740ff', '#ff40ad', '#ff4046', '#ff9840', '#ffbd40',
@@ -550,9 +549,11 @@ export function ProfilePassport({
   // Each section of the Overview card is edited on its own, in place.
   const [editOpen, setEditOpen] = useState<Record<EditSection, boolean>>(NO_SECTION)
   const [editDirty, setEditDirty] = useState<Record<EditSection, boolean>>(NO_SECTION)
-  // The section whose save is on its way, or was refused: it alone closes when the save lands, and
-  // it keeps the error when it does not.
-  const [savingSection, setSavingSection] = useState<EditSection | null>(null)
+  // The save state is the session's, shared with the header's name editor, so a section tracks its own:
+  // `inFlight` is the section whose save is on its way, and it alone closes when that save lands;
+  // `failedSection` is the one whose last save was refused, and it alone shows the error.
+  const inFlight = useRef<EditSection | null>(null)
+  const [failedSection, setFailedSection] = useState<EditSection | null>(null)
   const [liveAvatar, setLiveAvatar] = useState(false)
   const [avatarReady, setAvatarReady] = useState(false)
   // It waves the first time this passport shows it, not when it comes back from the Badges tab.
@@ -619,8 +620,15 @@ export function ProfilePassport({
   // A section's pencil leaves while it is open, so a section that closes hands the keyboard back to it.
   const pencils = useRef<Record<EditSection, HTMLButtonElement | null>>({ info: null, links: null })
   const refocus = useRef<EditSection | null>(null)
+  // A refused save's message goes with its section: the next time it opens, it opens clean.
+  const forgetFailure = (section: EditSection): void => {
+    if (failedSection !== section) return
+    editing?.dismissError()
+    setFailedSection(null)
+  }
   const closeSection = (section: EditSection): void => {
     refocus.current = section
+    forgetFailure(section)
     setEditOpen((o) => ({ ...o, [section]: false }))
     setEditDirty((d) => ({ ...d, [section]: false }))
   }
@@ -634,20 +642,21 @@ export function ProfilePassport({
   // the whole passport with work in progress — this is the same loss, by a shorter route.
   const cancelEdit = async (section: EditSection): Promise<void> => {
     if (editDirty[section] && !(await confirmDiscard())) return
-    if (savingSection === section) {
-      editing?.dismissError()
-      setSavingSection(null)
-    }
     closeSection(section)
   }
   const saveSection = (section: EditSection, edit: ProfileEdit): void => {
-    setSavingSection(section)
+    inFlight.current = section
+    setFailedSection(null)
     editing?.save(edit)
   }
   // The editors live in the Overview, so another tab closes them: unsaved edits are asked about first.
   const changeTab = async (next: PassportTab): Promise<void> => {
     if (next !== 'overview' && (editOpen.info || editOpen.links)) {
       if (unsaved && !(await confirmDiscard())) return
+      // The sections close with whatever they held: a save still on its way has nothing left to close,
+      // and a refused one's message goes with it.
+      inFlight.current = null
+      if (failedSection != null) forgetFailure(failedSection)
       setEditOpen(NO_SECTION)
       setEditDirty(NO_SECTION)
     }
@@ -659,17 +668,24 @@ export function ProfilePassport({
     dirtyCb.current?.(unsaved)
     return () => dirtyCb.current?.(false)
   }, [unsaved])
-  // A section closes only once its save has actually landed: a rejected deploy comes back as an
-  // error on `editing`, and closing on click would throw away both the error and the unsaved text.
+  // A section closes only once its own save has landed: a rejected deploy comes back as an error on
+  // `editing`, and closing on click would throw away both the error and the unsaved text. A save some
+  // other control started (the header's name editor) closes nothing here, and its refusal is not a
+  // section's to show.
   const wasSaving = useRef(false)
   useEffect(() => {
     if (editing == null) return
-    if (wasSaving.current && !editing.saving && editing.error == null && savingSection != null) {
-      closeSection(savingSection)
-      setSavingSection(null)
-    }
+    const started = !wasSaving.current && editing.saving
+    const ended = wasSaving.current && !editing.saving
     wasSaving.current = editing.saving
-  }, [editing, savingSection])
+    if (started && inFlight.current == null) setFailedSection(null)
+    if (!ended) return
+    const section = inFlight.current
+    inFlight.current = null
+    if (section == null) return
+    if (editing.error == null) closeSection(section)
+    else setFailedSection(section)
+  }, [editing])
   // (Escape is handled centrally by the popup stack — see popups.tsx.)
   const fields = PROFILE_FIELDS.filter(({ key }) => profile.info?.[key])
   const hasBadges = unlockedBadges.length > 0
@@ -831,11 +847,11 @@ export function ProfilePassport({
                     <ProfileInfoEditor
                       profile={profile}
                       saving={editing.saving}
-                      error={savingSection === 'info' ? editing.error : null}
+                      error={failedSection === 'info' ? editing.error : null}
                       onSave={(edit) => saveSection('info', edit)}
                       onDone={() => closeSection('info')}
                       onCancel={() => void cancelEdit('info')}
-                      onDismissError={editing.dismissError}
+                      onDismissError={() => forgetFailure('info')}
                       onDirtyChange={onInfoDirty}
                     />
                   ) : (
@@ -873,11 +889,11 @@ export function ProfilePassport({
                         <ProfileLinksEditor
                           profile={profile}
                           saving={editing.saving}
-                          error={savingSection === 'links' ? editing.error : null}
+                          error={failedSection === 'links' ? editing.error : null}
                           onSave={(edit) => saveSection('links', edit)}
                           onDone={() => closeSection('links')}
                           onCancel={() => void cancelEdit('links')}
-                          onDismissError={editing.dismissError}
+                          onDismissError={() => forgetFailure('links')}
                           onDirtyChange={onLinksDirty}
                         />
                       ) : profile.links != null && profile.links.length > 0 ? (

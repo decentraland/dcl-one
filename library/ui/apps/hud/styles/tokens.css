@@ -553,7 +553,8 @@
   --passport-film: rgba(255, 255, 255, 0.15); /* a badge filter, a badge card or tier under the pointer: white at 3% */
   --passport-film-hover: rgba(255, 255, 255, 0.26); /* a badge filter under the pointer: white at 10% */
   --passport-rule: rgba(255, 255, 255, 0.4); /* the line under a badge category: white at 20% */
-  --passport-link-icon: #57c2ff; /* the mark on a passport link */
+  --passport-link: #57c2ff; /* a passport link, its mark and its title: 8.5:1 on its chip where the Overview draws it, 4.7:1 at the panel's foot, where the gradient is lightest */
+  --passport-divider: rgba(255, 255, 255, 0.26); /* the line over an editor's CANCEL and SAVE: white at 10%, worked out over the card */
   --passport-achieved: #1a7f0b; /* a badge's achieved marks: a green its white capitals reach 5:1 on */
 }
 

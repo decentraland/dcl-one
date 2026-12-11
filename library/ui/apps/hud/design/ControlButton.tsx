@@ -12,7 +12,7 @@ interface ControlButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   variant?: SharedProps['variant']
   /** square (default), circle, or pill (for label + value like a count). */
   shape?: Shape
-  /** md = 30px (default), sm = 26px, lg = 32px. */
+  /** md = 30px (default), xs = 20px (a clear or remove mark inside a row), sm = 26px, lg = 32px. */
   size?: SharedProps['size']
   /** Selected/pressed state. */
   active?: SharedProps['active']

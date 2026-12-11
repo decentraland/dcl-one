@@ -178,6 +178,31 @@ describe('editing About Me and the info fields', () => {
     expect(edit.save).toHaveBeenCalledWith({ infoPatch: { gender: '' } })
   })
 
+  it('hands the keyboard to the list when its choice is cleared', async () => {
+    await openEditor(editing())
+    await userEvent.click(screen.getByRole('button', { name: 'Clear Gender' }))
+    expect(screen.getByRole('combobox', { name: 'Gender' })).toHaveFocus()
+  })
+
+  it("reaches each kind of control from a click on the label above it", async () => {
+    await openEditor(editing())
+    const label = (text: string): HTMLElement => within(infoEditor()).getByText(text, { selector: 'label' })
+    await userEvent.click(label('Real Name'))
+    expect(screen.getByRole('textbox', { name: 'Real Name' })).toHaveFocus()
+    await userEvent.click(label('Birth Date'))
+    expect(screen.getByRole('textbox', { name: 'Birth Date' })).toHaveFocus()
+    await userEvent.click(label('Country'))
+    expect(screen.getByRole('combobox', { name: 'Country' })).toHaveFocus()
+  })
+
+  it('takes twenty characters in a typed field, and shows a longer stored value whole', async () => {
+    const long = 'Maria Fernanda Rodriguez'
+    await openEditor(editing(), { ...profile, info: { ...profile.info, realName: long } })
+    const name = screen.getByRole('textbox', { name: 'Real Name' })
+    expect(name).toHaveAttribute('maxlength', '20')
+    expect(name).toHaveValue(long)
+  })
+
   it('turns a choice into a typed field when Other is picked, and back with its clear button', async () => {
     const edit = editing()
     await openEditor(edit)
@@ -272,6 +297,91 @@ describe('editing About Me and the info fields', () => {
     expect(screen.getByLabelText('About me')).toHaveValue('gm from the plaza!')
   })
 
+  it('keeps its edits through a name save that follows its own refused save, and shows none of that save', async () => {
+    const show = (edit: PassportEditing): React.JSX.Element => <ProfilePassport profile={profile} isSelf editing={edit} onClose={vi.fn()} />
+    const { rerender } = render(show(editing()))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    await userEvent.type(screen.getByLabelText('About me'), '!')
+    await userEvent.click(save(infoEditor()))
+    rerender(show(editing({ saving: true })))
+    rerender(show(editing({ error: 'failed to deploy to server.' })))
+    expect(within(infoEditor()).getByRole('alert')).toBeInTheDocument()
+
+    // the header's name editor saves through the same session state: its save starts, and lands
+    rerender(show(editing({ saving: true })))
+    rerender(show(editing()))
+    expect(screen.getByLabelText('About me')).toHaveValue('gm from the plaza!')
+    expect(within(infoEditor()).queryByRole('alert')).toBeNull()
+
+    // and one that is refused is the name editor's to show
+    rerender(show(editing({ saving: true })))
+    rerender(show(editing({ error: 'name taken' })))
+    expect(screen.getByLabelText('About me')).toHaveValue('gm from the plaza!')
+    expect(within(infoEditor()).queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps its edits through a name save after its error was dismissed, with the keyboard still in it', async () => {
+    const edit = editing({ error: 'failed to deploy to server.' })
+    const show = (e: PassportEditing): React.JSX.Element => <ProfilePassport profile={profile} isSelf editing={e} onClose={vi.fn()} />
+    const { rerender } = render(show(editing()))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    await userEvent.type(screen.getByLabelText('About me'), '!')
+    await userEvent.click(save(infoEditor()))
+    rerender(show(editing({ saving: true })))
+    rerender(show(edit))
+    await userEvent.click(within(infoEditor()).getByRole('button', { name: 'Dismiss error' }))
+    expect(edit.dismissError).toHaveBeenCalledTimes(1)
+    expect(within(infoEditor()).queryByRole('alert')).toBeNull()
+    expect(infoEditor()).toHaveFocus()
+
+    rerender(show(editing({ saving: true })))
+    rerender(show(editing()))
+    expect(screen.getByLabelText('About me')).toHaveValue('gm from the plaza!')
+  })
+
+  it('opens clean after a refused save was left by another tab', async () => {
+    act(() => resetPopups())
+    const failed = editing({ error: 'failed to deploy to server.' })
+    const show = (e: PassportEditing): React.JSX.Element => (
+      <>
+        <ProfilePassport profile={profile} isSelf editing={e} onClose={vi.fn()} />
+        <PopupHost />
+      </>
+    )
+    const { rerender } = render(show(editing()))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    await userEvent.type(screen.getByLabelText('About me'), '!')
+    await userEvent.click(save(infoEditor()))
+    rerender(show(editing({ saving: true })))
+    rerender(show(failed))
+
+    await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    expect(failed.dismissError).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('tab', { name: 'OVERVIEW' }))
+    // even while the session still holds the message, it is not this visit's
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    expect(within(infoEditor()).queryByRole('alert')).toBeNull()
+    act(() => resetPopups())
+  })
+
+  it('opens clean after a refused save was left by SAVE with the edit taken back', async () => {
+    const failed = editing({ error: 'failed to deploy to server.' })
+    const show = (e: PassportEditing): React.JSX.Element => <ProfilePassport profile={profile} isSelf editing={e} onClose={vi.fn()} />
+    const { rerender } = render(show(editing()))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    await userEvent.type(screen.getByLabelText('About me'), '!')
+    await userEvent.click(save(infoEditor()))
+    rerender(show(editing({ saving: true })))
+    rerender(show(failed))
+    await userEvent.type(screen.getByLabelText('About me'), '{Backspace}')
+    await userEvent.click(save(infoEditor()))
+    expect(failed.save).not.toHaveBeenCalled()
+    expect(failed.dismissError).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    expect(within(infoEditor()).queryByRole('alert')).toBeNull()
+  })
+
   it('CANCEL asks before dropping an edit, and leaves at once when there is none', async () => {
     act(() => resetPopups())
     await openEditor(editing())
@@ -329,6 +439,82 @@ describe('editing the links', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove link x' }))
     await userEvent.click(save(linksEditor()))
     expect(edit.save).toHaveBeenCalledWith({ links: [] })
+  })
+
+  it('hands the keyboard to the next link when one is removed, and to ADD when none is left', async () => {
+    const two = { ...profile, links: [{ title: 'x', url: 'https://x.com/mojito' }, { title: 'docs', url: 'https://docs.decentraland.org' }] }
+    await openLinks(editing(), two)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove link x' }))
+    expect(screen.getByRole('button', { name: 'Remove link docs' })).toHaveFocus()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove link docs' }))
+    expect(screen.getByRole('button', { name: 'Add link' })).toHaveFocus()
+  })
+
+  it('hands the keyboard to the last link when the one before it is the last in the row', async () => {
+    const two = { ...profile, links: [{ title: 'x', url: 'https://x.com/mojito' }, { title: 'docs', url: 'https://docs.decentraland.org' }] }
+    await openLinks(editing(), two)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove link docs' }))
+    expect(screen.getByRole('button', { name: 'Remove link x' })).toHaveFocus()
+  })
+
+  it('keeps two links with the same title and address apart', async () => {
+    const edit = editing()
+    const twin = { title: 'x', url: 'https://x.com/mojito' }
+    await openLinks(edit, { ...profile, links: [twin, twin, { title: 'docs', url: 'https://docs.decentraland.org' }] })
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove link x' })[0]!)
+    await userEvent.click(save(linksEditor()))
+    expect(edit.save).toHaveBeenCalledWith({ links: [twin, { title: 'docs', url: 'https://docs.decentraland.org' }] })
+  })
+
+  it('adds the link on Enter in either field, and keeps the press from anything behind the dialog', async () => {
+    act(() => resetPopups())
+    const behind = vi.fn()
+    const edit = editing()
+    render(
+      <div onKeyDown={behind}>
+        <ProfilePassport profile={profile} isSelf editing={edit} onClose={vi.fn()} />
+        <PopupHost />
+      </div>
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Edit links' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    // not a link yet: Enter adds nothing, and is still the dialog's
+    await userEvent.type(within(dialog).getByLabelText('Link title'), 'Docs{Enter}')
+    expect(screen.getByRole('dialog', { name: 'Add Link' })).toBeInTheDocument()
+    await userEvent.type(within(dialog).getByLabelText('Link URL'), 'https://docs.decentraland.org{Enter}')
+    expect(screen.queryByRole('dialog', { name: 'Add Link' })).toBeNull()
+    expect(within(linksEditor()).getByText('Docs')).toBeInTheDocument()
+    expect(behind.mock.calls.filter(([e]) => (e as React.KeyboardEvent).key === 'Enter')).toHaveLength(0)
+    act(() => resetPopups())
+  })
+
+  it('says why an address is refused, as the description of its field', async () => {
+    act(() => resetPopups())
+    await openLinks(editing())
+    await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const url = within(dialog).getByLabelText('Link URL')
+    expect(url).not.toHaveAttribute('aria-describedby')
+    await userEvent.type(url, 'decentraland.org')
+    expect(url).toHaveAccessibleDescription('Enter a full address that starts with http:// or https://')
+    await userEvent.clear(url)
+    await userEvent.type(url, 'https://decentraland.org')
+    expect(url).not.toHaveAttribute('aria-describedby')
+    expect(within(dialog).queryByText(/Enter a full address/)).toBeNull()
+    act(() => resetPopups())
+  })
+
+  it("draws the dialog's SAVE after the section's, the order the end-to-end suite picks it by", async () => {
+    act(() => resetPopups())
+    await openLinks(editing())
+    await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    const saves = screen.getAllByRole('button', { name: 'SAVE' })
+    expect(saves).toHaveLength(2)
+    expect(linksEditor()).toContainElement(saves[0]!)
+    expect(dialog).toContainElement(saves[1]!)
+    act(() => resetPopups())
   })
 
   it('adds a link through its dialog, and stores nothing until the section is saved', async () => {

@@ -323,6 +323,7 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
       <ControlButton shape="circle" aria-label="circle">＋</ControlButton>
       <ControlButton shape="pill">＋ Pill</ControlButton>
       <ControlButton active aria-label="active">✓</ControlButton>
+      <ControlButton size="xs" variant="solid" aria-label="smallest">✕</ControlButton>
       <ControlButton size="sm" aria-label="small">✕</ControlButton>
       <ControlButton size="lg" aria-label="large">✕</ControlButton>
     </div>

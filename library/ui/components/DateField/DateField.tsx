@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Dropdown } from '../Dropdown/Dropdown'
 import { InputExplorerNames } from '../InputExplorerNames/InputExplorerNames'
 import styles from './DateField.module.css'
@@ -66,15 +66,32 @@ export type DateFieldProps = {
   entry?: 'selects' | 'text'
   /** The text entry's box: `control` is the `Dropdown` control's, for a field in a row with one. */
   fieldSize?: 'md' | 'control'
-  /** The text entry only: whether what is typed is a date or nothing, so a form can hold its save on the rest. */
+  /**
+   * The text entry only: whether the text is a date or nothing, so a form can hold its save on the rest. It is
+   * reported as the field appears and each time it changes, whether by typing or by a `value` from outside.
+   */
   onValidityChange?: (valid: boolean) => void
+  /** The text entry only: the field's `id`, for a label element outside the component. */
+  id?: string
 }
 
-/** The date typed into one field. `value` is '' for the whole of an unfinished date, so the text is its own. */
-function DateText({ value, onChange, disabled, variant, label, fieldSize, onValidityChange }: DateFieldProps) {
+/**
+ * The date typed into one field. `value` is '' for the whole of an unfinished date, so the text is its own: a
+ * parent cannot clear unfinished text by sending '' again, and gives the field a new `key` to start it over.
+ */
+function DateText({ value, onChange, disabled, variant, label, fieldSize, onValidityChange, id }: DateFieldProps) {
   const [text, setText] = useState(() => textOf(value))
   const [typing, setTyping] = useState(false)
   const typed = dateOfText(text)
+
+  // The text's validity, whoever set the text: a stored date the lists would not offer is invalid as the field
+  // appears, and a date arriving over invalid text is valid again.
+  const valid = typed !== null
+  const report = useRef(onValidityChange)
+  report.current = onValidityChange
+  useEffect(() => {
+    report.current?.(valid)
+  }, [valid])
 
   // Adopt a date arriving from outside, and an outside clear of a whole date, but never replace what the
   // reader is still typing: only a change of `value` reseeds the text.
@@ -87,6 +104,7 @@ function DateText({ value, onChange, disabled, variant, label, fieldSize, onVali
   return (
     <InputExplorerNames
       appearance="hud"
+      id={id}
       label={label}
       variant={variant}
       fieldSize={fieldSize}
@@ -100,10 +118,8 @@ function DateText({ value, onChange, disabled, variant, label, fieldSize, onVali
       onFocus={() => setTyping(true)}
       onBlur={() => setTyping(false)}
       onChange={(e) => {
-        const next = dateOfText(e.target.value)
         setText(e.target.value)
-        onChange(next ?? '')
-        onValidityChange?.(next !== null)
+        onChange(dateOfText(e.target.value) ?? '')
       }}
     />
   )

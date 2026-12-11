@@ -61,12 +61,8 @@
 .control {
   width: 235px;
 }
-.cellHead .clear,
-.chip .clear {
+.clear {
   flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--r-xs);
 }
 
 /* CANCEL and SAVE under a line, at the section's right edge. */
@@ -77,7 +73,7 @@
   gap: 10px;
   height: 56px;
   margin-top: 16px;
-  border-top: 1px solid var(--passport-film-hover);
+  border-top: 1px solid var(--passport-divider);
 }
 .actionsLinks {
   gap: 16px;

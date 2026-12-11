@@ -871,6 +871,15 @@ describe('when a hud Button is an icon control', () => {
     expect(button).toHaveClass('mine')
   })
 
+  it('should carry the smallest size, for a mark inside a row', () => {
+    render(
+      <Button appearance="hud" control="square" variant="solid" size="xs" aria-label="Clear">
+        ×
+      </Button>
+    )
+    expect(screen.getByRole('button', { name: 'Clear' })).toHaveAttribute('data-size', 'xs')
+  })
+
   it('should carry a shape, which the plain hud button does not', () => {
     render(
       <>
