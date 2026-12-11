@@ -6053,6 +6053,10 @@
           "kind": "regular"
         },
         {
+          "name": "kebabMenu.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "launchQuestions.test.ts",
           "kind": "regular"
         },
@@ -16716,7 +16720,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/KebabMenu.tsx",
-      "sha256": "254b4103373a17fb0bd14b94ae190575c9ad9d561aaadab5593cce98863ae4ea"
+      "sha256": "aeae27af6ab6228824c2076b7a1acf4d2b19e21e50f487ac61f9d9defbe30769"
     },
     {
       "path": "library/ui/apps/hud/design/LogoPattern.module.css",
@@ -16848,7 +16852,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/Chat.tsx",
-      "sha256": "eea053829d95d5070b160268f5220311e5207a92c96f7a0bc14da436d18ca51f"
+      "sha256": "948853e8c79fad04884c9aa56dcd68aa3bd091e75690ad184c750be29e6997af"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ChatIcons.tsx",
@@ -16864,7 +16868,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationMenu.tsx",
-      "sha256": "39984fd99a7c615d0b18df48f8a51ae9f4dabdaeebd7f032a4faced7a933fdde"
+      "sha256": "2a5cc1f6a4429bfca2b6a08751a9e59b946b17eab6f2b78a74f09bbb40d61b3e"
     },
     {
       "path": "library/ui/apps/hud/features/chat/ConversationRail.tsx",
@@ -17516,7 +17520,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
-      "sha256": "d132f85b66089d001c72bd6b34cfd5254fb70d12fd5143a1aa15a69dca910de5"
+      "sha256": "55aeddcd2214d2fa1f2d863f73741df72f2e7ac48c6e2e65a215e46e2e5d8b78"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyProfileMenu.module.css",
@@ -17620,7 +17624,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
-      "sha256": "e6448d884e112df4c838c4d747a484dc7977d8736bd1b4b3df5258cb82a3b208"
+      "sha256": "c0536e9eb01a69cb4223debed29d3b8c244ed85a32cbe92a9c0e99fe88f0f018"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
@@ -17628,7 +17632,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
-      "sha256": "8fba11cd6a5da5abe274dec9057913180f1b53b15334dd4624c42668eee6f5fd"
+      "sha256": "37d501a7de2c12801436eb917e07fc7cf7bb7d401f31f0a4a94edbade4b5d796"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/RightPanel.tsx",
@@ -17644,7 +17648,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/ShareMenu.tsx",
-      "sha256": "9338c765eec2a2a0365fcff36ed098ca7571937819a44eea6caab23124f223d4"
+      "sha256": "fc56e0132f2bd7d8c348e43dacc8a5c451f4f543a3966e0f72dd9b1d8b94cc5c"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/TextWithLinks.tsx",
@@ -17700,7 +17704,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/Minimap.tsx",
-      "sha256": "b9bbd004ffbbbf0d948db20d40fd40ac2a06aca7261af2873ada957690f3da1f"
+      "sha256": "2aec3e22e4853f7aadbb9adb443dfb9a3bb00067c11a23d2c44a84829b82dc47"
     },
     {
       "path": "library/ui/apps/hud/features/minimap/MinimapSettings.module.css",
@@ -18256,7 +18260,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/useFocusTrap.ts",
-      "sha256": "c0df984ad4de56e4d1f09c8a4925b9d2dc029fbab548789a04f02d7864ae8634"
+      "sha256": "ac7f622a1946424b79356b746c119b44bdc230c79b6832be6d89cacf0fec617d"
     },
     {
       "path": "library/ui/apps/hud/lib/useFps.ts",
@@ -18600,7 +18604,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.render.test.tsx",
-      "sha256": "4f1b2d824a143f829f0301135b2b00f1fa4447d27afe8b00017fd7fab98e9b0e"
+      "sha256": "0612c17c4980cbc7998305addcc116ceda73eefa444a97124df2a33ede0c693a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.test.tsx",
@@ -18792,7 +18796,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "c1a0145d78c35b368424be8a8996196a42aa8b25797f562cca2cbb80e2ab52b0"
+      "sha256": "4caad4e0a52851a68b9a5e4b31dd91151728f0db4a3058e0bbf4accea1f53c93"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",
@@ -19015,6 +19019,10 @@
       "sha256": "b3ab483d912470c4f60c17d9c7bc9c492e10c911140a77b299fbc49859fca07b"
     },
     {
+      "path": "library/ui/apps/hud/test/kebabMenu.test.tsx",
+      "sha256": "75839536e568f8c32497801a994d1f9990f750a0ad1199aa0802328e48cc3191"
+    },
+    {
       "path": "library/ui/apps/hud/test/launchQuestions.test.ts",
       "sha256": "d0fb7d9d3845b43cf6de0fe3bcaca2c8bba045bf5dc8b69784634a7e3b07c992"
     },
@@ -19064,7 +19072,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/popupLayers.test.tsx",
-      "sha256": "08e28b16c4c63639b4c9ae5f2aca697bdead909468912d8463c42fcd0ca52c74"
+      "sha256": "5817cc62f4947da451351957be3898bf9054b6564df032f8555ee465f39de12f"
     },
     {
       "path": "library/ui/apps/hud/test/popups.test.tsx",
@@ -19164,7 +19172,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/tabs.test.tsx",
-      "sha256": "c4eebff3cba59c4677ca6142487df5b407128fcb515ff69803b4cf5ba2e6a617"
+      "sha256": "97ebd848170c456f6962288dd5c454f365df7458fdd066b31605e5cc603f35e9"
     },
     {
       "path": "library/ui/apps/hud/test/textArea.test.tsx",
@@ -21628,7 +21636,7 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "0fb9e6e8006d1e47b927389a28fa13c13e6c643d1c4c6bcdd7d2bc510de67363"
+      "sha256": "b35489ee610a5fcec9e2e857764e5511ed28d0ab0662b11dc568c92ddec64bb9"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
@@ -21636,11 +21644,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "b42b8c9edc47a171a05a27a406fdc3f98d1967fc8fc0c584388c777bedc88a2f"
+      "sha256": "d649c50dca1e42fe7eb4afa54172fe88417861c2e5f90b4e6deb95a0ea24d821"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "59592bc3ad9d0f4cfacd830d7b9d47cd6e53e6c01eb519d82b65b6785c38df15"
+      "sha256": "acae20965b8d0a82a1a26065a5e6851051c30a3d3101963a8a8a75d50cf9aff7"
     },
     {
       "path": "library/ui/components/ContextMenu/MenuHeader.module.css",
@@ -27784,6 +27792,21 @@
     },
     {
       "from": "library/ui/apps/hud/design/KebabMenu.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/KebabMenu.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/KebabMenu.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/KebabMenu.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -40834,6 +40857,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/lobby/LobbyHome.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -43624,6 +43662,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
+      "to": "library/ui/apps/hud/lib/pressedWith.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
       "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
@@ -64125,6 +64178,21 @@
     {
       "from": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
       "to": "library/ui/apps/hud/features/gate/IntegratedGpuGuide.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/kebabMenu.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/kebabMenu.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/kebabMenu.test.tsx",
+      "to": "library/ui/apps/hud/design/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -92560,6 +92628,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/integratedGpuGuide.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/kebabMenu.test.tsx",
       "kind": "type"
     },
     {

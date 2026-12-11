@@ -406,7 +406,7 @@ export const Minimap = memo(function Minimap({
             <button
               type="button"
               className={`${styles.iconButton} ${styles.favourite}`}
-              onClick={(e) => donate.open(e.detail === 0 ? 'keyboard' : 'pointer')}
+              onClick={(e) => donate.open(pressedWith(e))}
               aria-label="Tip this scene's creator"
               title="Tip this scene's creator"
             >

@@ -91,7 +91,7 @@ export function EventInfo({
           )}
           <span className={styles.shareAnchor}>
             <CardActionButton className={`${styles.action} ${styles.eventShareLarge}`} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={22} />} />
-            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} openedWith={share.openedWith} onClose={share.close} />}
+            {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} menu={share} />}
           </span>
         </div>
         <hr className={styles.rule} />
