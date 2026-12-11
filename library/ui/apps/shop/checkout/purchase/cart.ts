@@ -282,7 +282,8 @@ export async function resolveLine(
 ): Promise<LineOutcome> {
   // The offer has to be for the line's own asset, chain included: it is what the purchase target is built from.
   if (!sameAsset(offer.asset, line.asset)) return { status: "stale", lineId: line.id, detail: "another item" };
-  const view = presentPayment(offer, session, { report: () => {} });
+  // The method the buyer chose, checked against every method the rule offers (none hidden for a balance).
+  const view = presentPayment(offer, session, { report: () => {}, everyMethod: true });
   const method = line.method ?? view.primary;
   const quote = offerQuote(offer, method);
   const key = offerSettlementKey(offer, method);

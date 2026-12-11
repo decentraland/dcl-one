@@ -22,7 +22,7 @@ import { t } from "@shop/discovery/intl";
 import { campaignLabel, useActiveCampaign, useCampaignLocale } from "@/features/shop/discovery/campaign";
 import { MarketFooter } from "./MarketChrome";
 import { useMarketplace, useMyStoreAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { ShopHeldCredits } from "./ShopCreditsChip";
+import { ShopHeldCredits, WhileCardOpen } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
 import "./shoptheme.css";
 import "./shopchrome.css";
@@ -137,7 +137,9 @@ function ShopSubnav({ tabs, active, iap, signedIn, set, decor }: { tabs: ShopNav
     >
       {signedIn ? <ShopHeldCredits /> : null}
       {!creditsCta ? null : (
-        <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
+        <WhileCardOpen>
+          <CreditsButton className="shop-subnav__credits" href={creditsHref} onClick={openCredits} label={t("nav.getCredits")} />
+        </WhileCardOpen>
       )}
       <Link className="shop-subnav__icon" data-kind="fav" data-active={favActive || undefined} to={`${SHOP_BASE}/my-favorites`} aria-label={t("nav.myFavorites")}>
         <FavoriteIcon aria-hidden size={28} />
@@ -183,9 +185,10 @@ export default function ShopChromeHost({ children, topbar, footer, decorations =
   const eventAccent = useMemo(() => (campaign?.accent ? ([campaign.accent.from, campaign.accent.to] as const) : undefined), [campaign?.accent]);
   // The Marketplace's tabs (LAND, ...) only for a visitor who has it (market/access.tsx): anyone else stays on the
   // Shop's, and its pages send them to the overview anyway.
-  const marketplace = useMarketplace();
-  const set = marketplace ? navSetFor(pathname) : "shop";
   const signedIn = wallet.session.kind !== "signedOut";
+  // As the site's top bar: the Marketplace's pages are open to anyone, each gating its own actions, for a signed-in visitor.
+  const marketplace = useMarketplace("everyone") && signedIn;
+  const set = marketplace ? navSetFor(pathname) : "shop";
   // The store dashboard's way in is its tab, as the design's tabs bar draws it: signed in, behind its rollout.
   const storeAccess = useMyStoreAccess(wallet.account, wallet.resolving);
   const myStore = signedIn && storeAccess === "on";

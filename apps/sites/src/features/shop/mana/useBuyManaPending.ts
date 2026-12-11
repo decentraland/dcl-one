@@ -17,15 +17,13 @@ import {
   holdsManaFollow,
   isPendingManaOrderLive,
   parsePendingManaOrder,
+  PENDING_POLL_MS,
   pendingManaOrderKey,
   releaseManaFollow,
   useBuyManaDialogOpen,
   usePendingManaOrder,
   type PendingManaOrder,
 } from "./pendingManaOrder";
-
-/** How often the notice reads an order on its way: a third of the dialog's pace, since nobody is watching a spinner. */
-export const PENDING_POLL_MS = 15_000;
 
 function subscribeVisibility(listener: () => void): () => void {
   document.addEventListener("visibilitychange", listener);
