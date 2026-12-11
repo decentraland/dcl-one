@@ -1483,12 +1483,37 @@ mod module_sources {
         let reader = Arc::new(stats::Reader::default());
         let bus = InProcessBus::new();
         let _subscription = reader.subscribe(&bus);
-        let snapshot = numeric_snapshot();
+        let mut snapshot = numeric_snapshot();
+        // The about answers read the population's members, not the heartbeat peers or the
+        // discovery count: two Genesis members on negative and zero parcels, one in a World.
+        let member =
+            |wallet: &str, realm: &str, parcel| crate::comms::protocol::bus::statistics::Member {
+                wallet: wallet.into(),
+                realm: Some(realm.into()),
+                position: [0.; 3],
+                parcel,
+                updated_ms: 1_700_000_000_123,
+            };
+        snapshot.members = vec![
+            member(
+                "0x00000000000000000000000000000000000000a1",
+                "main",
+                Some((-1, 0)),
+            ),
+            member(
+                "0x00000000000000000000000000000000000000a2",
+                "main",
+                Some((0, 0)),
+            ),
+            member(
+                "0x00000000000000000000000000000000000000a3",
+                "a.dcl.eth",
+                Some((7, 7)),
+            ),
+        ];
+        snapshot.taken_at_ms = 1_700_000_000_123;
         publish_snapshot(&bus, &snapshot, 1);
-        assert_eq!(
-            reader.realm_view(),
-            (u64::from(u32::MAX), vec![((-1, 0), 1), ((0, 0), 1)])
-        );
+        assert_eq!(reader.realm_view(), (3, vec![((-1, 0), 1), ((0, 0), 1)]));
 
         let files = std::env::temp_dir().join(format!("numeric-about-{}", uuid::Uuid::new_v4()));
         let storage = Arc::new(crate::storage::Storage::from_config(&files).await.unwrap());
@@ -1518,7 +1543,7 @@ mod module_sources {
         for path in ["/about", "/lambdas/about"] {
             let (status, _, body) = super::get(&app, path).await;
             assert_eq!(status, axum::http::StatusCode::OK);
-            assert_eq!(body["comms"]["usersCount"], u32::MAX);
+            assert_eq!(body["comms"]["usersCount"], 3);
             assert_eq!(body["comms"]["healthy"], true);
             assert_eq!(body["acceptingUsers"], true);
         }
@@ -1528,11 +1553,11 @@ mod module_sources {
             body,
             serde_json::json!([{
                 "serverName":"numeric", "url":"https://content.example",
-                "usersCount":u32::MAX, "maxUsers":max_users,
+                "usersCount":3, "maxUsers":max_users,
                 "userParcels":[[-1,0],[0,0]],
             }])
         );
-        // Advertised population and representable parcel population are independent.
+        // The heartbeat peers are still held, and none of them is an input to these answers.
         assert_eq!(reader.snapshot().peers.len(), 5);
         drop(app);
         drop(content);

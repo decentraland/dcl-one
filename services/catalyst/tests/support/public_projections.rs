@@ -367,7 +367,7 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         "discovery advertises native board load; bridge-only topology has no native transport peer"
     );
     assert_eq!(fixture.get("/core-status").await["healthy"], true);
-    fixture.advertised(true, 0, 1).await;
+    fixture.advertised(true, 0, 0).await;
     // Close drains the configured owner/session rather than manufacturing a board removal.
     socket.close(None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(12), async {
@@ -596,6 +596,7 @@ async fn advertised_counts_follow_produced_native_discovery() {
     tokio::time::timeout(Duration::from_secs(8), async {
         while fixture.state.statistics.core_status() != (true, 1) {
             fixture.world.pass();
+            fixture.world.member_pass();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -608,6 +609,7 @@ async fn advertised_counts_follow_produced_native_discovery() {
             || !fixture.state.statistics.parcel_counts().is_empty()
         {
             fixture.world.pass();
+            fixture.world.member_pass();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })

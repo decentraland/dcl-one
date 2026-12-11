@@ -1,5 +1,7 @@
 #![allow(dead_code, reason = "the recovery tests use a subset of these helpers")]
+use catalyst::comms::protocol::bus::statistics::Member;
 use catalyst::comms::pulse::{
+    cluster::feed::ClusterFeedPublisher as _,
     cluster::nats::{NatsClusterFeed, NatsFeedOptions},
     cluster::{ClusterOptions, ClusterTracker},
     decentraland::common::Vector3,
@@ -7,6 +9,7 @@ use catalyst::comms::pulse::{
     realm_grids::RealmSpatialGrids,
     snapshot::{IdentityBoard, PeerSnapshot, SnapshotBoard},
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 const CAP: usize = 8;
 
@@ -20,6 +23,7 @@ pub struct World {
     identity: IdentityBoard,
     tracker: ClusterTracker,
     feed: Arc<NatsClusterFeed>,
+    members: BTreeMap<u32, Member>,
 }
 
 impl World {
@@ -40,6 +44,7 @@ impl World {
             identity: IdentityBoard::new(CAP),
             tracker: ClusterTracker::new(ClusterOptions::default(), CAP, feed.clone()),
             feed,
+            members: BTreeMap::new(),
         };
         world.tracker.bind_identity(&mut world.identity);
         world
@@ -67,12 +72,42 @@ impl World {
         self.identity
             .set_with_session(peer, wallet.into(), session.into());
         self.grids.set(peer, "test-realm", position);
+        self.members.insert(
+            peer,
+            Member {
+                wallet: wallet.to_ascii_lowercase(),
+                realm: Some("test-realm".into()),
+                position: [1.0, 0.0, 1.0],
+                parcel: Some((0, 0)),
+                updated_ms: 0,
+            },
+        );
     }
 
     pub fn remove(&mut self, peer: u32) {
         self.grids.remove(peer);
         self.identity.remove(peer);
         self.board.clear_active(peer);
+        self.members.remove(&peer);
+    }
+
+    /// One member pass, as the server's own timer drives it: the placed peers are published as
+    /// the native members. `pass` is the clustering pass and publishes none.
+    pub fn member_pass(&self) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let members = self
+            .members
+            .values()
+            .cloned()
+            .map(|member| Member {
+                updated_ms: now_ms,
+                ..member
+            })
+            .collect();
+        self.feed.publish_members(now_ms, members);
     }
 
     pub fn pass(&mut self) {
