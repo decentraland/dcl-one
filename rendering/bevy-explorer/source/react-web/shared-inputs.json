@@ -21772,11 +21772,11 @@
     },
     {
       "path": "library/ui/components/NavBar/NavBar.profile.module.css",
-      "sha256": "9e27a002ca7b23eb1b1e24a19721929a73aa761c448df9528f471b4e62014783"
+      "sha256": "0fd443000dfa1c0d894164e0b1f6053f0a6d227b2d6ed8f4b71265f84abc7790"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.tsx",
-      "sha256": "7ab0cf0195f1ceb1172b6e3293510cabaf6b17a3110276f30e05fffbaa0e0d30"
+      "sha256": "9e910c7a1960a3ad9cdf0cc5fde1736daa272d4d3abeea7895240f9f3d1afef6"
     },
     {
       "path": "library/ui/components/NavCreditsBalance/NavCreditsBalance.module.css",
@@ -82662,6 +82662,21 @@
     {
       "from": "library/ui/components/NavBar/NavBar.tsx",
       "to": "library/ui/foundations/layout/layout.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/NavBar/NavBar.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/NavBar/NavBar.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/NavBar/NavBar.tsx",
+      "to": "library/ui/hooks/useMediaQuery.ts",
       "kind": "test:runtime"
     },
     {
