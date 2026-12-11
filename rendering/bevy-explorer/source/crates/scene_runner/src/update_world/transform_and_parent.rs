@@ -371,7 +371,7 @@ pub(crate) fn follow_foreign_players(
         let Some(target) = scenes
             .get(scene_entity.root)
             .ok()
-            .and_then(|scene| scene.crdt_context(&contexts))
+            .and_then(|scene| contexts.try_for_scene_hash(&scene.hash))
             .and_then(|context| players.get(&(context, scene_entity.id)).copied())
         else {
             continue;
