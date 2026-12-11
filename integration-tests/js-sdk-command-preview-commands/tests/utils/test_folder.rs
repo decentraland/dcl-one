@@ -49,7 +49,7 @@ impl TestFolder {
 
     pub fn update_file(&self, file_path: &Path) -> Result<(), anyhow::Error> {
         let full_path = self.0.join(file_path);
-        log::debug!("Touching file {}", full_path.display());
+        log::debug!("Updating file {}", full_path.display());
         let mut file = std::fs::OpenOptions::new()
             .create_new(false)
             .read(false)
