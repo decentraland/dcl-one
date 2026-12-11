@@ -139,7 +139,11 @@ Never blind-update. A baseline refresh in a PR must be reviewed image-by-image.
     the new owned-grid + assign-to-slot are exercised, not just the 10 base emotes.
 - **Captures are viewport-sized, hover-free.** A scrolling panel is pinned only above the fold: the
   `passport` baseline shows About Me + the Equipped Wearables grid; Equipped Emotes, Badges, the
-  About → Equipped → Badges order and the SHOP-link rule are tier-1 (`profile.passport.test.tsx`).
+  About → Equipped → Badges order, the VIEW and BUY rule and the sale lookup are tier-1
+  (`profile.passport.test.tsx`); a lifted card's panel shows on hover or keyboard focus, neither of
+  which a capture holds, so it is looked at by hand. The equipped items' sale state is a request to
+  the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that a ribbon cannot come and go
+  between runs.
 
 ---
 
@@ -703,16 +707,22 @@ applies the gates. Expectations:
 
 ## Passport-opened Shop
 
-The passport's SHOP (an equipped item's, a creation's Buy or View) opens the in-world Shop on that item
+The passport's BUY or VIEW (an equipped item's, a creation's) opens the in-world Shop on that item
 (`session.shop.openItem`, offered only where the host has the in-world Shop and the scene editor does not hold the
 HUD). Expectations:
+
+- **BUY or VIEW by sale state.** An item on primary sale wears the ON SALE ribbon and its lifted card shows its
+  Credits price (when it has one), BUY and a square link to its web page; any other listed item shows VIEW. A
+  creation's state comes with the catalogue row; the equipped items' comes from one catalogue request for the listed
+  urns (`fetchCatalogItemsByUrn`), and while it loads or when it fails every card stays on VIEW. An item with no
+  listing has no action and does not lift.
 
 - **The item travels with the Shop's state** (`session.shop.item`, a new object per ask, so the same item asked again
   is a new ask) and is cleared when the Shop closes. `openItem` opens the Shop outright (`showShop`), never as a toggle.
 - **The passport goes first.** Unsaved profile edits ask "Discard changes?" before the Shop opens; Keep editing opens
   nothing.
-- **Only Polygon collection items** (`inWorldShopItem`: a collections-v2 urn with a 20-byte contract) get the action;
-  any other listed item keeps its web link.
+- **Only Polygon collection items** (`inWorldShopItem`: a collections-v2 urn with a 20-byte contract) open in the
+  in-world Shop; any other listed item's BUY or VIEW is its web link.
 - **The Shop takes it while rendering**, on its home, reads the urn's own catalogue row
   (`fetchCatalogItemByUrn`), and opens its panel tried on: an emote at once, a wearable once the look is known, or
   without the try-on after `ASKED_LOOK_WAIT_MS`. An item it cannot find says so in a toast. The player's own choice
@@ -864,7 +874,8 @@ The HUD's controls and surfaces sound through one place each, and the page only 
   `aria-haspopup="menu"` plays `contextMenuOpen`; a dropdown's field and options press without a
   highlight; a slider plays `sliderStep` as it moves. A disabled control is silent.
 - **A control that needs another sound** says so with `data-ui-sound`: `soft`, `press` (no
-  highlight, for a dense grid), `tab` (a button that selects a page, as the menu's page list),
+  highlight, for a dense grid, and for the emotes wheel's centre, which the pointer crosses between
+  slots), `tab` (a button that selects a page, as the menu's page list),
   `menu` (a button that opens a menu and has no `aria-haspopup`), `equip` or `unequip` (a button
   that puts an item on or takes it off: `backpackEquip` and `backpackUnequip`, on the item card's
   EQUIP and UNEQUIP, a slot's unequip and an outfit's EQUIP), `map` (the map's markers and the
@@ -973,6 +984,12 @@ Expectations:
   with `failed`. The points-of-interest list, the connected players and the parcel grid's age
   (`/v2/tiles/info` on `mapApi`) are plain fetches; `?mock=1` answers all three from fixed data
   (`fixMapPublicReads`) and reads none of them.
+- **Satellite images** use a separate public manifest. The full map and minimap share a one-minute
+  refresh deadline on JPEG hosts and pause polling while the tab is hidden. Classic hosts read
+  the manifest once on success and use the engine's KTX2 reader. A temporary manifest error
+  preserves decoded imagery, and the atlas covers missing tiles. The `?mock=1` fixtures in
+  `fixMapPublicReads` do not supply a satellite manifest. Stub the selected host's manifest and
+  tile reads separately when checking the imagery offline.
 - **Age label:** the Parcels view shows "Updated N min ago" beside the zoom controls when the map
   API's `checkedAt` is over five minutes old, measured on the server's clock (the answer's `serverNow`,
   else its `Date`, which a cross-origin read may not expose); only the map API's own 503 envelope
