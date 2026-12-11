@@ -88,6 +88,19 @@ describe('Dropdown', () => {
       expect(combobox()).toHaveTextContent('Name')
     })
 
+    it('takes an id for a label element outside it, which presses the control and leaves its name alone', async () => {
+      render(
+        <>
+          <label htmlFor="sort">Order</label>
+          <Dropdown label="Sort by" labelHidden controlId="sort" options={SORTS} value="name" onChange={() => {}} />
+        </>
+      )
+      const control = screen.getByRole('combobox', { name: 'Sort by' })
+      expect(control).toHaveAttribute('id', 'sort')
+      await userEvent.click(screen.getByText('Order'))
+      expect(control).toHaveAttribute('aria-expanded', 'true')
+    })
+
     it('renders on the server without a browser', () => {
       const html = renderToString(<Dropdown label="Sort by" options={SORTS} value="name" onChange={() => {}} />)
       expect(html).toContain('role="combobox"')
@@ -587,5 +600,49 @@ describe('Dropdown', () => {
       expect(screen.getByRole('listbox').style.getPropertyValue('--dropdown-shift')).toBe('-170px')
       measure.mockRestore()
     })
+  })
+})
+
+describe('when the Dropdown is the white dropdown-field', () => {
+  const MEMBERSHIP: DropdownOption[] = [
+    { value: 'public', label: 'Public', detail: 'Anyone can become a member' },
+    { value: 'private', label: 'Private', detail: 'Membership by request' }
+  ]
+
+  it('should name the trigger with an element label and describe it with the description', () => {
+    render(
+      <Dropdown
+        variant="white"
+        label={
+          <span>
+            Membership <span aria-hidden="true">*</span>
+          </span>
+        }
+        description="Who can join"
+        options={MEMBERSHIP}
+        value="public"
+        onChange={() => {}}
+      />
+    )
+    const trigger = screen.getByRole('combobox', { name: 'Membership' })
+    expect(trigger).toHaveAccessibleDescription('Who can join')
+    expect(trigger).toHaveTextContent('Public Anyone can become a member')
+  })
+
+  it('should list each option with its detail and choose one', async () => {
+    const onChange = vi.fn()
+    render(<Dropdown variant="white" label="Membership" options={MEMBERSHIP} value="public" onChange={onChange} />)
+    await userEvent.click(screen.getByRole('combobox', { name: 'Membership' }))
+    const list = screen.getByRole('listbox')
+    const option = within(list).getByRole('option', { name: /^Private/ })
+    expect(option).toHaveTextContent('Private Membership by request')
+    expect(option).toHaveAttribute('aria-selected', 'false')
+    await userEvent.click(option)
+    expect(onChange).toHaveBeenCalledWith('private')
+  })
+
+  it('should leave the detail out of every other variant', () => {
+    render(<Dropdown label="Membership" options={MEMBERSHIP} value="public" onChange={() => {}} />)
+    expect(screen.getByRole('combobox', { name: 'Membership' })).toHaveTextContent(/^Public$/)
   })
 })

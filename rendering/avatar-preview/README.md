@@ -192,13 +192,17 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   it (each view shows its own floor); centred and fitted to its height and its widest turn with a 5%
   margin, and turning on both axes (the tilt eases back upright). A switch glides the camera from
   one subject to the other in 0.3 s, eased, as the renderer blends its cameras. The view switcher
-  (`disableSwitcher` hides it) and the view it opens on: `type`, else the one last picked (kept in
-  the page's storage, as the renderer keeps it), else the item. A page with neither `mode` nor
-  `type` that offers no switcher (`disableSwitcher`, or controls hidden by `hideControls`, `zoom`,
-  `wheelZoom`, `showThumbnailBoundaries` or a static camera, as the creators' thumbnail editor
-  mounts it) opens on the item, since its visitor cannot pick a view. An item with no representation for
-  the avatar's body shape locks the view to it, shown in the body shape it was made for, with the
-  renderer's tooltip. The previewed items' categories are force-rendered on the avatar.
+  (`disableSwitcher` hides it) is the Shop's design rather than the renderer's (Figma's
+  segmented-switch-icon md: on the avatar, then the item alone, 16px in from the top right, a
+  radio group). The view it opens on: `type`, else the one last picked (kept in the page's storage,
+  as the renderer keeps it), else the item; a view picked on the switcher holds for that item while
+  the page's `type` stays the same. A page with neither `mode` nor `type` that offers no switcher
+  (`disableSwitcher`, or controls hidden by `hideControls`, `zoom`, `wheelZoom`,
+  `showThumbnailBoundaries` or a static camera, as the creators' thumbnail editor mounts it) opens
+  on the item instead of the stored view, since its visitor cannot pick one. An item with no
+  representation for the avatar's body shape locks the view to it, shown in the body shape it was
+  made for, with the renderer's tooltip. The previewed items' categories are force-rendered on the
+  avatar.
 
 - its screenshots: `getScreenshot(width, height)` renders the view off screen at exactly that size
   with the live look and vertical framing, no controls, and nothing under the subject (no floor

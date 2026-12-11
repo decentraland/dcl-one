@@ -2838,6 +2838,7 @@ dependencies = [
  "bevy_kira_audio",
  "dcl_component",
  "futures-lite",
+ "half",
  "hex",
  "image",
  "pin-project",

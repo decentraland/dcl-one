@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { HTMLAttributes, KeyboardEvent, ReactElement, RefObject } from 'react'
-import { GeneralInfoButton } from '../../foundations/icons/general'
+import type { HTMLAttributes, KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
+import { GeneralCheck, GeneralInfoButton } from '../../foundations/icons/general'
 import {
   HudDropdown,
   HudSortDropdown,
@@ -13,6 +13,8 @@ import styles from './Dropdown.module.css'
 export type DropdownOption<T extends string = string> = {
   value: T
   label: string
+  /** `white` only: a note after the label, in smaller regular type, in the trigger and the list. */
+  detail?: string
   disabled?: boolean
 }
 
@@ -20,8 +22,11 @@ type DropdownCommon<T extends string> = Omit<
   HTMLAttributes<HTMLDivElement>,
   'children' | 'onChange' | 'defaultValue'
 > & {
-  /** The visible label above the control, which is also its accessible name. */
-  label: string
+  /**
+   * The visible label above the control, which is also its accessible name: text, or elements such as a form's
+   * own required mark.
+   */
+  label: Exclude<ReactNode, undefined | null | boolean>
   labelHidden?: boolean
   options: readonly DropdownOption<T>[]
   placeholder?: string
@@ -40,8 +45,17 @@ type DropdownCommon<T extends string> = Omit<
    * `secondary` is Figma's dropdown-secondary, a secondary filter such as the Shop's "Sort by Newest": the label
    * inside the trigger before the value, no container until hovered or open, and its dropdown-panel (a blurred dark
    * panel whose chosen option has a check) under it.
+   * `white` is Figma's dropdown-field (Top layout) over a White dropdown-trigger: the title above, a 48px white
+   * trigger with its chevron, and the White dropdown-panel 8px under it.
    */
-  variant?: 'light' | 'dark' | 'secondary'
+  variant?: 'light' | 'dark' | 'secondary' | 'white'
+  /** `white` only: the description under the title, as Figma's Show description shows it. */
+  description?: ReactNode
+  /**
+   * The control's `id`, for a label element outside the component (`<label htmlFor>`) when its own is hidden:
+   * a click on that label presses the control. `label` still gives the accessible name.
+   */
+  controlId?: string
 }
 
 export type DropdownSingleProps<T extends string> = DropdownCommon<T> & {
@@ -193,6 +207,8 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
     helpLabel = 'More information',
     name,
     variant = 'light',
+    description,
+    controlId,
     multiple,
     value,
     onChange,
@@ -218,6 +234,10 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
   const text = multiple
     ? (valueText?.(chosenOptions) ?? chosenOptions.map((option) => option.label).join(', '))
     : (chosenOptions[0]?.label ?? '')
+  const white = variant === 'white'
+  const detail = white && !multiple ? chosenOptions[0]?.detail : undefined
+  const descriptionId = `${id}-description`
+  const hasDescription = white && description != null && typeof description !== 'boolean' && description !== ''
 
   const enabled = (index: number) => options[index] !== undefined && !options[index].disabled
   const seek = (index: number, step: 1 | -1) => {
@@ -318,6 +338,11 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         </span>
         {help && <Help id={`${id}-bubble`} text={help} label={helpLabel} onActivate={close} />}
       </span>
+      {hasDescription && (
+        <span id={descriptionId} className={styles.description}>
+          {description}
+        </span>
+      )}
       {help && (
         <span id={helpId} className={styles.hidden}>
           {help}
@@ -325,6 +350,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
       )}
       <button
         ref={trigger}
+        id={controlId}
         type="button"
         role="combobox"
         className={styles.control}
@@ -333,7 +359,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         aria-expanded={open}
         aria-controls={listId}
         aria-labelledby={labelId}
-        aria-describedby={help ? helpId : undefined}
+        aria-describedby={[hasDescription && descriptionId, help && helpId].filter(Boolean).join(' ') || undefined}
         aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
         onClick={event => {
           event.currentTarget.focus()
@@ -350,8 +376,13 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
         )}
         <span className={styles.value} data-placeholder={text === '' || undefined}>
           {text === '' ? placeholder : text}
+          {detail && <span className={styles.detail}>{` ${detail}`}</span>}
         </span>
-        {variant === 'dark' ? (
+        {white ? (
+          <svg className={styles.chevron} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M6.16393 9.97507L7.03825 9.15396C7.25683 8.94868 7.60656 8.94868 7.82514 9.15396L11.6066 12.7053C11.8251 12.9106 12.1749 12.9106 12.3934 12.7053L16.1749 9.17449C16.3934 8.96921 16.7432 8.96921 16.9617 9.17449L17.8361 9.9956C18.0546 10.2009 18.0546 10.5293 17.8361 10.7346L12.3934 15.846C12.1749 16.0513 11.8251 16.0513 11.6066 15.846L6.16393 10.7346C5.94536 10.5293 5.94536 10.2009 6.16393 9.97507Z" />
+          </svg>
+        ) : variant === 'dark' ? (
           <svg className={styles.caret} viewBox="0 0 10 5" aria-hidden="true" focusable="false">
             <path d="M0 0h10L5 5z" />
           </svg>
@@ -390,8 +421,13 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
             onPointerMove={() => enabled(index) && index !== active && setActive(index)}
             onClick={() => choose(index)}
           >
-            <span className={styles.optionLabel}>{option.label}</span>
-            {variant === 'secondary' ? (
+            <span className={styles.optionLabel}>
+              {option.label}
+              {white && option.detail && <span className={styles.detail}>{` ${option.detail}`}</span>}
+            </span>
+            {white ? (
+              <GeneralCheck className={styles.whiteCheck} size={24} aria-hidden="true" focusable="false" />
+            ) : variant === 'secondary' ? (
               <svg className={styles.secondaryCheck} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path
                   fillRule="evenodd"
