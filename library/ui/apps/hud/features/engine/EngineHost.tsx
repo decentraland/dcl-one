@@ -20,6 +20,24 @@ const CDN_LIBS = [
   }
 ]
 
+let preloaded = false
+/** Starts the engine wasm's download without booting anything, for a page that holds the boot on a
+ *  question to the user (App.tsx's launch gate). The address comes from the build alone, no entry
+ *  param moves it, and the bytes are only fetched: nothing of the engine runs and no launch value is
+ *  read. initEngine's own fetch of the same address (deploy/web/engine/engine.js, which names the
+ *  file: change both together) then takes this response instead of starting over. */
+export function preloadEngine(): void {
+  if (preloaded) return
+  preloaded = true
+  const link = document.createElement('link')
+  link.rel = 'preload'
+  link.setAttribute('as', 'fetch')
+  // a fetch() only takes a preload made in its own mode: cors, with no credentials across origins
+  link.crossOrigin = 'anonymous'
+  link.href = `${engineLaunch(new URLSearchParams(location.search)).engineDir}/pkg/webgpu_build_bg.wasm`
+  document.head.appendChild(link)
+}
+
 let injected = false
 function injectEngine(): void {
   // Seed window.__bridgeSession BEFORE the engine boots: engine.js forwards it to the scene
