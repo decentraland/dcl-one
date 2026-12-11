@@ -28,6 +28,7 @@ import { SculptMore } from './SculptTab';
 import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from './onCanvas';
 import { PreviewSlot, usePreviewSlot } from './preview';
 import { BiomeCard, BiomeMore } from './biome';
+import { budgetLevel } from './labels';
 import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
@@ -99,14 +100,7 @@ const Gauge: React.FC<{ state: Props['state']; open: boolean; onToggle(): void }
   open,
   onToggle,
 }) => {
-  const budget = Math.max(1, state.triangleBudget);
-  const total = state.triangles + state.scatterTriangles + state.grassTriangles;
-  const share = total / budget;
-  const overOther =
-    state.textures > state.textureBudget ||
-    state.materials > state.materialBudget ||
-    (state.maxHeight > 0 && state.highest >= state.maxHeight * 0.9);
-  const level = share > 1 ? 'over' : share >= 0.8 || overOther ? 'near' : 'ok';
+  const { level, total, share } = budgetLevel(state);
   const pct = Math.min(100, Math.round(share * 100));
   return (
     <button
@@ -114,7 +108,9 @@ const Gauge: React.FC<{ state: Props['state']; open: boolean; onToggle(): void }
       className={styles.gauge}
       data-level={level}
       aria-expanded={open}
-      aria-label={`Scene budget: ${total.toLocaleString()} of ${state.triangleBudget.toLocaleString()} triangles`}
+      aria-label={`Scene budget: ${total.toLocaleString()} of ${state.triangleBudget.toLocaleString()} triangles${
+        level === 'over' ? ', over the limit' : level === 'near' ? ', near the limit' : ''
+      }`}
       title="Scene budget: triangles, textures and height"
       onClick={onToggle}
     >

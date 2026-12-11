@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
 import type { TerrainState } from '../../../lib/tools/terrain/session';
+import { cursorText } from './labels';
 
 import styles from './Overlay.module.css';
 
@@ -100,30 +101,6 @@ export const useHeldQuestionMark = (host: HTMLElement | null) => {
   }, []);
   useViewportWindows(host, attach);
   return held;
-};
-
-/** The one thing worth saying at the pointer right now, if anything. */
-export const cursorText = (state: TerrainState): string | null => {
-  const { brush } = state;
-  if (state.adjusting === 'size') return `Size ${brush.radius.toFixed(1)} m`;
-  if (state.adjusting === 'strength') return `Strength ${Math.round(brush.strength * 100)}%`;
-  if (state.mode === 'water') {
-    if (state.waterHover === null) return null;
-    return state.waterHover === 'runs-off'
-      ? 'Runs off here'
-      : `Fills to ${state.waterHover.toFixed(2)} m`;
-  }
-  if (state.mode === 'sculpt') {
-    if (brush.kind === 'ramp')
-      return state.rampStart ? 'Click the ramp’s end · Esc' : 'Click the ramp’s start';
-    if (brush.kind === 'flatten' && state.flattenHeight !== null) {
-      return `Flatten to ${state.flattenHeight.toFixed(2)} m`;
-    }
-  }
-  if (brush.axis !== 'free' && state.mode !== 'generate')
-    return `Along ${brush.axis.toUpperCase()}`;
-  if (brush.lockPaint) return 'Locking ground · Shift unlocks';
-  return null;
 };
 
 export const CursorLabel: React.FC<{ state: TerrainState; host: HTMLElement | null }> = ({
