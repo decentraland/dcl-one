@@ -1501,6 +1501,26 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   needs one request, and a badge of any other category is listed under its own heading after
   them, and a badge that comes with no category among ones that do under Other, last. A source
   that sends no category at all gets one grid with no pills.
+- **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
+  an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
+  its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
+  ribbon and the panel holds its Credits price, BUY and a square link to its page, else VIEW. The
+  equipped items ask the catalogue once which of them are on sale, and stay on VIEW when it does
+  not answer; a card with no listing does not lift. These differ. BUY opens the item in the
+  in-world Shop, where the purchase is made, on a host that has it, and VIEW does too;
+  unity-explorer opens a purchase dialog from BUY and the web page from VIEW. On a host without
+  the in-world Shop both are the web link, and BUY and the square then lead to the same page: the
+  pair stays, so a card on sale reads the same on every host. Keyboard focus lifts a card as the
+  pointer does. The rarity colours are the design tokens, and the ribbon is the darker Primary
+  Dark 2, on which its white words read at 5.3:1 (3.6:1 on the ruby). The price is the
+  catalogue's own (`priceCredits` of `/v3/catalog/items`), and the catalogue is all the passport
+  reads: a sale the creator is running on the listing comes from the listings feed, which the
+  in-world Shop reads, so the Shop can show a lower price than the card it was opened from.
+  Creations keep the order the catalogue returns: the tab reads the first 100 of each kind, and
+  reversing that page, as unity-explorer does, orders a longer list neither way. Equipped Items
+  still lists a wearable that another equipped item hides, since the equipped set carries no
+  item's hides and replaces lists, and it has no placeholder cards, since a profile arrives with
+  its items.
 - **A profile field holding one of its list's values opens as that list.** unity-explorer shows
   every stored value as typed text and offers the list only for an empty field. Here the list
   stays a list showing the value, so a choice is changed with one pick, and only a value the list

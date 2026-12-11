@@ -723,6 +723,21 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'mobile-event-detail',
+        title: 'Event detail with mobile back navigation',
+        render: () => (
+          <ModalDemo
+            trigger="Open routed event detail"
+            layout="detail"
+            mobileBackLabel="Back to Events"
+            title="Sunset party"
+            image={<DetailCover title="Sunset party" src={covers.festival} />}
+          >
+            <DetailBody />
+          </ModalDemo>
+        )
+      },
+      {
         id: 'scene',
         title: 'Scene layout: the place card on the scene gradient',
         render: () => (
