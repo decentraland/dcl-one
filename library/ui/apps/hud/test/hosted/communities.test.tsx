@@ -95,7 +95,43 @@ describe('communities domain', () => {
     act(() => h.session().communities.removePlace('c1', 'pl1'))
     expect(h.driver.sent).toContainEqual({ kind: 'removeCommunityPlace', id: 'c1', placeId: 'pl1' })
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'removePlace', message: 'HTTP 403' }))
-    expect(h.session().communities.error).toEqual({ id: 'c1', message: 'There was an error deleting the community place. Please try again.' })
+    expect(h.session().communities.error).toEqual({ id: 'c1', action: 'removePlace', message: 'There was an error deleting the community place. Please try again.' })
+  })
+
+  // The card's Notifications toggle: read for the card, switched, and a failure toasted while the
+  // value stays.
+  it("reads and switches a community's notifications", async () => {
+    render(<ToastHost />)
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.loadNotifications('c1'))
+    expect(h.driver.sent).toContainEqual({ kind: 'getCommunityNotifications', id: 'c1' })
+    expect(h.session().communities.notifications).toEqual({ id: 'c1', subscribed: null, busy: false })
+    // an answer for another card is dropped
+    act(() => h.driver.emit({ kind: 'communityNotifications', id: 'c2', subscribed: false }))
+    expect(h.session().communities.notifications?.subscribed).toBeNull()
+    act(() => h.driver.emit({ kind: 'communityNotifications', id: 'c1', subscribed: true }))
+    expect(h.session().communities.notifications).toEqual({ id: 'c1', subscribed: true, busy: false })
+    act(() => h.session().communities.setNotifications('c1', false))
+    expect(h.driver.sent).toContainEqual({ kind: 'setCommunityNotifications', id: 'c1', subscribed: false })
+    expect(h.session().communities.notifications).toEqual({ id: 'c1', subscribed: false, busy: true })
+    act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'unsubscribeNotifications', message: 'HTTP 500' }))
+    act(() => h.driver.emit({ kind: 'communityNotifications', id: 'c1', subscribed: true }))
+    expect(await screen.findByText('There was an error unsubscribing notifications for this community. Please try again.')).toBeInTheDocument()
+    expect(h.session().communities.notifications).toEqual({ id: 'c1', subscribed: true, busy: false })
+    expect(h.session().communities.error).toBeNull()
+  })
+
+  // Every failure but the read of one community is toasted.
+  it('toasts a failed action, and leaves a failed read of the community to its card', async () => {
+    render(<ToastHost />)
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'leave', message: 'HTTP 500' }))
+    expect(await screen.findByText('There was an error leaving the community. Please try again.')).toBeInTheDocument()
+    act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'fetch', message: 'HTTP 404' }))
+    expect(screen.queryByText('There was an error loading the community. Please try again.')).toBeNull()
+    expect(h.session().communities.error).toEqual({ id: 'c1', action: 'fetch', message: 'There was an error loading the community. Please try again.' })
   })
 
   // The card's member menu: sent as asked, and each refusal said on the card in unity-explorer's words
@@ -112,7 +148,7 @@ describe('communities domain', () => {
     act(() => h.session().communities.memberAction('c1', '0xm', action))
     expect(h.driver.sent).toContainEqual({ kind: 'communityMemberAction', id: 'c1', address: '0xm', action })
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action, message: 'HTTP 403' }))
-    expect(h.session().communities.error).toEqual({ id: 'c1', message })
+    expect(h.session().communities.error).toEqual({ id: 'c1', action, message })
   })
 
   // The card's members are seeded into the profile store (an unclaimed name with its #tag), so the

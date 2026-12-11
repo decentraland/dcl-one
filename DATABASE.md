@@ -52,8 +52,9 @@ the data and its operations.
    and blobs only where needed. Split out a payload relation only after
    measuring row width, updates and joins (TOAST already stores large values
    out of line).
-7. Land a DDL change twice once a database is stamped: in `schemas/*.sql` for
-   new databases and, when it touches an existing table, as an additive step in
+7. **Schema migrations.** Land a DDL change twice once a database is
+   stamped: in `schemas/*.sql` for new databases and, when it touches an
+   existing table, as an additive step in
    `schemas/migrations/` (`catalyst schema migrate` applies each once and
    records it in `meta.schema_steps`; `services/catalyst/tests/`). A step
    that drops, renames, retypes or deletes is refused: that change is its own
@@ -5722,6 +5723,14 @@ Private media credentials serialize same-call writers before a plain party read,
 then take sorted wallet transaction locks before locking/upserting the call.
 A conflict preserves its existing parties, creation time and prior participants.
 Pending expiry remains effective while a media writer waits for a wallet.
+
+### Pulse World avatar admission
+
+Settings serializes claims to an explicit realm override with a transaction advisory lock on the normalized label. Settings and `/about` use the partial `worlds_realm_name_override_idx` for one label at a time. The index allows existing duplicate rows. A deployed canonical name keeps priority. Among stored overrides for the same label, `/about` and the Pulse catalogue select the oldest deployed World row and break ties by World key. Other settings edits leave ownership of the label unchanged.
+
+Gatekeeper keeps successful password admissions in `social.pulse_world_password_admissions`. The additive object pass creates the table and its expiry index. The key is `(world_name, wallet, session)` where the session is the final login delegate verified by both signed fetch and Pulse. A successful World mint writes `authorized_at`, the stamp from before policy evaluation, and `expires_at`, the earliest expiry on that login chain. An earlier response cannot replace a later one. The scheduled secret sweep drains expired proofs in bounded batches after pruning throttle windows. A password proof belongs to the lifetime of the World row. Deleting that row immediately invalidates the proofs, including when the same name is later deployed again.
+
+An admission read first checks the same Worlds policy as a token mint. A password admission additionally requires a live row for the exact World and session whose `authorized_at` is later than the retained `social.world_access_rechecks.changed_at`. Gatekeeper never stores the password in the proof. Wallet and community admission evaluates current policy on each renewal. Pulse limits checks to 32 concurrent requests per process, waits outside the packet loop, and stops routing World avatars when a lease expires. A Gatekeeper replica keeps a complete alias snapshot and refreshes it in a background task on demand, at most once every two seconds. Only one query per replica can refresh it at a time. A snapshot can supply aliases for up to six seconds from the start of its query. Once it ages out, admission renewals wait for a usable snapshot under their original lease deadline.
 
 ### Durable world admission edits and stable bans
 
@@ -13453,9 +13462,18 @@ commits in between is never half-seen:
   count of owed backfills is read in it, and the cursor's update is its last
   statement), so those rows are never read as complete, whatever stops the
   pass afterwards; the pass that finishes the backfill folds and publishes
-  again. A fold that owes nothing leaves the marker to the pass, which sets
-  it, or clears it when the pass is held short of the head or past the
-  publish lag, in a later statement after it reads the chain head again.
+  again. While a backfill is owed the pass leaves its fold to the pass that
+  finishes the backfill (`ChainIndex::holds_fold`), so the standing
+  publication, which never held the late collection, keeps serving, until it
+  is older than the ready window: the pass then folds, which clears the
+  marker, or its lanes clear it when they pause the pass. With nothing
+  published the pass folds as any other. A lane window that writes rows
+  clears the marker in its own transaction. `catalyst_index_fold_holds_total`
+  counts held and expired folds, and
+  `catalyst_index_nft_backfill_withdrawals_total` the lane withdrawals. A fold that owes nothing leaves the
+  marker to the pass, which sets it, or clears it when the pass is held
+  short of the head or past the publish lag, in a later statement after it
+  reads the chain head again.
   The safe head it compares with is the higher of that read and the one the
   pass walked toward: a safe head never goes back, so a lower read is an
   endpoint answering from a node behind. Every clearing is logged with its
