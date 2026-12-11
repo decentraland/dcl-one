@@ -83,7 +83,7 @@ async fn adding_new_png_file() {
     };
 }
 
-/// Adding a glb file should send UpdateModel
+/// Adding a glb file should send UpdateModel with type UmtChange
 #[tokio::test]
 async fn adding_new_glb_file() {
     async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
