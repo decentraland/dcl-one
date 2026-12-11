@@ -45,7 +45,7 @@ describe('when a narrow Home clip is playing with keyboard focus', () => {
     }
     await until(
       'playing clip',
-      `${play}.ariaPressed === "true" && !${slide}.querySelector("video").paused`
+      `${play}.ariaPressed === "true" && !${slide}.querySelector("video").paused && ${slide}.querySelector("button:not([aria-pressed])")`
     )
   }, 60_000)
 
