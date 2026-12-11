@@ -9,7 +9,7 @@ import type { WorldPasswordPrompt } from '../../features/session/useEngineSessio
 import { LINK_JUMP_ORDER, linkJumps } from '../../features/worldAccess/linkJumps'
 import { PopupHost, closeTopPopup, resetPopups } from '../../design'
 import { DEFAULT_REALM } from '@hud-host'
-import type { WorldAccessDeniedMessage, WorldPasswordRequestMessage } from '@explorer-core/engine/protocol'
+import { PLATFORM_BANNED_REFUSAL, type WorldAccessDeniedMessage, type WorldPasswordRequestMessage } from '@explorer-core/engine/protocol'
 
 const { returnToLobby } = vi.hoisted(() => ({ returnToLobby: vi.fn() }))
 vi.mock('../../features/gate/returnToLobby', () => ({ returnToLobby }))
@@ -299,6 +299,32 @@ describe("a failed link travel and another world's prompt", () => {
       expect(h.session().chat.messages.filter(({ message }) => message === INVITATION_ERROR)).toHaveLength(1)
     }))
 
+  it('clears the link password prompt after arriving in Genesis without a withdrawal', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(LINK_REQ)
+    act(() => h.session().worldPassword.jump('genesis'))
+    h.driver.emit({ kind: 'travelResult', travelId: h.driver.last('teleport')!.travelId!, realm: DEFAULT_REALM, ok: true })
+    expect(h.session().worldPassword.pending).toBeNull()
+  })
+
+  it('reports a platform ban and recovers the exit choices if the jump was refused', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit(LINK_REQ)
+    act(() => h.session().worldPassword.jump('genesis'))
+    h.driver.emit({
+      kind: 'travelResult',
+      travelId: h.driver.last('teleport')!.travelId!,
+      realm: DEFAULT_REALM,
+      ok: false,
+      message: PLATFORM_BANNED_REFUSAL
+    })
+    expect(h.session().platformBan.travelRefused).toBe(true)
+    expect(h.session().worldPassword.pending).toBeNull()
+    expect(h.session().worldPassword.denied).toMatchObject({ world: REQ.world, reason: expect.stringContaining(PLATFORM_BANNED_REFUSAL) })
+  })
+
   it.each(['password', 'refusal'] as const)('offers another jump when Genesis fails from the link %s card', async (card) => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -352,11 +378,11 @@ describe('openWorldPasswordDialog', () => {
   it("a link's refusal blocks, and opens nothing without a jump to offer", () => {
     resetPopups()
     render(<PopupHost />)
-    act(() => void openWorldDeniedDialog(DENIED, [], vi.fn()))
+    act(() => void openWorldDeniedDialog(REFUSED, [], vi.fn()))
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    act(() => void openWorldDeniedDialog(DENIED, ['genesis'], vi.fn()))
+    act(() => void openWorldDeniedDialog(REFUSED, ['genesis'], vi.fn()))
     act(() => closeTopPopup())
-    expect(screen.getByRole('alertdialog', { name: 'You need an invitation to access this world.' })).toBeInTheDocument()
+    expect(screen.getByRole('alertdialog', { name: "club.dcl.eth couldn't be entered." })).toBeInTheDocument()
     act(() => resetPopups())
   })
 })
@@ -637,10 +663,10 @@ describe('WorldPasswordDialog', () => {
 })
 
 describe('WorldDeniedDialog', () => {
-  it('an invite-only refusal asks for an invitation and offers the jumps in order, the last the main one', async () => {
+  it('a refusal offers the jumps in order, the last the main one', async () => {
     const onJump = vi.fn()
-    render(<WorldDeniedDialog denial={DENIED} jumps={['genesis', 'lobby']} onJump={onJump} />)
-    expect(screen.getByRole('heading', { name: 'You need an invitation to access this world.' })).toBeInTheDocument()
+    render(<WorldDeniedDialog denial={REFUSED} jumps={['genesis', 'lobby']} onJump={onJump} />)
+    expect(screen.getByRole('heading', { name: "club.dcl.eth couldn't be entered." })).toBeInTheDocument()
     const buttons = screen.getAllByRole('button')
     expect(buttons.map((b) => [b.textContent, b.getAttribute('data-variant')])).toEqual([
       ['Jump to Genesis Plaza', 'dark'],
@@ -653,7 +679,7 @@ describe('WorldDeniedDialog', () => {
   })
 
   it('on the desktop, offers Genesis Plaza alone as the main action', () => {
-    render(<WorldDeniedDialog denial={DENIED} jumps={linkJumps(true)} onJump={vi.fn()} />)
+    render(<WorldDeniedDialog denial={REFUSED} jumps={linkJumps(true)} onJump={vi.fn()} />)
     expect(screen.getAllByRole('button').map((b) => [b.textContent, b.getAttribute('data-variant')])).toEqual([['Jump to Genesis Plaza', 'primary']])
   })
 
@@ -671,7 +697,7 @@ describe('world access focus', () => {
     act(() => void openWorldPasswordDialog(LINK_REQ, vi.fn(), ['genesis', 'lobby'], vi.fn()))
     expect(screen.getByLabelText('Password')).toHaveFocus()
     act(() => resetPopups())
-    act(() => void openWorldDeniedDialog(DENIED, ['genesis', 'lobby'], vi.fn()))
+    act(() => void openWorldDeniedDialog(REFUSED, ['genesis', 'lobby'], vi.fn()))
     expect(screen.getByRole('button', { name: 'Jump to Lobby' })).toHaveFocus()
     act(() => resetPopups())
   })

@@ -1,6 +1,6 @@
 import { useRef } from 'react'
 import { describe, it, expect } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { useFocusTrap } from '../lib/useFocusTrap'
 
 function Trap({ marked, active = true }: { marked: boolean; active?: boolean }): React.JSX.Element {
@@ -23,6 +23,14 @@ describe('useFocusTrap', () => {
   it('focuses the element itself when nothing is marked', () => {
     render(<Trap marked={false} />)
     expect(screen.getByLabelText('Trap')).toHaveFocus()
+  })
+
+  it.each([false, true])('recovers focus from the document body on Tab, backwards = %s', (shiftKey) => {
+    render(<Trap marked />)
+    screen.getByLabelText('Field').blur()
+    expect(document.body).toHaveFocus()
+    fireEvent.keyDown(document.body, { key: 'Tab', shiftKey })
+    expect(shiftKey ? screen.getByLabelText('Field') : screen.getByRole('button', { name: 'First' })).toHaveFocus()
   })
 
   it('hands focus back to the opener on deactivate', () => {

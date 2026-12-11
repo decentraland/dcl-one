@@ -2915,6 +2915,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (msg.travelId < 0) break
           const world = worldOfRealm(msg.realm) ?? msg.realm
           const prompt = worldPasswordRef.current
+          const current = msg.travelId === travelSeq.current
+          const jump = current && linkJump.current?.travelId === msg.travelId ? linkJump.current : null
+          const jumpSupersedesPrompt = jump != null && (prompt == null || (prompt.world === jump.world && prompt.ask === jump.ask))
           if (msg.ok) {
             travelCount.traveled()
             setArrivedRealm(msg.realm)
@@ -2922,17 +2925,17 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             worldDeniedRef.current = null
             setWorldDenied(null)
             linkDenialFallback.clear()
-            if (msg.travelId === travelSeq.current && prompt?.world === world && prompt.checking) showWorldPassword(null)
+            if (current && (jumpSupersedesPrompt || (prompt?.world === world && prompt.checking))) showWorldPassword(null)
           }
-          if (msg.travelId !== travelSeq.current) break
-          const jump = linkJump.current?.travelId === msg.travelId ? linkJump.current : null
+          if (!current) break
           linkJump.current = null
           setTravellingTo(null)
           if (!msg.ok) {
             if (banned) {
               linkDenialFallback.clear()
               setBanRefusedTravel(true)
-            } else if (jump != null && (prompt == null || (prompt.world === jump.world && prompt.ask === jump.ask))) {
+            }
+            if (jumpSupersedesPrompt) {
               // A jump can fail before it ever supersedes the password check. Give the player
               // another way out even if the engine never withdraws and re-asks that prompt.
               showWorldPassword(null)
@@ -2944,7 +2947,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
                 link: true
               }
               setWorldDenied(worldDeniedRef.current)
-            } else if (prompt != null && prompt.world !== world) {
+            } else if (banned || (prompt != null && prompt.world !== world)) {
               // A newer World already asks for its password. Its prompt stays.
             } else if (linkPending.current && world === linkWorld.current) {
               if (worldDeniedRef.current == null) {
@@ -4336,8 +4339,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }
       const prompt = worldPasswordRef.current
       const world = worldDeniedRef.current?.world ?? prompt?.world ?? linkWorld.current
-      const travelId = travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
-      linkJump.current = { travelId, world, ask: prompt?.ask }
+      linkJump.current = { travelId: travelSeq.current + 1, world, ask: prompt?.ask }
+      travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
     },
     [travel]
   )

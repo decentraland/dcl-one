@@ -1090,7 +1090,7 @@ fn realm_app_taking_changes() -> (App, Entity) {
         .add_event::<PrintConsoleLine>()
         .add_event::<common::structs::WorldEntryRefused>()
         .init_resource::<WorldCommsSecret>()
-        .init_resource::<ipfs::PendingRealmChange>()
+        .init_resource::<ipfs::RealmChangeQueue>()
         .add_systems(Update, ipfs::change_realm);
     app.world()
         .resource::<IpfsResource>()

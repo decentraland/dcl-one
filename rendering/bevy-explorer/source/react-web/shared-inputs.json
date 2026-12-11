@@ -3856,10 +3856,6 @@
       "path": "library/ui/apps/hud/assets/world-access",
       "entries": [
         {
-          "name": "invitation.png",
-          "kind": "regular"
-        },
-        {
           "name": "password.png",
           "kind": "regular"
         }
@@ -16552,10 +16548,6 @@
       "sha256": "026a73cc4faee6f2980ad7f2a31d5098e02ebf1513e7c2d86eb6bc2def31a61d"
     },
     {
-      "path": "library/ui/apps/hud/assets/world-access/invitation.png",
-      "sha256": "0b7d119684f76b05be4dd3a8629bfcc2f1ebd121d0a891f3af7e655474202542"
-    },
-    {
       "path": "library/ui/apps/hud/assets/world-access/password.png",
       "sha256": "fff78483d1366e6a77e91778de9243b850fd89496d03f735f1bac90601dfadb0"
     },
@@ -17861,7 +17853,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "e44d77c5b2f92f5bb8f7f423878acb2c65d8724baea3b3a8c07e698f37d76982"
+      "sha256": "dfc13cb29f70590afeaa0401479eade9ca2a6d304ecbb77f46ce68589e1e95e2"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18125,11 +18117,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.module.css",
-      "sha256": "ce4070b50bd40bb305eba556f76f8488e65d0f0b59173f0fb46c4289253505f6"
+      "sha256": "bb8a189f35c78cec8543fac21ea75307ecbb2ba427ff16b1d06628c20b4b01ab"
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
-      "sha256": "3fd05beb244a52c48a5a9ecaa12dda6a3a4595c18974ad3e6952b15070a4485f"
+      "sha256": "907d78d5ab66265a3cd8e6155208a8717641e27f8075b634d6b164df1e72a6b3"
     },
     {
       "path": "library/ui/apps/hud/features/worldAccess/linkJumps.ts",
@@ -18157,7 +18149,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/useFocusTrap.ts",
-      "sha256": "256eedb976ca8ae98e51835e969105165fbe22f2262e253e1ed8b4142ebcfaa4"
+      "sha256": "86ad43d9283ce74fd4f9acd111ec0808ad7eecba14432caf0e15221d06b1b33c"
     },
     {
       "path": "library/ui/apps/hud/lib/useFps.ts",
@@ -18305,7 +18297,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/focusTrap.test.tsx",
-      "sha256": "ce9948d9a4569b7bffc3cf0341a6603a807889649288606a5247a976cee4027c"
+      "sha256": "24c5b3016337267b4830832cdf92565c94e08310f8cb6c2cdf664e3db8316f37"
     },
     {
       "path": "library/ui/apps/hud/test/fpsMeter.test.tsx",
@@ -18893,7 +18885,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
-      "sha256": "e1fd3a3ead7ba061ff7cc5395894a5c2b283fbdbe09f07f4ede654c6573c0322"
+      "sha256": "d58251b6a87b06fdcd6e1ef8d409a569d83174ffa8e8df826c91837dee86a14c"
     },
     {
       "path": "library/ui/apps/hud/test/hudInset.test.tsx",
@@ -21785,7 +21777,7 @@
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
-      "sha256": "7167ff4721b395a31cdf5f23ef84bb75edd4d5087f59164eb2ddbab1bbccdc23"
+      "sha256": "f7d998dc937725f52501567b87b0bf411cb310996d80712f2cfec306322a6852"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.tsx",
@@ -53363,21 +53355,6 @@
     },
     {
       "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
-      "to": "library/ui/apps/hud/assets/world-access/invitation.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
-      "to": "library/ui/apps/hud/assets/world-access/invitation.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
-      "to": "library/ui/apps/hud/assets/world-access/invitation.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/worldAccess/WorldPasswordDialog.tsx",
       "to": "library/ui/apps/hud/assets/world-access/password.png",
       "kind": "native:runtime"
     },
@@ -63409,6 +63386,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/welcome.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
     {
@@ -99574,21 +99566,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/hud/assets/voice/stream-small.png",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/world-access/invitation.png",
-      "kind": "native:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/world-access/invitation.png",
-      "kind": "production:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/hud/assets/world-access/invitation.png",
       "kind": "test:asset"
     },
     {

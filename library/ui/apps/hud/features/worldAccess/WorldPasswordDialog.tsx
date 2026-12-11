@@ -11,16 +11,15 @@ import type { WorldAccessDeniedMessage } from '@explorer-core/engine/protocol'
 import type { WorldPasswordPrompt } from '../session/useEngineSession'
 import { LINK_JUMP_LABEL, type LinkJump } from './linkJumps'
 import passwordArt from '../../assets/world-access/password.png'
-import invitationArt from '../../assets/world-access/invitation.png'
 import styles from './WorldPasswordDialog.module.css'
 import { Button, FieldError, FieldLabel, InputExplorerNames, ModalCard } from '@dcl/one-ui'
 
 /** The modal's 60px illustration, cropped as Design places it. */
-function Illustration({ kind }: { kind: 'password' | 'invitation' }): React.JSX.Element {
+function Illustration(): React.JSX.Element {
   return (
-    <span className={`${styles.illustration} ${styles[kind]}`} aria-hidden="true">
+    <span className={styles.illustration} aria-hidden="true">
       <span>
-        <img src={kind === 'password' ? passwordArt : invitationArt} alt="" />
+        <img src={passwordArt} alt="" />
       </span>
     </span>
   )
@@ -154,7 +153,7 @@ export function WorldPasswordDialog({
         }}
       >
         <header className={styles.header}>
-          <Illustration kind="password" />
+          <Illustration />
           <h2 id={titleId} className={styles.title}>
             {/* a long name wraps before the phrase, never inside it */}
             {request.world} <span className={styles.phrase}>is password-protected.</span>
@@ -231,7 +230,6 @@ export function WorldDeniedDialog({
     setSeen(denial)
     setJumping(false)
   }
-  const invite = denial.inviteOnly
   const titleId = useId()
   const reasonId = useId()
   return (
@@ -242,25 +240,17 @@ export function WorldDeniedDialog({
       className={`${styles.modal} ${styles.content}`}
       role="alertdialog"
       aria-labelledby={titleId}
-      aria-describedby={invite ? undefined : reasonId}
+      aria-describedby={reasonId}
     >
       <header className={styles.header}>
-        <Illustration kind={invite ? 'invitation' : 'password'} />
+        <Illustration />
         <h2 id={titleId} className={styles.title}>
-          {invite ? (
-            'You need an invitation to access this world.'
-          ) : (
-            <>
-              {denial.world} <span className={styles.phrase}>couldn&apos;t be entered.</span>
-            </>
-          )}
+          {denial.world} <span className={styles.phrase}>couldn&apos;t be entered.</span>
         </h2>
       </header>
-      {invite ? null : (
-        <p id={reasonId} className={styles.description}>
-          {denial.reason}
-        </p>
-      )}
+      <p id={reasonId} className={styles.description}>
+        {denial.reason}
+      </p>
       <div className={styles.actions}>
         <JumpRow
           jumps={jumps}

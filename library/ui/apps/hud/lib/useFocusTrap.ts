@@ -16,7 +16,8 @@ function tabbable(root: HTMLElement): HTMLElement[] {
 /** While `active`, trap focus inside `ref`: focus it on activate (or the control inside it marked
  *  `data-autofocus`: React's autoFocus runs before this and would be overridden), cycle Tab/Shift+Tab within it, and
  *  restore focus to the previously-focused element on deactivate. No-op while `ref` is unmounted.
- *  Only focus on the element or inside it is cycled: an upper dialog (a popup over it) keeps its own. */
+ *  Focus can fall back to the document body when the active control becomes disabled. Recover Tab
+ *  in that case and leave the focus of any upper dialog alone. */
 export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean): void {
   useEffect(() => {
     const root = ref.current
@@ -26,7 +27,8 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Tab') return
       const at = document.activeElement
-      if (at !== root && !(at instanceof Node && root.contains(at))) return
+      const lost = at === document.body
+      if (!lost && at !== root && !(at instanceof Node && root.contains(at))) return
       const f = tabbable(root)
       if (!f.length) {
         e.preventDefault()
@@ -36,10 +38,10 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean
       const first = f[0]
       const last = f[f.length - 1]
       // From the element itself (where it starts) Shift+Tab goes to the last control, Tab to the first.
-      if (e.shiftKey && (at === first || at === root)) {
+      if (e.shiftKey && (lost || at === first || at === root)) {
         e.preventDefault()
         last.focus()
-      } else if (!e.shiftKey && (at === last || at === root)) {
+      } else if (!e.shiftKey && (lost || at === last || at === root)) {
         e.preventDefault()
         first.focus()
       }
