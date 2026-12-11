@@ -848,7 +848,8 @@ fn local_storage_round_trips_per_player() {
     assert_eq!(outcome, r#"[[2,"1","2","a","b",null,"a,b",true],[1,null]]"#);
     drop(runtime);
 
-    // another player on the same machine sees none of it, and clearing leaves it in place
+    // another player on the same machine sees none of it, and clearing leaves it in place;
+    // B keeps a key just above A's range
     let mut other = storage_runtime(&dir, PLAYER_B);
     let outcome = eval(
         &mut other,
@@ -856,7 +857,9 @@ fn local_storage_round_trips_per_player() {
         const before = [localStorage.length, localStorage.getItem("b")];
         localStorage.setItem("c", "3");
         localStorage.clear();
-        JSON.stringify([before, localStorage.length])
+        const cleared = localStorage.length;
+        localStorage.setItem("d", "4");
+        JSON.stringify([before, cleared])
         "#
         .to_owned(),
     )
@@ -867,11 +870,27 @@ fn local_storage_round_trips_per_player() {
     let mut runtime = storage_runtime(&dir, PLAYER_A);
     let outcome = eval(
         &mut runtime,
-        r#"JSON.stringify([localStorage.length, localStorage.getItem("b")])"#.to_owned(),
+        r#"
+        const seen = [localStorage.length, localStorage.getItem("b"), localStorage.key(1),
+            Object.keys(localStorage).join()];
+        localStorage.clear();
+        JSON.stringify([seen, localStorage.length])
+        "#
+        .to_owned(),
     )
     .unwrap();
-    assert_eq!(outcome, r#"[1,"2"]"#);
+    assert_eq!(outcome, r#"[[1,"2",null,"b"],0]"#);
     drop(runtime);
+
+    // A's clear leaves B's key in place
+    let mut other = storage_runtime(&dir, PLAYER_B);
+    let outcome = eval(
+        &mut other,
+        r#"JSON.stringify([localStorage.length, localStorage.getItem("d")])"#.to_owned(),
+    )
+    .unwrap();
+    assert_eq!(outcome, r#"[1,"4"]"#);
+    drop(other);
     let _ = std::fs::remove_dir_all(dir);
 }
 
