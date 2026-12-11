@@ -42,14 +42,14 @@
   grid-template-columns: 400px 1fr;
 }
 
-/* Left column, as unity-explorer lays it out: Create in an 84px band, Invites & Requests in a 60px
+/* Left column, 20px in from its edges: Create in an 84px band, Invites & Requests in a 60px
    band between two hairlines, then My Communities, whose rows alone scroll. Plates are 12px-round;
    none fade. */
 .side {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 0 30px;
+  padding: 0 20px;
   overflow: hidden;
   background: var(--scrim-25);
 }
@@ -84,8 +84,8 @@
   display: flex;
   align-items: center;
   height: 62px;
-  margin: 0 -30px;
-  padding: 0 15px;
+  margin: 0 -20px;
+  padding: 0 10px;
   border-top: 1px solid var(--wash-3);
   border-bottom: 1px solid var(--wash-3);
 }
@@ -127,18 +127,18 @@
   color: var(--brand);
 }
 .sideHead {
-  font-size: var(--type-16);
-  font-weight: var(--fw-bold);
+  font-size: var(--type-18);
+  font-weight: var(--fw-semibold);
   color: var(--white);
 }
-/* My Communities' rows, which scroll under a 14px bar 8px from the column's edge: a 40% black
-   thumb with a snow outline and round ends, on no track. The 4px inset keeps a row's focus ring
-   inside the scroller. */
+/* My Communities' rows, 340px wide and 10px apart, which scroll under a 14px bar 8px from the
+   column's edge: a 40% black thumb with a snow outline and round ends, on no track. The 4px inset
+   keeps a row's focus ring inside the scroller. */
 .sideList {
   flex: 1;
   min-height: 0;
-  margin: -4px -22px 0 -4px;
-  padding: 4px 8px 24px 4px;
+  margin: -4px -12px 0 -4px;
+  padding: 4px 18px 24px 4px;
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -167,7 +167,7 @@
   align-items: center;
   gap: 14px;
   height: 80px;
-  margin-bottom: 15px;
+  margin-bottom: 10px;
   border-radius: var(--r-md);
   cursor: pointer;
 }
@@ -477,7 +477,7 @@
 }
 
 /* The sidebar's Invites & Requests: opens the section, with the count of what waits on the user.
-   A clear 46px plate reaching 15px past the column, its label on the column's left edge (with
+   A clear 46px plate reaching 10px past the column, its label on the column's left edge (with
    Create and My Communities) and its ruby arrow 17px from the right. */
 .invitesBtn {
   display: flex;
@@ -485,7 +485,7 @@
   gap: 12px;
   width: 100%;
   height: 46px;
-  padding: 0 17px 0 15px;
+  padding: 0 17px 0 10px;
   border: none;
   border-radius: var(--r-md);
   background: none;
@@ -504,7 +504,7 @@
   margin-left: auto;
 }
 .invitesLabel {
-  font-size: var(--type-16);
+  font-size: var(--type-18);
   font-weight: var(--fw-semibold);
 }
 
