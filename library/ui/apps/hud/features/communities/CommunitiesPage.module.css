@@ -282,9 +282,11 @@
   font-weight: var(--fw-semibold);
   line-height: 12px;
 }
-/* No communities: the "Discover Communities!" panel in place of the section, its title 182px under
-   the Invites & Requests band, the artwork and three tips below. */
+/* No communities: the "Discover Communities" panel in place of the section, its title 182px under
+   the Invites & Requests band, the artwork over a violet glow, and three tips below. */
 .discover {
+  position: relative;
+  isolation: isolate;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -294,19 +296,33 @@
   font-weight: var(--fw-semibold);
   text-align: center;
 }
+/* The glow: a 267 x 310 ellipse of 80% violet, blurred, from 16px under the title's top. */
+.discover::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 198px;
+  left: 50%;
+  width: 267px;
+  height: 310px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dcl-brand-violet) 80%, transparent);
+  filter: blur(100px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
 .discoverTitle {
   font-size: var(--type-24);
-  line-height: 30px;
+  line-height: 29px;
 }
 .discoverSubtitle {
-  margin-top: 7px;
   font-size: var(--type-16);
-  line-height: 15px;
+  line-height: 19px;
 }
 .discoverArt {
   width: 314px;
   height: 218px;
-  margin-top: 40px;
+  margin-top: 44px;
 }
 .discoverTips {
   display: flex;
@@ -322,14 +338,13 @@
   align-items: center;
   width: 330px;
   height: 39px;
-  padding-left: 15px;
+  padding-left: 16px;
   border-radius: 0 var(--r-xs) var(--r-xs) 0;
   background: var(--communities-tip-rim) left / 4px 100% no-repeat, var(--wash-3);
-  font-size: var(--type-15);
+  font-size: var(--type-16);
   font-weight: var(--fw-regular);
   text-align: left;
-  /* the two spaces after each emoji, as written */
-  white-space: pre;
+  white-space: nowrap;
 }
 /* A community's picture, or its initial on its colour, in a 12px-round square. */
 .thumb {

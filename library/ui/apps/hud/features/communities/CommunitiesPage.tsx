@@ -121,13 +121,13 @@ function MyCommunityRow({
   )
 }
 
-/** My Communities with none: the "Discover Communities!" panel, which points to the browse grid. */
-const DISCOVER_TIPS = ['🎯  Connect over shared interests', '🔔  Get notified about community events', '💬  Chat in a shared channel']
+/** My Communities with none: the "Discover Communities" panel, which points to the browse grid. */
+const DISCOVER_TIPS = ['🎯 Connect over shared interests', '🔔 Get notified about community events', '💬 Chat in a shared channel']
 function DiscoverCommunities(): React.JSX.Element {
   return (
     <div className={styles.discover}>
-      <span className={styles.discoverTitle}>✨ Discover Communities!</span>
-      <span className={styles.discoverSubtitle}>Find your people. Join the fun.</span>
+      <span className={styles.discoverTitle}>✨ Discover Communities</span>
+      <span className={styles.discoverSubtitle}>Find your people and hang out!</span>
       <img className={styles.discoverArt} src={discoverArt} alt="" draggable={false} />
       <ul className={styles.discoverTips}>
         {DISCOVER_TIPS.map((tip) => <li key={tip} className={styles.discoverTip}>{tip}</li>)}

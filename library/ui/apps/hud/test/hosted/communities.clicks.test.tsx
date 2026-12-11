@@ -341,13 +341,13 @@ describe('My Communities', () => {
 
   it('with none, shows the Discover Communities panel in place of the section, with no button', () => {
     renderMine([])
-    expect(screen.getByText('✨ Discover Communities!')).toBeInTheDocument()
-    expect(screen.getByText('Find your people. Join the fun.')).toBeInTheDocument()
-    const panel = screen.getByText('Find your people. Join the fun.').parentElement!
+    expect(screen.getByText('✨ Discover Communities')).toBeInTheDocument()
+    expect(screen.getByText('Find your people and hang out!')).toBeInTheDocument()
+    const panel = screen.getByText('Find your people and hang out!').parentElement!
     expect(within(panel).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-      '🎯  Connect over shared interests',
-      '🔔  Get notified about community events',
-      '💬  Chat in a shared channel'
+      '🎯 Connect over shared interests',
+      '🔔 Get notified about community events',
+      '💬 Chat in a shared channel'
     ])
     expect(panel.querySelector('img')).toHaveAttribute('src', expect.stringContaining('discover-communities'))
     expect(within(panel).queryByRole('button')).toBeNull()
@@ -358,7 +358,7 @@ describe('My Communities', () => {
 
   it('shows no panel before the list is read', () => {
     renderMine([], { loaded: false })
-    expect(screen.queryByText('✨ Discover Communities!')).toBeNull()
+    expect(screen.queryByText('✨ Discover Communities')).toBeNull()
     expect(screen.getByText('My Communities')).toBeInTheDocument()
   })
 })
