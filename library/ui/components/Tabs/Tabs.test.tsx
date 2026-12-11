@@ -57,9 +57,9 @@ describe('Tabs', () => {
   })
 
   describe('when it is plain', () => {
-    // Its underline (height, bar, phone size) comes by `composes`, which only a browser resolves: the activity's
-    // browser test measures it.
-    it('takes the plain look, whichever tab is selected', () => {
+    // jsdom applies no CSS, so this only checks the class. The look itself (underline, type, the selected colour, the
+    // phone size) is measured by the item activity's browser test.
+    it('applies the plain class, whichever tab is selected', () => {
       render(
         <>
           <Tabs label="Listings" variant="plain" selected />
