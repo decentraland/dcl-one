@@ -305,10 +305,12 @@ describe('closing a passport with unsaved edits', () => {
     expect(screen.getByLabelText('About me')).toBeTruthy()
   })
 
-  it('has no × to press while editing — that corner is CANCEL', async () => {
+  it('keeps its × while editing, and the × asks before it bins the edit', async () => {
     await openSelfPassport()
-    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'CANCEL' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(await screen.findByText('Discard changes?')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('About me')).toBeTruthy()
   })
 
   it('asks on the Cancel action too — Escape must not be the one path that bins an edit', async () => {

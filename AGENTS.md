@@ -69,9 +69,9 @@ Code that serves none of these deliverables is removed, not kept for reference:
   V8/Deno build, packaging or CI inputs, apply the
   [scene sandbox review checks](rendering/bevy-explorer/docs/guidelines/security.md#reviewing-the-scene-sandbox).
 - For a change to a worker service (a `catalyst` subcommand outside `serve` fed by a PostgreSQL job
-  table: its feed, claims, retries, external process, image or workflows, and the `serve` paths that
-  queue its work or answer for its output), except a mechanical edit (rename, formatting, lint fix)
-  that changes no behaviour, dependency or image content, apply the
+  table: its feed, claims, retries, external process, image, workflows or documentation, and the
+  `serve` paths that queue its work or answer for it), except a mechanical edit (rename, formatting,
+  lint fix) that changes no behaviour, dependency, image content or documented behaviour, apply the
   [worker service review](services/catalyst/docs/worker-services.md#worker-service-review); build one
   as [worker-service-implementer](services/catalyst/.claude/agents/worker-service-implementer.md).
 - Never reset an existing database to fit a changed schema.
@@ -143,9 +143,14 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - Prefer the smallest readable implementation: no forwarding layers, internal HTTP hops or per-service pools; direct SQL and a passed transaction for atomic writes.
 - A new crate needs an independent consumer or a concrete build requirement.
 - Preserve external API paths and room names when code moves.
-- Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists), shown
-  only to a web3 wallet session while the `dapps-shop-marketplace-features` rollout is on
-  (`library/shop/market/access-rule.ts`); web2 sessions never see them. Web3 means a web3 sign-in sites recorded
+- Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists) behind
+  the `dapps-shop-marketplace-features` rollout, each for its audience (`library/shop/market/access-rule.ts`):
+  `everyone` (rankings, accounts, favorites lists, LAND's page, an item's owners and sales, transferring what one
+  owns), `mana` (resales and bids on Polygon, an item page's Listings and Offers tabs included: a web3 session, or a
+  web2 account holding Polygon MANA it can spend through the relay) and `web3`
+  (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND). `everyone` pages take
+  signed-out visitors too; the Shop's Marketplace tabs and the site's LAND link show only once signed in. A web2
+  account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in sites recorded
   (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension alone. One
   exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code

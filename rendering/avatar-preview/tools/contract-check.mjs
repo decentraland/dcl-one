@@ -7,7 +7,8 @@
 //   node tools/contract-check.mjs "<url>" [seconds] [outPrefix] [--scenario <file.json>]
 //
 // With `--scenario` the page is driven through the file's steps instead, and the exit code is 0 only
-// when every expectation holds (see tools/scenarios/). A scenario is
+// when every expectation holds (see tools/scenarios/); a step that returns a PNG data url (a
+// screenshot) saves it as `<outPrefix>-step<index>.png`. A scenario is
 //   { "query": "<appended to the url>", "steps": [...], "expect": [{ "step": <index>, ... }] }
 // with these steps, each of which has a result that the expectations read:
 //   { "update": { } }                  posts an `update` message; no result
@@ -18,8 +19,11 @@
 //   { "call": [ns, method, ...args] }  a controller request: its result, or the error it rejects with
 //   { "probe": "<expression>" }        the expression's value in the page (it may return a promise)
 //   { "waitMs": <ms> }                 pauses; no result
-// and these expectations: `equals` (deep equality with the result) and `rejects` (the call's error
-// message contains the text).
+// and these expectations: `equals` (deep equality with the result), `rejects` (the call's error
+// message contains the text), `sameAs` (the result equals another step's: two screenshots are the
+// same bytes), `differsFrom` (the result is not another step's) and `alphaZero` (the result is a PNG data url whose listed pixels, any of `corners`,
+// `bottomRow`, `edges` (all four borders) and `topFifth` (the top fifth of the rows), are fully
+// transparent) and `alphaSome` (some of the listed pixels are not: something is drawn there).
 //
 // `CHROME_PATH` names the browser (default: Windows Chrome from WSL). Each console line that
 // mentions a panic, an exception, an error or a command is printed at the end.
@@ -190,6 +194,43 @@ async function runStep(step) {
   throw new Error(`unknown step ${JSON.stringify(step)}`);
 }
 
+// the alpha of a PNG data url's `corners`, `bottomRow`, `edges` and `topFifth` pixels, decoded in the page: the
+// highest, and how many of those checked are not fully transparent
+const PIXEL_SETS = ['corners', 'bottomRow', 'topFifth', 'edges'];
+async function alphaOf(dataUrl, which) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png')) throw new Error('not a PNG data url');
+  // a misspelled set would check no pixel and pass
+  const sets = [which].flat();
+  const unknown = sets.filter((name) => !PIXEL_SETS.includes(name));
+  if (!sets.length || unknown.length) throw new Error(`unknown pixel set ${JSON.stringify(unknown)}: use ${PIXEL_SETS.join(', ')}`);
+  const seen = await evaluateStrict(`new Promise((done, fail) => {
+    const img = new Image();
+    img.onerror = () => fail(new Error('the PNG does not decode'));
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const { data } = g.getImageData(0, 0, c.width, c.height);
+      const w = c.width, h = c.height, which = ${JSON.stringify(which)};
+      const points = [];
+      if (which.includes('corners')) points.push([0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]);
+      if (which.includes('bottomRow')) for (let x = 0; x < w; x++) points.push([x, h - 1]);
+      if (which.includes('topFifth')) for (let y = 0; y < Math.floor(h / 5); y++) for (let x = 0; x < w; x++) points.push([x, y]);
+      if (which.includes('edges')) {
+        for (let x = 0; x < w; x++) points.push([x, 0], [x, h - 1]);
+        for (let y = 0; y < h; y++) points.push([0, y], [w - 1, y]);
+      }
+      let max = 0, count = 0;
+      for (const [x, y] of points) { const a = data[(y * w + x) * 4 + 3]; if (a) count++; max = Math.max(max, a); }
+      done({ max, count, checked: points.length });
+    };
+    img.src = ${JSON.stringify(dataUrl)};
+  })`);
+  if (!seen?.checked) throw new Error('no pixel was checked');
+  return seen;
+}
+
 if (scenario) {
   let failures = 0;
   if (!loaded) { console.log('FAIL the page never reported load'); failures++; }
@@ -203,16 +244,36 @@ if (scenario) {
       console.log(`FAIL step ${i} threw`, results[i].error);
     }
     console.log(`step ${i}`, JSON.stringify(step).slice(0, 100), '->', JSON.stringify(results[i]).slice(0, 300));
+    // a screenshot a step returned is kept as `<outPrefix>-step<index>.png`
+    const png = results[i].value;
+    if (typeof png === 'string' && png.startsWith('data:image/png;base64,')) writeFileSync(`${out}-step${i}.png`, Buffer.from(png.split(',')[1], 'base64'));
   }
   for (const want of scenario.expect || []) {
     const got = results[want.step] || {};
     try {
       if ('equals' in want) deepStrictEqual(got.value, want.equals);
       if ('rejects' in want && !String(got.error ?? '').includes(want.rejects)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
+      // two rejected steps have no value each: that is not the same picture
+      if ('sameAs' in want && (got.value === undefined || got.value !== (results[want.sameAs] || {}).value)) {
+        // a screenshot's data url runs to megabytes: only whether the two differ is printed
+        const other = (results[want.sameAs] || {}).value;
+        throw new Error(`differs from step ${want.sameAs} (${String(got.value).length} and ${String(other).length} characters)`);
+      }
+      if ('differsFrom' in want && (got.value === undefined || got.value === (results[want.differsFrom] || {}).value)) {
+        throw new Error(`the same as step ${want.differsFrom}`);
+      }
+      if ('alphaZero' in want) {
+        const seen = await alphaOf(got.value, want.alphaZero);
+        if (seen.max !== 0) throw new Error(`alpha up to ${seen.max} at ${seen.count} of ${seen.checked} pixels`);
+      }
+      if ('alphaSome' in want) {
+        const seen = await alphaOf(got.value, want.alphaSome);
+        if (seen.count === 0) throw new Error(`all ${seen.checked} pixels are transparent`);
+      }
       console.log('PASS step', want.step, JSON.stringify(want));
     } catch (e) {
       failures++;
-      console.log('FAIL step', want.step, JSON.stringify(want), 'got', JSON.stringify(got));
+      console.log('FAIL step', want.step, JSON.stringify(want), String(e?.message ?? e).slice(0, 200), 'got', JSON.stringify(got).slice(0, 300));
     }
   }
   const page = await send('Page.captureScreenshot', { format: 'png' });
