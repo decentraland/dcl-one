@@ -2139,10 +2139,6 @@
           "kind": "regular"
         },
         {
-          "name": "outfit-outline.webp",
-          "kind": "regular"
-        },
-        {
           "name": "outfits-name-banner.webp",
           "kind": "regular"
         },
@@ -16750,7 +16746,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "dd11b4cbe4caa14bcd3493176666febd6850a83a5d5229ac03d70afab70d150f"
+      "sha256": "e890845b1fe1f5de0ab51b1952976823594822c12f2b900c17d2d39e99571c98"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
