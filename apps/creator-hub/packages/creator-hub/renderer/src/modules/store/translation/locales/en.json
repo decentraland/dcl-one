@@ -829,6 +829,7 @@
         "applying": "Applying updates.",
         "dont_close": "Please don't close the app.",
         "auto_restart": "Creator Hub will auto-restart after the update.",
+        "required_notice": "This update includes important fixes and is required. Creator Hub will restart after the update.",
         "downloading": "Downloading... {progress}%",
         "install": "Install now",
         "installing": "Installing…",

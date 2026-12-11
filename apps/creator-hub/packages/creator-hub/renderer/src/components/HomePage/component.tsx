@@ -314,6 +314,7 @@ export function HomePage() {
         open={openNewUpdateModal}
         onClose={() => dispatch(actions.setOpenNewUpdateModal(false))}
         version={updateInfo.version ?? ''}
+        required={updateInfo.required}
       />
       {version && <Footer version={version} />}
     </>

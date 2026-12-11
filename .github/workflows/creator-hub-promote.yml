@@ -5,6 +5,12 @@ name: Creator Hub / Promote
 # current Latest back into a pre-release so the previous release is Latest again. Apps already on
 # the rolled-back version stay on it (the updater never downgrades); the fix is a new release.
 #
+# `minimum-version` writes a top-level `minimumVersion` into the release's update feeds, which makes
+# every installed app below that version take the update instead of being offered it: its prompt has
+# no close button and no way out but Install. Set it to the version being promoted to force every
+# older app to update; leave it empty for an ordinary, dismissible update. A re-run replaces the
+# value the feeds already carry.
+#
 # The `creator-hub-promote` environment holds the release App key and requires a reviewer, so
 # every run waits for an approval.
 on:
@@ -19,6 +25,10 @@ on:
         required: true
         type: choice
         options: [promote, rollback]
+      minimum-version:
+        description: "Forces the update on apps below this version, for example 0.54.0. Empty: an ordinary update"
+        required: false
+        type: string
 
 # Reads this repository's tags only; the release repository is reached with the App token.
 permissions:
@@ -50,10 +60,22 @@ jobs:
           REPO: decentraland/creator-hub
           VERSION: ${{ inputs.version }}
           ACTION: ${{ inputs.action }}
+          MINIMUM: ${{ inputs.minimum-version }}
         run: |
           set -euo pipefail
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::'$VERSION' is not a version like 0.54.0"; exit 1
+          fi
+          if [ -n "$MINIMUM" ]; then
+            if [ "$ACTION" != promote ]; then
+              echo "::error::minimum-version applies to promote only"; exit 1
+            fi
+            if ! [[ "$MINIMUM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::'$MINIMUM' is not a version like 0.54.0"; exit 1
+            fi
+            if [ "$(printf '%s\n%s\n' "$MINIMUM" "$VERSION" | sort -V | head -1)" != "$MINIMUM" ]; then
+              echo "::error::minimum-version $MINIMUM is above the promoted version $VERSION"; exit 1
+            fi
           fi
           release=$(gh api "repos/$REPO/releases/tags/$VERSION") || {
             echo "::error::$REPO has no release $VERSION"; exit 1
@@ -81,6 +103,16 @@ jobs:
                 echo "::error::$VERSION has no $feed"; exit 1
               fi
             done
+            if [ -n "$MINIMUM" ]; then
+              work=$(mktemp -d)
+              for feed in $feeds; do
+                gh release download "$VERSION" --repo "$REPO" --pattern "$feed" --dir "$work"
+                { echo "minimumVersion: $MINIMUM"; sed '/^minimumVersion:/d' "$work/$feed"; } \
+                  > "$work/patched" && mv "$work/patched" "$work/$feed"
+                gh release upload "$VERSION" --repo "$REPO" --clobber "$work/$feed"
+              done
+              echo "Feeds now force the update on apps below $MINIMUM" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
             gh release edit "$VERSION" --repo "$REPO" --prerelease=false --latest --title "$VERSION"
           else
             if [ "$latest" != "$VERSION" ]; then

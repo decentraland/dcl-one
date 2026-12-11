@@ -6,8 +6,12 @@ import { SKIP_CLEANUP_REARM_MS } from '/shared/types/settings';
 import { createTestStore, type TestStore } from '../../../../tests/utils/testStore';
 import {
   INSTALL_FALLBACK_MS,
+  UPDATE_CHECK_INTERVAL_MS,
+  actions,
+  checkForUpdates,
   downloadUpdate,
   installUpdate,
+  startUpdateChecks,
   subscribeToDownloadingStatus,
 } from './slice';
 
@@ -199,6 +203,172 @@ describe('downloadUpdate', () => {
         finished: true,
         version: '1.2.3',
       });
+    });
+  });
+});
+
+describe('checkForUpdates', () => {
+  const available = (required: boolean) =>
+    vi.mocked(settingsPreload.checkForUpdates).mockResolvedValue({
+      updateAvailable: true,
+      version: '1.2.3',
+      required,
+    } as never);
+
+  beforeEach(() => {
+    vi.mocked(settingsPreload.checkForUpdates).mockReset();
+    available(false);
+  });
+
+  describe('when the release requires the update', () => {
+    it('should mark the known update as required', async () => {
+      const store = createTestStore();
+      available(true);
+
+      await store.dispatch(checkForUpdates({}));
+
+      expect(store.getState().settings.updateInfo.required).toBe(true);
+    });
+  });
+
+  describe('when the check runs in the background', () => {
+    describe('and no update is available', () => {
+      it('should not tell the user the app is up to date', async () => {
+        const store = createTestStore();
+        vi.mocked(settingsPreload.checkForUpdates).mockResolvedValue({
+          updateAvailable: false,
+          version: '1.0.0',
+          required: false,
+        } as never);
+
+        await store.dispatch(checkForUpdates({ silent: true }));
+
+        expect(store.getState().snackbar.notifications).toHaveLength(0);
+      });
+    });
+
+    describe('and the check fails', () => {
+      it('should not show the error', async () => {
+        const store = createTestStore();
+        vi.mocked(settingsPreload.checkForUpdates).mockRejectedValue(new Error('offline'));
+
+        await store.dispatch(checkForUpdates({ silent: true }));
+
+        expect(store.getState().snackbar.notifications).toHaveLength(0);
+      });
+    });
+
+    describe('and an update is already known', () => {
+      it('should keep it while the check runs', async () => {
+        const store = createTestStore();
+        await store.dispatch(checkForUpdates({}));
+        const pending = deferred();
+        vi.mocked(settingsPreload.checkForUpdates).mockReturnValue(pending.promise as never);
+
+        const silent = store.dispatch(checkForUpdates({ silent: true }));
+        expect(store.getState().settings.updateInfo.version).toBe('1.2.3');
+
+        pending.reject(new Error('offline'));
+        await silent;
+        expect(store.getState().settings.updateInfo.version).toBe('1.2.3');
+      });
+    });
+
+    describe('and Settings is showing the result of the last check', () => {
+      it('should leave that result alone', async () => {
+        const store = createTestStore();
+        await store.dispatch(checkForUpdates({}));
+
+        await store.dispatch(checkForUpdates({ silent: true }));
+
+        expect(store.getState().settings.checkForUpdates.status).toBe('succeeded');
+      });
+    });
+
+    describe('and an update is already downloaded', () => {
+      it('should not check again', async () => {
+        const store = createTestStore();
+        const emit = await subscribeToUpdater(store);
+        emit({ percent: 100, finished: true, isDownloading: false, version: '1.2.3' });
+
+        await store.dispatch(checkForUpdates({ silent: true }));
+
+        expect(settingsPreload.checkForUpdates).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('and an update is downloading', () => {
+      it('should not check again', async () => {
+        const store = createTestStore();
+        const emit = await subscribeToUpdater(store);
+        emit(progressEvent(42));
+
+        await store.dispatch(checkForUpdates({ silent: true }));
+
+        expect(settingsPreload.checkForUpdates).not.toHaveBeenCalled();
+      });
+    });
+  });
+});
+
+describe('startUpdateChecks', () => {
+  beforeEach(() => {
+    vi.mocked(settingsPreload.checkForUpdates).mockReset();
+    vi.mocked(settingsPreload.checkForUpdates).mockResolvedValue({
+      updateAvailable: false,
+      version: '1.0.0',
+      required: false,
+    } as never);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('when the app has been open for an hour', () => {
+    it('should check again in the background and download what it finds', async () => {
+      vi.useFakeTimers();
+      const store = createTestStore();
+      await store.dispatch(startUpdateChecks());
+
+      vi.advanceTimersByTime(UPDATE_CHECK_INTERVAL_MS);
+
+      expect(settingsPreload.checkForUpdates).toHaveBeenCalledWith({ autoDownload: true });
+      expect(store.getState().snackbar.notifications).toHaveLength(0);
+    });
+  });
+});
+
+describe('subscribeToDownloadingStatus', () => {
+  describe('when a required update finishes downloading while Settings is open', () => {
+    it('should still open the update modal', async () => {
+      const store = createTestStore();
+      const emit = await subscribeToUpdater(store);
+      store.dispatch(actions.setOpenAppSettingsModal(true));
+      store.dispatch(
+        actions.setUpdateInfo({
+          available: true,
+          version: '1.2.3',
+          isDownloaded: false,
+          required: true,
+        }),
+      );
+
+      emit({ percent: 100, finished: true, isDownloading: false, version: '1.2.3' });
+
+      expect(store.getState().settings.openNewUpdateModal).toBe(true);
+    });
+  });
+
+  describe('when an optional update finishes downloading while Settings is open', () => {
+    it('should leave the update modal closed', async () => {
+      const store = createTestStore();
+      const emit = await subscribeToUpdater(store);
+      store.dispatch(actions.setOpenAppSettingsModal(true));
+
+      emit({ percent: 100, finished: true, isDownloading: false, version: '1.2.3' });
+
+      expect(store.getState().settings.openNewUpdateModal).toBe(false);
     });
   });
 });

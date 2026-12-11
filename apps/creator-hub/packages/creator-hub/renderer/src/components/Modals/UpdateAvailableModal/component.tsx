@@ -19,9 +19,11 @@ interface Props {
   open: boolean;
   onClose: () => void;
   version: string;
+  /** The release asks every older app to update, so the prompt offers no way out. */
+  required?: boolean;
 }
 
-export function UpdateAvailableModal({ open, onClose, version }: Props) {
+export function UpdateAvailableModal({ open, onClose, version, required = false }: Props) {
   const dispatch = useDispatch();
   const installing = useSelector(state => state.settings.installingUpdate);
 
@@ -40,14 +42,16 @@ export function UpdateAvailableModal({ open, onClose, version }: Props) {
       open={open}
     >
       <div className="UpdateAvailableModal">
-        <div className="CloseButtonContainer">
-          <IconButton
-            aria-label={t('modal.close')}
-            onClick={handleDismiss}
-          >
-            <CloseIcon fontSize="medium" />
-          </IconButton>
-        </div>
+        {!required && (
+          <div className="CloseButtonContainer">
+            <IconButton
+              aria-label={t('modal.close')}
+              onClick={handleDismiss}
+            >
+              <CloseIcon fontSize="medium" />
+            </IconButton>
+          </div>
+        )}
         <Text variant="h5">{t('modal.app_settings.update.update_available')}</Text>
         <Text
           variant="body1"
@@ -85,7 +89,13 @@ export function UpdateAvailableModal({ open, onClose, version }: Props) {
             </Button>
             <Row className="update-settings__message-container">
               <InfoOutlinedIcon />
-              <Text variant="body2">{t('modal.app_settings.update.auto_restart')}</Text>
+              <Text variant="body2">
+                {t(
+                  required
+                    ? 'modal.app_settings.update.required_notice'
+                    : 'modal.app_settings.update.auto_restart',
+                )}
+              </Text>
             </Row>
           </div>
         </div>
