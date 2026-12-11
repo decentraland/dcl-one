@@ -194,15 +194,22 @@ export type ItemActivityProps = {
   bidHref: string;
   tab: ActivityTab;
   onTab(tab: ActivityTab): void;
+  /** Whether the visitor can trade here (the Marketplace's `mana` audience): Listings and Offers then show beside Owners. */
+  trades?: boolean;
 };
 
 /** Figma pdp-activity: Listings, Owners and Offers, the tab kept by the page so "View all resellers" can open Listings. */
+/** Owners is anyone's; Listings and Offers (buying and bidding) only for who can trade (`trades`). */
+const OWNERS_ONLY: readonly ActivityTab[] = ["owners"];
+
 export default function ItemActivity(props: ItemActivityProps) {
+  const trades = props.trades ?? true;
+  const tab = trades ? props.tab : "owners";
   return (
-    <ShopItemActivity id="shop-resales" tab={props.tab} onTab={props.onTab}>
-      {props.tab === "listings" ? (
+    <ShopItemActivity id="shop-resales" tab={tab} onTab={props.onTab} tabs={trades ? undefined : OWNERS_ONLY}>
+      {tab === "listings" ? (
         <ListingsPanel contractAddress={props.contractAddress} resales={props.resales} classic={props.classic} listingsRead={props.listingsRead} network={props.network} viewer={props.viewer} />
-      ) : props.tab === "owners" ? (
+      ) : tab === "owners" ? (
         <OwnersPanel contractAddress={props.contractAddress} itemId={props.itemId} />
       ) : (
         <OffersPanel contractAddress={props.contractAddress} itemId={props.itemId} tokenId={props.tokenId ?? null} network={props.network} bidHref={props.bidHref} />
