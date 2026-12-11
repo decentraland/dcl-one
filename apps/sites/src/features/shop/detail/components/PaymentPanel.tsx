@@ -4,7 +4,7 @@
 import { useEffect, useId, useState } from "react";
 import { useHref, useLinkClickHandler } from "react-router";
 
-import { Button, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
+import { Button, ShopBuyGuideDialog, ShopOfferStock, ShopSaleTimer, Tooltip } from "@dcl/one-ui";
 import Icon from "../../discovery/components/Icon";
 import { useCreditsManaSplit } from "@dcl/one-ui/apps/shop/flags";
 import { pdpText } from "@shop/detail/lib/copy";
@@ -12,7 +12,7 @@ import { chainLabel } from "@shop/model/chain";
 import { creditsCeil, formatMana, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Eligibility, PaymentMethod, Reason, Session } from "@shop/model/settlement";
-import { optionStateText, outageText, reasonText } from "@shop/payment/copy";
+import { optionStateText, outageText } from "@shop/payment/copy";
 import { presentPayment, type MixedPayment, type OptionState, type PaymentOptionView } from "@shop/payment/present";
 import { SHOP_BASE } from "@shop/route-aliases";
 import ManaGuidance, { type GuidanceRevalidation } from "../../wallet/ManaGuidance";
@@ -118,6 +118,8 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   // server render, a test) the buttons count as in view and the bar stays hidden.
   const [ctas, ctasRef] = useState<HTMLDivElement | null>(null);
   const [manaTipAnchor, setManaTipAnchor] = useState<HTMLSpanElement | null>(null);
+  // "What do I need to buy this?" (ShopBuyGuideDialog), for a session that can't pay this MANA itself.
+  const [guideOpen, setGuideOpen] = useState(false);
   const [ctasOut, setCtasOut] = useState(false);
   useEffect(() => {
     if (!ctas || typeof IntersectionObserver === "undefined") return;
@@ -199,7 +201,10 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const resale = props.resale ?? null;
   const manaHint = pdpText("itemDetail.resaleManaHint", { network: chainLabel(chainId) });
   const cartLabel = props.atStockCap ? t("itemDetail.maxInCart") : props.inCart ? t("itemDetail.inCart") : t("itemDetail.addToCart");
-  const cartDisabled = props.inCart || props.atStockCap || props.canAdd === false;
+  // An email account (web2) can't pay this MANA from its session (an Ethereum line, or Polygon without the relay): the
+  // panel stays as ever, and Buy, like "What do I need to buy this?", opens what it takes instead of a dead button.
+  const needsWallet = session.kind === "web2" && current.method === "mana" && current.state.kind === "walletRequired";
+  const cartDisabled = props.inCart || props.atStockCap || props.canAdd === false || needsWallet;
   const addToCart = () => props.onAddToCart(current.method === primary ? null : current.method);
   // The page's buy action, in the panel and in the phone's pinned bar (`bar`), which takes its own test ids.
   const primaryCta = (bar: boolean) => {
@@ -215,6 +220,12 @@ export default function PaymentPanel(props: PaymentPanelProps) {
       return (
         <Button variant="primary" size="lg" className={className} onClick={wallet.onSignIn} data-testid={id("sign-in")}>
           {pdpText("assetCard.buyNow")}
+        </Button>
+      );
+    if (needsWallet)
+      return (
+        <Button variant="primary" size="lg" className={className} onClick={() => setGuideOpen(true)} data-testid={id("buy-guide")}>
+          {buyLabel}
         </Button>
       );
     if (current.state.kind === "topUpRequired" && !cardClosed) return <TopUpButton to={`${SHOP_BASE}/credits?returnTo=${encodeURIComponent(item.href)}`} bar={bar} />;
@@ -243,7 +254,16 @@ export default function PaymentPanel(props: PaymentPanelProps) {
           <div className="shop-pay__pricecol" data-method={current.method}>
             <span className="shop-pay__caption">{resale ? pdpText("itemDetail.resalePrice") : t("itemDetail.price")}</span>
             <div className="shop-pay__price" data-testid="item-price">
-              <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+              {current.method === "mana" ? (
+                // Which MANA, on hover and on focus, as the site's top bar names its balances.
+                <Tooltip label={`MANA on ${chainLabel(chainId)}`} side="right" keepInViewport>
+                  <span className="shop-pay__manaprice" tabIndex={0} data-testid="price-network" data-network={network}>
+                    <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+                  </span>
+                </Tooltip>
+              ) : (
+                <OptionPrice row={current} listing={listing} network={network} testId={rows.length > 1 ? "price-current" : undefined} size="lg" />
+              )}
               {resale ? (
                 // A resale is paid in MANA only: the info mark after its price says so, on hover and on focus, as the
                 // page's "Not for Sale" mark does.
@@ -303,19 +323,6 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </label>
           ) : null}
 
-          {current.method === "mana" ? (
-            <p className="shop-pay__network" data-testid="mana-network">
-              {t("itemDetail.manaNetwork", { network: chainLabel(chainId) })}
-            </p>
-          ) : null}
-
-          {manaOnly && reasons.length > 0 ? (
-            <ul className="shop-pay__reasons" data-testid="mana-only-reasons">
-              {reasons.map((r) => (
-                <li key={r}>{reasonText(r)}</li>
-              ))}
-            </ul>
-          ) : null}
 
           {outage ? (
             <div className="shop-pay__outage" role="status" data-testid="payment-outage">
@@ -355,7 +362,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
             </div>
           ) : null}
 
-          {guidance && current.method === "mana" ? (
+          {guidance && current.method === "mana" && !needsWallet ? (
             <ManaGuidance
               guidance={guidance}
               required={requiredMana}
@@ -390,12 +397,26 @@ export default function PaymentPanel(props: PaymentPanelProps) {
         >
           <span className="shop-pay__cartlabel">{cartLabel}</span>
         </Button>
+        {needsWallet ? (
+          <Button variant="text" size="lg" className="shop-pay__resellers" onClick={() => setGuideOpen(true)} data-testid="what-you-need">
+            {pdpText("itemDetail.whatYouNeed")}
+          </Button>
+        ) : null}
         {resale ? (
           <Button variant="text" size="lg" className="shop-pay__resellers" onClick={resale.onViewAll} data-testid="view-resellers">
             {pdpText("itemDetail.viewAllResellers")}
           </Button>
         ) : null}
       </div>
+      {guideOpen ? (
+        <ShopBuyGuideDialog
+          network={network}
+          price={requiredMana !== null ? formatMana(requiredMana, { group: true }) : null}
+          onClose={() => setGuideOpen(false)}
+          onUseWallet={wallet.onSwitchAccount}
+          setupUrl={props.setupUrl}
+        />
+      ) : null}
       {/* Figma pdp-buy-bar, on a phone only: the price, Buy now and the cart, pinned to the bottom of the screen while the
           buttons above are out of view. Hidden, it is out of the page and its reading order. */}
       <div className="shop-pay__bar" hidden={!ctasOut} data-testid="buy-bar">

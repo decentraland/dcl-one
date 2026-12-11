@@ -1,5 +1,4 @@
-// React Communities — a full-screen page inside the shared MainMenuShell (matches the
-// Unity Communities screen): a left column with "My Communities" and a main browse grid
+// React Communities — a full-screen page inside the shared MainMenuShell: a left column with "My Communities" and a main browse grid
 // of community cards. The grid reads 20 communities a page from the service,
 // the next page read when the grid's end scrolls into view, and the search run on the server
 // (a second after typing stops, or at once on Enter). Each card shows Public or Private and
@@ -17,12 +16,13 @@ import { MenuBackdrop } from '../menu/MenuBackdrop'
 import { confirmRejectInvite, openCommunityModal, SECTION_LOAD_ERROR } from './CommunityModal'
 import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import type { RequestAnswer } from './RequestRowActions'
-import { openProfileCard } from '../profileCard/ProfileCard'
+import { openMemberMenu } from './MemberMenu'
 import { openPassport } from '../profile/Passport'
 import { openCommunityCreateModal } from './CommunityCreateModal'
 import type { Community, CommunityInvitesMessage, CommunityRequestMember, CommunityRequestsGroup } from '@explorer-core/engine/protocol'
-import type { CommunitiesState, ProfileState, VoiceChatSession } from '../session/useEngineSession'
-import { streamLive } from '../voiceChat/callGate'
+import type { CommunitiesState, EngineSession, ProfileState, VoiceChatSession } from '../session/useEngineSession'
+import { startCallWith, streamLive } from '../voiceChat/callGate'
+import { useOptionalSession } from '../session/SessionContext'
 import styles from './CommunitiesPage.module.css'
 import { LoadMore } from './LoadMore'
 import { getHudScale } from '@explorer-core/lib/hudScale'
@@ -123,9 +123,16 @@ function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c:
 
 /** The ⋮ menu on a request's row: the member menu without owner actions (View Profile, Chat,
  *  Call, Block, Report, Invite to Community). */
-function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, onClose: () => void): void {
-  const r = anchor.getBoundingClientRect()
-  openProfileCard(member.address, r.left + r.width / 2 + 5 * (getHudScale() || 1), r.top + r.height / 2 - 10 * (getHudScale() || 1), { above: true, context: 'community', onClose })
+function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, session: EngineSession | null, onClose: () => void): void {
+  openMemberMenu(member, anchor, getHudScale() || 1, {
+    communityActions: [],
+    inWorld: session?.phase === 'world',
+    onMessage: (address) => session?.chat.openConversation(address),
+    onCall: (address) => {
+      if (session != null) startCallWith(session, address)
+    },
+    onClose
+  })
 }
 
 /** One join request in Requests Received, laid out like the community cards beside it: the member's
@@ -195,6 +202,7 @@ function RequestsGroup({
   onOpen: () => void
   onManage: (member: CommunityRequestMember, intention: RequestAnswer) => void
 }): React.JSX.Element {
+  const session = useOptionalSession()
   const [acting, setActing] = useState<ReadonlySet<string>>(new Set())
   const [menuFor, setMenuFor] = useState<string | null>(null)
   // released when the group is read again (after any answer)
@@ -225,7 +233,7 @@ function RequestsGroup({
             onView={() => openPassport(m.address)}
             onMenu={(anchor) => {
               setMenuFor(m.address)
-              openRequestMenu(m, anchor, () => setMenuFor(null))
+              openRequestMenu(m, anchor, session, () => setMenuFor(null))
             }}
           />
         ))}
