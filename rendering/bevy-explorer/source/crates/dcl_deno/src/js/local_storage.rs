@@ -95,28 +95,17 @@ fn strip_prefix(key: impl AsRef<str>) -> String {
         .unwrap_or_default()
 }
 
-/// Every stored key, with its address prefix.
-fn all_keys(state: &mut OpState, persistent: bool) -> Result<Vec<String>, OpError> {
-    let conn = get_webstorage(state, persistent)?;
-    let mut stmt = conn
-        .prepare_cached("SELECT key FROM data")
-        .map_err(sqlite_error)?;
-    let keys = stmt
-        .query_map(params![], |row| row.get::<_, String>(0))
-        .map_err(sqlite_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(sqlite_error)?;
-    Ok(keys)
-}
-
-/// The current player's keys, with the prefix.
-fn iterate_keys(
+/// BINARY ordering puts every `address:key` between `address:` and `address;`.
+fn scoped_storage(
     state: &mut OpState,
     persistent: bool,
-) -> Result<impl Iterator<Item = String>, OpError> {
+) -> Result<(&Connection, String, String), OpError> {
     let address = address(state)?;
-    let keys = all_keys(state, persistent)?;
-    Ok(keys.into_iter().filter(move |k| k.starts_with(&address)))
+    Ok((
+        get_webstorage(state, persistent)?,
+        format!("{address}:"),
+        format!("{address};"),
+    ))
 }
 
 fn set(state: &mut OpState, key: &str, value: &str, persistent: bool) -> Result<(), OpError> {
@@ -150,7 +139,10 @@ fn remove(state: &mut OpState, key: &str, persistent: bool) -> Result<(), OpErro
 
 #[op2(fast)]
 fn op_webstorage_length(state: &mut OpState, persistent: bool) -> Result<u32, OpError> {
-    Ok(iterate_keys(state, persistent)?.count() as u32)
+    let (conn, start, end) = scoped_storage(state, persistent)?;
+    conn.prepare_cached("SELECT count(*) FROM data WHERE key >= ?1 AND key < ?2")
+        .and_then(|mut stmt| stmt.query_row(params![start, end], |row| row.get(0)))
+        .map_err(sqlite_error)
 }
 
 #[op2]
@@ -160,9 +152,16 @@ fn op_webstorage_key(
     #[smi] index: u32,
     persistent: bool,
 ) -> Result<Option<String>, OpError> {
-    Ok(iterate_keys(state, persistent)?
-        .nth(index as usize)
-        .map(strip_prefix))
+    let (conn, start, end) = scoped_storage(state, persistent)?;
+    conn.prepare_cached(
+        "SELECT key FROM data WHERE key >= ?1 AND key < ?2 ORDER BY key LIMIT 1 OFFSET ?3",
+    )
+    .and_then(|mut stmt| {
+        stmt.query_row(params![start, end, index], |row| row.get::<_, String>(0))
+            .optional()
+    })
+    .map(|key| key.map(strip_prefix))
+    .map_err(sqlite_error)
 }
 
 #[op2(fast)]
@@ -199,9 +198,10 @@ fn op_webstorage_remove(
 
 #[op2(fast)]
 fn op_webstorage_clear(state: &mut OpState, persistent: bool) -> Result<(), OpError> {
-    for key in iterate_keys(state, persistent)?.collect::<Vec<_>>() {
-        remove(state, &key, persistent)?;
-    }
+    let (conn, start, end) = scoped_storage(state, persistent)?;
+    conn.prepare_cached("DELETE FROM data WHERE key >= ?1 AND key < ?2")
+        .and_then(|mut stmt| stmt.execute(params![start, end]))
+        .map_err(sqlite_error)?;
     Ok(())
 }
 
@@ -211,5 +211,14 @@ fn op_webstorage_iterate_keys(
     state: &mut OpState,
     persistent: bool,
 ) -> Result<Vec<String>, OpError> {
-    Ok(iterate_keys(state, persistent)?.map(strip_prefix).collect())
+    let (conn, start, end) = scoped_storage(state, persistent)?;
+    let mut stmt = conn
+        .prepare_cached("SELECT key FROM data WHERE key >= ?1 AND key < ?2 ORDER BY key")
+        .map_err(sqlite_error)?;
+    let rows = stmt
+        .query_map(params![start, end], |row| {
+            row.get::<_, String>(0).map(strip_prefix)
+        })
+        .map_err(sqlite_error)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(sqlite_error)
 }
