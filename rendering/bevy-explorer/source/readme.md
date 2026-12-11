@@ -446,7 +446,8 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
   [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
   and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
-  (`n5-livekit-late`, `n5-pulse-late`), their non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
+  (`n5-livekit-late`, `n5-pulse-late`), its bad networks `n7` to `n10` and `weak-sender`, the
+  non-reordering twins (`n1-nr`, `n2-nr`, `n4-nr`,
   `n5-livekit-late-nr`, `n5-pulse-late-nr`, `n6-nr`) or `custom`, with any parameter changed.
   `nr` is RFC 8868's non-reordering jitter, under which a late send holds back the ones behind
   it; its `--jitter` is a standard deviation of at most a third of `--delay`. The rig's profiles
@@ -455,6 +456,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `-nr` twins (the same spread, no reordering but N2's own reorder share) to watch the playback
   under delay and jitter alone. Without arguments it replies the current conditions. The
   recording's fields are documented in `crates/avatar/src/self_replica/record.rs`.
+  `local-harness/replication/self-replica.mjs` plays scripted movements under these conditions
+  in both delay modes and tabulates the recordings; its README, "Reproducing the measurements",
+  covers it, the replication rig's table and live sessions by hand.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC
