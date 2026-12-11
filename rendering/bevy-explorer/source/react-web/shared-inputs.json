@@ -16795,7 +16795,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "49ff4e760bd478d8b3a7449c96bb41ea03469b185d1979e07a818c826f35f03a"
+      "sha256": "51ef03661397fafb65438a7a47583eca87255bcfbc11ee0cf0e190ebc1b28f9c"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -22211,11 +22211,11 @@
     },
     {
       "path": "library/ui/components/Slot/Slot.module.css",
-      "sha256": "263e311f51eea785bdcb6a1b70a9dd4cd3d1cf06dbecdf0c96da6277f18d5eda"
+      "sha256": "5cb6f57e3197f8147bdf5f41a0168179d7437aeb5b28e6878f20965846f8dc66"
     },
     {
       "path": "library/ui/components/Slot/Slot.tsx",
-      "sha256": "d0c7d00ebe118c3ed7dffa111cdb8e7b611874f56b7c766ea835848efc863121"
+      "sha256": "8126cab065f0108e9a99ca146927ad22d4382df2ab5b8ac845cd8ed6583a7f69"
     },
     {
       "path": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
