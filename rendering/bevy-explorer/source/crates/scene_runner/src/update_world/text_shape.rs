@@ -243,8 +243,8 @@ pub struct RetryTextShape {
     /// Every glyph of that layout has been requested: the next try can stop at the first one
     /// not ready.
     requested: bool,
-    /// A span draws from the Chinese and Japanese face, which had no data at the last try. Holds
-    /// only until the component changes.
+    /// A span draws from the Chinese face, which had no data at the last try. Holds only until
+    /// the component changes.
     awaits_cjk: bool,
 }
 
@@ -524,8 +524,8 @@ pub enum AtlasKey {
     Engine(&'static str),
 }
 
-/// The atlas of the glyphs drawn from the Chinese and Japanese face, whatever the text's family:
-/// a text with thousands of distinct ideographs fills this one, never a family's.
+/// The atlas of the glyphs drawn from the Chinese face, whatever the text's family: a text with
+/// thousands of distinct ideographs fills this one, never a family's.
 const CJK_ATLAS: AtlasKey = AtlasKey::Engine("cjk");
 
 impl From<&TextFontFamily> for AtlasKey {
@@ -2598,8 +2598,8 @@ enum Drawn {
     /// from the colour emoji font, untinted: an emoji whose default presentation is the emoji
     /// (😀), one a variation selector asks for (❤️), or a sequence
     Emoji,
-    /// from the Chinese and Japanese face, in the text's colour: a character of those scripts
-    /// the text's face lacks
+    /// from the Chinese face, in the text's colour: a character `is_cjk` names that the text's
+    /// face lacks
     Cjk,
 }
 
@@ -3041,7 +3041,7 @@ mod emoji_span_tests {
     }
 
     #[test]
-    fn chinese_and_japanese_a_face_lacks_take_the_face_fetched_for_them() {
+    fn chinese_and_kana_a_face_lacks_take_the_face_fetched_for_them() {
         for family in [
             FontName::SceneSans,
             FontName::Serif,
@@ -3067,6 +3067,19 @@ mod emoji_span_tests {
             );
             assert!(spans.iter().all(|(.., color)| *color == Color::BLACK));
         }
+    }
+
+    #[test]
+    fn characters_of_blocks_the_fetched_file_has_nothing_of_stay_in_the_texts_face() {
+        // ideograph extension A, a compatibility ideograph, half-width katakana
+        let text = "OK\u{3400}\u{f900}\u{ff76}";
+        let spans = spans(text, FontName::SceneSans);
+
+        let regular = user_font(FontName::SceneSans, WeightName::Regular);
+        let faces = spans
+            .iter()
+            .map(|(text, face, _)| (text.as_str(), face.clone()));
+        assert_eq!(faces.collect::<Vec<_>>(), [(text, regular)]);
     }
 
     #[test]

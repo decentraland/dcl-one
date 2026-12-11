@@ -2059,24 +2059,33 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   lone character comes out as in a label, but an emoji with a variation selector is drawn by
   the face in the text's colour where the face has its character (❤️ in Inter). The engine's own
   UI does not split emoji out either.
-- **Chinese and Japanese scene text is drawn from a face fetched on first use.** No bundled face
-  has kana or ideographs. `build_text_spans` puts a run of them the text's face lacks (`is_cjk`
-  in `update_world/fonts.rs`: kana, the ideographs of the basic multilingual plane, their
-  punctuation and full-width forms) in a span of its own, in the text's colour, in Noto Sans
-  SC's regular weight, bold and italic text included. The face is one 2.5 MB file at Fontsource
-  (jsDelivr), 7,946 characters, pinned to a package version. The first text with such a
-  character starts the fetch, and that text is drawn when it ends, like a text waiting for its
-  `fontSrc`; a failed fetch leaves the missing-glyph rectangle. A `TextShape` found waiting
-  for the face takes no build slot again until the face has data or its component changes, so
-  a scene full of such texts does not hold up the other scenes' text. A `TextShape` draws these
-  glyphs from an atlas of their own (`CJK_ATLAS` in `update_world/text_shape.rs`), so a text
-  with many distinct ideographs fills that atlas and no family's; a glyph that does not fit
-  there draws nothing. Kanji take Simplified Chinese forms, Hangul is not covered, and a scene
-  `Input`, a `Dropdown`, name tags and the engine's own UI do not split these runs out or start
-  the fetch: once another text has, glyph fallback reaches the face for them.
-  The file is not shipped with the build: the web package has no place for file assets. The
-  text is not drawn ahead of the fetch, which would shape it twice and move it when the face
-  lands.
+- **Chinese scene text is drawn from a face fetched on first use.** No bundled face has kana
+  or ideographs. A run of them the text's face lacks (`is_cjk` in `update_world/fonts.rs`) is
+  drawn in Noto Sans SC, in the text's colour.
+  - *Fetched, not shipped.* The face is one 2.5 MB file, 7,946 characters, at Fontsource's
+    jsDelivr path, pinned to a package version. That is the host a `fontSrc` family name already
+    resolves through, and no build grows for a player who never meets such text. A player that
+    host does not reach sees the missing-glyph rectangles.
+  - *The text waits for the fetch.* A text with such a character is drawn when the fetch ends or
+    fails, its other characters included, as a text waits for its `fontSrc`. Drawing it first
+    would shape it twice and move it when the face lands. A text already drawn keeps what it
+    shows meanwhile. Where the host does not answer, the wait is about two minutes (30 s for the
+    headers, four attempts) and then the rectangles are drawn; a transfer that keeps making
+    progress is never cut off.
+  - *A full atlas drops glyphs.* A `TextShape` draws these glyphs from an atlas of their own
+    (`CJK_ATLAS`), so thousands of distinct ideographs fill that one and no family's. It is
+    shared by every scene and kept for the rest of the session: one scene can churn or drop
+    another scene's Chinese glyphs, and a glyph that does not fit draws nothing. Rastering at a
+    lower resolution to make room would change the spread the outline and shadow are measured
+    in.
+  - *Not covered.* Japanese beyond kana: the file is the Simplified Chinese one, so kanji take
+    those forms, and it lacks 378 of the 2,965 JIS level-1 kanji (労, 仏, 厳), the wave dash 〜
+    and the half-width katakana. Rare Chinese characters (1,042 of GB2312's 3,008 level-2 ones;
+    4 of its 3,755 level-1 ones). Hangul. Bold and italic: the face is the regular weight for
+    every style. A character `is_cjk` names that the file lacks waits for the fetch and then
+    draws the rectangle. A scene `Input`, a `Dropdown`, name tags and the engine's own UI do not
+    split these runs out or start the fetch; once another text has, glyph fallback reaches the
+    face for them.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
