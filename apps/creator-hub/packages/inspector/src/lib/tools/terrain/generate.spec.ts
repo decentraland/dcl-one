@@ -336,6 +336,32 @@ describe('water', () => {
     expect(baked.path).toMatch(/water-pond\.[0-9a-f]+\.glb$/);
     expect(new TextDecoder().decode(baked.bytes.subarray(0, 4))).toBe('glTF');
   });
+
+  it('moves the ripples with a loop in the model itself, one copy showing at a time', () => {
+    const baked = bakeWater(bowl(), { id: 'pond', x: 8, z: 8, level: 1.5, style: 'lake' })!;
+    const dv = new DataView(baked.bytes.buffer, baked.bytes.byteOffset);
+    const json = JSON.parse(
+      new TextDecoder().decode(baked.bytes.subarray(20, 20 + dv.getUint32(12, true))),
+    );
+    const ripples = json.nodes.filter((n: { name: string }) => n.name.startsWith('ripples_'));
+    expect(json.nodes[0].name).toBe('water');
+    expect(ripples.length).toBeGreaterThan(1);
+    const [clip] = json.animations;
+    const scales = clip.channels.filter((c: any) => c.target.path === 'scale');
+    expect(scales).toHaveLength(ripples.length);
+    for (const channel of scales) {
+      expect(clip.samplers[channel.sampler].interpolation).toBe('STEP');
+    }
+    // Every copy has an equal turn, and the turns fill the clip end to end.
+    const ends = clip.channels
+      .filter((c: any) => c.target.path === 'translation')
+      .map((c: any) => json.accessors[clip.samplers[c.sampler].input].max[0]);
+    const slot = ends[0];
+    ends.forEach((end: number, k: number) => expect(end).toBeCloseTo(slot * (k + 1), 4));
+    // The ripples fade out at the shore, so no copy ends in a hard edge.
+    const ripple = json.meshes[ripples[0].mesh].primitives[0];
+    expect(ripple.attributes.COLOR_0).toBeDefined();
+  });
 });
 
 describe('heightPicture', () => {

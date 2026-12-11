@@ -48,6 +48,21 @@ export type GlbNode = {
   translation?: { x: number; y: number; z: number };
 };
 
+/**
+ * One animated property of a node: keyframe times in seconds and a value per time (three
+ * numbers each; translations in scene axes). Every client plays a model's first clip, looping,
+ * unless the scene's own `Animator` says otherwise.
+ */
+export type GlbChannel = {
+  node: number;
+  path: 'translation' | 'scale';
+  interpolation: 'LINEAR' | 'STEP';
+  times: number[];
+  values: number[];
+};
+
+export type GlbAnimation = { name: string; channels: GlbChannel[] };
+
 const GLB_MAGIC = 0x46546c67;
 const CHUNK_JSON = 0x4e4f534a;
 const CHUNK_BIN = 0x004e4942;
@@ -66,8 +81,9 @@ const align4 = (n: number) => (n + 3) & ~3;
 export function writeGlb(
   nodes: GlbNode[],
   generator = 'Decentraland Creator Hub terrain',
+  animation?: GlbAnimation,
 ): Uint8Array {
-  const views: Array<{ bytes: Uint8Array; target: number }> = [];
+  const views: Array<{ bytes: Uint8Array; target?: number }> = [];
   const json: any = {
     asset: { version: '2.0', generator },
     scene: 0,
@@ -81,7 +97,7 @@ export function writeGlb(
   const materials: GlbMaterial[] = [];
   const textures: GlbTexture[] = [];
 
-  const addView = (bytes: Uint8Array, target: number) => {
+  const addView = (bytes: Uint8Array, target?: number) => {
     views.push({ bytes, target });
     return views.length - 1;
   };
@@ -218,6 +234,35 @@ export function writeGlb(
       return material;
     });
   }
+  if (animation) {
+    const samplers: any[] = [];
+    const channels = animation.channels.map(channel => {
+      const times = Float32Array.from(channel.times);
+      const values = Float32Array.from(channel.values);
+      if (channel.path === 'translation') {
+        for (let i = 0; i < values.length; i += 3) values[i] = -values[i];
+      }
+      const input = json.accessors.length;
+      json.accessors.push({
+        bufferView: addView(new Uint8Array(times.buffer)),
+        componentType: FLOAT,
+        count: times.length,
+        type: 'SCALAR',
+        min: [Math.min(...channel.times)],
+        max: [Math.max(...channel.times)],
+      });
+      const output = json.accessors.length;
+      json.accessors.push({
+        bufferView: addView(new Uint8Array(values.buffer)),
+        componentType: FLOAT,
+        count: times.length,
+        type: 'VEC3',
+      });
+      samplers.push({ input, output, interpolation: channel.interpolation });
+      return { sampler: samplers.length - 1, target: { node: channel.node, path: channel.path } };
+    });
+    json.animations = [{ name: animation.name, samplers, channels }];
+  }
   if (textures.length > 0) {
     json.samplers = [
       { magFilter: LINEAR, minFilter: LINEAR_MIPMAP_LINEAR, wrapS: REPEAT, wrapT: REPEAT },
@@ -232,7 +277,7 @@ export function writeGlb(
       buffer: 0,
       byteOffset: offset,
       byteLength: view.bytes.byteLength,
-      target: view.target,
+      ...(view.target ? { target: view.target } : {}),
     });
     offset = align4(offset + view.bytes.byteLength);
   }

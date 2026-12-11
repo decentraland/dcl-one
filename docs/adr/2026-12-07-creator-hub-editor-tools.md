@@ -243,7 +243,7 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   sky that the water materials reflect to a quarter, because its sky is far brighter than
   Explorer's and would wash the water out to white. The three styles differ in colour, depth colours,
   see-through amount and roughness: Lake is deep blue, Tropical clear turquoise and Swamp
-  murky olive.
+  murky olive. The same model carries the moving ripple layer and its loop (see Consequences).
 - **Scatter:** one model per parcel and scattered model,
   `assets/terrain/chunks/scatter/<x>_<y>-<model>.<hash>.glb`, repeating the source model's node
   tree once per copy while storing its meshes, materials and images once, so each copy costs only
@@ -360,15 +360,18 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - After an undo, the files the undone edit wrote stay in the scene folder for a redo, until a
   later load's cleanup.
 - While Generate previews, scattered copies and water are hidden.
-- Water is a still, see-through model: its surface does not move. Bevy moves a texture
-  continuously with a `Tween` on a `Material`, but only on the entity that carries the
-  `Material`; a `GltfContainer`'s nodes cannot take a tween. Moving water needs the water as a
-  `MeshRenderer` of the body's own model (its glTF mesh option, `@dcl/ecs` 7.35) with a
-  `Material` and a texture-move `Tween`. The scene host the Bevy editor runs on, the
-  published inspector bundled in `@dcl/sdk-commands`, keeps an older `MeshRenderer` that
-  drops the glTF mesh option, so it saves the mesh empty and every client draws a box. The
-  tool therefore adds no ripples, and a load removes the ripple entities an earlier build
-  of it put under water bodies.
+- Water ripples move with nothing but the water model. Bevy moves a texture with a `Tween`
+  only on the entity that carries the `Material`, and a `Material` never reaches a
+  `GltfContainer`'s meshes; a `MeshRenderer` of the water model would, but the scene host the
+  Bevy editor runs on (the published inspector bundled in `@dcl/sdk-commands`) keeps an older
+  `MeshRenderer` without the glTF mesh option and saves it empty, which every client draws as a
+  box. So each water model carries a ripple layer in a few copies, each with its texture a
+  step further on, and a looping animation that shows one copy at a time and slides it one
+  step: each hand-over matches, and the last meets the first. Clients play a model's first
+  clip without an `Animator`, so no component and no SDK version is needed. The layer is
+  built from 2 m blocks that fade out where the water is shallow, so its slide leaves no hard
+  edge at the shore; each copy adds its blocks' triangles. The editor's frozen scene shows it
+  still. A load removes the ripple entities an earlier build put under water bodies.
 - A texture already copied into a scene stays as it was when a starter texture changes; the
   creator picks the new file for the layer to use it.
 - In the Bevy editor, the engine's landscape ground draws red around and under the scene. The
@@ -386,10 +389,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
    store or from a file marked unverified, with the manifest's permissions shown first; the
    tools a project's data comes from recorded in `.editor/project.json`; older `apiVersion`s
    kept working within a major version.
-3. Moving water, once the published inspector's `@dcl/ecs` keeps `MeshRenderer`'s glTF mesh
-   option: bake each body's ripples as a `MeshRenderer` of its water model with a `Material`
-   and a continuous texture-move `Tween`, forward `Tween` to Bevy, and draw the glTF mesh
-   option in the Babylon viewport.
+3. A smoother water surface: a texture-move `Tween` on a `MeshRenderer` of the water model,
+   once the published inspector's `@dcl/ecs` keeps `MeshRenderer`'s glTF mesh option; it
+   would replace the ripple copies and their triangles.
 4. Find why the Bevy editor draws the landscape ground red around and under the scene, in the
    engine the inspector pins.
 5. A larger CC0 rock texture (1024 px or more, with less contrast) to replace the calmed
