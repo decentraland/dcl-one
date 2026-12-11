@@ -16896,7 +16896,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
-      "sha256": "8642bfb3fb00fa7619dab9e9686e9ed70b3c9fd1a2c22037a83a1a7d62be3f33"
+      "sha256": "265a344c18f277291ef46bee2e293ebec341a951a773e0f5edb91a2e1162622f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatText.tsx",
