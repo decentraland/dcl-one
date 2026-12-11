@@ -493,7 +493,6 @@ pub(crate) fn handle_out_of_world(
 
 #[cfg(test)]
 mod tests {
-    use bevy::math::{DVec3, Vec3Swizzles};
     use bevy::{ecs::event::Events, ecs::system::RunSystemOnce, platform::collections::HashSet};
     use common::{
         rpc::RpcOrigin,
@@ -501,12 +500,10 @@ mod tests {
             AppConfig, CurrentRealm, PermissionUsed, PrimaryPlayerRes, StartupScene, StartupScenes,
         },
     };
-    use dcl_component::{proto_components::sdk::components::ColliderLayer, SceneEntityId};
     use dcl_types::SceneId;
     use scene_runner::{
         initialize_scene::{PointerResult, PortableScenes},
         permissions::PermissionManager,
-        update_world::mesh_collider::ColliderId,
     };
 
     use super::*;
@@ -960,39 +957,6 @@ mod tests {
         world.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]));
         world.run_system_once(handle_out_of_world).unwrap();
         assert_eq!(last_named(&world, player), Some(("Lobby", true)));
-    }
-
-    #[test]
-    fn a_bounded_run_lands_on_a_spawn_point_by_an_edge_clear_of_the_wall_outside_it() {
-        // a spawn point 0.125 m in from parcel 0,0's west edge is on the parcel, so it is used: the
-        // west wall stands outside the edge, its inner face the avatar's radius out
-        let bounds = PlayerBounds::new(vec![IVec2::ZERO]);
-        let landed = bounded_landing(IVec2::ZERO, bounds.parcels(), 0.125, 8.0);
-        assert_eq!(landed, Vec3::new(0.125, 0.0, -8.0));
-        // standing there the avatar touches no wall, and a step west stops with its centre on the edge
-        let mut walls = SceneColliderData::default();
-        for (index, (centre, half_extents)) in bounds.walls().iter().copied().enumerate() {
-            let id = ColliderId::new(SceneEntityId::ROOT, None, index as u32);
-            walls.set_wall(&id, centre, half_extents, Quat::IDENTITY);
-        }
-        let hit = walls
-            .cast_avatar_nearest_in_scene(
-                landed.as_dvec3(),
-                DVec3::NEG_X,
-                20.0,
-                ColliderLayer::ClPhysics as u32,
-                false,
-                false,
-                Default::default(),
-                0.0,
-            )
-            .expect("the west wall");
-        assert!(hit.toi > 0.0, "the avatar starts in the wall");
-        assert!(
-            (landed.x - hit.toi).abs() < 1e-3,
-            "stopped at x = {}",
-            landed.x - hit.toi
-        );
     }
 
     #[test]

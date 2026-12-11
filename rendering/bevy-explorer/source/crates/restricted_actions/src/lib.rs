@@ -268,29 +268,17 @@ fn scene_move_target(pending: &PendingPlayerMove, base: IVec2) -> Vec3 {
     target.with_y(target.y.max(0.0))
 }
 
-/// Whether a run held to its parcels (`--bounds`) lets a scene's move or walk from `from` to
-/// `target`, so a scene larger than them cannot move the player off them. An instant move or a walk
-/// ends on one of them: the walls stand outside them, so the move touches none, and a walk to a part
-/// of an estate walled off from the player's stalls at the wall, as any walk into a wall does. A timed
-/// move carries the player with avatar physics off and may be cut short (by another move, a walk or
-/// the movement controller), so every parcel its straight path crosses must be one of them. No move
-/// goes outside the walls' height: under their bottom, or above `PlayerBounds::MOVE_CEILING`, from
-/// where a falling body could clear them (nor to a height that is not a number).
-fn bounds_allow(
-    bounds: &PlayerBounds,
-    pending: &PendingPlayerMove,
-    from: Vec3,
-    target: Vec3,
-) -> bool {
-    if !(PlayerBounds::WALL_BOTTOM..=PlayerBounds::MOVE_CEILING).contains(&target.y) {
-        return false;
-    }
-    match pending {
-        PendingPlayerMove::Move {
-            duration: Some(_), ..
-        } => bounds.holds_line(from, target),
-        _ => bounds.holds_point(target),
-    }
+/// Whether a run held to its parcels (`--bounds`) lets a move or walk end at `target`, so a scene
+/// larger than them cannot move the player off them: a parcel lookup. The walls stand outside them,
+/// so a move that ends on one touches none, and a walk to a part of an estate walled off from the
+/// player's stalls at the wall, as any walk into a wall does. A timed move needs no more: while it
+/// runs it writes only held positions (`bounded_step`), so wherever it ends or is cut short the
+/// player is on the set. No move goes outside the walls' height: under their bottom, or above
+/// `PlayerBounds::MOVE_CEILING`, from where a falling body could clear them (nor to a height that is
+/// not a number).
+fn bounds_allow(bounds: &PlayerBounds, target: Vec3) -> bool {
+    (PlayerBounds::WALL_BOTTOM..=PlayerBounds::MOVE_CEILING).contains(&target.y)
+        && bounds.holds_point(target)
 }
 
 pub fn handle_player_move_requests(
@@ -363,11 +351,7 @@ pub fn handle_player_move_requests(
                 };
                 let world_target = raw_target.with_y(raw_target.y.max(0.0));
                 if let Some(bounds) = bounds.as_deref() {
-                    let from = player
-                        .get(player_entity)
-                        .map(|(_, transform, _, _)| transform.translation)
-                        .unwrap_or(world_target);
-                    if !bounds_allow(bounds, &pending, from, world_target) {
+                    if !bounds_allow(bounds, world_target) {
                         warn!(
                             "player move request from the engine: {}",
                             PlayerBounds::HELD
@@ -401,12 +385,7 @@ pub fn handle_player_move_requests(
                 // teleport or a realm change is; the check runs again once allowed (below), since
                 // the player may have moved while the question was open
                 if let (Some(bounds), Ok(scene)) = (bounds.as_deref(), scenes.get(scene_ent)) {
-                    let target = scene_move_target(&pending, scene.base);
-                    let from = player
-                        .get(player_entity)
-                        .map(|(_, transform, _, _)| transform.translation)
-                        .unwrap_or(target);
-                    if !bounds_allow(bounds, &pending, from, target) {
+                    if !bounds_allow(bounds, scene_move_target(&pending, scene.base)) {
                         warn!(
                             "player move request from {scene_ent:?}: {}",
                             PlayerBounds::HELD
@@ -443,11 +422,7 @@ pub fn handle_player_move_requests(
         }
 
         if let Some(bounds) = bounds.as_deref() {
-            let from = player
-                .get(player_entity)
-                .map(|(_, transform, _, _)| transform.translation)
-                .unwrap_or(world_target);
-            if !bounds_allow(bounds, &pending, from, world_target) {
+            if !bounds_allow(bounds, world_target) {
                 warn!(
                     "player move request from {scene_entity:?}: {}",
                     PlayerBounds::HELD
@@ -636,7 +611,7 @@ fn announce_returned_to_world(
 }
 
 /// Where a timed move from `from` to `target` puts the player at `t` in a run held to its parcels
-/// (`--bounds`), or None to leave the player where it is. The move was checked along its path
+/// (`--bounds`), or None to leave the player where it is. The move's target was checked
 /// (`bounds_allow`); each position it writes is held too, whatever the f32 rounding: interpolated so
 /// an axis that doesn't change stays exact, ending on the target itself, and a position off the set
 /// is not written (the player waits on the last held one), so a move cut short at any tick leaves
@@ -4195,20 +4170,22 @@ mod player_move_tests {
     }
 
     #[test]
-    fn a_timed_move_stays_on_the_set_all_the_way_while_a_walk_needs_only_its_end() {
-        // held to 0,0 and 2,0, walled apart. A timed move carries the player with avatar physics off and
-        // may be cut short halfway, so one to 2,0 across 1,0 is refused, while one within 0,0 goes
+    fn a_bounded_move_or_walk_needs_only_its_target_parcel() {
+        // held to 0,0 and 2,0, walled apart. A timed move to 2,0 goes: while it runs it writes only
+        // held positions (`bounded_step`), so it ends on the set as a teleport to a held parcel does
         let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
-        assert_eq!(
+        assert_ne!(
             scene_move(&mut app, scene, [40.0, 0.0, 8.0], Some(1.0)),
             Some(false)
         );
-        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
-        assert_ne!(
-            scene_move(&mut app, scene, [4.0, 0.0, 4.0], Some(1.0)),
+        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+        // a timed move to 1,0, off the set, is refused
+        let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
+        assert_eq!(
+            scene_move(&mut app, scene, [24.0, 0.0, 8.0], Some(1.0)),
             Some(false)
         );
-        assert!(app.world().get::<ActivePlayerMove>(player).is_some());
+        assert!(app.world().get::<ActivePlayerMove>(player).is_none());
         // a walk to 2,0 heads off and stalls at the wall, as any walk into a wall does
         let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
         assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), None);
@@ -4248,36 +4225,18 @@ mod player_move_tests {
         // whoever asks, a move is held to the walls' height: none under their bottom, above the
         // ceiling, or to a height that is not a number, on any kind of move
         let bounds = PlayerBounds::new(vec![IVec2::ZERO]);
-        let from = Vec3::new(8.0, 0.0, -8.0);
-        for duration in [None, Some(1.0)] {
-            let pending = |target: Vec3| PendingPlayerMove::Move {
-                origin: RpcOrigin::Engine,
-                target,
-                looking_at: None,
-                duration,
-                camera_rotation: None,
-                response: None,
-            };
-            for y in [
-                f32::NEG_INFINITY,
-                PlayerBounds::WALL_BOTTOM - 0.01,
-                PlayerBounds::MOVE_CEILING + 0.01,
-                f32::INFINITY,
-                f32::NAN,
-            ] {
-                let target = from.with_y(y);
-                assert!(
-                    !bounds_allow(&bounds, &pending(target), from, target),
-                    "{duration:?} {y}"
-                );
-            }
-            for y in [PlayerBounds::WALL_BOTTOM, 0.0, PlayerBounds::MOVE_CEILING] {
-                let target = from.with_y(y);
-                assert!(
-                    bounds_allow(&bounds, &pending(target), from, target),
-                    "{duration:?} {y}"
-                );
-            }
+        let at = Vec3::new(8.0, 0.0, -8.0);
+        for y in [
+            f32::NEG_INFINITY,
+            PlayerBounds::WALL_BOTTOM - 0.01,
+            PlayerBounds::MOVE_CEILING + 0.01,
+            f32::INFINITY,
+            f32::NAN,
+        ] {
+            assert!(!bounds_allow(&bounds, at.with_y(y)), "{y}");
+        }
+        for y in [PlayerBounds::WALL_BOTTOM, 0.0, PlayerBounds::MOVE_CEILING] {
+            assert!(bounds_allow(&bounds, at.with_y(y)), "{y}");
         }
     }
 
