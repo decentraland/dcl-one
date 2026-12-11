@@ -370,7 +370,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         </>
       }
     >
-      <LiveNow cards={liveCards} fallback={fallbackCard} />
+      <LiveNow cards={liveCards} fallback={fallbackCard} loading={live.isPending} />
       <Upcoming cards={upcomingCards} />
       <AllEvents
         sectionRef={calendarRef}

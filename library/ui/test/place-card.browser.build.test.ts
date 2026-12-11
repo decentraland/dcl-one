@@ -106,55 +106,47 @@ async function followedHash() {
 }
 
 describe('when a Sites grid PlaceCard shows a LIVE badge', () => {
-  let badgePoint: { x: number; y: number }
+  const badgeSelector = '#web [title="Live event"]'
 
-  beforeEach(async () => {
+  async function showBadge(touch: boolean) {
+    await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: touch })
     await browser.session.send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
+      width: touch ? 390 : 1100,
       height: 850,
       deviceScaleFactor: 1,
       mobile: false
     })
+    await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
     await browser.session.navigate(browser.origin)
-    badgePoint = await browser.evaluate(`(async () => {
-      let badge
-      for (let attempt = 0; attempt < 100; attempt++) {
-        badge = document.querySelector('#web [title="Live event"]')
-        if (badge) break
+    await browser.evaluate(`(async () => {
+      for (let attempt = 0; attempt < 100 && !document.querySelector('${badgeSelector}'); attempt++) {
         await new Promise(resolve => setTimeout(resolve, 20))
       }
-      if (!badge) throw new Error('Missing LIVE badge')
-      const { x, y, width, height } = badge.getBoundingClientRect()
-      return { x: x + width / 2, y: y + height / 2 }
+      await document.fonts.ready
     })()`)
-  })
+  }
 
   describe('and the browser has touch input', () => {
-    beforeEach(async () => {
-      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
-    })
+    beforeEach(() => showBadge(true))
 
     it('should open the place on the first tap over the LIVE badge', async () => {
-      await browser.session.send('Input.dispatchTouchEvent', {
-        type: 'touchStart',
-        touchPoints: [badgePoint]
-      })
-      await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await tap(badgeSelector)
 
       expect(await followedHash()).toBe('#details')
     })
   })
 
   describe('and the browser has a mouse', () => {
-    beforeEach(async () => {
-      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
-    })
+    beforeEach(() => showBadge(false))
 
     it('should keep the event name available under the mouse', async () => {
       expect(
-        await browser.evaluate(
-          `document.elementFromPoint(${badgePoint.x}, ${badgePoint.y}).closest('[title]')?.title`
-        )
+        await browser.evaluate(`(() => {
+          const badge = document.querySelector('${badgeSelector}')
+          badge.scrollIntoView({ block: 'center', inline: 'center' })
+          const { x, y, width, height } = badge.getBoundingClientRect()
+          return document.elementFromPoint(x + width / 2, y + height / 2).closest('[title]')?.title
+        })()`)
       ).toBe('Live event')
     })
   })
