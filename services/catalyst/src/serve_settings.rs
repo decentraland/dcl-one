@@ -147,16 +147,26 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         realm_name: non_empty(&config.node.realm_name),
     })
     .context("LIVEKIT_* / COMMS_* configuration")?;
-    if config.node.comms_cleanup_standby {
+    // A process that can hold the Comms cleanup leases without LiveKit would
+    // delete expired voice rows and skip their rooms, and hold the ban-removal
+    // lease while removing nobody.
+    let standby = if config.node.fleet_jobs_standby {
+        Some("FLEET_JOBS_STANDBY")
+    } else if config.node.comms_cleanup_standby {
+        Some("COMMS_CLEANUP_STANDBY")
+    } else {
+        None
+    };
+    if let Some(standby) = standby {
         anyhow::ensure!(
             config.node.job_leases_enabled,
-            "COMMS_CLEANUP_STANDBY requires JOB_LEASES_ENABLED=true"
+            "{standby} requires JOB_LEASES_ENABLED=true"
         );
         let api = reqwest::Url::parse(&settings.livekit.api_url);
         anyhow::ensure!(
             settings.livekit.configured
                 && api.is_ok_and(|url| url.has_host() && matches!(url.scheme(), "http" | "https")),
-            "COMMS_CLEANUP_STANDBY requires configured LiveKit credentials and an HTTP(S) API host"
+            "{standby} requires configured LiveKit credentials and an HTTP(S) API host"
         );
     }
     settings.validate_webhook_startup(config.writes.social_writes_enabled)?;
@@ -297,6 +307,7 @@ pub(super) fn generator_confinement(config: &Config) -> Option<Vec<std::path::Pa
                 .as_ref()
                 .map(std::path::PathBuf::from),
             config.explore.asset_bundles_dir.clone(),
+            config.explore.satellite_maps_published_dir.clone(),
             config.imposters.imposters_dir.clone(),
         ]
         .into_iter()
@@ -389,6 +400,8 @@ mod tests {
         .unwrap();
         let root = std::env::temp_dir();
         config.explore.asset_bundles_dir = Some(root.join("published"));
+        let photos = root.join("bevy-photos");
+        config.explore.satellite_maps_published_dir = Some(photos.clone());
         config.explore.ab_cdn_cache_dir = root.join("local").display().to_string();
         let tiles = root.join("local/satellite-maps");
         let protected = |config: &Config| {
@@ -399,9 +412,79 @@ mod tests {
         assert!(protected(&config));
         config.ab_cdn.ab_cdn_enabled = false;
         assert!(!protected(&config));
+        assert!(
+            super::generator_confinement(&config)
+                .unwrap()
+                .contains(&photos)
+        );
         config.ab_cdn.ab_cdn_enabled = true;
         config.ab_cdn.satellite_maps_upstream_url = "  ".into();
         assert!(!protected(&config));
+    }
+
+    #[test]
+    fn fleet_jobs_standby_is_a_leased_replica_with_a_broker_and_livekit() {
+        let host = "http://localhost";
+        let broker = "nats://localhost";
+        let key = "standby-test-key";
+        for (primary, leases, api_key, host, broker, expected) in [
+            (
+                "true",
+                "true",
+                key,
+                host,
+                broker,
+                Some("FLEET_JOBS_ENABLED=false"),
+            ),
+            (
+                "false",
+                "false",
+                key,
+                host,
+                broker,
+                Some("JOB_LEASES_ENABLED"),
+            ),
+            ("false", "true", key, host, "  ", Some("NATS_URL")),
+            (
+                "false",
+                "true",
+                "",
+                host,
+                broker,
+                Some("FLEET_JOBS_STANDBY requires configured LiveKit"),
+            ),
+            (
+                "false",
+                "true",
+                key,
+                "",
+                broker,
+                Some("FLEET_JOBS_STANDBY requires configured LiveKit"),
+            ),
+            ("false", "true", key, host, broker, None),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", primary),
+                ("FLEET_JOBS_STANDBY", "true"),
+                ("JOB_LEASES_ENABLED", leases),
+                ("NATS_URL", broker),
+                ("LIVEKIT_ALLOW_DEV_CREDS", "true"),
+                ("LIVEKIT_API_KEY", api_key),
+                ("LIVEKIT_API_SECRET", "standby-test-secret"),
+                ("LIVEKIT_HOST", host),
+                ("LIVEKIT_LIVE_PARTICIPANTS_API_URL", host),
+            ])
+            .unwrap();
+            let settings = config
+                .validate_serve_messaging()
+                .and_then(|()| comms_settings(&config));
+            match (settings, expected) {
+                (Err(error), Some(key)) => assert!(format!("{error:#}").contains(key), "{error:#}"),
+                (Ok(_), None) => {}
+                (result, expected) => panic!("{:?}, expected {expected:?}", result.map(|_| ())),
+            }
+        }
     }
 
     #[test]
