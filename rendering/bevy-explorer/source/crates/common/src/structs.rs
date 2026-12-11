@@ -525,7 +525,7 @@ pub enum CameraShoulder {
 pub const LOOK_RADIANS_PER_UNIT: f32 = 0.005;
 
 // main camera entity
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct PrimaryCamera {
     // settings
     /// The player's own zoom level; a scene's override wins while it is set.
@@ -621,22 +621,6 @@ impl CameraOverride {
                 c0.origin == c1.origin
             }
             _ => false,
-        }
-    }
-}
-
-impl Default for PrimaryCamera {
-    fn default() -> Self {
-        Self {
-            initialized: Default::default(),
-            yaw: Default::default(),
-            pitch: Default::default(),
-            roll: Default::default(),
-            level: Default::default(),
-            shoulder: Default::default(),
-            scene_override: None,
-            scene_override_owner: None,
-            last_move: None,
         }
     }
 }
