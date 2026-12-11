@@ -5,7 +5,8 @@ import { fetchDestinations } from "./destinations";
 
 /** Players in a place now: a Genesis City place reads its destinations row's `user_count`, the server's live count
     of everyone in the place (every parcel of a multi-parcel scene); a world reads the worlds live data.
-    A read failure, or a place the destinations feed does not return, is unknown (null); the page then shows the
+    A read failure, a place the destinations feed does not return, or a row whose `connected_addresses` is null (the
+    server could not count) is unknown (null); the page then shows the
     jump-in card. */
 export async function loadLivePlayers(place: Place, opts: { signal?: AbortSignal } = {}): Promise<number | null> {
   try {
@@ -15,8 +16,11 @@ export async function loadLivePlayers(place: Place, opts: { signal?: AbortSignal
       const name = place.world_name?.toLowerCase();
       return live.data.perWorld.find((w) => w.worldName.toLowerCase() === name)?.users ?? 0;
     }
-    const { data } = await fetchDestinations({ ids: place.id, limit: 1 }, { signal: opts.signal });
-    return data.find((row) => row.id === place.id)?.user_count ?? null;
+    const { data } = await fetchDestinations({ ids: place.id, limit: 1, with_connected_users: true }, { signal: opts.signal });
+    const row = data.find((r) => r.id === place.id);
+    // The server answers `user_count: 0` with `connected_addresses: null` when it could not count: unknown, not empty.
+    if (!row || row.connected_addresses === null) return null;
+    return row.user_count;
   } catch {
     return null;
   }

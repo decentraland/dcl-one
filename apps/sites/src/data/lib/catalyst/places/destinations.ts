@@ -10,7 +10,7 @@ import { reportSchemaDrift } from "../schema-drift";
 export type DestinationParams = {
   limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
   only_favorites?: boolean; only_highlighted?: boolean; world_names?: string; ids?: string;
-  order_by?: "most_active";
+  order_by?: "most_active"; with_connected_users?: boolean;
 };
 /** A destinations row: the place, plus what only this feed carries (the running event, the creator, the member's save). */
 export type Destination = Place & {
@@ -18,6 +18,8 @@ export type Destination = Place & {
   live_event_name: string | null;
   creator_address: string | null;
   user_favorite: boolean;
+  /** The wallets in the place; `null` is the server saying it could not count (asked with `with_connected_users`). */
+  connected_addresses?: string[] | null;
 };
 export type DestinationPage = { data: Destination[]; total: number; copy: CopyStamp | null; received?: number };
 
@@ -30,6 +32,7 @@ function toPlace(row: z.infer<typeof DestinationSchema>): Destination {
     world: row.world, world_name: row.world_name,
     live: row.live === true, live_event_name: row.live_event_name?.trim() || null,
     creator_address: row.creator_address, user_favorite: row.user_favorite,
+    connected_addresses: row.connected_addresses,
   };
 }
 

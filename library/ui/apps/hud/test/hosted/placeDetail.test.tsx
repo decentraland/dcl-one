@@ -104,6 +104,23 @@ describe('place detail', () => {
     expect(await detail.findByLabelText('6 online')).toBeInTheDocument()
   })
 
+  it('shows no number when the signed read fails and the list row could not count', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue(null)
+    show(session, { ...PLAZA, connected_addresses: null, user_count: 0 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
+    expect(detail.queryByLabelText(/online$/)).toBeNull()
+  })
+
+  it('keeps the list row\'s wallet list when the signed read omits it', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_count: 5 })
+    show(session, { ...PLAZA, connected_addresses: ['0xaaa'], user_count: 1 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('5 online')).toBeInTheDocument()
+  })
+
   it('lists the categories in the configured order, not the order the API returns them in', () => {
     show(fakeSession(), { ...PLAZA, categories: ['shop', 'music', 'game', 'social'] })
     const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))

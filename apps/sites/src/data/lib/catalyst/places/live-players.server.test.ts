@@ -29,7 +29,7 @@ describe("when counting the players in a Genesis City place", () => {
   it("should read the place's own destinations row and count its user_count", async () => {
     vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: 7 })));
     await expect(loadLivePlayers(place)).resolves.toBe(7);
-    expect(fetchDestinations).toHaveBeenCalledWith({ ids: "scene", limit: 1 }, { signal: undefined });
+    expect(fetchDestinations).toHaveBeenCalledWith({ ids: "scene", limit: 1, with_connected_users: true }, { signal: undefined });
     expect(getJSON).not.toHaveBeenCalled();
   });
   it("should count a multi-parcel scene's whole crowd, wherever its people stand", async () => {
@@ -38,8 +38,12 @@ describe("when counting the players in a Genesis City place", () => {
     await expect(loadLivePlayers(place)).resolves.toBe(12);
   });
   it("should count zero players in a place the server knows to be empty", async () => {
-    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: 0 })));
+    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: 0, connected_addresses: [] })));
     await expect(loadLivePlayers(place)).resolves.toBe(0);
+  });
+  it("should report no count when the server could not count (user_count 0 with connected_addresses null)", async () => {
+    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: 0, connected_addresses: null })));
+    await expect(loadLivePlayers(place)).resolves.toBeNull();
   });
   it("should report no count when the feed does not return the place", async () => {
     vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "other", user_count: 5 })));
