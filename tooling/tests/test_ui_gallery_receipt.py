@@ -247,12 +247,15 @@ class ReceiptTest(unittest.TestCase):
             self.require()
 
     def test_an_input_commit_whose_library_run_failed_is_passed_over(self):
-        self.gh.library[HEAD] = 'skipped'
-        self.built(PARENT)
-        self.gh.run_conclusion[PARENT] = 'failure'
-        self.built(GRANDPARENT)
-        self.gh.scan(GRANDPARENT)
-        self.assertEqual(self.require(), GRANDPARENT)
+        for conclusion in ('failure', 'cancelled'):
+            with self.subTest(conclusion):
+                self.gh = FakeGitHub()
+                self.gh.library[HEAD] = 'skipped'
+                self.built(PARENT)
+                self.gh.run_conclusion[PARENT] = conclusion
+                self.built(GRANDPARENT)
+                self.gh.scan(GRANDPARENT)
+                self.assertEqual(self.require(), GRANDPARENT)
 
     def test_a_failed_library_run_is_named_when_an_older_scan_read_other_bytes(self):
         self.gh.library[HEAD] = 'skipped'
@@ -260,10 +263,41 @@ class ReceiptTest(unittest.TestCase):
         self.gh.run_conclusion[PARENT] = 'failure'
         self.built(GRANDPARENT, {**FILES, 'hud.html': b'older'})
         self.gh.scan(GRANDPARENT)
-        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {GRANDPARENT} read .*run 2 of {PARENT} concluded '
-                                                          'failure') as raised:
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {GRANDPARENT} read .*Passed over before it: the '
+                                    f'Shared UI library run 2 of {PARENT} concluded failure.*If none of them changed '
+                                    'the gallery: .*setup-node'):
             self.require()
-        self.assertNotIn('setup-node', str(raised.exception))
+
+    def test_an_unscanned_input_commit_is_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.built(GRANDPARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'Passed over before it: {PARENT} has no scanned gallery'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_an_unscanned_head_build_is_named_when_an_older_scan_read_other_bytes(self):
+        self.built(HEAD)
+        self.built(PARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'Passed over before it: {HEAD} has no scanned gallery'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_a_head_without_a_library_run_is_not_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(PARENT)
+        with self.assertRaises(receipt.ReceiptError) as raised:
+            self.require()
+        self.assertNotIn('Passed over', str(raised.exception))
+        self.assertIn('setup-node', str(raised.exception))
+
+    def test_no_receipt_names_the_failed_library_runs_it_passed_over(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.run_conclusion[PARENT] = 'failure'
+        with self.assertRaisesRegex(receipt.ReceiptError, f'have a trusted key scan.*run 2 of {PARENT} concluded'):
+            self.require()
 
     def test_a_failed_library_run_of_the_head_fails_even_when_an_older_scan_matches(self):
         self.built(HEAD)

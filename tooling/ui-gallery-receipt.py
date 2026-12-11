@@ -16,9 +16,10 @@ Before an image is published, this script requires, for a commit whose gallery b
 
 The commits tried are the head, then, newest first, the head's ancestors that last changed a gallery input (GALLERY
 INPUTS): the gallery bytes only change with them, so the newest such commit built the bytes the head ships. The first
-commit tried whose gallery has a scan decides. An ancestor whose library run failed has no scanned gallery and is
-passed over; a failed library run of the head fails. A missing, stale, foreign or failed scan, a missing artifact, a
-digest mismatch or any GitHub answer that fails, is empty or is not JSON fails: nothing is published unscanned.
+commit tried with a completed trusted scan decides, whatever its outcome. An ancestor whose library run failed has no
+scanned gallery and is passed over; a failed library run of the head fails. A missing, stale, foreign or failed scan, a
+missing artifact, a digest mismatch or any GitHub answer that fails, is empty or is not JSON fails: nothing is
+published unscanned.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -65,6 +66,10 @@ class ReceiptError(Exception):
 
 
 class LibraryRunFailed(ReceiptError):
+    pass
+
+
+class Mismatch(ReceiptError):
     pass
 
 
@@ -303,10 +308,10 @@ def scanned_digest(gh, sha, artifact_id, run):
     return artifact_digest(gh.download(artifact_id))
 
 
-def receipt_for(gh, sha, digest, default_branch, now, failed=()):
-    """'ok' when a trusted scan of `sha` read `digest`; 'none' when `sha` has no scanned gallery; 'wait' while its run
-    or scan is unfinished; raises when its library run or scan failed or the scan read other bytes, a mismatch naming
-    the `failed` library runs of newer commits."""
+def receipt_for(gh, sha, digest, default_branch, now):
+    """'ok' when a trusted scan of `sha` read `digest`; 'none' when `sha` built no gallery; 'unscanned' when no trusted
+    scan read the gallery it built; 'wait' while its run or scan is unfinished; raises when its library run or scan
+    failed or the scan read other bytes."""
     run = library_run(gh, sha)
     if run is None:
         return 'none'
@@ -317,7 +322,7 @@ def receipt_for(gh, sha, digest, default_branch, now, failed=()):
         return 'none'
     scan = trusted_scan(gh, sha, run, default_branch)
     if scan is None:
-        return 'wait' if now() <= _time(run['updated_at']) + SCAN_MARGIN else 'none'
+        return 'wait' if now() <= _time(run['updated_at']) + SCAN_MARGIN else 'unscanned'
     if scan[0] == 'in_progress':
         return 'wait'
     conclusion, artifact_id = scan
@@ -326,8 +331,7 @@ def receipt_for(gh, sha, digest, default_branch, now, failed=()):
                            f'its run, or land a fix')
     scanned = scanned_digest(gh, sha, artifact_id, run)
     if scanned != digest:
-        cause = f'; {"; ".join(failed)}' if failed else f'. {RECONCILE}'
-        raise ReceiptError(f'the key scan of {sha} read {scanned}, but the image ships {digest}{cause}')
+        raise Mismatch(f'the key scan of {sha} read {scanned}, but the image ships {digest}')
     return 'ok'
 
 
@@ -350,19 +354,27 @@ def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
     tried = candidates(gh, head)
     deadline = time.monotonic() + wait
     while True:
-        failed = []
+        failed, unscanned = [], []
         for sha in tried:
             try:
-                state = receipt_for(gh, sha, digest, default_branch, now, failed)
+                state = receipt_for(gh, sha, digest, default_branch, now)
             except LibraryRunFailed as error:
                 if sha == head:
                     raise
                 failed.append(str(error))
                 continue
+            except Mismatch as error:
+                passed = failed + [f'{commit} has no scanned gallery' for commit in unscanned]
+                if passed:
+                    raise ReceiptError(f'{error}. Passed over before it: {"; ".join(passed)}. If none of them '
+                                       f'changed the gallery: {RECONCILE}') from None
+                raise ReceiptError(f'{error}. {RECONCILE}') from None
             if state == 'ok':
                 return sha
             if state == 'wait':
                 break
+            if state == 'unscanned' or sha != head:
+                unscanned.append(sha)
         else:
             raise ReceiptError('; '.join([
                 f'neither {head} nor the {len(tried) - 1} ancestors that last changed {", ".join(GALLERY_INPUTS)} '
