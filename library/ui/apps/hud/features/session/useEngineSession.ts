@@ -453,6 +453,8 @@ export interface CommunityPosts {
 export interface CommunitiesState {
   /** My Communities: every community the user is a member of. */
   list: Community[]
+  /** `list` has been read for this account. */
+  loaded: boolean
   /** The browse grid, a page at a time. */
   browse: CommunityBrowse
   /** Read the grid's first page for a search ('' for every community), replacing the grid. */
@@ -524,6 +526,9 @@ export interface CommunitiesState {
   /** How many invites and requests received wait on the user, for the sidebar's counter; null
    *  until read. */
   pendingCount: number | null
+  /** The join requests each private community the user owns or moderates received, by community
+   *  id, for its My Communities row; read with the counter and the Invites & Requests section. */
+  requestsReceived: Readonly<Record<string, number>>
   /** Read the counter alone (the Communities page opening). */
   loadInvitesCount: () => void
   /** Accept, reject or cancel an invite or a join request. `address` names the member when an
@@ -1927,6 +1932,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const communityInvitesRef = useRef<CommunityInvitesMessage | null>(null)
   communityInvitesRef.current = communityInvites
   const [pendingCount, setPendingCount] = useState<number | null>(null)
+  const [requestsReceived, setRequestsReceived] = useState<Readonly<Record<string, number>>>({})
   // The open card's Members tab sections, kept in a ref too for the paging callbacks.
   const [memberSections, setMemberSectionsState] = useState<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
   const memberSectionsRef = useRef<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
@@ -2748,6 +2754,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           seedProfiles(memberProfiles(msg.requestsReceived.flatMap((g) => g.requests)))
           setCommunityInvites({ ...msg, invites: msg.invites.map(withSavedPicture), requestsSent: msg.requestsSent.map(withSavedPicture) })
           setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
+          // the section lists the communities with requests whose read succeeded: every other one shows none,
+          // including one whose read failed, until the next read
+          if (!msg.failed.includes('requestsReceived')) setRequestsReceived(Object.fromEntries(msg.requestsReceived.map((g) => [g.community.id, g.total])))
           break
         case 'communityJoinRequest': {
           // every copy of the community shows the request (or its cancel) at once
@@ -2759,6 +2768,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityInvitesCount':
           setPendingCount(msg.count)
+          if (msg.received != null) setRequestsReceived(msg.received)
           break
         case 'communityMemberSection':
           // only the card open now
@@ -5242,6 +5252,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCommunityCards({})
     setCommunityInvites(null)
     setPendingCount(null)
+    setRequestsReceived({})
     answering.current.clear()
     setMemberSections({})
     setInvitable(null)
@@ -6319,7 +6330,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, loaded: communitiesLoaded, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },

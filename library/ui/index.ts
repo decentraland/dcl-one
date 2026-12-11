@@ -347,6 +347,7 @@ export {
 export type { MapLayer, MapViewport } from './components/ParcelAtlas/mapView'
 export type { MapImage } from './components/ParcelAtlas/MapImagery'
 export { useMediaQuery } from './hooks/useMediaQuery'
+export { useScrolledMark } from './hooks/useScrolledMark'
 
 export { NotificationsPanel } from './components/NotificationsPanel/NotificationsPanel'
 export type { NotificationsPanelProps } from './components/NotificationsPanel/NotificationsPanel'
