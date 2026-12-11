@@ -352,7 +352,7 @@ mod tests {
     use crate::gatekeeper::bus::InProcessBus;
     #[tokio::test]
     async fn mounted_hot_scenes_share_local_content_policy_for_get_and_head() {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let pool = crate::db::scratch::pool(2)
             .await
             .expect("test database required");
@@ -381,11 +381,13 @@ mod tests {
         .await
         .unwrap();
         let snapshot = Snapshot {
-            peers: (0..2)
-                .map(|i| Peer {
-                    address: format!("peer-{i}"),
+            members: (0..2)
+                .map(|i| Member {
+                    wallet: format!("0x{i:040x}").into(),
+                    realm: Some("main".into()),
                     position: [f64::from(coordinate + i) * 16., 0., 0.],
-                    time: 1,
+                    parcel: Some((coordinate + i, 0)),
+                    updated_ms: 1,
                 })
                 .collect(),
             ..Default::default()
@@ -502,14 +504,16 @@ mod tests {
 
     #[tokio::test]
     async fn every_replica_serves_remote_pulse_statistics_without_local_sockets() {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         let bus = Arc::new(InProcessBus::new());
         let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: "RemoteCase".into(),
+            members: vec![Member {
+                wallet: "0x00000000000000000000000000000000000000cc".into(),
+                realm: Some("main".into()),
                 position: [17., 0., -1.],
-                time: 123,
+                parcel: Some((1, -1)),
+                updated_ms: 123,
             }],
             ..Default::default()
         };
@@ -541,15 +545,22 @@ mod tests {
             .await
             .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["peers"][0]["address"], "RemoteCase");
+        assert_eq!(
+            value["peers"][0]["address"],
+            "0x00000000000000000000000000000000000000cc"
+        );
         assert_eq!(value["peers"][0]["lastPing"], 123);
     }
 
     #[tokio::test]
     async fn connector_status_counts_authenticated_registrations_and_keeps_its_own_fallback() {
-        let state =
-            super::test_support::state_over(Settings::for_tests(), Arc::new(InProcessBus::new()))
-                .await;
+        use crate::protocol::bus::statistics::{SNAPSHOTS_SUBJECT, Snapshot, frames};
+        let bus = Arc::new(InProcessBus::new());
+        let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
+        // The statistics routes answer 503 until the population view has a snapshot.
+        for frame in frames(&Snapshot::default(), uuid::Uuid::nil(), 1, 200).unwrap() {
+            bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
         let (old, _events, _) = state.registry.on_peer_connected("wallet", "session");
         let (_second, _events, _) = state.registry.on_peer_connected("wallet", "other");
         let (_replacement, _events, _) = state.registry.on_peer_connected("wallet", "session");
@@ -708,15 +719,17 @@ mod tests {
     /// The connector over an in-process link that knows one peer and one island, so a route
     /// that looks either up answers it instead of its own 404.
     async fn known_peer_and_island() -> AppState {
-        use crate::protocol::bus::statistics::{Peer, SNAPSHOTS_SUBJECT, Snapshot, frames};
+        use crate::protocol::bus::statistics::{Member, SNAPSHOTS_SUBJECT, Snapshot, frames};
         use prost::Message;
         let bus = Arc::new(InProcessBus::new());
         let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: PEER.into(),
+            members: vec![Member {
+                wallet: PEER.into(),
+                realm: Some("main".into()),
                 position: [0.; 3],
-                time: 123,
+                parcel: Some((0, 0)),
+                updated_ms: 123,
             }],
             islands: crate::protocol::archipelago::archipelago::IslandStatusMessage {
                 data: vec![crate::protocol::archipelago::archipelago::IslandData {

@@ -1,9 +1,7 @@
 // from: catalyrst/crates/catalyrst-archipelago/tests/feed_stats.rs
 use crate::archipelago;
 use catalyst::comms::archipelago::AppState;
-use catalyst::comms::archipelago::feed::{
-    DISCOVERY_FRESHNESS_MS, Routed, dispatch as dispatch_feed, route_island,
-};
+use catalyst::comms::archipelago::feed::{Routed, dispatch as dispatch_feed, route_island};
 use catalyst::comms::protocol::archipelago::Position;
 use catalyst::comms::protocol::archipelago::archipelago::{
     IslandChangedMessage, IslandData, IslandStatusMessage, ServiceDiscoveryMessage, ServiceStatus,
@@ -11,6 +9,9 @@ use catalyst::comms::protocol::archipelago::archipelago::{
 use chrono::Utc;
 use prost::Message as _;
 use serde_json::Value;
+
+const A: &str = "0x000000000000000000000000000000000000aaaa";
+const GHOST: &str = "0x000000000000000000000000000000000000dead";
 
 async fn dispatch(state: &AppState, subject: &str, bytes: &[u8]) -> Routed {
     let result = dispatch_feed(state, subject, bytes);
@@ -81,24 +82,18 @@ fn discovery(current_time_ms: i64, user_count: u32) -> Vec<u8> {
 async fn the_islands_endpoints_serve_the_topology_the_feed_announced() {
     let (port, state) = start_server().await;
 
-    let (status, body) = get_json(port, "/islands").await;
-    assert_eq!(status, 200);
+    let before = reqwest::get(format!("http://127.0.0.1:{port}/islands"))
+        .await
+        .expect("request");
     assert_eq!(
-        body["islands"].as_array().unwrap().len(),
-        0,
-        "no topology announced yet"
+        before.status().as_u16(),
+        503,
+        "nothing from Pulse yet: the population is unavailable"
     );
 
-    archipelago::heartbeat(
-        &state,
-        "0xaaaa".into(),
-        [16.0, 0.0, 32.0],
-        [1, 2],
-        "r".into(),
-    )
-    .await;
+    archipelago::member(&state, A, "main", [16.0, 0.0, 32.0]).await;
     assert_eq!(
-        dispatch(&state, "engine.islands", &topology(&["0xaaaa", "0xghost"])).await,
+        dispatch(&state, "engine.islands", &topology(&[A, GHOST])).await,
         Routed::Topology
     );
 
@@ -117,7 +112,7 @@ async fn the_islands_endpoints_serve_the_topology_the_feed_announced() {
         1,
         "a member this replica has never heard from carries no peer record"
     );
-    assert_eq!(peers[0]["address"], "0xaaaa");
+    assert_eq!(peers[0]["address"], A);
 
     let (status, body) = get_json(port, "/islands/I42").await;
     assert_eq!(status, 200);
@@ -130,48 +125,43 @@ async fn the_islands_endpoints_serve_the_topology_the_feed_announced() {
 }
 
 #[tokio::test]
-async fn core_status_reports_the_engines_own_discovery_heartbeat() {
+async fn core_status_reports_the_population_pulse_published() {
     let (port, state) = start_server().await;
 
-    let (status, body) = get_json(port, "/core-status").await;
-    assert_eq!(status, 200);
+    let before = reqwest::get(format!("http://127.0.0.1:{port}/core-status"))
+        .await
+        .expect("request");
     assert_eq!(
-        body["healthy"], false,
-        "a core that has never announced itself is not healthy"
+        before.status().as_u16(),
+        503,
+        "nothing from Pulse yet: the population is unavailable"
     );
-    assert_eq!(body["userCount"], 0);
 
+    // The count is the members Pulse published; the discovery beacon is not read.
     let now = Utc::now().timestamp_millis();
     assert_eq!(
         dispatch(&state, "engine.discovery", &discovery(now, 7)).await,
         Routed::Discovery
     );
     let (_, body) = get_json(port, "/core-status").await;
-    assert_eq!(body["healthy"], true);
-    assert_eq!(body["userCount"], 7);
-
-    dispatch(
-        &state,
-        "engine.discovery",
-        &discovery(now - DISCOVERY_FRESHNESS_MS - 1_000, 7),
-    )
-    .await;
+    assert_eq!(
+        body["userCount"], 0,
+        "the beacon's own count of 7 is not read"
+    );
+    for n in 1..=3 {
+        archipelago::member(&state, &format!("0x{n:040x}"), "main", [0.0; 3]).await;
+    }
+    archipelago::member(&state, &format!("0x{:040x}", 9), "world.dcl.eth", [0.0; 3]).await;
     let (_, body) = get_json(port, "/core-status").await;
-    assert_eq!(
-        body["healthy"], false,
-        "a heartbeat older than the freshness window reads as unhealthy"
-    );
-    assert_eq!(
-        body["userCount"], 7,
-        "the last announced count is still reported"
-    );
+    assert_eq!(body["healthy"], true);
+    assert_eq!(body["userCount"], 4, "every member counts, in every realm");
 }
 
 #[tokio::test]
 async fn stats_health_counts_local_peers_and_announced_islands() {
     let (port, state) = start_server().await;
-    archipelago::heartbeat(&state, "0xaaaa".into(), [0.0, 0.0, 0.0], [0, 0], "r".into()).await;
-    dispatch(&state, "engine.islands", &topology(&["0xaaaa"])).await;
+    archipelago::heartbeat(&state, A.into(), [0.0, 0.0, 0.0], [0, 0], "r".into()).await;
+    dispatch(&state, "engine.islands", &topology(&[A])).await;
 
     let (status, body) = get_json(port, "/stats/health").await;
     assert_eq!(status, 200);

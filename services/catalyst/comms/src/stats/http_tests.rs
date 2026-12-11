@@ -65,6 +65,7 @@ fn setup() -> (
             settings: http::Settings::default(),
             now: Arc::new(|| 1234),
             environment: Arc::new(|| ("v".into(), "hash".into())),
+            fixed: None,
         },
         docs,
         runtime,
@@ -96,6 +97,25 @@ fn publish(bus: &InProcessBus, s: Snapshot) {
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     for bytes in frames(&s, uuid::Uuid::nil(), sequence, 200).unwrap() {
         bus.inject(SNAPSHOTS_SUBJECT, &bytes);
+    }
+}
+
+/// A member of the Genesis realm or another, standing at `position` (metres).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test positions are small"
+)]
+fn native(i: usize, realm: &str, position: [f64; 3]) -> Member {
+    Member {
+        wallet: format!("0x{i:040x}").into(),
+        realm: Some(realm.into()),
+        position,
+        parcel: Some((
+            (position[0] / 16.).floor() as i32,
+            (position[2] / 16.).floor() as i32,
+        )),
+        updated_ms: 1_000 + i as i64,
     }
 }
 
@@ -159,11 +179,7 @@ async fn selected_sql_metadata_order_reaches_hot_scenes_http() {
     publish(
         &bus,
         Snapshot {
-            peers: vec![Peer {
-                address: "one".into(),
-                position: [0.; 3],
-                time: 1,
-            }],
+            members: vec![native(1, "main", [0.; 3])],
             ..Default::default()
         },
     );
@@ -242,7 +258,9 @@ async fn selected_sql_metadata_order_reaches_hot_scenes_http() {
 }
 #[tokio::test]
 async fn standalone_normalizes_dot_segments_without_collapsing_slashes() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     for path in ["/x/../peers", "/x/%2e%2e/peers", "/./peers"] {
         let (status, _, body) = request(app.clone(), "GET", path, &[]).await;
@@ -295,9 +313,9 @@ async fn socket_alias_uses_stats_fallback_except_for_get_upgrades() {
 }
 #[tokio::test]
 async fn all_application_aliases_and_missing_bodies_match_the_stats_contract() {
-    let (state, _, _, bus, _sub) = setup();
-    publish(
-        &bus,
+    let (mut state, _, _, _, _sub) = setup();
+    // Heartbeat-shaped records pin the routes' shapes; ids need not be wallets here.
+    state.fixed = Some(Arc::new(http::Legacy::heartbeat(
         Snapshot {
             peers: vec![Peer {
                 address: "A/B+%".into(),
@@ -306,7 +324,8 @@ async fn all_application_aliases_and_missing_bodies_match_the_stats_contract() {
             }],
             ..Default::default()
         },
-    );
+        0,
+    )));
     let app = http::merge_root(http::standalone(state.clone()), state);
     for prefix in ["", "/comms", "/stats"] {
         for (suffix, key) in [
@@ -370,9 +389,8 @@ async fn all_application_aliases_and_missing_bodies_match_the_stats_contract() {
 }
 #[tokio::test]
 async fn query_filters_are_urlsearchparams_with_exact_case_and_store_order() {
-    let (state, _, _, bus, _sub) = setup();
-    publish(
-        &bus,
+    let (mut state, _, _, _, _sub) = setup();
+    state.fixed = Some(Arc::new(http::Legacy::heartbeat(
         Snapshot {
             peers: ["B", "a", "A", "a b", "%FF"]
                 .into_iter()
@@ -384,7 +402,8 @@ async fn query_filters_are_urlsearchparams_with_exact_case_and_store_order() {
                 .collect(),
             ..Default::default()
         },
-    );
+        0,
+    )));
     let app = http::standalone(state);
     for (query, want) in [
         ("id=a&id=B&id=a", vec!["B", "a"]),
@@ -411,7 +430,9 @@ async fn query_filters_are_urlsearchparams_with_exact_case_and_store_order() {
 }
 #[tokio::test]
 async fn head_options_method_and_cors_headers_follow_the_original_middleware() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     for path in ["/peers", "/islands/missing", "/unknown", "/status"] {
         let (_, headers, body) =
@@ -510,6 +531,8 @@ async fn retired_scrapes_follow_the_stats_fallback_and_lifecycle_probes_keep_the
 #[tokio::test]
 async fn hot_scenes_fetches_ordered_tiles_on_each_request_and_returns_empty_500_on_throw() {
     let (state, docs, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     assert_eq!(
         request(app.clone(), "GET", "/hot-scenes", &[]).await.2,
@@ -519,18 +542,7 @@ async fn hot_scenes_fetches_ordered_tiles_on_each_request_and_returns_empty_500_
     publish(
         &bus,
         Snapshot {
-            peers: vec![
-                Peer {
-                    address: "a".into(),
-                    position: [32., 0., 0.],
-                    time: 1,
-                },
-                Peer {
-                    address: "b".into(),
-                    position: [0.; 3],
-                    time: 1,
-                },
-            ],
+            members: vec![native(1, "main", [32., 0., 0.]), native(2, "main", [0.; 3])],
             ..Default::default()
         },
     );
@@ -557,7 +569,9 @@ async fn hot_scenes_fetches_ordered_tiles_on_each_request_and_returns_empty_500_
 }
 #[tokio::test]
 async fn root_projection_preserves_other_service_routes_and_fallback() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let root = Router::new()
         .route("/status", get(|| async { "content-status" }))
         .fallback(|| async { (StatusCode::IM_A_TEAPOT, "other") });
@@ -591,7 +605,9 @@ async fn root_projection_preserves_other_service_routes_and_fallback() {
 }
 #[tokio::test]
 async fn nested_head_and_options_do_not_invent_content_length_and_status_reads_each_time() {
-    let (mut state, _, _, _, _sub) = setup();
+    let (mut state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let version = Arc::new(Mutex::new("first".to_string()));
     let read = version.clone();
     state.environment = Arc::new(move || (read.lock().clone(), String::new()));
@@ -618,7 +634,9 @@ async fn nested_head_and_options_do_not_invent_content_length_and_status_reads_e
 
 #[tokio::test]
 async fn an_empty_origin_sets_credentials_but_does_not_reflect_or_replace_status_origin() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     for method in ["GET", "OPTIONS"] {
         let r = request(app.clone(), method, "/peers", &[("Origin", "")]).await;
@@ -650,7 +668,7 @@ async fn source_handler_fixtures_match_pulse_state_and_all_http_aliases() {
     };
     use prost::Message;
     let fixture: Value = serde_json::from_str(include_str!("source-fixtures.json")).unwrap();
-    let (mut state, docs, _, bus, _sub) = setup();
+    let (mut state, docs, _, _, _sub) = setup();
     // The pinned revision predates upstream's trailing-slash strip; replay its base as is.
     state.settings.content_url = fixture["baseUrl"].as_str().unwrap().into();
     let mut store = crate::pulse::statistics::Statistics::default();
@@ -734,8 +752,8 @@ async fn source_handler_fixtures_match_pulse_state_and_all_http_aliases() {
                 );
             }
         }
-        publish(&bus, snapshot);
         let now = case["now"].as_i64().unwrap();
+        state.fixed = Some(Arc::new(http::Legacy::heartbeat(snapshot, now)));
         state.now = Arc::new(move || now);
         *docs.values.lock() = case["documents"].as_array().unwrap().clone();
         for read in case["reads"].as_array().unwrap() {
@@ -782,7 +800,9 @@ async fn source_handler_fixtures_match_pulse_state_and_all_http_aliases() {
 
 #[tokio::test]
 async fn source_host_fallback_excludes_shared_root_statistics_aliases() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let standalone = http::standalone(state.clone());
     let root = http::merge_root(Router::new(), state);
     for path in [
@@ -866,7 +886,9 @@ async fn camera_reel_paths_bypass_shared_trailing_slash_normalization() {
 
 #[tokio::test]
 async fn status_reports_the_host_commit_hash() {
-    let (mut state, _, _, _, _sub) = setup();
+    let (mut state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     state.settings.commit_hash = Some("built-commit".into());
     let app = http::standalone(state);
     let response = request(app, "GET", "/status", &[]).await;
@@ -929,4 +951,361 @@ async fn process_http_metrics_cover_claimed_routes_nested_services_and_retired_s
         "{body}"
     );
     assert!(!body.contains("sensitive-peer") && !body.contains("secret-item"));
+}
+
+mod population_routes {
+    use super::*;
+    use crate::population::{Clock, State as ViewState, View};
+    use crate::protocol::bus::statistics::{Frames, Update};
+    use crate::protocol::pulse::decentraland::{
+        common::Position,
+        kernel::comms::v3::{IslandData, IslandStatusMessage},
+    };
+    use prost::Message;
+    use std::time::{Duration, Instant};
+
+    struct ManualClock {
+        base: Instant,
+        offset: Mutex<Duration>,
+    }
+    impl Clock for ManualClock {
+        fn now(&self) -> Instant {
+            self.base + *self.offset.lock()
+        }
+    }
+
+    /// A state whose population view reads a clock the test moves.
+    fn timed() -> (
+        http::State,
+        Arc<ManualClock>,
+        InProcessBus,
+        NatsSubscription,
+    ) {
+        let clock = Arc::new(ManualClock {
+            base: Instant::now(),
+            offset: Mutex::new(Duration::ZERO),
+        });
+        let reader = Arc::new(Reader::with_population(Arc::new(View::with_clock(
+            "main",
+            clock.clone(),
+        ))));
+        let bus = InProcessBus::new();
+        let sub = reader.subscribe(&bus);
+        let (mut state, ..) = setup();
+        state.reader = reader;
+        (state, clock, bus, sub)
+    }
+    fn send(bus: &InProcessBus, producer: uuid::Uuid, sequence: u64, update: Update) {
+        for frame in Frames::new(&update, producer, sequence, 4096).unwrap() {
+            bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
+    }
+    fn islands(rosters: &[(&str, &[String])]) -> Vec<u8> {
+        IslandStatusMessage {
+            data: rosters
+                .iter()
+                .map(|(id, peers)| IslandData {
+                    id: (*id).into(),
+                    peers: peers.to_vec(),
+                    max_peers: 100,
+                    center: Some(Position {
+                        x: 16.,
+                        y: 0.,
+                        z: 32.,
+                    }),
+                    radius: 150.,
+                })
+                .collect(),
+        }
+        .encode_to_vec()
+    }
+    async fn json_of(app: &Router, path: &str) -> Value {
+        let (status, _, body) = request(app.clone(), "GET", path, &[]).await;
+        assert_eq!(status, 200, "{path}");
+        serde_json::from_str(&body).unwrap()
+    }
+    fn ids(value: &Value) -> Vec<&str> {
+        value["peers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|peer| peer["id"].as_str().unwrap())
+            .collect()
+    }
+    fn wallet(i: usize) -> String {
+        format!("0x{i:040x}")
+    }
+
+    #[tokio::test]
+    async fn a_native_member_is_listed_with_its_wallet_position_and_write_time() {
+        let (state, docs, _, bus, _sub) = setup();
+        // Genesis members at two parcels (the second twice), one World member, one custom
+        // realm and one session that stated no realm.
+        let members = vec![
+            native(3, "main", [17., 0., 33.]),
+            native(1, "main", [17., 0., 33.]),
+            native(2, "main", [-0.5, 0., 0.]),
+            native(4, "Foo.dcl.eth", [17., 0., 33.]),
+            native(5, "my-preview", [17., 0., 33.]),
+            Member {
+                realm: None,
+                parcel: None,
+                ..native(6, "main", [0.; 3])
+            },
+        ];
+        publish(
+            &bus,
+            Snapshot {
+                members,
+                ..Default::default()
+            },
+        );
+        *docs.values.lock() = vec![
+            json!({"id":"s","metadata":{"scene":{"base":"1,2","parcels":["1,2"]},"display":{"title":"t"}}}),
+        ];
+        let app = http::merge_root(http::standalone(state.clone()), state);
+        for prefix in ["", "/comms", "/stats"] {
+            let peers = json_of(&app, &format!("{prefix}/peers")).await;
+            assert_eq!(
+                ids(&peers),
+                [wallet(1), wallet(2), wallet(3)],
+                "Genesis members only, sorted by wallet"
+            );
+            let first = &peers["peers"][0];
+            assert_eq!(first["address"], wallet(1));
+            assert_eq!(first["lastPing"], 1001);
+            assert_eq!(first["parcel"], json!([1, 2]));
+            assert_eq!(first["position"], json!([17, 0, 33]));
+            assert_eq!(peers["peers"][1]["parcel"], json!([-1, 0]));
+        }
+        // A wallet is looked up in lower case, however the caller spells it.
+        let upper = format!("0x{}", wallet(2)[2..].to_ascii_uppercase());
+        let found = json_of(&app, &format!("/comms/peers?id={upper}")).await;
+        assert_eq!(ids(&found), [wallet(2)]);
+        assert_eq!(
+            request(app.clone(), "GET", &format!("/peers/{upper}"), &[])
+                .await
+                .0,
+            200
+        );
+        // A member outside the Genesis realm has no peer record.
+        for hidden in [4, 5, 6] {
+            let path = format!("/peers/{}", wallet(hidden));
+            assert_eq!(request(app.clone(), "GET", &path, &[]).await.0, 404);
+        }
+        assert_eq!(
+            request(app.clone(), "GET", "/parcels", &[]).await.2,
+            r#"{"parcels":[{"peersCount":2,"parcel":{"x":1,"y":2}},{"peersCount":1,"parcel":{"x":-1,"y":0}}]}"#
+        );
+        let hot = json_of(&app, "/hot-scenes").await;
+        assert_eq!(*docs.pointers.lock(), vec!["1,2", "-1,0"]);
+        assert_eq!(hot[0]["usersTotalCount"], 2);
+        // The total counts every member, in every realm.
+        assert_eq!(
+            request(app, "GET", "/core-status", &[]).await.2,
+            r#"{"healthy":true,"userCount":6}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn islands_list_genesis_members_only() {
+        let (state, _, _, bus, _sub) = setup();
+        let genesis = native(1, "main", [17., 0., 33.]);
+        let world = native(2, "foo.dcl.eth", [4., 0., 4.]);
+        let ghost = wallet(9);
+        publish(
+            &bus,
+            Snapshot {
+                members: vec![genesis, world],
+                islands: islands(&[
+                    ("I1", &[wallet(1), ghost.clone()]),
+                    ("I2", &[wallet(2)]),
+                    ("I3", &[wallet(2), ghost.clone()]),
+                ]),
+                ..Default::default()
+            },
+        );
+        let app = http::standalone(state);
+        let all = json_of(&app, "/islands").await;
+        let islands = all["islands"].as_array().unwrap();
+        assert_eq!(
+            islands.len(),
+            1,
+            "an island with no listed member is dropped"
+        );
+        assert_eq!(islands[0]["id"], "I1");
+        assert_eq!(
+            ids(&islands[0]),
+            [wallet(1)],
+            "a wallet no member holds has no record"
+        );
+        assert_eq!(
+            request(app.clone(), "GET", "/islands/I2", &[]).await.0,
+            404,
+            "a World island is not served by id either"
+        );
+        assert_eq!(ids(&json_of(&app, "/islands/I1").await), [wallet(1)]);
+        let text = request(app.clone(), "GET", "/comms/islands", &[]).await.2;
+        assert!(!text.contains(&wallet(2)), "{text}");
+        // The World member is in no public route.
+        assert_eq!(ids(&json_of(&app, "/peers").await), [wallet(1)]);
+    }
+
+    #[tokio::test]
+    async fn a_websocket_only_heartbeat_is_not_listed_anywhere() {
+        let (state, docs, _, bus, _sub) = setup();
+        let heartbeat = Peer {
+            address: wallet(7),
+            position: [17., 0., 33.],
+            time: 5,
+        };
+        publish(
+            &bus,
+            Snapshot {
+                peers: vec![heartbeat],
+                members: vec![native(1, "main", [17., 0., 33.])],
+                islands: islands(&[("I1", &[wallet(1), wallet(7)])]),
+                ..Default::default()
+            },
+        );
+        *docs.values.lock() = vec![
+            json!({"id":"s","metadata":{"scene":{"base":"1,2","parcels":["1,2"]},"display":{"title":"t"}}}),
+        ];
+        let app = http::standalone(state);
+        assert_eq!(ids(&json_of(&app, "/peers").await), [wallet(1)]);
+        assert_eq!(
+            request(app.clone(), "GET", &format!("/peers/{}", wallet(7)), &[])
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            json_of(&app, "/parcels").await["parcels"][0]["peersCount"],
+            1
+        );
+        let island = json_of(&app, "/islands/I1").await;
+        assert_eq!(ids(&island), [wallet(1)]);
+        let hot = json_of(&app, "/hot-scenes").await;
+        assert_eq!(hot[0]["usersTotalCount"], 1);
+        assert_eq!(
+            request(app, "GET", "/core-status", &[]).await.2,
+            r#"{"healthy":true,"userCount":1}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_leaves_every_route_when_its_session_ends() {
+        let (state, docs, _, bus, _sub) = setup();
+        let producer = uuid::Uuid::new_v4();
+        send(
+            &bus,
+            producer,
+            1,
+            Update::Snapshot {
+                revision: 0,
+                state: Snapshot {
+                    members: vec![
+                        native(1, "main", [17., 0., 33.]),
+                        native(2, "main", [17., 0., 33.]),
+                    ],
+                    islands: islands(&[("I1", &[wallet(1), wallet(2)])]),
+                    ..Default::default()
+                },
+            },
+        );
+        *docs.values.lock() = vec![
+            json!({"id":"s","metadata":{"scene":{"base":"1,2","parcels":["1,2"]},"display":{"title":"t"}}}),
+        ];
+        let app = http::standalone(state);
+        assert_eq!(ids(&json_of(&app, "/peers").await).len(), 2);
+        assert_eq!(json_of(&app, "/hot-scenes").await[0]["usersTotalCount"], 2);
+        send(
+            &bus,
+            producer,
+            2,
+            Update::Change {
+                revision: 1,
+                change: Change::Members {
+                    taken_at_ms: 9,
+                    upserts: vec![],
+                    removes: vec![wallet(2)],
+                },
+            },
+        );
+        assert_eq!(ids(&json_of(&app, "/peers").await), [wallet(1)]);
+        assert_eq!(
+            json_of(&app, "/parcels").await["parcels"][0]["peersCount"],
+            1
+        );
+        assert_eq!(json_of(&app, "/hot-scenes").await[0]["usersTotalCount"], 1);
+        assert_eq!(ids(&json_of(&app, "/islands/I1").await), [wallet(1)]);
+        assert_eq!(
+            request(app.clone(), "GET", &format!("/peers/{}", wallet(2)), &[])
+                .await
+                .0,
+            404
+        );
+        assert_eq!(
+            request(app, "GET", "/core-status", &[]).await.2,
+            r#"{"healthy":true,"userCount":1}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn core_status_follows_the_population_state() {
+        let (state, clock, bus, _sub) = timed();
+        let app = http::standalone(state.clone());
+        let status = || async { request(app.clone(), "GET", "/core-status", &[]).await.2 };
+        let unavailable = || async {
+            let mut codes = Vec::new();
+            for path in [
+                "/comms/peers",
+                "/peers",
+                "/hot-scenes",
+                "/islands",
+                "/islands/x",
+                "/parcels",
+                "/core-status",
+                "/peers/0x1",
+                "/comms/islands",
+                "/comms/islands/x",
+                "/comms/parcels",
+                "/comms/peers/0x1",
+            ] {
+                codes.push(request(app.clone(), "GET", path, &[]).await.0);
+            }
+            assert!(codes.iter().all(|c| *c == 503), "{codes:?}");
+            // The status route reads nothing from the population and always answers.
+            assert_eq!(request(app.clone(), "GET", "/status", &[]).await.0, 200);
+            503
+        };
+        assert_eq!(unavailable().await, 503, "nothing received yet");
+        send(
+            &bus,
+            uuid::Uuid::new_v4(),
+            1,
+            Update::Snapshot {
+                revision: 0,
+                state: Snapshot {
+                    members: vec![
+                        native(1, "main", [0.; 3]),
+                        native(2, "foo.dcl.eth", [0.; 3]),
+                    ],
+                    ..Default::default()
+                },
+            },
+        );
+        assert_eq!(state.reader.population().state(), ViewState::Fresh);
+        assert_eq!(status().await, r#"{"healthy":true,"userCount":2}"#);
+        *clock.offset.lock() = Duration::from_secs(20);
+        assert_eq!(state.reader.population().state(), ViewState::Stale);
+        assert_eq!(status().await, r#"{"healthy":true,"userCount":2}"#);
+        *clock.offset.lock() = Duration::from_secs(31);
+        assert_eq!(state.reader.population().state(), ViewState::Unavailable);
+        assert_eq!(
+            unavailable().await,
+            503,
+            "no last known total once unavailable"
+        );
+    }
 }

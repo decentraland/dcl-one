@@ -1,10 +1,20 @@
 //! Sources of truth outside the bots: server metrics and the statistics routes.
 //!
-//! The live stack serves the statistics routes at the API root (`/peers`, `/islands`); the
-//! connector also answers them under `/comms` and `/stats`, which this module does not use.
+//! The live stack serves the statistics routes at the API root (`/islands`); the connector also
+//! answers them under `/comms` and `/stats`, which this module does not use. The people it reads
+//! come from the island rosters, which list Genesis members only: the bots of a run stand in a
+//! realm of their own, so a run's bots are not listed unless they stand in the Genesis realm.
+//! [`Statistics`] reads the stream the servers publish those routes from, which holds every realm.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
+
+use catalyst_comms::gatekeeper::bus::{BrokerBus, NatsBus, NatsSubscription};
+use catalyst_comms::population::State as ViewState;
+use catalyst_comms::protocol::pulse::decentraland::kernel::comms::v3::IslandStatusMessage;
+use catalyst_comms::stats::Reader;
+use prost::Message as _;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -255,24 +265,13 @@ pub fn parse_islands(text: &str) -> Result<Vec<Island>> {
         .collect())
 }
 
-/// The peers the statistics route lists, each with the island `/islands` puts it in.
-pub fn parse_peers(text: &str, islands: &[Island]) -> Result<Vec<Peer>> {
-    #[derive(Deserialize)]
-    struct Reply {
-        peers: Vec<RawPeer>,
-    }
-    let reply: Reply = serde_json::from_str(text).context("the peers reply")?;
-    Ok(reply
-        .peers
-        .into_iter()
-        .map(|peer| {
-            let island = islands
-                .iter()
-                .find(|island| island.peers.iter().any(|held| held.address == peer.address))
-                .map(|island| island.id.as_str());
-            peer.into_peer(island)
-        })
-        .collect())
+/// The peers the islands list, each with its island: a wallet listed in two islands is two
+/// entries.
+pub fn peers_of(islands: &[Island]) -> Vec<Peer> {
+    islands
+        .iter()
+        .flat_map(|island| island.peers.iter().cloned())
+        .collect()
 }
 
 fn route(api: &Url, path: &str) -> Result<Url> {
@@ -284,14 +283,88 @@ pub async fn islands(api: &Url) -> Result<Vec<Island>> {
     parse_islands(&get_text(&route(api, "/islands")?).await?)
 }
 
-/// `GET /peers` of the API at `api`, with each peer's island from `GET /islands`. The two reads
-/// are not one snapshot: a peer that moved between them may show no island.
+/// The peers `GET /islands` of the API at `api` lists, which are the Genesis members only. A native Pulse member in no
+/// island is not seen here, and positions are up to 5 s old.
 pub async fn peers(api: &Url) -> Result<Vec<Peer>> {
-    let islands = islands(api).await?;
-    parse_peers(&get_text(&route(api, "/peers")?).await?, &islands)
+    Ok(peers_of(&islands(api).await?))
 }
 
-/// The entries of `peers` whose address is `address` (case-insensitive): more than one is a ghost.
+/// The members and islands Pulse publishes on the broker, of every realm: what the public routes
+/// are projected from, before the Genesis filter. It follows the stream from when it is built.
+pub struct Statistics {
+    reader: Arc<Reader>,
+    _subscription: NatsSubscription,
+    _bus: BrokerBus,
+}
+
+impl Statistics {
+    /// Connects to the broker at `url` and starts following the statistics stream. The link comes
+    /// up in the background; [`Statistics::peers`] says so until a snapshot has arrived.
+    pub fn connect(url: &str) -> Self {
+        let bus = BrokerBus::new(Some(url.to_owned()), "comms-e2e-oracle");
+        bus.connect();
+        let reader = Arc::new(Reader::default());
+        let subscription = reader.subscribe(&bus);
+        Self {
+            reader,
+            _subscription: subscription,
+            _bus: bus,
+        }
+    }
+
+    /// The islands of the topology Pulse published, each with the members it lists, of every
+    /// realm. A wallet in a roster that no member record holds is not listed.
+    pub fn islands(&self) -> Result<Vec<Island>> {
+        let population = self.reader.population().read();
+        if population.state() == ViewState::Unavailable {
+            bail!("no statistics snapshot has arrived from the broker lately");
+        }
+        let members: BTreeMap<&str, _> = population
+            .members()
+            .map(|member| (&*member.wallet, member))
+            .collect();
+        let snapshot = self.reader.snapshot();
+        let topology = IslandStatusMessage::decode(snapshot.islands.as_slice())
+            .context("the published island topology")?;
+        Ok(topology
+            .data
+            .into_iter()
+            .filter(|island| island.center.is_some())
+            .map(|island| {
+                let peers = island
+                    .peers
+                    .iter()
+                    .filter_map(|wallet| members.get(wallet.as_str()))
+                    .map(|member| {
+                        let [x, y] = member
+                            .parcel
+                            .map_or([f64::NAN; 2], |(x, y)| [f64::from(x), f64::from(y)]);
+                        Peer {
+                            address: member.wallet.to_string(),
+                            island: Some(island.id.clone()),
+                            last_ping_ms: member.updated_ms,
+                            parcel: [x, y],
+                            position: member.position,
+                        }
+                    })
+                    .collect();
+                Island {
+                    id: island.id,
+                    max_peers: u64::from(island.max_peers),
+                    peers,
+                }
+            })
+            .collect())
+    }
+
+    /// The peers the published islands list, each with its island, like [`peers_of`].
+    pub fn peers(&self) -> Result<Vec<Peer>> {
+        Ok(peers_of(&self.islands()?))
+    }
+}
+
+/// The entries of `peers` whose address is `address` (case-insensitive): more than one is a ghost,
+/// a wallet that two islands list.
 pub fn of_wallet<'a>(peers: &'a [Peer], address: &str) -> Vec<&'a Peer> {
     peers
         .iter()
@@ -368,12 +441,9 @@ latency_bucket{le="+Inf"} 12
             {"id":"0xb","address":"0xb","lastPing":6,"parcel":[1,0],"position":[17,0,2]}]},
         {"id":"I2","maxPeers":100,"center":[0,0,0],"radius":150,"peers":[
             {"id":"0xc","address":"0xc","lastPing":7,"parcel":[null,0],"position":[null,null,0]}]}]}"#;
-    const PEERS: &str = r#"{"ok":true,"peers":[
-        {"id":"0xb","address":"0xb","lastPing":6,"parcel":[1,0],"position":[17,0,2]},
-        {"id":"0xd","address":"0xd","lastPing":9,"parcel":[3,3],"position":[48,0,48]}]}"#;
 
     #[test]
-    fn islands_and_peers_are_read_and_joined() {
+    fn islands_are_read_and_flattened_into_peers() {
         let islands = parse_islands(ISLANDS).unwrap();
         assert_eq!(islands.len(), 2);
         assert_eq!(islands[0].id, "I1");
@@ -381,18 +451,21 @@ latency_bucket{le="+Inf"} 12
         assert_eq!(islands[0].peers[1].position, [17.0, 0.0, 2.0]);
         assert!(islands[1].peers[0].parcel[0].is_nan());
 
-        let peers = parse_peers(PEERS, &islands).unwrap();
-        assert_eq!(peers[0].island.as_deref(), Some("I1"));
-        // a peer no island lists has none
-        assert_eq!(peers[1].island, None);
+        let peers = peers_of(&islands);
+        assert_eq!(peers.len(), 3);
+        assert_eq!(peers[1].island.as_deref(), Some("I1"));
+        assert_eq!(peers[2].island.as_deref(), Some("I2"));
         assert_eq!(of_wallet(&peers, "0xB").len(), 1);
         assert!(of_wallet(&peers, "0xzz").is_empty());
+        // a wallet two islands list is two entries: a ghost
+        let twice = vec![islands[0].clone(), islands[0].clone()];
+        assert_eq!(of_wallet(&peers_of(&twice), "0xa").len(), 2);
     }
 
     #[test]
     fn a_reply_that_is_not_the_documented_shape_is_an_error() {
         assert!(parse_islands("{\"ok\":true}").is_err());
-        assert!(parse_peers("[]", &[]).is_err());
+        assert!(parse_islands("[]").is_err());
     }
 
     #[test]
@@ -403,11 +476,16 @@ latency_bucket{le="+Inf"} 12
             value.as_object_mut().unwrap().remove(field);
             value.to_string()
         };
+        let islands_of = |peer: String| {
+            format!(r#"{{"ok":true,"islands":[{{"id":"I1","maxPeers":100,"peers":[{peer}]}}]}}"#)
+        };
         for field in ["address", "lastPing", "parcel", "position"] {
-            let peers = format!(r#"{{"ok":true,"peers":[{}]}}"#, without(field));
-            assert!(parse_peers(&peers, &[]).is_err(), "a peer without {field}");
+            assert!(
+                parse_islands(&islands_of(without(field))).is_err(),
+                "a peer without {field}"
+            );
         }
-        assert!(parse_peers(&format!(r#"{{"ok":true,"peers":[{peer}]}}"#), &[]).is_ok());
+        assert!(parse_islands(&islands_of(peer.to_owned())).is_ok());
         for island in [
             format!(r#"{{"id":"I1","peers":[{peer}]}}"#),
             r#"{"id":"I1","maxPeers":100}"#.to_owned(),

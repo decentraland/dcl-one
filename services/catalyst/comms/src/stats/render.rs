@@ -1,5 +1,6 @@
 //! Public JSON retains field order and JavaScript number/parcel semantics.
-use crate::protocol::bus::statistics::{Peer, Snapshot};
+use crate::population::{Population, Realm, State, classify};
+use crate::protocol::bus::statistics::{Member, Peer, Snapshot};
 use crate::protocol::pulse::decentraland::kernel::comms::v3::{
     IslandStatusMessage, ServiceDiscoveryMessage,
 };
@@ -237,7 +238,8 @@ pub struct Island<'a> {
     pub radius: f64,
     pub peers: Vec<PublicPeer<'a>>,
 }
-/// Count the same published islands without constructing peer projections.
+/// Count the islands in the topology (every realm, unlike `/islands`, which lists the islands of
+/// Genesis members only) without constructing peer projections.
 pub(crate) fn public_island_count(snapshot: &Snapshot) -> usize {
     IslandStatusMessage::decode(snapshot.islands.as_slice())
         .unwrap_or_default()
@@ -308,5 +310,54 @@ pub fn core(snapshot: &Snapshot, now: i64) -> Core {
             (crate::casts::i64_f64(now) - crate::casts::u64_f64(s.current_time)).abs() < 90000.
         }),
         user_count: status.map_or(0, |s| s.user_count),
+    }
+}
+
+/// The legacy routes list the Genesis realm only (World coordinates are not Genesis parcels),
+/// as heartbeat-shaped records: the lower-cased wallet as id, the member's last write as
+/// `lastPing` and its position. A member Pulse has not placed has no position to report and
+/// is left out. Sorted by wallet so every request sees the same order.
+pub fn genesis_peers(population: &Population) -> Vec<Peer> {
+    let genesis = population.genesis_realm();
+    let mut peers: Vec<Peer> = population
+        .members()
+        .filter(|member| {
+            member.parcel.is_some()
+                && member
+                    .realm
+                    .as_deref()
+                    .and_then(|realm| classify(realm, genesis))
+                    == Some(Realm::Genesis)
+        })
+        .map(peer_of)
+        .collect();
+    peers.sort_unstable_by(|a, b| a.address.cmp(&b.address));
+    peers
+}
+/// Pulse's island topology reduced to the islands of the listed members: an island none of
+/// whose roster wallets is in `listed` is dropped (its centre and radius would place World
+/// members), and one that keeps a listed wallet keeps its roster as announced, since the
+/// public shape only renders the wallets that have a record.
+pub fn islands_of_listed(topology: &[u8], listed: &[Peer]) -> Vec<u8> {
+    let listed: HashSet<&str> = listed.iter().map(|p| p.address.as_str()).collect();
+    let mut message = IslandStatusMessage::decode(topology).unwrap_or_default();
+    message
+        .data
+        .retain(|island| island.peers.iter().any(|id| listed.contains(id.as_str())));
+    message.encode_to_vec()
+}
+fn peer_of(member: &Member) -> Peer {
+    Peer {
+        address: member.wallet.to_string(),
+        position: member.position,
+        time: member.updated_ms,
+    }
+}
+/// `/core-status` from the population: healthy while the view is not `Unavailable`, with the
+/// number of distinct online wallets in every realm.
+pub fn population_core(population: &Population) -> Core {
+    Core {
+        healthy: population.state() != State::Unavailable,
+        user_count: u32::try_from(population.total()).unwrap_or(u32::MAX),
     }
 }
