@@ -282,11 +282,13 @@ export function MyItemsView({
   storeOn?: boolean;
   bidId?: string | null;
 }) {
-  // LAND and Bids are the Marketplace's (market/access.tsx): without it, they show the wearables instead. While the
-  // answer is pending a link to them waits, rather than mounting the wearables (and their reads) first.
-  const access = useMarketplaceAccess();
-  const marketplace = access === "on";
-  const shown = (section === "creations" && storeOn) || (!marketplace && section !== "creations" && MARKETPLACE_SECTIONS.has(section)) ? "wearables" : section;
+  // LAND and Bids are the Marketplace's (market/access-rule.ts), for anyone signed in to My items: a bidder's own bids
+  // stay reachable (to cancel them) whatever MANA it holds now. Without the rollout they show the wearables instead.
+  // While the answer is pending a link to them waits, rather than mounting the wearables (and their reads) first.
+  const landAccess = useMarketplaceAccess("everyone");
+  const bidsAccess = landAccess;
+  const access = section === "land" ? landAccess : bidsAccess;
+  const shown = (section === "creations" && storeOn) || (access !== "on" && section !== "creations" && MARKETPLACE_SECTIONS.has(section)) ? "wearables" : section;
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [itemsOpen, setItemsOpen] = useState(true);
   const waiting = access === "pending" && section !== "creations" && MARKETPLACE_SECTIONS.has(section);
@@ -337,11 +339,11 @@ export function MyItemsView({
             {storeOn ? null : (
               <ShopCategoryButton icon={<GeneralMarketplace size={20} aria-hidden="true" />} selected={shown === "creations"} label="My Creations" onClick={() => pick("creations")} />
             )}
-            {marketplace ? (
-              <>
-                <ShopCategoryButton icon={<ShopCategoryLandsIcon />} selected={shown === "land"} label={SIDEBAR_LABEL.land} onClick={() => pick("land")} />
-                <ShopCategoryButton icon={<ShopOffer size={20} aria-hidden="true" />} selected={shown === "bids"} label={SECTION_LABEL.bids} onClick={() => pick("bids")} />
-              </>
+            {landAccess === "on" ? (
+              <ShopCategoryButton icon={<ShopCategoryLandsIcon />} selected={shown === "land"} label={SIDEBAR_LABEL.land} onClick={() => pick("land")} />
+            ) : null}
+            {bidsAccess === "on" ? (
+              <ShopCategoryButton icon={<ShopOffer size={20} aria-hidden="true" />} selected={shown === "bids"} label={SECTION_LABEL.bids} onClick={() => pick("bids")} />
             ) : null}
           </CategoryFilter>
         </ShopFilterSection>

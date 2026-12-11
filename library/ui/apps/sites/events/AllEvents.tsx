@@ -1,9 +1,19 @@
-import { useId, useRef, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react'
+import {
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+  type Ref
+} from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
 import { Button } from '../../../components/Button/Button'
 import { ScrollThumb } from '../../../components/ScrollThumb/ScrollThumb'
+import { useArrowFocusHandoff } from '../../../hooks/useArrowFocusHandoff'
+import { pressedWith } from '../../../components/ContextMenu/pressedWith'
 import { Busy } from './Busy'
 import { DayCard, UpcomingCard } from './cards'
 import { MyEvents, type MyEventsProps } from './MyEvents'
@@ -24,6 +34,9 @@ type AllEventsDay = {
 }
 
 type AllEventsTab = 'all' | 'my'
+
+/** Which way the last arrow paged, so the new days slide in from that side. */
+type PageDirection = 'previous' | 'next'
 
 type AllEventsProps = {
   sectionRef?: Ref<HTMLElement>
@@ -131,7 +144,16 @@ function AllEvents({
   const { text } = useEventsCopy()
   const titleId = useId()
   const panelId = useId()
+  const [direction, setDirection] = useState<PageDirection>()
   const list = days.flatMap((day) => day.cards)
+  // An arrow is disabled at its end of the days; if it had the keyboard focus, the focus moves to the other one.
+  const previousArrow = useRef<HTMLButtonElement>(null)
+  const nextArrow = useRef<HTMLButtonElement>(null)
+  const noteArrowFocus = useArrowFocusHandoff(
+    previousArrow,
+    nextArrow,
+    `${days[0]?.key}/${days.length}/${canGoBack}/${canGoForward}`
+  )
   const panel = views ? { role: 'tabpanel', id: panelId } : {}
   return (
     <section
@@ -167,12 +189,17 @@ function AllEvents({
               size="sm"
               iconOnly
               aria-label={text('Navigate to previous dates')}
+              ref={previousArrow}
               disabled={!canGoBack}
-              onClick={onPrevious}
+              onClick={(event) => {
+                noteArrowFocus(pressedWith(event) === 'keyboard')
+                setDirection('previous')
+                onPrevious()
+              }}
             >
               <GeneralLeftArrow className={styles.dateIcon} size={20} aria-hidden="true" />
             </Button>
-            <ol className={styles.dateLabels}>
+            <ol className={styles.dateLabels} data-direction={direction}>
               {days.map((day) => (
                 <li
                   key={day.key}
@@ -189,8 +216,13 @@ function AllEvents({
               size="sm"
               iconOnly
               aria-label={text('Navigate to next dates')}
+              ref={nextArrow}
               disabled={!canGoForward}
-              onClick={onNext}
+              onClick={(event) => {
+                noteArrowFocus(pressedWith(event) === 'keyboard')
+                setDirection('next')
+                onNext()
+              }}
             >
               <GeneralRightArrow className={styles.dateIcon} size={20} aria-hidden="true" />
             </Button>
@@ -212,6 +244,7 @@ function AllEvents({
             list.length ? (
               <ul
                 className={styles.list}
+                data-direction={direction}
                 aria-label={
                   days[0] ? text('Events for {day}', { day: days[0].fullLabel }) : undefined
                 }
@@ -226,7 +259,11 @@ function AllEvents({
               <p className={styles.message}>{text('No events this day.')}</p>
             )
           ) : (
-            <div className={styles.columns} style={{ '--columns': days.length } as CSSProperties}>
+            <div
+              className={styles.columns}
+              data-direction={direction}
+              style={{ '--columns': days.length } as CSSProperties}
+            >
               {days.map((day) => (
                 <DayColumn key={day.key} day={day} />
               ))}

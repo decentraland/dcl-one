@@ -1,6 +1,9 @@
 import { useContext, useRef, useState, type ComponentProps } from 'react'
 import {
   GeneralEthereum,
+  GeneralVerified,
+  Alert,
+  type AlertTone,
   Button,
   ConnectionStatus,
   CountBadge,
@@ -8,6 +11,7 @@ import {
   eventEntryBadge,
   FriendEntry,
   ItemLabel,
+  ItemThumb,
   Modal,
   ModalActions,
   ModalBackdrop,
@@ -17,9 +21,12 @@ import {
   ProfilePic,
   ProgressBar,
   RarityTag,
+  ResultsAssetEntry,
   type RarityTagRarity,
   Skeleton,
   Spinner,
+  Table,
+  type TableColumn,
   Tag,
   Toast,
   Tooltip,
@@ -70,12 +77,53 @@ const tagVariants: TagVariant[] = [
   'restricted'
 ]
 const toastVariants: ToastVariant[] = ['text', 'confirmation', 'error']
+const alertTones: AlertTone[] = ['warning', 'error', 'info', 'success']
 
 type ModalDemoProps = Omit<ModalProps, 'onClose' | 'actions'> & {
   open?: boolean
   trigger: string
   /** Action labels, the main one last; each closes the dialog. */
   actions?: readonly string[]
+}
+
+type TableSale = { id: string; buyer: string; type: string; price: string }
+
+const tableSales: TableSale[] = [
+  { id: '1', buyer: '0x1a2b…9f3c', type: 'Listing', price: '1,200 MANA' },
+  { id: '2', buyer: 'genesis.dcl.eth', type: 'Bid', price: '85 MANA' },
+  { id: '3', buyer: '0x77de…04ab', type: 'Mint', price: '10 MANA' }
+]
+
+const tableColumns = (buyerCell: TableColumn<TableSale>['cell']): TableColumn<TableSale>[] => [
+  { id: 'buyer', header: 'Buyer', cell: buyerCell, rowHeader: true },
+  { id: 'type', header: 'Type', cell: (row) => row.type },
+  { id: 'price', header: 'Price', cell: (row) => row.price, align: 'end' }
+]
+
+function TableExample() {
+  const [picked, setPicked] = useState<string | null>(null)
+  return (
+    <Table
+      label="Sales"
+      columns={tableColumns((row) => (
+        <Button
+          variant="inline"
+          onClick={(event) => {
+            event.stopPropagation()
+            setPicked(row.buyer)
+          }}
+        >
+          {row.buyer}
+        </Button>
+      ))}
+      rows={tableSales}
+      rowKey={(row) => row.id}
+      empty="No sales yet"
+      minWidth={480}
+      onRowClick={(row) => setPicked(row.buyer)}
+      footer={picked ? `Picked ${picked}` : 'Click a row'}
+    />
+  )
 }
 
 // A dialog is rendered only while it is open; the trigger opens it again after it closes. Inside the Showcase it
@@ -203,6 +251,171 @@ function ProfileLink({ to, ...link }: { to: string } & Omit<ComponentProps<'a'>,
 }
 
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'ResultsAssetEntry',
+    group: 'Feedback',
+    components: ['ResultsAssetEntry'],
+    summary:
+      'One asset row of a search suggestion list: the item image on its rarity colour, the name with the query in bold, and the creator.',
+    examples: [
+      {
+        id: 'white',
+        title: 'White, on the Explorer light panel',
+        render: () => (
+          <div
+            style={{
+              display: 'grid',
+              inlineSize: '100%',
+              maxInlineSize: 348,
+              boxSizing: 'border-box',
+              padding: 8,
+              background: 'var(--dcl-neutrals-snow)'
+            }}
+          >
+            <ResultsAssetEntry
+              name="Shark Backpack"
+              match={[
+                { text: 'Shark', match: true },
+                { text: ' Backpack', match: false }
+              ]}
+              creator="By OHDE"
+              image={covers.wearable}
+              rarity="epic"
+            />
+            <ResultsAssetEntry
+              name="Lil Shark Earrings"
+              match={[
+                { text: 'Lil ', match: false },
+                { text: 'Shark', match: true },
+                { text: ' Earrings', match: false }
+              ]}
+              creator="By bumbo"
+              image={covers.emote}
+              rarity="mythic"
+            />
+            <ResultsAssetEntry
+              name="BlockBite Shark"
+              match={[
+                { text: 'BlockBite ', match: false },
+                { text: 'Shark', match: true }
+              ]}
+              creator="By Rizk"
+              image={covers.wearable}
+              rarity="rare"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent, in the search results container',
+        render: () => (
+          // Figma's results-shop list (searchbar-semi-transparent): bg/surface-overlay with elevation/menu-blur, 12px corners.
+          <div
+            style={{
+              display: 'grid',
+              inlineSize: '100%',
+              maxInlineSize: 364,
+              boxSizing: 'border-box',
+              padding: 'var(--dcl-space-8)',
+              borderRadius: 'var(--dcl-radius-md)',
+              background: 'var(--dcl-bg-surface-overlay)',
+              backdropFilter: 'blur(25px)',
+              boxShadow: '0 4px 8px var(--dcl-transparencies-black-40)'
+            }}
+          >
+            <ResultsAssetEntry
+              product="semiTransparent"
+              name="Shark Suit"
+              match={[
+                { text: 'Shark', match: true },
+                { text: ' Suit', match: false }
+              ]}
+              creator="By Eyethentic"
+              image={covers.wearable}
+              rarity="legendary"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'edge',
+        title: 'Missing image, no creator and a long name',
+        render: () => (
+          <div
+            style={{
+              display: 'grid',
+              inlineSize: '100%',
+              maxInlineSize: 348,
+              boxSizing: 'border-box',
+              padding: 8,
+              background: 'var(--dcl-neutrals-snow)'
+            }}
+          >
+            <ResultsAssetEntry
+              name="Roustan Sparkle Shark Head with a name long enough to be cut"
+              match={[
+                { text: 'Roustan Sparkle ', match: false },
+                { text: 'Shark', match: true },
+                { text: ' Head with a name long enough to be cut', match: false }
+              ]}
+              image={null}
+              rarity="uncommon"
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'ItemThumb',
+    group: 'Feedback',
+    components: ['ItemThumb'],
+    summary:
+      "An item's image on its rarity's glow, as Figma's small item-card draws it: the search row's 56px thumbnail and the product page's 32px collection picture.",
+    examples: [
+      {
+        id: 'rarities',
+        title: 'Every rarity, at 56px and 32px',
+        render: () => (
+          <div style={{ display: 'grid', gap: 12 }}>
+            {[56, 32].map((size) => (
+              <div
+                key={size}
+                style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}
+              >
+                {(
+                  [
+                    undefined,
+                    'common',
+                    'uncommon',
+                    'rare',
+                    'epic',
+                    'legendary',
+                    'exotic',
+                    'mythic',
+                    'unique'
+                  ] as const
+                ).map((rarity) => (
+                  <ItemThumb
+                    key={rarity ?? 'base'}
+                    image={covers.wearable}
+                    rarity={rarity}
+                    size={size}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'missing',
+        title: 'Without an image',
+        render: () => <ItemThumb image={null} rarity="rare" />
+      }
+    ]
+  },
   {
     name: 'FriendEntry',
     group: 'Feedback',
@@ -500,12 +713,62 @@ export const feedbackEntries: GalleryEntry[] = [
         )
       },
       {
+        id: 'purchase',
+        title:
+          'Purchase layout: the shop purchase modal with its header (Figma shop-purchase-modal)',
+        render: () => (
+          <ModalDemo
+            trigger="Open purchase dialog"
+            layout="purchase"
+            title="Purchase complete!"
+            titleIcon={<GeneralVerified size={32} />}
+            subtitle="My Credits Balance: 3 Credits"
+            actions={['My items', 'Assign to avatar']}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              pepeargento.dcl.eth is yours.
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'purchase-busy',
+        title: 'Purchase layout without actions: 32px under the content',
+        render: () => (
+          <ModalDemo
+            trigger="Open busy purchase dialog"
+            layout="purchase"
+            title="Buy NAME"
+            closeButton={false}
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Completing transaction...
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
         id: 'detail',
         title: 'Detail layout: an 880px card under an edge-to-edge cover',
         render: () => (
           <ModalDemo
             trigger="Open detail dialog"
             layout="detail"
+            title="Sunset party"
+            image={<DetailCover title="Sunset party" src={covers.festival} />}
+          >
+            <DetailBody />
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'mobile-event-detail',
+        title: 'Event detail with mobile back navigation',
+        render: () => (
+          <ModalDemo
+            trigger="Open routed event detail"
+            layout="detail"
+            mobileBackLabel="Back to Events"
             title="Sunset party"
             image={<DetailCover title="Sunset party" src={covers.festival} />}
           >
@@ -789,6 +1052,34 @@ export const feedbackEntries: GalleryEntry[] = [
             <CountBadge count={5} size="xs" />
             <CountBadge count={140} max={99} />
           </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Table',
+    group: 'Feedback',
+    summary:
+      'A native table in a dark rounded frame: an uppercase header row, striped rows and an empty row.',
+    components: ['Table'],
+    examples: [
+      {
+        id: 'rows',
+        title: 'Rows with a row header, an end-aligned column, clickable rows and a footer',
+        render: () => <TableExample />
+      },
+      {
+        id: 'empty',
+        title: 'No rows: the empty content spans every column',
+        render: () => (
+          <Table
+            label="Sales"
+            columns={tableColumns((row) => row.buyer)}
+            rows={[]}
+            rowKey={(row) => row.id}
+            empty="No sales yet"
+            minWidth={480}
+          />
         )
       }
     ]
@@ -1118,6 +1409,45 @@ export const feedbackEntries: GalleryEntry[] = [
             <ItemLabel variant="new" />
             <ItemLabel variant="smart" />
             <ItemLabel variant="amount">x2</ItemLabel>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Alert',
+    group: 'Feedback',
+    summary:
+      'An inline message inside content, in a tone; an error interrupts (role alert), the others wait (status).',
+    components: ['Alert'],
+    examples: [
+      {
+        id: 'tones',
+        title: 'Warning (drawn), error, info and success',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            {alertTones.map((tone) => (
+              <Alert key={tone} tone={tone}>
+                {tone === 'warning'
+                  ? 'Insufficient Funds. You will need to buy 95 Credits to purchase this NAME.'
+                  : `A ${tone} message.`}
+              </Alert>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'title-action',
+        title: 'With a title and an action ending the message',
+        render: () => (
+          <div className={layout.purchaseSurface}>
+            <Alert
+              tone="warning"
+              title="Insufficient funds"
+              action={<a href="#credits">Learn more</a>}
+            >
+              You will need to buy 95 Credits to purchase this NAME.
+            </Alert>
           </div>
         )
       }

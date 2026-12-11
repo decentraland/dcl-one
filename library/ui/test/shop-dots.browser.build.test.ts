@@ -81,7 +81,7 @@ describe('when Shop Home draws the Outfits rail in the scaled HUD', () => {
     'should reserve 54px and place the shared dots 10px from its bottom in the %s layout',
     async (mode, width, height) => {
       await open(mode, width, height)
-      const geometry = await measure('#shop > div > div:first-child')
+      const geometry = await measure('#shop [aria-labelledby="shop-home-outfits"] > div')
       record(mode, geometry)
       expect(geometry).toMatchObject({
         reserved: 54,
@@ -166,7 +166,7 @@ describe('when Shop Home draws the Outfits rail in the scaled HUD', () => {
 
   it('should reserve the same space when all the outfits fit and render no dots', async () => {
     await open('single', 1280, 720)
-    const geometry = await measure('#shop > div > div:first-child')
+    const geometry = await measure('#shop [aria-labelledby="shop-home-outfits"] > div')
     record('single', geometry)
     expect(geometry).toMatchObject({ reserved: 54, bottom: null, pages: 0 })
     expect(

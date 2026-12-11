@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { GeneralCheck, GeneralRightArrow } from '../../foundations/icons/general'
 import { Switch } from '../Switch/Switch'
+import { Tooltip } from '../Tooltip/Tooltip'
 import styles from './ContextMenu.module.css'
 import { MenuHeader, type MenuHeaderProps } from './MenuHeader'
 import { pressedWith } from './pressedWith'
@@ -49,6 +50,8 @@ export type ContextMenuItem =
       onClick?: () => void
       items?: ContextMenuItem[]
       disabled?: boolean
+      /** Why the row cannot run: it is drawn disabled, with this in a tip while the pointer is on it. */
+      disabledReason?: string
     }
 
 export interface ContextMenuProps {
@@ -87,6 +90,7 @@ function classes(...names: (string | false | undefined)[]): string {
 /** Whether an item is a row the keyboard moves to: not a separator, a title, a caption, a header or a disabled row. */
 function isRow(item: ContextMenuItem): boolean {
   if (item.kind === 'separator' || item.kind === 'title' || item.kind === 'caption' || item.kind === 'header') return false
+  if ((item.kind == null || item.kind === 'item' || item.kind === 'submenu') && item.disabledReason != null) return false
   return item.disabled !== true
 }
 
@@ -117,6 +121,7 @@ export function ContextMenu({
   'aria-label': ariaLabel
 }: ContextMenuProps) {
   const closeList = useContext(CloseList)
+  const reasonsId = useId()
   // The row that is the menu's Tab stop: the last one focused, else the first enabled one.
   const [current, setCurrent] = useState<number | null>(null)
   const stop = current != null && items[current] != null && isRow(items[current]) ? current : items.findIndex(isRow)
@@ -208,6 +213,20 @@ export function ContextMenu({
               >
                 <ContextMenu items={item.items} scroll whileSubmenuOpen={whileSubmenuOpen} />
               </Submenu>
+            )
+          }
+
+          if (item.disabledReason != null) {
+            // aria-disabled: a disabled button takes no pointer, so its tip would never open
+            const reasonId = `${reasonsId}-${index}`
+            return (
+              <Tooltip appearance="hud" key={index} label={item.disabledReason} side="bottom" multiline className={styles.reasonTip}>
+                <button type="button" className={styles.item} role="menuitem" tabIndex={-1} aria-disabled="true" aria-describedby={reasonId}>
+                  {item.icon != null && <span className={styles.icon} aria-hidden="true">{item.icon}</span>}
+                  <span className={styles.label}>{item.label}</span>
+                </button>
+                <span id={reasonId} className={styles.visuallyHidden}>{item.disabledReason}</span>
+              </Tooltip>
             )
           }
 
