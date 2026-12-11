@@ -1385,6 +1385,58 @@ class ContentMigrationCases:
         self.assertIn('builder-server/item_content: 1 items naming a file upstream lost are left out with their '
                       f'contents, first: {lost_file}', out)
 
+    def test_when_rerunning_the_builder_import_it_should_catch_up_from_the_last_run_and_a_restart_should_read_everything(self):
+        src, tgt = self.builder_source('builder_catch_up_src'), self.content_db('builder_catch_up_tgt')
+        node = self.builder_volume(tgt, 'builder_catch_up_node')
+        fresh, blank = '7c000000-0000-4000-8000-00000000001c', '7d000000-0000-4000-8000-00000000001d'
+        fresh_item, loose = '7c100000-0000-4000-8000-00000000001c', '7d100000-0000-4000-8000-00000000001d'
+        lost_item, late = '7e100000-0000-4000-8000-00000000001e', harness.blobs.hash_bytes_v1(b'copied late')
+        (node / 'item-files' / harness.blobs.shard(late)).mkdir()
+        (node / 'item-files' / harness.blobs.shard(late) / late).write_bytes(b'copied late')
+        self.sql(tgt, f"INSERT INTO dcl_migration.blob_missing (source, object_key, reason) "
+                      f"VALUES ('builder-server', '{late}', 'absent upstream');\n")
+        self.sql(src, f"""INSERT INTO collections VALUES ('{fresh}', 'Fresh', '{OWNER}', '', NULL, 'fresh', '{self.PROVIDER}',
+                              false, '2026-01-01', '2026-02-01', NULL, NULL, NULL, NULL, NULL),
+                             ('{blank}', ' ', '{OWNER}', '', NULL, NULL, NULL, false, '2026-01-01', '2026-01-02',
+                              NULL, NULL, NULL, NULL, NULL);
+                          INSERT INTO items VALUES {self.upstream_item(fresh_item, 'cap', 'NULL', {'model.glb': MODEL},
+                                                                       collection=fresh).replace("'2026-01-02')", "'2026-02-01')")},
+                                                   {self.upstream_item(loose, 'Loose', 'NULL', {'model.glb': MODEL},
+                                                                       collection=blank).replace(", 'Loose', NULL, 0", ", NULL, NULL, 0")},
+                                                   {self.upstream_item(lost_item, 'lost', 'NULL', {'model.glb': late})};\n""")
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.sql(tgt, f"SELECT collection_id IS NULL FROM builder.items WHERE id = '{loose}';\n").strip(), 't')
+        self.assertEqual(self.sql(tgt, f"SELECT count(*) FROM builder.items WHERE id = '{lost_item}';\n").strip(), '0')
+        # A save that does not bump updated_at, a fix of the left-out collection that does, and a file the
+        # copy records since (as `blobs --retry-missing` does), a reason on the node.
+        self.sql(src, f"""UPDATE items SET name = 'Renamed' WHERE id = '{ITEM}';
+                          UPDATE collections SET name = 'Named', updated_at = '2026-03-01' WHERE id = '{blank}';\n""")
+        self.sql(tgt, f"""DELETE FROM dcl_migration.blob_missing WHERE object_key = '{late}';
+                          INSERT INTO dcl_migration.blob_inventory (source, object_key, hash, size)
+                               VALUES ('builder-server', '{late}', '{late}', 11);\n""")
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node))
+        self.assertEqual(code, 0, out)
+        self.assertIn('item: catching up: since 2026-01-31T23:50:00Z', out)
+        self.assertIn('item_content: catching up: since 2026-01-31T23:50:00Z', out)
+        self.assertEqual(self.sql(tgt, f"""SELECT name FROM builder.items WHERE id = '{ITEM}';
+                                           SELECT collection_id FROM builder.items WHERE id = '{loose}';
+                                           SELECT count(*) FROM builder.item_contents WHERE item_id = '{loose}';
+                                           SELECT count(*) FROM builder.items WHERE id = '{lost_item}';\n""").split(),
+                         ['Hat', blank, '1', '0'])
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node), '--restart')
+        self.assertEqual(code, 0, out)
+        self.assertIn('item: restart', out)
+        self.assertEqual(self.sql(tgt, f"""SELECT name FROM builder.items WHERE id = '{ITEM}';
+                                           SELECT count(*) FROM builder.item_contents WHERE item_id = '{lost_item}';\n""").split(),
+                         ['Renamed', '1'])
+        # Every step re-reads from the earliest last walk start of the source, here the collection step's.
+        self.sql(tgt, "UPDATE dcl_migration.checkpoint SET last_completed_walk_started_at = '2026-01-15Z' "
+                      "WHERE source = 'builder-server' AND step = 'collection';\n")
+        code, out = self.run_builder_on(src, tgt, '--dry-run')
+        self.assertEqual(code, 0, out)
+        self.assertIn('builder-server/item_content: catching up: since 2026-01-14T23:50:00Z', out)
+
     def start_over(self, db):
         self.sql(db, f"\\i {harness.migrate.psql_path(harness.migrate.SOURCES / 'builder-server' / 'start_over.sql')}\n")
 

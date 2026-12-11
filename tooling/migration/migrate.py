@@ -340,6 +340,7 @@ class Source:
     after: list
     steps: list
     notes: str = ''
+    shared_window: bool = False
 
 
 def load_source(directory):
@@ -371,6 +372,10 @@ def load_source(directory):
     if not isinstance(after, list) or not all(isinstance(a, str) for a in after):
         problems.append(f'{path}: `after` must be a list of source names')
         after = []
+    shared_window = data.get('shared_window', False)
+    if not isinstance(shared_window, bool):
+        problems.append(f'{path}: `shared_window` must be a boolean')
+        shared_window = False
     steps = []
     seen = set()
     raw_steps = data.get('step', [])
@@ -436,7 +441,7 @@ def load_source(directory):
     if problems:
         raise MigrationError('\n'.join(problems))
     source = Source(name, directory, data.get('repository', ''), data.get('revision', ''), database_env,
-                    after, steps, data.get('notes', ''))
+                    after, steps, data.get('notes', ''), shared_window)
     for step in source.steps:
         problems.extend(lint_sql(step))
     if problems:
@@ -725,8 +730,12 @@ class Walk:
     reason: str
 
 
-def plan_walk(step, checkpoint, *, since, since_last, overlap, restart):
+def plan_walk(step, checkpoint, *, since, since_last, overlap, restart, floor=None):
     """The walk a run takes for `step`, given its stored checkpoint (or None).
+
+    `floor` (a source with `shared_window`) is the earliest last walk start of the source's watermark
+    steps: a catch-up re-reads from it too, so a row stamped while an earlier step of the last run was
+    walking is read by every later step.
 
     A completed watermark step is never continued from its bare cursor: a row stamped before the
     last read but committed after it (or stamped by a lagging app clock) sorts below that cursor.
@@ -756,6 +765,8 @@ def plan_walk(step, checkpoint, *, since, since_last, overlap, restart):
     # From the earlier of the last walk's start and the highest watermark it read, so a row
     # stamped below either (a slow commit, a lagging app clock) is read again within `overlap`.
     starts = [parse_timestamp(checkpoint.last_completed_walk_started_at or checkpoint.walk_started_at)]
+    if floor is not None:
+        starts.append(parse_timestamp(floor))
     if checkpoint.cursor:
         mark = str(checkpoint.cursor[0])
         try:
@@ -1603,6 +1614,13 @@ def cmd_run(args, sources):
                                  ' run it first or in the same run')
         running.add(source.name)
         source_url = database_url(source.database_env)
+        floor = None
+        if source.shared_window:
+            # every step of the manifest, also those --step leaves out
+            watermarked = {st.checkpoint_name for st in sources[source.name].steps if st.watermark}
+            marks = [cp.last_completed_walk_started_at for (src, name), cp in checkpoints.items()
+                     if src == source.name and name in watermarked and cp.last_completed_walk_started_at]
+            floor = min(marks, key=parse_timestamp) if marks else None
         for step in source.steps:
             if preserve_worlds and (step.source, step.name) in PRESERVED_WORLD_COLUMNS:
                 step = dataclasses.replace(step, preserve_worlds=preserve_worlds)
@@ -1611,7 +1629,8 @@ def cmd_run(args, sources):
             if args.keep_node_rows and source.name == 'builder-server':
                 step = dataclasses.replace(step, keep_node_rows=True)
             walk = plan_walk(step, checkpoints.get((source.name, step.checkpoint_name)), since=since,
-                             since_last=args.since == 'last', overlap=args.overlap, restart=args.restart)
+                             since_last=args.since == 'last', overlap=args.overlap, restart=args.restart,
+                             floor=floor)
             plans.append((step, source_url, walk))
     # Sources whose loaded rows name blobs end with the --verify check: a store GC'd or copied
     # into the wrong root since `blobs` fails the run instead of serving missing files.

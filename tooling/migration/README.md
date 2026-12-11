@@ -218,9 +218,10 @@ source is reserved for its separately planned service handover.
 The `builder-server` import's `collection` step also requires `FORUM_URL`,
 the forum origin builder-server is deployed with; see
 `sources/builder-server/MAPPING.md`. Run it while the node keeps creator
-writes closed, as often as you need (each run refreshes the node from
-upstream), then open them. It writes only into a node whose builder rows
-are exactly what it left there: each step refuses, before writing, a node
+writes closed, as often as you need (each run catches up with what upstream
+stamped since the last one; `--restart` reads everything again), then open
+them. It writes only into a node whose builder rows are exactly what it left
+there: each step refuses, before writing, a node
 that holds a builder row the import didn't write or changed or deleted one
 it did. Once writes are open, upstream is frozen for the node, the import
 refuses, and edits made upstream later are not carried over. A run doesn't
@@ -228,12 +229,12 @@ carry upstream deletions or URN swaps: make the final sync a start-over
 (`sources/builder-server/start_over.sql`, which refuses a node that took
 builder writes and empties the builder tables, the import's ledger and its
 checkpoints in one transaction) followed by a run, with no storage GC in
-between; see MAPPING.md "Start over". `run builder-server --keep-node-rows`
+between; see MAPPING.md "Start over" and "Re-runs". `run builder-server --keep-node-rows`
 imports into a node that took builder writes: the node keeps its own rows,
 upstream wins where an upstream row shares an id or a key with one (the
 node's row is deleted, refused when it has a publication or a validation
-request), and such a node can no longer start over; see MAPPING.md "Keeping
-the node's rows".
+request), and such a node can no longer start over: its full pass is
+`--keep-node-rows --restart`; see MAPPING.md "Keeping the node's rows".
 
 A configured `worlds-content-server` import also requires
 `--worlds-blocked-names blocked-names.json`: export its effective
@@ -404,7 +405,13 @@ before the last read but committed after it is not lost. Loads are idempotent,
 so the overlap only re-applies rows. A last watermark with no ISO form
 (`infinity`, a year past 9999) is ignored; `-infinity` or a BC date makes the
 next run walk the whole step. A step without a watermark re-scans fully
-on every run.
+on every run. In a source with `shared_window = true`, a catch-up of each
+step also re-reads from the earliest last walk start of the source's
+watermark steps, minus `--overlap`, so every step reads again each row
+stamped since the last run began. Without it, a row stamped between two
+steps' snapshots reaches the first step on the next run but, when the run
+took longer than `--overlap`, never the second, whose window starts at its own
+later snapshot.
 
 A source's `after` sources run first in the same run, or must have completed
 a walk of every step on this target; otherwise the run stops, including when
@@ -438,6 +445,7 @@ repository = "github.com/decentraland/places"
 revision = "<commit the mapping was written against>"
 database_env = "PLACES_DATABASE_URL"
 after = []                                        # sources migrated first
+shared_window = false                             # optional: see "How a step runs"
 notes = """What is not migrated and why."""
 
 [[step]]

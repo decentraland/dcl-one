@@ -135,6 +135,20 @@ class Manifests(unittest.TestCase):
         self.assertTrue(empty.startswith('SELECT ') and empty.endswith(' WHERE false'), empty)
         self.assertIn(empty, migrate.extract_sql(dataclasses.replace(step, extract=None), None, None))
 
+    def test_when_shared_window_is_not_a_boolean_it_should_refuse(self):
+        write_source(self.tmp, {**FILES, 'source.toml': MANIFEST.replace('database_env = "TOY_DATABASE_URL"',
+                                                                         'database_env = "TOY_DATABASE_URL"\nshared_window = 1')})
+        with self.assertRaisesRegex(migrate.MigrationError, '`shared_window` must be a boolean'):
+            migrate.discover(self.tmp)
+
+    def test_when_loading_the_builder_manifest_every_step_but_the_whole_ones_should_walk_by_a_watermark(self):
+        source = migrate.load_source(migrate.SOURCES / 'builder-server')
+        self.assertTrue(source.shared_window)
+        self.assertEqual({s.name: s.watermark for s in source.steps},
+                         {'collection': 'updated_at', 'item': 'changed_at', 'item_content': 'changed_at',
+                          'virtual_third_party': 'updated_at', 'collection_curation': None, 'item_curation': None,
+                          'collection_event': 'created_at', 'slot_usage_cheque': None})
+
     def test_when_a_cursor_column_is_undeclared_it_should_refuse(self):
         write_source(self.tmp, {**FILES, 'source.toml': MANIFEST.replace('key = ["id"]', 'key = ["uuid"]')})
         with self.assertRaisesRegex(migrate.MigrationError, "cursor column 'uuid'"):
@@ -469,9 +483,9 @@ class Walks(unittest.TestCase):
         self.watermarked, self.plain = steps
         self.overlap = datetime.timedelta(minutes=10)
 
-    def plan(self, step, checkpoint, since=None, since_last=False, restart=False):
+    def plan(self, step, checkpoint, since=None, since_last=False, restart=False, floor=None):
         return migrate.plan_walk(step, checkpoint, since=since, since_last=since_last, overlap=self.overlap,
-                                 restart=restart)
+                                 restart=restart, floor=floor)
 
     def test_when_a_walk_was_interrupted_it_should_resume_its_cursor(self):
         cp = migrate.Checkpoint(cursor=['2026-01-01 00:00:00+00', '7'], walk_started_at='2026-02-01T00:00:00Z',
@@ -528,6 +542,25 @@ class Walks(unittest.TestCase):
                                 last_completed_walk_started_at='2026-02-01T00:00:00Z')
         walk = self.plan(self.watermarked, cp)
         self.assertEqual((walk.since, walk.cursor, walk.fresh), (None, None, True))
+
+    def test_when_the_source_shares_its_window_it_should_reread_from_the_earliest_step_start(self):
+        cp = migrate.Checkpoint(cursor=['2026-02-01 00:30:00+00', '1'], walk_started_at='2026-02-01T00:20:00Z',
+                                completed_at='2026-02-01T01:00:00Z',
+                                last_completed_walk_started_at='2026-02-01T00:20:00Z')
+        self.assertEqual(self.plan(self.watermarked, cp).since, '2026-02-01T00:10:00Z')
+        self.assertEqual(self.plan(self.watermarked, cp, floor='2026-02-01T00:00:00Z').since, '2026-01-31T23:50:00Z')
+        self.assertEqual(self.plan(self.watermarked, cp, floor='2026-02-01T00:40:00Z').since, '2026-02-01T00:10:00Z')
+
+    def test_when_a_step_gained_a_watermark_its_old_key_cursor_should_catch_up_from_the_last_walk(self):
+        cp = migrate.Checkpoint(cursor=['11111111-1111-4111-8111-111111111111'], walk_started_at='2026-02-01T00:00:00Z',
+                                completed_at='2026-02-01T01:00:00Z',
+                                last_completed_walk_started_at='2026-02-01T00:00:00Z')
+        walk = self.plan(self.watermarked, cp)
+        self.assertEqual((walk.cursor, walk.since, walk.fresh), (None, '2026-01-31T23:50:00Z', True))
+        interrupted = migrate.Checkpoint(cursor=['11111111-1111-4111-8111-111111111111'],
+                                         walk_started_at='2026-02-01T00:00:00Z')
+        with self.assertRaisesRegex(migrate.MigrationError, 'does not match.*--restart'):
+            migrate.extract_sql(self.watermarked, None, self.plan(self.watermarked, interrupted).cursor)
 
     def test_when_a_step_has_no_watermark_it_should_rescan_after_completing(self):
         cp = migrate.Checkpoint(cursor=['T9'], walk_started_at='2026-02-01T00:00:00Z', completed_at='2026-02-01T00:01:00Z')

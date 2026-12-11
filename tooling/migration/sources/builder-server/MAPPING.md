@@ -67,8 +67,8 @@ Pinned at `98897af692f26063a088aebb2ea5bb3f683168a2` (migrations through
   collections. Empty `price`/`beneficiary`/`rarity` become
   NULL; addresses are lowercased. An item whose collection is missing
   upstream, or not on the node yet, becomes a loose draft (`collection_id`
-  NULL); a later run attaches it once the node holds the collection (see
-  "Re-runs").
+  NULL); a later run that reads the item attaches it once the node holds the
+  collection (see "Re-runs").
 - Timestamps: upstream `timestamp without time zone`, read as UTC.
 - URNs follow the node's rules. A third-party collection's URN is taken
   when another third-party collection holds exactly that URN. A third-party
@@ -88,7 +88,8 @@ exactly what the import left there. Run it while the node keeps creator
 writes closed (`CREATE_WRITES_ENABLED=false`): every builder write answers
 503 then, and no builder job, operator console route or validator route
 writes either. Repeat it as often as you need while writes stay closed, for
-rehearsals and a final sync: each run refreshes the node from upstream. Then
+rehearsals and a final sync: each run refreshes the node with what upstream
+changed since the last one (see "Re-runs"). Then
 open writes. From that point upstream is frozen for the node: the import
 refuses to run, and edits made upstream later are not carried over, unless
 it runs with `--keep-node-rows` (see "Keeping the node's rows").
@@ -203,8 +204,8 @@ step, comes back on the next run that reads it, its items with it (see
 wrote and the node then changed: both are its own.
 
 A node that keeps its own rows cannot start over (see "Start over"). Its full
-pass is a run with `--keep-node-rows`, which carries neither upstream
-deletions nor URN swaps.
+pass is `run builder-server --keep-node-rows --restart`, which carries neither
+upstream deletions nor URN swaps.
 
 ## Virtual third parties
 
@@ -333,7 +334,8 @@ first ids. In the production data these are 11 drafts naming made-up hashes
 and 2 whose only file is the empty file under its CIDv0 name, which upstream
 never stored; none is published.
 Once the file is copied, `blobs builder-server --retry-missing` records it and
-the next run takes the item.
+the next `run builder-server --restart` takes the item (a catch-up run reads it
+only once upstream changes it; see "Re-runs").
 
 ## Not migrated
 
@@ -350,7 +352,55 @@ the next run takes the item.
 
 ## Re-runs
 
-Every run re-scans upstream, with no watermark.
+`collection`, `item`, `item_content`, `virtual_third_party` and
+`collection_event` walk by a watermark; `collection_curation`,
+`item_curation` and `slot_usage_cheque` read their whole set on every run.
+
+| Step | Watermark |
+| --- | --- |
+| `collection` | `updated_at` |
+| `item` | `changed_at`: the latest of the item's `created_at` and `updated_at`, its collection's `updated_at` and its newest item curation's `created_at` and `updated_at`, the rows its URN, `is_published` and `content_hash` derive from |
+| `item_content` | `changed_at`, as `item`'s, so it reads an item whenever `item` does (its draft entries follow the newest curation) |
+| `virtual_third_party` | `updated_at` |
+| `collection_event` | `created_at` |
+
+Every one of those upstream columns is `NOT NULL`, so no watermark is null
+(the engine stops a batch on a null one rather than skip the row).
+
+After a step's first complete walk, a plain run catches up, as `--since
+last` does: it reads the rows stamped since the last run, minus `--overlap`.
+`--restart` walks every row again. The source shares its window
+(`shared_window`): every step re-reads from the earliest last walk start of
+the five, so a row stamped while a run was going reaches every step on the
+next run, also when `item` read it and `item_content` didn't. Make the final
+sync a full pass: a start-over followed by a run (see "Start over"), or, on a
+node that keeps its own rows, `run builder-server --keep-node-rows --restart`.
+
+A catch-up run reads only what upstream stamped, so it misses (at the pinned
+revision):
+
+- Writes that keep `updated_at`: approving a collection's curation sets the
+  `video` of its smart wearables from their `video.mp4` entry and saves each
+  item with the `updated_at` it had (`ItemService.updateDCLItemsContent`); a
+  schema migration or SQL by hand.
+- `collections.is_published`, from which a published standard collection's
+  URN and its items' URNs and `is_published` derive: no code path at the
+  pinned revision writes it, so a value set otherwise changes unseen.
+- Deletions, as on any run: a collection (with its items), an item, a
+  virtual third party, and an item's newest curation (a third-party
+  publication that fails deletes the curations it created), after which the
+  item derives its content hash from an older curation whose timestamps
+  don't move.
+- Rows left out for a reason on the node, which a later run would take: an
+  item naming a file `--retry-missing` copied since, an item whose collection
+  wasn't on the node, a row whose URN the node held and has since freed. A
+  catch-up retries them only once upstream changes them; `--restart` retries
+  them all.
+
+Everything else a save, a lock, a forum post, an ownership sync, a
+publication or a curation changes bumps the row's or the item curation's
+`updated_at`, which the watermarks include.
+
 `dcl_migration.builder_imported (step, id, fingerprint)` records each row the
 import wrote to the tables the check reads (see "Before the first run"),
 with an md5 of the node row as the import left it: collections, items,
@@ -366,7 +416,7 @@ upstream's values, and the next run refuses the node. `item_content` upserts
 names and upload records by key, so it relies on the check at the start of
 its step.
 
-On a later run, still with creator writes closed:
+On a later run, still with creator writes closed, for each row it reads:
 
 - An upstream row the node doesn't hold is inserted, as on the first run.
 - A row the node holds takes upstream's current values when they differ,
@@ -376,7 +426,8 @@ On a later run, still with creator writes closed:
   item whose upstream row moved before `item_content` ran reaches upstream's
   `updated_at`, so `item_content` then writes its contents, and an item
   imported loose because its collection wasn't on the node yet joins the
-  collection.
+  collection once a run reads it: a catch-up does when the collection's
+  `updated_at` moved since (its watermark includes it), `--restart` always.
 
 Each step takes the node's locks (collections, then items, by id, and the
 URN locks of a save) before it decides, so it waits for any transaction
@@ -388,7 +439,7 @@ two third-party collections hold one URN.
 
 A run stopped and resumed inside `item_content` resumes its walk after the
 last item it finished, so an item that `item` inserted on the resumed run
-with an id before that point gets its contents on the next run: run the
+and that sorts before that point gets its contents on the next run: run the
 import once more after a resumed run.
 
 Each fingerprint (`fingerprint.sql`) lists every column of its table, so a
@@ -416,7 +467,8 @@ because another row holds its URN:
   The new collection's items are imported loose.
 
 Make the final sync a start-over followed by a run, so the node equals
-upstream whatever changed between rehearsals; start over earlier too
+upstream whatever changed between rehearsals (the start-over deletes the
+checkpoints, so that run walks every row, as `--restart` would); start over earlier too
 whenever a run leaves rows out with no duplicate upstream. Start over only
 while creator writes have stayed closed since the first run, and don't run
 the node's storage GC until the run that follows has finished: the copied
