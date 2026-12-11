@@ -414,6 +414,25 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         self.assertEqual(len(issues), 1)
         self.assertIn('.cta:hover:not([data-disabled], [data-loading]) sets background', issues[0])
 
+    def test_shared_control_paint_keeps_descendant_combinators_and_quoted_values_significant(self):
+        source = self.path / 'Home.tsx'
+        css = self.path / 'Home.module.css'
+        source.write_text("import { Button } from '@dcl/one-ui'\n"
+                          "import local from './Home.module.css'\n"
+                          "const home = <Button className={local.cta} />\n")
+        css.write_text('.cta { width: 240px }\n.cta [data-active] { color: red }\n'
+                       '.cta[data-state="spaced  name"] { color: red }\n')
+        self.git('add', '.')
+        self.commit('descendant paint')
+        css.write_text(css.read_text() + '.cta [data-other] { background: red }\n')
+        self.assertEqual(ui_standards.check('HEAD'), [])
+        css.write_text('.cta { width: 240px }\n.cta[data-active] { color: red }\n'
+                       '.cta[data-state="spaced name"] { color: red }\n')
+        issues = ui_standards.check('HEAD')
+        self.assertEqual(len(issues), 2, issues)
+        self.assertIn('.cta[data-active] sets color', issues[0])
+        self.assertIn('.cta[data-state="spaced name"] sets color', issues[1])
+
     def test_library_app_relative_control_import_and_component_owned_variants(self):
         css = '.action:hover { background-color: pink }'
         shared = self.root / 'library/ui/components/JumpInCTA'

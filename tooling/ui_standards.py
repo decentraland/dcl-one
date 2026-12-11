@@ -382,6 +382,25 @@ def shared_control_classes(path, source):
     return bindings
 
 
+def normalize_selector(selector):
+    """Drop only syntactic whitespace: a descendant combinator and the text of quoted values stay significant."""
+    out = []
+    depth = 0
+    for piece in re.findall(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^"\']+', selector):
+        if piece[0] in '"\'':
+            out.append(piece)
+            continue
+        text = re.sub(r'\s*([(),>+~])\s*', r'\1', re.sub(r'\s+', ' ', piece))
+        chars = []
+        for char in text:
+            if char == ' ' and depth:
+                continue
+            depth += (char == '[') - (char == ']')
+            chars.append(char)
+        out.append(''.join(chars).replace(',', ', '))
+    return ''.join(out).strip()
+
+
 def control_paint(css, name):
     """Direct selectors and nested & states. Only declarations applying to the control itself count."""
     # Keep strings intact so braces, commas or semicolons in generated content don't start a rule.
@@ -411,7 +430,7 @@ def control_paint(css, name):
             for selector in stack[-1]:
                 # Normalized so that rewrapping a selector, or reformatting or retokening the value of paint
                 # that is already there, is not reported as new paint.
-                selector = re.sub(r'\s*([(),\[\]])\s*', r'\1', ' '.join(selector.split())).replace(',', ', ')
+                selector = normalize_selector(selector)
                 match = CONTROL_SELECTOR.fullmatch(selector)
                 if match and match['name'] == name and (PAINT.fullmatch(prop) or
                                                         (match['pseudo'] and prop == 'content')):
