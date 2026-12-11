@@ -113,3 +113,13 @@
     row-gap: var(--dcl-space-8);
   }
 }
+
+.portraitViewer {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
+.portraitViewer[data-ready] {
+  visibility: visible;
+}

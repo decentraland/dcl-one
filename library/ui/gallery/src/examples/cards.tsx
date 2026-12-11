@@ -121,6 +121,7 @@ function EventExample({
       live={live}
       players={live ? 128 : undefined}
       playersLabel={live ? '128 online' : undefined}
+      attendees={live ? { label: 'Event attendees', people: attendees } : undefined}
       actions={
         <>
           {live ? (
@@ -162,6 +163,12 @@ function EventExample({
 }
 
 const eventWidth = { width: 340, maxWidth: '100%' }
+
+const attendees = Object.entries(people).map(([id, person]) => ({
+  id,
+  name: person.name,
+  avatarUrl: person.picture
+}))
 
 function PlaceCardPreview({
   product,
@@ -372,7 +379,7 @@ export const cardEntries: GalleryEntry[] = [
     name: 'EventCard',
     group: 'Cards',
     summary:
-      'An event in a list (small) or a day column (day), with its host and actions. The cover uses the internal CardImage.',
+      'An event in a list (small), a day column (day) or a recurring event’s artwork alone (web), with its host, attendees and actions. The cover uses the internal CardImage.',
     components: ['EventCard', 'EventCardHost', 'EventCardAction', 'EventCardActionLink'],
     examples: [
       {
@@ -444,6 +451,20 @@ export const cardEntries: GalleryEntry[] = [
                 time={{ label: '20:00' }}
               />
             </div>
+          </div>
+        )
+      },
+      {
+        id: 'web',
+        title: "Web: a recurring event's artwork, Cerise ring on hover",
+        render: () => (
+          <div style={{ width: 750, maxWidth: '100%' }}>
+            <EventCard
+              variant="web"
+              title="Art gallery opening"
+              href="?component=EventCard#web"
+              image={covers.gallery}
+            />
           </div>
         )
       },
@@ -657,6 +678,7 @@ export const cardEntries: GalleryEntry[] = [
         render: () => (
           <div className={layout.cards}>
             <PlaceCard loading loadingLabel="Loading place" />
+            <PlaceCard loading="with-actions" loadingLabel="Loading place with actions" />
             <PlaceCard title="Details only" href="#place" image={covers.plaza} coords="10,10" />
             <PlaceCard title="No cover" coords="1,1" />
           </div>
@@ -721,6 +743,24 @@ export const cardEntries: GalleryEntry[] = [
               name="Not for sale"
               placeholder={<BackpackUpperBody size={48} aria-hidden="true" />}
               price={<ShopCardPrice kind="none" label="Not for sale" />}
+              href="#item"
+            />
+          </div>
+        )
+      },
+      {
+        id: 'note',
+        title: "A suggestion's note",
+        note: 'The reason a suggestion was made, one line under the creator: on a hovering desktop it shows with the actions, and the card grows by its height.',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              name="Suggested gloves"
+              image={covers.wearable}
+              rarity="rare"
+              creator={people.ada}
+              price={<ShopCardPrice kind="credits" amount="120" />}
+              note="Because you own items from this creator"
               href="#item"
             />
           </div>

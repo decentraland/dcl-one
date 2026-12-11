@@ -60,6 +60,11 @@ export type ShopCardProps = {
   subtitle?: ReactNode
   /** Additional stock detail below the main rows. */
   footer?: ReactNode
+  /**
+   * Why the card is shown (a suggestion's reason), one line under the creator. Where the card can be hovered it
+   * shows with the actions, on hover or keyboard focus, and the card grows by its line; elsewhere it always shows.
+   */
+  note?: ReactNode
   /** Compact action rendered alongside the price in narrow catalogue grids. */
   compactAction?: ReactNode
   image?: string
@@ -153,6 +158,7 @@ export function ShopCard({
   favorite,
   subtitle,
   footer,
+  note,
   compactAction,
   image,
   placeholder,
@@ -241,6 +247,7 @@ export function ShopCard({
       data-rarity={tint}
       data-flap={flapSize === 'large' ? 'large' : undefined}
       data-compact={compactAction != null || undefined}
+      data-note={note != null || undefined}
     >
       {hit}
       {favorite != null && <span className={styles.favoriteSlot}>{favorite}</span>}
@@ -308,6 +315,11 @@ export function ShopCard({
             >
               {creator.name}
             </span>
+          </span>
+        )}
+        {note != null && (
+          <span className={styles.note} data-testid="card-note">
+            {note}
           </span>
         )}
         <span

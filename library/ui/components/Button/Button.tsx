@@ -187,7 +187,8 @@ type HudLook = {
 
 /**
  * Not in Figma: the Explorer HUD's icon control (close, back, a menu's toggle, a count). `square`,
- * `circle` and `pill` are a 30px box (`sm` 26px, `lg` 32px; a pill grows to its content) with a
+ * `circle` and `pill` are a 30px box (`xs` 20px, with a square's corners at their smallest, `sm` 26px, `lg` 32px;
+ * a pill grows to its content) with a
  * `ghost` fill unless `variant` says otherwise. As a button it sets `aria-pressed` from `active`;
  * pass `aria-pressed={undefined}` for a control that is not a toggle. As a link it sets none.
  */
@@ -195,7 +196,7 @@ type HudControlLook = {
   appearance: 'hud'
   control: 'square' | 'circle' | 'pill'
   variant?: ButtonHudControlVariant
-  size?: 'sm' | 'md' | 'lg'
+  size?: 'xs' | 'sm' | 'md' | 'lg'
   /** The selected or pressed look. */
   active?: boolean
   radius?: never
