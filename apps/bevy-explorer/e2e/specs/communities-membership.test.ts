@@ -2,8 +2,10 @@
 // community from the Communities page (library/ui/apps/hud/features/communities). A card is a button
 // named by its whole text, ending `(Public|Private) · <n> Members (Join|View|Request to Join|Cancel
 // join request|…)` (see specs/communities.test.ts); its detail is a popup with the community's name
-// as a heading, Join (`Joined` once a member), `Request to Join` (`Cancel join request` once sent)
-// for a private one, `Open chat` for a member, the `More` menu (Copy link, Leave community) and the
+// as a heading, Join (`Joined, Leave` once a member: it asks, then YES leaves and the detail stays),
+// `Request to Join` (`Cancel join request` once sent) for a private one, `Open chat` for a member,
+// the `More` menu (the Notifications switch for a member, Copy Link, Leave Community for a
+// moderator, Delete Community for the owner) and the
 // `Community sections` tabs (ANNOUNCEMENTS, MEMBERS, PLACES, PHOTOS). A member row is `View <name>'s
 // profile` with `More options for <name>`, which opens the member's profile card (`Profile` dialog:
 // View Profile, Chat, Call, Block, Report). `+ CREATE A COMMUNITY` opens the `Create a Community`
@@ -59,10 +61,10 @@ const DISCARD: Selector = { name: 'Discard', role: 'button' }
 const DETAIL: Selector = { name: 'Community sections', role: 'tablist' }
 const MEMBERS_TAB: Selector = { name: 'MEMBERS', role: 'tab' }
 const OPEN_CHAT: Selector = { name: 'Open chat', role: 'button' }
-/** The member's disabled Joined button: an aria-hidden check icon and `Joined` (CommunityModal.tsx). */
-const JOINED: Selector = { name: 'Joined', role: 'button' }
-const MORE: Selector = { name: 'More', role: 'button' }
-const LEAVE: Selector = { name: 'Leave community', role: 'button' }
+/** The member's Joined button, which leaves once its question is answered (CommunityModal.tsx). */
+const JOINED: Selector = { name: 'Joined, Leave', role: 'button' }
+/** The leave question's confirm (`Are you sure you want to leave '<name>'?`: NO, YES). */
+const LEAVE_YES: Selector = { name: 'YES', role: 'button' }
 const PROFILE_CARD: Selector = { name: 'Profile', role: 'dialog' }
 const PASSPORT: Selector = { name: 'Passport sections', role: 'tablist' }
 const CONVERSATIONS: Selector = { name: 'Conversations', role: 'navigation' }
@@ -118,7 +120,7 @@ async function cardMatching(explorer: Explorer, pattern: RegExp): Promise<string
   return cards.find((name) => /\btest\b/i.test(name)) ?? cards[0]
 }
 
-/** Leave a community through its detail's More menu, from a fresh Communities page. */
+/** Leave a community through its detail's Joined button, from a fresh Communities page. */
 async function leave(explorer: Explorer, key: string): Promise<void> {
   await closeToRest(explorer)
   await openFromRail(explorer, 'communities')
@@ -133,12 +135,14 @@ async function leave(explorer: Explorer, key: string): Promise<void> {
     return
   }
   await openCard(explorer, withoutInitial(card))
-  await explorer.hud.click(MORE)
-  await explorer.hud.click(LEAVE)
+  await explorer.hud.click(JOINED)
+  await explorer.hud.click(LEAVE_YES)
   await until(() => buttons(explorer), (names) => !names.some((name) => MEMBER_CARD.test(name) && keyOf(name) === key), {
     timeoutMs: CONTROL_TIMEOUT_MS,
     what: `"${key}" to stop being a member's card`
   })
+  // the detail stays open after leaving
+  await closeDetail(explorer)
   await closePage(explorer, 'communities')
 }
 
