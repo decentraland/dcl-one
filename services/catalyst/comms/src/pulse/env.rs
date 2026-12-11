@@ -70,6 +70,14 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
         "required HTTPS moderator GET /bans endpoint (loopback HTTP permitted)",
     ),
     (
+        "PULSE_AVATAR_ADMISSION_URL",
+        "optional HTTPS Gatekeeper avatar admission endpoint; uses COMMS_MODERATOR_TOKEN (loopback HTTP permitted)",
+    ),
+    (
+        "REALM_NAME",
+        "additional public Genesis realm when avatar admission is enabled; use the same value as Gatekeeper",
+    ),
+    (
         "PULSE_BANS_POLL_INTERVAL_SECONDS",
         "positive ban poll interval (default 30)",
     ),
@@ -268,10 +276,11 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
 ];
 
 /// The URLs `NODE_POSTURE` holds to loopback and this node's own host.
-const POSTURE_CHECKED: [&str; 5] = [
+const POSTURE_CHECKED: [&str; 6] = [
     "PUBLIC_URL",
     "PULSE_ROOM_AUTHORITY_URL",
     "PULSE_BANS_URL",
+    "PULSE_AVATAR_ADMISSION_URL",
     "PULSE_NATS_URL",
     "NATS_URL",
 ];
@@ -364,6 +373,17 @@ pub async fn run_from_env_with_generation_until(
         &options.simulation_steps_ms,
         options.resync_with_delta,
     );
+    if let Some(url) = env_value(
+        "PULSE_AVATAR_ADMISSION_URL",
+        std::env::var("PULSE_AVATAR_ADMISSION_URL"),
+    )? {
+        let token = std::env::var("COMMS_MODERATOR_TOKEN")
+            .map_err(|_| anyhow::anyhow!("avatar admission requires COMMS_MODERATOR_TOKEN"))?;
+        let genesis = env_value("REALM_NAME", std::env::var("REALM_NAME"))?;
+        server = server.with_avatar_authority(Arc::new(super::server::HttpAvatarAuthority::new(
+            &url, &token, genesis,
+        )?));
+    }
     server.max_admitted_connections = options.max_peers;
     let tick_ms = u64::from(server.simulation.base_tick_ms);
     server.ban_snapshots = Some(ban_poller.spawn());
