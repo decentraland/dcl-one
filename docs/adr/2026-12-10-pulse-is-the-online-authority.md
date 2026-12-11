@@ -48,8 +48,8 @@ and a wallet is one member however many sessions it holds; Pulse already evicts 
 older session, also between a scene listener and a player session of one wallet.
 Scene listeners and the authoritative host do hold native sessions and can state a
 realm; they are excluded by their markers (`PeerState.scene_listener` and the
-authoritative-server address). Cast streamers and watchers, voice-only participants and bots never
-connect to Pulse, so no filter is needed for them. Where a member is means the
+authoritative-server address). Cast streamers and watchers, voice-only participants
+and bots never connect to Pulse, so no filter is needed for them. Where a member is means the
 realm that admission resolved for its session and the parcel of its last accepted
 position.
 
@@ -154,10 +154,10 @@ depends on who owns the shape:
 | Surface | Answer |
 |---|---|
 | Places `/v1` (`connected_addresses`, `user_count`) | `connected_addresses: null`, `user_count: null` |
-| Explore parity `/api/places`, `/api/events`, `POST /api/events/search`, `/api/destinations` | the integer `user_count` stays and reads 0. `/api/events`, `POST /api/events/search` and `/api/destinations` also send `connected_addresses: null` when asked for it (`with_connected_users=true`; without it the field is omitted), and for events that is a change, since an unknown room answers `[]` today; `/api/places` never sends `connected_addresses`. Every Explore answer that reads the population carries the response header `X-Population-State: fresh`, `stale` or `unavailable`, exposed through CORS (the fixed exposed-header list and the test that pins it change with it, and the header reaches allowlisted origins only), and that header is what marks the count unknown on a pinned route. `most_active` orders on the same numbers, so an unknown count counts as 0 and the order still works |
+| Explore parity `/api/places`, `/api/events`, `POST /api/events/search`, `/api/destinations` | the integer `user_count` stays and reads 0. `/api/events`, `POST /api/events/search` and `/api/destinations` also send `connected_addresses: null` when asked for it (`with_connected_users=true`; without it the field is omitted), and for events that is a change, since an unknown room answers `[]` today; `/api/places` never sends `connected_addresses`. Every Explore answer that reads the population carries the response header `X-Population-State: fresh`, `stale` or `unavailable`, exposed through CORS (the fixed exposed-header list and the test that pins it change with it, and the header reaches allowlisted origins only, except the public events routes, `GET /api/events`, `GET /api/events/{id}` and `POST /api/events/search`, which answer `Access-Control-Allow-Origin: *` and so reach every origin), and that header is what marks the count unknown on a pinned route. `most_active` orders on the same numbers, so an unknown count counts as 0 and the order still works |
 | Explore parity `/api/map` | `MapEntry.user_count` is an integer with no `connected_addresses`; it reads 0 and `X-Population-State: unavailable` marks it unknown, which closes the gap this shape would otherwise have |
 | Events `connected_addresses` (parity) | `null`. The field is an array in the OpenAPI contract and in the generated Sites schema, which drops a row that fails it, so the contract, the regenerated schema and the HUD type become nullable together, before any surface answers `null` there. Unity's place card reads `connected_addresses?.Length ?? user_count`, so on that route unknown still renders as 0 online |
-| Every legacy comms statistics route under every prefix the stats router mounts (`/`, `/comms`, `/stats`): `/comms/peers`, `/peers` and `/peers/{id}`, `/islands`, `/islands/{id}`, `/hot-scenes`, `/parcels`, `/core-status` (pinned) | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires: these shapes carry no field that can say unknown. The external realm provider probes `/core-status` over HTTP, so a main realm it watches reads unhealthy at 30 s. A signed-fetch verifier that checks `/comms/peers` rejects every Genesis player for as long as the route answers 503, and the in-repo map and friend-location readers throw on a non-OK answer. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
+| Every legacy comms statistics route (pinned): `parcels`, `peers`, `peers/{id}`, `islands` and `islands/{id}`, served under `/` and `/comms`, and under `/stats` only with `shared_root`; `/hot-scenes` and `/core-status`, root only | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires: these shapes carry no field that can say unknown. The external realm provider probes `/core-status` over HTTP, so a main realm it watches reads unhealthy at 30 s. A signed-fetch verifier that checks `/comms/peers` rejects every Genesis player for as long as the route answers 503, and the in-repo map and friend-location readers throw on a non-OK answer. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
 | `/about`, `/realms`, `/main/about`, `bff.userCount` (pinned) | `usersCount` stays an integer (0 while unknown). `comms.healthy` stays true until the view's last update is older than 90 s and is false after that. `acceptingUsers` follows `healthy`, and the capacity gate does not refuse while the count is unknown |
 | `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (pinned shape, no health field) |
 | `/live-data`, `/wallet/{w}/connected-world` | HTTP 503 with `Retry-After`; their upstream shapes carry no unknown |
@@ -185,8 +185,10 @@ byte, except what this ADR lists: the `Unavailable` answers in the table above (
 Genesis-only rosters below. What changes is what the numbers mean: the legacy
 statistics routes list native Pulse members instead of heartbeat peers. Every peer
 and island route, under every prefix the stats router mounts (`/`, `/comms`,
-`/stats`), lists Genesis members only, the same set, so no World player's wallet or
-position is in a public roster, while World totals still count them. Ids are
+`/stats`), lists Genesis members only, the same set, and so do `/parcels` and
+`/hot-scenes`: all four legacy statistics answers (`peers`, `islands`, `parcels`,
+`hot-scenes`) read Genesis members only. No World player's wallet or position is in
+a public roster, while World totals still count them. Ids are
 lower-cased (the 2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed
 order (it keeps insertion order), with positions up to five seconds old, and a
 place's count is the number of distinct wallets on its parcels now.
@@ -249,7 +251,7 @@ for this series only: new fields and the new change type land first; readers mov
 one pull request at a time; an old field, change type or subject keeps its old
 meaning until it is deleted, and is deleted in the same change as its last reader;
 and no answer reads two sources. Client-facing contracts stay compatible
-throughout, except the `Unavailable` answers listed above.
+throughout, except what "Public shapes stay" lists.
 
 - **Exit condition.** The exception ends with the pull request that deletes
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
