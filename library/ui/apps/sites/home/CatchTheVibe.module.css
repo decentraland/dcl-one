@@ -100,12 +100,10 @@
   opacity: 0;
 }
 
-.card:hover .video,
 .card[data-playing='true'] .video {
   opacity: 1;
 }
 
-.card:hover .image,
 .card[data-playing='true'] .image {
   opacity: 0;
 }
@@ -156,6 +154,23 @@
     flex: 1;
     min-width: 0;
     background-color: var(--dcl-transparencies-black-40);
+  }
+
+  .media:has(.playChip:focus-visible)::after {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border-radius: inherit;
+    outline: 2px solid var(--dcl-neutrals-snow);
+    outline-offset: -3px;
+    content: '';
+    pointer-events: none;
+  }
+
+  .muteChip {
+    position: absolute;
+    right: 0;
+    bottom: 0;
   }
 }
 

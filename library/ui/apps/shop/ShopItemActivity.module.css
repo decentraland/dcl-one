@@ -238,6 +238,14 @@
   display: contents;
 }
 
+/* A row's placeholder while its tab's reads haven't answered: one bar across the row, at the row's height. */
+.placeholder {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: var(--dcl-space-16);
+  border-radius: var(--dcl-radius-sm);
+}
+
 .summary {
   margin: 0;
   font-size: var(--dcl-font-size-body-sm);

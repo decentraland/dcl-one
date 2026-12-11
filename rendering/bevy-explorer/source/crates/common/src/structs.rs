@@ -2982,7 +2982,39 @@ pub enum Rolloff {
     /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
     /// smooth fade to silence at 50 m.
     InverseDistance,
+    /// A nearby player's voice: full volume within 3 m, half at 8 m, 3% at 14 m, silent from
+    /// 16 m, along a cubic curve through those points (see [`NEARBY_VOICE_CURVE`]).
+    NearbyVoice,
 }
+
+/// One point of [`NEARBY_VOICE_CURVE`]: a distance in metres, the gain there, and the slope (gain
+/// per metre) arriving at it and leaving it.
+struct CurvePoint {
+    distance: f32,
+    gain: f32,
+    slope_in: f32,
+    slope_out: f32,
+}
+
+const fn point(distance: f32, gain: f32, slope_in: f32, slope_out: f32) -> CurvePoint {
+    CurvePoint {
+        distance,
+        gain,
+        slope_in,
+        slope_out,
+    }
+}
+
+/// The gain of a nearby voice by distance. Between two points the gain is the cubic Hermite
+/// curve through their gains, leaving the first at its `slope_out` and arriving at the second at
+/// its `slope_in`; past the last point it stays at the last gain, which is zero.
+const NEARBY_VOICE_CURVE: [CurvePoint; 5] = [
+    point(0.0, 1.0, 0.0, 0.0),
+    point(3.0, 1.0, 0.0, 0.0),
+    point(8.0, 0.5, -0.15, -0.15),
+    point(14.0, 0.03, -0.04, -0.02),
+    point(16.0, 0.0, -0.01, 0.0),
+];
 
 impl Rolloff {
     /// Metres within which [`Rolloff::InverseDistance`] plays at full volume.
@@ -2998,7 +3030,33 @@ impl Rolloff {
             Rolloff::InverseDistance if distance >= Self::MAX_DISTANCE => 0.0,
             Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
             Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
+            Rolloff::NearbyVoice => Self::nearby_voice(distance),
         }
+    }
+
+    fn nearby_voice(distance: f32) -> f32 {
+        let last = &NEARBY_VOICE_CURVE[NEARBY_VOICE_CURVE.len() - 1];
+        // a distance that is not a number is silent, not loud
+        if distance.is_nan() || distance >= last.distance {
+            return last.gain;
+        }
+        let distance = distance.max(0.0);
+        for pair in NEARBY_VOICE_CURVE.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            if distance <= to.distance {
+                let span = to.distance - from.distance;
+                let s = (distance - from.distance) / span;
+                let gain = Self::hermite(
+                    from.gain,
+                    span * from.slope_out,
+                    to.gain,
+                    span * to.slope_in,
+                    s,
+                );
+                return gain.clamp(0.0, 1.0);
+            }
+        }
+        last.gain
     }
 
     /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
@@ -3013,10 +3071,23 @@ impl Rolloff {
         let span = Self::MAX_DISTANCE - Self::FADE_DISTANCE;
         let tangent_scale = span / Self::MAX_DISTANCE;
         let s = (distance - Self::FADE_DISTANCE) / span;
+        Self::hermite(
+            Self::MIN_DISTANCE / Self::FADE_DISTANCE,
+            tangent_scale * START_SLOPE,
+            0.0,
+            tangent_scale * END_SLOPE,
+            s,
+        )
+    }
+
+    /// The cubic Hermite curve at `s`, 0 to 1 along it, from `start` leaving at `start_tangent` to
+    /// `end` arriving at `end_tangent`; the tangents are per unit of `s`.
+    fn hermite(start: f32, start_tangent: f32, end: f32, end_tangent: f32, s: f32) -> f32 {
         let (s2, s3) = (s * s, s * s * s);
-        (2. * s3 - 3. * s2 + 1.) * (Self::MIN_DISTANCE / Self::FADE_DISTANCE)
-            + (s3 - 2. * s2 + s) * tangent_scale * START_SLOPE
-            + (s3 - s2) * tangent_scale * END_SLOPE
+        (2. * s3 - 3. * s2 + 1.) * start
+            + (s3 - 2. * s2 + s) * start_tangent
+            + (-2. * s3 + 3. * s2) * end
+            + (s3 - s2) * end_tangent
     }
 }
 
@@ -3448,6 +3519,15 @@ impl ServerConfiguration {
             .as_ref()
             .is_some_and(|urns| !urns.is_empty())
     }
+
+    /// The parcels of a project being developed (see [`CurrentRealm::is_local`]).
+    pub fn local_parcels(&self) -> impl Iterator<Item = IVec2> + '_ {
+        self.local_scene_parcels
+            .iter()
+            .flatten()
+            .filter_map(|parcel| IVec2Arg::from_str(parcel).ok())
+            .map(|IVec2Arg(parcel)| parcel)
+    }
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -3604,9 +3684,6 @@ pub struct WorldPasswordPrompt {
     pub world: String,
     /// Why the previous answer was refused; `None` on the first ask
     pub error: Option<String>,
-    /// For a world entered from a link at startup, held until entered: the player has nowhere to
-    /// go back to, so the HUD offers other destinations rather than Cancel.
-    pub link: bool,
     pub answer: tokio::sync::oneshot::Sender<Option<String>>,
 }
 
@@ -3614,20 +3691,6 @@ pub struct WorldPasswordPrompt {
 /// it a password-protected world can't be entered.
 #[derive(Resource, Clone)]
 pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPasswordPrompt>);
-
-/// The latest realm change into a world was refused (see `ipfs::world_access`), for the HUD to
-/// offer somewhere else to go when the player has nowhere to stay: a link's world. A change that a
-/// later one superseded is not reported.
-#[derive(Event, Clone, Debug, PartialEq, Eq)]
-pub struct WorldEntryRefused {
-    pub world: String,
-    pub reason: String,
-    /// Refused by the world's allow-list, rather than a failed check or a password given up.
-    pub invite_only: bool,
-    /// For a world entered from a link at startup, held until entered: the player has nowhere to
-    /// go back to, so the HUD offers other destinations rather than Cancel.
-    pub link: bool,
-}
 
 #[cfg(test)]
 mod tests {
@@ -3657,6 +3720,38 @@ mod tests {
                 (gain - expected).abs() < 1e-5,
                 "{distance} m: {gain}, expected {expected}"
             );
+        }
+    }
+
+    /// A nearby voice holds full volume to 3 m, is half at 8 m, 3% at 14 m and silent from 16 m,
+    /// falling smoothly between those points and never rising with distance.
+    #[test]
+    fn a_nearby_voice_fades_to_silence_at_16_m() {
+        for (distance, expected) in [
+            (0.0, 1.0),
+            (3.0, 1.0),
+            (8.0, 0.5),
+            (14.0, 0.03),
+            (16.0, 0.0),
+            (30.0, 0.0),
+            (f32::INFINITY, 0.0),
+            (f32::NAN, 0.0),
+            (-1.0, 1.0),
+        ] {
+            let gain = Rolloff::NearbyVoice.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: {gain}, expected {expected}"
+            );
+        }
+        let mut previous = 1.0;
+        for step in 0..=1700 {
+            let gain = Rolloff::NearbyVoice.gain(step as f32 * 0.01);
+            assert!(
+                (0.0..=1.0).contains(&gain) && gain <= previous + 1e-6,
+                "step {step}: {gain}"
+            );
+            previous = gain;
         }
     }
 

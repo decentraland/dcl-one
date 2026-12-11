@@ -4,21 +4,13 @@
 import { ModalShell, openPopup } from '../../design'
 import { Button } from '@dcl/one-ui'
 
-export function openTravelError(
-  message: string,
-  onAction: () => void,
-  { recoverWorldLink = false }: { recoverWorldLink?: boolean } = {}
-): () => void {
+export function openTravelError(message: string, onClose: () => void): () => void {
   return openPopup(
     (close) => (
-      <ModalShell title="Can't travel there" width={400} closeButton={false} ariaLabel="Can't travel there" actionsAlign="center" actions={
-        <Button appearance="hud" onClick={recoverWorldLink ? onAction : close}>
-          {recoverWorldLink ? 'Jump to Genesis Plaza' : 'OK'}
-        </Button>
-      }>
+      <ModalShell title="Can't travel there" width={400} closeButton={false} ariaLabel="Can't travel there" actionsAlign="center" actions={<Button appearance="hud" onClick={close}>OK</Button>}>
         <p>{message}</p>
       </ModalShell>
     ),
-    recoverWorldLink ? { backdropClickCloses: false, confirmClose: () => false } : { onClose: onAction }
+    { onClose }
   )
 }

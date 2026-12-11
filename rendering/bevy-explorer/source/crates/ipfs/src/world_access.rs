@@ -260,7 +260,6 @@ pub(super) async fn check_world_access(
     known_secret: Option<String>,
     client: &reqwest::Client,
     prompter: Option<&WorldPasswordPrompter>,
-    link: bool,
     superseded: &mut Superseded,
 ) -> Result<Option<String>, RealmChangeError> {
     match world_entry(world, wallet, client)
@@ -268,7 +267,7 @@ pub(super) async fn check_world_access(
         .map_err(RealmChangeError::Load)?
     {
         WorldEntry::Open | WorldEntry::Listed => Ok(None),
-        WorldEntry::NotListed => Err(RealmChangeError::NotInvited(
+        WorldEntry::NotListed => Err(RealmChangeError::Refused(
             "you are not on this world's access list".to_owned(),
         )),
         WorldEntry::Password => {
@@ -291,7 +290,6 @@ pub(super) async fn check_world_access(
                 let prompt = WorldPasswordPrompt {
                     world: world.to_owned(),
                     error: error.take(),
-                    link,
                     answer,
                 };
                 let password = match prompter.0.send(prompt) {
@@ -394,7 +392,7 @@ async fn validate_password(
         return Ok(());
     }
     if status == reqwest::StatusCode::FORBIDDEN {
-        return Err("Incorrect password. Please try again.".to_owned());
+        return Err("Incorrect password".to_owned());
     }
     let body = response.text().await.unwrap_or_default();
     Err(serde_json::from_str::<ErrorBody>(&body)

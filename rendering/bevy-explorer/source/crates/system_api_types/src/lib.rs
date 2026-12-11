@@ -686,6 +686,8 @@ pub struct TextureOptimizationStatus {
     pub replay: bool,
 }
 
+/// A remote player the HUD must treat differently. `moderated` is set while moderation hides the
+/// player (blocked either way, or banned from the scene room); such a player is left out of Nearby.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
@@ -695,6 +697,7 @@ pub struct AvatarModifierState {
     pub hide_avatar: bool,
     pub hide_profile: bool,
     pub pulse_absent: bool,
+    pub moderated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -929,9 +932,6 @@ pub struct WorldPasswordRequest {
     /// Why the previous answer was refused (a wrong password, too many attempts), to show with
     /// the prompt; absent on the first ask
     pub error: Option<String>,
-    /// A world entered from a link at startup: there is nowhere to go back to, so other
-    /// destinations are offered rather than Cancel
-    pub link: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -944,25 +944,6 @@ pub enum WorldAccessEvent {
     /// The prompt no longer needs an answer: the realm change it was for is over
     #[serde(rename = "cancelled")]
     Cancelled,
-    /// The latest realm change into a world was refused
-    #[serde(rename = "denied")]
-    Denied(WorldEntryDenial),
-}
-
-/// Why a world was not entered, see `WorldAccessEvent::Denied`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-#[derive(ts_rs::TS)]
-#[ts(export)]
-pub struct WorldEntryDenial {
-    /// The world's name, e.g. `my-world.dcl.eth`
-    pub world: String,
-    /// The refusal, in words for the player
-    pub reason: String,
-    /// Refused by the world's allow-list (an invitation is missing), rather than a failed check
-    pub invite_only: bool,
-    /// A world entered from a link at startup, see `WorldPasswordRequest::link`
-    pub link: bool,
 }
 
 /// Whether the local user may enter a world, by the check a realm change runs before entering.
