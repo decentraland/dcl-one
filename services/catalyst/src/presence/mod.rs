@@ -3,7 +3,9 @@
 //! and per-world membership; `schemas/34_presence.sql`). It samples the
 //! population view, the one in-process answer to who is online and where
 //! (`comms::population`); it counts nothing itself and reads no LiveKit
-//! roster. Distinct from live presence (comms' voice presence, the worlds
+//! roster. Realm and position are what the Pulse client states, so a World's
+//! counts are as trustworthy as Pulse's placement admission, and self-reported
+//! where admission is not configured. Distinct from live presence (comms' voice presence, the worlds
 //! presence map), which follows the transport and is never persisted.
 //!
 //! Where each route reads: every route is
@@ -12,7 +14,8 @@
 //! the population view ([`sources::ModuleSources`]) and the content lookup of
 //! the busiest scenes. A World's `count` and `live_users` are one number: its
 //! members in the view. A pass that finds the view unavailable records
-//! nothing (never a row of zeros) and leaves the next sample on schedule. A
+//! nothing (never a row of zeros), skips the rollup and the retention sweep
+//! too, counts itself in `presence_passes_skipped_total` and leaves the next sample on schedule. A
 //! pass is one transaction ([`collector::store_snapshot`]) and is local authority, so the job runs
 //! only with `DATA_WRITES_ENABLED=true` (`crate::shared::writes::DataWrites`,
 //! the social switch's twin) unless `PRESENCE_COLLECTOR_ENABLED` decides it
@@ -61,7 +64,7 @@ pub const SCHEMA: &str = "presence";
 pub const DEFAULT_SNAPSHOT_INTERVAL_SECS: u64 = 60;
 pub const HISTORY_DEFAULT_LIMIT: i64 = 200;
 pub const HISTORY_MAX_LIMIT: i64 = 5000;
-/// Expired snapshots one pass deletes at most: five minutes of passes at the default
+/// Expired snapshots one pass deletes at most: 288 passes, about 4.8 hours, at the default
 /// interval. Steady state expires about one a pass; a small sweep keeps its one
 /// statement, which cascades into `peer_snapshots`, inside the pool's statement
 /// timeout when retention is first enabled over a large archive.
@@ -107,7 +110,7 @@ impl Settings {
         }
     }
 
-    /// The old knobs, with their old defaults for an unset or zero value.
+    /// The knobs, with their defaults for an unset or zero value.
     pub fn with_knobs(mut self, interval_secs: u64, retention_days: Option<u32>) -> Self {
         self.snapshot_interval = Duration::from_secs(if interval_secs == 0 {
             DEFAULT_SNAPSHOT_INTERVAL_SECS

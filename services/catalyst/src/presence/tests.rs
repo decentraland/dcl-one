@@ -714,6 +714,65 @@ async fn a_pass_while_the_view_is_unavailable_records_nothing() {
     assert_eq!(snapshots_at(&state.pool, at).await, 0);
 }
 
+/// The scheduled job over an unavailable view: every pass reports "nothing
+/// recorded", never an error (which would back the job off for an hour), and
+/// it leaves the archive alone, retention included.
+#[tokio::test]
+async fn the_scheduled_job_skips_maintenance_while_the_view_is_unavailable() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let old = now() - Duration::days(7);
+    let old_id = store_snapshot(&pool, &sample(old)).await.unwrap();
+    let mut settings = Settings::new(true);
+    settings.retention_days = Some(1);
+    settings.snapshot_interval = std::time::Duration::from_millis(50);
+    let sources = FakeSources {
+        unavailable: true,
+        ..Default::default()
+    };
+    let state = Arc::new(PresenceState::new(
+        pool.clone(),
+        settings,
+        Arc::new(sources),
+    ));
+    let jobs = Jobs::new().with_first_pass_now(true);
+    state.spawn_jobs(&jobs);
+    let report = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let report = jobs.report().remove(0);
+            if report.passes >= 2 {
+                return report;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the job runs its passes");
+    assert_eq!(report.last_error, None);
+    assert!(
+        report
+            .progress
+            .as_deref()
+            .is_some_and(|p| p.contains("unavailable; nothing recorded")),
+        "{:?}",
+        report.progress
+    );
+    jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    let kept: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM presence.snapshots WHERE id=$1)")
+            .bind(old_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(kept, "no retention sweep on a pass that recorded nothing");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM presence.snapshots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "no snapshot was recorded");
+}
+
 /// `count` and `live_users` of a World are the one number the view holds, and
 /// the pass records exactly what the observation says.
 #[tokio::test]
@@ -935,6 +994,29 @@ async fn maintenance_failures_reach_the_job_report_while_snapshots_continue() {
     );
     assert_eq!(snapshots_at(&pool, old).await, 0);
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
+}
+
+/// One pass deletes at most `RETENTION_SWEEP_LIMIT` expired snapshots, oldest first.
+#[tokio::test]
+async fn the_retention_sweep_stops_at_the_real_limit() {
+    let Some(ref pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let at = now();
+    for minutes in 0..RETENTION_SWEEP_LIMIT + 2 {
+        let mut data = sample(at - Duration::days(30) - Duration::minutes(minutes));
+        data.peers.clear();
+        store_snapshot(pool, &data).await.unwrap();
+    }
+    let cutoff = (at - Duration::days(7)).naive_utc();
+    for expected in [RETENTION_SWEEP_LIMIT, 2] {
+        assert_eq!(
+            collector::sweep_retention(pool, cutoff, RETENTION_SWEEP_LIMIT)
+                .await
+                .unwrap(),
+            u64::try_from(expected).unwrap()
+        );
+    }
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 ## Player counts
 
-Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population. Both come from the latest presence snapshot, collected every minute by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
+Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population; World counts are as trustworthy as Pulse's placement admission, and self-reported where admission is not configured. Both come from the latest presence snapshot, collected every minute by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
 
 ## Like rates
 

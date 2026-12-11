@@ -422,6 +422,8 @@ async fn collect_and_maintain(
     let Some(data) = data else {
         // Nothing is known: not an error to back off from, and not a row of
         // zeros either. The next pass reads the view again.
+        dcl_metrics::counter!("presence_passes_skipped_total", "reason" => "view_unavailable")
+            .increment(1);
         tracing::warn!("presence: the population view is unavailable; nothing recorded");
         if let Some(report) = report {
             report.progress("the population view is unavailable; nothing recorded");
