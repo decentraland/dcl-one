@@ -39,6 +39,8 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         },
         server_id: String::new(),
         last_state: None,
+        scene_content: SceneContentIndices::default(),
+        server_features: 0,
         local_emote: None,
         pacer: DiscreteEventPacer::default(),
         // Exact waits, so a test can name the time a reconnect is due; the policy's own tests pin
@@ -885,6 +887,65 @@ fn no_announcement_before_the_profile_loads() {
     let sent = harness.sent();
     assert!(
         matches!(sent.as_slice(), [(FrameKind::Teleport, _)]),
+        "{sent:?}"
+    );
+}
+
+/// A movement that plays a scene's clip, as the engine broadcasts it.
+fn movement_playing(content: &str) -> rfc4::Movement {
+    rfc4::Movement {
+        scene_driven_animation: Some(rfc4::SceneDrivenAnimation {
+            scene_hash: Some("scene".to_owned()),
+            content_hash: Some(content.to_owned()),
+            ..default()
+        }),
+        ..movement()
+    }
+}
+
+/// The file an input names for the first time is registered ahead of it, once; a registration
+/// made while nothing goes out is made again on the connection that sends it.
+#[test]
+fn a_clip_is_registered_ahead_of_the_input_that_names_it() {
+    let mut harness = Harness::established(10.0);
+    harness.sent();
+
+    harness.broadcast(movement_playing("walk"));
+    harness.drain_at(11.0);
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::SceneContent(registration)), (FrameKind::Input, pulse::client_message::Message::Input(input))] =
+        sent.as_slice()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        (registration.index, registration.content_hash.as_str()),
+        (1, "walk")
+    );
+    let named =
+        |input: &pulse::PlayerStateInput| input.state.as_ref()?.scene_animation.as_ref()?.clip;
+    assert_eq!(named(input), Some(1));
+
+    // the same clip again: the input alone
+    harness.broadcast(movement_playing("walk"));
+    harness.drain_at(11.2);
+    let sent = harness.sent();
+    assert!(
+        matches!(sent.as_slice(), [(FrameKind::Input, pulse::client_message::Message::Input(input))] if named(input) == Some(1)),
+        "{sent:?}"
+    );
+
+    // while nothing goes out, a new clip is not counted as registered
+    harness.session_mut().state = Connection::AwaitingResponse { timeout_at: 100.0 };
+    harness.broadcast(movement_playing("run"));
+    harness.drain_at(11.4);
+    assert!(harness.sent().is_empty());
+    harness.session_mut().state = Connection::Established;
+    harness.broadcast(movement_playing("run"));
+    harness.drain_at(11.6);
+    let sent = harness.sent();
+    assert!(
+        matches!(sent.as_slice(), [(_, pulse::client_message::Message::SceneContent(registration)), (FrameKind::Input, _)] if registration.content_hash == "run"),
         "{sent:?}"
     );
 }

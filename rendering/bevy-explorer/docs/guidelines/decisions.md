@@ -1771,9 +1771,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   own velocity choice). Remote avatars get this exit only when the animation reaches them
   before the emote's stop. The sender ends a
   looping emote with an explicit stop over Pulse within a frame or two, which the receiver
-  applies at once, while the receiver holds a scene animation about one packet interval so it
-  lands with the interpolated body. When the stop arrives first, the remote emote fades out over
-  the transition of the clip the avatar already holds.
+  applies at once, while the receiver plays a scene animation at its server time, the playout
+  delay behind, so it lands with the interpolated body. When the stop arrives first, the remote
+  emote fades out over the transition of the clip the avatar already holds.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

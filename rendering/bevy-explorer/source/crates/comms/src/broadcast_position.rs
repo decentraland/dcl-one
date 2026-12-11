@@ -17,6 +17,7 @@ use wallet::Wallet;
 use crate::{
     anim_announce::{Announcement, ClipAnnouncer},
     broadcast, broadcast_to,
+    global_crdt::PulseCarriesSceneAnimation,
     movement_animation::{wire_animation, JumpCount},
     pulse::movement_pacing::{Change, MovementPacer},
     BroadcastTarget,
@@ -32,19 +33,28 @@ impl Plugin for BroadcastPositionPlugin {
     }
 }
 
-// Re-send the anim hash pair at least this often so late joiners pick up the active clip.
+// Re-send the anim hash pair in the standalone packet at least this often so late joiners pick
+// up the active clip.
 const ANIM_URN_KEEPALIVE: f64 = 1.0;
 // A head-yaw or head-pitch change beyond this threshold (in degrees) breaks the idle
 // keepalive and gets the next packet sent at the next regular slot (see `MovementPacer`).
 // Three degrees exceeds one 7-bit Pulse angle step (360 / 127 degrees). A smaller
 // turn can still cross a wire step. It travels with the next movement or keepalive packet.
 const HEAD_SYNC_EPSILON_DEG: f32 = 3.0;
+// A change of the clip's playback speed by more than this fraction (of 1 for a slower clip) breaks
+// the idle keepalive and goes out at the next regular slot; a smaller one rides the next send.
+const ANIM_SPEED_EPSILON: f32 = 0.03;
 
 #[derive(Default)]
 struct LastAnim {
-    // Decides which sends carry the hash pair or the clear (change, repeats, keepalive). It also
-    // remembers the clip as of the previous send, so clip transitions are detected through it.
+    // The scene and content hash of the clip the last send carried, so clip transitions are
+    // detected against it.
+    sent_clip: Option<(String, String)>,
+    // For the standalone packet, sent while the Pulse server does not carry the animation: decides
+    // which sends carry the hash pair or the clear (change, repeats, keepalive).
     announcer: ClipAnnouncer,
+    // Monotonic sequence of the standalone packets, for the receiver to order them by.
+    sequence: u32,
     // Latched seek from the scene. The scene publishes `seek` for a single frame;
     // we hold it here until a broadcast goes out so we don't miss it between the
     // regular (`REGULAR_SPACING_SECONDS`) and idle keepalive broadcast intervals.
@@ -56,9 +66,8 @@ struct LastAnim {
     // Previous frame's sound list, used to avoid re-latching the same list multiple
     // times when the scene holds it across frames between broadcasts.
     last_seen_sounds: Vec<String>,
-    // Monotonic counter stamped onto each outbound SDA so the (unreliable) receiver can
-    // order datagrams and drop reordered/duplicate ones. Carries no timing.
-    sequence: u32,
+    // The playback the last send carried for the active clip: speed, transition, loop, idle.
+    sent_playback: Option<(f32, f32, bool, bool)>,
     jump_count: JumpCount,
 }
 
@@ -83,6 +92,7 @@ fn broadcast_position(
     mut last_anim: Local<LastAnim>,
     time: Res<Time>,
     wallet: Res<Wallet>,
+    over_pulse: Res<PulseCarriesSceneAnimation>,
 ) {
     // An authoritative server has no avatar to announce — hammurabi's reportPosition is
     // a no-op. Suppress so clients never see a ghost server player.
@@ -138,7 +148,7 @@ fn broadcast_position(
     let current_hashes = scene_anim
         .and_then(|s| s.active.as_ref())
         .map(|a| (a.scene_hash.clone(), a.content_hash.clone()));
-    let anim_changed = last_anim.announcer.changed(current_hashes.as_ref());
+    let anim_changed = current_hashes != last_anim.sent_clip;
     // Toggling either enabled flag, or a yaw/pitch delta past the threshold, breaks the
     // keepalive and goes out at the next regular slot. Sub-threshold drift just rides the
     // 1Hz keepalive.
@@ -152,14 +162,39 @@ fn broadcast_position(
     let point_at_changed = point_at.is_pointing != last_point_at.is_pointing
         || (point_at.is_pointing
             && (point_at.target_world - last_point_at.target_world).length_squared() > 0.01);
-    // Pending seeks and the repeats of a clip change are ordinary movement, not edges: they ride
-    // the next regular slot. The latch above already holds the most recent seek.
+    // A change of the active clip's playback that the next send would carry. Tilt needs no
+    // check of its own: it is part of `rotation`, and any rotation change is movement.
+    let playback = scene_anim.and_then(|s| s.active.as_ref()).map(|a| {
+        (
+            a.usable_speed(),
+            a.usable_transition_seconds(),
+            a.r#loop,
+            a.idle,
+        )
+    });
+    let playback_changed = match (playback, last_anim.sent_playback) {
+        (
+            Some((speed, transition, r#loop, idle)),
+            Some((sent_speed, sent_transition, sent_loop, sent_idle)),
+        ) => {
+            (speed - sent_speed).abs() > ANIM_SPEED_EPSILON * sent_speed.abs().max(1.0)
+                || transition != sent_transition
+                || r#loop != sent_loop
+                || idle != sent_idle
+        }
+        (current, sent) => current.is_some() != sent.is_some(),
+    };
+    // Pending seeks and sounds and playback changes are ordinary movement, not edges: they ride
+    // the next regular slot. The latches above already hold the
+    // most recent seek and every sound since the last send.
     let velocity_change = (dynamics.velocity - last_position.2).length();
     let moved = (translation - last_position.0).length_squared() >= 0.01
         || rotation != last_position.1
         || velocity_change >= 0.1
         || last_anim.pending_seek.is_some()
-        || last_anim.announcer.repeat_pending()
+        || !last_anim.pending_sounds.is_empty()
+        || playback_changed
+        || (!over_pulse.0 && last_anim.announcer.repeat_pending())
         || head_changed
         || point_at_changed;
     // A new clip, or a velocity change no ordinary acceleration makes (a jump impulse, a landing,
@@ -173,26 +208,13 @@ fn broadcast_position(
 
     let dcl_position = DclTranslation::from_bevy_translation(translation);
 
-    // Scene-driven animation carrier. The hash pair is sent on transition (new clip, or
-    // an empty `scene_hash` to clear a prior active anim), repeated on the next sends so one
-    // lost datagram doesn't leave a stale clip, and re-sent every ANIM_URN_KEEPALIVE seconds
-    // while active so late joiners pick it up (see `ClipAnnouncer`). The other
-    // fields ride along whenever an animation is active. `playback_time` is only sent
-    // when the scene explicitly requested a seek this frame. The nested message itself
-    // is only attached to the packet when there's something anim-related to say —
-    // that way a receiver that's not interested (or that never sees us transition out
-    // of an inactive state) costs no bytes.
+    // Scene-driven animation rider, attached while a clip plays; its absence tells the Pulse
+    // server none does. It names the clip by its hashes on every send: the Pulse transport
+    // registers them once and sends an index. `playback_time` is only sent when the scene
+    // explicitly requested a seek.
     let active_anim = scene_anim.and_then(|s| s.active.as_ref());
-    let (scene_hash, content_hash) =
-        match last_anim
-            .announcer
-            .announce(time, current_hashes.as_ref(), ANIM_URN_KEEPALIVE)
-        {
-            Announcement::Clip((scene, content)) => (Some(scene.clone()), Some(content.clone())),
-            // Transition active → none: signal clear with an empty scene_hash.
-            Announcement::Clear => (Some(String::new()), None),
-            Announcement::Nothing => (None, None),
-        };
+    let (scene_hash, content_hash) = current_hashes.clone().unzip();
+    last_anim.sent_clip = current_hashes;
 
     // as this client plays them, so another player's client can play them too
     let speed = active_anim.map(|a| a.usable_speed());
@@ -222,31 +244,52 @@ fn broadcast_position(
         Vec::new()
     };
 
-    // Attach the nested message only when there's anim state to communicate — that is,
-    // when we have an active animation (ride-along, keepalive, or transition-in) or
-    // when we're transitioning out (scene_hash == Some("")). Otherwise leave it None
-    // so the field isn't serialized at all. The monotonic `sequence` is for ordering only;
-    // the receiver derives apply timing from our movement stream's server tick instead.
-    let scene_driven_animation = if active_anim.is_some() || scene_hash.is_some() {
-        last_anim.sequence = last_anim.sequence.wrapping_add(1);
-        Some(
-            dcl_component::proto_components::kernel::comms::rfc4::SceneDrivenAnimation {
+    last_anim.sent_playback = playback;
+    let rider = rfc4::SceneDrivenAnimation {
+        scene_hash,
+        content_hash,
+        speed,
+        playback_time,
+        transition_seconds,
+        r#loop,
+        sound_content_hashes,
+        idle,
+        tilt_pitch,
+        tilt_roll,
+        ..Default::default()
+    };
+    // Over Pulse the animation rides the movement. A Pulse server that does not carry it leaves
+    // the standalone packet: the hash pair is sent on a transition (an empty `scene_hash` clears a
+    // prior clip), repeated on the next sends so one lost datagram doesn't leave a stale clip,
+    // and re-sent every ANIM_URN_KEEPALIVE seconds while active so late joiners pick it up (see
+    // `ClipAnnouncer`). The packet goes out only when there is something to say.
+    let (scene_driven_animation, standalone_animation) = if over_pulse.0 {
+        (active_anim.map(|_| rider), None)
+    } else {
+        let LastAnim {
+            announcer,
+            sent_clip,
+            ..
+        } = &mut *last_anim;
+        let (scene_hash, content_hash) =
+            match announcer.announce(time, sent_clip.as_ref(), ANIM_URN_KEEPALIVE) {
+                Announcement::Clip((scene, content)) => {
+                    (Some(scene.clone()), Some(content.clone()))
+                }
+                Announcement::Clear => (Some(String::new()), None),
+                Announcement::Nothing => (None, None),
+            };
+        let standalone = (active_anim.is_some() || scene_hash.is_some()).then(|| {
+            last_anim.sequence = last_anim.sequence.wrapping_add(1);
+            rfc4::SceneDrivenAnimation {
                 scene_hash,
                 content_hash,
-                speed,
-                playback_time,
-                transition_seconds,
-                r#loop,
-                sound_content_hashes,
                 origin_address: wallet.address().map(|a| format!("{a:#x}")),
-                idle,
-                tilt_pitch,
-                tilt_roll,
                 sequence: Some(last_anim.sequence),
-            },
-        )
-    } else {
-        None
+                ..rider
+            }
+        });
+        (None, standalone)
     };
 
     let animation = wire_animation(
@@ -285,8 +328,8 @@ fn broadcast_position(
         point_at_y: point_at.target_world.y,
         point_at_z: point_at.target_world.z,
         is_pointing_at: point_at.is_pointing,
-        // Scene-driven animation no longer rides the movement — it goes out as its own packet below.
-        scene_driven_animation: None,
+        // Rides the movement, so the clip reaches other players with the position it was played at.
+        scene_driven_animation,
         // Receive-side only (the Pulse decoder stamps it); never set on the send path, so it stays
         // out of the serialized packet.
         position_precision: None,
@@ -327,12 +370,8 @@ fn broadcast_position(
     );
     *last_index = last_index.wrapping_add(1);
 
-    // Scene-driven animation rides its own packet (unreliable, like the old movement) to the avatar
-    // renderers — LiveKit and the websocket dev server — only when there's anim state to send. Not
-    // Archipelago (island assignment, no rendering) nor Pulse (no animation conversion). Carries a
-    // monotonic sequence (for ordering); the receiver aligns it to our Pulse positions using its own
-    // last-received movement tick from us.
-    if let Some(anim) = scene_driven_animation {
+    // To the avatar renderers that carry it: LiveKit and the websocket dev server.
+    if let Some(anim) = standalone_animation {
         let packet = rfc4::Packet {
             message: Some(rfc4::packet::Message::SceneDrivenAnimation(anim)),
             protocol_version: 100,
@@ -364,14 +403,35 @@ mod tests {
     /// The scene animation the player's client sends other players when its scene asks for
     /// `request`.
     fn sent_animation(request: SceneDrivenAnimationRequest) -> rfc4::SceneDrivenAnimation {
+        sent_packets(request, true)
+            .into_iter()
+            .find_map(|message| match message {
+                rfc4::packet::Message::Movement(movement) => movement.scene_driven_animation,
+                _ => None,
+            })
+            .expect("the scene animation goes out with the movement")
+    }
+
+    /// What the player's client sends on its first frame while its scene asks for `request`: to
+    /// the Pulse transport when the Pulse server carries the animation, to a LiveKit room when
+    /// it does not.
+    fn sent_packets(
+        request: SceneDrivenAnimationRequest,
+        over_pulse: bool,
+    ) -> Vec<rfc4::packet::Message> {
         let mut app = App::new();
         app.add_plugins(TimePlugin)
             .init_resource::<Wallet>()
+            .insert_resource(PulseCarriesSceneAnimation(over_pulse))
             .add_plugins(BroadcastPositionPlugin);
         let context = app.world_mut().spawn_empty().id();
         let (sender, mut sent) = mpsc::channel(16);
         app.world_mut().spawn(Transport {
-            transport_type: TransportType::Livekit,
+            transport_type: if over_pulse {
+                TransportType::Pulse
+            } else {
+                TransportType::Livekit
+            },
             sender,
             control: None,
             context,
@@ -394,11 +454,22 @@ mod tests {
         std::iter::from_fn(|| sent.try_recv().ok())
             .filter_map(|message| message.message.to_rfc4())
             .filter_map(|bytes| rfc4::Packet::decode(bytes.as_slice()).ok())
-            .find_map(|packet| match packet.message {
-                Some(rfc4::packet::Message::SceneDrivenAnimation(anim)) => Some(anim),
-                _ => None,
-            })
-            .expect("the scene animation goes out")
+            .filter_map(|packet| packet.message)
+            .collect()
+    }
+
+    /// a Pulse server that does not carry the animation leaves the standalone packet: it goes to
+    /// the room, naming the clip, its sender and its place in the sequence
+    #[test]
+    fn without_pulse_support_the_animation_goes_out_in_its_own_packet() {
+        let sent = sent_packets(SceneDrivenAnimationRequest::default(), false);
+        let [rfc4::packet::Message::SceneDrivenAnimation(animation)] = sent.as_slice() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(animation.scene_hash.as_deref(), Some("bafyscene"));
+        assert_eq!(animation.content_hash.as_deref(), Some("bafywalk"));
+        assert_eq!(animation.sequence, Some(1));
+        assert_eq!(animation.r#loop, Some(true));
     }
 
     /// a transition time no `Duration` holds goes out as one that does, so another player's

@@ -73,7 +73,7 @@ use self::{
     global_crdt::GlobalCrdtPlugin,
     profile::UserProfilePlugin,
     pulse::{
-        from_movement,
+        from_movement, scene_animation_input,
         transport::{FrameKind, PulseFrame, PulseReliability},
         LocalEmote, PulseCtx,
     },
@@ -320,13 +320,36 @@ impl Broadcast for rfc4::Movement {
 
     fn to_pulse(&self, ctx: &mut PulseCtx) -> Option<PulseFrame> {
         // Outside the grid the stale state is dropped too, so no emote or handshake carries it.
-        let Some(state) = from_movement(self, ctx.grid) else {
+        let Some(mut state) = from_movement(self, ctx.grid) else {
             *ctx.last_state = None;
             return None;
         };
+        state.scene_animation = self
+            .scene_driven_animation
+            .as_ref()
+            .and_then(|anim| scene_animation_input(anim, ctx.scene_content, ctx.now));
+        // A clip that cannot be named yet (its registration has to wait) must not lend its speed,
+        // loop or seek to the clip the server holds: this input restates the last one sent, and
+        // a later input names the new clip.
+        if state
+            .scene_animation
+            .as_ref()
+            .is_some_and(|anim| anim.clip.is_none())
+        {
+            state.scene_animation = ctx
+                .last_state
+                .as_ref()
+                .and_then(|sent| sent.scene_animation.clone());
+        }
         // Cache the full state so a following emote can attach it — the Pulse server rejects an
-        // `EmoteStart` with a null `player_state` — and the next handshake can carry it.
-        *ctx.last_state = Some(state.clone());
+        // `EmoteStart` with a null `player_state` — and the next handshake can carry it. Without
+        // this send's seek and sounds: those belong to this send alone.
+        let mut cached = state.clone();
+        if let Some(anim) = &mut cached.scene_animation {
+            anim.playback_time = None;
+            anim.sounds.clear();
+        }
+        *ctx.last_state = Some(cached);
         Some(PulseFrame {
             bytes: pulse_proto::ClientMessage {
                 message: Some(pulse_proto::client_message::Message::Input(
