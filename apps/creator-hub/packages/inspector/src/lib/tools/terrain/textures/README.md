@@ -14,3 +14,18 @@ The terrain tool's starter paint layers. Each is the colour map of a Poly Haven 
 `water-normal.png` is the water's tangent-space normal map: a tiling pattern of sine waves the tool's authors generated for it, released under the same CC0 1.0 terms.
 
 `snow.jpg` is the Snow cover layer's starter texture, and `grass-card.png` the cut-out picture of blades every grass tuft shows. The tool's authors drew both in code for it and release them under the same CC0 1.0 terms.
+
+## From the asset packs
+
+These are the ground textures of the editor's own asset packs (`@dcl/asset-packs`, ISC licence), converted to JPEG at 512 × 512. They are offered as textures for new layers; no new terrain starts with them.
+
+| File                   | Asset pack   | Asset            |
+| ---------------------- | ------------ | ---------------- |
+| `bermuda-grass.jpg`    | Genesis City | Bermuda Grass    |
+| `centipede-grass.jpg`  | Genesis City | Centipede Grass  |
+| `mud.jpg`              | Genesis City | Mud              |
+| `cobblestone.jpg`      | Genesis City | Cobblestone      |
+| `dark-cobblestone.jpg` | Genesis City | Dark Cobblestone |
+| `desert-sand.jpg`      | Pirates      | Desert sand      |
+| `dusty-sand.jpg`       | Pirates      | Dusty Sand       |
+| `sandy-flagstone.jpg`  | Fantasy      | Sandy Flagstone  |

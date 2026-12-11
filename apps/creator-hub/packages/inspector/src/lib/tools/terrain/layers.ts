@@ -3,6 +3,14 @@ import dirt from './textures/dirt.jpg';
 import rock from './textures/rock.jpg';
 import sand from './textures/sand.jpg';
 import snow from './textures/snow.jpg';
+import bermudaGrass from './textures/bermuda-grass.jpg';
+import centipedeGrass from './textures/centipede-grass.jpg';
+import mud from './textures/mud.jpg';
+import desertSand from './textures/desert-sand.jpg';
+import dustySand from './textures/dusty-sand.jpg';
+import sandyFlagstone from './textures/sandy-flagstone.jpg';
+import cobblestone from './textures/cobblestone.jpg';
+import darkCobblestone from './textures/dark-cobblestone.jpg';
 import type { LayerCover, LayerRule } from './codec';
 import { TEXTURE_DIR } from './paths';
 
@@ -45,10 +53,24 @@ export const COVER_PRESETS: CoverPreset[] = [
   },
 ];
 
+/** The ground textures of the editor's asset packs, offered beside the starter ones. */
+export const ASSET_PACK_TEXTURES: StarterLayer[] = [
+  starter('bermuda-grass', 'Bermuda grass', bermudaGrass),
+  starter('centipede-grass', 'Centipede grass', centipedeGrass),
+  starter('mud', 'Mud', mud),
+  starter('desert-sand', 'Desert sand', desertSand),
+  starter('dusty-sand', 'Dusty sand', dustySand),
+  starter('sandy-flagstone', 'Sandy flagstone', sandyFlagstone),
+  starter('cobblestone', 'Cobblestone', cobblestone),
+  starter('dark-cobblestone', 'Dark cobblestone', darkCobblestone),
+];
+
 /** Every texture the editor ships, once each, for a new layer to start from. */
-export const BUILTIN_TEXTURES: StarterLayer[] = [...STARTER_LAYERS, ...COVER_PRESETS].filter(
-  (layer, i, all) => all.findIndex(l => l.id === layer.id) === i,
-);
+export const BUILTIN_TEXTURES: StarterLayer[] = [
+  ...STARTER_LAYERS,
+  ...COVER_PRESETS,
+  ...ASSET_PACK_TEXTURES,
+].filter((layer, i, all) => all.findIndex(l => l.id === layer.id) === i);
 
 /** Metres one texture repeat covers on the ground, the same for every layer. */
 export const TEXTURE_TILE_METRES = 4;
