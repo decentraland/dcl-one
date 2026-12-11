@@ -17542,7 +17542,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/MapPage.tsx",
-      "sha256": "6c4cee89f5d950ea4b2dac718059d0216a4fe24471ea6c477775a84910e7e937"
+      "sha256": "abbb53796c12111ac7dac55ebc1bd0e0737b464e877efe60b4e9d7a8328e2f2b"
     },
     {
       "path": "library/ui/apps/hud/features/map/MapToolbar.tsx",
@@ -17566,15 +17566,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/EventInfo.tsx",
-      "sha256": "e6448d884e112df4c838c4d747a484dc7977d8736bd1b4b3df5258cb82a3b208"
+      "sha256": "0f4ebb5ec6e4965d46d70f0f97fa9e7a7ee9fee8620cd8957a3fa7373182ffe0"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/MapPanel.module.css",
-      "sha256": "f8c7e2238117b9335ce05444a3ce5368dc91520f3508132dcb596da07c52048c"
+      "sha256": "66cfedc6b817c98a9023b6a6e0e54e25604d3301123b7dd47392c1b40c50cad0"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/PlaceInfo.tsx",
-      "sha256": "52eeafaeec81e1eef6ea37a7e7d39e2fafc0e9c113542592a5276922efc178ff"
+      "sha256": "15b9eb01f5f471235051d3190891c7e969b2d220faba205880ff63c979d7772d"
     },
     {
       "path": "library/ui/apps/hud/features/map/panel/RightPanel.tsx",
@@ -18730,7 +18730,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/map.page.test.tsx",
-      "sha256": "c1a0145d78c35b368424be8a8996196a42aa8b25797f562cca2cbb80e2ab52b0"
+      "sha256": "99c6b30dc38d5644bb723a6d3701eee60f04b764b4e0d2d5c27cb027ebced3d6"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/mapPanel.test.tsx",
@@ -41386,6 +41386,21 @@
     {
       "from": "library/ui/apps/hud/features/map/MapCanvas.tsx",
       "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapPage.tsx",
+      "to": "library/explorer-core/features/events/eventsApi.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapPage.tsx",
+      "to": "library/explorer-core/features/events/eventsApi.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/map/MapPage.tsx",
+      "to": "library/explorer-core/features/events/eventsApi.ts",
       "kind": "test:runtime"
     },
     {
