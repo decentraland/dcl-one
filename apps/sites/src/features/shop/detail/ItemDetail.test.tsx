@@ -815,11 +815,11 @@ describe("the slots the item hides", () => {
 
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
-  it("a web2 account holding Polygon MANA buys a Polygon resale, but is offered no Ethereum one: that needs a web3 wallet", async () => {
+  it("a web2 account holding Polygon MANA buys a Polygon resale; on Ethereum it sees the price, and Buy says what it takes", async () => {
     onTestFinished(marketplaceOn());
     // The same resale's offer on Ethereum: what the server quotes for the Ethereum copy.
     const ethereumResale: OfferSource = async (queries, session) => {
-      const offer = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID), kind: "wearable", sale: "secondary", price: { usdWei: 10n ** 18n }, venues: { mana: BOOK.marketplace }, call: { kind: "accept" } }, session);
+      const offer = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID), kind: "wearable", sale: "secondary", price: { usdWei: 10n ** 18n }, venues: { mana: BOOK.ethMarketplace }, call: { kind: "accept" } }, session);
       return Object.fromEntries(queries.map((q) => [q.key, offer]));
     };
     const page = (chain?: { chainId: number; network: string }) => {
@@ -838,9 +838,13 @@ describe("the token route (one existing copy)", () => {
     polygon.unmount();
     invalidateShopQueries();
     page({ chainId: 1, network: "ETHEREUM" });
-    expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
-    await waitFor(() => expect(screen.queryByTestId("payment-panel")).toBeNull());
+    // On sale on Ethereum, never "Not for Sale": the price, Buy opening what it takes, and no cart (that needs a web3 wallet).
+    const buy = await screen.findByTestId("cta-buy-guide");
+    expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
     expect(screen.queryByTestId("cta-buy")).toBeNull();
+    expect(screen.getByTestId("cta-add-to-cart")).toBeDisabled();
+    fireEvent.click(buy);
+    expect(screen.getByTestId("buy-guide").textContent).toContain("MANA on Ethereum");
   });
 
   it("a web2 session sees the token but no resale to buy: resales are the Marketplace's", async () => {
@@ -1114,7 +1118,7 @@ describe("a LAND token", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Parcel 12,-4" })).toBeTruthy();
     expect(await screen.findByTestId("land-branch")).toBeTruthy();
     const panel = await screen.findByTestId("payment-panel");
-    expect(panel).toHaveTextContent("LAND, estates and rentals are sold in MANA");
+    expect(within(panel).getByTestId("price-network")).toHaveAttribute("data-network", "ethereum");
     expect(panel.textContent).not.toMatch(/Credit/);
     expect(screen.queryByTestId("item-activity")).toBeNull();
   });

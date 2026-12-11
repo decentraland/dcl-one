@@ -1,4 +1,4 @@
-import { useState, type ComponentType, type ReactNode } from 'react'
+import { useId, useState, type ComponentType, type ReactNode } from 'react'
 import type { IconProps } from '../../foundations/icons/types'
 import { Button } from '../Button/Button'
 import { chromeLinkProps, useChromeNav, type ChromeNavigate } from '../AppChrome/chrome-nav'
@@ -152,6 +152,7 @@ export function Footer({
   copyright
 }: FooterProps) {
   const { navigate: go } = useChromeNav()
+  const accordionId = useId()
   const [openColumn, setOpenColumn] = useState<string | null>(null)
   return (
     <footer className={styles.footer}>
@@ -167,7 +168,7 @@ export function Footer({
             <div key={column.id} className={styles.column}>
               <p className={styles.title}>{column.title}</p>
               {column.links.map(({ label, href, icon: Icon }) => (
-                <a key={href} {...linkProps(href, go)} className={styles.link}>
+                <a key={JSON.stringify([href, label])} {...linkProps(href, go)} className={styles.link}>
                   {Icon && <Icon size={16} aria-hidden="true" />}
                   {label}
                 </a>
@@ -178,31 +179,45 @@ export function Footer({
 
         <div className={styles.menu}>
           <p className={styles.menuLabel}>{menuLabel}</p>
-          {columns.map((column) => (
-            <div key={column.id}>
-              <button
-                type="button"
-                className={styles.drop}
-                aria-expanded={openColumn === column.id}
-                onClick={() => setOpenColumn((open) => (open === column.id ? null : column.id))}
-              >
-                {column.title}
-                <FooterChevron />
-              </button>
-              <div
-                className={styles.dropContent}
-                data-open={openColumn === column.id || undefined}
-                inert={openColumn !== column.id}
-              >
-                {column.links.map(({ label, href, icon: Icon }) => (
-                  <a key={href} {...linkProps(href, go)} className={styles.menuLink}>
-                    {Icon && <Icon size={16} aria-hidden="true" />}
-                    {label}
-                  </a>
-                ))}
+          {columns.map((column) => {
+            const buttonId = `${accordionId}-button-${column.id}`
+            const panelId = `${accordionId}-panel-${column.id}`
+            const expanded = openColumn === column.id
+            return (
+              <div key={column.id}>
+                <button
+                  id={buttonId}
+                  type="button"
+                  className={styles.drop}
+                  aria-controls={panelId}
+                  aria-expanded={expanded}
+                  onClick={() => setOpenColumn((open) => (open === column.id ? null : column.id))}
+                >
+                  {column.title}
+                  <FooterChevron />
+                </button>
+                <div
+                  id={panelId}
+                  role="region"
+                  aria-labelledby={buttonId}
+                  className={styles.dropContent}
+                  data-open={expanded || undefined}
+                  inert={!expanded}
+                >
+                  {column.links.map(({ label, href, icon: Icon }) => (
+                    <a
+                      key={JSON.stringify([href, label])}
+                      {...linkProps(href, go)}
+                      className={styles.menuLink}
+                    >
+                      {Icon && <Icon size={16} aria-hidden="true" />}
+                      {label}
+                    </a>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
         <Connect label={connectLabel} socials={socials} className={styles.connectMobile} />
       </div>

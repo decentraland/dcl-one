@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { DECENTRALAND_SOCIALS, Footer, type FooterColumn } from './Footer'
 
 const columns: FooterColumn[] = [
@@ -105,6 +105,33 @@ describe('Footer', () => {
       await user.click(menuButton('Resources'))
       await user.click(menuButton('Resources'))
       expect(menuButton('Resources')).toHaveAttribute('aria-expanded', 'false')
+    })
+  })
+
+  describe('when two footers use the same column identifiers', () => {
+    let sections: { button: HTMLElement; panel: HTMLElement }[]
+
+    beforeEach(async () => {
+      const user = userEvent.setup()
+      renderFooter()
+      renderFooter()
+      sections = []
+      for (const footer of screen.getAllByRole('contentinfo')) {
+        const content = within(footer)
+        const button = content.getByRole('button', { name: 'Getting started' })
+        await user.click(button)
+        sections.push({ button, panel: content.getByRole('region', { name: 'Getting started' }) })
+      }
+    })
+
+    it('should give each panel a unique ID', () => {
+      expect(new Set(sections.map(({ panel }) => panel.id)).size).toBe(2)
+    })
+
+    it('should point each button to its own named panel', () => {
+      for (const { button, panel } of sections) {
+        expect(button).toHaveAttribute('aria-controls', panel.id)
+      }
     })
   })
 

@@ -6840,6 +6840,14 @@
           "kind": "regular"
         },
         {
+          "name": "ShopBuyGuideDialog.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopBuyGuideDialog.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopBuyManaDialog.module.css",
           "kind": "regular"
         },
@@ -8261,10 +8269,6 @@
           "kind": "directory"
         },
         {
-          "name": "flags",
-          "kind": "directory"
-        },
-        {
           "name": "fonts",
           "kind": "directory"
         },
@@ -8450,43 +8454,6 @@
         },
         {
           "name": "top_background.webp",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags",
-      "entries": [
-        {
-          "name": "1f1e8-1f1f3.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1ea-1f1f8.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1eb-1f1f7.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1ec-1f1e7.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1ef-1f1f5.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "1f1f0-1f1f7.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "LICENSE",
-          "kind": "regular"
-        },
-        {
-          "name": "NOTICE",
           "kind": "regular"
         }
       ]
@@ -9884,6 +9851,10 @@
           "kind": "regular"
         },
         {
+          "name": "flags",
+          "kind": "directory"
+        },
+        {
           "name": "general-alert.svg",
           "kind": "regular"
         },
@@ -9913,6 +9884,43 @@
         },
         {
           "name": "thumb-shadow.svg",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/assets/flags",
+      "entries": [
+        {
+          "name": "1f1e8-1f1f3.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1ea-1f1f8.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1eb-1f1f7.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1ec-1f1e7.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1ef-1f1f5.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "1f1f0-1f1f7.svg",
+          "kind": "regular"
+        },
+        {
+          "name": "LICENSE",
+          "kind": "regular"
+        },
+        {
+          "name": "NOTICE",
           "kind": "regular"
         }
       ]
@@ -10118,6 +10126,10 @@
         },
         {
           "name": "JumpInCTA",
+          "kind": "directory"
+        },
+        {
+          "name": "LanguageDropdown",
           "kind": "directory"
         },
         {
@@ -11484,6 +11496,19 @@
         },
         {
           "name": "JumpInCTA.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/LanguageDropdown",
+      "entries": [
+        {
+          "name": "LanguageDropdown.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "LanguageDropdown.tsx",
           "kind": "regular"
         }
       ]
@@ -14873,7 +14898,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "ae53857e5622446484c8dd38d03a86b8f1d00898d063ac95f8d270d0f510167c"
+      "sha256": "1162e2992c1d1f3a0b12ad84cc6d26e91dd3d09169539e829f7fcc946dfafcf0"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -19076,6 +19101,10 @@
       "sha256": "7e2d6360303b097b270841b662a0d90a73157ba95d1d07e208b5e61d400156a1"
     },
     {
+      "path": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "sha256": "a8ee1ceecf29c553af8a90e41b5e26d218fee460926f5ec0edd421935f78ca54"
+    },
+    {
       "path": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
       "sha256": "564495b159c95e39cb41a05778af3fb1419fe152f503794ced555b26753f2d6b"
     },
@@ -19601,7 +19630,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "5e908ec1ca5a8354b2aa2d929335e00083d22b57c5181700f1285d47101a6cdc"
+      "sha256": "5f388a962429788251831eae15fa84e72112abf8d7a745fa99ac6ccdfad8bd0c"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -19970,30 +19999,6 @@
         "oid": "8ff519aee11705fd4baf8d2d42979e96e73d1e3cfba7a6154d70434441f97c80",
         "size": 254452
       }
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "sha256": "4db67ee7fc03992f7c0d6cc737441c67aac931442267bf896cd78d4c3e97ddcd"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "sha256": "f8cf69e4d0d285ff8e9be18f239b65e38fe1a235086a8daae53b1baa1e7a3557"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "sha256": "861059eae96aea4c38466209edfad68fbd84ada37bae4ccac92d03011046a524"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "sha256": "5ff2f32ed6905d887f7d771029c1e65b1ef059e92260b548908cabb4e886bf19"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "sha256": "b964f3dd88f2596555a34c7ca3dc575aa061fa455256f0bcbfffaa62ee771c7b"
-    },
-    {
-      "path": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
     },
     {
       "path": "library/ui/apps/sites/assets/genesis-plaza.webp",
@@ -20513,11 +20518,11 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.module.css",
-      "sha256": "9a0556e744420ed9f78966b6993e9a9948bd8c7471b44fa33cae3dca5767001d"
+      "sha256": "c71184c43af71db3d23132f0457cb8e9fc151553dfca1cb5f154736849e5ddd5"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesFooter.tsx",
-      "sha256": "f216f1cf5ecc898e17433b16a525b1fa660c4bb88dcbea0c1d0de3f0dee384e0"
+      "sha256": "c6304d2375d6d84ca68b7950ad8ecee6da74c835835faefd45fc9d92350f6705"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.module.css",
@@ -20549,7 +20554,7 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "sha256": "c55f57744eae8fdb6aae2b4690bfb33ec3273a1f49282a2f3c632a4942455947"
+      "sha256": "0a49aaf4e29727a64faf43877cd09f19e047046f0a6df17cfa8108add7889bea"
     },
     {
       "path": "library/ui/apps/sites/chrome/sites-navigation.ts",
@@ -20601,7 +20606,7 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadActions.tsx",
-      "sha256": "44a3cc15ce6eab67028393ae9fc7848b45aae560294271a75348ea724b2174e2"
+      "sha256": "6285827fa6d8742e59f5806be89f2a05e006b687ed4843040d43b183dfd1b51a"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadPage.module.css",
@@ -20621,11 +20626,11 @@
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessFooter.module.css",
-      "sha256": "98661f6af8923a73965bb81cf1b88a58b330f27adaf6292396b1ea1399d680b6"
+      "sha256": "496fb601704a407f547200cdd3c4b1c87ad38eade2ca3c6c22cbadd992f1d2f1"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "sha256": "ed58add9cb17f42ffcf99dc032bbfc45113348592ed0afd8770c26b2ddf63dad"
+      "sha256": "4eb50d8454faa7cc9392f8f60de5078ee86368abdc7e51a64748d9a1c4048b59"
     },
     {
       "path": "library/ui/apps/sites/download/DownloadSuccessSocialIcons.tsx",
@@ -20673,11 +20678,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/DetailModal.module.css",
-      "sha256": "71b4487e09964af7513de21b034d08b4733131f55fbf9600a7566702d710ccc8"
+      "sha256": "0af82fa66185dbfed2ce0777a8ccf697ac6647fe572bfea4a276196f9d0f8bba"
     },
     {
       "path": "library/ui/apps/sites/events/DetailModal.tsx",
-      "sha256": "fe28ad7535d2f1da93a8a8b92cec11321324b067ce4aa97631c005b78bd3eedb"
+      "sha256": "9c3e3f92523d733ab6dfa8bb0f9b8d8f67b48ddad1ab6384f20760ce73917291"
     },
     {
       "path": "library/ui/apps/sites/events/EventsPage.module.css",
@@ -21208,6 +21213,30 @@
       }
     },
     {
+      "path": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "sha256": "4db67ee7fc03992f7c0d6cc737441c67aac931442267bf896cd78d4c3e97ddcd"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "sha256": "f8cf69e4d0d285ff8e9be18f239b65e38fe1a235086a8daae53b1baa1e7a3557"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "sha256": "861059eae96aea4c38466209edfad68fbd84ada37bae4ccac92d03011046a524"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "sha256": "5ff2f32ed6905d887f7d771029c1e65b1ef059e92260b548908cabb4e886bf19"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "sha256": "b964f3dd88f2596555a34c7ca3dc575aa061fa455256f0bcbfffaa62ee771c7b"
+    },
+    {
+      "path": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "sha256": "f69a22143e7948606729b9195cb0fa16993642322f9e21cd84533b28e8083ee7"
+    },
+    {
       "path": "library/ui/assets/general-alert.svg",
       "sha256": "bc515195adcf33202efd517a061ecdaf64706ae981dce2dc0fe4ef53d6990851"
     },
@@ -21593,11 +21622,11 @@
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.module.css",
-      "sha256": "6e78845ce716e3cd73f8f97e1b4c502b898daddc364537d98d64c7b1f03f1345"
+      "sha256": "b69a93ee09b92ee76a03204ab39bb0b40ba8859cc9efa90dfcd721be972a98ad"
     },
     {
       "path": "library/ui/components/Dropdown/Dropdown.tsx",
-      "sha256": "277521bc640435fc89a84f25604741578c4b5a6e3a036148c709a3c589863b8b"
+      "sha256": "6c51a6c206ef859d3c1dc96a9d8c7d3cdb38a876dcd889440a94a3e8cb85af1b"
     },
     {
       "path": "library/ui/components/Dropdown/HudDropdown.tsx",
@@ -21653,11 +21682,11 @@
     },
     {
       "path": "library/ui/components/Footer/Footer.module.css",
-      "sha256": "6009b58ab1e7fdb019a889cdee86be214fe5a79b86251e6fdfb14f7482c49103"
+      "sha256": "0ec1be869e828bb6f90a11a7fb4dad17a4384ed8718a405bbd3c7df7875e066d"
     },
     {
       "path": "library/ui/components/Footer/Footer.tsx",
-      "sha256": "6e32c5f9902b8e3541327ae2f9d8ded7fd8d6b078e02b60dc34df240012db682"
+      "sha256": "a5edcd378a95d70c9bd69e6c2ae0266fdf6bf728ed42118af2fc0b20fe9bd7ca"
     },
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.module.css",
@@ -21740,6 +21769,10 @@
       "sha256": "d4a4646eae1eea462ca89c83ba64503a83d3c0d90b51f12fc1630349a736992a"
     },
     {
+      "path": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "sha256": "51bb8db362f3912bdd8ba2bf36203b9a5f62b9a3e08349d4041beffc087cd3d0"
+    },
+    {
       "path": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
       "sha256": "1544967677129a27628ca6fa0146144faf63cb935756f99c830a1e38089f8c10"
     },
@@ -21765,11 +21798,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.module.css",
-      "sha256": "134573bb6c22c1f0a94155e335885e7ed6db537d005acf1dfe7a0554ea869de4"
+      "sha256": "7969de48a32fbe3975d5d1d19c1f270470660c9225e28856ed2dd1acc4d995ea"
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "27a4f7a7297c2cf7b4785175cb69972786a7daccf4b5b5442ab880bbb0b28f25"
+      "sha256": "d35a3eed9623c9f5169714544ab1f8c2351b93741e8c168c7376f09a8db1679a"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -22405,7 +22438,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "8a3ec29ac1b36a39ee4d4985d88603517f9724e2d9b1791986783acd338d1e58"
+      "sha256": "df4e36659e97a62bd3dfcff80436bff3c6ab2d7a0087aa23d7ed48a925c24bba"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -64870,6 +64903,81 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/apps/shop/ShopManaMark.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopBuyManaDialog.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -68561,6 +68669,21 @@
     },
     {
       "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
       "kind": "native:runtime"
     },
@@ -71756,6 +71879,21 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesFooter.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -72416,92 +72554,92 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
       "kind": "test:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/chrome/sites-locale.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "test:runtime"
     },
     {
@@ -72941,96 +73079,6 @@
     },
     {
       "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
       "to": "library/ui/apps/sites/download/DownloadSuccessFooter.module.css",
       "kind": "native:runtime"
     },
@@ -73057,6 +73105,111 @@
     {
       "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
       "to": "library/ui/apps/sites/download/DownloadSuccessSocialIcons.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/download/DownloadSuccessFooter.tsx",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
       "kind": "test:runtime"
     },
     {
@@ -82390,6 +82543,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "to": "library/ui/components/Dropdown/Dropdown.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/MarkAsFavorite/MarkAsFavorite.tsx",
       "to": "library/ui/components/MarkAsFavorite/MarkAsFavorite.module.css",
       "kind": "native:runtime"
@@ -82552,6 +82720,21 @@
     {
       "from": "library/ui/components/Modal/Modal.tsx",
       "to": "library/ui/components/Modal/Modal.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/NavArrow/NavArrow.tsx",
       "kind": "test:runtime"
     },
     {
@@ -86077,6 +86260,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
       "kind": "test:runtime"
     },
     {
@@ -91766,6 +91964,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopBuyGuideDialog.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopBuyManaDialog.tsx",
       "kind": "type"
     },
@@ -93017,6 +93220,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/JumpInCTA/JumpInCTA.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/LanguageDropdown/LanguageDropdown.tsx",
       "kind": "type"
     },
     {
@@ -100361,36 +100569,6 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1e8-1f1f3.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ea-1f1f8.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1eb-1f1f7.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ec-1f1e7.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1ef-1f1f5.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/assets/flags/1f1f0-1f1f7.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/genesis-plaza.webp",
       "kind": "test:asset"
     },
@@ -100727,6 +100905,36 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/assets/custom-welcome-background.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1e8-1f1f3.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1ea-1f1f8.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1eb-1f1f7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1ec-1f1e7.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1ef-1f1f5.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/assets/flags/1f1f0-1f1f7.svg",
       "kind": "test:asset"
     },
     {

@@ -8,6 +8,7 @@
   .footer p {
     margin: 0;
   }
+  /* The original Sites footer gradients and large-screen column spacing have no matching token. */
   .main {
     display: flex;
     justify-content: space-between;
@@ -121,7 +122,7 @@
     transform: rotate(0deg);
     transition: transform 0.3s ease;
   }
-  :where([aria-expanded='true']) > .chevron {
+  :where([aria-expanded='true']) .chevron {
     transform: rotate(180deg);
   }
   .dropContent {
@@ -188,6 +189,7 @@
     white-space: nowrap;
   }
 
+  /* The original footer layout switches at these widths. Its exact breakpoint and gutter sizes have no tokens. */
   @media (max-width: 1279px) {
     .main {
       padding: var(--dcl-space-32) 80px;
@@ -250,6 +252,7 @@
       grid-auto-flow: column;
       grid-template-rows: repeat(2, auto);
       justify-content: start;
+      /* The tablet legal column gap preserves the Sites footer alignment and has no matching token. */
       gap: var(--dcl-space-16) 142px;
     }
     .barEnd {

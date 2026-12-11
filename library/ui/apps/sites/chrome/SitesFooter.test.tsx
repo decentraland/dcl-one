@@ -3,6 +3,7 @@ import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { sitesFooterCopy } from './footer-copy'
 import SitesFooter from './SitesFooter'
+import { SitesLocaleContext } from './sites-locale'
 
 const docsUrl = (path = '') => `https://docs.example.org/${path}`
 
@@ -170,5 +171,36 @@ describe('SitesFooter navigation', () => {
       }
     }
     expect(screen.getByRole('link', { name: copy.legal.privacy }).querySelector('svg')).toBeNull()
+  })
+})
+
+describe('SitesFooter language selection', () => {
+  describe('when a language is selected through the footer slot', () => {
+    let onSelect: Mock
+
+    beforeEach(async () => {
+      const user = userEvent.setup()
+      onSelect = vi.fn()
+      render(
+        <SitesLocaleContext.Provider value={{ locale: 'en', onSelect }}>
+          <SitesFooter docsUrl={docsUrl} onSubscribe={vi.fn()} />
+        </SitesLocaleContext.Provider>
+      )
+      const selector = screen.getByRole('combobox', { name: 'Change language: English' })
+      selector.focus()
+      await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    })
+
+    afterEach(() => {
+      document.cookie = 'lang=; path=/; max-age=0'
+    })
+
+    it('should select the language reached with the keyboard', () => {
+      expect(onSelect).toHaveBeenCalledExactlyOnceWith('es')
+    })
+
+    it('should save the selection for the next request', () => {
+      expect(document.cookie).toContain('lang=es')
+    })
   })
 })

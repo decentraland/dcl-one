@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
+import { NavArrow } from '../NavArrow/NavArrow'
 import { CloseButton } from '../CloseButton/CloseButton'
 import styles from './Modal.module.css'
 import { ModalPortalContext } from '../Tooltip/ModalPortalContext'
@@ -89,6 +90,8 @@ export type ModalProps = Omit<
   /** Shows the close button in the corner. Defaults to `true`; without it an action must close the dialog. */
   closeButton?: boolean
   closeLabel?: string
+  /** A routable detail fills the phone viewport and uses this localized back control. */
+  mobileBackLabel?: string
   /** Where focus goes when the dialog closes. Defaults to the element that had focus when it opened. */
   returnFocusRef?: RefObject<HTMLElement | null>
   /** Where focus goes if the opener or designated return element was removed while open. */
@@ -155,6 +158,7 @@ export function Modal({
   closeOnEscape = true,
   closeButton = true,
   closeLabel = 'Close',
+  mobileBackLabel,
   returnFocusRef,
   returnFocusFallbackRef,
   initialFocusRef,
@@ -292,6 +296,7 @@ export function Modal({
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-layout={layout === 'message' ? undefined : layout}
       data-page={inPage || undefined}
+      data-mobile-navigation={(layout === 'detail' && Boolean(mobileBackLabel)) || undefined}
       // The purchase card ends 16px under its actions and 32px under its children without them.
       data-actions={(purchase && actions != null) || undefined}
       // A page dialog is server-rendered shown; the effect then decides between the page and the top layer.
@@ -411,6 +416,16 @@ export function Modal({
                 : ({ variant: 'plain' } as const))}
             className={styles.close}
             aria-label={closeLabel}
+            onClick={dismiss}
+            disabled={!dismissible}
+          />
+        ) : null}
+        {layout === 'detail' && mobileBackLabel && closeButton ? (
+          <NavArrow
+            direction="left"
+            viewport="mobile"
+            className={styles.mobileBack}
+            aria-label={mobileBackLabel}
             onClick={dismiss}
             disabled={!dismissible}
           />
