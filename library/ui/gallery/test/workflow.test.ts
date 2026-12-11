@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { resolveConfig } from 'vite'
 import { describe, expect, it } from 'vitest'
@@ -64,13 +66,95 @@ describe('when Sites serves the hosted gallery', () => {
     expect(index).toBeLessThan(urlScan)
   })
 
-  it('should build the Nix package whenever the library job runs', () => {
+  it('should build the Nix package when its own inputs change', () => {
     const nix = workflow.jobs['ui-gallery-nix']!
-    expect(nix.if).toBe(workflow.jobs.library!.if)
+    expect(nix.if).toBe("needs.key-guard.outputs.nix_changed == 'true'")
     expect(nix.needs).toBe('key-guard')
     expect(
       nix.steps.some((step) => step.run === "nix build 'git+file:.?lfs=1#ui-gallery' --no-link -L")
     ).toBe(true)
+  })
+
+  it('should cover the Nix fileset and skip changes outside it', () => {
+    const scope = steps('key-guard').find((step) => step.id === 'nix-scope')!.run!
+    const definition = readFileSync(path.join(repository, 'infra/packages/ui-gallery.nix'), 'utf8')
+    const packageInputs = [...definition.matchAll(/map \(p: ui \+ p\) \[([^\]]+)\]/g)].flatMap(
+      (match) =>
+        match[1]!
+          .trim()
+          .split(/\s+/)
+          .map((entry) => `library/ui${entry}`)
+    )
+    const sharedInputs = [...definition.matchAll(/root \+ (\/library\/[\w./-]+)\)/g)].map((match) =>
+      match[1]!.slice(1)
+    )
+    expect(packageInputs).toContain('library/ui/apps/hud')
+    expect(sharedInputs).toContain('library/explorer-core')
+    const dir = mkdtempSync(path.join(tmpdir(), 'gallery-scope-'))
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
+    const commit = () =>
+      git(
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.org',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        'fixture'
+      )
+    const probe = (before: string, event = 'push') => {
+      const output = path.join(dir, '.git', 'step-output')
+      writeFileSync(output, '')
+      execFileSync('bash', ['-e', '-c', scope], {
+        cwd: dir,
+        stdio: 'pipe',
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: event,
+          BEFORE: before,
+          GITHUB_SHA: 'HEAD',
+          GITHUB_OUTPUT: output
+        }
+      })
+      return readFileSync(output, 'utf8').trim()
+    }
+    try {
+      git('init', '-q')
+      commit()
+      expect(probe('0'.repeat(40))).toBe('changed=true')
+      const outside = [
+        'library/ui/figma/test.ts',
+        'library/ui/apps/sites/page.ts',
+        'services/catalyst/README.md'
+      ]
+      for (const file of new Set([
+        ...packageInputs,
+        ...sharedInputs,
+        '.github/workflows/ui-library.yml',
+        'infra/packages/pnpm-fleet.nix',
+        ...outside
+      ])) {
+        const before = git('rev-parse', 'HEAD')
+        mkdirSync(path.dirname(path.join(dir, file)), { recursive: true })
+        writeFileSync(path.join(dir, file), 'input')
+        git('add', '--', file)
+        commit()
+        expect(probe(before), file).toBe(`changed=${!outside.includes(file)}`)
+      }
+      const before = git('rev-parse', 'HEAD')
+      git('rm', '-q', '--', 'library/ui/index.ts')
+      commit()
+      expect(probe(before)).toBe('changed=true')
+      commit()
+      expect(probe(before, 'pull_request')).toBe('changed=false')
+      expect(() => probe('invalid-revision')).toThrow()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('should fetch from Git LFS every directory the Nix build refuses as LFS pointers', () => {
