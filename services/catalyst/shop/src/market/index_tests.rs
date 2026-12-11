@@ -164,6 +164,13 @@ struct FakeChain {
     /// The `eth_blockNumber` calls still answered; the ones after are
     /// refused (an endpoint that fails in the middle of a pass).
     head_reads_left: std::sync::atomic::AtomicI64,
+    /// The `finalized` reads still answered; the ones after are refused,
+    /// as `head_reads_left` refuses the head.
+    finalized_reads_left: std::sync::atomic::AtomicI64,
+    /// Single `eth_blockNumber` calls wait for this gate once recorded
+    /// (counted in `heads_waiting`): a head read held in flight.
+    head_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    heads_waiting: AtomicUsize,
     /// Every request in arrival order, as [`call_tag`] names it.
     calls: Mutex<Vec<String>>,
     /// What `eth_chainId` answers (137 unless a test moves it).
@@ -267,6 +274,9 @@ impl FakeChain {
             batches: AtomicUsize::new(0),
             drop_in_batch: Mutex::new(Vec::new()),
             head_reads_left: std::sync::atomic::AtomicI64::new(i64::MAX),
+            finalized_reads_left: std::sync::atomic::AtomicI64::new(i64::MAX),
+            head_gate: Mutex::new(None),
+            heads_waiting: AtomicUsize::new(0),
             calls: Mutex::new(Vec::new()),
             chain_id: std::sync::atomic::AtomicU64::new(137),
             fail_headers: std::sync::atomic::AtomicBool::new(false),
@@ -406,6 +416,13 @@ async fn rpc(
         one => call_tag(one),
     };
     chain.calls.lock().push(tag);
+    let head_gate = chain.head_gate.lock().clone();
+    if let Some(gate) = head_gate
+        && body["method"] == "eth_blockNumber"
+    {
+        chain.heads_waiting.fetch_add(1, Ordering::SeqCst);
+        gate.acquire().await.unwrap().forget();
+    }
     if let Value::Object(_) = &body
         && body["method"] == "eth_getBlockByNumber"
         && body["params"][0] != "finalized"
@@ -559,6 +576,9 @@ fn answer(chain: &FakeChain, body: &Value) -> Value {
             let n = if body["params"][0] == "finalized" {
                 if !chain.finalized_available.load(Ordering::SeqCst) {
                     return reply(Value::Null);
+                }
+                if chain.finalized_reads_left.fetch_sub(1, Ordering::SeqCst) <= 0 {
+                    return refuse("the finalized block is unavailable".into());
                 }
                 chain
                     .head
@@ -5240,6 +5260,148 @@ async fn the_pinned_requests_hold_with_a_stalled_shadow() {
     drop(stop);
 }
 
+/// Whether `ready` holds within `secs` seconds, checked every 10 ms.
+async fn within(secs: u64, ready: impl Fn() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while !ready() {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    true
+}
+
+/// A Polygon nft index over an empty fake chain, published once: the
+/// database, the chain, its URL and the state.
+async fn published_polygon_walk() -> Option<(ScratchDb, Arc<FakeChain>, String, SharedState)> {
+    let db = ScratchDb::create().await?;
+    let s = Deployments::mainnet(ChainNet::Matic).start;
+    let chain = FakeChain::new(s + 1_000, vec![], 1_000_000_000, 10);
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(50, 20_000_000), false);
+    let ix = NftIndex::new(ChainNet::Matic);
+    let mut outcomes = Vec::new();
+    for _ in 0..10 {
+        let o = pass(&st, &url, &ix).await;
+        if o.published {
+            return Some((db, chain, url, st));
+        }
+        outcomes.push(o);
+    }
+    panic!("never published: {outcomes:?}");
+}
+
+async fn nft_cursor(pool: &PgPool, net: ChainNet) -> chain_walk::Cursor {
+    chain_walk::cursor(pool, chain_walk::INDEXER_NFT, net)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// On Polygon a pass reads the head and the finalized block together, at its
+/// start and again in its close: with each head read held at the endpoint,
+/// its finalized read still arrives. The close's reads go out only once the
+/// fold is recorded, and nothing is published before they answer.
+#[tokio::test]
+async fn polygon_head_and_finalized_reads_are_in_flight_together() {
+    let Some((db, chain, url, st)) = published_polygon_walk().await else {
+        return;
+    };
+    let before = nft_cursor(&db.pool, ChainNet::Matic).await;
+    *chain.head.lock() += 100;
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *chain.head_gate.lock() = Some(gate.clone());
+    let mark = chain.calls.lock().len();
+    let finalized_sent = || {
+        chain.calls.lock()[mark..]
+            .iter()
+            .filter(|c| *c == "finalized")
+            .count()
+    };
+    let heads_held = |n: usize| chain.heads_waiting.load(Ordering::SeqCst) == n;
+    let drive = async {
+        assert!(
+            within(30, || heads_held(1)).await,
+            "the pass start's head read"
+        );
+        let at_start = within(5, || finalized_sent() >= 1).await;
+        gate.add_permits(1);
+        assert!(within(30, || heads_held(2)).await, "the close's head read");
+        let held = nft_cursor(&db.pool, ChainNet::Matic).await;
+        let in_close = within(5, || finalized_sent() >= 2).await;
+        *chain.head_gate.lock() = None;
+        gate.add_permits(1_000);
+        (at_start, held, in_close)
+    };
+    let ix = NftIndex::new(ChainNet::Matic);
+    let (out, (at_start, held, in_close)) = tokio::join!(try_pass(&st, &url, &ix), drive);
+    assert_eq!(
+        (at_start, in_close),
+        (true, true),
+        "each finalized read (pass start, close) went out while its head read was held"
+    );
+    let out = out.unwrap();
+    assert!(out.published, "{out:?}");
+    assert!(out.indexed_to > before.last_block, "{out:?}");
+    assert_eq!(
+        held.fold_through,
+        Some(out.indexed_to),
+        "the close reads the heads after the fold is recorded"
+    );
+    assert_eq!(
+        (held.folded_block, held.folded_at),
+        (before.folded_block, before.folded_at),
+        "nothing is published before the heads answer"
+    );
+    db.drop().await;
+}
+
+/// A head or finalized read that fails after the fold ends a Polygon pass
+/// with its error and publishes nothing: the standing publication stays as
+/// it was. When both fail, the head's error is the one reported.
+#[tokio::test]
+async fn a_failed_polygon_head_read_after_the_fold_publishes_nothing() {
+    let Some((db, chain, url, st)) = published_polygon_walk().await else {
+        return;
+    };
+    const HEAD: &str = "eth_blockNumber after the fold";
+    const FINALIZED: &str = "Polygon finalized head after fold";
+    for (heads, finalized, reported) in
+        [(1, i64::MAX, HEAD), (i64::MAX, 1, FINALIZED), (1, 1, HEAD)]
+    {
+        let before = nft_cursor(&db.pool, ChainNet::Matic).await;
+        assert!(before.folded_block.is_some(), "{before:?}");
+        *chain.head.lock() += 100;
+        // The pass start's reads answer; the close's fail.
+        chain.head_reads_left.store(heads, Ordering::SeqCst);
+        chain
+            .finalized_reads_left
+            .store(finalized, Ordering::SeqCst);
+        let err = try_pass(&st, &url, &NftIndex::new(ChainNet::Matic))
+            .await
+            .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains(reported), "{err}");
+        if reported == HEAD {
+            assert!(!err.contains(FINALIZED), "{err}");
+        }
+        let after = nft_cursor(&db.pool, ChainNet::Matic).await;
+        assert!(
+            after.fold_through > before.fold_through && after.last_block > before.last_block,
+            "the fold ran: {before:?} {after:?}"
+        );
+        assert_eq!(
+            (after.folded_block, after.folded_at),
+            (before.folded_block, before.folded_at),
+            "{err}"
+        );
+        chain.head_reads_left.store(i64::MAX, Ordering::SeqCst);
+        chain.finalized_reads_left.store(i64::MAX, Ordering::SeqCst);
+    }
+    db.drop().await;
+}
+
 /// Runs the pinned walk; false when no test database is configured.
 async fn pinned_requests_in_order() -> bool {
     let Some(db) = ScratchDb::create().await else {
@@ -5339,9 +5501,72 @@ async fn pinned_requests_in_order() -> bool {
         .map(|c| from_start(c, s))
         .collect();
     assert_eq!(outcomes, PINNED_OUTCOMES);
-    assert_eq!(calls, PINNED_CALLS);
+    assert_eq!(
+        heads_in_either_order(&calls),
+        heads_in_either_order(PINNED_CALLS)
+    );
     db.drop().await;
     true
+}
+
+/// `calls` with each adjacent pair of a head and a finalized read, in either
+/// order, written `head, finalized`. On Polygon the walk sends those two
+/// together ([`chain_walk::safe_head`] and the close after the fold), so they
+/// reach the endpoint in either order; every other request keeps its place.
+/// Pairs are taken left to right and never overlap, so `head, finalized,
+/// head, finalized` stays as it is.
+fn heads_in_either_order<S: AsRef<str>>(calls: &[S]) -> Vec<String> {
+    let mut out = Vec::with_capacity(calls.len());
+    let mut i = 0;
+    while i < calls.len() {
+        let pair = calls.get(i..i + 2).map(|p| (p[0].as_ref(), p[1].as_ref()));
+        if let Some(("head", "finalized") | ("finalized", "head")) = pair {
+            out.extend(["head".to_string(), "finalized".to_string()]);
+            i += 2;
+        } else {
+            out.push(calls[i].as_ref().to_string());
+            i += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn head_and_finalized_pairs_compare_in_either_order() {
+    let calls = [
+        "finalized",
+        "head",
+        "header 1",
+        "head",
+        "finalized",
+        "finalized",
+        "head",
+        "logs 1..2 x1",
+        "finalized",
+        "head",
+        "head",
+    ];
+    assert_eq!(
+        heads_in_either_order(&calls),
+        [
+            "head",
+            "finalized",
+            "header 1",
+            "head",
+            "finalized",
+            "head",
+            "finalized",
+            "logs 1..2 x1",
+            "head",
+            "finalized",
+            "head",
+        ]
+    );
+    // Only the two reads swap: a bracket out of order is still a difference.
+    assert_ne!(
+        heads_in_either_order(&["header 2", "logs 1..2 x1", "header 1"]),
+        heads_in_either_order(&["header 1", "logs 1..2 x1", "header 2"])
+    );
 }
 
 /// `tag` with every block number at or past `s` written as `s+N`.
@@ -11575,7 +11800,11 @@ mod supervisor {
             "finalized".into(),
         ]
         .into();
-        assert_eq!(together_calls, expected, "{together_calls:#?}");
+        assert_eq!(
+            heads_in_either_order(&together_calls),
+            heads_in_either_order(&expected),
+            "{together_calls:#?}"
+        );
         assert_eq!(sent, 10, "the shared walk's own requests");
         assert_eq!(alone_calls.len(), 20, "{alone_calls:#?}");
         for table in PROJECTION_TABLES {
