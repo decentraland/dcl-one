@@ -52,7 +52,7 @@ import { useBeforeWorld, useLoginMusic } from './features/startup/useLoginMusic'
 import { SceneLoadingOverlay } from './features/session/SceneLoadingOverlay'
 import { openTravelError } from './features/session/TravelError'
 import { usePlatformBanNotices } from './features/session/PlatformBanDialog'
-import { useEngineSession, type EngineSession } from './features/session/useEngineSession'
+import { useEngineSession, type EngineSession, type OpenItemPurchase } from './features/session/useEngineSession'
 import { useWindowKeyDown } from './lib/useWindowKeyDown'
 import { useHudInsetReport } from './lib/hudInset'
 import { isMobile, isChromiumBased, hasBypassCookie } from '@explorer-core/lib/isMobile'
@@ -183,6 +183,9 @@ export interface HudAppHost {
   /** Opens the host's purchase confirmation for one collection item a scene asked to sell, and
    *  resolves with how it ended. Absent where the host cannot buy: such a request is unavailable. */
   purchaseSceneItem?: PurchaseSceneItem
+  /** Opens the host's purchase confirmation for one collection item over the HUD (the passport's BUY), and resolves once
+   *  it is open. Absent where the host cannot buy: BUY then opens the item in the Shop. */
+  openItemPurchase?: OpenItemPurchase
   /** After the Shop surface crashed, before it opens again. */
   onShopCrash?(): void
   /** Providers around the whole HUD (/play's query client). */
@@ -302,7 +305,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem })
+  const session = useEngineSession(createDriver, { purchaseSceneItem: host.purchaseSceneItem, openItemPurchase: host.openItemPurchase })
   // The tip emote once the host says a tip was sent (Donate, where the host can sign one).
   useTipEmote(session.emotes.play)
   useGiftTransfers(session.profile.data?.address, session.playSound)

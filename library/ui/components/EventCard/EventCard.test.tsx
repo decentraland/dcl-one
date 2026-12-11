@@ -525,6 +525,14 @@ describe('EventCard dimmed', () => {
 
 describe('EventCard motion', () => {
   const hover = mediaOf('(hover: hover) and (min-width: 768px)')
+  const revealSelector =
+    ".hasActions:is(:hover, :focus-within, :has(:where(.actions [aria-haspopup='menu'])[aria-expanded='true']))"
+  const revealedRules = () => {
+    const start = hover.indexOf(`\n    ${revealSelector} {\n`)
+    if (start < 0) throw new Error('no shared reveal rule for hover, focus and open action menus')
+    // Stop at the outer rule's closing brace, beyond its nested child rules.
+    return hover.slice(start, hover.indexOf('\n    }', start))
+  }
 
   describe('when a device hovers from tablet width', () => {
     it('should keep the small card in place, with no lift or glow, on hover and keyboard focus', () => {
@@ -544,16 +552,15 @@ describe('EventCard motion', () => {
     })
 
     it("should yield a large card's lower 64px of cover to the actions row, keeping its height", () => {
+      const revealed = revealedRules()
       expect(blockOf(css, '.day .body')).toContain('min-height: var(--dcl-space-96)')
-      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .media')).toContain(
+      expect(blockOf(revealed, '&.day .media')).toContain(
         'margin-bottom: calc(-1 * var(--dcl-space-64))'
       )
-      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .cover')).toContain(
+      expect(blockOf(revealed, '&.day .cover')).toContain(
         'height: calc(100% - var(--dcl-space-64))'
       )
-      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .body')).toContain(
-        'min-height: 160px'
-      )
+      expect(blockOf(revealed, '&.day .body')).toContain('min-height: 160px')
       // The start time stays: the actions open under it.
       expect(hover).not.toMatch(/\.day[^{]*\.time[^{]*\{[^}]*opacity/)
       for (const selector of ['.day.hasActions .media', '.day.hasActions .body']) {
@@ -579,16 +586,11 @@ describe('EventCard motion', () => {
       expect(waiting).toContain('grid-template-rows: 0fr')
       expect(waiting).toContain('opacity: 0')
       expect(waiting).toContain('transform: translateY(8px)')
-      const shown = blockOf(
-        hover,
-        '.hasActions:hover .showOnHover,\n    .hasActions:focus-within .showOnHover'
-      )
+      const revealed = revealedRules()
+      const shown = blockOf(revealed, '.showOnHover')
       expect(shown).toContain('grid-template-rows: 1fr')
       expect(shown).toContain('opacity: 1')
-      const folded = blockOf(
-        hover,
-        '.hasActions:hover .hideOnHover,\n    .hasActions:focus-within .hideOnHover'
-      )
+      const folded = blockOf(revealed, '.hideOnHover')
       expect(folded).toContain('grid-template-rows: 0fr')
       expect(folded).toContain('opacity: 0')
     })
@@ -600,12 +602,7 @@ describe('EventCard motion', () => {
       const spacer = blockOf(hover, '.small .body:has(> .reveal)::before')
       expect(spacer).toContain('height: var(--dcl-space-12)')
       expect(spacer).toContain('transition: height var(--event-card-motion)')
-      expect(
-        blockOf(
-          hover,
-          '.small.hasActions:hover .body::before,\n    .small.hasActions:focus-within .body::before'
-        )
-      ).toContain('height: 0')
+      expect(blockOf(revealedRules(), '&.small .body::before')).toContain('height: 0')
       expect(blockOf(css, '.small .body')).toContain('justify-content: center')
     })
 
@@ -687,27 +684,43 @@ describe('EventCard motion', () => {
     })
   })
 
+  describe('when a non-live card has its reminder on', () => {
+    const surface =
+      ".day:not(.isLive):has(.action[aria-pressed='true']),\n  .reminderSurface:not(.isLive):has(.action[aria-pressed='true'])"
+
+    it('should take the Remind Me surface on a day card or a small card with reminderSurface', () => {
+      expect(blockOf(css, surface)).toContain('#b02eeb')
+      expect(blockOf(css, ".day .action[aria-pressed='true'],\n  .reminderSurface .action[aria-pressed='true']")).toContain(
+        'var(--dcl-neutrals-snow)'
+      )
+    })
+
+    it('should keep a plain small card on its own surface with a ruby glyph', () => {
+      expect(css).not.toMatch(/\.(card|small)(:not\(\.isLive\))?:has\(\.action\[aria-pressed/)
+      expect(blockOf(css, ".small .action[aria-pressed='true']")).toContain('var(--dcl-brand-ruby)')
+    })
+
+    it('should mark only a small card given reminderSurface', () => {
+      const { container, rerender } = setup()
+      expect(container.querySelector('article')?.classList.contains('reminderSurface')).toBe(false)
+      rerender(<EventCard {...event} reminderSurface />)
+      expect(container.querySelector('article')?.classList.contains('reminderSurface')).toBe(true)
+    })
+  })
+
   describe('when a large card is live or its reminder is on', () => {
     it('should take the Event Live surface and bar when live', () => {
       expect(blockOf(css, '.day.isLive')).toContain('#680d4a')
       expect(blockOf(css, '.day.isLive::before')).toContain('background: var(--event-card-live)')
     })
 
-    it('should take the Remind Me surface while its reminder action is pressed', () => {
-      expect(blockOf(css, ".day:not(.isLive):has(.action[aria-pressed='true'])")).toContain(
-        '#b02eeb'
-      )
-    })
-
-    it('should show its glyph faintly only in those two states and hide it on hover', () => {
+    it('should show its glyph faintly only in those two states and hide it with revealed actions', () => {
       expect(blockOf(css, '.decor')).toContain('display: none')
       expect(blockOf(css, '.decor')).toContain('opacity: 0.1')
       expect(
         blockOf(css, ".day.isLive .decor,\n  .day:has(.action[aria-pressed='true']) .decor")
       ).toContain('display: block')
-      expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .decor')).toContain(
-        'opacity: 0'
-      )
+      expect(blockOf(revealedRules(), '&.day .decor')).toContain('opacity: 0')
     })
   })
 
