@@ -394,7 +394,8 @@ export function createReviewJob(components: ReviewJobComponents) {
       const items: ItemResult[] = [];
       for (const item of request.items) {
         if (lost.signal.aborted) break;
-        if (stopping || Date.now() > deadline) {
+        // the claim's timer may fire a moment before Date.now() reaches the deadline: past a cut item none is started
+        if (stopping || Date.now() >= deadline || items.at(-1)?.error === STOPPED_IN_ITEM) {
           items.push({ itemId: item.itemId, contentHash: item.contentHash, passed: null, findings: [], error: STOPPED_BEFORE_ITEM });
           continue;
         }
