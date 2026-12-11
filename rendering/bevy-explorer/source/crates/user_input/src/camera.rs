@@ -101,16 +101,23 @@ pub struct CinematicInitialData {
 
 pub fn update_camera(
     time: Res<Time>,
-    mut camera: Query<(&Transform, &mut PrimaryCamera, &mut CameraZoom), Without<PhotoMode>>,
+    mut camera: Query<
+        (
+            &Transform,
+            &mut PrimaryCamera,
+            &mut CameraZoom,
+            &mut LookAxes,
+        ),
+        Without<PhotoMode>,
+    >,
     locks: Res<CursorLocks>,
     mut cinematic_data: Local<Option<CinematicInitialData>>,
     input_manager: InputManager,
     config: Res<AppConfig>,
-    mut look_axes: Local<LookAxes>,
 ) {
     let dt = time.delta_secs();
 
-    let Ok((camera_transform, mut options, mut zoom)) = camera.single_mut() else {
+    let Ok((camera_transform, mut options, mut zoom, mut look_axes)) = camera.single_mut() else {
         return;
     };
 

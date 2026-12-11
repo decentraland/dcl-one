@@ -10,7 +10,7 @@ use common::structs::{CameraSmoothing, CameraZoomLevel};
 
 use crate::camera_zoom::pitch_limit;
 
-/// Radians per pointer unit that turn the yaw, and the first-person pitch, at the default
+/// Degrees per pointer unit that turn the yaw, and the first-person pitch, at the default
 /// sensitivity.
 const DEGREES_PER_UNIT: f32 = 0.1;
 /// Orbit value per pointer unit that moves an orbiting camera's pitch at the default sensitivity.
@@ -75,8 +75,9 @@ pub struct LookInput {
     pub other: Vec2,
 }
 
-/// The yaw and pitch speeds the player camera turns at, kept from frame to frame.
-#[derive(Clone, Copy, Debug, Default)]
+/// The yaw and pitch speeds the player camera turns at, kept from frame to frame beside
+/// `PrimaryCamera`.
+#[derive(Component, Clone, Copy, Debug, Default)]
 pub struct LookAxes {
     /// Radians per second: yaw, then pitch, positive left and up.
     speed: [f32; 2],

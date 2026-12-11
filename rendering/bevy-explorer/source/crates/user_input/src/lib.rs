@@ -69,6 +69,7 @@ impl Plugin for UserInputPlugin {
 
 fn require_camera_state(app: &mut App) {
     app.register_required_components::<PrimaryCamera, camera_zoom::CameraZoom>()
+        .register_required_components::<PrimaryCamera, camera_look::LookAxes>()
         .register_required_components::<PrimaryCamera, camera_collision::CameraCollisionState>();
 }
 
