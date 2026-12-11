@@ -144,7 +144,8 @@ pub(crate) async fn warn_over_pg_budget(config: &Config, pool: &sqlx::PgPool, ow
 
 /// The job runner `serve` and `index` both build: leased in
 /// `JOB_LEASE_NAMESPACE` unless `JOB_LEASES_ENABLED=false`, standing fleet
-/// jobs down on an API replica (`FLEET_JOBS_ENABLED=false`). One builder
+/// jobs down on an API replica (`FLEET_JOBS_ENABLED=false`) that is not their
+/// standby (`FLEET_JOBS_STANDBY`). One builder
 /// keeps the two processes, which contend for the same leases, on the same
 /// lease settings.
 pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<jobs::Jobs> {
@@ -154,7 +155,7 @@ pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> anyhow::
         jobs::Jobs::new()
     };
     Ok(jobs
-        .with_fleet_jobs(config.node.fleet_jobs_enabled)
+        .with_fleet_jobs(config.node.runs_fleet_jobs())
         .with_first_pass_now(config.node.jobs_first_pass_now))
 }
 

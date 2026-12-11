@@ -413,6 +413,40 @@ mod tests {
     }
 
     #[test]
+    fn fleet_jobs_standby_is_a_leased_replica_with_a_broker() {
+        for (primary, leases, broker, expected) in [
+            (
+                "true",
+                "true",
+                "nats://localhost",
+                Some("FLEET_JOBS_ENABLED=false"),
+            ),
+            (
+                "false",
+                "false",
+                "nats://localhost",
+                Some("JOB_LEASES_ENABLED"),
+            ),
+            ("false", "true", "  ", Some("NATS_URL")),
+            ("false", "true", "nats://localhost", None),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", primary),
+                ("FLEET_JOBS_STANDBY", "true"),
+                ("JOB_LEASES_ENABLED", leases),
+                ("NATS_URL", broker),
+            ])
+            .unwrap();
+            match (config.validate_serve_messaging(), expected) {
+                (Err(error), Some(key)) => assert!(format!("{error:#}").contains(key), "{error:#}"),
+                (Ok(()), None) => {}
+                (result, expected) => panic!("{result:?}, expected {expected:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn cleanup_standby_requires_leases_livekit_and_nats() {
         let host = "http://localhost";
         let broker = "nats://localhost";
