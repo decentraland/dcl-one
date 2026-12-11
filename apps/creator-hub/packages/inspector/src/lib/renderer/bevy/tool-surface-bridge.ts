@@ -97,6 +97,11 @@ export function editorMeshOf(mesh: ToolPreviewMesh): EditorMeshData {
 export type BevyToolSurface = RendererToolSurface & {
   /** Re-send the pointer mode, overlays and meshes to a (re)booted agent and engine. */
   resend(): void;
+  /**
+   * While the scene preview runs, the tool's overlays (brush ring, guides) hide and the
+   * pointer goes to the scene, as the gizmo does; they come back when editing resumes.
+   */
+  setSuspended(suspended: boolean): void;
   /** Listen to a rebooted engine's window. */
   retarget(engineWindow: Pick<Window, 'addEventListener' | 'removeEventListener'>): void;
   disconnect(): void;
@@ -168,6 +173,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   const previewModels = new Map<Entity, string>();
   const hidden = new Set<Entity>();
   let capture = false;
+  let suspended = false;
   /** The latest ray the agent reported; a button event carries it. */
   let ray: ToolPointerEvent['ray'] | null = null;
   /** Buttons pressed over the viewport, so a release elsewhere still reaches the tool. */
@@ -345,7 +351,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     channel.postMessage(envelope);
   };
   const postPointerMode = () =>
-    post({ kind: 'set-tool-pointer', capture, stream: listeners.size > 0 });
+    post({
+      kind: 'set-tool-pointer',
+      capture: capture && !suspended,
+      stream: listeners.size > 0 && !suspended,
+    });
 
   const emit = (event: ToolPointerEvent) => {
     for (const listener of listeners) listener(event);
@@ -477,7 +487,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       } else {
         overlays.set(id, lines);
       }
-      post({ kind: 'set-tool-overlay', id, lines });
+      if (!suspended) post({ kind: 'set-tool-overlay', id, lines });
     },
     setPreviewMesh(id, mesh) {
       if (mesh) meshes.set(id, mesh);
@@ -512,9 +522,19 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       ray = null;
       held = null;
     },
+    setSuspended(next) {
+      if (suspended === next) return;
+      suspended = next;
+      postPointerMode();
+      for (const [id, lines] of overlays) {
+        post({ kind: 'set-tool-overlay', id, lines: suspended ? [] : lines });
+      }
+    },
     resend() {
       postPointerMode();
-      for (const [id, lines] of overlays) post({ kind: 'set-tool-overlay', id, lines });
+      if (!suspended) {
+        for (const [id, lines] of overlays) post({ kind: 'set-tool-overlay', id, lines });
+      }
       const forward = options.forward();
       for (const [entity, src] of previewModels) forward?.setGltfOverride(entity, src);
       forward?.setToolHidden([...hidden], true);

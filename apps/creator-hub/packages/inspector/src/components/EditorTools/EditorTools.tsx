@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 
 import '../../lib/tools/builtin';
 import { withSdk } from '../../hoc/withSdk';
 import { ESCAPE, useHotkey } from '../../hooks/useHotkey';
+import { useSelectedEntity } from '../../hooks/sdk/useSelectedEntity';
 import { getConfig } from '../../lib/logic/config';
 import { getEnabledEditorTools } from '../../lib/tools/registry';
 import { connectToolGrounds } from '../../lib/tools/ground';
@@ -21,7 +22,9 @@ type ButtonsProps = { variant: 'babylon' | 'bevy' };
 
 /**
  * One toolbar button per editor tool the creator may use. Pressing the active one leaves
- * it. Also leaves the tool on Esc, when the viewport changes and when the toolbar goes.
+ * it. Also leaves the tool on Esc, when the viewport changes, when the toolbar goes and
+ * when the creator selects an entity (in the scene tree, say), so that entity's
+ * inspector shows.
  */
 export const EditorToolButtons = withSdk<ButtonsProps>(({ sdk, variant }) => {
   const tools = useMemo(availableTools, []);
@@ -38,6 +41,16 @@ export const EditorToolButtons = withSdk<ButtonsProps>(({ sdk, variant }) => {
     }
   }, [sdk]);
   useHotkey([ESCAPE], () => deactivateTool(), undefined, { enabled: !!activeId });
+
+  // Starting a tool selects the scene root, so any other selection is the creator's.
+  const selected = useSelectedEntity();
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
+  useEffect(() => {
+    if (activeRef.current && selected !== null && selected !== sdk.engine.RootEntity) {
+      deactivateTool();
+    }
+  }, [selected, sdk.engine]);
 
   const toggle = useCallback(
     (tool: EditorTool) => {

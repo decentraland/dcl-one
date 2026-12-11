@@ -441,6 +441,10 @@ export function registerBevyRenderer(): void {
         console: (cmd, args) => consoleCommand(liveEngineWindow, cmd, args),
       });
       bevy.tools = toolSurface;
+      // The scene preview hands the viewport to the scene: the tool's brush ring hides with
+      // the gizmo, and comes back when editing resumes.
+      toolSurface.setSuspended(!bevy.interaction.isEditingEnabled());
+      bevy.interaction.onEditingChange(enabled => toolSurface.setSuspended(!enabled));
 
       // Editor camera: the toggle posts the chosen mode to the agent, which
       // enacts the fly-camera takeover in the engine. The agent also streams the
