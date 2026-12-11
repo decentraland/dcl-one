@@ -60,7 +60,8 @@ fn visibility_component_on_insert(
         unreachable!("Infallible query.");
     };
 
-    *visibility = match visibility_component.visible() {
+    // unset means visible (proto default); prost's `visible()` returns false
+    *visibility = match visibility_component.visible.unwrap_or(true) {
         true => Visibility::Visible,
         false => Visibility::Hidden,
     };
@@ -126,6 +127,36 @@ mod tests {
     use dcl_types::SceneId;
 
     use super::*;
+
+    #[test]
+    fn unset_visible_is_visible() {
+        let mut app = App::new();
+
+        app.add_plugins(VisibilityComponentPlugin {
+            setup_crdt_lww: false,
+        });
+
+        app.finish();
+
+        let world = app.world_mut();
+
+        let entity = world.spawn_empty().id();
+        world.entity_mut(entity).insert((
+            VisibilityComponent(PbVisibilityComponent {
+                visible: None,
+                propagate_to_children: Some(false),
+            }),
+            SceneEntity {
+                root: entity,
+                scene_id: SceneId(entity),
+                id: SceneEntityId::ROOT,
+            },
+        ));
+
+        app.update();
+
+        assert_eq!(app.world().get(entity).unwrap(), Visibility::Visible);
+    }
 
     #[test]
     fn parent_visible_child_visible() {
