@@ -129,28 +129,42 @@ function CopyButton({ value, label, copied }: { value: string; label: string; co
   )
 }
 
-const badgeLabel = (badge: Badge): string => (badge.tier != null ? `${badge.name} · ${badge.tier}` : badge.name)
+// A badge's name with the tier reached: "Traveler Bronze" on its card, "Traveler · Bronze" in a tip.
+const badgeName = (badge: Badge, separator: string): string => (badge.tier != null ? `${badge.name}${separator}${badge.tier}` : badge.name)
 // unity-explorer's badge date: month and year ("Oct. 2026").
 const monthYear = (ms: number): string => `${new Date(ms).toLocaleDateString('en-US', { month: 'short' })}. ${new Date(ms).getFullYear()}`
 
 // The badge categories, in the badges service's order: the filter pills and the grid's headings.
 const BADGE_CATEGORIES = ['Explorer', 'Collector', 'Creator', 'Socializer', 'Builder']
-/** The filter that shows every category, each under its heading. */
-const ALL_BADGES = 'All'
-/** The category a badge is listed under: a known one whatever its case, else its own name. */
-function badgeCategoryOf(badge: Badge): string {
-  const name = badge.category?.trim() || 'Other'
+/** The heading of the badges that came with no category, among ones that did. */
+const OTHER_BADGES = 'Other'
+type BadgeGroup = { category: string; badges: Badge[] }
+/** The category a badge came with, as the known one of that name whatever its case; a blank one is none. */
+function badgeCategoryOf(badge: Badge): string | undefined {
+  const name = badge.category?.trim()
+  if (!name) return undefined
   return BADGE_CATEGORIES.find((known) => known.toLowerCase() === name.toLowerCase()) ?? name
 }
-// The badges by category, each keeping the list's order: the known categories first, then any the
-// HUD does not know. A source that sends no category gets no groups, and the plain grid.
-function groupBadges(badges: Badge[]): { category: string; badges: Badge[] }[] {
-  if (!badges.some((b) => b.category != null)) return []
-  const names = [...BADGE_CATEGORIES, ...new Set(badges.map(badgeCategoryOf).filter((c) => !BADGE_CATEGORIES.includes(c)))]
-  return names.map((category) => ({ category, badges: badges.filter((b) => badgeCategoryOf(b) === category) })).filter((g) => g.badges.length > 0)
+// The badges by category, each keeping the list's order: the known categories first, then any the HUD
+// does not know (one group whatever the case of its name, named as first written), then the badges
+// with none. A source that sends no category at all gets no groups, and the plain grid.
+function groupBadges(badges: Badge[]): BadgeGroup[] {
+  if (!badges.some((b) => badgeCategoryOf(b) != null)) return []
+  const groups = new Map<string, BadgeGroup>(BADGE_CATEGORIES.map((category) => [category.toLowerCase(), { category, badges: [] }]))
+  const other: BadgeGroup = { category: OTHER_BADGES, badges: [] }
+  for (const badge of badges) {
+    const category = badgeCategoryOf(badge)
+    const key = category?.toLowerCase()
+    if (category == null || key == null || key === OTHER_BADGES.toLowerCase()) {
+      other.badges.push(badge)
+      continue
+    }
+    const group = groups.get(key) ?? { category, badges: [] }
+    groups.set(key, group)
+    group.badges.push(badge)
+  }
+  return [...groups.values(), other].filter((g) => g.badges.length > 0)
 }
-/** A card's name: a tiered badge is named with the tier reached ("Traveler Bronze"). */
-const badgeCardName = (badge: Badge): string => (badge.tier != null ? `${badge.name} ${badge.tier}` : badge.name)
 
 // The badge picture in a circle: the 56px tile by default, `className` for the other sizes.
 function BadgeIcon({ image, alt, className = '' }: { image?: string; alt: string; className?: string }): React.JSX.Element {
@@ -164,7 +178,7 @@ function BadgeIcon({ image, alt, className = '' }: { image?: string; alt: string
 // The Overview's compact row: icon only, name on hover.
 function BadgeTile({ badge }: { badge: Badge }): React.JSX.Element {
   return (
-    <Tooltip appearance="hud" label={badgeLabel(badge)} side="top">
+    <Tooltip appearance="hud" label={badgeName(badge, ' · ')} side="top">
       <BadgeIcon image={badge.image} alt={badge.name} className={styles.badgeLg} />
     </Tooltip>
   )
@@ -221,7 +235,7 @@ function BadgeCard({ badge, isSelf, selected, onSelect }: { badge: Badge; isSelf
       onClick={() => onSelect(badge.id)}
     >
       <BadgeIcon image={badge.image} alt={badge.name} />
-      <div className={styles.badgeName}>{badgeCardName(badge)}</div>
+      <div className={styles.badgeName}>{badgeName(badge, ' ')}</div>
       <div className={styles.badgeFoot}>{foot}</div>
     </button>
   )
@@ -568,14 +582,15 @@ export function ProfilePassport({
   // The Overview's row is the latest ones; the list itself comes in the service's order.
   const latestBadges = [...unlockedBadges].sort((a, b) => (b.unlockedAt ?? 0) - (a.unlockedAt ?? 0)).slice(0, OVERVIEW_BADGES)
   const badgeGroups = groupBadges(badges)
-  const [badgeCategory, setBadgeCategory] = useState(ALL_BADGES)
+  // The category shown alone; none is the All filter, every category under its heading.
+  const [badgeCategory, setBadgeCategory] = useState<string | null>(null)
   // One category needs no filter, and a category the profile no longer has falls back to all of them.
-  const shownCategory = badgeGroups.length > 1 && badgeGroups.some((g) => g.category === badgeCategory) ? badgeCategory : ALL_BADGES
-  const shownGroups = badgeGroups.filter((g) => shownCategory === ALL_BADGES || g.category === shownCategory)
+  const shownCategory = badgeGroups.length > 1 && badgeGroups.some((g) => g.category === badgeCategory) ? badgeCategory : null
+  const shownGroups = badgeGroups.filter((g) => shownCategory == null || g.category === shownCategory)
   const shownBadges = badgeGroups.length > 0 ? shownGroups.flatMap((g) => g.badges) : badges
   const selectedBadge = shownBadges.find((b) => b.id === picked.badge) ?? shownBadges[0]
   // A filter starts on its first card, whatever was picked before.
-  const filterBadges = (category: string): void => {
+  const filterBadges = (category: string | null): void => {
     if (category === shownCategory) return
     setBadgeCategory(category)
     setPicked({})
@@ -948,15 +963,16 @@ export function ProfilePassport({
                     {/* A pill for each category the profile has badges in; one category alone needs none. */}
                     {badgeGroups.length > 1 && (
                       <div className={styles.badgePills} role="group" aria-label="Badge categories">
-                        {[ALL_BADGES, ...badgeGroups.map((g) => g.category)].map((c) => (
-                          <Chip key={c} variant="dark" labelStyle="plain" label={c} selected={c === shownCategory} onClick={() => filterBadges(c)} />
+                        <Chip variant="dark" labelStyle="plain" label="All" selected={shownCategory == null} onClick={() => filterBadges(null)} />
+                        {badgeGroups.map((g) => (
+                          <Chip key={g.category} variant="dark" labelStyle="plain" label={g.category} selected={g.category === shownCategory} onClick={() => filterBadges(g.category)} />
                         ))}
                       </div>
                     )}
                     {shownGroups.map((g) => (
                       <div key={g.category} className={styles.badgeGroup}>
                         {/* The headings tell the categories apart: one category on its own has none. */}
-                        {shownCategory === ALL_BADGES && <h3 className={styles.badgeGroupTitle}>{g.category}</h3>}
+                        {shownCategory == null && <h3 className={styles.badgeGroupTitle}>{g.category}</h3>}
                         <div className={styles.badgeGrid}>
                           {g.badges.map((b) => (
                             <BadgeCard key={b.id} badge={b} isSelf={isSelf} selected={b.id === selectedBadge?.id} onSelect={selectBadge} />

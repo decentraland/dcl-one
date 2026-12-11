@@ -476,6 +476,44 @@ describe('profile passport', () => {
       expect(cardNames()).toEqual(['Decentraland Citizen', 'LAND Architect', 'Festival'])
     })
 
+    it('should keep one group for an unknown category written in two cases, named as first written', async () => {
+      await open([badge('fest', 'Festival', 'Seasonal'), badge('citizen', 'Decentraland Citizen', 'Explorer'), badge('snow', 'Snow Day', 'seasonal')])
+      expect(pills().map((p) => p.textContent)).toEqual(['All', 'Explorer', 'Seasonal'])
+      expect(cardNames()).toEqual(['Decentraland Citizen', 'Festival', 'Snow Day'])
+    })
+
+    it('should head the badges that came with no category Other, after every category', async () => {
+      await open([badge('bare', 'Bare', undefined), badge('fest', 'Festival', 'Seasonal'), badge('blank', 'Blank', '  '), badge('citizen', 'Decentraland Citizen', 'Explorer')])
+      expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Explorer', 'Seasonal', 'Other'])
+      expect(cardNames()).toEqual(['Decentraland Citizen', 'Festival', 'Bare', 'Blank'])
+    })
+
+    it('should tell a category named All from the filter that shows them all', async () => {
+      await open([badge('citizen', 'Decentraland Citizen', 'Explorer'), badge('odd', 'Odd One', 'All')])
+      expect(pills().map((p) => p.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
+      await userEvent.click(pills()[2]!)
+      expect(pills().map((p) => p.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true'])
+      expect(cardNames()).toEqual(['Odd One'])
+    })
+
+    it('should go back to All when the category shown is no longer among the badges', async () => {
+      const show = (badges: Badge[]): React.JSX.Element => <ProfilePassport profile={{ ...profile, badges }} isSelf onClose={vi.fn()} />
+      const { rerender } = render(show(listed))
+      await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Socializer' }))
+      expect(cardNames()).toEqual(['Profile Pro'])
+      rerender(show(listed.filter((b) => b.category !== 'Socializer')))
+      expect(pills().map((p) => p.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false'])
+      expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Explorer', 'Collector'])
+    })
+
+    it('should list every badge in one grid when every category is blank', async () => {
+      await open(listed.map((b) => ({ ...b, category: '  ' })))
+      expect(screen.queryByRole('group', { name: 'Badge categories' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument()
+      expect(cardNames()).toHaveLength(5)
+    })
+
     it('should list every badge in one grid, without pills or headings, when none has a category', async () => {
       await open(listed.map((b) => ({ ...b, category: undefined })))
       expect(screen.queryByRole('group', { name: 'Badge categories' })).not.toBeInTheDocument()

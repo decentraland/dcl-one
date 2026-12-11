@@ -13181,7 +13181,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/profile.ts",
-      "sha256": "48049c82b4758ed598d4f23b67bd375e49c346b7dbc4658a1ee274756a211c05"
+      "sha256": "5c8b0ff3383122bab219246f8fa79fbd83a6045806400800cf7c2d5f68bbc3cf"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/project.ts",
@@ -13513,7 +13513,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeProfileReads.test.ts",
-      "sha256": "9cf1ed34ca67b2b22bb6823185c9edda5061fc2b9014e980bc25738fbe27a7ea"
+      "sha256": "cd3f69afab711a309d7fcdc6c0283d86b178369d55b916437f0923116557a864"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeRandomizer.test.ts",
@@ -17565,7 +17565,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "e5cb8ee65ba51b1ef9d7550c68a4dd102bf15f6332356479821efdbebcf093fe"
+      "sha256": "54a26dabd8a7b50384b50733fa58e15af8413de251eeea3abe02d59503535df3"
     },
     {
       "path": "library/ui/apps/hud/features/profileCard/ProfileCard.tsx",
@@ -17917,7 +17917,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "d35adadf92e7b853e46c9df7866281867a7c9360621dd7b63c38abcfe0fc4ae6"
+      "sha256": "0cc41c5797b4996ac29160be4d3ff91af9db786d612703b2a4642c4caa81c669"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18709,7 +18709,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "a7a92f4b3f64c3a06de6fc9614d6ad1b0738dd418412275142f1ae8dda304fc5"
+      "sha256": "e78a40a00ae22b38722a52afadafeb657cd07b2e7b3aebad40a711aac509c997"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -21181,11 +21181,11 @@
     },
     {
       "path": "library/ui/components/Chip/Chip.module.css",
-      "sha256": "c63c6d436f67685d0ff459e0689ec3afcc3a76a271e04927ae2003813895061b"
+      "sha256": "793856123f0195a8a66a21a5be7d6e753f2afb1a97da9d9a6399a6087bb8d472"
     },
     {
       "path": "library/ui/components/Chip/Chip.tsx",
-      "sha256": "96696b7cd0879b0f336467c7a9df7a6f1688976295bd2178ecad395128ac4484"
+      "sha256": "daa8b5ea149641ad3dc4e49f9b09aa5f3c97826d9e1491c5653379cf500d30b5"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",

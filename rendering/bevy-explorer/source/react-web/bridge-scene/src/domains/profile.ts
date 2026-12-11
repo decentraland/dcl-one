@@ -275,7 +275,7 @@ function toBadge(b: ApiBadge, locked: boolean): Badge {
     id: b.id,
     name: b.name,
     description: b.description,
-    category: b.category || undefined,
+    category: b.category?.trim() || undefined,
     tier: p?.lastCompletedTierName ?? undefined,
     image: httpOrUndef(p?.lastCompletedTierImage) ?? httpOrUndef(b.assets?.['2d']?.normal),
     // Unity shows the latest tier's date where there is one, else the badge's own.

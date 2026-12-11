@@ -1490,7 +1490,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   things differ. unity-explorer asks the service for its category list and drops a badge whose
   category is not on it; here the five categories and their order are held in the HUD, so the tab
   needs one request, and a badge of any other category is listed under its own heading after
-  them. A source that sends no category gets one grid with no pills.
+  them, and a badge that comes with no category among ones that do under Other, last. A source
+  that sends no category at all gets one grid with no pills.
 - **A guest's Call from the passport is refused by a notice.** unity-explorer asks a guest to
   upgrade the account for Call and for a new direct message; here Call says voice chat is not
   available to guests, and Chat opens the conversation.
