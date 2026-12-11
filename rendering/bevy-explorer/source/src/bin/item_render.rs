@@ -569,7 +569,9 @@ fn register_item(
             return Err(Failure::input(format!("{}: not a file", path.display())));
         }
         roots.insert(canonical.parent().unwrap_or(Path::new("/")).to_path_buf());
-        Ok(format!("file://{}", canonical.display()))
+        url::Url::from_file_path(&canonical)
+            .map(String::from)
+            .map_err(|()| Failure::input(format!("{}: not an absolute path", path.display())))
     };
     for (key, path) in files {
         content.push((key.clone(), local(path)?));
