@@ -918,8 +918,17 @@ describe('ShopCard tile variant', () => {
     expect(blockOf(css, '.panel')).toContain('top: 100%')
     expect(blockOf(css, '.tile.priced')).toContain('--shop-card-price-room: 32px')
     expect(blockOf(css, '.tile.hasActions')).toContain('--shop-card-actions-room: 48px')
-    for (const frame of ['.tile::before', '.tile::after'])
-      expect(blockOf(css, frame)).toContain('inset: -6px -6px calc(-6px - var(--shop-card-panel))')
+    expect(blockOf(css, '.tile::before')).toContain('inset: -6px -6px calc(-6px - var(--shop-card-panel))')
+    expect(blockOf(css, `${lifted}::after`)).toContain('inset: -6px -6px calc(-6px - var(--shop-card-panel))')
+  })
+
+  it('should ring only the card while it is not lifted, so a selected tile is not ringed around a hidden panel', () => {
+    expect(blockOf(css, '.tile::after')).toContain('inset: -6px;')
+  })
+
+  it('should size the ribbon and the price from the type tokens', () => {
+    expect(blockOf(css, '.ribbonText')).toContain('font-size: var(--dcl-font-size-caption)')
+    expect(blockOf(css, '.tile .price')).toContain('font-size: var(--dcl-font-size-heading-4)')
   })
 
   it('should keep the rarity label while the actions show', () => {

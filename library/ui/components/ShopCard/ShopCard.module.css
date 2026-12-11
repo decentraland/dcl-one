@@ -261,8 +261,7 @@
   }
 
   /* The ribbon: the flap's shape turned to the thumbnail's bottom right, on Primary Dark 2 (white reads at
-     5.3:1 on it), its words one to a line along the diagonal. The 56px corner and the 10px words have no
-     tokens. */
+     5.3:1 on it), its words one to a line along the diagonal. The 56px corner has no token. */
   .ribbon {
     position: absolute;
     z-index: 3;
@@ -288,7 +287,7 @@
     left: 70%;
     width: min-content;
     transform: translate(-50%, -50%) rotate(-45deg);
-    font-size: 10px;
+    font-size: var(--dcl-font-size-caption);
     font-weight: 600;
     line-height: 1.1;
     text-align: center;
@@ -757,8 +756,9 @@
      top edge, over the cards around it, and a dark panel inside the ring holds the price and the 40px
      actions under the card. The panel hangs below the card, so the grid keeps its rows; the frame adds up
      its fixed rooms, 32px for the price line and 48px for the actions. The ring sits 6px off the card,
-     3px wide, over a ruby and lavender glow. The 20px label and price, the 3px ring, the glow and the
-     100ms lift have no tokens. */
+     3px wide, over a ruby and lavender glow, and takes in the panel only while the card is lifted. The
+     panel answers the pointer while it shows, so its actions can be reached from the card. The 20px label
+     height, the 3px ring, the glow and the 100ms lift have no tokens. */
   .tile {
     --shop-card-price-room: 0px;
     --shop-card-actions-room: 0px;
@@ -791,7 +791,7 @@
   }
 
   .tile::after {
-    inset: -6px -6px calc(-6px - var(--shop-card-panel));
+    inset: -6px;
     padding: 3px;
     border-radius: calc(var(--dcl-radius-lg) + 6px);
     transition: none;
@@ -834,7 +834,7 @@
 
   .tile .price {
     height: 24px;
-    font-size: 20px;
+    font-size: var(--dcl-font-size-heading-4);
     line-height: 24px;
   }
 
@@ -872,6 +872,10 @@
   .tile.lifts:is(:hover, :has(:focus-visible)) .panel {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .tile.lifts:is(:hover, :has(:focus-visible))::after {
+    inset: -6px -6px calc(-6px - var(--shop-card-panel));
   }
 
   /* A tile with nothing to show does not answer the pointer; keyboard focus and selection still ring it. */

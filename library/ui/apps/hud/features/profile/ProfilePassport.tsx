@@ -331,7 +331,7 @@ const saleOf = (item: Pick<CreationItem, 'isOnSale' | 'priceCredits'>): ItemSale
 const NO_SALES: ReadonlyMap<string, ItemSale> = new Map()
 
 /** Which of these items (lower-case urns) are on primary sale, from one catalogue request per set. Empty while
- *  it loads and when it fails, so a card stays VIEW. */
+ *  it loads and when it fails, so a card stays VIEW; a failure that is not this hook's own abort is logged. */
 function useItemSales(urns: string[]): ReadonlyMap<string, ItemSale> {
   const key = urns.join(',')
   const [read, setRead] = useState<{ key: string; sales: ReadonlyMap<string, ItemSale> }>()
@@ -349,7 +349,9 @@ function useItemSales(urns: string[]): ReadonlyMap<string, ItemSale> {
         }
         setRead({ key, sales })
       },
-      () => {}
+      (e: unknown) => {
+        if (!ctl.signal.aborted) console.warn('[passport] sale state of the equipped items not read', e)
+      }
     )
     return () => ctl.abort()
   }, [key])
@@ -383,7 +385,9 @@ const emoteTile = (e: Emote, onPlay?: (urn: string) => void, onShopItem?: ShopIt
   return onPlay != null ? { ...tile, pick: { run: () => onPlay(e.urn), label: `Play ${e.name}` } } : tile
 }
 
-/** A tile's actions: BUY and the link to its page while it is on sale, else VIEW. */
+/** A tile's actions: BUY and the link to its page while it is on sale, else VIEW. Where the host has no in-world
+ *  Shop for the item, BUY is a link to that page too: the pair stays, so a card on sale reads the same on every
+ *  host. */
 function TileActions({ tile, shop }: { tile: EquippedTile; shop: NonNullable<EquippedTile['shop']> }): React.JSX.Element {
   const onSale = tile.onSale === true
   const label = onSale ? 'Buy' : 'View'
@@ -1020,7 +1024,7 @@ export function ProfilePassport({
                 </section>
                 )}
                 {hasEquipped && (
-                  <section className={styles.card}>
+                  <section className={`${styles.card} ${styles.equippedCard}`}>
                     {/* One grid, wearables then emotes. */}
                     <h2 className={styles.cardTitle}>Equipped Items</h2>
                     <EquippedRow

@@ -140,7 +140,10 @@ Never blind-update. A baseline refresh in a PR must be reviewed image-by-image.
 - **Captures are viewport-sized, hover-free.** A scrolling panel is pinned only above the fold: the
   `passport` baseline shows About Me + the Equipped Wearables grid; Equipped Emotes, Badges, the
   About → Equipped → Badges order, the VIEW and BUY rule and the sale lookup are tier-1
-  (`profile.passport.test.tsx`); a lifted card's panel is hover-only, so it is looked at by hand.
+  (`profile.passport.test.tsx`); a lifted card's panel shows on hover or keyboard focus, neither of
+  which a capture holds, so it is looked at by hand. The equipped items' sale state is a request to
+  the catalogue (`/v3/catalog/items?urn=…`), which a capture stubs so that a ribbon cannot come and go
+  between runs.
 
 ---
 

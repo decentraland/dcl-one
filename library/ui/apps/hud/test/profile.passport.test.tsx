@@ -722,13 +722,37 @@ describe('passport equipped items', () => {
     expect(screen.getByRole('link', { name: 'Open Neon Tiara on the web' }).getAttribute('href')).toBe(SHOP_TIARA)
   })
 
-  it('leaves every card on VIEW when the sale lookup fails', async () => {
+  it('leaves every card on VIEW when the sale lookup fails, and logs the failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const fetchMock = stubSales('fail')
     render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    await act(async () => {})
+    await waitFor(() => expect(warn).toHaveBeenCalledTimes(1))
+    expect(String(warn.mock.calls[0]![0])).toContain('[passport]')
     expect(screen.getAllByRole('link', { name: 'View' })).toHaveLength(2)
     expect(screen.queryByText('On sale')).toBeNull()
+    warn.mockRestore()
+  })
+
+  it('aborts the sale lookup when the passport closes, without logging it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let signal: AbortSignal | undefined
+    const fetchMock = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal = init?.signal ?? undefined
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+        })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const { unmount } = render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(signal?.aborted).toBe(false)
+    unmount()
+    expect(signal?.aborted).toBe(true)
+    await act(async () => {})
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 
   it('drops a sale answer that lands after the equipped items changed', async () => {
