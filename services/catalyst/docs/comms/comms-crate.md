@@ -38,7 +38,7 @@ separate from the current runtime described here.
 | `gatekeeper::reports` | `serve` | the player report intake at `/report-user` (`/api/reports/players/presign`, the evidence `PUT`s, `/api/reports/players`); the moderator token reads `/api/reports` |
 | `gatekeeper::webhook`, `events` | every `serve` | the LiveKit webhook with PostgreSQL event/session authority, conditional voice SQL and durable effect/handoff recovery, including fleet-disabled replicas; a typed `RoomEvent` to `RoomEventSink` and `RoomEventStore`, with canonical room events published on `comms.room_events.v1`. SQL locks end before provider calls; already admitted calls retain their external uncertainty. See `DATABASE.md` “LiveKit webhook authority and recovery workload” |
 | `gatekeeper::bus` | `serve` | `serve`'s one NATS link |
-| `presence`, `topology` | every `serve` | `/live-data`, `/wallet/{w}/connected-world`, capacity counts from LiveKit occupancy; social online from Pulse's topology united with World join/leave events and LiveKit reads |
+| `presence`, `topology` | every `serve` | `/live-data`, `/wallet/{w}/connected-world` and the `/worlds/status` comms block read the World members of the population view (`comms::population`); World admission and capacity counts stay on LiveKit occupancy; social online from Pulse's topology united with World join/leave events and LiveKit reads |
 | `protocol` | all | Pulse proto, legacy archipelago, `bus`, `room_authority`: the only module the services share |
 | `rooms`, `world_identity`, `access`, `limits` (from `shared`), `worlds_envelope`, `writes`, `signed_fetch`, `deny_list` | library | the vocabulary worlds and social use |
 | `catalyst-message-router` (its own crate) | `catalyst-message-router` | community chat: a LiveKit participant on the private messages room that relays a member's message to the community's members (§ Message router) |
@@ -428,6 +428,15 @@ applied update; unset before the first), `comms_population_members{realm_class}`
 `world`, `other`), `comms_population_gap_total` (gaps opened, once each) and
 `comms_population_rebuild_seconds` (histogram: index rebuild from a complete snapshot). Gauges
 refresh every second.
+
+The realm answers read one state of the view: `/about` (`comms.usersCount`, `bff.userCount`),
+`/realms` and `/lambdas/explore/realms` (`usersCount`, `userParcels`). `usersCount` is the
+view's total (every wallet with a native Pulse session, in any realm) and `userParcels` are
+the Genesis realm's parcel counts. While the view is `Unavailable` the count is unknown and
+these shapes keep their integers: `usersCount` is 0 and `userParcels` is empty. `comms.healthy`
+stays true until the view's last update is older than 90 seconds (false before any update
+and after that age), `acceptingUsers` follows it, and the `MAX_USERS` gate does not
+refuse on an unknown count. `/realms` lists no realm while `comms.healthy` is false.
 
 Stats and connector requests use the shared HTTP metrics on the serve process's private `/metrics` endpoint. Readiness reports the `server` check from the listener lifecycle. Serve samples connector diagnostics every 15 seconds. Pulse registers simulation and cluster metrics in its own process. See the [scrape addresses and recording conventions](../../../../docs/adr/2026-11-24-shared-service-metrics.md).
 

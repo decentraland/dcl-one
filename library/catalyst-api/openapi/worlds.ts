@@ -890,13 +890,21 @@ export interface components {
         };
         CommsStatus: {
             adapterType: string;
-            /** Format: int64 */
-            rooms: number;
+            /**
+             * Format: int64
+             * @description Worlds with at least one player, from the population view; `null` while
+             *     the population is unavailable (the count is unknown, not zero).
+             */
+            rooms: number | null;
             statusUrl: string;
             /** Format: int64 */
             timestamp: number;
-            /** Format: int64 */
-            users: number;
+            /**
+             * Format: int64
+             * @description Players in Worlds, from the population view; `null` while the population
+             *     is unavailable (the count is unknown, not zero).
+             */
+            users: number | null;
         };
         ContentStatus: {
             commitHash: string;

@@ -201,20 +201,20 @@ A difference not listed here is a gap, not a decision.
   the prompt for a manual retry.
   [Bevy room recovery](../../../rendering/bevy-explorer/source/crates/comms/src/room_connection.rs) ·
   [Unity room recovery](https://github.com/decentraland/unity-explorer/blob/4c85b8603e969aad463b5779db73272242c17505/Explorer/Assets/DCL/Multiplayer/Connections/Rooms/Connective/ConnectiveRoom.cs#L181-L206).
-- **Presence from LiveKit.** `/live-data` and
-  `/wallet/{wallet}/connected-world` read the occupancy recovered from
-  LiveKit every 30 seconds. A webhook can bring the next observation on
-  its receiving replica forward to about 5 seconds. Both endpoints answer
-  503 with `Retry-After` before the first complete observation and after
-  90 seconds without one. A fresh observation can report zero occupants
-  or a 404 for a disconnected wallet. `/live-data` sets `lastUpdated` to
-  the latest complete observation and reports lobby counts in world-name
-  order and excludes the `authoritative-server` participant.
-  Connected-world includes scene rooms and ENS worlds. It reports the latest
-  world the wallet joined and picks the first normalized name in alphabetical
-  order for a tie. The public projection accepts legacy scene room names
-  when they match exactly one current catalogue entry. Admission and social
-  presence continue to use canonical room names.
+- **Presence from Pulse.** `/live-data`, `/wallet/{wallet}/connected-world`
+  and the comms block of `/worlds/status` read the World realms of the
+  population view (`comms::population`): a World's players are the
+  wallets with a native Pulse session whose realm is that World. A wallet
+  counts once, matched without case; Cast, bots, `authoritative-server`
+  and voice-only participants are not members. `/live-data` sets
+  `lastUpdated` to the time Pulse took the members and lists Worlds in name
+  order. `connected-world` answers 404 for a wallet that is not in a World.
+  When the view is unavailable (nothing applied for more than 30 seconds),
+  the count is unknown, never zero: `/live-data` and `connected-world`
+  keep their upstream shapes and answer 503 with `Retry-After`, and
+  the `/worlds/status` comms block reports `rooms` and `users` as `null`.
+  World admission and capacity still read LiveKit occupancy and SQL
+  grants.
 - **Scene room names.** A scene room is `w1:<base36 byte length of the world
   key>:<world key><scene id>`, with the scene id's case preserved. The
   prefix is fixed; there is no `SCENE_ROOM_PREFIX` or `COMMS_ROOM_PREFIX`
