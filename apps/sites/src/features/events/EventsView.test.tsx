@@ -652,6 +652,53 @@ describe("when calendar occupancy is available or unknown", () => {
     });
   });
 
+  describe("and the phone list's calendar rows carry no occupancy", () => {
+    beforeEach(() => {
+      vi.stubGlobal("innerWidth", 390);
+      calendar = [
+        { ...soon("counted", "Counted live", -0.5), live: true },
+        { ...soon("zero", "Empty live", -0.5), live: true },
+        { ...soon("unknown", "Unknown live", -0.5), live: true },
+        { ...soon("later", "Later show", 3) },
+      ];
+      live = [
+        { ...soon("counted", "Counted live", -0.5), live: true, connected_addresses: ["0x1", "0x2", "0x3"] },
+        { ...soon("zero", "Empty live", -0.5), live: true, connected_addresses: [] },
+        { ...soon("later", "Later show", 3), live: true, connected_addresses: ["0x9"] },
+      ];
+    });
+
+    // Live events also open the Live Now rail; read the phone's day list.
+    const cardOf = async (name: string) =>
+      (await within(await screen.findByRole("list", { name: /^Events for / })).findByRole("link", { name })).closest("article")!;
+
+    it("should show LIVE and the live read's count on a live event", async () => {
+      setup("/events?minUsers=0");
+      const card = await cardOf("Counted live");
+      expect(within(card).getByText("LIVE")).toBeTruthy();
+      expect(within(card).getByText("3 online")).toBeTruthy();
+    });
+
+    it("should show a zero count the live read reports", async () => {
+      setup("/events?minUsers=0");
+      expect(within(await cardOf("Empty live")).getByText("0 online")).toBeTruthy();
+    });
+
+    it("should show LIVE without a count when neither read knows it", async () => {
+      setup("/events?minUsers=0");
+      const card = await cardOf("Unknown live");
+      expect(within(card).getByText("LIVE")).toBeTruthy();
+      expect(within(card).queryByText(/online$/)).toBeNull();
+    });
+
+    it("should show neither LIVE nor a count on a future event", async () => {
+      setup("/events?minUsers=0");
+      const card = await cardOf("Later show");
+      expect(within(card).queryByText("LIVE")).toBeNull();
+      expect(within(card).queryByText(/online$/)).toBeNull();
+    });
+  });
+
   describe("and live events are in desktop day columns", () => {
     beforeEach(() => {
       vi.stubGlobal("innerWidth", 1440);
