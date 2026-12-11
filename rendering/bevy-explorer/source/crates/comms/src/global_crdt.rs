@@ -969,9 +969,8 @@ pub fn process_transport_updates(
     for (context_entity, mut state) in contexts.iter_mut() {
         let mut created_this_frame: HashMap<
             Address,
-            (Entity, SceneEntityId, mpsc::Sender<ForeignAudioData>),
+            (Entity, SceneEntityId, mpsc::Sender<ForeignAudioData>, f64),
         > = HashMap::new();
-        let mut spawned_newest: HashMap<Entity, f64> = HashMap::new();
 
         while let Ok(network_update) = state.ext_receiver.try_recv() {
             match network_update {
@@ -993,7 +992,7 @@ pub fn process_transport_updates(
                     }
                     // create/update timestamp/transport_id on the foreign player
                     let (entity, scene_id, audio_channel) =
-                        if let Some((entity, scene_id, channel)) =
+                        if let Some((entity, scene_id, channel, _)) =
                             created_this_frame.get(&update.address)
                         {
                             // The spawn is queued, so register later arrivals on this entity in
@@ -1067,7 +1066,12 @@ pub fn process_transport_updates(
                             );
                             created_this_frame.insert(
                                 update.address,
-                                (new_entity, next_free, audio_sender.clone()),
+                                (
+                                    new_entity,
+                                    next_free,
+                                    audio_sender.clone(),
+                                    f64::NEG_INFINITY,
+                                ),
                             );
                             (new_entity, next_free, audio_sender)
                         };
@@ -1165,23 +1169,17 @@ pub fn process_transport_updates(
                                 }
                                 stale
                             };
-                            let stale = if let Ok(mut player) = players.get_mut(entity) {
-                                // Not a change of the player its watchers act on.
-                                is_stale(&mut player.bypass_change_detection().newest_movement)
-                            } else {
+                            let stale = if let Some((.., newest)) =
+                                created_this_frame.get_mut(&update.address)
+                            {
                                 // Spawned in this batch and not readable yet: its stamp is
-                                // kept here, and put on the player once it exists.
-                                let newest =
-                                    spawned_newest.entry(entity).or_insert(f64::NEG_INFINITY);
-                                let stale = is_stale(newest);
-                                if !stale {
-                                    commands.entity(entity).modify_component(
-                                        move |player: &mut ForeignPlayer| {
-                                            player.newest_movement = timestamp;
-                                        },
-                                    );
-                                }
-                                stale
+                                // kept with it, and put on the player after the batch.
+                                is_stale(newest)
+                            } else {
+                                players.get_mut(entity).is_ok_and(|mut player| {
+                                    // Not a change of the player its watchers act on.
+                                    is_stale(&mut player.bypass_change_detection().newest_movement)
+                                })
                             };
                             apply_foreign_movement(
                                 &movement,
@@ -1393,6 +1391,14 @@ pub fn process_transport_updates(
                     }
                 }
             }
+        }
+
+        for (entity, _, _, newest) in created_this_frame.into_values() {
+            commands
+                .entity(entity)
+                .modify_component(move |player: &mut ForeignPlayer| {
+                    player.newest_movement = newest;
+                });
         }
     }
 }
