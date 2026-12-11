@@ -606,7 +606,9 @@ export default function ItemDetail() {
     });
   };
   const resaleOffer = !isTokenRoute && isResale(current) ? { soldOut: shownMeta?.available === 0, onViewAll: openResales } : null;
-  const similarAllTo = rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : (categoryHref(current) ?? undefined);
+  // The rail shows items on sale, so its View all opens the same list filtered to what's on sale.
+  const similarAllBase = rail.isCollectionOnly ? `${SHOP_BASE}/collection/${contractAddress}` : categoryHref(current);
+  const similarAllTo = similarAllBase ? `${similarAllBase}${similarAllBase.includes("?") ? "&" : "?"}status=on_sale` : undefined;
 
   const personalExclude = useMemo(() => (pageItemId ? [`${contractAddress}-${pageItemId}`] : undefined), [contractAddress, pageItemId]);
   const cardInput = cartInputFor(current, "item_detail");
