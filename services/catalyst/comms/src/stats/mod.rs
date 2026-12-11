@@ -39,15 +39,18 @@ impl Replica {
                 .or_insert(index);
         }
     }
-    /// A snapshot carries one record per wallet (`Update::sanitize` drops repeats).
     fn index_members(&mut self, state: &Snapshot) {
         self.member_indexes.clear();
         for (index, member) in state.members.iter().enumerate() {
-            self.member_indexes.insert(member.wallet.clone(), index);
+            // The first record of a wallet wins, as in `index_peers`.
+            self.member_indexes
+                .entry(member.wallet.clone())
+                .or_insert(index);
         }
     }
     /// Removals first, then upserts; a change never names one wallet in both lists.
-    /// A removal moves the last record into the freed slot, so member order is not stable.
+    /// A removal moves the last record into the freed slot, so member order is not stable:
+    /// unlike peers, whose order readers see, members are looked up by wallet only.
     fn apply_members(&mut self, state: &mut Snapshot, upserts: Vec<Member>, removes: &[String]) {
         for wallet in removes {
             let Some(index) = self.member_indexes.remove(wallet.as_str()) else {

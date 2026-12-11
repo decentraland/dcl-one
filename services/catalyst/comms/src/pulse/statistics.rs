@@ -349,12 +349,17 @@ impl Statistics {
         }
     }
 }
-/// Orders one pass's members by wallet and keeps one record per wallet.
+/// Orders one pass's members by wallet and keeps the first record of each wallet.
 fn sorted_members(mut members: Vec<Member>) -> Vec<Member> {
-    members.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
+    members.sort_by(|a, b| a.wallet.cmp(&b.wallet));
     members.dedup_by(|a, b| a.wallet == b.wallet);
     members
 }
+/// The `Change::Members` wrapper: its tag, `taken_at_ms` and the two list brackets. A member is
+/// counted at its encoded size, so the budget is not below what the readers receive
+/// (`a_members_change_is_never_sized_below_its_encoding`).
+const MEMBERS_CHANGE_OVERHEAD: usize = 96;
+
 fn change_bytes(change: &Change) -> usize {
     match change {
         Change::Peer(peer) => peer.address.len() + 64,
@@ -363,22 +368,24 @@ fn change_bytes(change: &Change) -> usize {
         Change::Members {
             upserts, removes, ..
         } => {
-            upserts
-                .iter()
-                .map(|member| {
-                    // The size the record has on the wire (plus its separator), so the backlog
-                    // budget tracks what the readers actually receive.
-                    serde_json::to_vec(member).map_or_else(
-                        |_| {
-                            member.wallet.len()
-                                + member.realm.as_ref().map_or(0, |realm| realm.len())
-                                + 192
-                        },
-                        |encoded| encoded.len() + 1,
-                    )
-                })
-                .sum::<usize>()
-                + removes.iter().map(String::len).sum::<usize>()
+            MEMBERS_CHANGE_OVERHEAD
+                + upserts
+                    .iter()
+                    .map(|member| {
+                        // The size the record has on the wire (plus its separator), so the
+                        // backlog budget tracks what the readers actually receive.
+                        serde_json::to_vec(member).map_or_else(
+                            |_| {
+                                member.wallet.len()
+                                    + member.realm.as_ref().map_or(0, |realm| realm.len())
+                                    + 192
+                            },
+                            |encoded| encoded.len() + 1,
+                        )
+                    })
+                    .sum::<usize>()
+                // A removal is a quoted string and a separator.
+                + removes.iter().map(|wallet| wallet.len() + 3).sum::<usize>()
         }
     }
 }
@@ -390,6 +397,32 @@ fn change_bytes(change: &Change) -> usize {
 mod tests {
     use super::*;
     use crate::protocol::bus::statistics::Event;
+    #[test]
+    fn a_members_change_is_never_sized_below_its_encoding() {
+        let worst = |wallet: &str, realm: Option<&str>| crate::protocol::bus::statistics::Member {
+            wallet: wallet.into(),
+            realm: realm.map(Into::into),
+            position: [f64::MIN, -1e300, f64::MAX],
+            parcel: Some((i32::MIN, i32::MIN)),
+            updated_ms: i64::MIN,
+        };
+        let wallet = "0x00000000000000000000000000000000000000a1";
+        for realm in [None, Some("main"), Some("\u{1}\"\\\u{1F600}")] {
+            let change = Change::Members {
+                taken_at_ms: i64::MIN,
+                upserts: vec![worst(wallet, realm)],
+                removes: vec![wallet.into(), wallet.into()],
+            };
+            let encoded = serde_json::to_vec(&change).unwrap().len();
+            assert!(change_bytes(&change) >= encoded, "{realm:?}");
+        }
+        let empty = Change::Members {
+            taken_at_ms: i64::MIN,
+            upserts: vec![],
+            removes: vec![],
+        };
+        assert!(change_bytes(&empty) >= serde_json::to_vec(&empty).unwrap().len());
+    }
     #[test]
     fn draining_changes_releases_bytes_while_the_backlog_stays_nonempty() {
         let mut stats = Statistics::default();
@@ -1294,10 +1327,15 @@ mod tests {
     #[test]
     fn sorted_members_orders_by_wallet_and_keeps_one_record_each() {
         let sorted = sorted_members(vec![
-            member(3, None, None, 0.0, 1),
+            member(3, Some("first"), None, 0.0, 1),
             member(1, None, None, 0.0, 1),
-            member(3, None, None, 0.0, 1),
+            member(3, Some("second"), None, 0.0, 1),
         ]);
+        assert_eq!(
+            sorted[1].realm.as_deref(),
+            Some("first"),
+            "the first record of a wallet is kept"
+        );
         assert_eq!(
             sorted
                 .iter()

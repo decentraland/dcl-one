@@ -11,7 +11,7 @@ use crate::protocol::pulse::decentraland::pulse::{
     SceneListenerHandshakeRequest, SceneListenerUpdate, ServerMessage, client_message,
     server_message,
 };
-use crate::protocol::realm::{DEFAULT_MAX_REALM_LENGTH, realm_length};
+use crate::protocol::realm::{DEFAULT_MAX_REALM_LENGTH, realm_within_limit};
 use crate::pulse::handshake::{VerifiedHandshake, verify_handshake_bytes};
 use crate::pulse::hardening::{
     BanList, CorruptedPacketLimiter, DEFAULT_DISCRETE_BURST, DEFAULT_DISCRETE_RATE_PER_SEC,
@@ -937,7 +937,7 @@ impl PulseServer {
         for realm_aoi in aoi {
             let realm = &realm_aoi.realm;
             if realm.is_empty()
-                || !realm_length(realm, self.max_realm_length)
+                || !realm_within_limit(realm, self.max_realm_length)
                 || !realms.insert(realm.as_str())
                 || realm_aoi.parcel_rects.is_empty()
             {
@@ -999,7 +999,7 @@ impl PulseServer {
         state_ok
             && !init.realm.is_empty()
             && validate::emote_duration(init.emote_duration_ms, self.max_emote_duration_ms)
-            && realm_length(&init.realm, self.max_realm_length)
+            && realm_within_limit(&init.realm, self.max_realm_length)
     }
 
     fn is_authenticated(&self, peer: u32) -> bool {
@@ -1080,7 +1080,7 @@ impl PulseServer {
                 Action::Applied
             }
             client_message::Message::Teleport(t) => {
-                if !realm_length(&t.realm, self.max_realm_length) {
+                if !realm_within_limit(&t.realm, self.max_realm_length) {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidTeleportField);
                 }
                 if !validate::teleport(&t, &self.encoder) {

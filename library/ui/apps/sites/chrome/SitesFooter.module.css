@@ -151,11 +151,7 @@
   transform: rotate(0deg);
   transition: transform 0.3s ease;
 }
-.lang .chev {
-  display: inline-flex;
-}
-.footdrop[aria-expanded='true'] .chev,
-.lang[aria-expanded='true'] .chev {
+.footdrop[aria-expanded='true'] .chev {
   transform: rotate(180deg);
 }
 .footdropcontent {
@@ -220,68 +216,6 @@
   color: var(--dcl-neutrals-silver);
   white-space: nowrap;
 }
-.lang {
-  display: flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--dcl-neutrals-white);
-  cursor: pointer;
-  font: inherit;
-  font-weight: 600;
-  font-size: var(--dcl-font-size-button-lg);
-  line-height: 24px;
-}
-.flag {
-  width: 16px;
-  height: 16px;
-  border-radius: 2px;
-  display: block;
-}
-
-.langwrap {
-  position: relative;
-}
-.langmenu {
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  min-width: 140px;
-  margin-bottom: var(--dcl-space-8);
-  padding: var(--dcl-space-4) 0;
-  background: var(--dcl-bg-surface);
-  border: 1px solid var(--dcl-neutrals-pale-black);
-  border-radius: var(--dcl-radius-sm);
-}
-.langopt {
-  display: flex;
-  align-items: center;
-  gap: var(--dcl-space-8);
-  width: 100%;
-  padding: var(--dcl-space-8) var(--dcl-space-16);
-  border: 0;
-  background: none;
-  color: var(--dcl-neutrals-gray);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--dcl-font-size-body-sm);
-  white-space: nowrap;
-  text-align: left;
-}
-.langopt:hover,
-.langopt:focus-visible {
-  background: rgba(255, 255, 255, 0.08);
-}
-.langopt[aria-selected='true'] {
-  color: var(--dcl-neutrals-white);
-  font-weight: 600;
-}
-
 @media (max-width: 1279px) {
   .footmain {
     padding: var(--dcl-space-32) 80px;
@@ -381,7 +315,7 @@
 }
 
 /* The links and the footer's own buttons; the shared field and Button draw their own focus. */
-.footer :where(a, .footdrop, .lang, .langopt):focus-visible {
+.footer :where(a, .footdrop):focus-visible {
   outline: 2px solid var(--dcl-primary-primary);
   outline-offset: 3px;
 }
