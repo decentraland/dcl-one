@@ -107,11 +107,11 @@ fn load_animations(
         AnimLoadState::Init => {
             *state = AnimLoadState::WaitingForGltfs(vec![
                 asset_server.load("embedded://animations/idle.glb"),
-                asset_server.load("embedded://animations/jump2.glb"),
-                asset_server.load("embedded://animations/double_jump.glb"),
-                asset_server.load("embedded://animations/glide.glb"),
-                asset_server.load("embedded://animations/run.glb"),
-                asset_server.load("embedded://animations/walk.glb"),
+                asset_server.load(common::bundled_path!("animations/jump2.glb")),
+                asset_server.load(common::bundled_path!("animations/double_jump.glb")),
+                asset_server.load(common::bundled_path!("animations/glide.glb")),
+                asset_server.load(common::bundled_path!("animations/run.glb")),
+                asset_server.load(common::bundled_path!("animations/walk.glb")),
             ]);
         }
         AnimLoadState::WaitingForGltfs(ref mut h_gltfs) => {
@@ -200,9 +200,9 @@ fn load_animations(
                                         *t,
                                         fs.iter()
                                             .map(|f| {
-                                                asset_server.load(format!(
-                                                    "embedded://sounds/avatar/{f}.wav"
-                                                ))
+                                                asset_server.load(common::bundled_path(&format!(
+                                                    "sounds/avatar/{f}.wav"
+                                                )))
                                             })
                                             .collect(),
                                     )
@@ -256,7 +256,17 @@ fn load_animations(
                         }
                         false
                     }
-                    None => true,
+                    None => {
+                        if asset_server.load_state(h_gltf).is_failed() {
+                            error!(
+                                "failed to load base animation {:?}; skipping",
+                                h_gltf.path()
+                            );
+                            false
+                        } else {
+                            true
+                        }
+                    }
                 },
             );
 
@@ -441,23 +451,34 @@ impl Emote {
     pub fn audio(
         &self,
         sounds: &Assets<bevy_kira_audio::AudioSource>,
+        asset_server: &AssetServer,
         after: f32,
     ) -> Result<Option<(f32, Handle<bevy_kira_audio::AudioSource>)>, CollectibleError> {
-        self.sound
-            .iter()
-            .find(|(t, _)| *t > after)
-            .map(|(t, clips)| {
-                if clips.is_empty() {
-                    return Ok(None);
-                }
-                let clip = &clips[fastrand::usize(0..clips.len())];
+        for (t, clips) in self.sound.iter().filter(|(t, _)| *t > after) {
+            if clips.is_empty() {
+                continue;
+            }
+            let mut loaded_count = 0usize;
+            let mut chosen: Option<&Handle<bevy_kira_audio::AudioSource>> = None;
+            let mut any_pending = false;
+            for clip in clips {
                 if sounds.get(clip.id()).is_some() {
-                    Ok(Some((*t, clip.clone())))
-                } else {
-                    Err(CollectibleError::Loading)
+                    loaded_count += 1;
+                    if fastrand::usize(0..loaded_count) == 0 {
+                        chosen = Some(clip);
+                    }
+                } else if !asset_server.load_state(clip.id()).is_failed() {
+                    any_pending = true;
                 }
-            })
-            .unwrap_or(Ok(None))
+            }
+            if let Some(clip) = chosen {
+                return Ok(Some((*t, clip.clone())));
+            }
+            if any_pending {
+                return Err(CollectibleError::Loading);
+            }
+        }
+        Ok(None)
     }
 }
 

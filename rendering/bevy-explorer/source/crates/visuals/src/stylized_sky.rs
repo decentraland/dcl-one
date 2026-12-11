@@ -16,7 +16,10 @@
 //! exposure values are tuned for.
 
 use bevy::{
-    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    image::{
+        ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor,
+        TextureFormatPixelInfo,
+    },
     pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
     render::{
@@ -51,12 +54,12 @@ use crate::sky_preset::{
 };
 
 const SHADER_PATH: &str = "embedded://shaders/stylized_sky.wgsl";
-const HORIZON_NOISE_PATH: &str = "embedded://sky/horizon_noise.png";
+const HORIZON_NOISE_PATH: &str = common::bundled_path!("sky/horizon_noise.png");
 /// One strip a cloud layer, in the order of `CLOUD_LAYERS`.
 const CLOUD_STRIP_PATHS: [&str; 3] = [
-    "embedded://sky/clouds_overhead.png",
-    "embedded://sky/clouds_low.png",
-    "embedded://sky/clouds_cumulus.png",
+    common::bundled_path!("sky/clouds_overhead.png"),
+    common::bundled_path!("sky/clouds_low.png"),
+    common::bundled_path!("sky/clouds_cumulus.png"),
 ];
 /// Turns a second a strip of speed 1 scrolls.
 const CLOUD_SCROLL_TURNS: f32 = 0.0004;
@@ -675,10 +678,20 @@ pub fn load_cloud_strips(asset_server: &AssetServer) -> CloudStrips {
 /// repeating around the sky, held at the top and bottom rows, which are clear.
 pub fn stack_cloud_strips(
     mut commands: Commands,
+    asset_server: Res<AssetServer>,
     strips: Res<CloudStrips>,
     mut images: ResMut<Assets<Image>>,
     mut sky: AtmosphereMut<StylizedSky>,
 ) {
+    if strips
+        .0
+        .iter()
+        .any(|strip| asset_server.load_state(strip).is_failed())
+    {
+        error!("failed to load one or more cloud strip textures; skipping clouds");
+        commands.remove_resource::<CloudStrips>();
+        return;
+    }
     let Some(layers) = strips
         .0
         .iter()
@@ -687,6 +700,17 @@ pub fn stack_cloud_strips(
     else {
         return;
     };
+    let expected_layer_len = layers[0].width() as usize
+        * layers[0].height() as usize
+        * layers[0].texture_descriptor.format.pixel_size();
+    if layers
+        .iter()
+        .any(|layer| layer.data.as_ref().map(Vec::len) != Some(expected_layer_len))
+    {
+        warn!("skipping cloud strip stack: missing or mismatched layer pixel data");
+        commands.remove_resource::<CloudStrips>();
+        return;
+    }
     let mut stacked = Image::new(
         Extent3d {
             width: layers[0].width(),

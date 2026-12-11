@@ -203,12 +203,17 @@ def web(no_opt=False, engine_cache=None, shared_build=False, performance_profile
     run(*pnpm(), '--dir', 'react-web/bridge-scene', 'run', 'bundle', env=web_env)
     # The engine's default portable on every web host, versioned with it (scripts/scene-export.mjs).
     run(*pnpm(), '--dir', 'movement-scene', 'run', 'export-web', env=web_env)
+    # Stage externalized wasm32 engine assets (`web-assets://`) into deploy/web/engine/assets/.
+    run(sys.executable, str(SOURCE / 'scripts/stage-web-assets.py'), env=env)
     output = APP / 'dist/web'
     if output.exists():
         shutil.rmtree(output)
     shutil.copytree(SOURCE / 'deploy/web', output,
                     ignore=shutil.ignore_patterns('node_modules', '.env', '.gitignore', 'package*.json', 'scripts', '*.md'))
     for name in ('index.html', 'app.html', 'engine/pkg/webgpu_build_bg.wasm',
+                 'engine/assets/lobby_stage/podium.glb',
+                 'engine/assets/landscape/layout/landscape.trees',
+                 'engine/assets/sky/horizon_noise.png',
                  'engine/pkg-scene/dcl_scene_wasm_bg.wasm', 'engine/pkg-guest/js_guest.wasm',
                  'engine/pkg-rewrite/scene_rewrite.wasm', 'engine/pkg-rewrite/tables.txt',
                  'engine/pkg-rewrite/library.js', 'service_worker.js',

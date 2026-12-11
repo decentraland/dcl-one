@@ -44,9 +44,9 @@ pub(crate) mod layout;
 pub(crate) mod material;
 pub(crate) mod prototypes;
 
-const ASSET_DIR: &str = "embedded://landscape/trees";
+const ASSET_DIR: &str = common::bundled_path!("landscape/trees");
 /// Both realms' tree layouts (`layout`).
-const LAYOUT: &str = "embedded://landscape/layout/landscape.trees";
+const LAYOUT: &str = common::bundled_path!("landscape/layout/landscape.trees");
 
 pub(crate) struct LandscapeTreesPlugin;
 

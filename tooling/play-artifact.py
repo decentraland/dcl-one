@@ -74,7 +74,8 @@ TOOLCHAINS = ('rust-toolchain', 'rust-toolchain.toml')
 # change, while the Sites import, which runs without the variables, still verifies the build.
 BUILD_ENV = ('BEVY_SEGMENT_WRITE_KEY', 'BEVY_ANALYTICS_DEV')
 REQUIRED = ('engine/pkg/webgpu_build_bg.wasm', 'engine/pkg/webgpu_build.js',
-            'engine/pkg/manifest.json', 'engine/pkg-scene/dcl_scene_wasm_bg.wasm',
+            'engine/pkg/manifest.json', 'engine/assets/lobby_stage/podium.glb',
+            'engine/pkg-scene/dcl_scene_wasm_bg.wasm',
             'engine/pkg-guest/js_guest.wasm', 'engine/pkg-rewrite/scene_rewrite.wasm',
             'engine/pkg-rewrite/tables.txt', 'engine/pkg-rewrite/library.js',
             'engine/headless.html', 'bridge-scene/static/BevyExplorerUI/about',

@@ -1,7 +1,7 @@
 // Engine logic - ES module
 // Handles WASM/WebGPU initialization and game execution
 
-import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_active, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
+import init, { engine_init, engine_start, engine_spawn_worker, engine_console_command, engine_home_scene, engine_terms_accepted, engine_crash_event, engine_set_pulse_certificate_hash, engine_set_perf_stream, engine_perf_take, engine_set_scene_loop_mode, engine_set_assets_base_url, gpu_cache_hash, report_pointer_lock, media_host_main, audio_host_main, livekit_host_main, engine_prepare_render, engine_set_viewport_active, engine_set_page_focus, engine_set_hud_main_thread_cost } from "./pkg/webgpu_build.js";
 import { createSandboxHost } from "./sandbox_host.js";
 import { installContentCachePageFunctions, requestPersistentStorage } from "./content_cache.js";
 
@@ -262,6 +262,9 @@ export async function initEngine() {
   setLoadingStepActive('init');
   sharedMemory = (await init({ module_or_path: compiledModule })).memory;
   window.wasm_memory = sharedMemory;
+  // Pass the absolute base URL for externalized engine assets (`web-assets://`) into shared memory
+  // before spawning the asset loader worker (blob-URL workers cannot resolve relative fetch URLs).
+  engine_set_assets_base_url(new URL(`${publicUrl}/assets`, window.location.href).href);
   console.log("[Main JS] Main application WebAssembly module initialized.");
 
   // Browser-only actions the engine relays here (copypwasmta via src/web.rs, crates/restricted_actions):

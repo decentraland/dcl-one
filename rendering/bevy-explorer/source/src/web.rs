@@ -104,6 +104,14 @@ pub fn engine_set_hud_main_thread_cost(
     true
 }
 
+/// Sets the absolute HTTP base URL where externalized Explorer assets are served
+/// (`<engineDir>/assets`). Call on the page thread right after WASM instantiation
+/// so the base URL is visible across all shared-memory workers.
+#[wasm_bindgen]
+pub fn engine_set_assets_base_url(base_url: String) {
+    assets::set_assets_base_url(base_url);
+}
+
 /// The harness's browser leg: `perfStream`, the same-origin path the benchmark log (and, with
 /// `perfCsv`, the CSV) stream to, the way `--log-file` (and `--csv`) name files natively.
 /// `?autopilot` measures only with `perfCsv`. Call before `engine_run`.

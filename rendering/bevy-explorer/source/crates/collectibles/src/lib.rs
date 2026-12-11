@@ -389,9 +389,11 @@ pub fn request_collectibles<T: CollectibleType>(
 
                         debug!("{} -> {}", pointer, entity.id);
                         requested_entities.remove(&pointer);
-                        collectibles
-                            .pointers
-                            .insert(pointer, PointerResult::Hash(entity.id.clone()));
+                        insert_resolved_pointer(
+                            &mut collectibles.pointers,
+                            pointer,
+                            PointerResult::Hash(entity.id.clone()),
+                        );
                     }
                 }
 
@@ -407,15 +409,30 @@ pub fn request_collectibles<T: CollectibleType>(
                     success: true,
                 });
                 for urn in &requested_entities {
+                    if matches!(
+                        collectibles.pointers.get(urn),
+                        Some(PointerResult::Builtin(_))
+                    ) {
+                        debug!("keeping builtin {urn} over missing catalyst response");
+                        continue;
+                    }
                     debug!("missing {urn}");
-                    collectibles
-                        .pointers
-                        .insert(urn.clone(), PointerResult::Missing);
+                    insert_resolved_pointer(
+                        &mut collectibles.pointers,
+                        urn.clone(),
+                        PointerResult::Missing,
+                    );
                 }
 
                 // an unknown-source urn is never returned, so it always lands here: resolve it to
                 // whichever source collection has the name
                 for urn in requested_entities {
+                    if matches!(
+                        collectibles.pointers.get(&urn),
+                        Some(PointerResult::Builtin(_))
+                    ) {
+                        continue;
+                    }
                     let found = source_urns::<T>(&urn).find_map(|source| {
                         match collectibles.pointers.get(&source) {
                             Some(PointerResult::Hash(hash)) => Some((source, hash.clone())),
@@ -424,9 +441,11 @@ pub fn request_collectibles<T: CollectibleType>(
                     });
                     if let Some((source, hash)) = found {
                         debug!("{urn} -> {source}");
-                        collectibles
-                            .pointers
-                            .insert(urn.clone(), PointerResult::Hash(hash));
+                        insert_resolved_pointer(
+                            &mut collectibles.pointers,
+                            urn.clone(),
+                            PointerResult::Hash(hash),
+                        );
                         collectibles.aliases.insert(urn, source);
                     }
                 }
@@ -488,6 +507,21 @@ pub fn request_collectibles<T: CollectibleType>(
     }
 }
 
+/// Record a catalyst resolution result without overwriting an already-registered
+/// [`PointerResult::Builtin`]. Base locomotion emotes load asynchronously over HTTP on web and may
+/// finish registering as `Builtin` while a catalyst pointer lookup for the same URN is still in
+/// flight; catalyst never returns base emotes, so overwriting with `Missing` would lose them for
+/// the rest of the session.
+fn insert_resolved_pointer<T: CollectibleType>(
+    pointers: &mut HashMap<CollectibleUrn<T>, PointerResult<T>>,
+    urn: CollectibleUrn<T>,
+    result: PointerResult<T>,
+) {
+    if !matches!(pointers.get(&urn), Some(PointerResult::Builtin(_))) {
+        pointers.insert(urn, result);
+    }
+}
+
 /// The places an unknown-source name may be found: the name under each of the type's
 /// `source_collections`. A urn under a real collection names exactly one place, so none.
 fn source_urns<T: CollectibleType>(
@@ -535,5 +569,33 @@ mod tests {
             "urn:decentraland:off-chain:base-avatars:f_eyes_00"
         )
         .is_empty());
+    }
+
+    #[test]
+    fn catalyst_response_does_not_overwrite_builtin_pointer() {
+        let mut pointers: HashMap<EmoteUrn, PointerResult<Emote>> = HashMap::default();
+        let urn = EmoteUrn::new("urn:decentraland:off-chain:base-emotes:walk").unwrap();
+        let handle = Handle::<Collectible<Emote>>::default();
+        pointers.insert(urn.clone(), PointerResult::Builtin(handle));
+
+        insert_resolved_pointer(&mut pointers, urn.clone(), PointerResult::Missing);
+        assert!(matches!(
+            pointers.get(&urn),
+            Some(PointerResult::Builtin(_))
+        ));
+
+        insert_resolved_pointer(
+            &mut pointers,
+            urn.clone(),
+            PointerResult::Hash("bafkreiexample".to_owned()),
+        );
+        assert!(matches!(
+            pointers.get(&urn),
+            Some(PointerResult::Builtin(_))
+        ));
+
+        let other = EmoteUrn::new("urn:decentraland:off-chain:base-emotes:wave").unwrap();
+        insert_resolved_pointer(&mut pointers, other.clone(), PointerResult::Missing);
+        assert!(matches!(pointers.get(&other), Some(PointerResult::Missing)));
     }
 }

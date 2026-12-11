@@ -48,7 +48,7 @@ const PREVIEW_HEIGHT: u32 = 180;
 const PREVIEW_JPEG_QUALITY: u8 = 60;
 /// The capture effect's length, during which no new photo starts: the flash, a pause, the fly.
 pub const CAPTURE_EFFECT_SECS: f64 = 0.5 + 0.1 + 0.5;
-pub const SHUTTER_SOUND: &str = "embedded://sounds/ui/take_screenshot.mp3";
+pub const SHUTTER_SOUND: &str = common::bundled_path!("sounds/ui/take_screenshot.mp3");
 
 /// Asks for a photo. Sent by the key, the HUD and the console.
 #[derive(Event, Clone, Copy, Debug)]

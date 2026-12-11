@@ -921,8 +921,11 @@ dependencies = [
 name = "assets"
 version = "0.1.0"
 dependencies = [
+ "async-std",
  "bevy",
  "bevy_platform",
+ "platform",
+ "reqwest",
  "wasm-bindgen",
 ]
 
@@ -6419,6 +6422,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-fs",
  "web-sys",
+ "web-time",
  "winreg",
  "ws_stream_wasm",
 ]

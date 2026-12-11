@@ -139,6 +139,8 @@ pub fn assemble(
     ));
 
     // ---- render-free plugin set ----
+    #[cfg(target_arch = "wasm32")]
+    app.add_plugins(assets::WebAssetsSourcePlugin);
     app.add_plugins(FrameCountPlugin)
         .add_plugins(TimePlugin)
         .add_plugins((

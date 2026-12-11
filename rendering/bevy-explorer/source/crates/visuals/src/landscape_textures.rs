@@ -66,9 +66,9 @@ const FLAT_GROUND: [u8; 4] = [77, 115, 51, 255];
 /// The cliff rock's stand-in: a plain grey.
 const PLAIN_ROCK: [u8; 4] = [110, 105, 102, 255];
 
-/// Each texture's file under `embedded://landscape/`, what it holds, and the one texel drawn in
-/// its place until it loads, or for good if it fails to decode: together they give the ground and
-/// cliffs flat colours.
+/// Each texture's file under `landscape/` (via `bundled_path!`), what it holds, and the one texel
+/// drawn in its place until it loads, or for good if it fails to decode: together they give the
+/// ground and cliffs flat colours.
 const SOURCES: [(&str, TexelKind, [u8; 4]); 5] = [
     // all ground, no sand
     ("ground/splat.png", TexelKind::Data, [255, 0, 0, 0]),
@@ -125,10 +125,11 @@ impl LandscapeTextures {
         let sources = std::array::from_fn(|i| {
             let kind = SOURCES[i].1;
             Some(server.load_with_settings(
-                format!("embedded://landscape/{}", paths[i]),
+                common::bundled_path(&format!("landscape/{}", paths[i])),
                 move |settings: &mut ImageLoaderSettings| {
                     settings.is_srgb = kind == TexelKind::Colour;
                     settings.sampler = tiling_sampler();
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 },
             ))
         });
@@ -235,12 +236,11 @@ fn resolve_textures(
                 let Some(mut image) = images.remove(source) else {
                     continue;
                 };
-                if add_mips(&mut image, kind) {
-                    // drawn only, never read back: no main-world copy once uploaded
-                    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                } else {
+                if !add_mips(&mut image, kind) {
                     warn!("landscape texture {path} is not plain RGBA8; drawn without mips");
                 }
+                // drawn only, never read back: no main-world copy once uploaded
+                image.asset_usage = RenderAssetUsages::RENDER_WORLD;
                 if let Some(samples) = textures.scatter_samples.get_mut(i) {
                     *samples = scatter_samples(&image, i);
                 }

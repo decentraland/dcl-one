@@ -542,11 +542,11 @@ fn action_input(action: &VoiceChatAction) -> Result<Input, String> {
 
 fn sound_clip(sound: Sound) -> Option<&'static str> {
     Some(match sound {
-        Sound::RingStart => "embedded://sounds/ui/voice_chat_call_tune.mp3",
-        Sound::Join => "embedded://sounds/ui/voice_chat_join.wav",
-        Sound::Leave | Sound::EndStream => "embedded://sounds/ui/voice_chat_leave.wav",
-        Sound::RaiseHand => "embedded://sounds/ui/voice_chat_raise_hand.wav",
-        Sound::StartStream => "embedded://sounds/ui/generic_button_press.wav",
+        Sound::RingStart => common::bundled_path!("sounds/ui/voice_chat_call_tune.mp3"),
+        Sound::Join => common::bundled_path!("sounds/ui/voice_chat_join.wav"),
+        Sound::Leave | Sound::EndStream => common::bundled_path!("sounds/ui/voice_chat_leave.wav"),
+        Sound::RaiseHand => common::bundled_path!("sounds/ui/voice_chat_raise_hand.wav"),
+        Sound::StartStream => common::bundled_path!("sounds/ui/generic_button_press.wav"),
         Sound::RingStop => return None,
     })
 }

@@ -1721,9 +1721,11 @@ fn slot_sound(
     let completions = (last_audio_mark / clip_duration).floor();
 
     // get next time to play a sound, with a lot of messing around for inf values
+    let asset_server = params.ipfas.asset_server();
     let sound = emote
         .audio(
             &params.sounds,
+            asset_server,
             if last_audio_mark.is_finite() {
                 last_audio_mark % clip_duration
             } else {
@@ -1743,7 +1745,7 @@ fn slot_sound(
     );
     if sound.is_none() && repeat {
         Ok(emote
-            .audio(&params.sounds, f32::NEG_INFINITY)?
+            .audio(&params.sounds, asset_server, f32::NEG_INFINITY)?
             .map(|(play_time, s)| (play_time + clip_duration * (completions + 1.0), s)))
     } else {
         Ok(sound)

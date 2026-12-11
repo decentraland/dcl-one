@@ -433,7 +433,7 @@ impl StageAssets<'_> {
         }
 
         let ground = asset_server.load_with_settings(
-            "embedded://lobby_stage/ground.jpg",
+            common::bundled_path!("lobby_stage/ground.jpg"),
             |settings: &mut ImageLoaderSettings| {
                 settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                     address_mode_u: ImageAddressMode::Repeat,
@@ -476,14 +476,14 @@ impl StageAssets<'_> {
         ));
 
         commands.spawn((
-            SceneRoot(asset_server.load("embedded://lobby_stage/podium.glb#Scene0")),
+            SceneRoot(asset_server.load(common::bundled_path!("lobby_stage/podium.glb#Scene0"))),
             Transform::from_xyz(0.0, PODIUM_Y, 0.0),
             layers.clone(),
             ChildOf(root),
         ));
 
         let shape = asset_server.load_with_settings(
-            "embedded://lobby_stage/blob_shadow.png",
+            common::bundled_path!("lobby_stage/blob_shadow.png"),
             |settings: &mut ImageLoaderSettings| settings.is_srgb = false,
         );
         commands.spawn((
@@ -558,9 +558,9 @@ impl StageAssets<'_> {
                 entity.insert(PropAmbient(preset.prop_ambient));
             }
             if let Some(model) = prop.model {
-                entity.insert(SceneRoot(
-                    asset_server.load(format!("embedded://lobby_stage/{model}.glb#Scene0")),
-                ));
+                entity.insert(SceneRoot(asset_server.load(common::bundled_path(
+                    &format!("lobby_stage/{model}.glb#Scene0"),
+                ))));
                 if let Some((_, moss, mask)) = ROCK_MOSS.iter().find(|(rock, _, _)| *rock == model)
                 {
                     entity.insert(Mossy {
@@ -589,7 +589,7 @@ impl StageAssets<'_> {
                 }
             }
             for prop_fire in prop.fires {
-                let glow = asset_server.load("embedded://lobby_stage/fire_glow.png");
+                let glow = asset_server.load(common::bundled_path!("lobby_stage/fire_glow.png"));
                 commands.spawn((
                     Mesh3d(meshes.add(fire::mesh(prop_fire.emitter))),
                     MeshMaterial3d(self.fire.add(FireMaterial {
@@ -1476,7 +1476,7 @@ mod tests {
             .map(|m| {
                 (
                     m.clone(),
-                    server.load(format!("embedded://lobby_stage/{m}.glb")),
+                    server.load(common::bundled_path(&format!("lobby_stage/{m}.glb"))),
                 )
             })
             .collect();
@@ -1488,9 +1488,9 @@ mod tests {
             images.push(server.load(snow.mask));
             images.push(server.load(snow.texture));
         }
-        images.push(server.load("embedded://lobby_stage/fire_glow.png"));
-        images.push(server.load("embedded://lobby_stage/ground.jpg"));
-        images.push(server.load("embedded://lobby_stage/blob_shadow.png"));
+        images.push(server.load(common::bundled_path!("lobby_stage/fire_glow.png")));
+        images.push(server.load(common::bundled_path!("lobby_stage/ground.jpg")));
+        images.push(server.load(common::bundled_path!("lobby_stage/blob_shadow.png")));
 
         let started = Instant::now();
         loop {
