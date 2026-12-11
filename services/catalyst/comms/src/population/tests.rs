@@ -66,7 +66,8 @@ fn classification_table() {
         ("FOO", "main", world_of("foo.dcl.eth")),
         ("alice.eth", "main", world_of("alice.eth")),
         ("Alice.ETH", "main", world_of("alice.eth")),
-        // Collision: a stripped World name equal to the Genesis name is Genesis.
+        // Collision: the bare spelling of a World named like Genesis is Genesis (not in this
+        // table: it is the exact match above); its `.dcl.eth` spelling stays a World.
         ("main.dcl.eth", "main", world_of("main.dcl.eth")),
         ("alice", "main", world_of("alice.dcl.eth")),
         // Anything else is other.
@@ -514,30 +515,46 @@ fn classify_and_realm_world_agree() {
 }
 
 #[test]
-fn a_checkpoint_of_the_applied_revision_rebuilds_nothing() {
+fn a_checkpoint_without_moves_reuses_the_place_indexes() {
     let clock = ManualClock::new();
     let (reader, bus) = reader_with_clock(clock.clone());
     let view = reader.population();
     let mut feed = Feed::new(bus, &reader);
-    feed.snapshot(4, vec![member(1, Some("main"), Some((0, 0)))], 10);
+    let at = |n: u64, parcel: (i32, i32), updated_ms: i64| Member {
+        position: [f64::from(i32::try_from(updated_ms).unwrap()), 0.0, 0.0],
+        updated_ms,
+        ..member(n, Some("main"), Some(parcel))
+    };
+    feed.snapshot(4, vec![at(1, (0, 0), 10), at(2, (1, 1), 10)], 10);
     let before = view.read();
     clock.advance(Duration::from_secs(8));
-    assert!(before.received_age().unwrap() >= Duration::from_secs(8));
 
-    feed.snapshot(4, vec![member(1, Some("main"), Some((0, 0)))], 15);
+    // Pulse re-stamps every record on each pass: same places, new positions and times.
+    feed.snapshot(4, vec![at(2, (1, 1), 15), at(1, (0, 0), 15)], 15);
     let after = view.read();
     assert!(
-        Arc::ptr_eq(&before.index, &after.index),
-        "indexes were rebuilt"
+        Arc::ptr_eq(&before.index.realms, &after.index.realms),
+        "the place indexes were rebuilt"
     );
+    assert_eq!(after.member(&wallet(1)).unwrap().updated_ms, 15);
     assert_eq!(after.as_of(), 15);
     assert_eq!(after.received_age(), Some(Duration::ZERO));
     assert_eq!(reader.snapshot().taken_at_ms, 15);
-    assert_eq!(after.total(), 1);
+    assert_eq!(before.member(&wallet(1)).unwrap().updated_ms, 10);
+
+    // A member that moved parcel is a different placement: everything is rebuilt.
+    feed.snapshot(4, vec![at(1, (5, 5), 20), at(2, (1, 1), 20)], 20);
+    let moved = view.read();
+    assert!(!Arc::ptr_eq(&after.index.realms, &moved.index.realms));
+    assert_eq!(
+        moved.wallets_in(&Realm::Genesis, &[(5, 5)]),
+        vec![wallet(1)]
+    );
+    assert!(moved.wallets_in(&Realm::Genesis, &[(0, 0)]).is_empty());
 
     // Changes continue from that revision.
-    feed.members(5, 16, vec![member(2, Some("main"), None)], &[]);
-    assert_eq!(view.total(), 2);
+    feed.members(5, 21, vec![member(3, Some("main"), None)], &[]);
+    assert_eq!(view.total(), 3);
 }
 
 #[test]

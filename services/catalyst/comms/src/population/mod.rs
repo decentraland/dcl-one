@@ -142,7 +142,8 @@ struct RealmEntry {
 #[derive(Clone, Default)]
 struct Index {
     by_wallet: HashMap<String, Member>,
-    realms: HashMap<Realm, RealmEntry>,
+    /// Shared between a checkpoint and the state before it when no member changed place.
+    realms: Arc<HashMap<Realm, RealmEntry>>,
     genesis: usize,
     world: usize,
 }
@@ -163,7 +164,7 @@ impl Index {
                 Realm::Genesis => self.genesis += 1,
                 Realm::World(_) => self.world += 1,
             }
-            let entry = self.realms.entry(realm).or_default();
+            let entry = Arc::make_mut(&mut self.realms).entry(realm).or_default();
             entry.count += 1;
             if let Some(parcel) = member.parcel {
                 entry
@@ -186,7 +187,8 @@ impl Index {
             Realm::Genesis => self.genesis -= 1,
             Realm::World(_) => self.world -= 1,
         }
-        let Some(entry) = self.realms.get_mut(&realm) else {
+        let realms = Arc::make_mut(&mut self.realms);
+        let Some(entry) = realms.get_mut(&realm) else {
             return;
         };
         entry.count -= 1;
@@ -199,7 +201,7 @@ impl Index {
             }
         }
         if entry.count == 0 {
-            self.realms.remove(&realm);
+            realms.remove(&realm);
         }
     }
 }
@@ -385,28 +387,41 @@ impl View {
         *self.current.write() = Arc::new(next);
     }
 
-    /// A complete snapshot replaces everything and closes any gap. Members equal to the
-    /// held ones are not rebuilt.
+    /// A complete snapshot replaces everything and closes any gap. When no member changed
+    /// realm or parcel, the realm and parcel indexes are reused.
     pub(crate) fn replace(&self, snapshot: &Snapshot) {
         let _writer = self.writer.lock();
         let genesis = self.read().genesis.clone();
         let previous = self.read();
-        // Pulse repeats a checkpoint every few seconds and most are unchanged: compare
-        // instead of rebuilding, and keep sharing the indexes. A snapshot holds one record
-        // per wallet, so equal size and every record present and equal is the same set.
-        let unchanged = previous.index.by_wallet.len() == snapshot.members.len()
-            && snapshot
-                .members
-                .iter()
-                .all(|member| previous.index.by_wallet.get(&member.wallet) == Some(member));
-        let index = if unchanged {
-            previous.index.clone()
+        // Pulse repeats a checkpoint every few seconds with fresh positions and times, but
+        // the places members stand in rarely change. When every wallet is still in the
+        // same realm and parcel, only the wallet table is rebuilt and the realm and
+        // parcel indexes stay shared. A snapshot holds one record per wallet, so equal
+        // size and every wallet present with the same place is the same placement.
+        let started = Instant::now();
+        let same_places = previous.index.by_wallet.len() == snapshot.members.len()
+            && snapshot.members.iter().all(|member| {
+                previous
+                    .index
+                    .by_wallet
+                    .get(&member.wallet)
+                    .is_some_and(|held| held.realm == member.realm && held.parcel == member.parcel)
+            });
+        let index = if same_places {
+            Arc::new(Index {
+                by_wallet: snapshot
+                    .members
+                    .iter()
+                    .map(|member| (member.wallet.clone(), member.clone()))
+                    .collect(),
+                realms: previous.index.realms.clone(),
+                genesis: previous.index.genesis,
+                world: previous.index.world,
+            })
         } else {
-            let started = Instant::now();
-            let index = Arc::new(Index::build(&snapshot.members, &genesis));
-            metrics::rebuild_seconds(started.elapsed());
-            index
+            Arc::new(Index::build(&snapshot.members, &genesis))
         };
+        metrics::rebuild_seconds(started.elapsed());
         let next = Population {
             index,
             genesis,

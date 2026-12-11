@@ -422,7 +422,9 @@ the last update is at most 30 s old (`STALE_WITHIN`), `Unavailable` when it is o
 arrived yet. A gap that outlives the 30 s window is `Unavailable`. Age is the local receipt
 time, so clock skew cannot matter; `as_of()` reports Pulse's own `taken_at_ms`. A members
 change copies the indexes (O(members), at most once per Pulse pass); islands and discovery
-changes copy nothing. Series on the serve process: `comms_population_state{state}` (1 for the
+changes copy nothing, and neither do peer changes (they only refresh the receipt time). A
+checkpoint where no member changed realm or parcel reuses the realm and parcel indexes and
+rebuilds only the wallet table. Series on the serve process: `comms_population_state{state}` (1 for the
 state the view is in, 0 for the other two), `comms_population_age_seconds` (since the last
 applied update; unset before the first), `comms_population_members{realm_class}` (`genesis`,
 `world`, `other`), `comms_population_gap_total` (gaps opened, once each) and
