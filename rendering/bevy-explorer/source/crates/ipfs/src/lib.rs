@@ -716,6 +716,7 @@ impl Plugin for IpfsIoPlugin {
         app.add_event::<ChangeRealmEvent>();
         app.add_event::<LoadingEvent>();
         app.add_event::<WorldEntryRefused>();
+        app.init_resource::<PendingRealmChange>();
         app.init_resource::<WorldCommsSecret>();
         app.init_resource::<CurrentRealm>();
         app.add_systems(
@@ -756,13 +757,13 @@ impl Plugin for IpfsIoPlugin {
             // world_access). The realm still resolves now, so sign-in, profiles and the HUD work,
             // but the world is held until that check lets the player in. A hold already in place
             // (a lobby or welcome page) is released by the change its page asks for, which runs
-            // the same check. Preview refuses realm changes, and a server never enters a world.
+            // the same check. A server never enters a world.
             let held = app.world().contains_resource::<WorldHold>();
-            if holds_boot_world(realm, server_mode(), self.preview, held) {
+            if holds_boot_world(realm, server_mode(), held) {
                 app.insert_resource(WorldHold)
                     .insert_resource(BootWorldRealm {
                         realm: realm.clone(),
-                        world: world_access::world_name(realm),
+                        world: world_access::admission_world(realm),
                         content_server_override: self.content_server_override.clone(),
                         asked: false,
                         landing: None,
@@ -784,11 +785,12 @@ impl Plugin for IpfsIoPlugin {
 
 /// Whether the boot `realm` is held for its entry check: a world, entered by a client that can
 /// change realm, and not already held.
-fn holds_boot_world(realm: &str, server: bool, preview: bool, held: bool) -> bool {
-    world_access::world_name(realm).is_some() && !server && !preview && !held
+fn holds_boot_world(realm: &str, server: bool, held: bool) -> bool {
+    world_access::admission_world(realm).is_some() && !server && !held
 }
 
-/// A boot realm that is a world, held until a realm change releases the hold.
+/// A boot realm that is a world, held until a realm change releases the hold. The type is public
+/// for the system signature used to order other crates' systems around [`change_realm`].
 #[derive(Resource)]
 pub struct BootWorldRealm {
     realm: String,
@@ -865,7 +867,9 @@ fn refused_world_entry(
     held: bool,
 ) -> Option<WorldEntryRefused> {
     let boot = boot.filter(|_| held);
-    let link = boot.is_some();
+    let link = boot
+        .as_ref()
+        .is_some_and(|boot| world == boot.world.as_ref());
     // stood down for an identity change: the boot world is asked again for the new one
     if error.is_superseded() {
         if let Some(boot) = boot {
@@ -876,7 +880,6 @@ fn refused_world_entry(
     if let Some(boot) = boot {
         if world != boot.world.as_ref() {
             boot.asked = false;
-            return None;
         }
     }
     Some(WorldEntryRefused {
@@ -951,6 +954,10 @@ pub struct ChangeRealmEvent {
     /// the player, e.g. a scene that is torn down by the change it asked for.
     pub report: bool,
 }
+
+/// The latest realm request, while the boot resolution or identity required to start it is pending.
+#[derive(Default, Resource)]
+pub struct PendingRealmChange(Option<ChangeRealmEvent>);
 
 /// The ids [`change_realm`] issues, and whether a platform ban was known on its last run.
 #[derive(Default)]
@@ -1041,7 +1048,7 @@ pub fn change_realm(
         EventWriter<LoadingEvent>,
         EventWriter<WorldEntryRefused>,
         Option<ResMut<BootWorldRealm>>,
-        Local<Vec<ChangeRealmEvent>>,
+        ResMut<PendingRealmChange>,
         Local<Option<String>>,
         Option<Res<HeldRealmContentServer>>,
     ),
@@ -1206,39 +1213,34 @@ pub fn change_realm(
     // own `set_realm` publishes when it ends, and would replace a change that landed first. A
     // world asked for while any hold stands waits for an identity: without one its access would
     // go unchecked, and entering it would release the hold.
-    deferred.extend(change_realm_requests.read().cloned());
+    for request in change_realm_requests.read() {
+        if let Some(superseded) = deferred.0.replace(request.clone()) {
+            superseded
+                .response
+                .send(Err(world_access::SUPERSEDED.to_owned()));
+        }
+    }
     let signed_in = wallet
         .as_deref()
         .is_some_and(|wallet| wallet.address().is_some());
-    let asks_world = deferred
-        .iter()
-        .any(|change| world_access::world_name(&map_realm_name(&change.new_realm)).is_some());
+    let asks_world = deferred.0.as_ref().is_some_and(|change| {
+        world_access::admission_world(&map_realm_name(&change.new_realm)).is_some()
+    });
     if boot_entry_waits(boot.is_some(), &current_realm)
         || held_world_waits(world_hold.is_some(), asks_world, signed_in, server_mode())
     {
         return;
     }
-    let requests = std::mem::take(&mut *deferred);
-    if !requests.is_empty() {
+    if let Some(request) = deferred.0.take() {
         if preview_mode.is_preview {
             const DISABLED: &str = "Changing realm is disabled in preview mode.";
             print.write(PrintConsoleLine {
                 line: DISABLED.to_owned(),
             });
-            for request in &requests {
-                request.response.send(Err(DISABLED.to_owned()));
-            }
+            request.response.send(Err(DISABLED.to_owned()));
             // as for a change that failed: the landing asked for is not kept for a later change
             *target = RealmInitialLocation::None;
         } else {
-            let mut requests = requests;
-            let request = requests.pop().unwrap();
-            for superseded in requests {
-                superseded
-                    .response
-                    .send(Err(world_access::SUPERSEDED.to_owned()));
-            }
-
             let ipfs = ipfs.clone();
             let new_realm = map_realm_name(&request.new_realm);
             let content_server_override = request.content_server_override.clone().or_else(|| {
@@ -1271,10 +1273,13 @@ pub fn change_realm(
                 latest: latest_issued.subscribe(),
                 id: ids.issued,
             };
+            let admission_world = world_access::admission_world(&new_realm);
+            let configured_world = world_access::world_name(&new_realm);
+            let foreign_world = admission_world.is_some() && configured_world.is_none();
             in_flight.push(InFlightRealmChange {
                 id: ids.issued,
                 realm: request.new_realm.clone(),
-                world: world_access::world_name(&new_realm),
+                world: admission_world.clone(),
                 report: request.report,
                 result: rx,
             });
@@ -1289,7 +1294,7 @@ pub fn change_realm(
             // A world is entered only once it says the player may (see world_access). Not on a
             // server (it hosts, it never enters) and not without an identity (nothing to check
             // against, and no comms to be kept out of).
-            let world = world_access::world_name(&new_realm)
+            let world = configured_world
                 .filter(|_| !server_mode())
                 .zip(wallet.as_deref().filter(|w| w.address().is_some()).cloned());
             // re-entering the current world: its password is known
@@ -1301,7 +1306,10 @@ pub fn change_realm(
                 .and_then(|_| world_secret.0.clone());
             let prompter = prompter.as_deref().cloned();
             // the boot world, held until entered: the player has nowhere to go back to
-            let link = world_hold.is_some() && boot.is_some();
+            let link = world_hold.is_some()
+                && boot
+                    .as_ref()
+                    .is_some_and(|boot| admission_world == boot.world);
             let client = ipfs.client();
             let banned = platform_ban.is_some();
             IoTaskPool::get()
@@ -1311,6 +1319,16 @@ pub fn change_realm(
                         // a known platform ban refuses the change before world access
                         if banned {
                             return Err(RealmChangeError::Refused(REALM_CHANGE_BANNED.to_owned()));
+                        }
+                        if foreign_world && !server_mode() {
+                            return Err(RealmChangeError::Refused(
+                                "this World is hosted on another Worlds server".to_owned(),
+                            ));
+                        }
+                        if admission_world.is_some() && world.is_none() && !server_mode() {
+                            return Err(RealmChangeError::Refused(
+                                "sign in to enter this World".to_owned(),
+                            ));
                         }
                         let secret = match &world {
                             Some((world, wallet)) => {
@@ -1345,11 +1363,22 @@ pub fn change_realm(
 }
 
 pub fn map_realm_name(request: &str) -> String {
-    if common::trusted_realm::is_world_name(request) {
-        common::base_domain::url(
-            common::base_domain::Service::WorldsServer,
-            &format!("/world/{request}"),
-        )
+    use common::{base_domain, base_domain::Service};
+    let world = if common::trusted_realm::is_world_name(request) {
+        Some(request.to_owned())
+    } else if world_access::world_name(request).is_none() {
+        let service = base_domain::service(Service::WorldsServer);
+        match base_domain::decentraland_domain(request) {
+            Some(deployment) if base_domain::decentraland_domain(&service) == Some(deployment) => {
+                world_access::admission_world(request)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(world) = world {
+        base_domain::url(Service::WorldsServer, &format!("/world/{world}"))
     } else {
         request.to_owned()
     }
@@ -1709,10 +1738,13 @@ impl IpfsIo {
         let mut about;
         let mut final_url;
         loop {
-            let about_raw =
-                platform::TracedJsonResponse::send(self.client.get(format!("{new_realm}/about")))
-                    .await
-                    .map_err(|e| anyhow!(e))?;
+            let about_raw = platform::TracedJsonResponse::send(
+                self.client
+                    .get(format!("{new_realm}/about"))
+                    .timeout(Duration::from_secs(10)),
+            )
+            .await
+            .map_err(|e| anyhow!(e))?;
             if about_raw.status() != StatusCode::OK {
                 return Err(anyhow!("status: {}", about_raw.discard()));
             }
@@ -3094,6 +3126,7 @@ mod tests {
             .init_resource::<CurrentRealm>()
             .init_resource::<PreviewMode>()
             .init_resource::<WorldCommsSecret>()
+            .init_resource::<PendingRealmChange>()
             .insert_resource(RealmInitialLocation::None)
             .insert_resource(IpfsResource {
                 inner: Arc::new(IpfsIo::new(
@@ -3359,6 +3392,98 @@ mod tests {
             "https://worlds.example/world/boot.dcl.eth/about".to_owned();
         app.update();
         assert_eq!(requested(&mut app), 1, "asked once it has resolved");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_change_retries_the_held_boot_world_at_its_original_parcel() {
+        use super::*;
+
+        // The other World stops at admission because it belongs to a different deployment.
+        // No live services are needed to observe both requests through change_realm.
+        let boot = "https://worlds-content-server.decentraland.zone/world/boot.dcl.eth";
+        let (unavailable, server) = scene_list_server(1, |_, _| {
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_owned()
+        });
+        let (mut app, _) = realm_change_test_app();
+        let landing = RealmInitialLocation::Parcel {
+            parcel: IVec2::new(3, 4),
+            spawn_point: None,
+        };
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest_with_seed([7; 32]);
+        app.insert_resource(wallet)
+            .insert_resource(landing.clone())
+            .insert_resource(WorldHold)
+            .insert_resource(BootWorldRealm {
+                realm: boot.to_owned(),
+                world: Some("boot.dcl.eth".to_owned()),
+                content_server_override: None,
+                asked: false,
+                landing: None,
+            })
+            .add_systems(Update, enter_boot_world.before(change_realm));
+        app.world_mut().resource_mut::<CurrentRealm>().about_url = format!("{boot}/about");
+        let result = change_realm_and_wait(&mut app, &unavailable);
+        assert!(result.unwrap_err().contains("503"));
+        assert_eq!(
+            *app.world().resource::<RealmInitialLocation>(),
+            RealmInitialLocation::None
+        );
+        app.update();
+        assert_eq!(*app.world().resource::<RealmInitialLocation>(), landing);
+        let start = Instant::now();
+        loop {
+            app.update();
+            let refusals: Vec<_> = app
+                .world_mut()
+                .resource_mut::<Events<WorldEntryRefused>>()
+                .drain()
+                .collect();
+            if let Some(refusal) = refusals.first() {
+                assert_eq!(refusal.world, "boot.dcl.eth");
+                assert!(refusal.link);
+                assert!(app.world().contains_resource::<WorldHold>());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        server.join().unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_realm_request_replaces_a_world_waiting_for_an_identity() {
+        use super::*;
+
+        let (realm, server) = scene_list_server(2, |i, _| {
+            if i == 0 {
+                ok_with_tag(r#"{"configurations":{"map":{"sizes":[]}}}"#)
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned()
+            }
+        });
+        let (mut app, _) = realm_change_test_app();
+        app.insert_resource(WorldHold);
+        let (response, mut result) = RpcResultSender::channel();
+        app.world_mut().send_event(ChangeRealmEvent {
+            new_realm: "boot.dcl.eth".to_owned(),
+            content_server_override: None,
+            response,
+            report: false,
+        });
+        app.update();
+        assert!(result.poll_once().unwrap().is_none());
+        change_realm_and_wait(&mut app, &realm).unwrap();
+        assert_eq!(
+            result.poll_once().unwrap(),
+            Some(Err(world_access::SUPERSEDED.to_owned()))
+        );
+        assert!(!app.world().contains_resource::<WorldHold>());
+        server.join().unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3911,72 +4036,14 @@ mod boot_world_tests {
     #[test]
     fn only_a_world_booted_by_a_client_is_held_for_its_check() {
         let world = "https://worlds-content-server.decentraland.org/world/boot.dcl.eth";
-        assert!(holds_boot_world(world, false, false, false));
+        assert!(holds_boot_world(world, false, false));
         assert!(!holds_boot_world(
             "https://realm-provider-ea.decentraland.org/main",
             false,
-            false,
             false
         ));
-        assert!(!holds_boot_world(world, true, false, false), "a server");
-        assert!(!holds_boot_world(world, false, true, false), "preview");
-        assert!(
-            !holds_boot_world(world, false, false, true),
-            "a lobby's hold"
-        );
-    }
-
-    #[test]
-    fn a_change_asked_meanwhile_goes_first_and_its_failure_asks_for_the_boot_world_again() {
-        let mut app = app();
-        let (response, _) = RpcResultSender::channel();
-        app.world_mut().send_event(ChangeRealmEvent {
-            new_realm: "elsewhere".to_owned(),
-            content_server_override: None,
-            response,
-            report: false,
-        });
-        app.update();
-        resolve(&mut app);
-        app.insert_resource(signed_in());
-        app.update();
-        assert!(!sent(&mut app).iter().any(|realm| realm == BOOT));
-
-        // the early change fails while the world is still held
-        let refusal = refused_world_entry(
-            None,
-            &RealmChangeError::Load("unreachable".to_owned()),
-            app.world_mut()
-                .get_resource_mut::<BootWorldRealm>()
-                .as_deref_mut(),
-            true,
-        );
-        assert_eq!(
-            refusal, None,
-            "nothing to report: the boot world is asked again"
-        );
-        app.update();
-        assert_eq!(sent(&mut app), [BOOT]);
-    }
-
-    #[test]
-    fn a_retried_boot_world_lands_where_it_was_first_asked() {
-        let mut app = app();
-        let landing = RealmInitialLocation::Parcel {
-            parcel: IVec2::new(3, 4),
-            spawn_point: None,
-        };
-        app.insert_resource(landing.clone());
-        resolve(&mut app);
-        app.insert_resource(signed_in());
-        app.update();
-        assert_eq!(sent(&mut app), [BOOT]);
-        // an early change failed meanwhile: its cleared target, then the boot world asked again
-        app.insert_resource(RealmInitialLocation::None);
-        app.world_mut().resource_mut::<BootWorldRealm>().asked = false;
-        app.update();
-        assert_eq!(sent(&mut app), [BOOT]);
-        assert_eq!(*app.world().resource::<RealmInitialLocation>(), landing);
+        assert!(!holds_boot_world(world, true, false), "a server");
+        assert!(!holds_boot_world(world, false, true), "a lobby's hold");
     }
 
     #[test]
@@ -4045,8 +4112,9 @@ mod boot_world_tests {
         // another world refused while held: the boot world is asked again
         let mut held = boot();
         assert_eq!(
-            refused_world_entry(other.as_ref(), &error, Some(&mut held), true),
-            None
+            refused_world_entry(other.as_ref(), &error, Some(&mut held), true)
+                .map(|refusal| (refusal.world, refusal.link)),
+            Some(("other.dcl.eth".to_owned(), false))
         );
         assert!(!held.asked);
     }

@@ -179,13 +179,20 @@ pub struct DecentralandAppConfig {
 impl DecentralandAppConfig {
     pub fn new(
         mut app_config: AppConfig,
-        arguments: DecentralandArguments,
+        mut arguments: DecentralandArguments,
         #[cfg(not(target_arch = "wasm32"))] crash_file: Option<PathBuf>,
         #[cfg(target_arch = "wasm32")] wasm_loader_handle: Option<WasmLoaderHandle>,
         #[cfg(target_arch = "wasm32")] compute_threads: usize,
     ) -> Self {
         update_app_config_from_arguments(&mut app_config, &arguments);
         app_config.migrate_inputs();
+        let home_realm = app_config.home_realm();
+        let realm = arguments.launch.realm.as_deref().unwrap_or(&home_realm);
+        if arguments.launch.preview
+            && ipfs::world_access::admission_world(&map_realm_name(realm)).is_some()
+        {
+            arguments.launch.preview = false;
+        }
 
         Self {
             app_config,

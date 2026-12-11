@@ -62,6 +62,21 @@ pub fn world_name(realm: &str) -> Option<String> {
     world_name_on(realm, &base_domain::service(Service::WorldsServer))
 }
 
+/// A hosted World that has to pass admission. Only the configured Worlds service can
+/// validate credentials for this session. Recognize other Decentraland endpoints so an entry
+/// on a different deployment is refused, without sending credentials to its host.
+pub fn admission_world(realm: &str) -> Option<String> {
+    world_name(realm).or_else(|| {
+        base_domain::decentraland_domain(realm)?;
+        let url = url::Url::parse(realm).ok()?;
+        let path = url
+            .path()
+            .strip_prefix("/worlds-content-server")
+            .unwrap_or(url.path());
+        name_from_path(path)
+    })
+}
+
 /// [`world_name`] against the worlds server at `worlds`. A gateway serves a world both under the
 /// worlds server's path and at `/world/<name>` on its own origin, so either form names it.
 fn world_name_on(realm: &str, worlds: &str) -> Option<String> {
@@ -71,14 +86,14 @@ fn world_name_on(realm: &str, worlds: &str) -> Option<String> {
         return None;
     }
     let path = realm.path();
-    let name = path
-        .strip_prefix(worlds.path().trim_end_matches('/'))
-        .and_then(|rest| rest.strip_prefix("/world/"))
-        .or_else(|| path.strip_prefix("/world/"))?
-        .split('/')
-        .next()
-        .filter(|name| !name.is_empty())?;
-    Some(name.to_owned())
+    path.strip_prefix(worlds.path().trim_end_matches('/'))
+        .and_then(name_from_path)
+        .or_else(|| name_from_path(path))
+}
+
+fn name_from_path(path: &str) -> Option<String> {
+    let name = path.strip_prefix("/world/")?.split('/').next()?;
+    (!name.is_empty()).then(|| name.to_ascii_lowercase())
 }
 
 /// The validated password of the world being entered, for its signed comms login; `None` on
@@ -560,6 +575,20 @@ mod tests {
         ] {
             assert_eq!(world_name_on(realm, worlds), None, "{realm}");
         }
+    }
+
+    #[test]
+    fn hosted_world_admission_recognizes_official_aliases() {
+        use super::admission_world;
+        for realm in [
+            "https://worlds-content-server.decentraland.org/world/club.dcl.eth",
+            "https://gateway.decentraland.org/worlds-content-server/world/club.dcl.eth",
+            "https://worlds-content-server.decentraland.zone/world/club.dcl.eth",
+        ] {
+            assert_eq!(admission_world(realm).as_deref(), Some("club.dcl.eth"));
+        }
+        assert!(admission_world("https://realm.example/world/club.dcl.eth").is_none());
+        assert!(admission_world("https://realm-provider-ea.decentraland.org/main").is_none());
     }
 
     #[test]
