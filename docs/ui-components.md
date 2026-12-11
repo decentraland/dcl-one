@@ -135,7 +135,7 @@ Button's `round` draws an icon-only Button as a circle 24, 28, 32 or 34px across
 
 ### Places card consumers
 
-The default `variant="grid"` shows the cover, title, creator and available stats. On hover or keyboard focus, the cover contracts and the metadata gives way to the supplied actions over 250 ms while the card keeps its height. Focusing the creator link keeps it visible. Reduced motion makes the change immediate. On a touch screen, the metadata and controls are visible together. The host can supply a travel link or callback, an invite-only caption, or an unlock control for a password-protected World. `onOpen` and `onJumpIn` receive the click event so the host can intercept navigation. `playersLabel` names the presence count for assistive technology, and `priority` preloads the first visible cover.
+The default `variant="grid"` shows the cover, title, creator and available stats. On hover or keyboard focus, the cover contracts and the metadata gives way to the supplied actions over 250 ms while the card keeps its height. Focusing the creator link keeps it visible. Reduced motion makes the change immediate. On a touch screen, the metadata and controls are visible together. A feed that includes both an action row and a travel button can use `loading="with-actions"` to reserve their space while it loads. The host can supply a travel link or callback, an invite-only caption, or an unlock control for a password-protected World. `onOpen` and `onJumpIn` receive the click event so the host can intercept navigation. `playersLabel` names the presence count for assistive technology, and `priority` preloads the first visible cover.
 
 | Surface | Shared component and behavior |
 | --- | --- |
