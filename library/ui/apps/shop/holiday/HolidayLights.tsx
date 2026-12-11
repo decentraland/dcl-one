@@ -8,7 +8,10 @@ const SPAN_PX = 120
 /** How far the wire droops at the middle of a span. */
 const SAG_PX = 12
 
-/** Tall enough for the deepest sag plus a hanging bulb and its glow; the pages under the bar keep this much clear. */
+/**
+ * Tall enough for the deepest sag plus a hanging bulb and its glow; the pages under the bar keep this much clear (the web
+ * Shop's `--shop-holiday-band`, kept equal).
+ */
 const HOLIDAY_LIGHTS_HEIGHT_PX = 44
 
 /** Where along each span a bulb hangs. Three per span, so the string reads as dense without crowding. */

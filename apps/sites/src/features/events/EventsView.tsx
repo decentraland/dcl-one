@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -97,9 +97,9 @@ export type EventsViewProps = {
   initial: { now: number; unavailable: boolean } | null;
 };
 
-/** Keep the day pager and its grid in sync when the calendar sits in a narrow host. */
+/** As many day columns as the calendar's measured width fits; the pager steps by the same count. */
 export function columnsFor(viewport: number, available = viewport): number {
-  const maximum = viewport >= 1536 ? 5 : viewport >= 1024 ? 4 : viewport >= 768 ? 2 : 1;
+  const maximum = viewport >= 1536 ? 5 : viewport >= 768 ? 4 : 1;
   // Narrow EventCards shrink their side padding to 8px. Three 48px controls, two 12px gaps,
   // 16px of card padding and a 20px column inset need 204px. Keep 4px of extra room.
   const columnWidth = 208;
@@ -136,6 +136,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
   const { locale, text } = useEventsCopy();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const search = params.toString();
   const { identity } = useAuth();
   const { zone, now, columns, calendarRef } = useViewer(initial?.now ?? Date.now(), platform);
@@ -165,14 +166,21 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
       event.preventDefault();
       if (eventIdForTelemetry && sid)
         track("lp_event_card_clicked", { event_id: eventIdForTelemetry }, { sid, story: STORY });
-      void navigate(href, { preventScrollReset: true });
+      void navigate(href, {
+        preventScrollReset: true,
+        state: { eventsDetailFromList: true },
+      });
     },
     [navigate, sid],
   );
 
   const close = useCallback(() => {
+    if (location.state?.eventsDetailFromList === true) {
+      void navigate(-1);
+      return;
+    }
     void navigate(closedHref(search), { replace: true, preventScrollReset: true });
-  }, [navigate, search]);
+  }, [location.state, navigate, search]);
 
   // A link to an event or place the catalogue does not know closes, as source; an outage keeps the URL.
   const missing =
@@ -337,6 +345,7 @@ export function EventsView({ sid, platform, origin, pageOrigin, initial }: Event
         <>
           {eventId && detail.data ? (
             <EventDetail
+              mobileNavigation
               sid={sid}
               event={detail.data}
               zone={zone}

@@ -1,6 +1,8 @@
 import { useState, type MouseEvent, type ReactNode } from 'react'
 import {
   Button,
+  Footer,
+  FooterChevron,
   GeneralAudio,
   GeneralExit,
   GeneralControls,
@@ -15,6 +17,7 @@ import {
   NavCreditsBalance,
   NavMenuItem,
   NavArrow,
+  TextArrow,
   NavMenuTab,
   NavNotificationsButton,
   NavProfileButton,
@@ -357,6 +360,55 @@ const routeItems = [
 
 export const navigationEntries: GalleryEntry[] = [
   {
+    name: 'Footer',
+    group: 'Navigation',
+    summary:
+      'The web footer. Below 991px the link columns become an accordion with one section open at a time, so compare widths.',
+    components: ['Footer', 'FooterChevron'],
+    examples: [
+      {
+        id: 'default',
+        title: 'Columns, social links, legal links and the slots',
+        render: () => (
+          <Footer
+            logo={<strong style={{ color: 'white', fontSize: 32 }}>Decentraland</strong>}
+            newsletter={<p style={{ color: 'white' }}>Newsletter slot</p>}
+            columns={[
+              {
+                id: 'start',
+                title: 'Getting started',
+                links: [
+                  { label: 'Download', href: '#download' },
+                  { label: 'Contact support', href: '#help' }
+                ]
+              },
+              {
+                id: 'resources',
+                title: 'Resources',
+                links: [
+                  { label: 'Blog', href: '#blog' },
+                  { label: 'Docs', href: 'https://docs.decentraland.org' }
+                ]
+              }
+            ]}
+            menuLabel="Menu"
+            connectLabel="Connect"
+            legal={[
+              { label: 'Privacy Policy', href: '#privacy' },
+              { label: 'Terms of Use', href: '#terms' }
+            ]}
+            language={
+              <span style={{ color: 'white' }}>
+                English <FooterChevron />
+              </span>
+            }
+            copyright="© 2026 Decentraland"
+          />
+        )
+      }
+    ]
+  },
+  {
     name: 'NavBar',
     group: 'Navigation',
     summary:
@@ -683,6 +735,10 @@ export const navigationEntries: GalleryEntry[] = [
               { kind: 'header', name: 'Aria', tag: '#a3f1', address: '0x1234567890abcdef1234' },
               { kind: 'separator' },
               { label: 'View profile' },
+              {
+                label: 'Make owner',
+                disabledReason: 'Ownership can only be transferred to users who own a NAME.'
+              },
               { kind: 'toggle', label: 'Mute', checked: true },
               { kind: 'title', label: 'Sort by' },
               { kind: 'option', label: 'Newest', checked: true },
@@ -911,6 +967,32 @@ export const navigationEntries: GalleryEntry[] = [
         render: () => <NavArrowExample />
       }
     ]
+  },
+  {
+    name: 'TextArrow',
+    group: 'Navigation',
+    summary: 'A text link with a chevron: a section\'s "See all" or a page\'s "Back".',
+    components: ['TextArrow'],
+    examples: (['desktop', 'mobile', 'responsive'] as const).map((viewport) => ({
+      id: viewport,
+      title: viewport === 'desktop' ? 'Desktop' : viewport === 'mobile' ? 'Mobile' : 'Responsive',
+      note:
+        viewport === 'desktop'
+          ? 'Hover a link to see its hover state.'
+          : viewport === 'mobile'
+            ? 'The mobile link is taller and has no hover state.'
+            : 'The mobile height below 768px and the desktop one from 768px up: change the canvas width to see it.',
+      render: () => (
+        <div className={layout.stack}>
+          {(['sm', 'lg'] as const).map((size) => (
+            <div key={size} className={layout.row}>
+              <TextArrow href="#" label="See all" size={size} viewport={viewport} />
+              <TextArrow href="#" label="Back" arrow="start" size={size} viewport={viewport} />
+            </div>
+          ))}
+        </div>
+      )
+    }))
   },
   {
     name: 'Pager',

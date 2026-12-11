@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import postcss, { type AtRule, type Rule } from 'postcss'
 import { useState } from 'react'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -35,6 +38,11 @@ describe('SegmentedSwitchText', () => {
       expect(first).toHaveAttribute('tabindex', '0')
       expect(second).toHaveAttribute('aria-checked', 'false')
       expect(second).toHaveAttribute('tabindex', '-1')
+    })
+
+    it('should not mark the text switch icon-only', () => {
+      render(<Density />)
+      expect(screen.getByRole('radiogroup')).not.toHaveAttribute('data-icon-only')
     })
   })
 
@@ -144,6 +152,11 @@ describe('SegmentedSwitchIcon', () => {
       expect(screen.queryByText('MANA')).not.toBeInTheDocument()
       expect(screen.getByTestId('mana').parentElement).toHaveAttribute('aria-hidden', 'true')
     })
+
+    it("should mark the group icon-only, which takes Figma's fixed width", () => {
+      render(<SegmentedSwitchIcon aria-label="Currency" options={currency} value="usd" onChange={() => {}} />)
+      expect(screen.getByRole('radiogroup')).toHaveAttribute('data-icon-only', 'true')
+    })
   })
 
   describe('when labels are shown', () => {
@@ -159,6 +172,15 @@ describe('SegmentedSwitchIcon', () => {
       expect(screen.getByText('USD')).toBeInTheDocument()
       expect(screen.getByTestId('usd')).toBeInTheDocument()
     })
+
+    it('should leave the group unmarked, so it hugs its labels', () => {
+      const { rerender } = render(
+        <SegmentedSwitchIcon aria-label="Currency" options={currency} value="mana" onChange={() => {}} display="label" />
+      )
+      expect(screen.getByRole('radiogroup')).not.toHaveAttribute('data-icon-only')
+      rerender(<SegmentedSwitchIcon aria-label="Currency" options={currency} value="mana" onChange={() => {}} display="both" />)
+      expect(screen.getByRole('radiogroup')).not.toHaveAttribute('data-icon-only')
+    })
   })
 
   describe('when an option is chosen with the keyboard', () => {
@@ -168,6 +190,132 @@ describe('SegmentedSwitchIcon', () => {
       await userEvent.tab()
       await userEvent.keyboard('{ArrowLeft}')
       expect(onChange).toHaveBeenCalledWith('usd')
+    })
+  })
+})
+
+const sheet = postcss.parse(readFileSync(join(__dirname, 'SegmentedSwitch.module.css'), 'utf8'))
+/** Whitespace-insensitive form of a selector, media query or value, so formatting never changes what a test reads. */
+const squash = (text: string) => text.replace(/\s+/g, ' ').replace(/\s*([(),:])\s*/g, '$1').trim()
+/**
+ * The values `selector` declares for each property `matches` accepts, in source order, outside media queries or
+ * inside `@media <media>`, compared whitespace-insensitively.
+ */
+const declarations = (selector: string, matches: (prop: string) => boolean, media?: string): string[] => {
+  const values: string[] = []
+  sheet.walkRules((rule: Rule) => {
+    const parent = rule.parent?.type === 'atrule' ? (rule.parent as AtRule) : undefined
+    const inMedia = parent?.name === 'media' ? squash(parent.params) : undefined
+    if (inMedia !== (media && squash(media)) || !rule.selectors.some((s) => squash(s) === squash(selector))) return
+    rule.walkDecls((decl) => {
+      if (matches(decl.prop)) values.push(squash(decl.value))
+    })
+  })
+  return values
+}
+/** The last value `selector` declares for `property`, as `declarations` reads it. */
+const declared = (selector: string, property: string, media?: string): string | undefined =>
+  declarations(selector, (prop) => prop === property, media).at(-1)
+const indicatorOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[role="radiogroup"] > span[aria-hidden="true"]')
+
+describe('SegmentedSwitch indicator', () => {
+  describe('when an option is selected', () => {
+    it('should draw one pill at the selected index, for the text and the icon variant alike', () => {
+      const { container, rerender } = render(<Density />)
+      expect(container.querySelectorAll('[role="radiogroup"] > span[aria-hidden="true"]')).toHaveLength(1)
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('0')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-count')).toBe('2')
+      rerender(
+        <SegmentedSwitchIcon
+          aria-label="Currency"
+          options={[
+            { value: 'mana', label: 'MANA', icon: <svg /> },
+            { value: 'usd', label: 'USD', icon: <svg /> }
+          ]}
+          value="usd"
+          onChange={() => {}}
+        />
+      )
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+    })
+  })
+
+  describe('when the other option is clicked', () => {
+    it('should move the pill to it', async () => {
+      const { container } = render(<Density />)
+      await userEvent.click(screen.getByRole('radio', { name: 'x3' }))
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+    })
+  })
+
+  describe('when the selection moves with the keyboard', () => {
+    it('should move the pill with it, including the wrap back to the first option', async () => {
+      const { container } = render(<Density />)
+      await userEvent.tab()
+      await userEvent.keyboard('{ArrowRight}')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+      await userEvent.keyboard('{ArrowRight}')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('0')
+    })
+  })
+
+  describe('when the value matches no option', () => {
+    it('should draw no pill, and draw it once a value is chosen', async () => {
+      function Unselected() {
+        const [value, setValue] = useState<'x2' | 'x3'>('x4' as 'x2')
+        return <SegmentedSwitchText aria-label="Grid density" options={density} value={value} onChange={setValue} />
+      }
+      const { container } = render(<Unselected />)
+      expect(indicatorOf(container)).toBeNull()
+      await userEvent.click(screen.getByRole('radio', { name: 'x3' }))
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('1')
+    })
+  })
+
+  describe('when given a single option', () => {
+    it('should size the pill for one column', () => {
+      const { container } = render(
+        <SegmentedSwitchText aria-label="Grid density" options={[density[0]] as never} value="x2" onChange={() => {}} />
+      )
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-index')).toBe('0')
+      expect(indicatorOf(container)?.style.getPropertyValue('--ss-count')).toBe('1')
+    })
+  })
+
+  describe('the stylesheet', () => {
+    it('should register the index so the pill slides, and transition only the index', () => {
+      let registered: Record<string, string> | undefined
+      sheet.walkAtRules('property', (rule) => {
+        if (rule.params !== '--ss-index') return
+        registered = {}
+        rule.walkDecls((decl) => {
+          registered![decl.prop] = decl.value
+        })
+      })
+      expect(registered).toEqual({ syntax: "'<number>'", inherits: 'false', 'initial-value': '0' })
+      expect(declared('.indicator', 'transition')).toBe(squash('--ss-index 200ms ease-out'))
+      expect(declared('.indicator', 'inset-inline-start')).toContain(squash('calc(var(--ss-pad) + var(--ss-index) *'))
+      expect(declared('.option', 'transition')).toBe(squash('color 200ms ease-out'))
+    })
+
+    it('should keep the columns equal, which the pill is computed from, by never shrinking below the content', () => {
+      expect(declared('.root', 'grid-auto-columns')).toBe('1fr')
+      expect(declared('.root', 'min-width')).toBe('max-content')
+    })
+
+    it('should not paint the selected option itself, so the pill is the only background that moves', () => {
+      expect(declarations(".option[aria-checked='true']", (prop) => prop.startsWith('background'))).toEqual([])
+    })
+
+    it('should turn every transition off when the user prefers reduced motion', () => {
+      expect(declared('.indicator', 'transition', '(prefers-reduced-motion: reduce)')).toBe('none')
+      expect(declared('.option', 'transition', '(prefers-reduced-motion: reduce)')).toBe('none')
+    })
+
+    it('should turn the pill and label transitions off in forced colors, where the selected label switches to HighlightText at once', () => {
+      expect(declared('.indicator', 'background', '(forced-colors: active)')).toBe('Highlight')
+      expect(declared('.indicator', 'transition', '(forced-colors: active)')).toBe('none')
+      expect(declared('.option', 'transition', '(forced-colors: active)')).toBe('none')
     })
   })
 })

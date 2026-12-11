@@ -10,7 +10,7 @@ use bevy::{
 };
 use bimap::BiMap;
 use common::{
-    rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
+    rpc::{PeerMessage, RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin, RpcStreamSender},
     structs::{
         AudioDecoderError, EmoteCommand, EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource,
         EmoteMask, GlobalCrdtStateUpdate, HeadSync, MoveKind, PlayerAddress, PlayerLanguage,
@@ -116,7 +116,9 @@ impl Plugin for GlobalCrdtPlugin {
                 process_transport_updates,
                 despawn_players,
             )
-                .chain(),
+                .chain()
+                // What arrived reaches the scenes this frame, not the next.
+                .in_set(common::sets::SceneSets::Input),
         );
         app.init_resource::<PlayerLanguage>();
         // a server has no local player, so no language to report
@@ -841,25 +843,37 @@ fn apply_foreign_movement(
             is_pointing: m.is_pointing_at,
         },
     ));
-    let pos = Vec3::new(m.position_x, m.position_y, -m.position_z);
-    let vel = Vec3::new(m.velocity_x, m.velocity_y, -m.velocity_z);
-    // Yaw only — the render-only lean is no longer composed here. It rides the
-    // SceneDrivenAnimation packet and is applied in `foreign_dynamics`, so the
-    // transform other clients read (and this CRDT entry) stays the bare yaw.
-    let rot = Quat::from_rotation_y(-m.rotation_y / 360.0 * TAU);
+    let event = position_event(m, entity, now, timestamp, teleport);
     let dcl_transform = DclTransformAndParent {
-        translation: DclTranslation::from_bevy_translation(pos),
-        rotation: DclQuat::from_bevy_quat(rot),
+        translation: event.translation,
+        rotation: event.rotation,
         scale: Vec3::ONE,
         parent: SceneEntityId::WORLD_ORIGIN,
     };
-
     state.update_crdt(
         SceneComponentId::TRANSFORM,
         CrdtType::LWW_ANY,
         scene_id,
         &dcl_transform,
     );
+    position_events.write(event);
+}
+
+/// The [`PlayerPositionEvent`] a foreign player's [`rfc4::Movement`] gives `foreign_dynamics`:
+/// `now` is the local receive time and `timestamp` the source clock, in seconds (see the event).
+pub fn position_event(
+    m: &rfc4::Movement,
+    player: Entity,
+    now: f64,
+    timestamp: f64,
+    teleport: bool,
+) -> PlayerPositionEvent {
+    let pos = Vec3::new(m.position_x, m.position_y, -m.position_z);
+    let vel = Vec3::new(m.velocity_x, m.velocity_y, -m.velocity_z);
+    // Yaw only — the render-only lean is no longer composed here. It rides the
+    // SceneDrivenAnimation packet and is applied in `foreign_dynamics`, so the
+    // transform other clients read (and this CRDT entry) stays the bare yaw.
+    let rot = Quat::from_rotation_y(-m.rotation_y / 360.0 * TAU);
     let remote_move_kind = remote_move_kind(
         m.glide_state(),
         m.jump_count,
@@ -873,18 +887,18 @@ fn apply_foreign_movement(
         .as_ref()
         .map(|p| Vec3::new(p.x, p.y, p.z))
         .unwrap_or(Vec3::ZERO);
-    position_events.write(PlayerPositionEvent {
-        player: entity,
+    PlayerPositionEvent {
+        player,
         time: now,
         timestamp,
-        translation: dcl_transform.translation,
-        rotation: dcl_transform.rotation,
+        translation: DclTranslation::from_bevy_translation(pos),
+        rotation: DclQuat::from_bevy_quat(rot),
         velocity: vel,
         grounded: Some(m.is_grounded),
         remote_move_kind,
         teleport,
         precision,
-    });
+    }
 }
 
 pub fn process_transport_updates(
@@ -1188,30 +1202,17 @@ pub fn process_transport_updates(
                             });
                         }
                         PlayerMessage::PlayerData(Message::SceneDrivenAnimation(sda)) => {
-                            // Standalone scene-driven animation (decoupled from movement). Order by the
-                            // sender's monotonic sequence — LiveKit is unreliable, so drop reordered /
-                            // duplicate datagrams. `foreign_dynamics` holds the resolved anim for the
-                            // foreign-position interpolation lag so it lands with the visible avatar.
-                            let sequence = sda.sequence();
-                            if remote_anim
-                                .last_sequence
-                                .get(&entity)
-                                .is_none_or(|&prev| sequence > prev)
-                            {
-                                remote_anim.last_sequence.insert(entity, sequence);
-                                let tilt = (sda.tilt_pitch(), sda.tilt_roll());
-                                let anim = resolve_remote_anim(
-                                    entity,
-                                    update.address,
-                                    &mut remote_anim.cache,
-                                    Some(sda),
-                                );
-                                anim_events.write(PlayerSceneAnimEvent {
-                                    player: entity,
-                                    time: time.elapsed_secs_f64(),
-                                    anim,
-                                    tilt,
-                                });
+                            // Standalone scene-driven animation (decoupled from movement).
+                            // `foreign_dynamics` holds the resolved anim for the foreign-position
+                            // interpolation lag so it lands with the visible avatar.
+                            if let Some(event) = scene_anim_event(
+                                &mut remote_anim,
+                                entity,
+                                update.address,
+                                sda,
+                                time.elapsed_secs_f64(),
+                            ) {
+                                anim_events.write(event);
                             }
                         }
                         PlayerMessage::PlayerData(Message::SceneEmote(scene_emote)) => {
@@ -1352,6 +1353,35 @@ pub struct CachedRemoteAnim {
     urn: String,
 }
 
+/// The [`PlayerSceneAnimEvent`] a foreign player's standalone [`rfc4::SceneDrivenAnimation`] gives
+/// `foreign_dynamics`, received at `now` (local seconds). `None` for a datagram the unreliable
+/// transport reordered or repeated, judged by the sender's monotonic sequence.
+pub fn scene_anim_event(
+    state: &mut RemoteAnimState,
+    player: Entity,
+    sender: Address,
+    sda: rfc4::SceneDrivenAnimation,
+    now: f64,
+) -> Option<PlayerSceneAnimEvent> {
+    let sequence = sda.sequence();
+    if state
+        .last_sequence
+        .get(&player)
+        .is_some_and(|&prev| sequence <= prev)
+    {
+        return None;
+    }
+    state.last_sequence.insert(player, sequence);
+    let tilt = (sda.tilt_pitch(), sda.tilt_roll());
+    let anim = resolve_remote_anim(player, sender, &mut state.cache, Some(sda));
+    Some(PlayerSceneAnimEvent {
+        player,
+        time: now,
+        anim,
+        tilt,
+    })
+}
+
 fn resolve_remote_anim(
     entity: Entity,
     sender: Address,
@@ -1439,7 +1469,7 @@ fn resolve_remote_anim(
 #[derive(SystemParam)]
 pub struct SceneMessageBus<'w, 's> {
     string_senders: Local<'s, HashMap<String, RpcEventSender>>,
-    binary_senders: Local<'s, HashMap<String, RpcStreamSender<(String, Vec<u8>)>>>,
+    binary_senders: Local<'s, HashMap<String, RpcStreamSender<PeerMessage>>>,
     scene_rooms: SceneRooms<'w, 's>,
     scene_topics: SceneTopicRouter<'w, 's>,
     realm: Res<'w, common::structs::CurrentRealm>,
@@ -1520,7 +1550,7 @@ impl SceneMessageBus<'_, '_> {
             }
             CommsMessageType::Binary => {
                 if let Some(sender) = self.binary_senders.get(&scene.scene_id) {
-                    let _ = sender.send((address, scene.data));
+                    let _ = sender.send(PeerMessage::new(address, scene.data));
                 }
             }
             CommsMessageType::CommsData => {
@@ -2002,10 +2032,10 @@ mod tests {
         hash: &str,
     ) -> (
         common::rpc::RpcStreamReceiver<String>,
-        common::rpc::RpcStreamReceiver<(String, Vec<u8>)>,
+        common::rpc::RpcStreamReceiver<PeerMessage>,
     ) {
         let (bus, bus_rx) = RpcStreamSender::<String>::channel();
-        let (topics, topics_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (topics, topics_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         let origin = || RpcOrigin::Scene {
             entity: scene,
@@ -2076,7 +2106,7 @@ mod tests {
         app.update();
         assert_eq!(
             topics_rx.try_recv().expect("presentation state delivered"),
-            ("presentation-bot:session".to_owned(), frame[1..].to_vec())
+            PeerMessage::new("presentation-bot:session", frame[1..].to_vec())
         );
         assert!(bus_rx.try_recv().is_err());
     }
@@ -2086,7 +2116,7 @@ mod tests {
         use crate::scene_rooms::test_support::spawn_client_room;
         let (mut app, context) = presence_app();
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
-        let (binary, mut binary_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (binary, mut binary_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2119,7 +2149,7 @@ mod tests {
         app.update();
         assert_eq!(
             binary_rx.try_recv().unwrap(),
-            ("authoritative-server".into(), frame[1..].to_vec())
+            PeerMessage::new("authoritative-server", frame[1..].to_vec())
         );
     }
 
@@ -2204,8 +2234,8 @@ mod tests {
         app.update();
         assert_eq!(
             topics_rx.try_recv().unwrap(),
-            (
-                "presentation-bot:session".to_owned(),
+            PeerMessage::new(
+                "presentation-bot:session",
                 presentation_state_frame()[1..].to_vec(),
             )
         );
@@ -2282,7 +2312,7 @@ mod tests {
         queue_joined(&mut app, context, room, peer);
         app.update();
         let (mut bus_rx, mut topics_rx) = subscribe_scene(&mut app, "bafyscene");
-        let (binary, mut binary_rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (binary, mut binary_rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2340,7 +2370,7 @@ mod tests {
             let peer = Address::repeat_byte(0xab);
             let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
             queue_joined(&mut app, context, room, peer);
-            let (sender, mut rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+            let (sender, mut rx) = RpcStreamSender::<PeerMessage>::channel();
             let scene = app.world_mut().spawn_empty().id();
             app.world_mut().send_event(RpcCallEvent {
                 origin: RpcOrigin::Scene {
@@ -2359,7 +2389,7 @@ mod tests {
                 queue_scene_message(&mut app, context, room, peer, frame.clone());
                 app.update();
                 assert_eq!(
-                    rx.try_recv().unwrap().1,
+                    rx.try_recv().unwrap().data,
                     if development == "production" {
                         envelope
                     } else {
@@ -2388,7 +2418,7 @@ mod tests {
         let peer = Address::repeat_byte(0xab);
         let (room, _) = spawn_client_room(&mut app, "bafyscene", context);
         queue_joined(&mut app, context, room, peer);
-        let (sender, mut rx) = RpcStreamSender::<(String, Vec<u8>)>::channel();
+        let (sender, mut rx) = RpcStreamSender::<PeerMessage>::channel();
         let scene = app.world_mut().spawn_empty().id();
         app.world_mut().send_event(RpcCallEvent {
             origin: RpcOrigin::Scene {
@@ -2404,13 +2434,13 @@ mod tests {
         }
         queue_scene_message(&mut app, context, room, peer, frame.clone());
         app.update();
-        assert_eq!(rx.try_recv().unwrap().1, vec![1]);
+        assert_eq!(rx.try_recv().unwrap().data, vec![1]);
         let mut metadata = crate::SceneRoomModeration::default();
         metadata.scene_admins.insert(peer);
         app.world_mut().entity_mut(room).insert(metadata);
         queue_scene_message(&mut app, context, room, peer, frame.clone());
         app.update();
-        assert_eq!(rx.try_recv().unwrap().1, frame[1..]);
+        assert_eq!(rx.try_recv().unwrap().data, frame[1..]);
     }
 
     #[test]
@@ -2438,7 +2468,7 @@ mod tests {
         app.update();
         assert_eq!(
             topics_rx.try_recv().unwrap(),
-            (format!("{peer:#x}"), vec![1, 0, b't', b'x'])
+            PeerMessage::new(format!("{peer:#x}"), vec![1, 0, b't', b'x'])
         );
         assert!(topics_rx.try_recv().is_err());
         // the topic message is not taken for a message bus string
@@ -2514,7 +2544,7 @@ mod tests {
         queue_scene_message(&mut app, context, room, peer, over_limit);
         queue_scene_message(&mut app, context, room, peer, at_limit);
         app.update();
-        let (_, payload) = topics_rx.try_recv().unwrap();
+        let payload = topics_rx.try_recv().unwrap().data;
         assert_eq!(payload.len(), dcl_types::MAX_TOPIC_MESSAGE_BYTES - 1);
         assert!(topics_rx.try_recv().is_err());
     }
