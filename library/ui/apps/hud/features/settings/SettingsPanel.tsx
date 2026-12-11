@@ -9,6 +9,7 @@ import {
   GeneralChat,
   GeneralControls,
   GeneralFilters,
+  GeneralGameplay,
   GeneralGraphics,
   GeneralLobby,
   GeneralOptimize,
@@ -61,13 +62,14 @@ function tabRank(category: string): number {
   return i < 0 ? TAB_ORDER.length : i
 }
 
-// Each tab's shared icon at 24px. A category without one (the engine's General, Gameplay) shows the
-// shared sliders icon.
+// Each tab's shared icon at 24px. A category without one (only the engine's General) shows the shared
+// sliders icon.
 const TAB_ICON: Record<string, typeof GeneralChat> = {
   graphics: GeneralGraphics,
   audio: GeneralAudio,
   controls: GeneralControls,
   chat: GeneralChat,
+  gameplay: GeneralGameplay,
   performance: GeneralOptimize,
   lobby: GeneralLobby
 }
