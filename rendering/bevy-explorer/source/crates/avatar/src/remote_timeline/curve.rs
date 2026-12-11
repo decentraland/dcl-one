@@ -18,6 +18,7 @@ const HOLE_MISMATCH: f32 = 0.1;
 const HOLE_MISMATCH_SHARE: f32 = 0.25;
 /// Past the newest sample the avatar keeps its velocity this long, then slows to a halt over
 /// the same time constant: it never goes further than `v·(LINEAR + FADE)`, 200 ms of travel.
+/// Braking and a rise only shorten that.
 const EXTRAPOLATE_LINEAR_SECS: f64 = 0.1;
 const EXTRAPOLATE_FADE_SECS: f64 = 0.1;
 /// Rate of the critically damped spring a correction offset settles on, 1/s. From rest an offset
@@ -29,6 +30,12 @@ const OFFSET_RATE: f64 = 15.8;
 /// While the path stands on the ground the avatar is drawn at most this far above the ground under
 /// it, m: as far as the hips drop by default to plant the feet.
 const GROUND_HEIGHT_MAX: f64 = crate::foot_ik::MAX_PELVIS_DROP as f64;
+/// A body is braking when the newest pair lost more than this much horizontal speed, m/s. A
+/// smaller loss is a turn's slowdown or a sent speed's rounding.
+const BRAKING_SPEED_LOSS: f32 = 0.5;
+/// A braking pair's deceleration points back along the course within 30°, as the cosine: a turn
+/// also loses speed while the velocity swings round, but keeps moving.
+const BRAKING_CONE_COS: f32 = 0.866_025_4;
 /// A correction larger than this is not smoothed: the avatar snaps.
 const OFFSET_SNAP: f64 = 4.0;
 /// An offset below this is dropped, m.
@@ -277,6 +284,14 @@ fn hermite(chord: f64, m0: f64, m1: f64, u: f64) -> (f64, f64) {
 /// so the offset never exceeds `v·0.2 s`. Without a velocity, the chord of a regular last pair.
 /// A grounded avatar does not extrapolate vertically, and a falling one stops at the height it
 /// last stood at, unless it is already below that (off a ledge).
+///
+/// A player can turn, stop or jump again at any instant, so the path only ever shortens that
+/// line, and only where the newest regular pair shows the body slowing down:
+/// - braking (it lost more than [`BRAKING_SPEED_LOSS`] of horizontal speed to a deceleration
+///   straight back along its course): it keeps slowing at the pair's rate, under the same fade,
+///   and halts at zero instead of turning back;
+/// - rising (both points airborne, rising and slowing): it slows at the pair's rate, under the
+///   same fade, and holds its height there, at or under the apex.
 fn extrapolate(points: &[Point], t: f64) -> CurvePose {
     let n = points.len() - 1;
     let last = &points[n];
@@ -292,11 +307,19 @@ fn extrapolate(points: &[Point], t: f64) -> CurvePose {
         velocity.y = 0.0;
     }
     let ahead = t - last.s;
-    let fading = (ahead - EXTRAPOLATE_LINEAR_SECS).max(0.0);
-    let decay = (-fading / EXTRAPOLATE_FADE_SECS).exp();
-    let travel = ahead.min(EXTRAPOLATE_LINEAR_SECS) + EXTRAPOLATE_FADE_SECS * (1.0 - decay);
-    let mut position = last.position + velocity * travel as f32;
-    let mut velocity = velocity * decay as f32;
+    let (braking, rising) =
+        regular_last_pair(points).map_or((0.0, 0.0), |(previous, current, span)| {
+            (
+                braking_rate(previous, current, span),
+                rise_rate(previous, current, span),
+            )
+        });
+    let (travel, speed) = braked_travel(ahead, braking);
+    let (rise, rise_speed) = braked_travel(ahead, rising);
+    let (travel, rise) = (travel as f32, rise as f32);
+    let mut position = last.position + horizontal(velocity) * travel + Vec3::Y * velocity.y * rise;
+    let mut velocity =
+        horizontal(velocity) * speed as f32 + Vec3::Y * velocity.y * rise_speed as f32;
     if !last.grounded && velocity.y < 0.0 {
         if let Some(floor) = last_floor(points).filter(|&floor| last.position.y >= floor) {
             if position.y <= floor {
@@ -310,6 +333,96 @@ fn extrapolate(points: &[Point], t: f64) -> CurvePose {
         velocity,
         yaw: wrap_angle(last.yaw),
         extrapolating: true,
+    }
+}
+
+/// The velocities of the newest pair and its length in seconds, when it is the regular stream (no
+/// pause, no snap) with no take-off, landing, jump impulse or announced move (a glide opening or
+/// closing) between its points.
+///
+/// The length is the longer of the server times' gap and the chord over the mean of the two
+/// velocities, exact under a constant acceleration. A sample held up on its way to the server
+/// shortens the server's gap and would inflate the acceleration. The buffer resolves a quantized
+/// position along the mean velocity over the server gap, within half a grid step of the sent one,
+/// so the chord then matches the server gap to within `half_step / |v̄|` and restores a held-up
+/// gap only by that much. What inflation remains only shortens the path, as does the longer gap
+/// where the chord is too short to tell (a body almost at rest).
+fn regular_last_pair(points: &[Point]) -> Option<(Vec3, Vec3, f32)> {
+    let [.., a, b] = points else {
+        return None;
+    };
+    let edge = a.grounded != b.grounded
+        || (a.jump_count != b.jump_count && !b.grounded)
+        || a.announced != b.announced;
+    if edge || !b.continuous || b.snap {
+        return None;
+    }
+    let (previous, current) = (a.velocity?, b.velocity?);
+    let mean = 0.5 * (previous + current);
+    let sent = if mean.length_squared() > 0.0 {
+        (b.position - a.position).dot(mean) / mean.length_squared()
+    } else {
+        0.0
+    };
+    Some((previous, current, ((b.s - a.s) as f32).max(sent)))
+}
+
+fn horizontal(velocity: Vec3) -> Vec3 {
+    Vec3::new(velocity.x, 0.0, velocity.z)
+}
+
+/// How fast a braking pair slows past its end, as a share of the newest speed per second: the
+/// pair's deceleration along the newest course over that speed. Zero unless it is braking.
+fn braking_rate(previous: Vec3, current: Vec3, span: f32) -> f64 {
+    let (previous, current) = (horizontal(previous), horizontal(current));
+    let speed = current.length();
+    if speed == 0.0 || speed >= previous.length() - BRAKING_SPEED_LOSS {
+        return 0.0;
+    }
+    let accel = (current - previous) / span;
+    let along = accel.dot(current) / speed;
+    if -along < BRAKING_CONE_COS * accel.length() {
+        return 0.0;
+    }
+    f64::from(-along / speed)
+}
+
+/// Distance covered past the newest point per unit of its velocity, and the share of that
+/// velocity left, `ahead` seconds on: the velocity slowing linearly at `rate` (a share of itself
+/// per second) to a halt, under the extrapolation's fade, `1` for [`EXTRAPOLATE_LINEAR_SECS`]
+/// and then `e^{−t/FADE}`.
+fn braked_travel(ahead: f64, rate: f64) -> (f64, f64) {
+    let (linear_secs, fade) = (EXTRAPOLATE_LINEAR_SECS, EXTRAPOLATE_FADE_SECS);
+    let stop = if rate > 0.0 {
+        1.0 / rate
+    } else {
+        f64::INFINITY
+    };
+    let moving = ahead.min(stop);
+    let linear = moving.min(linear_secs);
+    let fading = (moving - linear_secs).max(0.0);
+    let decay = (-fading / fade).exp();
+    // The integrals of the fade and of time times the fade over the time it moves.
+    let travel = linear + fade * (1.0 - decay);
+    let moment = 0.5 * linear * linear
+        + linear_secs * fade * (1.0 - decay)
+        + fade * fade * (1.0 - decay * (1.0 + fading / fade));
+    let speed = if ahead < stop {
+        (1.0 - rate * ahead) * decay
+    } else {
+        0.0
+    };
+    (travel - rate * moment, speed)
+}
+
+/// How fast a rise slows past its end, as a share of the newest vertical speed per second: the
+/// pair's deceleration, both points rising. Zero otherwise.
+fn rise_rate(previous: Vec3, current: Vec3, span: f32) -> f64 {
+    let accel = (current.y - previous.y) / span;
+    if current.y > 0.0 && accel < 0.0 {
+        f64::from(-accel / current.y)
+    } else {
+        0.0
     }
 }
 
@@ -600,6 +713,7 @@ mod tests {
             Inserted,
         },
         delay::Tier,
+        state::Announced,
         Pose, SampleKind,
     };
 
@@ -886,6 +1000,425 @@ mod tests {
         ];
         let buffer = buffer_of(samples);
         assert!(pose_at(&buffer, 0.3, EdgeMode::default()).position.y < floor.y - 0.4);
+    }
+
+    /// Seconds of travel at the newest velocity `ahead` seconds past it with no acceleration
+    /// carried on: 100 ms, then the fade.
+    fn first_order_travel(ahead: f64) -> f32 {
+        let fading = (ahead - 0.1).max(0.0);
+        (ahead.min(0.1) + 0.1 * (1.0 - (-fading / 0.1).exp())) as f32
+    }
+
+    /// A jog braking at 20 m/s² from 6 m/s, `x = 6t − 10t²`, sampled at 0, 0.1 and 0.2 s.
+    fn braking_jog() -> SampleBuffer {
+        buffer_of((0..3).map(|k| {
+            let s = 0.1 * k as f64;
+            let t = s as f32;
+            let position = Vec3::X * (6.0 * t - 10.0 * t * t);
+            (s, moving(position, Vec3::X * (6.0 - 20.0 * t), true))
+        }))
+    }
+
+    #[test]
+    fn a_braking_jog_whose_stop_is_lost_halts_at_the_stop() {
+        // The sample at 0.3 s, standing 0.9 m on, is lost: the last one is 2 m/s at 0.8 m.
+        let buffer = braking_jog();
+        let stop = 0.9;
+        let furthest = millis(0.2, 3.0)
+            .map(|t| pose_at(&buffer, t, EdgeMode::default()).position.x)
+            .fold(f32::MIN, f32::max);
+        assert!(furthest <= stop + 0.02, "{furthest} m, stop at {stop} m");
+        let settled = pose_at(&buffer, 0.4, EdgeMode::default());
+        assert!(
+            (settled.position.x - stop).abs() <= 0.02 && settled.velocity.length() < 1e-6,
+            "{settled:?}"
+        );
+    }
+
+    #[test]
+    fn a_reversal_right_after_the_newest_sample_is_no_further_off_than_without_braking() {
+        // The braking jog turns back at 20 m/s² once the samples stop, and a steady jog turns
+        // back at once.
+        let braking = (
+            braking_jog(),
+            Box::new(|t: f64| {
+                let t = t as f32;
+                Vec3::X * (6.0 * t - 10.0 * t * t)
+            }) as Box<dyn Fn(f64) -> Vec3>,
+        );
+        let steady = (
+            buffer_of((0..3).map(|k| {
+                let s = 0.1 * k as f64;
+                (s, moving(Vec3::X * 6.0 * s as f32, Vec3::X * 6.0, true))
+            })),
+            Box::new(|t: f64| Vec3::X * 6.0 * (0.4 - t as f32)) as Box<dyn Fn(f64) -> Vec3>,
+        );
+        for (name, (buffer, truth)) in [("braking", braking), ("steady", steady)] {
+            let last = *buffer.points().last().unwrap();
+            let sent = last.velocity.unwrap();
+            for t in millis(0.2, 1.0) {
+                let without = last.position + sent * first_order_travel(t - 0.2);
+                let error = (pose_at(&buffer, t, EdgeMode::default()).position - truth(t)).length();
+                let before = (without - truth(t)).length();
+                assert!(
+                    error <= before + 1e-4,
+                    "{name} t {t}: {error} m vs {before} m"
+                );
+            }
+        }
+    }
+
+    const LAUNCH: Vec3 = Vec3::new(4.0, JUMP_SPEED, 0.0);
+
+    /// A jump from the floor at 0 sampled every 100 ms up to `last`·0.1 s.
+    fn jump(last: usize) -> SampleBuffer {
+        let mut samples = vec![(0.0, moving(Vec3::ZERO, Vec3::X * LAUNCH.x, true))];
+        for k in 1..=last {
+            let s = 0.1 * k as f64;
+            let (position, velocity) = ballistic(s, Vec3::ZERO, LAUNCH);
+            samples.push((s, airborne(position, velocity, 1)));
+        }
+        buffer_of(samples)
+    }
+
+    /// Height at `t` with no acceleration carried on past the newest point: its vertical
+    /// velocity for 100 ms, then the fade, not under `floor`.
+    fn first_order_height(buffer: &SampleBuffer, t: f64, floor: f32) -> f32 {
+        let last = buffer.points().last().unwrap();
+        let rise = last.velocity.unwrap().y * first_order_travel(t - last.s);
+        (last.position.y + rise).max(floor)
+    }
+
+    #[test]
+    fn a_stalled_rise_slows_to_its_apex_and_holds_it() {
+        // The jump's rise stalled after the sample at 0.3 s, rising at 2.9 m/s, 145 ms under its
+        // apex.
+        let buffer = jump(3);
+        let apex = JUMP_SPEED * JUMP_SPEED / (2.0 * -GRAVITY);
+        let truth = |t: f64| ballistic(t, Vec3::ZERO, LAUNCH).0.y;
+        let mut previous = f32::MIN;
+        for t in millis(0.3, 1.5) {
+            let y = pose_at(&buffer, t, EdgeMode::default()).position.y;
+            assert!(y <= apex + 1e-4, "t {t}: {y} m over the apex at {apex} m");
+            assert!(y >= previous, "t {t}: sinks from {previous} m to {y} m");
+            assert!(y <= first_order_height(&buffer, t, 0.0) + 1e-5, "t {t}");
+            if t <= 0.4 {
+                assert!((y - truth(t)).abs() <= 1e-3, "t {t}: {y} m vs {}", truth(t));
+            }
+            previous = y;
+        }
+
+        // Early in a slower rise, 8 then 7 m/s up, 3.2 m under its apex: the fade still holds it
+        // under the velocity alone.
+        let buffer = buffer_of([
+            (0.0, airborne(Vec3::ZERO, Vec3::Y * 8.0, 1)),
+            (0.1, airborne(Vec3::Y * 0.75, Vec3::Y * 7.0, 1)),
+        ]);
+        let mut previous = f32::MIN;
+        for t in millis(0.1, 1.5) {
+            let y = pose_at(&buffer, t, EdgeMode::default()).position.y;
+            assert!(
+                y <= first_order_height(&buffer, t, 0.0) + 1e-5,
+                "t {t}: {y} m"
+            );
+            assert!(y >= previous, "t {t}: sinks from {previous} m to {y} m");
+            previous = y;
+        }
+    }
+
+    #[test]
+    fn a_double_jump_at_the_apex_of_a_stalled_rise_is_not_drawn_under_the_newest_sample() {
+        // The rise of `a_stalled_rise_slows_to_its_apex_and_holds_it`, whose player jumps again
+        // at the apex.
+        let buffer = jump(3);
+        let last = *buffer.points().last().unwrap();
+        let at_apex = 0.3 + f64::from(last.velocity.unwrap().y / -GRAVITY);
+        let (apex, _) = ballistic(at_apex, Vec3::ZERO, LAUNCH);
+        let truth = |t: f64| {
+            if t < at_apex {
+                ballistic(t, Vec3::ZERO, LAUNCH).0.y
+            } else {
+                ballistic(t - at_apex, apex, LAUNCH).0.y
+            }
+        };
+        for t in millis(0.3, 1.0) {
+            let y = pose_at(&buffer, t, EdgeMode::default()).position.y;
+            let without = first_order_height(&buffer, t, 0.0);
+            // Between the newest sample and the velocity alone, so no further off the new jump
+            // than the hold at the apex.
+            assert!(last.position.y <= y && y <= without + 1e-5, "t {t}: {y} m");
+            if t <= at_apex {
+                assert!((y - truth(t)).abs() <= 0.01, "t {t}: {y} m vs {}", truth(t));
+            }
+        }
+    }
+
+    #[test]
+    fn a_sample_held_up_on_its_way_does_not_inflate_the_pair_s_acceleration() {
+        // The braking jog, its positions on the position grid, whose middle sample reaches the
+        // server 50 ms late, halving the newest pair's server gap. The buffer resolves the
+        // positions along that gap within half a grid step, so the chord restores only part of
+        // it: the jog halts within half a grid step of its stop, 10 cm on, not 5 cm short.
+        let buffer = buffer_of((0..3).map(|k| {
+            let s = 0.1 * k as f64;
+            let t = s as f32;
+            let position = quantize(Vec3::X * (6.0 * t - 10.0 * t * t));
+            let stamp = if k == 1 { s + 0.05 } else { s };
+            let pose = Pose {
+                half_step: HALF_STEP,
+                ..moving(position, Vec3::X * (6.0 - 20.0 * t), true)
+            };
+            (stamp, pose)
+        }));
+        let last = buffer.points().last().unwrap().position.x;
+        let halt = pose_at(&buffer, 0.6, EdgeMode::default()).position.x - last;
+        assert!(
+            (0.1 - HALF_STEP.x..=0.1).contains(&halt),
+            "{halt} m on, the stop 0.1 m on"
+        );
+    }
+
+    #[test]
+    fn a_turn_or_a_rounding_is_not_carried_on_as_braking() {
+        // Losing 1.1 m/s while swinging 31° round, and losing 0.4 m/s straight back, a sent
+        // speed's rounding: the velocity alone, then the fade.
+        for (name, previous, current) in [
+            ("turn", Vec3::new(4.0, 0.0, 0.0), Vec3::new(2.5, 0.0, 1.5)),
+            (
+                "rounding",
+                Vec3::new(6.0, 0.0, 0.0),
+                Vec3::new(5.6, 0.0, 0.0),
+            ),
+        ] {
+            let end = (previous + current) * 0.05;
+            let buffer = buffer_of([
+                (0.0, moving(Vec3::ZERO, previous, true)),
+                (0.1, moving(end, current, true)),
+            ]);
+            for t in millis(0.1, 1.0) {
+                let position = pose_at(&buffer, t, EdgeMode::default()).position;
+                let without = end + current * first_order_travel(t - 0.1);
+                assert!(
+                    (position - without).length() <= 1e-5,
+                    "{name} t {t}: {position} vs {without}"
+                );
+            }
+        }
+    }
+
+    /// The newest pair of a velocity `previous` then `current` 100 ms apart, on the ground or
+    /// in the air, its chord under a constant acceleration.
+    fn pair(previous: Vec3, current: Vec3, grounded: bool) -> SampleBuffer {
+        let pose = |position, velocity| {
+            if grounded {
+                moving(position, velocity, true)
+            } else {
+                airborne(position, velocity, 1)
+            }
+        };
+        buffer_of([
+            (0.0, pose(Vec3::ZERO, previous)),
+            (0.1, pose((previous + current) * 0.05, current)),
+        ])
+    }
+
+    #[test]
+    fn a_hard_brake_or_a_sharply_slowing_rise_halts_at_its_stop() {
+        // A run braking at 90 m/s², 12 then 3 m/s, whose stop 5 cm on is lost, and a jump whose
+        // rise slows at 60 m/s², 9 then 3 m/s up, stalled 7.5 cm under its apex: neither goes on
+        // at the sent speed for 0.2 s.
+        for (name, previous, current, grounded, stop) in [
+            ("run", Vec3::X * 12.0, Vec3::X * 3.0, true, 0.05),
+            ("rise", Vec3::Y * 9.0, Vec3::Y * 3.0, false, 0.075),
+        ] {
+            let buffer = pair(previous, current, grounded);
+            let last = buffer.points().last().unwrap().position;
+            let course = current.normalize();
+            for t in millis(0.1, 1.0) {
+                let on = (pose_at(&buffer, t, EdgeMode::default()).position - last).dot(course);
+                assert!(
+                    on <= stop + 1e-4,
+                    "{name} t {t}: {on} m on, stop {stop} m on"
+                );
+            }
+            let settled = (pose_at(&buffer, 0.5, EdgeMode::default()).position - last).dot(course);
+            assert!((settled - stop).abs() <= 1e-4, "{name}: {settled} m on");
+        }
+    }
+
+    #[test]
+    fn a_speed_set_outright_goes_no_further_than_the_line_and_lags_it_by_at_most_v_0_2() {
+        // A run set from 6 to 1 m/s and a rise set from 9 to 2 m/s up in 100 ms, each of which
+        // then keeps its new speed: the pair reads as braking, so the body halts early instead,
+        // between the newest point and the line, behind it by no more than the line's 0.2 s.
+        for (name, previous, current, grounded) in [
+            ("run", Vec3::X * 6.0, Vec3::X, true),
+            ("rise", Vec3::Y * 9.0, Vec3::Y * 2.0, false),
+        ] {
+            let buffer = pair(previous, current, grounded);
+            let last = buffer.points().last().unwrap().position;
+            let course = current.normalize();
+            for t in millis(0.1, 1.0) {
+                let on = (pose_at(&buffer, t, EdgeMode::default()).position - last).dot(course);
+                let line = current.length() * first_order_travel(t - 0.1);
+                assert!(
+                    (-1e-6..=line + 1e-5).contains(&on),
+                    "{name} t {t}: {on} m vs {line} m"
+                );
+                assert!(line - on <= current.length() * 0.2 + 1e-5, "{name} t {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pair_across_a_landing_a_jump_a_glide_a_pause_or_a_teleport_is_not_carried_on() {
+        // Each newest pair loses 3 m/s straight back, which a regular pair carries on as braking.
+        let pose = |x: f32, velocity: Vec3, grounded: bool, jump_count: u32, announced| Pose {
+            jump_count,
+            announced,
+            ..moving(Vec3::new(x, 1.0, 0.0), velocity, grounded)
+        };
+        let (falling, running, slow) = (Vec3::new(6.0, -3.0, 0.0), Vec3::X * 6.0, Vec3::X * 3.0);
+        let (air, glide) = (Announced::Jump, Announced::Glide);
+        let none = Announced::None;
+        let delta = SampleKind::Delta;
+        let cases = [
+            ("landing", falling, false, air, true, 1, none, 0.1, delta),
+            ("jump", falling, false, air, false, 2, air, 0.1, delta),
+            (
+                "glide opening",
+                falling,
+                false,
+                air,
+                false,
+                1,
+                glide,
+                0.1,
+                delta,
+            ),
+            (
+                "glide closing",
+                falling,
+                false,
+                glide,
+                false,
+                1,
+                air,
+                0.1,
+                delta,
+            ),
+            ("pause", running, true, none, true, 0, none, 0.5, delta),
+            (
+                "teleport",
+                running,
+                true,
+                none,
+                true,
+                0,
+                none,
+                0.1,
+                SampleKind::Teleport,
+            ),
+        ];
+        for (
+            name,
+            first,
+            first_grounded,
+            first_announced,
+            grounded,
+            jump_count,
+            announced,
+            s,
+            kind,
+        ) in cases
+        {
+            let mut buffer = SampleBuffer::new(Tier::Near);
+            let first = pose(0.0, first, first_grounded, 1, first_announced);
+            buffer.insert(sample(0.0, SampleKind::Delta, first));
+            let newest = pose(0.45, slow, grounded, jump_count, announced);
+            buffer.insert(sample(s, kind, newest));
+            let last = *buffer.points().last().unwrap();
+            for t in millis(s, s + 1.0) {
+                let x = pose_at(&buffer, t, EdgeMode::default()).position.x;
+                let without = last.position.x + slow.x * first_order_travel(t - s);
+                assert!(
+                    (x - without).abs() <= 1e-5,
+                    "{name} t {t}: {x} m vs {without} m"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_extrapolation_never_goes_further_than_the_velocity_alone() {
+        // Every pair of velocities on a grid, on the ground and in the air, the newest sample on
+        // time or held up 50 ms on its predecessor: on each axis the body stays between the
+        // newest point and where the velocity alone takes it, its path is no longer, and its
+        // velocity is its path's slope. Pairs such as 4 then 3 or 3 then 2 m/s halt after the
+        // first 100 ms, under the fade.
+        let values = [-8.0, -3.0, 0.0, 2.0, 3.0, 4.0, 6.0];
+        let mut grid = Vec::new();
+        for x in values {
+            for y in values {
+                for z in [0.0, 2.5] {
+                    grid.push(Vec3::new(x, y, z));
+                }
+            }
+        }
+        let pose = |position: Vec3, velocity: Vec3, grounded: bool| {
+            if grounded {
+                moving(position, velocity, true)
+            } else {
+                airborne(position, velocity, 1)
+            }
+        };
+        let start = Vec3::Y * 5.0;
+        for &previous in &grid {
+            for &current in &grid {
+                for grounded in [true, false] {
+                    for s in [0.1, 0.05] {
+                        let end = start + (previous + current) * 0.05;
+                        let buffer = buffer_of([
+                            (0.0, pose(start, previous, grounded)),
+                            (s, pose(end, current, grounded)),
+                        ]);
+                        let last = *buffer.points().last().unwrap();
+                        let mut sent = current;
+                        if grounded {
+                            sent.y = 0.0;
+                        }
+                        let (mut walked, mut from) = (0.0, last.position);
+                        let mut was = sent;
+                        let case = format!("{previous} to {current}, grounded {grounded}, s {s}");
+                        for t in millis(s, s + 1.0) {
+                            let CurvePose {
+                                position, velocity, ..
+                            } = pose_at(&buffer, t, EdgeMode::default());
+                            let off = position - last.position;
+                            let without = sent * first_order_travel(t - s);
+                            let slope = (position - from) / 0.001;
+                            if t > s {
+                                assert!(
+                                    (slope - 0.5 * (was + velocity)).length() <= 0.1,
+                                    "{case}, t {t}: slope {slope}, velocity {velocity}"
+                                );
+                                was = velocity;
+                            }
+                            for axis in 0..3 {
+                                assert!(
+                                    off[axis] * without[axis] >= -1e-6
+                                        && off[axis].abs() <= without[axis].abs() + 1e-5,
+                                    "{case}, t {t}: {off} vs {without}"
+                                );
+                            }
+                            walked += (position - from).length();
+                            from = position;
+                            assert!(walked <= without.length() + 1e-4, "{case}, t {t}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
