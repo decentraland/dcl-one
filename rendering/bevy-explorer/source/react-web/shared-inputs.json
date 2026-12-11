@@ -14918,7 +14918,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "1162e2992c1d1f3a0b12ad84cc6d26e91dd3d09169539e829f7fcc946dfafcf0"
+      "sha256": "3b5ada81c4dc712b01593e54ca9f8450455af01451951e72682fb627d6e7cb61"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -14926,7 +14926,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "ebbbcc8084e8e5a9c93b6621e3513af7713627c2a4c8abe5bc55d22ed0b382f7"
+      "sha256": "c30adf0d4f0f13d048e734f3bfc009ff2b36dce45e7117538a18fa39f236fdba"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -19302,11 +19302,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.module.css",
-      "sha256": "10e1e7413bd888c95c8e767b3466492235b036b0130e044a1597c88c7b0625d7"
+      "sha256": "d3c8264e8eb59c68dd1e642591aa2b4def36b9afd1e67cc863b076df3ec5ebce"
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "8414f0f3b7e92603c20d51c5114c042c53456215895a20a6465dd40bbd2851c7"
+      "sha256": "4b64f9a30363481a6c01f33f771a882444870c2b91a4cae183866984aae559c2"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
@@ -20898,11 +20898,11 @@
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.module.css",
-      "sha256": "5fa747bb567c4a83b463da25dfdd00cc6a6271e0d5a0695ff35111e3763d8b08"
+      "sha256": "f6e461858e0c142c05ba94a51076c8c112fd5d7fd19e356de8bc6599dcdc9b18"
     },
     {
       "path": "library/ui/apps/sites/home/CatchTheVibe.tsx",
-      "sha256": "a1aa6073030fd5b104cc2216e00ca184f510cd8a29f2dbb3fe8fea50ca495f84"
+      "sha256": "989da4a79cf016ad23271a3e17b785c39836c290f328aa51b04d00acb56cc031"
     },
     {
       "path": "library/ui/apps/sites/home/ComeHangOut.module.css",
@@ -21190,7 +21190,7 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "83981b5b7f45f77a3314eda6d02e403689dda82a6db485db1c25e7c17e9ba722"
+      "sha256": "eadea391452c10c26bef4f2dcba9660fcab25529ba16862e8e3362a2ecd1c2b1"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -22150,11 +22150,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "ec5fecdc64492dca531540ea0cb992f46cc75593873ab8d4d370af1fc931c9c5"
+      "sha256": "5b15e120e993b5341ee38d9c9bf7d02c93eb65056c682bb6c9c17b6b56482524"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "63e358bf24dfc74eab7d7615bf916dddde1adb6b14e48dea31bc67cc900d22f2"
+      "sha256": "5781d04301a1c6fe9c9389bf81df4cfb54106785e5d8d21480ac4bd296d35bad"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
@@ -67351,6 +67351,21 @@
     {
       "from": "library/ui/apps/shop/ShopItemActivity.tsx",
       "to": "library/ui/components/ProfilePic/ProfilePic.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopItemActivity.tsx",
+      "to": "library/ui/components/Skeleton/Skeleton.tsx",
       "kind": "test:runtime"
     },
     {
