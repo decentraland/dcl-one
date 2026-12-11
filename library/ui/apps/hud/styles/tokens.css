@@ -61,6 +61,8 @@
   --black-40: var(--dcl-transparencies-black-40);
   --black-80: rgba(0, 0, 0, 0.8); /* Transparencies/Black 80: an outfit card's hover row */
   --black-30: rgba(0, 0, 0, 0.3);
+  --black-15: rgba(0, 0, 0, 0.15); /* a placeholder row while a list loads (the community card's members) */
+  --blocked-plate: #5e0004; /* a blocked person's button at rest (the community card's member row) */
   --black-50: rgba(0, 0, 0, 0.5);
   --black-90: rgba(0, 0, 0, 0.9); /* the Shop's dialog scrim */
   --black-60: var(--dcl-transparencies-black-60); /* the camera-reel options button */
@@ -291,7 +293,7 @@
   --loading-key: #ffbe47; /* key names in tip actions */
   --loading-pill-edge: #ba67f1;
 
-  --r-minimap: 18px; /* the minimap's map, as unity-explorer rounds it */
+  --r-minimap: 18px; /* the minimap's map */
   --r-xs: var(--dcl-radius-xs);
   --r-shop-cart-close: 7.5px; /* the Shop cart's close button */
   --r-shop-checkbox: 4px; /* the Shop filters' checkbox (the design system's checkbox, radius/xxs) */

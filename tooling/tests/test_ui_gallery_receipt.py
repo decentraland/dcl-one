@@ -51,6 +51,7 @@ class FakeGitHub:
         self.inputs = [HEAD, PARENT, GRANDPARENT]
         self.library = {}        # sha -> library job conclusion
         self.run_status = {}     # sha -> run status, 'completed' by default
+        self.run_conclusion = {}  # sha -> run conclusion, 'success' by default
         self.artifacts = {}      # sha -> zip bytes
         self.artifact_run = {}   # artifact id -> uploading run id, when not the commit's push run
         self.scans = []          # key-scan runs
@@ -86,7 +87,8 @@ class FakeGitHub:
             sha = match[1]
             return [] if sha not in self.library else [
                 {'id': self.run_id(sha), 'head_sha': sha, 'event': 'push', 'path': receipt.LIBRARY_WORKFLOW,
-                 'status': self.run_status.get(sha, 'completed'), 'conclusion': 'success', 'run_started_at': STARTED,
+                 'status': self.run_status.get(sha, 'completed'), 'conclusion': self.run_conclusion.get(sha, 'success'),
+                 'run_started_at': STARTED,
                  'updated_at': '2026-11-21T00:04:00Z'}]
         if match := re.fullmatch(r'actions/runs/(\d)/jobs\?per_page=100', path):
             sha = next(sha for sha in (HEAD, PARENT, GRANDPARENT) if self.run_id(sha) == int(match[1]))
@@ -180,7 +182,7 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(**fields):
                 self.gh.scans = []
                 self.gh.scan(HEAD, **fields)
-                with self.assertRaisesRegex(receipt.ReceiptError, 'did not finish|no trusted key scan'):
+                with self.assertRaisesRegex(receipt.ReceiptError, 'did not finish|have a trusted key scan'):
                     self.require()
 
     def test_a_stale_scan_of_an_earlier_attempt_fails_closed(self):
@@ -235,13 +237,75 @@ class ReceiptTest(unittest.TestCase):
         self.gh.scan(HEAD, 'skipped')
         self.assertEqual(self.require(), HEAD)
 
-    def test_an_unchanged_gallery_reuses_the_newest_trusted_scan_of_identical_bytes(self):
+    def test_the_newest_scanned_input_commit_decides_even_when_an_older_scan_matches(self):
         self.gh.library[HEAD] = 'skipped'
         self.built(PARENT, {**FILES, 'hud.html': b'older'})
         self.gh.scan(PARENT)
         self.built(GRANDPARENT)
         self.gh.scan(GRANDPARENT)
-        self.assertEqual(self.require(), GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'key scan of {PARENT} read'):
+            self.require()
+
+    def test_an_input_commit_whose_library_run_failed_is_passed_over(self):
+        for conclusion in ('failure', 'cancelled'):
+            with self.subTest(conclusion):
+                self.gh = FakeGitHub()
+                self.gh.library[HEAD] = 'skipped'
+                self.built(PARENT)
+                self.gh.run_conclusion[PARENT] = conclusion
+                self.built(GRANDPARENT)
+                self.gh.scan(GRANDPARENT)
+                self.assertEqual(self.require(), GRANDPARENT)
+
+    def test_a_failed_library_run_is_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.run_conclusion[PARENT] = 'failure'
+        self.built(GRANDPARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {GRANDPARENT} read .*Passed over before it: the '
+                                    f'Shared UI library run 2 of {PARENT} concluded failure.*If none of them changed '
+                                    'the gallery: .*setup-node'):
+            self.require()
+
+    def test_an_unscanned_input_commit_is_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.built(GRANDPARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'Passed over before it: {PARENT} has no scanned gallery'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_an_unscanned_head_build_is_named_when_an_older_scan_read_other_bytes(self):
+        self.built(HEAD)
+        self.built(PARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'Passed over before it: {HEAD} has no scanned gallery'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_a_head_without_a_library_run_is_not_named_when_an_older_scan_read_other_bytes(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT, {**FILES, 'hud.html': b'older'})
+        self.gh.scan(PARENT)
+        with self.assertRaises(receipt.ReceiptError) as raised:
+            self.require()
+        self.assertNotIn('Passed over', str(raised.exception))
+        self.assertIn('setup-node', str(raised.exception))
+
+    def test_no_receipt_names_the_failed_library_runs_it_passed_over(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.run_conclusion[PARENT] = 'failure'
+        with self.assertRaisesRegex(receipt.ReceiptError, f'have a trusted key scan.*run 2 of {PARENT} concluded'):
+            self.require()
+
+    def test_a_failed_library_run_of_the_head_fails_even_when_an_older_scan_matches(self):
+        self.built(HEAD)
+        self.gh.run_conclusion[HEAD] = 'failure'
+        self.built(PARENT)
+        self.gh.scan(PARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'run 3 of {HEAD} concluded failure'):
+            self.require()
 
     def test_an_input_commit_whose_scan_ended_long_ago_is_found_on_a_later_page(self):
         # The scan list is paginated and windowed on the run, so an old receipt is still found.
@@ -267,18 +331,25 @@ class ReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {PARENT} did not finish'):
             self.require()
 
-    def test_an_unchanged_gallery_never_reuses_a_failed_or_foreign_scan(self):
+    def test_a_failed_scan_of_an_input_commit_decides_even_when_an_older_scan_matches(self):
         self.gh.library[HEAD] = 'skipped'
         self.built(PARENT)
         self.gh.scan(PARENT, 'failure')
         self.built(GRANDPARENT)
-        self.gh.scan(GRANDPARENT, path='.github/workflows/forged.yml')
-        with self.assertRaisesRegex(receipt.ReceiptError, 'ancestors that last changed'):
+        self.gh.scan(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {PARENT} concluded failure: rerun that scan'):
+            self.require()
+
+    def test_a_foreign_scan_of_an_input_commit_is_never_its_receipt(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(PARENT)
+        self.gh.scan(PARENT, path='.github/workflows/forged.yml')
+        with self.assertRaisesRegex(receipt.ReceiptError, 'have a trusted key scan'):
             self.require(now=NOW.replace(month=12))
 
     def test_no_receipt_says_why_and_how_to_make_one(self):
         self.gh.library[HEAD] = 'skipped'
-        with self.assertRaisesRegex(receipt.ReceiptError, 'kept 90 days.*makes a new one'):
+        with self.assertRaisesRegex(receipt.ReceiptError, 'have a trusted key scan.*makes one'):
             self.require()
 
 

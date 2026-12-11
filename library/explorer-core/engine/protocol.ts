@@ -284,6 +284,7 @@ export type PageToScene =
   | GetCommunityInvitesRequest
   | GetCommunityInvitesCountRequest
   | GetCommunityMemberSectionRequest
+  | GetCommunityMembersRequest
   | GetInvitableCommunitiesRequest
   | InviteToCommunityRequest
   | GetCommunityDetailRequest
@@ -1796,19 +1797,51 @@ export interface CommunityInvitesMessage {
  *  join requests (private communities) and invites sent. */
 export type CommunityMemberSection = 'banned' | 'requests' | 'invites'
 
-/** Read one Members tab section (page → scene → signed social-api GET). */
+/** Read a page of one Members tab section (page → scene → signed social-api GET,
+ *  COMMUNITY_MEMBERS_PAGE a page). */
 export interface GetCommunityMemberSectionRequest {
   kind: 'getCommunityMemberSection'
   id: string
   section: CommunityMemberSection
+  /** 1-based. */
+  page: number
 }
-/** One Members tab section (scene → page). A banned row's `requestId` is ''. */
+/** A page of one Members tab section (scene → page). A banned row's `requestId` is ''. */
 export interface CommunityMemberSectionMessage {
   kind: 'communityMemberSection'
   id: string
   section: CommunityMemberSection
+  page: number
   members: CommunityRequestMember[]
+  /** Every row the section has. */
   total: number
+  /** `members` are every page up to `page`, read again after a change: they replace the list. */
+  whole?: boolean
+  failed?: boolean
+}
+
+/** How many rows a page of the card's members, and of each Members tab section, holds. */
+export const COMMUNITY_MEMBERS_PAGE = 20
+
+/** Read a page of a community's members (page → scene → signed GET
+ *  /v2/communities/{id}/members, COMMUNITY_MEMBERS_PAGE a page). */
+export interface GetCommunityMembersRequest {
+  kind: 'getCommunityMembers'
+  id: string
+  /** 1-based. */
+  page: number
+}
+/** A page of a community's members (scene → page). */
+export interface CommunityMembersMessage {
+  kind: 'communityMembers'
+  id: string
+  page: number
+  members: CommunityMember[]
+  /** Every member the community has. */
+  total: number
+  /** `members` are every page up to `page`, read again after a change: they replace the list. */
+  whole?: boolean
+  /** The page could not be read: the list keeps what it has. */
   failed?: boolean
 }
 
@@ -1857,7 +1890,15 @@ export interface CommunityMember {
   role: string
   picture?: string
   hasClaimedName?: boolean
+  /** The colour a claimed name's owner chose for it, 0–1 floats. */
+  nameColor?: { r: number; g: number; b: number }
+  /** The signed-in user's friendship with them as the members service read it with the row; the
+   *  card uses it until the friends list has answered. */
+  friendship?: CommunityFriendship
 }
+
+/** The signed-in user's friendship with a community member, from the member's row. */
+export type CommunityFriendship = 'none' | 'requested' | 'incoming' | 'friend' | 'blocked'
 
 /** A place shared by a community (Places tab). */
 export interface CommunityPlace {
@@ -1984,7 +2025,6 @@ export interface GetCommunityDetailRequest {
 export interface CommunityDetailMessage {
   kind: 'communityDetail'
   id: string
-  members: CommunityMember[]
   places: CommunityPlace[]
   events: CommunityEvent[]
   photos: CommunityPhoto[]
@@ -3040,6 +3080,7 @@ export type SceneToPage =
   | CommunityJoinRequestMessage
   | CommunityRequestSettledMessage
   | CommunityMemberSectionMessage
+  | CommunityMembersMessage
   | InvitableCommunitiesMessage
   | CommunityInviteSentMessage
   | CommunityChannelsMessage

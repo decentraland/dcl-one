@@ -5,6 +5,7 @@
 
 import {
   bridgeChannelName,
+  COMMUNITY_MEMBERS_PAGE,
   type ActiveCommunityVoiceChat,
   type AppNotification,
   type Badge,
@@ -225,6 +226,16 @@ const mockSections: Record<CommunityMemberSection, Map<string, CommunityRequestM
   banned: new Map([['c8', [{ ...mockPerson(6, 'Troll#dead'), requestId: '' }]]])
 }
 const mockSection = (section: CommunityMemberSection, id: string): CommunityRequestMember[] => mockSections[section].get(id) ?? []
+// A section read again after a change: every row, replacing the card's list.
+const mockSectionReread = (section: CommunityMemberSection, id: string): SceneToPage => ({
+  kind: 'communityMemberSection',
+  id,
+  section,
+  page: 1,
+  members: mockSection(section, id),
+  total: mockSection(section, id).length,
+  whole: true
+})
 
 // The communities whose notifications the mock user turned off.
 const mockOptedOut = new Set<string>()
@@ -746,6 +757,35 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   const communityChannels = (): CommunityChannel[] =>
     emptyAccount ? [] :
     mockCommunities.filter((c) => c.role === 'owner' || c.role === 'moderator' || c.role === 'member').map((c) => ({ id: c.id, name: c.name, thumbnail: c.thumbnail ?? '', role: c.role }))
+  // A community's members: the named ones, then enough more for the card's list to have pages. Some
+  // carry what a member's row does: the user's friendship with them, and a chosen name colour.
+  const MOCK_MEMBER_NAMES = [...memberNames, ...Array.from({ length: 31 }, (_, i) => `Member${i + 15}`)]
+  const mockMembers = (id: string): CommunityMember[] =>
+    MOCK_MEMBER_NAMES.map((name, i): CommunityMember | null => {
+      const changed = mockMemberChanges.get(id)
+      const base = i === 0 ? 'owner' : i < 3 ? 'moderator' : 'member'
+      // a transfer hands the owner's role over: the old owner (the first row) becomes a moderator
+      const handedOver = i === 0 && [...(changed?.values() ?? [])].includes('owner')
+      const role = changed?.has(memberAddr(i)) === true ? changed.get(memberAddr(i)) : handedOver ? 'moderator' : base
+      if (role == null) return null
+      return {
+        address: memberAddr(i),
+        name,
+        role,
+        picture: `https://i.pravatar.cc/80?u=${name}`,
+        // every third name unclaimed, so the rows show the #tag
+        hasClaimedName: i % 3 !== 2,
+        ...(i === 1 ? { nameColor: { r: 0.25, g: 0.92, b: 1 } } : {}),
+        friendship: i === 3 ? 'friend' : i === 4 ? 'requested' : 'none'
+      }
+    }).filter((m) => m != null)
+  // The page of members each card asked for last: a re-read after a change covers them all.
+  const mockMembersPage = new Map<string, number>()
+  const membersReread = (id: string): SceneToPage => {
+    const page = mockMembersPage.get(id) ?? 1
+    const all = mockMembers(id)
+    return { kind: 'communityMembers', id, page, members: all.slice(0, page * COMMUNITY_MEMBERS_PAGE), total: all.length, whole: true }
+  }
   const onlineMembers = (): CommunityMember[] => [
     // the mock user is in the server's list too: the HUD must not count them
     { address: o.userId, name: 'You', role: 'member' },
@@ -1680,7 +1720,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       // as the bridge, a ban adds the member to the Banned section and sends it again
       if (msg.action === 'ban') {
         mockSections.banned.set(msg.id, [...mockSection('banned', msg.id), { address: msg.address, name: msg.address.slice(0, 10), role: 'none', requestId: '' }])
-        reply({ kind: 'communityMemberSection', id: msg.id, section: 'banned', members: mockSection('banned', msg.id), total: mockSection('banned', msg.id).length })
+        reply(mockSectionReread('banned', msg.id))
       }
       mockMemberChanges.set(msg.id, changes)
       const c = mockCommunities.find((x) => x.id === msg.id)
@@ -1689,8 +1729,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         reply({ kind: 'community', community: { ...c } })
         reply({ kind: 'communities', communities: mockMine() })
       }
-      const reread: Envelope = { to: 'scene', msg: { kind: 'getCommunityDetail', id: msg.id } }
-      setTimeout(() => void ch.onmessage?.(new MessageEvent('message', { data: reread })), 300)
+      // as the bridge: every page of members the card has, read again
+      setTimeout(() => reply(membersReread(msg.id)), 300)
       return
     }
     // The Invites & Requests section: the invites, the requests the user's owned or moderated
@@ -1708,7 +1748,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'unbanCommunityMember') {
       mockSections.banned.set(msg.id, mockSection('banned', msg.id).filter((m) => m.address !== msg.address))
-      reply({ kind: 'communityMemberSection', id: msg.id, section: 'banned', members: mockSection('banned', msg.id), total: mockSection('banned', msg.id).length })
+      reply(mockSectionReread('banned', msg.id))
       return
     }
     if (msg.kind === 'getCommunityInvitesCount') {
@@ -1724,8 +1764,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getCommunityMemberSection') {
-      const members = mockSection(msg.section, msg.id)
-      setTimeout(() => reply({ kind: 'communityMemberSection', id: msg.id, section: msg.section, members, total: members.length }), 300)
+      const all = mockSection(msg.section, msg.id)
+      const from = (msg.page - 1) * COMMUNITY_MEMBERS_PAGE
+      setTimeout(() => reply({ kind: 'communityMemberSection', id: msg.id, section: msg.section, page: msg.page, members: all.slice(from, from + COMMUNITY_MEMBERS_PAGE), total: all.length }), 300)
+      return
+    }
+    if (msg.kind === 'getCommunityMembers') {
+      const all = mockMembers(msg.id)
+      const from = (msg.page - 1) * COMMUNITY_MEMBERS_PAGE
+      mockMembersPage.set(msg.id, msg.page)
+      setTimeout(() => reply({ kind: 'communityMembers', id: msg.id, page: msg.page, members: all.slice(from, from + COMMUNITY_MEMBERS_PAGE), total: all.length }), 300)
       return
     }
     if (msg.kind === 'manageCommunityRequest') {
@@ -1745,14 +1793,13 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       } else {
         for (const section of ['requests', 'invites'] as const) {
           mockSections[section].set(msg.id, mockSection(section, msg.id).filter((m) => m.requestId !== msg.requestId))
-          reply({ kind: 'communityMemberSection', id: msg.id, section, members: mockSection(section, msg.id), total: mockSection(section, msg.id).length })
+          reply(mockSectionReread(section, msg.id))
         }
         // as the bridge, an accepted request reads the card's members and the community again
         if (msg.intention === 'accepted' && c != null) {
           c.membersCount += 1
           reply({ kind: 'community', community: { ...c } })
-          const reread: Envelope = { to: 'scene', msg: { kind: 'getCommunityDetail', id: msg.id } }
-          setTimeout(() => void ch.onmessage?.(new MessageEvent('message', { data: reread })), 300)
+          setTimeout(() => reply(membersReread(msg.id)), 300)
         }
       }
       sendInvites()
@@ -1919,22 +1966,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'getCommunityDetail') {
-      const addr = memberAddr
       const day = 24 * 60 * 60 * 1000
       reply({
         kind: 'communityDetail',
         id: msg.id,
-        members: memberNames
-          .map((name, i) => {
-            const changed = mockMemberChanges.get(msg.id)
-            const base = i === 0 ? 'owner' : i < 3 ? 'moderator' : 'member'
-            // a transfer hands the owner's role over: the old owner (the first row) becomes a moderator
-            const handedOver = i === 0 && [...(changed?.values() ?? [])].includes('owner')
-            const role = changed?.has(addr(i)) === true ? changed.get(addr(i)) : handedOver ? 'moderator' : base
-            // every third name unclaimed, so the rows show the #tag
-            return role == null ? null : { address: addr(i), name, role, picture: `https://i.pravatar.cc/80?u=${name}`, hasClaimedName: i % 3 !== 2 }
-          })
-          .filter((m) => m != null),
         // the mock user owns the first, so an owner or moderator can delete it from the card
         places: [
           {
