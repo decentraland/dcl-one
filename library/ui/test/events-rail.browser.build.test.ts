@@ -127,7 +127,7 @@ describe('when the keyboard tabs through the Live Now rail', () => {
     await tab(true)
     const back = await focus()
     expect(back.whole).toBe(true)
-    expect(back.name).toBe('Copy link: Live event 8')
+    expect(back.name).toBe('Share: Live event 8')
     expect(back.page).toBe('Page 2 of 2')
     expect(browser.session.runtimeErrors).toEqual([])
   }, 30_000)

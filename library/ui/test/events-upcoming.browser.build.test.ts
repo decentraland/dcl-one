@@ -91,7 +91,7 @@ describe('when the keyboard tabs through Upcoming on a phone, two cards a page',
       `document.querySelector('[aria-current="true"]')?.getAttribute('aria-label') === 'Page 3 of 3'`
     )
     expect(await focus()).toMatchObject({
-      name: 'Copy link: Upcoming event 6',
+      name: 'Share: Upcoming event 6',
       whole: true,
       page: 'Page 3 of 3'
     })
