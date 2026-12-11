@@ -272,7 +272,6 @@ impl ClusterFeedPublisher for NatsClusterFeed {
     }
 
     fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
-        let members = crate::pulse::statistics::sorted_members(members);
         if self.shared.statistics.lock().members(taken_at_ms, members) {
             self.shared.statistics_pending.notify_one();
         }

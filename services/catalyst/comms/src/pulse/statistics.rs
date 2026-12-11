@@ -35,9 +35,8 @@ pub struct Statistics {
     islands: Vec<u8>,
     discovery: Vec<u8>,
     revision: u64,
-    changes: VecDeque<Update>,
-    /// The accounted size of each queued change, in queue order, computed once when queued.
-    change_sizes: VecDeque<usize>,
+    /// Each queued change with its accounted size, computed once when queued.
+    changes: VecDeque<(Update, usize)>,
     checkpoint: Option<Update>,
     pending_bytes: usize,
     /// Whether the producer has sent its first update, so a later snapshot is a recovery.
@@ -212,11 +211,13 @@ impl Statistics {
             return;
         }
         self.pending_bytes += bytes;
-        self.change_sizes.push_back(bytes);
-        self.changes.push_back(Update::Change {
-            revision: self.revision,
-            change,
-        });
+        self.changes.push_back((
+            Update::Change {
+                revision: self.revision,
+                change,
+            },
+            bytes,
+        ));
     }
     /// Whether an update was produced before; the first snapshot is a cold start, not a
     /// recovery.
@@ -228,7 +229,6 @@ impl Statistics {
     }
     pub fn require_recovery(&mut self) {
         self.changes.clear();
-        self.change_sizes.clear();
         self.checkpoint = None;
         self.pending_bytes = 0;
         self.recovery = true;
@@ -253,15 +253,13 @@ impl Statistics {
             && self
                 .changes
                 .front()
-                .is_none_or(|next| next.revision() > checkpoint.revision())
+                .is_none_or(|(next, _)| next.revision() > checkpoint.revision())
         {
             return self.checkpoint.take();
         }
-        let update = self.changes.pop_front();
-        if update.is_some() {
-            self.pending_bytes -= self.change_sizes.pop_front().unwrap_or(0);
-        }
-        update
+        let (update, bytes) = self.changes.pop_front()?;
+        self.pending_bytes -= bytes;
+        Some(update)
     }
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
@@ -281,15 +279,11 @@ impl Statistics {
     /// carries the position. A pass with nothing to report records nothing, so a steady crowd
     /// never fills the change backlog.
     ///
-    /// `current` must come from `sorted_members`: sorted by wallet, one record each, so a snapshot
-    /// lists every wallet once and applying changes in any order gives one result. Returns whether a change was recorded.
+    /// `current` is ordered by wallet here, one record per wallet (the first of a duplicate
+    /// is kept), so a snapshot lists every wallet once and applying changes in any order gives
+    /// one result. Returns whether a change was recorded.
     pub fn members(&mut self, taken_at_ms: i64, current: Vec<Member>) -> bool {
-        debug_assert!(
-            current
-                .windows(2)
-                .all(|pair| pair[0].wallet < pair[1].wallet),
-            "members must be sorted by wallet without duplicates"
-        );
+        let current = sorted_members(current);
         self.member_pass = self.member_pass.wrapping_add(1);
         let pass = self.member_pass;
         let mut upserts = Vec::new();
@@ -355,9 +349,8 @@ impl Statistics {
         }
     }
 }
-/// Orders one pass's members by wallet and keeps one record per wallet. Done by the caller
-/// before it takes the statistics lock.
-pub fn sorted_members(mut members: Vec<Member>) -> Vec<Member> {
+/// Orders one pass's members by wallet and keeps one record per wallet.
+fn sorted_members(mut members: Vec<Member>) -> Vec<Member> {
     members.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
     members.dedup_by(|a, b| a.wallet == b.wallet);
     members
@@ -1114,13 +1107,36 @@ mod tests {
         let mut stats = Statistics::default();
         stats.members(
             1,
-            sorted_members(vec![
+            vec![
                 member(1, Some("r"), Some((0, 0)), 1.0, 1),
                 member(1, Some("r"), Some((0, 0)), 2.0, 1),
-            ]),
+            ],
         );
         assert_eq!(members_change(&mut stats), Some((vec![wallet(1)], vec![])));
         assert_eq!(stats.snapshot().members.len(), 1);
+    }
+    #[test]
+    fn members_arriving_in_any_order_are_listed_by_wallet() {
+        let mut stats = Statistics::default();
+        stats.members(
+            1,
+            vec![
+                member(3, Some("r"), Some((0, 0)), 0.0, 1),
+                member(1, Some("r"), Some((0, 0)), 0.0, 1),
+                member(2, Some("r"), Some((0, 0)), 0.0, 1),
+            ],
+        );
+        let listed: Vec<String> = stats
+            .snapshot()
+            .members
+            .iter()
+            .map(|m| m.wallet.to_string())
+            .collect();
+        assert_eq!(listed, [wallet(1), wallet(2), wallet(3)]);
+        assert_eq!(
+            members_change(&mut stats),
+            Some((vec![wallet(1), wallet(2), wallet(3)], vec![]))
+        );
     }
     #[test]
     fn a_session_without_a_realm_is_present_with_none_and_the_snapshot_is_valid() {
@@ -1222,7 +1238,8 @@ mod tests {
             })
             .collect();
         stats.members(1_700_000_000_000, members);
-        let Some(Update::Change { change, .. }) = stats.changes.front() else {
+        let Some(Update::Change { change, .. }) = stats.changes.front().map(|(update, _)| update)
+        else {
             panic!("one members change");
         };
         let encoded = serde_json::to_vec(change).unwrap().len();
