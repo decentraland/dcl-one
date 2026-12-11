@@ -104,7 +104,6 @@ pub struct Loopback {
     #[cfg(test)]
     stops_lost: u64,
     /// The probes sent up the observer's hop ([`Self::probe`]).
-    #[cfg(test)]
     probes_sent: u64,
 }
 
@@ -128,7 +127,6 @@ impl Loopback {
             lose_stops: false,
             #[cfg(test)]
             stops_lost: 0,
-            #[cfg(test)]
             probes_sent: 0,
         }
     }
@@ -148,7 +146,6 @@ impl Loopback {
     }
 
     /// The probes sent so far ([`Self::probe`]).
-    #[cfg(test)]
     pub fn probes_sent(&self) -> u64 {
         self.probes_sent
     }
@@ -162,10 +159,7 @@ impl Loopback {
             return false;
         };
         self.decoder.probe_sent(request.subject_id, now);
-        #[cfg(test)]
-        {
-            self.probes_sent += 1;
-        }
+        self.probes_sent += 1;
         self.resyncs
             .send(now_ms, Delivery::ReliableOrdered, request);
         true
@@ -197,6 +191,19 @@ impl Loopback {
         }
         if let Some(anim) = anim {
             self.livekit_up.send(now_ms, Delivery::Unreliable, anim);
+        }
+    }
+
+    /// What the sender sends at `now_ms`, lost on the sender's own hop whatever that hop's
+    /// conditions: its Pulse input when it has one (`state`) and its scene-driven animation packet
+    /// when it has one (`anim`). Both go unreliable, so the observer sees an ordinary loss; a
+    /// teleport, which goes reliable, is never lost so.
+    pub fn lose(&mut self, now_ms: f64, state: bool, anim: bool) {
+        if state {
+            self.inputs.send_lost(now_ms);
+        }
+        if anim {
+            self.livekit_up.send_lost(now_ms);
         }
     }
 

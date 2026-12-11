@@ -67,6 +67,10 @@ pub(crate) enum EdgeMode {
     /// measure the edge modes against.
     #[cfg(test)]
     Plain,
+    /// A straight line across every segment, edge or not: plain linear interpolation between the
+    /// received states, which ignores their velocities. Only the self replica's ghost plays it, to
+    /// compare against the curves.
+    Straight,
 }
 
 /// How the heading moves between samples.
@@ -192,6 +196,10 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
             }
             #[cfg(test)]
             EdgeMode::Plain => {}
+            EdgeMode::Straight => {
+                m0 = chord;
+                m1 = chord;
+            }
         }
     }
     if a.synthetic {
@@ -517,6 +525,12 @@ pub(crate) struct RenderedPose {
 pub(crate) struct PoseSampler {
     edge: EdgeMode,
     yaw: YawMode,
+    /// Corrections settle on the springs; without, each one snaps.
+    spring: bool,
+    /// Past the newest point the path runs on ([`extrapolate`]); without, it holds there.
+    extrapolate: bool,
+    /// Corrections snapped rather than settled, since the sampler was made.
+    snaps: u64,
     /// The position's offset across the ground, x and z.
     across: Settling,
     /// The position's offset in height, y.
@@ -534,12 +548,44 @@ impl PoseSampler {
         Self {
             edge,
             yaw,
+            spring: true,
+            extrapolate: true,
+            snaps: 0,
             across: Settling::default(),
             height: Settling::default(),
             heading: Settling::default(),
             last: None,
             path: Vec::new(),
         }
+    }
+
+    /// Draws the path's segments as `edge` does, from the next frame on; settles corrections on
+    /// the springs or snaps each one (`spring`), and runs past the newest point or holds there
+    /// (`extrapolate`). [`Self::new`] settles and runs on.
+    pub(crate) fn tune(&mut self, edge: EdgeMode, spring: bool, extrapolate: bool) {
+        self.edge = edge;
+        self.spring = spring;
+        self.extrapolate = extrapolate;
+    }
+
+    /// Corrections snapped rather than settled so far: past [`OFFSET_SNAP`], at a snap point of
+    /// the path, and every correction once the springs are off.
+    pub(crate) fn snaps(&self) -> u64 {
+        self.snaps
+    }
+
+    /// The path through `points` at `t`, held at the newest point past it when the sampler does
+    /// not extrapolate.
+    fn evaluate(&self, points: &[Point], t: f64) -> Option<CurvePose> {
+        if !self.extrapolate {
+            if let Some(last) = points.last().filter(|last| t > last.s) {
+                return Some(CurvePose {
+                    extrapolating: true,
+                    ..hold(last)
+                });
+            }
+        }
+        evaluate(points, t, self.edge, self.yaw)
     }
 
     /// The pose to draw for a frame of `dt_real` real seconds that moved the playhead by `step`;
@@ -551,7 +597,7 @@ impl PoseSampler {
         dt_real: f64,
     ) -> Option<RenderedPose> {
         let points = buffer.points();
-        let now = evaluate(points, step.t_play, self.edge, self.yaw)?;
+        let now = self.evaluate(points, step.t_play)?;
         let revision = buffer.revision();
         let grounded = grounded_at(points, step.t_play);
         match self.last {
@@ -565,7 +611,7 @@ impl PoseSampler {
                     } else {
                         step.t_play
                     };
-                    if let Some(old) = evaluate(&self.path, t_old, self.edge, self.yaw) {
+                    if let Some(old) = self.evaluate(&self.path, t_old) {
                         let jump = (old.position - now.position).as_dvec3();
                         let change = (old.velocity - now.velocity).as_dvec3();
                         let level = DVec3::new(1.0, 0.0, 1.0);
@@ -577,10 +623,16 @@ impl PoseSampler {
                         self.heading.correct(DVec3::X * turn, DVec3::ZERO);
                     }
                 }
-                if (self.across.offset + self.height.offset).length() > OFFSET_SNAP
+                let offset = self.across.offset + self.height.offset;
+                let unsprung = !self.spring
+                    && (offset.length() > OFFSET_NEGLIGIBLE
+                        || self.heading.offset.x.abs() > OFFSET_NEGLIGIBLE);
+                if offset.length() > OFFSET_SNAP
                     || crosses_snap(points, t_last, step.t_play)
                     || (seen != revision && snap_arrived_behind(&self.path, points, step.t_play))
+                    || unsprung
                 {
+                    self.snaps += 1;
                     self.clear();
                 }
                 if grounded {

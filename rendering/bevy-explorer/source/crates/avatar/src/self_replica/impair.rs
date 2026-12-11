@@ -151,13 +151,33 @@ pub(super) fn jitter_shape(name: &str) -> Result<Jitter, String> {
 /// The conditions `profile` names with `changes` made to them, checked.
 pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment, String> {
     let name = profile.to_ascii_lowercase();
-    let mut net = profiles()
+    let net = profiles()
         .find(|(known, _)| *known == name)
         .map(|(_, net)| net)
         .ok_or_else(|| {
             let names: Vec<&str> = profiles().map(|(name, _)| name).collect();
-            format!("profile `{profile}`: use one of {}", names.join(", "))
+            format!(
+                "profile `{profile}`: use one of {}, or current",
+                names.join(", ")
+            )
         })?;
+    Ok(Impairment {
+        label: name,
+        net: changed_net(net, changes)?,
+    })
+}
+
+/// The `current` conditions with `changes` made to them, checked: what the debug panel's numbers
+/// set one at a time. The label keeps what set them, each option given once, at its last value.
+pub(super) fn changed(current: &Impairment, changes: &Changes) -> Result<Impairment, String> {
+    Ok(Impairment {
+        label: current.label.clone(),
+        net: changed_net(current.net, changes)?,
+    })
+}
+
+/// `net` with `changes` made to it, checked; renamed `custom` when anything changed.
+fn changed_net(mut net: Net, changes: &Changes) -> Result<Net, String> {
     let delay_ms = millis("delay", changes.delay_ms)?;
     let jitter_ms = millis("jitter", changes.jitter_ms)?;
     let shape = changes
@@ -233,11 +253,10 @@ pub(super) fn impairment(profile: &str, changes: &Changes) -> Result<Impairment,
     for (path, spec) in [("pulse", &net.pulse), ("livekit", &net.livekit)] {
         check_non_reordering(path, spec)?;
     }
-    let changed = *changes != Changes::default();
-    if changed {
+    if *changes != Changes::default() {
         net.name = "custom";
     }
-    Ok(Impairment { label: name, net })
+    Ok(net)
 }
 
 /// Refuse a non-reordering jitter whose cut reaches below a zero delay: the link would then hold
@@ -282,7 +301,16 @@ fn spec_json(spec: &LinkSpec) -> serde_json::Value {
         "burst": spec.burst_len,
         "reorder": spec.reorder,
         "reorderMs": spec.reorder_delay_ms(),
+        // the shares as percentages, as the debug panel shows and sets them
+        "lossPct": percent(spec.loss),
+        "tailPct": percent(spec.tail.map_or(0.0, |tail| tail.share)),
+        "reorderPct": percent(spec.reorder),
     })
+}
+
+/// A share as a percentage, to four places: a share set from a percentage reads back as it.
+fn percent(share: f64) -> f64 {
+    (share * 1e6).round() / 1e4
 }
 
 /// The conditions as `/net_impair` and the recording report them. `stall` is the observer's stall

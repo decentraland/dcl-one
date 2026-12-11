@@ -89,7 +89,7 @@ const BLEND_IDLE: f32 = 0.05;
 const TILT_BLEND_SECS: f32 = 0.1;
 
 pub(crate) mod playback_probe;
-pub(crate) use playback_probe::{DelayModeOverride, PlaybackProbe};
+pub(crate) use playback_probe::{PlaybackProbe, PlaybackTuning};
 pub(crate) mod silence_probe;
 
 pub struct PlayerMovementPlugin;
@@ -151,6 +151,7 @@ pub(crate) fn add_playback_systems(app: &mut App) {
         Update,
         (
             ingest_remote_samples,
+            playback_probe::retune_playback,
             update_foreign_scene_anim,
             advance_remote_playheads,
             sample_remote_poses,
@@ -318,7 +319,7 @@ fn movement_report(
     report["velocity"] = json!(newest.velocity.to_array());
     report["yaw"] = json!(sample.pose.yaw.to_degrees());
     report["timeline"] = json!({
-        "delay_target_ms": timeline.delay.target_delay() * 1000.0,
+        "delay_target_ms": timeline.target_delay() * 1000.0,
         "lead_ms": timeline.step.map(|step| (sample.server_secs - step.t_play) * 1000.0),
         "rate": timeline.step.map(|step| step.rate),
         "buffered": timeline.buffer.points().len(),
@@ -398,6 +399,8 @@ pub(crate) struct RemoteTimeline {
     states: StateSampler,
     /// This frame's movement state, from [`sample_remote_poses`].
     locomotion: Option<Locomotion>,
+    /// How the self replica's ghost plays otherwise than shipped; `None` for every other avatar.
+    tuning: Option<PlaybackTuning>,
 }
 
 impl RemoteTimeline {
@@ -415,7 +418,16 @@ impl RemoteTimeline {
             pose: None,
             states: StateSampler::default(),
             locomotion: None,
+            tuning: None,
         }
+    }
+
+    /// The delay the playhead plays behind the newest state's server time, seconds: the measured
+    /// target, or the ghost's fixed one.
+    pub(crate) fn target_delay(&self) -> f64 {
+        self.tuning
+            .and_then(|tuning| tuning.fixed_delay)
+            .unwrap_or_else(|| self.delay.target_delay())
     }
 
     /// Takes in one received state, `frame_dt_real` being the real length of the frame that
@@ -446,7 +458,7 @@ impl RemoteTimeline {
             if sample.kind == SampleKind::Teleport {
                 // The pose starts from the new clock's first state instead of easing from the old
                 // path, however short the distance.
-                self.sampler = new_sampler();
+                self.sampler = self.fresh_sampler();
             }
         }
         let clock = if sample.clock_epoch == SENDER_CLOCK_EPOCH {
@@ -508,10 +520,17 @@ impl RemoteTimeline {
             .theta_for(&newest.sample)
             .unwrap_or(newest.sample.received_secs - newest.sample.server_secs);
         let buffer = &self.buffer;
-        self.step = Some(
-            self.delay
-                .advance(now_real, theta, dt_real, |a, b| buffer.at_rest(a, b)),
-        );
+        let at_rest = |a: f64, b: f64| buffer.at_rest(a, b);
+        self.step = Some(match self.tuning {
+            None => self.delay.advance(now_real, theta, dt_real, at_rest),
+            Some(tuning) => {
+                let target = tuning
+                    .fixed_delay
+                    .unwrap_or_else(|| self.delay.target_delay());
+                self.delay
+                    .advance_to(now_real, theta, dt_real, at_rest, target, tuning.dilation)
+            }
+        });
     }
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
@@ -717,7 +736,7 @@ fn ingest_remote_samples(
         (
             Option<&mut RemoteTimeline>,
             Option<&mut PendingSceneAnim>,
-            Option<&DelayModeOverride>,
+            Option<&PlaybackTuning>,
         ),
         With<ForeignAvatar>,
     >,
@@ -738,7 +757,7 @@ fn ingest_remote_samples(
                 .entry(ev.player)
                 .or_insert_with(|| {
                     let prior = pulse_clock.prior(Cadence::default().tier(), &received.sample);
-                    RemoteTimeline::in_mode(mode, prior)
+                    RemoteTimeline::tuned(mode, prior)
                 })
                 .ingest(received, frame_dt_real, &mut pulse_clock);
             continue;
@@ -898,9 +917,7 @@ fn write_remote_poses(
         // static sender stops sending packets — so once the playback delay elapses from receipt
         // with no trigger, apply it anyway rather than strand it.
         if let Some(mut pending) = maybe_pending {
-            if pending.pending.is_some()
-                && now >= pending.received_at + timeline.delay.target_delay()
-            {
+            if pending.pending.is_some() && now >= pending.received_at + timeline.target_delay() {
                 let anim = pending.pending.take().unwrap();
                 commands
                     .entity(foreign_ent)
@@ -1986,7 +2003,10 @@ mod tests {
     #[test]
     fn an_avatar_first_heard_in_a_settled_session_starts_on_its_delay() {
         let (mut app, walker) = app_with_avatar(FRAME);
-        let smooth = DelayModeOverride(DelayMode::Smooth);
+        let smooth = PlaybackTuning {
+            delay_mode: DelayMode::Smooth,
+            ..Default::default()
+        };
         app.world_mut().entity_mut(walker).insert(smooth);
         let newcomer = app
             .world_mut()
@@ -2036,7 +2056,7 @@ mod tests {
         for _ in 0..50 {
             needs.insert(Tier::Mid, 0.3, 0.0);
         }
-        let timeline = RemoteTimeline::in_mode(None, needs.prior(Tier::Mid, 0.0));
+        let timeline = RemoteTimeline::tuned(None, needs.prior(Tier::Mid, 0.0));
         assert_eq!(timeline.delay.mode(), DelayMode::default());
         let target = timeline.delay.target_delay();
         // Every need lies in the 300-305 ms bucket; the smooth mode plays its 95th percentile
@@ -2070,9 +2090,10 @@ mod tests {
         let (mut app, avatar) = app_with_avatar(FRAME);
         // The smooth cold start is 80 ms above what this network needs: after the first pairs the
         // playhead speeds up for over a second.
-        app.world_mut()
-            .entity_mut(avatar)
-            .insert(DelayModeOverride(DelayMode::Smooth));
+        app.world_mut().entity_mut(avatar).insert(PlaybackTuning {
+            delay_mode: DelayMode::Smooth,
+            ..Default::default()
+        });
         let s0 = SERVER_AHEAD + 0.5;
         let mut states = walk(&app, avatar, (s0, 0.0), 10, 0, SERVER_AHEAD);
         let s_stop = s0 + 1.0;

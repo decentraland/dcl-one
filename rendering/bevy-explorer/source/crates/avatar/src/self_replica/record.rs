@@ -2,26 +2,29 @@
 //!
 //! - `header`, first: `format` ([`FORMAT`]), `clock` (what `t` counts), `tickMs` (the server
 //!   model's tick), `seed`, `offsetEast` (metres the ghost is drawn east of where it plays; its
-//!   recorded `pos` has it taken off), `delayMode` and `net` (the conditions, as `/net_impair`
-//!   reports them).
+//!   recorded `pos` has it taken off), `delayMode`, `tuning` (how the ghost plays and what reaches
+//!   it, as `/self_replica status` reports it) and `net` (the conditions, as `/net_impair` reports
+//!   them).
 //! - `frame`, one a rendered frame from the first after the start: `i`, `t` and `dt` (real
 //!   seconds since the start, the one clock of both sides), `player` and `ghost` ([`Side`]; `ghost`
 //!   is null until its first state arrived; its `play` is [`playback_json`]'s), and `io`: what the
 //!   frame sent (`sent` frames, `sentAnims` of them with a scene animation packet) and what reached
 //!   the ghost (`movements`, `teleports` of them flagged as a teleport, `anims`).
 //! - `net`, when `/net_impair` changes the conditions mid-run: `t` and `net`.
+//! - `tuning`, when the debug panel changes how the ghost plays mid-run: `t` and `tuning`.
 //! - `teleport`, when the player is moved at once: `t`, `pos` (engine space, where it was moved to)
 //!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
 //! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
 //!   header) and `links` (what each hop of the loopback did with its sends).
 
 use bevy::prelude::*;
+use common::structs::MoveKind;
 use serde_json::{json, Value};
 
-use crate::foreign_dynamics::PlaybackProbe;
-use crate::remote_timeline::delay::DelayMode;
+use crate::foreign_dynamics::{PlaybackProbe, RemoteGait};
+use crate::remote_timeline::{buffer::Point, delay::DelayMode, state::Announced};
 
-use super::{loopback::LoopbackStats, server::CLOCK_START_MS};
+use super::{loopback::LoopbackStats, move_kind_name, server::CLOCK_START_MS};
 
 pub(super) const FORMAT: &str = "dcl-self-replica/2";
 
@@ -159,6 +162,31 @@ pub(super) fn delay_mode_name(mode: DelayMode) -> &'static str {
         DelayMode::Responsive => "responsive",
         DelayMode::Smooth => "smooth",
     }
+}
+
+/// The movement a state of the path shows: what it announces, else falling off the ground, else
+/// the gait of its blend; `None` where the far tier sends no blend.
+fn point_kind(point: &Point) -> Option<&'static str> {
+    match point.announced {
+        Announced::Jump => Some(move_kind_name(MoveKind::Jump)),
+        Announced::DoubleJump => Some(move_kind_name(MoveKind::DoubleJump)),
+        Announced::Glide => Some(move_kind_name(MoveKind::Glide)),
+        Announced::None if !point.grounded => Some(move_kind_name(MoveKind::Falling)),
+        Announced::None => RemoteGait(point.movement_blend)
+            .move_kind()
+            .map(move_kind_name),
+    }
+}
+
+/// A state of the ghost's path: `t` (when it reached the server model, on the recording's
+/// clock), `pos` (where it plays, `offset_east` taken off as in the frames), `vel` and `kind`.
+pub(super) fn point_json(point: &Point, offset_east: f32) -> Value {
+    json!({
+        "t": round(point.s - CLOCK_START_MS / 1000.0, 4),
+        "pos": vec3(point.position - Vec3::X * offset_east),
+        "vel": point.velocity.map(vec3),
+        "kind": point_kind(point),
+    })
 }
 
 /// The ghost's playback in a frame: `mode`, `d` (the target delay, s), `tPlay` (the playhead,

@@ -361,6 +361,16 @@ impl<T> Link<T> {
         }
     }
 
+    /// An unreliable send at `now_ms` that the path loses whatever its draws: counted as sent and
+    /// lost, and taking its place in the channel's order as a lost send does. The draws are left
+    /// as they were.
+    pub fn send_lost(&mut self, now_ms: f64) {
+        self.advance(now_ms);
+        self.stats.sent += 1;
+        self.stats.lost += 1;
+        self.next_index += 1;
+    }
+
     /// Everything that has arrived by `now_ms`, with its arrival time, in arrival order.
     pub fn deliver(&mut self, now_ms: f64) -> Vec<(f64, T)> {
         self.advance(now_ms);

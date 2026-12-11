@@ -662,7 +662,7 @@ impl LocalAudioSource {
 
 /// A positional update for a foreign player from the Pulse-decoded movement stream. Position only;
 /// scene-driven animation travels separately as [`PlayerSceneAnimEvent`].
-#[derive(Event)]
+#[derive(Event, Clone)]
 pub struct PlayerPositionEvent {
     pub player: Entity,
     /// Local receive time (`time.elapsed_secs_f64()`, virtual). Playback times the state by

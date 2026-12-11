@@ -1,10 +1,14 @@
-//! What the self replica's recording reads of a remote avatar's playback, and the one setting it
-//! changes: the delay mode its ghost plays in.
+//! What the self replica reads of a remote avatar's playback, and the settings it changes on its
+//! ghost alone ([`PlaybackTuning`]).
 
-use bevy::prelude::Component;
+use bevy::prelude::*;
 
-use super::RemoteTimeline;
-use crate::remote_timeline::delay::{DelayController, DelayMode, NeedPrior, Tier};
+use super::{new_sampler, RemoteTimeline};
+use crate::remote_timeline::{
+    buffer::Point,
+    curve::{EdgeMode, PoseSampler},
+    delay::{DelayController, DelayMode, NeedPrior, Tier},
+};
 
 /// One frame of a remote avatar's playback, as [`RemoteTimeline::probe`] reads it after the
 /// playback systems ran.
@@ -31,11 +35,23 @@ pub(crate) struct PlaybackProbe {
     pub(crate) newest_server_secs: Option<f64>,
 }
 
+/// The points of the path around a remote avatar's playhead, and the corrections its pose
+/// snapped, as the self replica's debug panel shows them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PlaybackView {
+    /// The newest point at or before the playhead: the state the pose comes from.
+    pub(crate) past: Option<Point>,
+    /// The point after it: the state the pose goes to. `None` past the newest point.
+    pub(crate) next: Option<Point>,
+    /// Corrections the pose snapped rather than settled, since the avatar's playback started.
+    pub(crate) snaps: u64,
+}
+
 impl RemoteTimeline {
     pub(crate) fn probe(&self) -> PlaybackProbe {
         PlaybackProbe {
             mode: self.delay.mode(),
-            target_delay: self.delay.target_delay(),
+            target_delay: self.target_delay(),
             t_play: self.step.map(|step| step.t_play),
             rate: self.step.map(|step| step.rate),
             hard_reset: self.step.is_some_and(|step| step.hard_reset),
@@ -47,24 +63,105 @@ impl RemoteTimeline {
         }
     }
 
-    /// A new avatar's playback, in the delay mode `mode` names, else in the default one, from
-    /// its session's `prior`.
-    pub(super) fn in_mode(mode: Option<&DelayModeOverride>, prior: Option<NeedPrior>) -> Self {
-        match mode {
-            Some(DelayModeOverride(mode)) => {
-                let mut timeline = Self::new(None);
-                timeline.delay = DelayController::new(*mode, timeline.cadence.tier(), prior);
-                timeline
+    pub(crate) fn view(&self) -> PlaybackView {
+        let points = self.buffer.points();
+        let (past, next) = match self.step {
+            Some(step) => {
+                let after = points.partition_point(|point| point.s <= step.t_play);
+                (
+                    after.checked_sub(1).map(|i| points[i]),
+                    points.get(after).copied(),
+                )
             }
-            None => Self::new(prior),
+            None => (None, None),
+        };
+        PlaybackView {
+            past,
+            next,
+            snaps: self.sampler.snaps(),
+        }
+    }
+
+    /// A new avatar's playback, tuned as `tuning` says, else as shipped, from its session's
+    /// `prior`.
+    pub(super) fn tuned(tuning: Option<&PlaybackTuning>, prior: Option<NeedPrior>) -> Self {
+        let Some(tuning) = tuning else {
+            return Self::new(prior);
+        };
+        let mut timeline = Self::new(None);
+        timeline.delay = DelayController::new(tuning.delay_mode, timeline.cadence.tier(), prior);
+        timeline.tune(*tuning);
+        timeline
+    }
+
+    /// Plays as `tuning` says from this frame on, without starting over.
+    pub(super) fn tune(&mut self, tuning: PlaybackTuning) {
+        if self.delay.mode() != tuning.delay_mode {
+            self.delay.set_mode(tuning.delay_mode);
+        }
+        tune_sampler(&mut self.sampler, &tuning);
+        self.tuning = Some(tuning);
+    }
+
+    /// A new sampler, tuned as this avatar's playback is.
+    pub(super) fn fresh_sampler(&self) -> PoseSampler {
+        let mut sampler = new_sampler();
+        if let Some(tuning) = &self.tuning {
+            tune_sampler(&mut sampler, tuning);
+        }
+        sampler
+    }
+}
+
+fn tune_sampler(sampler: &mut PoseSampler, tuning: &PlaybackTuning) {
+    let edge = if tuning.linear {
+        EdgeMode::Straight
+    } else {
+        EdgeMode::default()
+    };
+    sampler.tune(edge, tuning.spring, tuning.extrapolation);
+}
+
+/// How the self replica's ghost plays, where it plays otherwise than every remote avatar: only the
+/// ghost carries it, so a real remote avatar's playback is as shipped. The default is the shipped
+/// playback; the ghost takes a change from the next frame on.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PlaybackTuning {
+    pub(crate) delay_mode: DelayMode,
+    /// A delay held fixed, seconds, instead of the measured one.
+    pub(crate) fixed_delay: Option<f64>,
+    /// The playhead dilates toward its goal; without, it plays at rate 1 and reaches a moved goal
+    /// only by a jump.
+    pub(crate) dilation: bool,
+    /// Corrections settle on a spring; without, each one snaps.
+    pub(crate) spring: bool,
+    /// The pose runs past the newest state; without, it holds there.
+    pub(crate) extrapolation: bool,
+    /// Segments are straight lines between the states instead of curves through their velocities.
+    pub(crate) linear: bool,
+}
+
+impl Default for PlaybackTuning {
+    fn default() -> Self {
+        Self {
+            delay_mode: DelayMode::default(),
+            fixed_delay: None,
+            dilation: true,
+            spring: true,
+            extrapolation: true,
+            linear: false,
         }
     }
 }
 
-/// The delay mode a remote avatar plays in from its first state, when not the default: the self
-/// replica's ghost carries it from its spawn.
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
-pub(crate) struct DelayModeOverride(pub(crate) DelayMode);
+/// Retunes the ghost's playback when its tuning changes.
+pub(super) fn retune_playback(
+    mut timelines: Query<(&PlaybackTuning, &mut RemoteTimeline), Changed<PlaybackTuning>>,
+) {
+    for (tuning, mut timeline) in &mut timelines {
+        timeline.tune(*tuning);
+    }
+}
 
 /// The Pulse clock's offset that every remote avatar on the Pulse connection plays by, for tests
 /// that check what leaves it alone.

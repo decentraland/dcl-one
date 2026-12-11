@@ -427,6 +427,13 @@ impl DelayController {
         self.mode
     }
 
+    /// Plays in `mode` from now on: the needs measured stay, and the target moves to the new
+    /// mode's quantile of them, which the playhead then reaches as it reaches any new target.
+    pub(crate) fn set_mode(&mut self, mode: DelayMode) {
+        self.mode = mode;
+        self.retarget();
+    }
+
     /// Target delay behind the server clock, seconds.
     pub(crate) fn target_delay(&self) -> f64 {
         self.target
@@ -584,7 +591,22 @@ impl DelayController {
         dt_real: f64,
         at_rest: impl FnOnce(f64, f64) -> bool,
     ) -> PlayheadStep {
-        let goal = now_real - theta - self.target;
+        self.advance_to(now_real, theta, dt_real, at_rest, self.target, true)
+    }
+
+    /// [`Self::advance`] toward the goal of `target` rather than the measured one, and at rate 1
+    /// throughout unless `dilate`: the playhead then reaches a moved goal only by the jumps
+    /// [`Self::advance`] makes too (far behind it, at rest, on a new clock).
+    pub(crate) fn advance_to(
+        &mut self,
+        now_real: f64,
+        theta: f64,
+        dt_real: f64,
+        at_rest: impl FnOnce(f64, f64) -> bool,
+        target: f64,
+        dilate: bool,
+    ) -> PlayheadStep {
+        let goal = now_real - theta - target;
         let new_clock = std::mem::take(&mut self.new_clock);
         let jumps = self.playhead.is_none_or(|t_play| {
             let error = goal - (t_play + dt_real);
@@ -595,7 +617,7 @@ impl DelayController {
         let step = match self.playhead {
             Some(t_play) if !jumps => {
                 let error = goal - (t_play + dt_real);
-                let rate = dilation_rate(error);
+                let rate = if dilate { dilation_rate(error) } else { 1.0 };
                 let catch_up = dt_real * (rate - 1.0);
                 if catch_up.abs() > error.abs() {
                     // A frame longer than 1 / gain would carry the playhead past its goal.
