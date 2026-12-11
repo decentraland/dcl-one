@@ -39,7 +39,10 @@
   border-color: var(--focus-ring);
 }
 
-.Text.Field .InputContainer.error {
+/* The design keeps one feedback/error border through hover and focus. */
+.Text.Field .InputContainer.error,
+.Text.Field .InputContainer.hovered.error,
+.Text.Field .InputContainer.focused.error {
   border-color: var(--error-main);
 }
 

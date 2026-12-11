@@ -57,7 +57,9 @@
   color: var(--palette-neutral-softWhite);
 }
 
-.TextArea.Field.error textarea {
+.TextArea.Field.error textarea,
+.TextArea.Field.hovered.error textarea,
+.TextArea.Field.focused.error textarea {
   border-color: var(--error-main);
   color: var(--palette-neutral-softWhite);
 }
