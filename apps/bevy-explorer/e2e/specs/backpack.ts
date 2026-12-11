@@ -132,6 +132,9 @@ export async function emoteCards(explorer: Explorer): Promise<Card[]> {
       start = i
     } else if (slots === 10 && EMOTE_CHIP.test(entry.name)) {
       start = i
+    } else if (slots === 10 && start === i - 2 && entry.name === 'Clear search') {
+      // the search term's chip follows the slot's chip in the breadcrumb: its label and its clear button
+      start = i
     }
   })
   if (slots < 10) return []

@@ -852,8 +852,15 @@ export function BackpackPage({
                     <Chip
                       label={`Emote ${emoteSlot}`}
                       icon={<span className={styles.chipDeck} style={{ backgroundImage: `url(${emotesDeck})` }}>{emoteSlot}</span>}
-                      selected
+                      selected={query === ''}
+                      variant="dark"
                     />
+                    {query !== '' && (
+                      <>
+                        <span className={styles.crumbArrow} aria-hidden="true"><MaskIcon src={arrowLeftIcon} size={15} /></span>
+                        <Chip label={query} selected onClear={() => setQuery('')} clearLabel="Clear search" />
+                      </>
+                    )}
                   </div>
                   {emoteItems.length === 0 ? (
                     <EmptyResults kind="emote" search={emotes.list.length > 0} />
