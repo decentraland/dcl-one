@@ -972,11 +972,12 @@
 }
 
 /* Empty results: centred over the grid and detail area. */
+/* centred between the grid's left edge and the card's right edge (1004px on the page) */
 .emptyState {
   position: absolute;
   left: 0;
   top: 265px;
-  width: 1008px;
+  width: 1004px;
   --es-pad: 0;
 }
 /* 30px between the art and the text, as the design spaces them */
@@ -985,8 +986,10 @@
   margin-bottom: 14px;
 }
 /* The modal's card has no detail column: it ends 628px past the grid's left edge. */
-/* the modal's card is 984px wide: the empty state fits beside the column, 20px clear of the card's edge */
+/* the modal's card is 984px wide: the empty state is centred in the 620px between the grid's left edge and the
+   card's right edge, 10px clear of each */
 .inModal .emptyState {
+  left: 10px;
   width: 600px;
   text-wrap: balance;
 }
