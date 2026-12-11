@@ -12872,16 +12872,21 @@ async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits()
     .expect("pack read must free its backend before the table lock is released")
     .unwrap();
     assert_eq!(after, before);
-    let transaction_open: bool =
-        sqlx::query_scalar("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid = $1")
-            .bind(before.0)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
-    assert!(
-        !transaction_open,
-        "pack authority transaction must be closed"
-    );
+    // The settings row arrives before the server ends that query's own
+    // implicit transaction, so the backend can still show one for a moment.
+    // Poll while the table lock is still held: a transaction the pack read left
+    // open would stay open until the lock is released and fail the wait.
+    wait_until("pack authority transaction must be closed", || async {
+        let transaction_open: bool = sqlx::query_scalar(
+            "SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid = $1",
+        )
+        .bind(before.0)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        !transaction_open
+    })
+    .await;
     blocker.rollback().await.unwrap();
     assert!(credits.get_pack("missing-offer").await.unwrap().is_none());
     let after_success: (i32, String, String) = sqlx::query_as(settings_sql)
