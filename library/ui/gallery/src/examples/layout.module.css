@@ -283,6 +283,15 @@
   padding-bottom: 56px;
 }
 
+/* ShopCard tiles: 150px columns, with room under the last row for the panel a lifted card shows. */
+.shopTiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 150px);
+  align-items: start;
+  gap: 28px var(--dcl-space-24);
+  padding: var(--dcl-space-12) var(--dcl-space-12) 115px;
+}
+
 /* A PagedRail's row: 600px wide, with room at the sides for its arrows. */
 .railRoom {
   box-sizing: border-box;
