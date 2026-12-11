@@ -17,8 +17,9 @@ name: string,
  */
 claimed: boolean, 
 /**
- * The name's colour. Absent, the engine's own for that name: the name's hue when claimed, the
- * name's and the id's otherwise.
+ * The name's colour, each channel held to 0..=1; a channel that isn't finite reads 0. Absent,
+ * the engine's own for that name: the name's hue when claimed, the name's and the id's
+ * otherwise.
  */
 color?: NameColor, 
 /**

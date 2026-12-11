@@ -41,7 +41,10 @@ use comms::{
 };
 use console::{AddDebugSection, DoAddConsoleCommand};
 use dcl_component::{
-    proto_components::sdk::components::{PbAvatarNametag, PbAvatarShape},
+    proto_components::{
+        common::Color3,
+        sdk::components::{PbAvatarNametag, PbAvatarShape},
+    },
     SceneComponentId, SceneEntityId,
 };
 use dcl_types::interface::ComponentPosition;
@@ -317,9 +320,10 @@ impl NametagContent {
 
     /// What a system scene's avatar shows: the tag the scene put on it. A claimed NAME carries
     /// the verified badge and no suffix; one that isn't, the end of the avatar's id, as a scene
-    /// avatar's does. The colour is the given one, else the engine's for that name. The id is
-    /// read in lower case, as a player's address is for their own tag, so a checksummed address
-    /// gives the same hue and suffix. `None` for a blank name, which asks for no tag.
+    /// avatar's does. The colour is the given one, read as a scene's plate colour is
+    /// ([`plate::display`]), else the engine's for that name. The id is read in lower case, as a
+    /// player's address is for their own tag, so a checksummed address gives the same hue and
+    /// suffix. `None` for a blank name, which asks for no tag.
     fn from_system(tag: &AvatarShapeNametag, shape: &PbAvatarShape) -> Option<Self> {
         let name = tag.name.split('#').next().unwrap_or_default().trim();
         if name.is_empty() {
@@ -328,7 +332,11 @@ impl NametagContent {
         let name = capped(name, MAX_NAME_CHARS);
         let id = shape.id.to_lowercase();
         let color = match &tag.color {
-            Some(color) => Color::srgb(color.r, color.g, color.b),
+            Some(c) => plate::display(Color3 {
+                r: c.r,
+                g: c.g,
+                b: c.b,
+            }),
             None => name_color(&name, &id, tag.claimed),
         };
         Some(Self {
