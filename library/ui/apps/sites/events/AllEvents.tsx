@@ -251,7 +251,7 @@ function AllEvents({
               >
                 {list.map((card) => (
                   <li key={card.id}>
-                    <UpcomingCard {...card} coverPosition="start" />
+                    <UpcomingCard {...card} coverPosition="start" reminderSurface />
                   </li>
                 ))}
               </ul>
