@@ -4,13 +4,18 @@
 //! chains are found when it is built and kept on it as [`SpringChains`], so a rebuilt avatar
 //! starts with fresh ones and a removed avatar takes its own with it.
 
+use std::sync::Arc;
+
 use bevy::{
     ecs::system::ParamSet,
     platform::collections::{HashMap, HashSet},
     prelude::*,
     transform::helper::TransformHelper,
 };
-use collectibles::spring_bones::{SpringBoneModel, SpringBoneParams};
+use collectibles::{
+    spring_bones::{SpringBoneModel, SpringBoneParams},
+    wearables::WearableUrn,
+};
 use common::{
     sets::PostUpdateSets,
     structs::{AppConfig, PlayerTeleported, PrimaryCamera, PrimaryUser},
@@ -56,6 +61,8 @@ pub struct SpringChain {
     pub anchor: Entity,
     /// from the anchor outwards, each the child of the one before it
     pub joints: Vec<SpringJoint>,
+    /// the wearable the chain's bones belong to, shared by its chains
+    pub source: Arc<ChainSource>,
 }
 
 #[derive(Debug)]
@@ -64,6 +71,39 @@ pub struct SpringJoint {
     pub params: SpringBoneParams,
     /// the bone's local rotation as the wearable was authored, which it returns to
     pub rest_rotation: Quat,
+    /// the bone's place in its wearable's skin ([`ChainSource`])
+    pub skin_ix: usize,
+}
+
+/// The wearable a build's chains came from: its urn, and the joints of its skins (each one's name
+/// and its parent's place) that the chains' parameters were resolved along.
+#[derive(Debug, Default)]
+pub struct ChainSource {
+    pub wearable: Option<WearableUrn>,
+    skin: Vec<(String, Option<usize>)>,
+}
+
+impl ChainSource {
+    /// A wearable's skin as each joint's name and its parent's place in the list.
+    pub fn new(wearable: Option<WearableUrn>, skin: Vec<(String, Option<usize>)>) -> Self {
+        Self { wearable, skin }
+    }
+
+    /// The parameters `params` give the joint at `skin_ix`, resolved as a wearable's declared ones
+    /// are when it is built: the bone's own entry, else that of the nearest joint above it that
+    /// has one, else the default.
+    pub fn params(&self, skin_ix: usize, params: Option<&SpringBoneModel>) -> SpringBoneParams {
+        chains::resolve_along(
+            self.skin.len(),
+            |ix| {
+                self.skin
+                    .get(ix)
+                    .map(|(name, parent)| (name.as_str(), *parent))
+            },
+            skin_ix,
+            params,
+        )
+    }
 }
 
 /// The fixed steps of this frame, shared by every chain.
@@ -423,8 +463,10 @@ fn simulate_spring_bones(
 /// The chains of one wearable, from the joints of its skins as loaded, each joint once.
 /// `body_bone` gives the body's bone for a wearable joint that names one, and `rest_rotation` a
 /// joint's local rotation as authored. A chain off a bone the body lacks is left out, with the
-/// chains that branch from it.
+/// chains that branch from it. The chains carry `wearable` and the skin they were resolved along
+/// ([`ChainSource`]).
 pub fn wearable_chains(
+    wearable: Option<WearableUrn>,
     joints: &[Entity],
     nodes: &Query<(&Name, &ChildOf)>,
     body_bone: impl Fn(Entity) -> Option<Entity>,
@@ -453,10 +495,22 @@ pub fn wearable_chains(
         })
         .collect();
 
+    let planned = plan_chains(&skin, params);
+    let source = Arc::new(ChainSource {
+        wearable,
+        skin: if planned.is_empty() {
+            Vec::new()
+        } else {
+            skin.iter()
+                .map(|joint| (joint.name.to_owned(), joint.parent))
+                .collect()
+        },
+    });
+
     // the joints of the chains kept so far, which a later chain may branch from
     let mut kept = HashSet::new();
     let mut chains = Vec::new();
-    for chain in plan_chains(&skin, params) {
+    for chain in planned {
         let anchor = if skin[chain.anchor].avatar_bone {
             body_bone(joints[chain.anchor])
         } else {
@@ -483,8 +537,10 @@ pub fn wearable_chains(
                     entity: joints[ix],
                     params,
                     rest_rotation: rest_rotation(joints[ix]).unwrap_or(Quat::IDENTITY),
+                    skin_ix: ix,
                 })
                 .collect(),
+            source: source.clone(),
         });
     }
     chains
@@ -505,19 +561,86 @@ mod tests {
     #[derive(Resource, Default)]
     struct Planned(Vec<SpringChain>);
 
+    /// the wearable and the declared parameters `plan` builds with, when the test sets them
+    #[derive(Resource, Default)]
+    struct Declared(Option<WearableUrn>, Option<SpringBoneModel>);
+
     fn plan(
         skin: Res<Skin>,
+        declared: Option<Res<Declared>>,
         nodes: Query<(&Name, &ChildOf)>,
         transforms: Query<&Transform>,
         mut planned: ResMut<Planned>,
     ) {
+        let declared = declared.as_deref();
         planned.0 = wearable_chains(
+            declared.and_then(|declared| declared.0.clone()),
             &skin.joints,
             &nodes,
             |joint| (joint == skin.wearable_head).then_some(skin.body_head),
             |joint| transforms.get(joint).map(|t| t.rotation).ok(),
-            None,
+            declared.and_then(|declared| declared.1.as_ref()),
         );
+    }
+
+    #[test]
+    fn chains_carry_their_wearable_and_resolve_other_params_as_the_build_does() {
+        let mut world = World::new();
+        let body_head = world.spawn(Name::new("Avatar_Head")).id();
+        let armature = world.spawn(Name::new("Armature")).id();
+        let wearable_head = world
+            .spawn((Name::new("Avatar_Head"), ChildOf(armature)))
+            .id();
+        let hair_01 = world
+            .spawn((Name::new("Hair_01"), ChildOf(wearable_head)))
+            .id();
+        let hair_02 = world.spawn((Name::new("Hair_02"), ChildOf(hair_01))).id();
+        world.insert_resource(Skin {
+            joints: vec![wearable_head, hair_01, hair_02],
+            body_head,
+            wearable_head,
+        });
+        world.init_resource::<Planned>();
+        let urn = WearableUrn::new("urn:decentraland:off-chain:base-avatars:preview-hair").unwrap();
+        let stiff = |stiffness| SpringBoneParams {
+            stiffness,
+            ..default()
+        };
+        let model = |entries: &[(&str, f32)]| -> SpringBoneModel {
+            entries
+                .iter()
+                .map(|(name, stiffness)| (name.to_string(), stiff(*stiffness)))
+                .collect()
+        };
+        // a head entry for the first bone, the second bone's own
+        let other = model(&[("Avatar_Head", 2.0), ("Hair_02", 3.0)]);
+
+        world.insert_resource(Declared(
+            Some(urn.clone()),
+            Some(model(&[("Hair_01", 1.0)])),
+        ));
+        world.run_system_once(plan).unwrap();
+        let declared = std::mem::take(&mut world.resource_mut::<Planned>().0);
+        world.insert_resource(Declared(None, Some(other.clone())));
+        world.run_system_once(plan).unwrap();
+        let built_with_other = &world.resource::<Planned>().0;
+
+        assert_eq!(declared[0].source.wearable.as_ref(), Some(&urn));
+        assert_eq!(declared[0].joints[0].params, stiff(1.0));
+        // the declared chain's source gives what a build with the other params gives
+        let resolved: Vec<_> = declared[0]
+            .joints
+            .iter()
+            .map(|joint| declared[0].source.params(joint.skin_ix, Some(&other)))
+            .collect();
+        let built: Vec<_> = built_with_other[0]
+            .joints
+            .iter()
+            .map(|j| j.params)
+            .collect();
+        assert_eq!(resolved, built);
+        assert_eq!(resolved, [stiff(2.0), stiff(3.0)]);
+        assert_eq!(declared[0].source.params(0, None), chains::DEFAULT_PARAMS);
     }
 
     #[test]
@@ -672,12 +795,14 @@ mod tests {
                 entity,
                 params: chains::DEFAULT_PARAMS,
                 rest_rotation: Quat::IDENTITY,
+                skin_ix: 0,
             };
             world
                 .entity_mut(model)
                 .insert(SpringChains(vec![SpringChain {
                     anchor,
                     joints: vec![joint(first), joint(second)],
+                    source: default(),
                 }]));
             (model, [first, second])
         }
@@ -759,7 +884,9 @@ mod tests {
                         entity: fork,
                         params: chains::DEFAULT_PARAMS,
                         rest_rotation: Quat::IDENTITY,
+                        skin_ix: 0,
                     }],
+                    source: default(),
                 });
 
             swing_avatar(&mut app, &avatar, from);
