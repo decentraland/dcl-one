@@ -265,10 +265,16 @@ impl Statistics {
     /// is no longer listed. Movement inside a parcel changes nothing here; the next snapshot
     /// carries the position. A pass with nothing to report records nothing, so a steady crowd
     /// never fills the change backlog.
-    pub fn members(&mut self, taken_at_ms: i64, mut current: Vec<Member>) {
-        // Sorted by wallet, one record each: what `Update::valid` requires of a snapshot.
-        current.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
-        current.dedup_by(|a, b| a.wallet == b.wallet);
+    ///
+    /// `current` must come from `sorted_members`: sorted by wallet, one record each, which is
+    /// what `Update::valid` requires of a snapshot. Returns whether a change was recorded.
+    pub fn members(&mut self, taken_at_ms: i64, current: Vec<Member>) -> bool {
+        debug_assert!(
+            current
+                .windows(2)
+                .all(|pair| pair[0].wallet < pair[1].wallet),
+            "members must be sorted by wallet without duplicates"
+        );
         self.member_pass = self.member_pass.wrapping_add(1);
         let pass = self.member_pass;
         let mut upserts = Vec::new();
@@ -312,13 +318,14 @@ impl Statistics {
         self.members = current;
         self.members_taken_at_ms = taken_at_ms;
         if upserts.is_empty() && removes.is_empty() {
-            return;
+            return false;
         }
         self.changed(Change::Members {
             taken_at_ms,
             upserts,
             removes,
         });
+        true
     }
     pub fn topology(&mut self, bytes: Vec<u8>) {
         if self.islands != bytes {
@@ -332,6 +339,13 @@ impl Statistics {
             self.changed(Change::Discovery(bytes));
         }
     }
+}
+/// Orders one pass's members by wallet and keeps one record per wallet. Done by the caller
+/// before it takes the statistics lock.
+pub fn sorted_members(mut members: Vec<Member>) -> Vec<Member> {
+    members.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
+    members.dedup_by(|a, b| a.wallet == b.wallet);
+    members
 }
 fn change_bytes(change: &Change) -> usize {
     match change {
@@ -1080,10 +1094,10 @@ mod tests {
         let mut stats = Statistics::default();
         stats.members(
             1,
-            vec![
+            sorted_members(vec![
                 member(1, Some("r"), Some((0, 0)), 1.0, 1),
                 member(1, Some("r"), Some((0, 0)), 2.0, 1),
-            ],
+            ]),
         );
         assert_eq!(members_change(&mut stats), Some((vec![wallet(1)], vec![])));
         assert_eq!(stats.snapshot().members.len(), 1);
@@ -1226,6 +1240,31 @@ mod tests {
         assert_eq!(state.members.len(), 2);
         assert_eq!(state.members[0].position, [2.0, 0.0, 0.0]);
         assert_eq!(state.taken_at_ms, 2);
+    }
+    #[test]
+    fn only_a_pass_that_records_a_change_reports_one() {
+        let mut stats = Statistics::default();
+        let one = || vec![member(1, Some("r"), Some((0, 0)), 1.0, 1)];
+        assert!(stats.members(1, one()), "a join is a change");
+        assert!(!stats.members(2, one()), "a steady pass records nothing");
+        assert!(
+            !stats.members(3, vec![member(1, Some("r"), Some((0, 0)), 9.0, 3)]),
+            "movement inside a parcel records nothing"
+        );
+        assert!(stats.members(4, vec![]), "a leave is a change");
+        assert!(!stats.members(5, vec![]));
+    }
+    #[test]
+    fn sorted_members_orders_by_wallet_and_keeps_one_record_each() {
+        let sorted = sorted_members(vec![
+            member(3, None, None, 0.0, 1),
+            member(1, None, None, 0.0, 1),
+            member(3, None, None, 0.0, 1),
+        ]);
+        assert_eq!(
+            sorted.iter().map(|m| m.wallet.clone()).collect::<Vec<_>>(),
+            [wallet(1), wallet(3)]
+        );
     }
     #[test]
     fn members_metrics_report_the_count_and_the_forced_recovery() {
