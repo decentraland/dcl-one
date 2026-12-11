@@ -5981,6 +5981,10 @@
           "kind": "regular"
         },
         {
+          "name": "enginePreload.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "engineViewport.test.tsx",
           "kind": "regular"
         },
@@ -13250,7 +13254,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/engine.js",
-      "sha256": "1bbc66135c61f9b904ee72a5ae1e96b1cf3b78ec3955f61bbc030902147467ed"
+      "sha256": "27ff6b373bac366c7d8ae068e7a056e4927f049cbd791d58cd97c9662fb7ce01"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/perf_stream.js",
@@ -13845,6 +13849,10 @@
       "sha256": "013ab5d55e80b2a5c9d066af7ed54b45c385bf093333a0e3ed21c509e40acb83"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
+      "sha256": "e990e04ce7256676b22f610adad858a35864c488d3e63269de45301a7312d637"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
       "sha256": "13ce201153bfba1939a09dbc21b1bee3181d3c5832fa02d082b31d985ada3fc5"
     },
@@ -14067,6 +14075,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/editorHostSigning.test.tsx",
     "rendering/bevy-explorer/source/react-web/src/test/editorScene.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/engineExited.test.ts",
+    "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
     "rendering/bevy-explorer/source/react-web/src/test/hudMainThreadCost.test.ts",
@@ -14998,7 +15007,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "d5fb7076d64427b915be85e6098ffb5ef8868043808d67efdd0e8c90b58a26bc"
+      "sha256": "8a6ad4bf4973cf4e4d6c1ab86324a2cd09618c7da9fdd17112e3ba56f0d68207"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -17078,7 +17087,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineHost.tsx",
-      "sha256": "914bb64a44abcd31dd5ba2f1ebe06704d5b69c9e966f4ec1e1c9b79c7d329b21"
+      "sha256": "7b90a407462d425f603c2a6b28ba90729d624cb594dcb622d6a285618411aae7"
     },
     {
       "path": "library/ui/apps/hud/features/engine/EngineViewport.module.css",
@@ -18335,6 +18344,10 @@
     {
       "path": "library/ui/apps/hud/test/editableTarget.test.ts",
       "sha256": "f62a29884b9830158ce26508a9416d6820d710ac1f3745a8dc2f65e9852bd0d1"
+    },
+    {
+      "path": "library/ui/apps/hud/test/enginePreload.test.ts",
+      "sha256": "08d8862993e261bb921da6be40e80a1a8eda58a53440d925f8d4bb4b9229388f"
     },
     {
       "path": "library/ui/apps/hud/test/engineViewport.test.tsx",
@@ -55324,6 +55337,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/enginePreload.test.ts",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/enginePreload.test.ts",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/enginePreload.test.ts",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "kind": "test:dynamic"
+    },
+    {
       "from": "library/ui/apps/hud/test/engineViewport.test.tsx",
       "to": "library/ui/apps/hud/features/engine/EngineViewport.tsx",
       "kind": "native:runtime"
@@ -88509,6 +88537,11 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/enginePreload.test.ts",
+      "to": "library/ui/apps/hud/features/engine/EngineHost.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
       "to": "library/explorer-core/engine/mockBridge.ts",
       "kind": "test:runtime"
@@ -91386,6 +91419,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/editableTarget.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/enginePreload.test.ts",
       "kind": "type"
     },
     {
