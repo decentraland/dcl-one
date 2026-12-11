@@ -52,8 +52,12 @@ realm string its session stated and the parcel of its last accepted position.
 **Which realm is which.** Both sides use one canonical form: the realm string
 lower-cased, with a trailing `.dcl.eth` removed (a World `swissverse.dcl.eth` and
 `swissverse` are the same realm). Pulse applies it to the realm a session states, and
-the World lookup applies it to the World's name, so a World whose `/about`
-`realmName` differs from its name is matched on the form it states. A session that
+the World lookup applies it to the realm name the World states in its `/about`: the
+override when one is set (used as stated), otherwise the World's name. Members of a
+World with an override therefore match it, because clients state that string. An
+override that equals Genesis is read as Genesis. An override that equals another
+World's stated realm name makes both ambiguous: their members count in the node
+total and on no World, and the collision is logged. A session that
 states no realm is read as Genesis: clients state none exactly when `/about`
 carries no realm name, which is a node on the default Genesis realm. Genesis is
 this node's `REALM_NAME`, defaulting to `main` as the gatekeeper does. Place counts
@@ -71,8 +75,9 @@ framing, revisions, recovery and writer fencing stay.
 
 - Its snapshot gains a table of members (wallet, realm, position, parcel and time of
   the last update) and the time Pulse took it.
-- Each one-second pass, a new pass that runs whether or not clustering is on, publishes at most one coalesced members change: joins, leaves,
-  realm changes and parcel changes. Movement inside a parcel is not a change.
+- Each one-second pass, a new pass that runs whether or not clustering is on,
+  publishes at most one coalesced members change: joins, leaves, realm changes and
+  parcel changes. Movement inside a parcel is not a change.
 - The checkpoint every five seconds carries every member with its current position
   and closes any gap. A position read from a member can therefore be up to five
   seconds old.
@@ -121,10 +126,10 @@ row says so; those are the only places a zero or an empty list stands for unknow
 |---|---|
 | Places `connected_addresses` and `user_count` | `connected_addresses: null`, `user_count: null` where the shape allows it |
 | Events `connected_addresses` | `[]`, as today (the shape is always an array); `user_count` 0 |
-| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (pinned shapes, no `null`) | status 200 with the shape's empty form, as they answer before the first snapshot today. This is the exception: the pinned shapes cannot carry unknown, and a status-code change on them would break pinned clients. `/core-status` reports `healthy` false |
+| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (pinned shapes, no `null`) | status 200 with the shape's empty form, as they answer before the first snapshot today. This is the exception: the pinned shapes cannot carry unknown, and a status-code change on them would break pinned clients. `/core-status` `healthy` follows the same 90 s rule as `/about` |
 | `/about`, `/realms`, `/main/about`, `bff.userCount` | `usersCount` 0 (a required integer, the other exception). `comms.healthy` keeps the 90 s rule, now measured on the view's last update instead of the discovery beacon. `acceptingUsers` is false while the view is `Unavailable`, so a realm never advertises capacity it cannot count |
 | `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (the shape has no health field; the exception) |
-| Social online status | the last known state stands through `Stale` and `Unavailable`: nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. When the view recovers, ordinary transitions follow |
+| Social online status | the last known state stands through `Stale` and `Unavailable`: nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. When the view recovers, ordinary transitions follow. After a producer replacement (a Pulse restart) the new snapshot is near-empty but `Fresh`, so social holds its transitions for a 30 s grace window, which lets reconnecting clients appear before anyone is flipped to offline |
 | Presence archive sampler | skips the sample, so history has a gap, never a zero row |
 | HUD and Sites | show no number for `null`; they do not take `max` of two sources |
 
@@ -132,8 +137,8 @@ row says so; those are the only places a zero or an empty list stands for unknow
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
 byte. What changes is what the numbers mean: the legacy statistics routes list
 native Pulse members instead of heartbeat peers, with lower-cased ids (the 2026-11-10 ADR keeps exact peer identifiers) and in no
-guaranteed order (it keeps insertion order), with positions up to five seconds old, and a place's count is the number of distinct wallets on its
-parcels now.
+guaranteed order (it keeps insertion order), with positions up to five seconds old,
+and a place's count is the number of distinct wallets on its parcels now.
 
 **Readers that are not online status.** These keep their sources and are not
 exceptions to the rule, because none of them answers who is online:
@@ -197,7 +202,7 @@ throughout.
   frame, sees a revision gap and waits for the next checkpoint, and it ignores an
   unknown snapshot field. The new fields therefore carry `serde(default)`, so new
   readers still accept an old Pulse's snapshots. Pulse and `serve` ship as one
-  binary and image, so a configuration switch, off by default, holds Pulse back from
+  binary and image, so the setting `PULSE_PUBLISH_MEMBERS`, off by default, holds Pulse back from
   publishing members until every `serve` replica runs a reader that decodes them;
   surfaces read members only after Pulse publishes them.
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
