@@ -1,19 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  TbArrowBigDown,
-  TbArrowBigUp,
-  TbArrowsShuffle,
-  TbCircleDashed,
-  TbEraser,
-  TbPalette,
-  TbPhoto,
-  TbPlus,
-  TbRuler,
-  TbStack2,
-  TbTree,
-  TbTrendingUp,
-  TbWaveSine,
-} from 'react-icons/tb';
+import { TbArrowsShuffle, TbEraser, TbPalette, TbPhoto, TbPlus, TbTree } from 'react-icons/tb';
 
 import { Button } from '../../Button';
 import type { Preset } from '../../../lib/tools/terrain/generate';
@@ -38,6 +24,7 @@ import valleyArt from './presets/valley.jpg';
 import islandArt from './presets/island.jpg';
 
 import { SculptProfile, usePreview } from './preview';
+import { SCULPT_ICONS } from './sculptIcons';
 
 import styles from './Overlay.module.css';
 
@@ -122,28 +109,33 @@ const KIND_TILES: { kind: SculptKind; label: string; icon: React.ReactNode; titl
   {
     kind: 'raise',
     label: 'Raise',
-    icon: <TbArrowBigUp />,
+    icon: SCULPT_ICONS.raise,
     title: 'Pushes ground up. Shift lowers',
   },
-  { kind: 'lower', label: 'Lower', icon: <TbArrowBigDown />, title: 'Digs it down. Shift raises' },
+  { kind: 'lower', label: 'Lower', icon: SCULPT_ICONS.lower, title: 'Digs it down. Shift raises' },
   {
     kind: 'smooth',
     label: 'Smooth',
-    icon: <TbWaveSine />,
+    icon: SCULPT_ICONS.smooth,
     title: 'Evens out bumps. Ctrl smooths with any brush',
   },
   {
     kind: 'flatten',
     label: 'Flatten',
-    icon: <TbRuler />,
+    icon: SCULPT_ICONS.flatten,
     title: 'Levels to one height. Alt+click picks it',
   },
-  { kind: 'ramp', label: 'Ramp', icon: <TbTrendingUp />, title: 'Click a start, then an end' },
-  { kind: 'stamp', label: 'Stamp', icon: <TbStack2 />, title: 'Presses a shape into the ground' },
+  { kind: 'ramp', label: 'Ramp', icon: SCULPT_ICONS.ramp, title: 'Click a start, then an end' },
+  {
+    kind: 'stamp',
+    label: 'Stamp',
+    icon: SCULPT_ICONS.stamp,
+    title: 'Presses a shape into the ground',
+  },
   {
     kind: 'holes',
     label: 'Hole',
-    icon: <TbCircleDashed />,
+    icon: SCULPT_ICONS.holes,
     title: 'Cuts through the ground. Shift fills',
   },
 ];
