@@ -413,7 +413,21 @@ fn the_derived_table_matches_the_confirmed_rule() {
                 } else {
                     assert_eq!(got.allowed, vec![Mana], "{case}");
                     assert_eq!(got.default, Some(Mana), "{case}");
-                    assert_eq!(got.guidance.is_some(), !session.has_wallet(), "{case}");
+                    // a wallet is asked for where the session can't pay the MANA, written out: never
+                    // from a web3 wallet, always signed out, and from a web2 account off Polygon (every
+                    // Polygon line here goes through the relay; a Polygon legacy order, which doesn't,
+                    // asks a web2 account too, in its own test below)
+                    let mana_chain = line
+                        .venue(Mana)
+                        .map_or(line.asset().chain_id, |venue| venue.chain_id);
+                    let asks = match (session, mana_chain) {
+                        (Session::Web3 { .. }, _) => false,
+                        (Session::Web2 { .. }, ChainId::POLYGON) => false,
+                        (Session::Web2 { .. }, ChainId::ETHEREUM) => true,
+                        (Session::SignedOut, _) => true,
+                        (_, chain) => panic!("{case}: no expectation for chain {chain}"),
+                    };
+                    assert_eq!(got.guidance.is_some(), asks, "{case}");
                     assert!(!got.reasons.contains(&Reason::CreditsFirst), "{case}");
                     assert!(guard_method(&line, Credits).is_err(), "{case}");
                 }
@@ -947,6 +961,54 @@ fn a_negative_broker_debit_is_refused() {
             debit: UsdCents::new(-100)
         })
     );
+}
+
+/// A wearable resale on the Polygon marketplace's legacy order book: the buyer's own wallet sends its
+/// `executeOrder`, so the relay doesn't take it.
+fn polygon_legacy_order_facts(b: &Book, session: Session) -> Facts {
+    Facts {
+        session,
+        offer: Offer::LegacyOrder {
+            venue: b.legacy,
+            nft: b.collection,
+            token_id: n(TOKEN),
+            price: ManaWei::from_mana(20),
+        },
+        contract: Lookup::Found(ContractRole::Collection),
+        item: Lookup::Found(item_record(b, ChainId::POLYGON, ItemKind::Wearable)),
+        token: Lookup::Found(token_record(ChainId::POLYGON, b.collection, b.reseller)),
+    }
+}
+
+#[test]
+fn a_web2_account_is_asked_for_a_wallet_and_gas_on_a_polygon_legacy_order_but_not_on_a_trade() {
+    let b = book();
+    // the same resale through the relayed `accept`: a web2 account pays its MANA with no wallet
+    let trade = derive(wearable_resale_facts(
+        &b,
+        web2(&b),
+        b.reseller,
+        ItemKind::Wearable,
+    ));
+    assert_eq!(eligibility(&trade).allowed, vec![Mana]);
+    assert_eq!(eligibility(&trade).guidance, None);
+    // a legacy order is the buyer's own transaction: a wallet, and its gas on Polygon too
+    let legacy = derive(polygon_legacy_order_facts(&b, web2(&b)));
+    assert_eq!(eligibility(&legacy).allowed, vec![Mana]);
+    assert_eq!(
+        eligibility(&legacy).guidance,
+        Some(WalletGuidance {
+            chain_id: ChainId::POLYGON,
+            native_gas_required: true,
+            account: Some(b.buyer)
+        })
+    );
+    // a web3 wallet sends it itself: no guidance
+    let web3 = derive(polygon_legacy_order_facts(
+        &b,
+        Session::Web3 { wallet: b.buyer },
+    ));
+    assert_eq!(eligibility(&web3).guidance, None);
 }
 
 fn buy_resale_call(b: &Book) -> ExternalCall {
