@@ -76,6 +76,10 @@ pictures. About one review a day is requested, 28 at most.
 ## Consequences
 
 - A rule change is one pull request that reaches the editor and the review together.
+- Tools outside this repository that take the rules from the npm package, such as the
+  standalone creators site and the Blender toolkit's rule sync, receive no rule change after the
+  package's last published version. Each reads `manifest.json` from this repository or is
+  retired.
 - The tree gains a Node workload with an image of its own.
 - A review waits up to a minute for the job's next claim.
 - The Explorer's avatar crates gain a consumer: a change that breaks the render entry is caught
