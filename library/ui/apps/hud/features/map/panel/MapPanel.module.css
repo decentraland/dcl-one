@@ -541,8 +541,11 @@
 }
 .navigation {
   left: 0;
-  font-weight: var(--fw-bold);
+  font-weight: var(--fw-semibold);
   text-transform: uppercase;
+}
+.startNavigation {
+  font-size: var(--type-15);
 }
 .jumpIn,
 .remindLarge {
@@ -632,8 +635,8 @@
   display: flex;
   justify-content: center;
   height: 40px;
-  border-top: 1.5px solid var(--map-rule);
-  border-bottom: 1.5px solid var(--map-rule);
+  border-top: 1px solid var(--dcl-transparencies-black-10);
+  border-bottom: 1px solid var(--dcl-transparencies-black-10);
 }
 .tab {
   position: relative;
@@ -670,6 +673,9 @@
   gap: 30px;
   padding: 26px 20px 50px;
 }
+.overview .label {
+  font-size: var(--type-16);
+}
 .additional {
   display: grid;
   grid-template-columns: 150px 1fr;
@@ -705,7 +711,7 @@
 .tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
   min-height: 36px;
   margin: 0;
   padding: 0;
@@ -853,7 +859,7 @@
 }
 .eventButtons {
   display: flex;
-  gap: 6px;
+  gap: 10px;
   margin-top: 4px;
   pointer-events: auto;
 }

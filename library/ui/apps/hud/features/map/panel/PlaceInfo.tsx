@@ -301,7 +301,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
                 exit navigation
               </Button>
             ) : (
-              <Button appearance="hud" size="bare" radius="md" variant="navigate" className={`${styles.primaryButton} ${styles.navigation}`} onClick={onStartNavigation}>
+              <Button appearance="hud" size="bare" radius="md" variant="navigate" className={`${styles.primaryButton} ${styles.navigation} ${styles.startNavigation}`} onClick={onStartNavigation}>
                 <MaskIcon src={PANEL_ART.navigation} size={19} />
                 start navigation
               </Button>
