@@ -171,6 +171,7 @@ function Panel({
   action = false,
   chevron = false,
   empty,
+  notice,
   footer,
   children
 }: {
@@ -179,6 +180,8 @@ function Panel({
   action?: boolean
   chevron?: boolean
   empty: ReactNode
+  /** Above the rows: a read that failed while others answered. */
+  notice?: ReactNode
   footer: ReactNode
   children: ReactNode
 }) {
@@ -200,6 +203,7 @@ function Panel({
               {action || chevron ? <span /> : null}
             </div>
           ) : null}
+          {notice}
           <ul className={styles.rows}>{children}</ul>
           {footer}
         </>
@@ -219,10 +223,10 @@ function follow(href: string, onNavigate?: (href: string) => void) {
 }
 
 /** A panel's read failed and nothing is shown yet: say so, with a retry, where the empty state would be. */
-function ActivityFailed({ onRetry }: { onRetry(): void }) {
+function ActivityFailed({ onRetry, message = t('history.loadError') }: { onRetry(): void; message?: string }) {
   return (
     <p className={styles.failed} role="alert" data-testid="activity-error">
-      {t('history.loadError')}{' '}
+      {message}{' '}
       <button type="button" className={styles.retry} onClick={onRetry}>
         {t('loadMore.retry')}
       </button>
@@ -285,6 +289,13 @@ export function ShopActivityListings({
           <ActivityFailed onRetry={failed.onRetry} />
         ) : loaded && total === 0 ? (
           <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noListings')} />
+        ) : null
+      }
+      // One read failed and another answered: its rows show, and the notice says some may be missing (the failed one
+      // may hold the cheapest copy).
+      notice={
+        failed && rows.length > 0 ? (
+          <ActivityFailed onRetry={failed.onRetry} message={pdpText('activity.someListingsMissing')} />
         ) : null
       }
       footer={

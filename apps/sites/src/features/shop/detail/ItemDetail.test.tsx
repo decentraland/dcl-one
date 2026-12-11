@@ -173,9 +173,11 @@ describe("the item route (a collection item, sold by its creator)", () => {
     let ordersUp = false;
     const answers = catalogFixtures.defaultAnswers();
     const unified = answers["/v3/catalog/unified"]!;
+    let resaleReads = 0;
     const overrides: CatalogAnswers = {
       // No resale, and the classic order book down until the retry.
       "/v3/catalog/unified": async (url: URL) => {
+        if (url.searchParams.get("first") === "100") resaleReads++;
         const answer = (await unified(url)) as { data: Array<{ tokenId?: unknown }>; total: number };
         const data = answer.data.filter((row) => !row.tokenId);
         return { ...answer, data, total: data.length };
@@ -189,10 +191,14 @@ describe("the item route (a collection item, sold by its creator)", () => {
     const activity = await screen.findByTestId("item-activity");
     expect((await within(activity).findByRole("alert")).textContent).toContain("This page could not be loaded.");
     expect(activity.textContent).not.toContain("No copies are on sale right now.");
+    const readsBefore = resaleReads;
     ordersUp = true;
     fireEvent.click(within(activity).getByRole("button", { name: "Try again" }));
     expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
     expect(within(activity).queryByRole("alert")).toBeNull();
+    // Only the failed read is read again: the resales, which the buy panel reads too, keep their answer.
+    expect(readsBefore).toBeGreaterThan(0);
+    expect(resaleReads).toBe(readsBefore);
   });
 
   it("lists the item's resales as MANA-only offers, never with their feed credit figure", async () => {
@@ -923,6 +929,37 @@ describe("the token route (one existing copy)", () => {
   /** A card's item for token 42 at the collection's address, as the navigation hands it over. */
   const tokenCard = (network: string, chainId: number, itemId: string) => ({
     item: { id: `card-${network}-42`, name: "Card Boots", creator: CREATOR, contractAddress: COLLECTION, itemId, tokenId: "42", category: "wearable", rarity: "common", network, chainId, thumbnail: "", priceCredits: 0, gender: null, isSmart: false },
+  });
+
+  it("an Ethereum token whose item can't be named: Listings answers once the token has, instead of loading forever", async () => {
+    onTestFinished(marketplaceOn());
+    const { client } = itemlessEthereumToken();
+    tokenPage({ tokenId: "42", session: "web3", client, state: tokenCard("ETHEREUM", 1, ITEM_ID) });
+    const activity = await screen.findByTestId("item-activity");
+    expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
+  });
+
+  it("a token whose read failed: Listings says so, with a retry that reads the token again", async () => {
+    onTestFinished(marketplaceOn());
+    let up = false;
+    const row = tokenNft();
+    const nft = { ...row.nft, id: `${COLLECTION}-42`, tokenId: "42", issuedId: "42", itemId: null, network: "ETHEREUM", chainId: 1 };
+    const client = catalogClient("ok", {
+      "/v1/nfts": (url: URL) => {
+        if (url.searchParams.get("tokenId") === "42" && !url.searchParams.get("owner")) {
+          if (!up) throw new Error("index down");
+          return { data: [{ ...row, nft, order: null }], total: 1 };
+        }
+        return { data: [], total: 0 };
+      },
+    });
+    tokenPage({ tokenId: "42", session: "web3", client, state: tokenCard("ETHEREUM", 1, ITEM_ID) });
+    const activity = await screen.findByTestId("item-activity");
+    const alert = await within(activity).findByRole("alert");
+    expect(alert.textContent).toContain("This page could not be loaded.");
+    up = true;
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
   });
 
   it("an Ethereum token with no catalogue item and a Polygon card for the same token ID: the related read waits", async () => {

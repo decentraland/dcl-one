@@ -45,6 +45,7 @@ const LOCAL: Readonly<Record<string, string>> = {
   "activity.price": "Price",
   "activity.expires": "Expires",
   "activity.expired": "Expired",
+  "activity.someListingsMissing": "Some listings could not be loaded.",
   "activity.issue": "# {issued}",
   "activity.buy": "Buy",
   "activity.viewYours": "Your listing, # {issued}",

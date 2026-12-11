@@ -106,6 +106,15 @@ describe('ShopActivityListings', () => {
     expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
   })
 
+  it('should keep the rows that answered and say some may be missing when another read failed', () => {
+    const onRetry = vi.fn()
+    listings({ failed: { onRetry } })
+    expect(screen.getByTestId('activity-listing')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Some listings could not be loaded.')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
   it('should say a failed read failed, with a retry, instead of saying no copies are on sale', () => {
     const onRetry = vi.fn()
     listings({ rows: [], total: 0, loaded: false, failed: { onRetry } })

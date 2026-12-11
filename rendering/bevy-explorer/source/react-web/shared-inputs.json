@@ -14792,7 +14792,7 @@
     },
     {
       "path": "library/shop/detail/lib/copy.ts",
-      "sha256": "556e704f2ca98b952ae45b721526bdda104d3c48e911b0b8d99b43f6aa005b20"
+      "sha256": "ae53857e5622446484c8dd38d03a86b8f1d00898d063ac95f8d270d0f510167c"
     },
     {
       "path": "library/shop/discovery/freshnessState.ts",
@@ -19108,7 +19108,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopItemActivity.tsx",
-      "sha256": "bf14dc30e3b6d4b34f7b4458da9662b5144a33a56833b5bfc582b19c4b2ab595"
+      "sha256": "dad9a44dbbf5c87b3fa3ae4905933720a2cd2279fb00a65d58932bd86333e784"
     },
     {
       "path": "library/ui/apps/shop/ShopLandAerial.module.css",
