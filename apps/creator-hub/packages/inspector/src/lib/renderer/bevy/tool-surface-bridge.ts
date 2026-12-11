@@ -444,6 +444,13 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     if (!pressed.has(CAMERA_BUTTON)) setCameraHeld(false);
     for (const button of [...pressed]) onUp({ button } as unknown as Event);
   };
+  // A click from the panels into the viewport moves the focus into the engine's frame, which
+  // blurs the host window too: only a focus that left the app cancels the press.
+  const onHostBlur = () => {
+    const doc = options.hostWindow?.document;
+    if (doc?.activeElement?.tagName === 'IFRAME' || doc?.hasFocus?.()) return;
+    onCancel();
+  };
   const onLeave = () => {
     setCameraHeld(false);
     waitingDown = null;
@@ -473,7 +480,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
   };
   listenEngine(true);
   options.hostWindow?.addEventListener('pointerup', onUp, true);
-  options.hostWindow?.addEventListener('blur', onCancel);
+  options.hostWindow?.addEventListener('blur', onHostBlur);
   options.iframe?.addEventListener('pointerleave', onLeave);
 
   return {
@@ -608,7 +615,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       if (liveInstances === 'yes') for (const id of [...instancesSent.keys()]) sendInstances(id);
       options.iframe?.removeEventListener('pointerleave', onLeave);
       options.hostWindow?.removeEventListener('pointerup', onUp, true);
-      options.hostWindow?.removeEventListener('blur', onCancel);
+      options.hostWindow?.removeEventListener('blur', onHostBlur);
       listenEngine(false);
       channel.onmessage = null;
       channel.close();

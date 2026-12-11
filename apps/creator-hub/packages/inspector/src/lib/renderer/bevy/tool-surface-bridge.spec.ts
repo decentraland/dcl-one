@@ -293,6 +293,13 @@ describe('createBevyToolSurface', () => {
       expect(released).toHaveBeenCalledTimes(1);
     });
 
+    it('should keep the press when the focus moves into the engine frame', () => {
+      Object.assign(hostWin, { document: { activeElement: { tagName: 'IFRAME' } } });
+      hostWin.dispatchEvent(new Event('blur'));
+      expect(held()).toEqual([true]);
+      expect(released).not.toHaveBeenCalled();
+    });
+
     it('should give the cursor back after a quick right click', () => {
       press(engineWin, 'pointerup', 2);
       press(engineWin, 'pointerdown', 2);
