@@ -391,6 +391,12 @@ describe('WearableCard', () => {
       rerender(<WearableCard name="Hat" selectedRing />)
       expect(container.querySelector('[class*="selectedRing"]')).toBeNull()
     })
+
+    it('should replace the equipped ring of a selected equipped card', () => {
+      const { container } = render(<WearableCard name="Hat" equipped selected selectedRing />)
+      expect(container.querySelector('[class*="selectedRing"]')).not.toBeNull()
+      expect(card('Hat').className).not.toMatch(/equipped/)
+    })
   })
 
   describe('when the pointer enters and leaves', () => {

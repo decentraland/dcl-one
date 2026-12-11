@@ -854,10 +854,10 @@
 .outfitDelete:hover {
   background: var(--fill-faint);
 }
-/* The delete button shows only on a hovered or keyboard-focused outfit, as EQUIP does. */
+/* The delete button shows only on a hovered or keyboard-focused outfit. It keeps taking presses while unseen: the
+   pointer over it hovers the outfit, which shows it, and a test runner can press it without a hover first. */
 .outfitFull:not(:hover):not(:has(:focus-visible)) .outfitDelete {
   opacity: 0;
-  pointer-events: none;
 }
 .outfitEquipBtn {
   position: absolute;

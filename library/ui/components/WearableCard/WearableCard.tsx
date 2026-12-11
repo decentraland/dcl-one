@@ -132,7 +132,8 @@ export function WearableCard({
           ? text.unequip
           : null
         : text.equip
-  const ringed = pick ? selected : equipped
+  // An equipped card that the selected ring marks shows that ring alone: the design draws no state with both.
+  const ringed = pick ? selected : equipped && !(selectedRing && selected)
   const hostArt = {
     '--wearable-card-tile': url(art?.tile),
     '--wearable-card-flap': url(art?.flap),

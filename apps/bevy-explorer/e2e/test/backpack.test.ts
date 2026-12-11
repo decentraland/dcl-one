@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { type Card, searchPages } from '../specs/backpack.ts'
+import type { Explorer } from '../driver/explorer.ts'
+import { type Card, emoteCards, searchPages } from '../specs/backpack.ts'
 
 const page = (...names: string[]): Card[] => names.map((name) => ({ name, selector: { name, role: 'button' } }))
 
@@ -44,5 +45,21 @@ describe('searchPages', () => {
     })
     assert.equal(result, undefined)
     assert.equal(scans, 1)
+  })
+})
+
+describe('emoteCards', () => {
+  const hud = (...names: string[]): Explorer =>
+    ({ hud: { list: async () => names.map((name) => ({ name, role: 'button' })) } }) as unknown as Explorer
+  const slots = ['1 Wave', '2 Clap', '3 Dance', '4 Kiss', '5 Shrug', '6 Money', '7 Fist Pump', '8 Raise Hand', '9 Hands Air', '0 Head Explode']
+
+  test('reads the cards after the slot chip', async () => {
+    const cards = await emoteCards(hud('Close', ...slots, '1 Emote 1', 'Wave', 'Clap', 'Next page'))
+    assert.deepEqual(cards.map((card) => card.name), ['Wave', 'Clap'])
+  })
+
+  test('skips the search term and its clear button after the slot chip', async () => {
+    const cards = await emoteCards(hud('Close', ...slots, '1 Emote 1', 'fist', 'Clear search', 'Fist Pump'))
+    assert.deepEqual(cards.map((card) => card.name), ['Fist Pump'])
   })
 })
