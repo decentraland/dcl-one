@@ -39,7 +39,7 @@ describe('Slot', () => {
 
     it('draws the tile it is given behind the picture', () => {
       const { container } = render(<Slot label="Hat" icon={glyph} thumbnail="hat.png" tile="tile.webp" />)
-      expect((container.querySelector('[data-rarity]') as HTMLElement).style.backgroundImage).toContain('tile.webp')
+      expect((container.querySelector('[data-rarity]') as HTMLElement).style.getPropertyValue('--slot-tile')).toContain('tile.webp')
     })
   })
 

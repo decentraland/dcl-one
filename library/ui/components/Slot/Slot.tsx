@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState, type CSSProperties, type ReactNode } from 'react'
 import rarityStyles from '../WearableCard/rarity.module.css'
 import type { WearableCardRarity } from '../WearableCard/WearableCard'
 import styles from './Slot.module.css'
@@ -119,7 +119,7 @@ export function Slot({
         <span
           className={[styles.preview, filled && rarityStyles.tone].filter(Boolean).join(' ')}
           data-rarity={filled ? rarity : undefined}
-          style={filled && tile != null ? { backgroundImage: `url("${tile}")` } : undefined}
+          style={filled && tile != null ? ({ '--slot-tile': `url("${tile}")` } as CSSProperties) : undefined}
           aria-hidden="true"
         >
           {filled && thumbnail !== '' && failed !== thumbnail && (
