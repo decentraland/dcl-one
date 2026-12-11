@@ -1,0 +1,156 @@
+mod utils;
+
+use std::{path::Path, time::Duration};
+
+use dcl_component::proto_components::sdk::development::{
+    UpdateModelType, ws_scene_message::Message as PreviewMessage,
+};
+
+use crate::utils::*;
+
+#[cfg(not(unix))]
+compile_error!("This test uses unix specific tools");
+
+/// Debounce time of the of sdk-commands.
+///
+/// # Note
+/// Keep in sync with the time in the sdk-commands
+const DEBOUNCE_DURATION: u64 = 800;
+
+enum FileModifications {
+    Create(&'static str),
+    Update(&'static str),
+    Remove(&'static str),
+}
+
+/// Adding a txt file should send UpdateScene
+#[tokio::test]
+async fn adding_new_txt_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        matches!(first_message, PreviewMessage::UpdateScene(_))
+    }
+
+    tokio::select! {
+        _ = runner(&[FileModifications::Create("assets/a.txt")], matcher) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Adding a png file should send UpdateScene
+#[tokio::test]
+async fn adding_new_png_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        matches!(first_message, PreviewMessage::UpdateScene(_))
+    }
+
+    tokio::select! {
+        _ = runner(&[FileModifications::Create("assets/a.png")], matcher) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Adding a glb file should send UpdateModel
+#[tokio::test]
+async fn adding_new_glb_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+        let PreviewMessage::UpdateModel(update_model) = first_message else {
+            log::error!("First message was not a `UpdateModel`.");
+            return false;
+        };
+
+        update_model.r#type() == UpdateModelType::UmtChange && update_model.src == "assets/a.glb"
+    }
+
+    tokio::select! {
+        _ = runner(&[FileModifications::Create("assets/a.glb")], matcher) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+async fn runner<F>(file_modifications: &[FileModifications], mut matcher: F)
+where
+    F: for<'a> AsyncFnMut(&'a mut TestWebsocket) -> bool,
+{
+    init_logger();
+
+    let Ok(test_folder) =
+        TestFolder::new(Path::new("test_scene")).inspect_err(|err| log::error!("{err}"))
+    else {
+        panic!("Failed to create test folder.");
+    };
+    log::debug!("Created test folder at {test_folder}");
+
+    let Ok(test_server) = TestServer::new(&test_folder)
+        .await
+        .inspect_err(|err| log::error!("{err}"))
+    else {
+        drop(test_folder);
+        panic!("Failed to start test server.");
+    };
+    log::debug!("Created test server at port {}", test_server.port());
+
+    let Ok(mut test_websocket) = TestWebsocket::new(test_server.port())
+        .await
+        .inspect_err(|err| log::error!("{err}"))
+    else {
+        test_server.kill().await;
+        drop(test_folder);
+        panic!("Failed to connect websocket.");
+    };
+
+    for file_modification in file_modifications {
+        match file_modification {
+            FileModifications::Create(path) => {
+                if test_folder.touch_file(Path::new(path)).is_err() {
+                    drop(test_websocket);
+                    test_server.kill().await;
+                    drop(test_folder);
+                    panic!("Failed to create new file in test folder");
+                }
+            }
+            FileModifications::Update(path) => todo!(),
+            FileModifications::Remove(path) => todo!(),
+        }
+    }
+
+    tokio::time::sleep(Duration::from_millis(DEBOUNCE_DURATION)).await;
+
+    let matches = (matcher)(&mut test_websocket).await;
+
+    drop(test_websocket);
+    test_server.kill().await;
+    drop(test_folder);
+
+    if !matches {
+        panic!("Preview messages did not match");
+    }
+}
