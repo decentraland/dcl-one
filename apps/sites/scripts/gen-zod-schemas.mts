@@ -1,11 +1,9 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
-import type * as TSNamespace from "typescript6";
-
-const require = createRequire(import.meta.url);
-const ts: typeof TSNamespace = require("typescript6");
+import type { TSTupleElement, TSType, TSTypeAliasDeclaration, TSTypeLiteral, TSTypeReference } from "oxc-parser";
+import { runAsCommand } from "./run-as-command.mts";
+import { ParseError, declarationOf, parseProgram, propertyName, textOf } from "./syntax-tree.mts";
 
 const SITES = fileURLToPath(new URL("..", import.meta.url));
 const SRC_ROOT = join(SITES, "..", "..", "library", "catalyst-api");
@@ -30,10 +28,10 @@ const EMIT_CRATES = new Set([
 ]);
 const IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
-type Alias = {
+export type Alias = {
   name: string;
-  decl: TSNamespace.TypeAliasDeclaration;
-  sf: TSNamespace.SourceFile;
+  decl: TSTypeAliasDeclaration;
+  text: string;
   fileBase: string;
   rel: string;
   params: Map<string, string>;
@@ -43,15 +41,22 @@ type Alias = {
 
 type Ctx = {
   rel: string;
-  sf: TSNamespace.SourceFile;
+  text: string;
   params: Map<string, string>;
   deps: Set<string>;
   known: Set<string>;
 };
 
+/** What stops the generator: a type it has no schema for, or a dependency cycle. */
+export class GeneratorError extends Error {}
+
 function fail(msg: string): never {
   console.error(`gen-zod-schemas: ${msg}`);
   process.exit(1);
+}
+
+function reject(msg: string): never {
+  throw new GeneratorError(msg);
 }
 
 function crateDirs(): string[] {
@@ -61,21 +66,16 @@ function crateDirs(): string[] {
     .sort();
 }
 
-// One ts-rs file's type aliases; aliasesIn walks a crate directory with it.
-function aliasesInFile(file: string, rel: string, fileBase: string): Alias[] {
+// The type aliases in one ts-rs file's text; aliasesIn walks a crate directory with it.
+export function aliasesInFile(file: string, text: string, rel: string, fileBase: string): Alias[] {
   const aliases: Alias[] = [];
-  const sf = ts.createSourceFile(
-    file,
-    readFileSync(file, "utf8"),
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  for (const stmt of sf.statements) {
-    if (!ts.isTypeAliasDeclaration(stmt)) continue;
+  for (const stmt of parseProgram(file, text).body) {
+    const decl = declarationOf(stmt);
+    if (decl?.type !== "TSTypeAliasDeclaration") continue;
     aliases.push({
-      name: stmt.name.text,
-      decl: stmt,
-      sf,
+      name: decl.id.name,
+      decl,
+      text,
       fileBase,
       rel,
       params: new Map(),
@@ -90,8 +90,9 @@ function aliasesIn(dir: string, relPrefix: string): Alias[] {
   const aliases: Alias[] = [];
   for (const entry of readdirSync(dir).sort()) {
     if (!entry.endsWith(".ts")) continue;
+    const file = join(dir, entry);
     aliases.push(
-      ...aliasesInFile(join(dir, entry), `${relPrefix}${entry}`, entry.replace(/\.ts$/, "")),
+      ...aliasesInFile(file, readFileSync(file, "utf8"), `${relPrefix}${entry}`, entry.replace(/\.ts$/, "")),
     );
   }
   return aliases;
@@ -101,21 +102,27 @@ function crateAliases(crate: string): Alias[] {
   return aliasesIn(join(SRC_ROOT, crate), `${crate}/`);
 }
 
-function isRecordRef(node: TSNamespace.TypeNode): node is TSNamespace.TypeReferenceNode {
+function isRecordRef(node: TSType): node is TSTypeReference {
   return (
-    ts.isTypeReferenceNode(node) &&
-    ts.isIdentifier(node.typeName) &&
-    node.typeName.text === "Record"
+    node.type === "TSTypeReference" &&
+    node.typeName.type === "Identifier" &&
+    node.typeName.name === "Record"
   );
 }
 
-function zodOf(node: TSNamespace.TypeNode, ctx: Ctx, depth: number): string {
-  switch (node.kind) {
-    case ts.SyntaxKind.StringKeyword:
+/** The value of a string literal type. Null for any other type. */
+function stringLiteralOf(node: TSType): string | null {
+  if (node.type !== "TSLiteralType" || node.literal.type !== "Literal") return null;
+  return typeof node.literal.value === "string" ? node.literal.value : null;
+}
+
+function zodOf(node: TSTupleElement, ctx: Ctx, depth: number): string {
+  switch (node.type) {
+    case "TSStringKeyword":
       return "z.string()";
-    case ts.SyntaxKind.NumberKeyword:
+    case "TSNumberKeyword":
       return "z.number()";
-    case ts.SyntaxKind.BooleanKeyword:
+    case "TSBooleanKeyword":
       return "z.boolean()";
     // ts-rs maps Rust's u64/i64 to `bigint`, but nothing on the wire is a
     // bigint: JSON has one number type, and both the engine bridge and the HTTP
@@ -124,71 +131,70 @@ function zodOf(node: TSNamespace.TypeNode, ctx: Ctx, depth: number): string {
     // push with a pending request. Coercing accepts the number (and a numeric
     // string) while still INFERRING bigint, so the mutual-assignability assert
     // against the ts-rs type still holds.
-    case ts.SyntaxKind.BigIntKeyword:
+    case "TSBigIntKeyword":
       return "z.coerce.bigint()";
-    case ts.SyntaxKind.UnknownKeyword:
+    case "TSUnknownKeyword":
       return "z.unknown()";
-    case ts.SyntaxKind.NeverKeyword:
+    case "TSNeverKeyword":
       return "z.never()";
+    case "TSNullKeyword":
+      return "z.null()";
   }
-  if (ts.isParenthesizedTypeNode(node)) return zodOf(node.type, ctx, depth);
-  if (ts.isLiteralTypeNode(node)) {
+  if (node.type === "TSParenthesizedType") return zodOf(node.typeAnnotation, ctx, depth);
+  if (node.type === "TSLiteralType") {
     const lit = node.literal;
-    if (lit.kind === ts.SyntaxKind.NullKeyword) return "z.null()";
-    if (lit.kind === ts.SyntaxKind.TrueKeyword) return "z.literal(true)";
-    if (lit.kind === ts.SyntaxKind.FalseKeyword) return "z.literal(false)";
-    if (ts.isStringLiteral(lit)) return `z.literal(${JSON.stringify(lit.text)})`;
-    if (ts.isNumericLiteral(lit)) return `z.literal(${lit.text})`;
-    fail(`unsupported literal in ${ctx.rel}: ${lit.getText(ctx.sf)}`);
+    if (lit.type === "Literal") {
+      if (typeof lit.value === "boolean") return `z.literal(${lit.value})`;
+      if (typeof lit.value === "string") return `z.literal(${JSON.stringify(lit.value)})`;
+      if (typeof lit.value === "number") return `z.literal(${lit.value})`;
+    }
+    reject(`unsupported literal in ${ctx.rel}: ${textOf(ctx.text, lit)}`);
   }
-  if (ts.isArrayTypeNode(node)) {
+  if (node.type === "TSArrayType") {
     return `z.array(${zodOf(node.elementType, ctx, depth)})`;
   }
-  if (ts.isTupleTypeNode(node)) {
-    const parts = node.elements.map((e) => zodOf(e, ctx, depth));
+  if (node.type === "TSTupleType") {
+    const parts = node.elementTypes.map((e) => zodOf(e, ctx, depth));
     return `z.tuple([${parts.join(", ")}])`;
   }
-  if (ts.isUnionTypeNode(node)) return unionOf(node.types, ctx, depth);
-  if (ts.isIntersectionTypeNode(node)) {
+  if (node.type === "TSUnionType") return unionOf(node.types, ctx, depth);
+  if (node.type === "TSIntersectionType") {
     const [base, rec] = node.types;
+    const args = rec && isRecordRef(rec) ? rec.typeArguments?.params : undefined;
     if (
       node.types.length === 2 &&
-      base &&
-      rec &&
-      ts.isTypeLiteralNode(base) &&
-      isRecordRef(rec) &&
-      rec.typeArguments?.length === 2 &&
-      rec.typeArguments[0]!.kind === ts.SyntaxKind.StringKeyword &&
-      rec.typeArguments[1]!.kind === ts.SyntaxKind.UnknownKeyword
+      base?.type === "TSTypeLiteral" &&
+      args?.length === 2 &&
+      args[0]!.type === "TSStringKeyword" &&
+      args[1]!.type === "TSUnknownKeyword"
     ) {
       return `${objectOf(base, ctx, depth)}.passthrough()`;
     }
-    fail(`unsupported intersection in ${ctx.rel}: ${node.getText(ctx.sf)}`);
+    reject(`unsupported intersection in ${ctx.rel}: ${textOf(ctx.text, node)}`);
   }
-  if (ts.isTypeLiteralNode(node)) return objectOf(node, ctx, depth);
-  if (ts.isMappedTypeNode(node)) {
-    const constraint = node.typeParameter.constraint;
-    if (!constraint || constraint.kind !== ts.SyntaxKind.StringKeyword) {
-      fail(`unsupported mapped type in ${ctx.rel}: ${node.getText(ctx.sf)}`);
+  if (node.type === "TSTypeLiteral") return objectOf(node, ctx, depth);
+  if (node.type === "TSMappedType") {
+    if (node.constraint.type !== "TSStringKeyword") {
+      reject(`unsupported mapped type in ${ctx.rel}: ${textOf(ctx.text, node)}`);
     }
-    if (!node.type) fail(`unsupported mapped type (no value type) in ${ctx.rel}: ${node.getText(ctx.sf)}`);
-    const value = zodOf(node.type, ctx, depth);
-    return node.questionToken
+    if (!node.typeAnnotation) reject(`unsupported mapped type (no value type) in ${ctx.rel}: ${textOf(ctx.text, node)}`);
+    const value = zodOf(node.typeAnnotation, ctx, depth);
+    return node.optional
       ? `z.partialRecord(z.string(), ${value})`
       : `z.record(z.string(), ${value})`;
   }
-  if (ts.isTypeReferenceNode(node)) {
-    if (!ts.isIdentifier(node.typeName)) {
-      fail(`unsupported qualified reference in ${ctx.rel}: ${node.getText(ctx.sf)}`);
+  if (node.type === "TSTypeReference") {
+    if (node.typeName.type !== "Identifier") {
+      reject(`unsupported qualified reference in ${ctx.rel}: ${textOf(ctx.text, node)}`);
     }
-    const name = node.typeName.text;
-    const args = node.typeArguments ?? [];
+    const name = node.typeName.name;
+    const args = node.typeArguments?.params ?? [];
     if (name === "Array") {
       return `z.array(${zodOf(args[0]!, ctx, depth)})`;
     }
     if (name === "Record") {
-      if (args[0]!.kind !== ts.SyntaxKind.StringKeyword) {
-        fail(`unsupported Record key in ${ctx.rel}: ${node.getText(ctx.sf)}`);
+      if (args[0]!.type !== "TSStringKeyword") {
+        reject(`unsupported Record key in ${ctx.rel}: ${textOf(ctx.text, node)}`);
       }
       return `z.record(z.string(), ${zodOf(args[1]!, ctx, depth)})`;
     }
@@ -202,16 +208,16 @@ function zodOf(node: TSNamespace.TypeNode, ctx: Ctx, depth: number): string {
       ctx.deps.add(name);
       return `${name}Schema`;
     }
-    fail(`unknown type reference "${name}" in ${ctx.rel}`);
+    reject(`unknown type reference "${name}" in ${ctx.rel}`);
   }
-  fail(`unsupported type node ${ts.SyntaxKind[node.kind]} in ${ctx.rel}`);
+  reject(`unsupported type node ${node.type} in ${ctx.rel}`);
 }
 
-function unionOf(members: readonly TSNamespace.TypeNode[], ctx: Ctx, depth: number): string {
+function unionOf(members: readonly TSType[], ctx: Ctx, depth: number): string {
   let nullable = false;
-  const rest: TSNamespace.TypeNode[] = [];
+  const rest: TSType[] = [];
   for (const m of members) {
-    if (ts.isLiteralTypeNode(m) && m.literal.kind === ts.SyntaxKind.NullKeyword) {
+    if (m.type === "TSNullKeyword") {
       nullable = true;
     } else {
       rest.push(m);
@@ -221,13 +227,8 @@ function unionOf(members: readonly TSNamespace.TypeNode[], ctx: Ctx, depth: numb
   if (rest.length === 0) return "z.null()";
   if (rest.length === 1) {
     expr = zodOf(rest[0]!, ctx, depth);
-  } else if (
-    rest.every((m) => ts.isLiteralTypeNode(m) && ts.isStringLiteral(m.literal))
-  ) {
-    const values = rest.map((m) => {
-      const lit = (m as TSNamespace.LiteralTypeNode).literal as TSNamespace.StringLiteral;
-      return JSON.stringify(lit.text);
-    });
+  } else if (rest.every((m) => stringLiteralOf(m) !== null)) {
+    const values = rest.map((m) => JSON.stringify(stringLiteralOf(m)));
     expr = `z.enum([${values.join(", ")}])`;
   } else {
     const parts = rest.map((m) => zodOf(m, ctx, depth));
@@ -236,20 +237,20 @@ function unionOf(members: readonly TSNamespace.TypeNode[], ctx: Ctx, depth: numb
   return nullable ? `${expr}.nullable()` : expr;
 }
 
-function objectOf(node: TSNamespace.TypeLiteralNode, ctx: Ctx, depth: number): string {
+function objectOf(node: TSTypeLiteral, ctx: Ctx, depth: number): string {
   if (node.members.length === 0) return "z.object({})";
   const pad = "  ".repeat(depth + 1);
   const fields = node.members.map((m) => {
-    if (!ts.isPropertySignature(m) || !m.type) {
-      fail(`unsupported member in ${ctx.rel}: ${m.getText(ctx.sf)}`);
+    if (m.type !== "TSPropertySignature" || !m.typeAnnotation) {
+      reject(`unsupported member in ${ctx.rel}: ${textOf(ctx.text, m)}`);
     }
-    if (!ts.isIdentifier(m.name) && !ts.isStringLiteral(m.name)) {
-      fail(`unsupported member name in ${ctx.rel}: ${m.getText(ctx.sf)}`);
+    const name = propertyName(m);
+    if (name === null) {
+      reject(`unsupported member name in ${ctx.rel}: ${textOf(ctx.text, m)}`);
     }
-    const name = m.name.text;
     const key = IDENT_RE.test(name) ? name : JSON.stringify(name);
-    let expr = zodOf(m.type, ctx, depth + 1);
-    if (m.questionToken) expr += ".optional()";
+    let expr = zodOf(m.typeAnnotation.typeAnnotation, ctx, depth + 1);
+    if (m.optional) expr += ".optional()";
     return `${pad}${key}: ${expr},`;
   });
   return `z.object({\n${fields.join("\n")}\n${"  ".repeat(depth)}})`;
@@ -262,7 +263,7 @@ function topoSort(aliases: Alias[]): Alias[] {
   const visit = (name: string, chain: string[]): void => {
     if (state.get(name) === "done") return;
     if (state.get(name) === "visiting") {
-      fail(`schema dependency cycle: ${[...chain, name].join(" -> ")}`);
+      reject(`schema dependency cycle: ${[...chain, name].join(" -> ")}`);
     }
     state.set(name, "visiting");
     const a = byName.get(name)!;
@@ -282,7 +283,8 @@ function emitCrate(crate: string): string | null {
   );
 }
 
-function emitAliases(
+/** One generated module for a set of aliases, or null when there is none. */
+export function emitAliases(
   aliases: Alias[],
   importOf: (a: Alias) => string,
   provenance: string,
@@ -292,13 +294,13 @@ function emitAliases(
 
   for (const a of aliases) {
     const params = new Map<string, string>();
-    for (const tp of a.decl.typeParameters ?? []) {
-      params.set(tp.name.text, tp.name.text.toLowerCase());
+    for (const tp of a.decl.typeParameters?.params ?? []) {
+      params.set(tp.name.name, tp.name.name.toLowerCase());
     }
     a.params = params;
     a.deps = new Set();
-    const ctx: Ctx = { rel: a.rel, sf: a.sf, params, deps: a.deps, known };
-    a.body = zodOf(a.decl.type, ctx, 0);
+    const ctx: Ctx = { rel: a.rel, text: a.text, params, deps: a.deps, known };
+    a.body = zodOf(a.decl.typeAnnotation, ctx, 0);
   }
 
   const ordered = topoSort(aliases);
@@ -431,4 +433,12 @@ function main(): void {
   );
 }
 
-main();
+// A test imports the generator without writing a module.
+if (runAsCommand(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    if (!(error instanceof ParseError) && !(error instanceof GeneratorError)) throw error;
+    fail(error.message);
+  }
+}

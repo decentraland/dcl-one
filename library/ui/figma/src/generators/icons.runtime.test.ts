@@ -1,8 +1,9 @@
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import ts from 'typescript'
+import { parseSync, transformSync } from 'rolldown/utils'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { tsc } from '../../../test/tsc.helpers.js'
 import type { IconSpec } from '../ir/schemas.js'
 import { generateIcons } from './icons.js'
 
@@ -35,14 +36,54 @@ const contentOf = (files: { path: string; content: string }[], file: string) =>
 // Evaluates a generated category module with a minimal JSX factory and a React-like useId, so the
 // rendered trees can be inspected without a DOM.
 function loadCategory(source: string) {
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-      jsx: ts.JsxEmit.React,
-      jsxFactory: 'h'
-    }
+  // Compiled to a script: the types and the JSX go, each import becomes a require call and each export an
+  // assignment to `exports`.
+  const { code } = transformSync('category.tsx', source, {
+    jsx: { runtime: 'classic', pragma: 'h' },
+    target: 'es2022'
   })
+  const { staticImports, staticExports, dynamicImports } = parseSync('category.js', code).module
+  // The rewrite below handles named imports and exported declarations only.
+  const unhandled = [
+    ...staticImports.filter((entry) =>
+      entry.entries.some((name) => name.importName.kind !== 'Name')
+    ),
+    ...staticExports.filter(
+      (entry) =>
+        !/^export (?:const|function) /.test(code.slice(entry.start, entry.end)) ||
+        entry.entries.some(
+          (name) => name.moduleRequest || name.exportName.name !== name.localName.name
+        )
+    ),
+    ...dynamicImports
+  ]
+  if (unhandled.length)
+    throw new Error(
+      `loadCategory does not rewrite: ${unhandled.map((entry) => code.slice(entry.start, entry.end)).join(' | ')}`
+    )
+  const edits = [
+    ...staticImports.map((entry) => ({
+      start: entry.start,
+      end: entry.end,
+      text: `const { ${entry.entries
+        .map((name) => `${name.importName.name}: ${name.localName.value}`)
+        .join(', ')} } = require(${JSON.stringify(entry.moduleRequest.value)})`
+    })),
+    ...staticExports.map((entry) => ({
+      start: entry.start,
+      end: entry.start + 'export '.length,
+      text: ''
+    }))
+  ].sort((a, b) => b.start - a.start)
+  const outputText =
+    edits.reduce(
+      (text, edit) => text.slice(0, edit.start) + edit.text + text.slice(edit.end),
+      code
+    ) +
+    staticExports
+      .flatMap((entry) => entry.entries.map((name) => name.exportName.name))
+      .map((name) => `\nexports.${name} = ${name}`)
+      .join('')
   const calls = { useId: 0 }
   const react = { useId: () => `:r${calls.useId++}:` }
   const h = (tag: string, props: Record<string, unknown> | null, ...children: Element[]) => ({
@@ -220,23 +261,24 @@ describe('generated icon registry typing', () => {
     for (const file of files) await writeFile(path.join(directory, file.path), file.content)
     await writeFile(path.join(directory, 'react.d.ts'), REACT_STUB)
     await writeFile(path.join(directory, 'consumer.tsx'), consumer)
-    const program = ts.createProgram(
-      ['react.d.ts', 'consumer.tsx'].map((file) => path.join(directory!, file)),
-      {
-        strict: true,
-        noUncheckedIndexedAccess: true,
-        noEmit: true,
-        jsx: ts.JsxEmit.Preserve,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        target: ts.ScriptTarget.ES2022,
-        lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'],
-        types: []
-      }
+    await writeFile(
+      path.join(directory, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          noUncheckedIndexedAccess: true,
+          noEmit: true,
+          jsx: 'preserve',
+          module: 'esnext',
+          moduleResolution: 'bundler',
+          target: 'es2022',
+          lib: ['es2022', 'dom'],
+          types: []
+        },
+        files: ['react.d.ts', 'consumer.tsx']
+      })
     )
-    return ts
-      .getPreEmitDiagnostics(program)
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'))
+    return tsc(directory, ['-p', '.']).map((diagnostic) => diagnostic.message)
   }
 
   const IMPORTS = `import type { ComponentType } from 'react'

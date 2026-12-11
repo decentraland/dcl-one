@@ -1715,6 +1715,10 @@
           "kind": "regular"
         },
         {
+          "name": ".oxlintrc.json",
+          "kind": "regular"
+        },
+        {
           "name": ".prettierignore",
           "kind": "regular"
         },
@@ -1735,6 +1739,10 @@
           "kind": "directory"
         },
         {
+          "name": "code-connect.d.ts",
+          "kind": "regular"
+        },
+        {
           "name": "components",
           "kind": "directory"
         },
@@ -1744,10 +1752,6 @@
         },
         {
           "name": "css-modules.d.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "eslint.config.js",
           "kind": "regular"
         },
         {
@@ -13164,11 +13168,11 @@
     },
     {
       "path": "library/ui/package.json",
-      "sha256": "45c1a0cbca92d4fe121ebc2ac1a6a68efcede6a626c8e4fb97bee4503be0689b"
+      "sha256": "4d084ee5ce38ff38572a03b4cb70d282edfac6819da479234eedfd44a9e8a6de"
     },
     {
       "path": "library/ui/tsconfig.json",
-      "sha256": "15597d3b37fc19ffc4376a874ed693a3d86c0370415a7a994a7281fffa2b2124"
+      "sha256": "5f795690e1ce0a0f16708f4fa67440cbd714621464ad54d584eaf629d6c6fda4"
     },
     {
       "path": "library/web-core/tsconfig.json",

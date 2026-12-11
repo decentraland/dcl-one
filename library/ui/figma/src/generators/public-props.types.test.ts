@@ -2,15 +2,25 @@
 // types and the exported `<Name>Props` of the generated components (no sliced contract, no stubbed HTMLAttributes).
 // Every prop object of each sparse component must compile exactly when it defaults to a drawn view, and JSX with the
 // documented public props, spreads and wider types must compile or fail as stated.
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import path from 'node:path'
-import ts from 'typescript'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { tsc, tscConfig } from '../../../test/tsc.helpers.js'
 import { viewKey } from '../../review/src/components/figma-view-state.js'
 
 const review = path.resolve(import.meta.dirname, '../../review')
 const generatedDir = path.join(review, 'src/generated/components')
-const virtualFile = path.join(review, 'test/__public_props__.tsx')
+// The fixture is a real file for `tsc`, in a scratch folder under node_modules so that it resolves the React types
+// the Review resolves and no scan of the tree reads it.
+const scratch = path.resolve(review, '../../node_modules/.cache')
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -137,15 +147,14 @@ const NAV_BAR_JSX: { text: string; compiles: boolean; why: string }[] = [
 let fixtures: Fixture[] = []
 let failing = new Set<number>()
 
-// One TypeScript program over the whole Review project takes seconds, so it is built once and read by every test.
+// One type check over the whole Review project takes seconds, so it runs once and every test reads its result.
 beforeAll(() => {
-  const config = ts.readConfigFile(path.join(review, 'tsconfig.json'), ts.sys.readFile)
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, review)
+  const project = path.join(review, 'tsconfig.json')
+  mkdirSync(scratch, { recursive: true })
+  const directory = mkdtempSync(path.join(scratch, 'public-props-'))
   const lines: string[] = []
   const imports = SPARSE.map((name) => {
-    const relative = path
-      .relative(path.dirname(virtualFile), generatedFiles.get(name)!)
-      .replace(/\.tsx$/, '')
+    const relative = path.relative(directory, generatedFiles.get(name)!).replace(/\.tsx$/, '')
     return `import { ${name}, type ${name}Props } from './${relative}'`
   })
   lines.push(
@@ -172,32 +181,32 @@ beforeAll(() => {
     lines.push(`export const j${lines.length} = ${item.text}`)
   }
   const text = lines.join('\n')
-  const host = ts.createCompilerHost(parsed.options)
-  const base = {
-    getSourceFile: host.getSourceFile,
-    fileExists: host.fileExists,
-    readFile: host.readFile
-  }
-  host.getSourceFile = (file, version, ...rest) =>
-    path.resolve(file) === virtualFile
-      ? ts.createSourceFile(file, text, version, true, ts.ScriptKind.TSX)
-      : base.getSourceFile(file, version, ...rest)
-  host.fileExists = (file) => path.resolve(file) === virtualFile || base.fileExists(file)
-  host.readFile = (file) => (path.resolve(file) === virtualFile ? text : base.readFile(file))
-  const program = ts.createProgram(
-    [...parsed.fileNames.filter((file) => !file.includes('/test/')), virtualFile],
-    parsed.options,
-    host
-  )
   const bad = new Set<number>()
-  for (const diagnostic of ts.getPreEmitDiagnostics(program, program.getSourceFile(virtualFile))) {
-    if (!diagnostic.file || diagnostic.start === undefined) continue
-    const line = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line
-    if (line < header || !ASSIGNABILITY.has(diagnostic.code))
-      throw new Error(
-        `Fixture diagnostic TS${diagnostic.code} on line ${line}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`
-      )
-    bad.add(line)
+  try {
+    writeFileSync(path.join(directory, 'fixture.tsx'), text)
+    writeFileSync(
+      path.join(directory, 'tsconfig.json'),
+      JSON.stringify({
+        extends: project,
+        include: [],
+        files: [
+          ...tscConfig(project)
+            .files.map((file) => path.resolve(review, file))
+            .filter((file) => !file.includes('/test/')),
+          'fixture.tsx'
+        ]
+      })
+    )
+    for (const diagnostic of tsc(directory, ['-p', '.'])) {
+      if (diagnostic.file !== 'fixture.tsx') continue
+      if (diagnostic.line < header || !ASSIGNABILITY.has(diagnostic.code))
+        throw new Error(
+          `Fixture diagnostic TS${diagnostic.code} on line ${diagnostic.line}: ${diagnostic.message}`
+        )
+      bad.add(diagnostic.line)
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
   }
   fixtures = list
   failing = bad

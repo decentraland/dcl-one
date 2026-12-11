@@ -10,12 +10,15 @@
 import figma from 'figma'
 const instance = figma.selectedInstance
 const display = instance.getBoolean('show-labels#17857:215', { true: ' display="both"', false: '' })
-const value = instance.getEnum('selected', { first: '{options[0].value}', second: '{options[1].value}' })
+const value = instance.getEnum('selected', {
+  first: ' value={options[0].value}',
+  second: ' value={options[1].value}'
+})
 const size = instance.getEnum('size', { lg: 'lg', md: 'md', sm: 'sm', xs: 'xs', xxs: 'xxs' })
 const device = instance.getEnum('viewport', { desktop: 'desktop', mobile: 'mobile' })
 
 export default {
-  example: figma.tsx`<SegmentedSwitchIcon aria-label={label} options={options} value=${value} onChange={onChange} size="${size}" device="${device}"${display} />`,
+  example: figma.tsx`<SegmentedSwitchIcon aria-label={label} options={options}${value} onChange={onChange} size="${size}" device="${device}"${display} />`,
   imports: ["import { SegmentedSwitchIcon } from '@dcl/one-ui'"],
   id: 'segmented-switch-icon',
   metadata: { nestable: true }

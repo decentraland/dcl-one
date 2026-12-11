@@ -7,10 +7,11 @@ import { copyManagedTree } from './copy.js'
 import { generateAll } from '../generators/index.js'
 import { writeFiles } from '../sync.js'
 import { writeReviewManifest } from '../review-manifest.js'
-import { previewCleanupPlan } from './preview-cleanup.js'
+import { importResolver, previewCleanupPlan } from './preview-cleanup.js'
 import * as previewPlans from './preview-cleanup.js'
 import { createHash } from 'node:crypto'
-import { readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, runSync } from '../app.js'
@@ -398,6 +399,164 @@ describe('preview cleanup', () => {
         expect(await fixtureBytes(root)).toEqual(before)
       })
     })
+    describe('and the consumer is a file the configuration does not include', () => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', {
+          compilerOptions: {
+            paths: { '@second': ['./figma/review/src/generated/components/page/Second.tsx'] }
+          },
+          include: ['src']
+        })
+        await put(root, 'test/consumer.test.ts', "export {Second} from '@second'\n")
+      })
+      it('should refuse deleting the imported module', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+    describe.each([
+      ['a rooted key', '/@/*', '/@/page/Second'],
+      ['a key that starts with #', '#preview/*', '#preview/page/Second.js']
+    ])('and the alias is %s', (_, key, specifier) => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', {
+          compilerOptions: { paths: { [key]: ['./figma/review/src/generated/components/*'] } }
+        })
+        await put(root, 'consumer.ts', `export {Second} from '${specifier}'\n`)
+      })
+      it('should refuse deleting the imported module', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+    describe('and the configuration extends a file that is missing', () => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', {
+          extends: './absent.json',
+          compilerOptions: {
+            baseUrl: './figma/review/src',
+            paths: { '@second': ['generated/components/page/Second.tsx'] }
+          }
+        })
+        await put(root, 'consumer.ts', "export {Second} from '@second'\n")
+      })
+      it('should still apply the aliases it states and refuse deleting the imported module', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+    describe.each([
+      [
+        'a file that itself extends a missing one',
+        { extends: './config/base.json' },
+        { extends: './absent.json', compilerOptions: { paths: { '@second': ['../SECOND'] } } }
+      ],
+      [
+        'a missing file and then one that exists',
+        { extends: ['./absent.json', './config/base'] },
+        { compilerOptions: { paths: { '@second': ['../SECOND'] } } }
+      ],
+      [
+        'a file whose baseUrl its own paths are relative to',
+        { extends: ['./absent.json', './config/base.json'], compilerOptions: { baseUrl: '.' } },
+        { compilerOptions: { baseUrl: '..', paths: { '@second': ['SECOND'] } } }
+      ],
+      [
+        'a file that names the folder of the configuration',
+        { extends: ['./absent.json', './config/base.json'] },
+        { compilerOptions: { paths: { '@second': ['${configDir}/SECOND'] } } }
+      ]
+    ])('and the configuration the resolver cannot load extends %s', (_, config, base) => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', config)
+        await put(
+          root,
+          'config/base.json',
+          JSON.stringify(base).replaceAll('SECOND', `${GEN}/page/Second.tsx`)
+        )
+        await put(root, 'consumer.ts', "export {Second} from '@second'\n")
+      })
+      it('should apply the aliases of the extended file and refuse deleting the imported module', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+    describe('and the configuration the resolver cannot load states paths over those it extends', () => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', {
+          extends: ['./absent.json', './base.json'],
+          compilerOptions: { paths: { '@public': ['./components/page/Second.tsx'] } }
+        })
+        await put(root, 'base.json', {
+          compilerOptions: { paths: { '@second': [`./${GEN}/page/Second.tsx`] } }
+        })
+        await put(root, 'consumer.ts', "export {Second} from '@public'\n")
+        await put(root, 'unrelated.ts', "export {Other} from '@second'\n")
+      })
+      it('should apply its own paths only, as the compiler replaces the inherited ones whole', async () => {
+        expect((await cleanup()).pruned).toContain(`${GEN}/page/Second.tsx`)
+      })
+    })
+    describe.each([
+      [
+        'a key that equals the specifier, written after a wildcard key that matches it',
+        {
+          '@preview/*': ['./components/*'],
+          '@preview/page/Second': [`./${GEN}/page/Second.tsx`]
+        }
+      ],
+      [
+        'the wildcard key with the longest prefix',
+        {
+          '@preview/page/*': [`./${GEN}/page/*`],
+          '@preview/*': ['./components/*'],
+          '*': ['./components/page/Second.tsx']
+        }
+      ]
+    ])('and the configuration the resolver cannot load maps the specifier under %s', (_, paths) => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', { extends: './absent.json', compilerOptions: { paths } })
+        await put(root, 'consumer.ts', "export {Second} from '@preview/page/Second'\n")
+      })
+      it('should choose the key the compiler chooses and refuse deleting the imported module', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+    describe('and the alias sits in a project the configuration references', () => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', {
+          files: [],
+          references: [{ path: './tsconfig.app.json' }]
+        })
+        await put(root, 'tsconfig.app.json', {
+          compilerOptions: { composite: true, paths: { '@second': [`./${GEN}/page/Second.tsx`] } },
+          include: ['consumer.ts']
+        })
+        await put(root, 'consumer.ts', "export {Second} from '@second'\n")
+      })
+      it('should refuse deleting the imported module', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+    describe('and the configuration cannot be read', () => {
+      beforeEach(async () => {
+        await writeFile(path.join(root, 'tsconfig.json'), '{ "compilerOptions": { "paths": ')
+        await put(root, 'consumer.ts', "export {Second} from '@second'\n")
+      })
+      it('should refuse the cleanup with the name of the configuration', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/Cannot read .*tsconfig\.json/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
     describe('and an alias to an excluded component cannot be resolved', () => {
       beforeEach(async () => {
         await put(root, 'consumer.ts', "export {Second} from '@unknown/Second'\n")
@@ -405,6 +564,103 @@ describe('preview cleanup', () => {
       it('should fail closed', async () => {
         const before = await fixtureBytes(root)
         await expect(cleanup()).rejects.toThrow(/unresolved module/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+  })
+
+  describe('when a surviving consumer names Preview output in a form a bundler accepts', () => {
+    describe.each([
+      [
+        'a relative specifier with a query',
+        'consumer.ts',
+        `export { default } from './${GEN}/page/Second.tsx?raw'\n`
+      ],
+      [
+        'an aliased specifier with a query and a fragment',
+        'consumer.ts',
+        "export { default } from '@preview/page/Second.js?url#source'\n"
+      ],
+      [
+        'a specifier in a .mts module',
+        'consumer.mts',
+        `export { Second } from './${GEN}/page/Second.js'\n`
+      ],
+      [
+        'a specifier in a .cts module',
+        'consumer.cts',
+        `export = require('./${GEN}/page/Second.js')\n`
+      ],
+      ['a stylesheet @import', 'styles.css', `@import "./${GEN}/page/Second.module.css";\n`],
+      [
+        'a stylesheet @import without ./',
+        'styles.css',
+        `@import '${GEN}/page/Second.module.css';\n`
+      ],
+      ['a Sass @use without the extension', 'styles.scss', `@use "./${GEN}/page/Second.module";\n`],
+      ['a Sass @forward', 'styles.scss', `@forward './${GEN}/page/Second.module.css';\n`]
+    ])('and it is %s', (_, file, text) => {
+      beforeEach(async () => {
+        await put(root, 'tsconfig.json', {
+          compilerOptions: { paths: { '@preview/*': [`./${GEN}/*`] } }
+        })
+        await put(root, file, text)
+      })
+      it('should refuse deleting the imported file', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+    describe('and it is a symbolic link to the module', () => {
+      beforeEach(async () => {
+        await symlink(`${GEN}/page/Second.tsx`, path.join(root, 'link.tsx'))
+        await put(root, 'consumer.ts', "export { Second } from './link'\n")
+      })
+      it('should refuse deleting the module the link points to', async () => {
+        await expect(cleanup()).rejects.toThrow(/surviving consumer/)
+        expect(await read(`${GEN}/page/Second.tsx`)).toContain('Second')
+      })
+    })
+    describe('and an unresolved specifier with a query names an excluded module', () => {
+      beforeEach(async () => {
+        await put(root, 'consumer.ts', "export { default } from '@unknown/Second.tsx?raw'\n")
+      })
+      it('should refuse the cleanup', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/unresolved module/)
+        expect(await fixtureBytes(root)).toEqual(before)
+      })
+    })
+  })
+
+  describe('when a specifier names no module', () => {
+    describe.each([
+      [
+        'an empty string before a computed part',
+        "export const load = (name: string) => import('' + name)"
+      ],
+      [
+        'an empty entry of a table',
+        "const table = { path: '' }; export const load = () => import(table.path)"
+      ],
+      ['a query alone', "export const load = (name: string) => import('?raw' + name)"]
+    ])('and it is %s', (_, consumer) => {
+      beforeEach(async () => {
+        await put(root, 'consumer.ts', consumer)
+      })
+      it('should skip it and prune the preview derivative', async () => {
+        expect((await cleanup()).pruned).toContain(`${GEN}/page/Second.tsx`)
+      })
+    })
+    describe('and the resolver fails on another specifier for a reason other than a missing module', () => {
+      beforeEach(async () => {
+        await put(root, 'broken/package.json', '{ "main": ')
+        await put(root, 'consumer.ts', "export * from './broken'\n")
+      })
+      it('should refuse the cleanup with the specifier and the reason', async () => {
+        const before = await fixtureBytes(root)
+        await expect(cleanup()).rejects.toThrow(/Cannot resolve \.\/broken from .*: JSONError/)
         expect(await fixtureBytes(root)).toEqual(before)
       })
     })
@@ -601,5 +857,165 @@ describe('preview cleanup', () => {
         expect(await read('components/page/Second.tsx')).toContain('export const Second')
       })
     })
+  })
+})
+
+describe('when the import resolver answers a request', () => {
+  let directory: string
+  let resolve: ReturnType<typeof importResolver>
+  const write = async (file: string, value: unknown) => {
+    await mkdir(path.dirname(path.join(directory, file)), { recursive: true })
+    await writeFile(
+      path.join(directory, file),
+      typeof value === 'string' ? value : JSON.stringify(value)
+    )
+  }
+
+  beforeEach(async () => {
+    directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'import-resolver-')))
+    await write('package.json', { name: 'root', imports: { '#module': './module.ts' } })
+    await write('module.ts', 'export {}')
+    await write('node_modules/sealed/package.json', {
+      name: 'sealed',
+      exports: { '.': { browser: './browser.js' }, './open': './open.js' }
+    })
+    await write('node_modules/sealed/browser.js', '')
+    await write('node_modules/sealed/open.js', '')
+    await write('node_modules/unreadable/package.json', '{ "main": ')
+    await write('node_modules/escaping/package.json', { exports: { '.': '../outside.js' } })
+    resolve = importResolver()
+  })
+  afterEach(async () => {
+    await rm(directory, { recursive: true, force: true })
+  })
+
+  describe.each([
+    ['a file with its extension', './module.ts'],
+    ['a file behind an emitted JavaScript extension', './module.js'],
+    ['a file with a query', './module.ts?raw'],
+    ['a file with a query and a fragment', './module?url#fragment'],
+    ['a package import', '#module']
+  ])('and the specifier names %s', (_, specifier) => {
+    it('should answer the path of the file alone', () => {
+      expect(resolve(directory, specifier)).toBe(path.join(directory, 'module.ts'))
+    })
+  })
+
+  describe.each([
+    ['a missing relative file (Cannot find module)', './missing'],
+    ['a missing package (Cannot find module)', 'missing'],
+    [
+      'a subpath the package does not export (is not exported under the conditions)',
+      'sealed/closed'
+    ],
+    ['an entry no condition selects (is not exported under the conditions)', 'sealed'],
+    ['a package import that is not defined (Package import specifier)', '#missing'],
+    ['a Node builtin', 'node:fs'],
+    ['an empty specifier', ''],
+    ['a query alone', '?raw']
+  ])('and the specifier names %s', (_, specifier) => {
+    it('should answer that no file was found', () => {
+      expect(resolve(directory, specifier)).toBeUndefined()
+    })
+  })
+
+  describe.each([
+    [
+      'a package whose manifest cannot be read',
+      'unreadable',
+      /^Cannot resolve unreadable from .*: JSONError/
+    ],
+    [
+      'a package whose exports leave it',
+      'escaping',
+      /^Cannot resolve escaping from .*: Invalid "exports" target/
+    ]
+  ])('and the specifier names %s', (_, specifier, message) => {
+    it('should throw with the specifier and what the resolver reports', () => {
+      expect(() => resolve(directory, specifier)).toThrow(message)
+    })
+  })
+
+  describe.each([
+    ['extends a file that is missing (Tsconfig not found)', { extends: './absent.json' }],
+    ['extends itself (Tsconfig extends configs circularly)', { extends: './tsconfig.json' }],
+    ['extends a package that is not installed', { extends: '@missing/preset/tsconfig.json' }]
+  ])('and the nearest configuration %s', (_, config) => {
+    beforeEach(async () => {
+      await write('tsconfig.json', {
+        ...config,
+        compilerOptions: { paths: { '@alias': ['./module.ts'] } }
+      })
+    })
+    it('should apply the aliases the configuration states', () => {
+      expect(resolve(directory, '@alias')).toBe(path.join(directory, 'module.ts'))
+    })
+    it('should still answer a relative specifier', () => {
+      expect(resolve(directory, './module.js')).toBe(path.join(directory, 'module.ts'))
+    })
+  })
+
+  describe('and the nearest configuration extends a package that is installed', () => {
+    beforeEach(async () => {
+      await write('node_modules/preset/tsconfig.json', {
+        extends: './absent.json',
+        compilerOptions: { paths: { '@alias': ['../../module.ts'] } }
+      })
+      await write('tsconfig.json', { extends: 'preset' })
+    })
+    it('should apply the aliases of the package relative to its folder', () => {
+      expect(resolve(directory, '@alias')).toBe(path.join(directory, 'module.ts'))
+    })
+  })
+
+  describe.each([
+    ['references a project that is missing (Tsconfig not found)', [{ path: './absent' }]],
+    ['references itself', [{ path: '.' }]]
+  ])('and the nearest configuration %s', (_, references) => {
+    beforeEach(async () => {
+      await write('tsconfig.json', {
+        references,
+        compilerOptions: { paths: { '@alias': ['./module.ts'] } }
+      })
+    })
+    it('should apply the aliases the configuration states', () => {
+      expect(resolve(directory, '@alias')).toBe(path.join(directory, 'module.ts'))
+    })
+    it('should answer that an unknown alias was not found', () => {
+      expect(resolve(directory, '@unknown')).toBeUndefined()
+    })
+  })
+
+  describe('and the nearest configuration is not JSON (Failed to load tsconfig)', () => {
+    beforeEach(async () => {
+      await write('tsconfig.json', '{ "compilerOptions": ')
+    })
+    it('should throw with the name of the configuration', () => {
+      expect(() => resolve(directory, '@alias')).toThrow(/^Cannot read .*tsconfig\.json: /)
+    })
+  })
+})
+
+// The resolver has no stable entry point: `rolldown/experimental` may change in any release. The manifest therefore
+// pins rolldown to one version, and the lockfile must hold that version alone, so the build tools share it.
+describe('when the import resolver comes from rolldown/experimental', () => {
+  const library = path.resolve(import.meta.dirname, '../../..')
+  const pinned = async () =>
+    (
+      JSON.parse(await readFile(path.join(library, 'package.json'), 'utf8')) as {
+        devDependencies: Record<string, string>
+      }
+    ).devDependencies.rolldown
+
+  it('should pin rolldown to an exact version', async () => {
+    expect(await pinned()).toMatch(/^\d+\.\d+\.\d+$/)
+  })
+
+  it('should install that version of rolldown and no other', async () => {
+    const lock = await readFile(path.join(library, 'pnpm-lock.yaml'), 'utf8')
+    const installed = new Set(
+      [...lock.matchAll(/^ {2}'?rolldown@([^:('"]+)/gm)].map((match) => match[1])
+    )
+    expect([...installed]).toEqual([await pinned()])
   })
 })

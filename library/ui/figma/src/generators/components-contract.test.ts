@@ -1,11 +1,13 @@
-import { readFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
-import { ESLint } from 'eslint'
-import ts from 'typescript'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { fixturesDir, projectRoot, snapshotDir, testConfig } from '../../test/snapshot.js'
+import { runBin } from '../../../test/bin.helpers.js'
+import { checkAlone } from '../../../test/tsc.helpers.js'
 import type { ComponentSpec, TextRole, ViewNode } from '../ir/components.js'
 import { buildComponentSpecs, withTextRoles } from '../mappers/component-spec.js'
+import { parseSource } from '../syntax.js'
 import { generateComponents } from './components.js'
 
 async function demoNavSpec(): Promise<ComponentSpec> {
@@ -28,13 +30,33 @@ function sourceFor(spec: ComponentSpec): string {
   )!.content
 }
 
-// Lints a generated component as the library lints promoted ones, at components/<Name>/<Name>.tsx.
+// Lints a generated component as the library lints promoted ones, at components/<Name>/<Name>.tsx: oxlint runs
+// over that path in a scratch folder that holds the library's configuration.
 async function lintAsPromoted(name: string, source: string) {
   const library = path.resolve(projectRoot, '..')
-  const [result] = await new ESLint({ cwd: library }).lintText(source, {
-    filePath: path.join(library, 'components', name, `${name}.tsx`)
-  })
-  return result!.messages.map((message) => `${message.ruleId}: ${message.message}`)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'promoted-lint-'))
+  try {
+    const file = path.join('components', name, `${name}.tsx`)
+    await mkdir(path.dirname(path.join(directory, file)), { recursive: true })
+    await copyFile(path.join(library, '.oxlintrc.json'), path.join(directory, '.oxlintrc.json'))
+    await writeFile(path.join(directory, file), source)
+    // A finding makes oxlint exit 1; its report is on stdout either way. One file needs one thread: a pool of
+    // every CPU thread is slow to start on a large, loaded machine.
+    const { stdout, stderr, status } = runBin(
+      'oxlint',
+      'oxlint',
+      ['--threads=1', '--format', 'json', file],
+      directory
+    )
+    if (!stdout.trimStart().startsWith('{'))
+      throw new Error(`oxlint printed no report (exit ${status}): ${stderr || stdout}`)
+    const { diagnostics } = JSON.parse(stdout) as {
+      diagnostics: { code: string; message: string }[]
+    }
+    return diagnostics.map((diagnostic) => `${diagnostic.code}: ${diagnostic.message}`)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 }
 
 function contractDiagnostics(source: string, assignments: string): string[] {
@@ -45,15 +67,7 @@ function contractDiagnostics(source: string, assignments: string): string[] {
     contract,
     assignments
   ].join('\n')
-  const file = 'contract.ts'
-  const input = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-  const host = ts.createCompilerHost({ noLib: true })
-  host.getSourceFile = (name) => (name === file ? input : undefined)
-  const program = ts.createProgram([file], { noLib: true, strict: true }, host)
-  return ts
-    .getPreEmitDiagnostics(program)
-    .filter((diagnostic) => diagnostic.file?.fileName === file)
-    .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'))
+  return checkAlone('contract.ts', text).map((diagnostic) => diagnostic.message)
 }
 
 describe('generated public component contracts', () => {
@@ -169,7 +183,7 @@ describe('generated public component contracts', () => {
 
       it('should fail the library lint', async () => {
         expect(await lintAsPromoted('DemoNav', aliased)).toContainEqual(
-          expect.stringContaining('@typescript-eslint/no-unused-vars')
+          expect.stringContaining('no-unused-vars')
         )
       })
     })
@@ -249,14 +263,7 @@ describe('when a variant value contains a line terminator', () => {
   })
 
   it('should emit a parsable union type', () => {
-    const parsed = ts.createSourceFile(
-      'generated.tsx',
-      source,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX
-    )
-    expect((parsed as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics).toEqual([])
+    expect(parseSource('generated.tsx', source).errors).toEqual([])
   })
 })
 

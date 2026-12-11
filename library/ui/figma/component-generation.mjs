@@ -28,14 +28,7 @@ const CODE = /\.(?:[cm]?[jt]sx?)$/i
 const RUNTIME_PATHS = RUNTIME.map((file) => ROOT + 'review/src/components/' + file)
 const ROOTS = MODULES.filter((file) => CODE.test(file) && !RUNTIME_PATHS.includes(file))
 /** The only packages a generation module may import; their installed contents are bound by the dependency manifests. */
-export const componentPackages = [
-  'postcss',
-  'postcss-modules',
-  'svgo',
-  'zod',
-  'semver',
-  'typescript'
-]
+export const componentPackages = ['postcss', 'postcss-modules', 'svgo', 'zod', 'semver']
 export const componentDependencyPaths = [
   'library/ui/package.json',
   'library/ui/pnpm-lock.yaml',

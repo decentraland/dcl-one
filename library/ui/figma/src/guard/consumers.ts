@@ -8,7 +8,7 @@ import { listFiles, toPosix } from './fs-safe.js'
 // published. A path-resolvable reference counts only when it resolves to the asset itself; a bare hash
 // that cannot be resolved counts, so an unknown kind of reference keeps the asset alive (fail closed).
 
-const TEXT_FILE = /\.(?:ts|tsx|js|jsx|mjs|cjs|css|scss|html|json|md)$/
+const TEXT_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|css|scss|html|json|md)$/
 const SKIPPED_DIRECTORIES = new Set([
   'node_modules',
   '.git',

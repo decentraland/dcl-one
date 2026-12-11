@@ -605,7 +605,7 @@
       },
       "files": {
         "library/ui/figma/MAINTENANCE.md": {
-          "sha256": "7368ba2514bd4e9f065f58ccd00362d3c6126f63c55274eee1ba06250634ef25",
+          "sha256": "f4bc8e0197d7f0a26797d3e338014f6f3473ff0a85754ec1c48e4739a075ffaa",
           "fds": null,
           "deviation": [
             "live-access-removed",
@@ -627,7 +627,8 @@
             "install-file-ownership",
             "promotion-include-scope",
             "preview-selection-cleanup",
-            "mapping-manifest"
+            "mapping-manifest",
+            "typescript-7"
           ]
         },
         "library/ui/figma/agent-kit/cli.mjs": {
@@ -720,9 +721,10 @@
             "accepted-limits",
             "resolver-followups",
             "generation-import-closure",
-            "hand-written-components"
+            "hand-written-components",
+            "typescript-7"
           ],
-          "sha256": "d0c58eb095df77821434ee9305f71768cd9fd45142e20644bdd421b51d715492"
+          "sha256": "86cb14d133545f4d83ece2bd6020816d4d4a5f0767fa499f8da8877e2f294e63"
         },
         "library/ui/figma/figma.config.json": {
           "sha256": "d11918273bc19c99613c6eda2d078d5c85811238be5e6de659915bd2e9d01475",
@@ -2680,18 +2682,19 @@
           ]
         },
         "library/ui/figma/src/contract/mapping-file.test.ts": {
-          "sha256": "f8b86fac208adcbe7c976f32d025642a95eae14c1b357cfbd560e000002c27e3",
+          "sha256": "32e61a5e2ebda4e9523c566c5329d9a21f5f3cdb2eb515205b4718d8f0857e16",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/mapping-file.test.ts",
             "sha256": "3fc7f835ac082aa0117c60440364287f96ee802971494dad338141f514b62413"
           },
           "deviation": [
             "capture-removed",
-            "resolver-followups"
+            "resolver-followups",
+            "typescript-7"
           ]
         },
         "library/ui/figma/src/contract/mapping-file.ts": {
-          "sha256": "5a48dde71632a3fd4bcac7f6fd034fbfb0275cc39130f55585ec45f19172d497",
+          "sha256": "5f07c39018d1057b5ca84050c43bcad3e048f4b27fd7acd8ec7e6d113f82c995",
           "fds": {
             "path": "dcl-mcp-figma/src/contract/mapping-file.ts",
             "sha256": "bac389ac52dfd780a0964aab671ffcccb69f59921d3aeaacef4ec3058d5e8b34"
@@ -2700,7 +2703,8 @@
             "note",
             "live-access-removed",
             "resolver-contract",
-            "resolver-followups"
+            "resolver-followups",
+            "typescript-7"
           ],
           "note": "differed from figma-design-system before this pull request; this pull request removes its live Figma access"
         },
@@ -2816,9 +2820,12 @@
           "deviation": "predates"
         },
         "library/ui/figma/src/generators/components-contract.test.ts": {
-          "sha256": "5e2fe210d11d52a16e1509a764ad9d7a8721417b493dcc2db62446d2ed2097de",
+          "sha256": "6244a54dfadada40d46b3e3d5b6d396b12676e26838488ddabd317f74cebeff2",
           "fds": null,
-          "deviation": "capture-removed"
+          "deviation": [
+            "capture-removed",
+            "typescript-7"
+          ]
         },
         "library/ui/figma/src/generators/components.test.ts": {
           "sha256": "276ec9f7e32903820e1ea7f3548f81f5b142cbdd98e118ff6501561faff103f3",
@@ -2854,9 +2861,12 @@
           "deviation": "port:7ade025b"
         },
         "library/ui/figma/src/generators/icons.runtime.test.ts": {
-          "sha256": "ae21f38d684479e204098d34999cfb0f3eef3ce263a034cbecdc542b9094a2ac",
+          "sha256": "3cfdacace4f5cbc7d7696598a0049a0b8dfb4c873e69bd1ae7af390b72bd71c9",
           "fds": null,
-          "deviation": "port:15940fd7"
+          "deviation": [
+            "port:15940fd7",
+            "typescript-7"
+          ]
         },
         "library/ui/figma/src/generators/icons.test.ts": {
           "sha256": "1a1bd4429d2dd4cfcdc1ae6581e4abd9ccd1f4017731b77cf890185bbf2f3558",
@@ -2936,9 +2946,12 @@
           "deviation": "port:7ade025b"
         },
         "library/ui/figma/src/generators/public-props.types.test.ts": {
-          "sha256": "f1dc16f57cafaf0f346a5528c7932730c4577be4c5074b68d4dbb27053186056",
+          "sha256": "ce4db061a92a1ddeae16a901a6651ed4e2628af4247ed6b606f651439f3a64d0",
           "fds": null,
-          "deviation": "dcl-one-only"
+          "deviation": [
+            "dcl-one-only",
+            "typescript-7"
+          ]
         },
         "library/ui/figma/src/generators/render.ts": {
           "sha256": "17f4b6a399fbc4581d4a36e1bcb7e4b605b9a90ef51efaac507528bae5606d91",
@@ -2999,11 +3012,12 @@
           "deviation": "port:30ca0608"
         },
         "library/ui/figma/src/generators/variant-contract.census.test.ts": {
-          "sha256": "2a0ea4962f807a4a332845437455a41bcdd8cf0543842480383510f109cca845",
+          "sha256": "3086a9fe5d988779a007dda3912d39da3a00ee7d29cd05b0cd33cb97493db4fa",
           "fds": null,
           "deviation": [
             "dcl-one-only",
-            "review-followup-3"
+            "review-followup-3",
+            "typescript-7"
           ]
         },
         "library/ui/figma/src/guard/aggregate-edits.ts": {
@@ -3115,14 +3129,15 @@
           "note": "differed from figma-design-system before this pull request; this pull request fixes a review finding in it"
         },
         "library/ui/figma/src/guard/consumers.ts": {
-          "sha256": "b8e3c78e3e1b9c3ee8f06910ddc8f926f359963482da1ee091ed1983d9e926e3",
+          "sha256": "e75e3bb83754adac518ae1ba74c26e9639a3bbc456e676912af8494f6b670c00",
           "fds": {
             "path": "dcl-mcp-figma/src/guard/consumers.ts",
             "sha256": "cda705a7049c7f72be8dee28277ee337753fd41b3da5c05f4a3087c1b5562c4b"
           },
           "deviation": [
             "bot-review-279",
-            "note"
+            "note",
+            "typescript-7"
           ],
           "note": "differed from figma-design-system before this pull request; this pull request fixes a review finding in it"
         },
@@ -3200,6 +3215,20 @@
             "path": "dcl-mcp-figma/src/guard/git-fixture.ts",
             "sha256": "ff9905264f319e3eae365f73c6ee7b5ad90387fd31868c7219bc8a36f9692170"
           }
+        },
+        "library/ui/figma/src/guard/import-specifiers.test.ts": {
+          "sha256": "d7370305da0cae23f6f75b8911e9de53ec3dd9f22ee41f5e93d5175accf3b068",
+          "fds": null,
+          "deviation": [
+            "typescript-7"
+          ]
+        },
+        "library/ui/figma/src/guard/import-specifiers.ts": {
+          "sha256": "dd37777715cc245a4805dcd8bf9340b2399de42deb84405a893d609fc77c8d02",
+          "fds": null,
+          "deviation": [
+            "typescript-7"
+          ]
         },
         "library/ui/figma/src/guard/index.ts": {
           "sha256": "dfcb19f2c5df9981163e3f768b2a3f8faaf73ab0139491a84eb686211620c9e3",
@@ -3311,17 +3340,19 @@
           ]
         },
         "library/ui/figma/src/guard/preview-cleanup.test.ts": {
-          "sha256": "64603f54d6abc33da47a037a4982ce135c2ecde0a5c8cded9d1921efd7421ff4",
+          "sha256": "70665b180b60809ac11019356d36a358b5b547c797907e2af608fc2f89a077d7",
           "fds": null,
           "deviation": [
-            "preview-selection-cleanup"
+            "preview-selection-cleanup",
+            "typescript-7"
           ]
         },
         "library/ui/figma/src/guard/preview-cleanup.ts": {
-          "sha256": "19d9dd45b18dedebee861d152b5d1227a9e97eb0954a9474504fd695f831a889",
+          "sha256": "5dc5682ce454400f0dafacc3f668707616741374c544d2dc8fd72ff0f77cfe1d",
           "fds": null,
           "deviation": [
-            "preview-selection-cleanup"
+            "preview-selection-cleanup",
+            "typescript-7"
           ]
         },
         "library/ui/figma/src/guard/reparented-variants.ts": {
@@ -3549,9 +3580,12 @@
           }
         },
         "library/ui/figma/src/layout.test.ts": {
-          "sha256": "f3a39c7d4fd297060dd8e72e6524367ee05c91ed19001a52572f42a3b93d3f31",
+          "sha256": "3049c32983febbdd5688ad79912ab5f0ee11d01388d41988a0f73a6f6192a3b4",
           "fds": null,
-          "deviation": "capture-removed"
+          "deviation": [
+            "capture-removed",
+            "typescript-7"
+          ]
         },
         "library/ui/figma/src/layout.ts": {
           "sha256": "afd7fc743823adada4d9abeb19bb49d63eea7e131aa829dc5290fa11fcaee7bb",
@@ -3729,9 +3763,12 @@
           ]
         },
         "library/ui/figma/src/module-graph.test.ts": {
-          "sha256": "1c020c3aede26a7324d92df4ce0aab0ee41cb020626d585d763c2355aa8a1863",
+          "sha256": "05aecf3513376bc15f3bf0be93e7265566a812f9ac2e0d3f6eb1787041e484d3",
           "fds": null,
-          "deviation": "generation-import-closure"
+          "deviation": [
+            "generation-import-closure",
+            "typescript-7"
+          ]
         },
         "library/ui/figma/src/orphan-drain.test.ts": {
           "sha256": "5a266e687db1bb7a1a4a4ac450f9b93eefffb4b37eac698454010b8518d85668",
@@ -4099,6 +4136,13 @@
             "sha256": "ba779b94675b240f02b50075bcb2b4afa026313eed614c8bf5f53ca48bd9aa9a"
           }
         },
+        "library/ui/figma/src/syntax.ts": {
+          "sha256": "2b95e4ded209a508d22b15c3960550e0626962f1c6c82de2a132810692ddb33b",
+          "fds": null,
+          "deviation": [
+            "typescript-7"
+          ]
+        },
         "library/ui/figma/src/tools/contract.ts": {
           "sha256": "3d900a6200f54136061349ef6331315e379e10ddc04b64e9226cab8a11cd4922",
           "fds": {
@@ -4188,9 +4232,12 @@
           "deviation": "dcl-one-only"
         },
         "library/ui/figma/test/fixtures/library/package.json": {
-          "sha256": "93ccada1eb2adc7c993b9234fe18a07a021dba078999eda8f9bf4c114af0aac4",
+          "sha256": "d28c567003593eb9bd84affafb3e73d9e51cfb788cbbc849ba8dbc4479fd7b7d",
           "fds": null,
-          "deviation": "capture-removed"
+          "deviation": [
+            "capture-removed",
+            "typescript-7"
+          ]
         },
         "library/ui/figma/test/fixtures/synthetic-lock.json": {
           "sha256": "8a9a3ff003cbc58ca82695a0dc8bb56c1654625395ec895e7d0318e1979c7a08",
@@ -4566,6 +4613,7 @@
         "start-time-limit": "openSession waits for the DevTools port file up to a time limit of 30 seconds, which a caller sets with startTimeoutMs, in place of 100 polls of 100 ms. On a loaded CI runner Chrome was alive after 10 seconds and had not written the file, and the Sites header geometry suite failed. This replaces the polling budget that startup-diagnostics names; the launch flags, the abort behavior and the failure messages are unchanged.",
         "startup-diagnostics": "Local capture startup diagnostics retain bounded sanitized stderr, executable basename and available version, pre-cleanup process status and port-file observations. The existing polling budget, launch flags, abort behavior and primary failure are unchanged. After collection, the drained stderr stream is unreferenced so inherited helper writers cannot pin the caller event loop; the pipe remains open for browser writes.",
         "testing-standards": "Restyled to the DCL testing standards in dcl-one, now the source of truth: when/and contexts, should titles, setup in beforeEach, error messages checked. Same cases and assertions as the figma-design-system counterpart.",
+        "typescript-7": "The library moves to TypeScript 7, the native compiler, which has no stable in-process API and which typescript-eslint does not load on. Lint runs on oxlint (.oxlintrc.json) instead of eslint: the promoted-component lint test runs the oxlint CLI over a scratch copy of the component path, and the layout scan plants its control in .oxlintrc.json. @figma/code-connect, which brings TypeScript 6 and was used for its types only, leaves the manifests: code-connect.d.ts declares the figma module of the mapping templates. The tooling reads syntax with the oxc parser (src/syntax.ts, from rolldown): the mapping reader places text placeholders in its tree, and Preview cleanup finds module specifiers with src/guard/import-specifiers.ts, which follows a stored dynamic import through lexical bindings and property names without a type checker, and resolves them with the rolldown resolver under the nearest tsconfig.json. The rewritten guards also cover forms the earlier ones did not: the mapping reader refuses a text placeholder in a script or style element and in a URL, style or event handler attribute; Preview cleanup and the asset consumer scan read .mts and .cts modules, and Preview cleanup reads .scss stylesheets, the @import, @use and @forward targets of a stylesheet, a specifier that carries a query or a fragment, and the file behind a tracked symbolic link. Tests that type-checked fixtures in memory run the tsc command instead (the library's test/tsc.helpers.ts).",
         "verified-install": "Verified installation binds lock bytes before cache verification and compares them after every verification and source initialization. Tests reject invalid cache reads through a bypass App, preserve ignored target files and retain both errors and the previous tree when rollback fails."
       }
     },
@@ -4909,7 +4957,7 @@
   "publicComponents": {
     "files": {
       "generation.json": {
-        "sha256": "2529f99a79a690c0b42cb7e7a06746ab72605ad88b9f2ca522ef099eeda45f0e",
+        "sha256": "602f6fabbd25ff666a15f14a8793a19681b14441c8b66e2122794cd1e1f44a13",
         "origin": {
           "kind": "generated",
           "source": "{\"repository\":\"https://github.com/decentraland/figma-design-system\",\"codeRevision\":\"9c6dfbe61b2c218ff0b820841aac722df4ebd8aa\",\"snapshotRevision\":\"9c6dfbe61b2c218ff0b820841aac722df4ebd8aa\",\"digestTableHash\":\"bcd458ff2f008acd71b32ebc15b85a20cd7a4efc6dece1336f18cebdb7bbb097\"}",

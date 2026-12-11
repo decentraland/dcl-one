@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -10,8 +11,14 @@ import { diffFiles, ownedFiles } from '../sync.js'
 import { parseAggregate } from './aggregates.js'
 import { readTree, findConsumers, type Tree } from './consumers.js'
 import { listFiles, readBytesIfExists, resolveContained, toPosix } from './fs-safe.js'
+import { parseSource, stringValue, type SyntaxNode } from '../syntax.js'
+import { importSpecifiers } from './import-specifiers.js'
 import { buildOwnership, GENERATED, SNAPSHOT } from './ownership.js'
-import ts from 'typescript'
+// The module resolver. `rolldown/experimental` may change in any release, which is why the tooling builds on no
+// other unstable API (`../syntax.ts`). The resolver has no stable entry point, so it is the one exception:
+// package.json pins rolldown to an exact version, and preview-cleanup.test.ts asserts that this version alone is
+// installed and produces every answer of the resolver that this file tells apart.
+import { ResolverFactory } from 'rolldown/experimental'
 
 const execute = promisify(execFile)
 const CONFIG = 'figma/figma.config.json'
@@ -73,100 +80,251 @@ async function gitContext(root: string) {
   return { repository, head, prefix, committed }
 }
 
-function storedDynamicSpecifiers(file: string, text: string): string[] {
-  if (!/\bimport(?:\s|\/\*[\s\S]*?\*\/)*\(/.test(text)) return []
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-  const imports: ts.Expression[] = []
-  const collect = (node: ts.Node) => {
-    if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments[0]
-    )
-      imports.push(node.arguments[0])
-    ts.forEachChild(node, collect)
-  }
-  collect(source)
-  if (!imports.length) return []
-  const options: ts.CompilerOptions = { noLib: true, noResolve: true, allowJs: true }
-  const host = ts.createCompilerHost(options)
-  host.getSourceFile = (name) => (name === file ? source : undefined)
-  host.fileExists = (name) => name === file
-  host.readFile = (name) => (name === file ? text : undefined)
-  const checker = ts.createProgram([file], options, host).getTypeChecker()
-  // Property accesses may instantiate fresh symbols; declarations retain their lexical identity.
-  const bindings = new Map<ts.Declaration, ts.Expression[]>()
-  const symbolAt = (node: ts.Node) =>
-    ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)
-      ? checker.getPropertyOfType(
-          checker.getTypeAtLocation(node.expression),
-          node.argumentExpression.text
+/** The value of a JSON file that may hold comments and trailing commas, as a tsconfig.json may. */
+function looseJson(file: string): unknown {
+  const { program, errors } = parseSource('value.ts', `(${readFileSync(file, 'utf8')})`)
+  if (errors.length) throw new Error(`Cannot read ${file}: ${errors[0]}`)
+  const value = (node: SyntaxNode | null): unknown => {
+    if (node?.type === 'ObjectExpression')
+      return Object.fromEntries(
+        node.properties.flatMap((entry) =>
+          entry.type === 'Property' ? [[stringValue(entry.key), value(entry.value)]] : []
         )
-      : checker.getSymbolAtLocation(node)
-  const bind = (name: ts.Node, value: ts.Expression) => {
-    const symbol = symbolAt(name)
-    for (const declaration of symbol?.declarations ?? [])
-      bindings.set(declaration, [...(bindings.get(declaration) ?? []), value])
+      )
+    if (node?.type === 'ArrayExpression') return node.elements.map(value)
+    return node?.type === 'Literal' ? node.value : undefined
   }
-  const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer)
-      bind(node.name, node.initializer)
-    if (ts.isPropertyAssignment(node)) bind(node.name, node.initializer)
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken)
-      bind(node.left, node.right)
-    ts.forEachChild(node, visit)
-  }
-  visit(source)
-  const values = (node: ts.Expression, seen: ReadonlySet<ts.Declaration>): string[] => {
-    if (ts.isStringLiteralLike(node)) return [node.text]
-    if (
-      ts.isParenthesizedExpression(node) ||
-      ts.isAsExpression(node) ||
-      ts.isSatisfiesExpression(node) ||
-      ts.isTypeAssertionExpression(node) ||
-      ts.isNonNullExpression(node)
-    )
-      return values(node.expression, seen)
-    const declarations = symbolAt(node)?.declarations ?? []
-    return declarations.flatMap((declaration) => {
-      if (seen.has(declaration)) return []
-      const next = new Set([...seen, declaration])
-      return (bindings.get(declaration) ?? []).flatMap((value) => values(value, next))
-    })
-  }
-  return imports.flatMap((node) => values(node, new Set()))
+  const [statement] = program.body
+  let root: SyntaxNode | null =
+    statement?.type === 'ExpressionStatement' ? statement.expression : null
+  while (root?.type === 'ParenthesizedExpression') root = root.expression
+  return value(root)
 }
 
-function importedTargets(tree: Tree, repository: string, excludedNames: ReadonlySet<string>) {
-  const configurations = new Map<string, ts.CompilerOptions>()
-  const compilerOptions = (file: string) => {
-    const found = ts.findConfigFile(path.dirname(file), ts.sys.fileExists)
-    if (!found)
-      return { moduleResolution: ts.ModuleResolutionKind.Bundler, module: ts.ModuleKind.ESNext }
-    const cached = configurations.get(found)
-    if (cached) return cached
-    const parsed = ts.getParsedCommandLineOfConfigFile(
-      found,
-      {},
-      {
-        ...ts.sys, // Module identity needs options, not a second project-wide file scan.
-        readDirectory: () => [],
-        onUnRecoverableConfigFileDiagnostic: () => {}
-      }
-    )
-    const options = parsed?.options ?? {
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      module: ts.ModuleKind.ESNext
-    }
-    configurations.set(found, options)
-    return options
+/** What a specifier is without the `?query` and the `#fragment` a bundler lets it carry; a leading `#` is a name. */
+const withoutSuffix = (specifier: string) => specifier.replace(/(?<=.)[?#].*$/s, '')
+
+type Aliases = {
+  /** Absolute. */
+  baseUrl?: string
+  /** The `paths` of the nearest file that states them, with the folder of that file. */
+  paths?: { directory: string; entries: [key: string, targets: string[]][] }
+}
+
+/**
+ * The baseUrl and the paths of a tsconfig.json as the compiler inherits them: those of each file it extends, in the
+ * order written, then its own; the nearest `paths` replaces the others whole. `extended` gives the file an `extends`
+ * entry names, or undefined when it does not exist; such an entry, and one already in the chain, adds nothing.
+ */
+function inheritedAliases(
+  configFile: string,
+  extended: (directory: string, entry: string) => string | undefined,
+  root = path.dirname(configFile),
+  chain: ReadonlySet<string> = new Set()
+): Aliases {
+  const config = (looseJson(configFile) ?? {}) as {
+    extends?: unknown
+    compilerOptions?: { baseUrl?: unknown; paths?: unknown }
   }
+  const directory = path.dirname(configFile)
+  const within = new Set([...chain, configFile])
+  const aliases: Aliases = {}
+  for (const entry of [config.extends].flat()) {
+    const file = typeof entry === 'string' ? extended(directory, entry) : undefined
+    if (file && !within.has(file))
+      Object.assign(aliases, inheritedAliases(file, extended, root, within))
+  }
+  // `${configDir}` is the folder of the configuration that is loaded, not of the file that writes it.
+  const located = (value: string) =>
+    path.resolve(
+      directory,
+      value.replace(/^\$\{configDir\}/, () => root)
+    )
+  const { baseUrl, paths } = config.compilerOptions ?? {}
+  if (typeof baseUrl === 'string') aliases.baseUrl = located(baseUrl)
+  if (paths && typeof paths === 'object')
+    aliases.paths = {
+      directory,
+      entries: Object.entries(paths).map(([key, targets]) => [
+        key,
+        (Array.isArray(targets) ? targets : [])
+          .filter((target) => typeof target === 'string')
+          .map((target) => target.replace(/^\$\{configDir\}/, () => root))
+      ])
+    }
+  return aliases
+}
+
+/**
+ * The paths the aliases map a specifier to, as the compiler chooses them: none for a relative specifier; the
+ * targets of the key that equals it, else of the wildcard key with the longest prefix that matches it; and the
+ * baseUrl only when no key matches.
+ */
+function aliasTargets({ baseUrl, paths }: Aliases, specifier: string): string[] {
+  if (/^\.\.?(?:\/|$)/.test(specifier)) return []
+  let best: { targets: string[]; matched: string; prefix: number } | undefined
+  for (const [key, targets] of paths?.entries ?? []) {
+    const star = key.indexOf('*')
+    if (star < 0) {
+      if (key !== specifier) continue
+      best = { targets, matched: '', prefix: Infinity }
+      break
+    }
+    const [prefix, suffix] = [key.slice(0, star), key.slice(star + 1)]
+    if (
+      !suffix.includes('*') &&
+      specifier.length >= prefix.length + suffix.length &&
+      specifier.startsWith(prefix) &&
+      specifier.endsWith(suffix) &&
+      prefix.length > (best?.prefix ?? -1)
+    )
+      best = {
+        targets,
+        matched: specifier.slice(prefix.length, specifier.length - suffix.length),
+        prefix: prefix.length
+      }
+  }
+  if (!best) return baseUrl ? [path.resolve(baseUrl, specifier)] : []
+  const { matched } = best
+  return best.targets.map((target) =>
+    path.resolve(
+      baseUrl ?? paths!.directory,
+      target.replace('*', () => matched)
+    )
+  )
+}
+
+// The resolver states a module it did not find in words only. Each alternative has a test that produces it, so a
+// release that rewords one fails there; any other error stops the cleanup.
+const NOT_FOUND =
+  /^Cannot find module |^"[^"]*" is not exported under the conditions |^Package import specifier "[^"]*" is not defined /
+
+/**
+ * Resolves a specifier from a directory as a bundler does, with the TypeScript source behind an emitted JavaScript
+ * extension, to the file itself: a `?query` or a `#fragment` is not part of the path it returns. The nearest
+ * tsconfig.json above the directory applies to every file below it, whatever it includes: first its own baseUrl and
+ * paths with what it extends, then those of the projects it references, then no configuration.
+ *
+ * Returns undefined for a module that is not found, for a Node builtin, and for a specifier with no path (`''`,
+ * `'?raw'`). Throws on any other resolver error, and on a tsconfig.json that cannot be read. A tsconfig.json the
+ * resolver cannot load, because a file it extends or a project it references is missing, does not throw: its
+ * baseUrl and paths, with those of the extended files that exist, are then applied by the compiler's rules
+ * (`inheritedAliases`, `aliasTargets`).
+ *
+ * One resolver is kept per configuration; they cache what they read, so the function is made per plan.
+ */
+function importResolver() {
+  const options = {
+    conditionNames: ['types', 'import', 'node', 'default'],
+    mainFields: ['types', 'typings', 'module', 'main'],
+    extensions: ['.ts', '.tsx', '.d.ts', '.js', '.jsx', '.json'],
+    extensionAlias: {
+      '.js': ['.ts', '.tsx', '.d.ts', '.js', '.jsx'],
+      '.jsx': ['.tsx', '.d.ts', '.jsx'],
+      '.mjs': ['.mts', '.d.mts', '.mjs'],
+      '.cjs': ['.cts', '.d.cts', '.cjs']
+    }
+  }
+  const configs = new Map<string, string | undefined>()
+  const nearest = (directory: string): string | undefined => {
+    if (configs.has(directory)) return configs.get(directory)
+    const candidate = path.join(directory, 'tsconfig.json')
+    const parent = path.dirname(directory)
+    const found = existsSync(candidate)
+      ? candidate
+      : parent === directory
+        ? undefined
+        : nearest(parent)
+    configs.set(directory, found)
+    return found
+  }
+  const resolvers = new Map<string, { factory: ResolverFactory; loads?: boolean }>()
+  const resolver = (configFile?: string, references?: 'auto') => {
+    const key = `${references ?? ''}:${configFile ?? ''}`
+    const made = resolvers.get(key) ?? {
+      factory: new ResolverFactory({
+        ...options,
+        tsconfig: configFile ? { configFile, references } : undefined
+      })
+    }
+    resolvers.set(key, made)
+    // A resolver that cannot load its configuration answers every request with that failure, also the request
+    // for the configuration file itself, which exists.
+    if (configFile)
+      made.loads ??= made.factory.sync(path.dirname(configFile), configFile).path !== undefined
+    return made
+  }
+  const isFile = (file: string) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false
+  const find = (factory: ResolverFactory, directory: string, request: string) => {
+    const result = factory.sync(directory, request)
+    if (result.path) {
+      // The resolver keeps the query and the fragment of the request on the path.
+      let file = result.path
+      while (!existsSync(file)) {
+        const cut = Math.max(file.lastIndexOf('?'), file.lastIndexOf('#'))
+        if (cut < 0) return result.path
+        file = file.slice(0, cut)
+      }
+      return file
+    }
+    if (result.builtin || NOT_FOUND.test(result.error ?? '')) return undefined
+    throw new Error(`Cannot resolve ${request} from ${directory}: ${result.error}`)
+  }
+  const plain = resolver().factory
+  const extended = (directory: string, entry: string) => {
+    if (/^\.\.?\/|^\//.test(entry) || path.isAbsolute(entry)) {
+      const file = path.resolve(directory, entry)
+      return ['', '.json'].map((extension) => file + extension).find(isFile)
+    }
+    for (const request of [entry, `${entry}/tsconfig.json`]) {
+      const file = find(plain, directory, request)
+      if (file?.endsWith('.json')) return file
+    }
+    return undefined
+  }
+  const aliases = new Map<string, Aliases>()
+  return (directory: string, specifier: string): string | undefined => {
+    if (!specifier || specifier.startsWith('?')) return undefined
+    const configFile = nearest(directory)
+    if (configFile) {
+      const own = resolver(configFile)
+      if (own.loads) {
+        const found = find(own.factory, directory, specifier)
+        if (found) return found
+      } else {
+        const inherited = aliases.get(configFile) ?? inheritedAliases(configFile, extended)
+        aliases.set(configFile, inherited)
+        for (const target of aliasTargets(inherited, specifier)) {
+          const found = find(plain, directory, target)
+          if (found) return found
+        }
+      }
+      const referenced = resolver(configFile, 'auto')
+      if (referenced.loads) {
+        const found = find(referenced.factory, directory, specifier)
+        if (found) return found
+      }
+    }
+    return find(plain, directory, specifier)
+  }
+}
+
+/**
+ * The files of the tree that the sources and the stylesheets of the tree import, each with its importers. A source
+ * file names what `importSpecifiers` reads; a stylesheet (`.css`, `.scss`) names its `url()`, `@import`, `@use`,
+ * `@forward` and `composes … from` targets, relative to itself. A relative specifier that names a file of the tree
+ * is that file, behind any symbolic link; every other specifier of a source file goes through `importResolver`.
+ *
+ * Throws, which stops the cleanup, on a source file the parser refuses (`importSpecifiers`), on a resolver error
+ * other than a module that is not found (`importResolver`), and on a specifier that does not resolve while its
+ * last segment names an excluded module.
+ */
+function importedTargets(tree: Tree, repository: string, excludedNames: ReadonlySet<string>) {
+  const resolvePath = importResolver()
   const resolveImport = (file: string, specifier: string) => {
-    const absolute = path.join(repository, file)
-    const resolved = ts.resolveModuleName(specifier, absolute, compilerOptions(absolute), ts.sys)
-      .resolvedModule?.resolvedFileName
+    const resolved = resolvePath(path.dirname(path.join(repository, file)), specifier)
     if (resolved) return toPosix(path.relative(repository, resolved))
-    const name = path.posix.basename(specifier).replace(/\.[cm]?[jt]sx?$/, '')
+    const name = path.posix.basename(withoutSuffix(specifier)).replace(/\.[cm]?[jt]sx?$/, '')
     if (excludedNames.has(name))
       throw new Error(
         `Cannot prove an unresolved module is unrelated to excluded Preview output: ${file} (${specifier})`
@@ -179,27 +337,53 @@ function importedTargets(tree: Tree, repository: string, excludedNames: Readonly
     previous.add(consumer)
     references.set(target, previous)
   }
-  const resolve = (file: string, specifier: string) => {
+  const root = realpathSync(repository)
+  const followed = new Map<string, string>()
+  // A tracked symbolic link stands for the file it points to.
+  const behindLinks = (file: string) => {
+    let real = followed.get(file)
+    if (real === undefined) {
+      try {
+        real = toPosix(path.relative(root, realpathSync(path.join(root, file))))
+      } catch {
+        real = file
+      }
+      if (real.startsWith('../')) real = file
+      followed.set(file, real)
+    }
+    return real
+  }
+  const resolve = (file: string, specifier: string, extensions: string[]) => {
     if (!specifier.startsWith('.')) return undefined
-    const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier))
-    return [target, `${target}.ts`, `${target}.tsx`, `${target}/index.ts`].find((candidate) =>
-      tree.paths.has(candidate)
-    )
+    for (const written of new Set([specifier, withoutSuffix(specifier)])) {
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), written))
+      const found = [target, ...extensions.map((extension) => `${target}${extension}`)].find(
+        (candidate) => tree.paths.has(candidate)
+      )
+      if (found) return behindLinks(found)
+    }
+    return undefined
   }
   for (const [file, text] of tree.texts) {
     if (/\.[cm]?[jt]sx?$/.test(file)) {
-      const specifiers = new Set([
-        ...ts.preProcessFile(text, true, true).importedFiles.map((entry) => entry.fileName),
-        ...storedDynamicSpecifiers(path.join(repository, file), text)
-      ])
+      const specifiers = new Set(importSpecifiers(path.join(repository, file), text))
       for (const specifier of specifiers) {
-        const target = resolve(file, specifier) ?? resolveImport(file, specifier)
+        const target =
+          resolve(file, specifier, ['.ts', '.tsx', '/index.ts']) ?? resolveImport(file, specifier)
         if (target) add(target, file)
       }
     }
-    if (file.endsWith('.css'))
-      for (const match of text.matchAll(/(?:url\(\s*['"]?([^'"\s)]+)|\bfrom\s+['"]([^'"]+))/g)) {
-        const target = resolve(file, match[1] ?? match[2]!)
+    if (/\.s?css$/.test(file))
+      for (const match of text.matchAll(
+        /url\(\s*['"]?([^'"\s)]+)|(?:\bfrom|@import|@use|@forward)\s+['"]([^'"]+)/g
+      )) {
+        // A stylesheet reference is relative to the stylesheet, with or without a leading `./`.
+        const written = match[1] ?? match[2]!
+        const target = resolve(
+          file,
+          /^\.|^\/|^[a-z][a-z0-9+.-]*:/i.test(written) ? written : `./${written}`,
+          ['.css']
+        )
         if (target) add(target, file)
       }
   }
@@ -377,4 +561,4 @@ async function previewCleanupPlan(base: string, staged: string, requirePruned = 
   return { head: git.head, removed: [...removed].sort(), artifacts }
 }
 
-export { previewCleanupPlan }
+export { importResolver, previewCleanupPlan }

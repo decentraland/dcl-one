@@ -1,8 +1,8 @@
 // @vitest-environment node
 import path from 'node:path'
-import ts from 'typescript'
 import { resolveConfig } from 'vite'
 import { describe, expect, it } from 'vitest'
+import { tscConfig } from '../../test/tsc.helpers'
 
 const library = path.resolve(import.meta.dirname, '../..')
 
@@ -159,7 +159,8 @@ describe('when the HUD names are declared for the bundler, the tests and the typ
   it('should map in tsconfig.hud.json exactly the names the Vite config and the hud tests resolve', async () => {
     const { hudAliases } = await import('../vite.config')
     const gallery = path.join(library, 'gallery')
-    const { config } = ts.readConfigFile(path.join(gallery, 'tsconfig.hud.json'), ts.sys.readFile)
+    // The configuration as the compiler reads it.
+    const config = tscConfig(path.join(gallery, 'tsconfig.hud.json'))
     const expected = Object.fromEntries(
       Object.entries(hudAliases).map(([name, target]) => {
         const relative = path.relative(gallery, target)

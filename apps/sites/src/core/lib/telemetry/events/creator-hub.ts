@@ -140,7 +140,7 @@ export type CreatorHubEvents = {
   bd_curation_rejected: {
     collection_id: string;
     first_review: boolean;
-    reasons: ("thumbnail" | "emote" | "other" | "clipping" | "category_hides" | "rigging" | "triangle_count" | "file_size" | "textures_materials" | "reversed_faces" | "smart_wearable_files" | "content_policy_ip")[];
+    reasons: ("category_hides" | "clipping" | "content_policy_ip" | "emote" | "file_size" | "other" | "reversed_faces" | "rigging" | "smart_wearable_files" | "textures_materials" | "thumbnail" | "triangle_count")[];
   };
   bd_curator_assign_failed: {
     collection_id: string;

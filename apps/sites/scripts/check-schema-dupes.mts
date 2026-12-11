@@ -48,11 +48,17 @@
 import { readdirSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
-import type * as TSNamespace from "typescript6";
-
-const require = createRequire(import.meta.url);
-const ts: typeof TSNamespace = require("typescript6");
+import type { CallExpression, Node } from "oxc-parser";
+import { runAsCommand } from "./run-as-command.mts";
+import {
+  ParseError,
+  calledMethod,
+  declarationOf,
+  forEachChild,
+  lineAt,
+  parseProgram,
+  propertyName,
+} from "./syntax-tree.mts";
 
 const SITES = fileURLToPath(new URL("..", import.meta.url));
 const GENERATED_DIR = join(
@@ -71,13 +77,13 @@ const OBJECT_CALLS = new Set(["object", "strictObject", "looseObject"]);
 const MIN_PROPS = 3;
 const THRESHOLD = 0.9;
 
-interface GeneratedShape {
+export interface GeneratedShape {
   exportName: string;
   file: string;
   props: Set<string>;
 }
 
-interface Duplicate {
+export interface Duplicate {
   file: string;
   line: number;
   props: number;
@@ -110,51 +116,43 @@ function isMachineWritten(text: string): boolean {
 }
 
 /** The property-name set of a z.object argument, or null when unknowable. */
-function propNames(
-  call: TSNamespace.CallExpression,
-): Set<string> | null {
+function propNames(call: CallExpression): Set<string> | null {
   const arg = call.arguments[0];
-  if (!arg || !ts.isObjectLiteralExpression(arg)) return null;
+  if (arg?.type !== "ObjectExpression") return null;
   const names = new Set<string>();
   for (const p of arg.properties) {
-    if (ts.isSpreadAssignment(p)) return null;
-    const name = p.name;
-    if (!name) return null;
-    if (ts.isIdentifier(name) || ts.isStringLiteral(name)) names.add(name.text);
-    else return null;
+    if (p.type === "SpreadElement") return null;
+    const name = propertyName(p);
+    if (name === null) return null;
+    names.add(name);
   }
   return names;
 }
 
-function isZodObjectCall(node: TSNamespace.Node): node is TSNamespace.CallExpression {
-  return (
-    ts.isCallExpression(node) &&
-    ts.isPropertyAccessExpression(node.expression) &&
-    OBJECT_CALLS.has(node.expression.name.text) &&
-    ts.isIdentifier(node.expression.expression) &&
-    node.expression.expression.text === "z"
-  );
+function isZodObjectCall(node: Node): node is CallExpression {
+  if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") return false;
+  const { object } = node.callee;
+  return OBJECT_CALLS.has(calledMethod(node) ?? "") && object.type === "Identifier" && object.name === "z";
 }
 
-/** Every z.object property set in a generated module, tagged with its export. */
-function generatedShapes(file: string): GeneratedShape[] {
-  const sf = ts.createSourceFile(
-    file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true,
-  );
+/** Every z.object property set in a generated module's text, tagged with its export. */
+export function generatedShapes(file: string, text: string): GeneratedShape[] {
+  const program = parseProgram(file, text);
   const rel = relative(SITES, file);
   const out: GeneratedShape[] = [];
-  const collect = (node: TSNamespace.Node, exportName: string): void => {
+  const collect = (node: Node, exportName: string): void => {
     if (isZodObjectCall(node)) {
       const props = propNames(node);
       if (props && props.size >= MIN_PROPS) out.push({ exportName, file: rel, props });
     }
-    ts.forEachChild(node, (c) => collect(c, exportName));
+    forEachChild(node, (c) => collect(c, exportName));
   };
-  for (const stmt of sf.statements) {
-    if (!ts.isVariableStatement(stmt)) continue;
-    for (const decl of stmt.declarationList.declarations) {
-      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
-      collect(decl.initializer, decl.name.text);
+  for (const stmt of program.body) {
+    const vars = declarationOf(stmt);
+    if (vars?.type !== "VariableDeclaration") continue;
+    for (const decl of vars.declarations) {
+      if (decl.id.type !== "Identifier" || !decl.init) continue;
+      collect(decl.init, decl.id.name);
     }
   }
   return out;
@@ -166,14 +164,13 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   return shared / (a.size + b.size - shared);
 }
 
-function scan(file: string, index: GeneratedShape[]): Duplicate[] {
-  const text = readFileSync(file, "utf8");
+/** The z.object declarations in one file's text that duplicate a generated shape. */
+export function scan(file: string, text: string, index: GeneratedShape[]): Duplicate[] {
   if (!text.includes("z.")) return [];
   if (isMachineWritten(text)) return [];
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const rel = relative(SITES, file);
   const out: Duplicate[] = [];
-  const visit = (node: TSNamespace.Node): void => {
+  const visit = (node: Node): void => {
     if (isZodObjectCall(node)) {
       const props = propNames(node);
       if (props && props.size >= MIN_PROPS) {
@@ -187,10 +184,9 @@ function scan(file: string, index: GeneratedShape[]): Duplicate[] {
           }
         }
         if (best && bestOverlap >= THRESHOLD) {
-          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
           out.push({
             file: rel,
-            line: line + 1,
+            line: lineAt(text, node.start),
             props: props.size,
             match: best,
             overlap: bestOverlap,
@@ -198,9 +194,9 @@ function scan(file: string, index: GeneratedShape[]): Duplicate[] {
         }
       }
     }
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
-  visit(sf);
+  visit(parseProgram(file, text));
   return out;
 }
 
@@ -232,7 +228,8 @@ function main(): void {
   const index = readdirSync(GENERATED_DIR)
     .sort()
     .filter((e) => e.endsWith(".ts"))
-    .flatMap((e) => generatedShapes(join(GENERATED_DIR, e)));
+    .map((e) => join(GENERATED_DIR, e))
+    .flatMap((file) => generatedShapes(file, readFileSync(file, "utf8")));
   if (index.length === 0) {
     fail(
       "no z.object shapes found in generated-schemas/ \u{2014} a scan with an empty index cannot flag anything and must not report success",
@@ -241,7 +238,7 @@ function main(): void {
 
   const all = SCAN_ROOTS.filter((r) => existsSync(r))
     .flatMap((r) => tsFiles(r))
-    .flatMap((f) => scan(f, index));
+    .flatMap((f) => scan(f, readFileSync(f, "utf8"), index));
 
   if (writeBaseline) {
     const prior = new Map(
@@ -307,4 +304,12 @@ function main(): void {
   process.exit(check ? 1 : 0);
 }
 
-main();
+// A test imports the rules without running the check.
+if (runAsCommand(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    if (!(error instanceof ParseError)) throw error;
+    fail(error.message);
+  }
+}

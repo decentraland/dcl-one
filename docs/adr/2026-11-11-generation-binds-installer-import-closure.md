@@ -41,11 +41,11 @@ Two small structural changes make the closure equal what an install runs, and ne
 
 - a dynamic import whose argument is not one plain string literal; `require` and `getBuiltinModule` in any form (a call, a member, `require.call`, `import x = require(...)`); `createRequire` used for anything but an immediate `createRequire(...).resolve(...)`, which only resolves a path; `node:module` imported other than as `{ createRequire }`; an identifier written with a Unicode escape;
 - a relative specifier without a `.js`, `.mjs` or `.json` extension, with a query, fragment, percent escape (Node decodes `%61` to `a`) or backslash escape, that resolves outside the top of `library/ui/figma` and its `src` tree, to a test, fixture or Markdown file, to no tracked file, or to more than one candidate (`x.js` beside `x.ts`);
-- a bare specifier that is not a `node:` built-in or one of the six packages the installer already sanctions (`componentPackages`), which covers `#` subpath imports, the package's own name, a new dependency and an unprefixed built-in;
+- a bare specifier that is not a `node:` built-in or one of the five packages the installer already sanctions (`componentPackages`), which covers `#` subpath imports, the package's own name, a new dependency and an unprefixed built-in;
 - a module that is JSX, a module it cannot tokenize to the end, and unbalanced brackets;
 - a `/` the rules cannot classify. A `/` is a regular expression only at the start of a module, after a template substitution opening, after a punctuator that ends no expression, after the condition of `if`, `while`, `for`, `for await` or `with`, after a prefix `!`, or after a reserved word on an explicit list (`return`, `typeof`, `default`, `await`...). It is a division after a property name, a literal, a value word (`this`, `null`...), another name, `)` or `]`. Every other case fails: after a closing brace, `++`/`--`, a non-null `!`, `>`, `>>` or `>>>`, a contextual keyword, or any reserved word not on either list (`continue`, `break`, `debugger`...). Code outside literals and comments must be ASCII, and a `//` comment or a hashbang ends at any line terminator.
 
-These rules aim to make a misread `/`, the one place a hand-written tokenizer can hide an import inside a literal, an error in the dependency-free guard itself. They are checked against the TypeScript parser on the real tree; an input that defeats them would also need to survive that comparison in CI.
+These rules aim to make a misread `/`, the one place a hand-written tokenizer can hide an import inside a literal, an error in the dependency-free guard itself. They are checked against the oxc parser (the one rolldown ships) on the real tree; an input that defeats them would also need to survive that comparison in CI.
 
 - a `figma/tsconfig.json` that is not plain JSON or that sets `paths`, `baseUrl`, `rootDirs` or `extends`, since tsx would resolve through them.
 
@@ -60,7 +60,7 @@ The inventories that protect resolution keep their wider class (`isComponentModu
 - An edit to an unbound module changes neither the closure nor any bound digest. It needs resealed lock digests and no install.
 - Deleting or renaming a bound module leaves an import that resolves to no tracked file, which fails.
 
-Three tests hold the analysis to the real tree. One compares the specifiers the tokenizer finds in every candidate module with the TypeScript parser's. A third checks with the TypeScript parser that no candidate module names a loader the reader refuses. The other runs `install-main.ts` under a hook that reports each module the process loads and requires that list to equal the code in the closure.
+Three tests hold the analysis to the real tree. One compares the specifiers the tokenizer finds in every candidate module with those in the oxc parser's syntax tree. A third checks in that tree that no candidate module names a loader the reader refuses; both fail on a module the parser does not accept. The other runs `install-main.ts` under a hook that reports each module the process loads and requires that list to equal the code in the closure.
 
 ## What stays outside the guarantee
 

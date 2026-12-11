@@ -43,18 +43,21 @@ const SERVED = [
   "'dcl-ui-review/index.html'"
 ]
 
-const scanned = (relative: string) =>
-  SOURCE.test(relative) &&
-  !SKIPPED_FILES.has(relative) &&
-  ![...SKIPPED_DIRS.keys()].some(
-    (dir) => relative.startsWith(`${dir}/`) || relative.split('/').includes(dir)
+const skippedDir = (relative: string) =>
+  [...SKIPPED_DIRS.keys()].some(
+    (dir) => `${relative}/`.startsWith(`${dir}/`) || relative.split('/').includes(dir)
   )
+const scanned = (relative: string) =>
+  SOURCE.test(relative) && !SKIPPED_FILES.has(relative) && !skippedDir(path.posix.dirname(relative))
 
+// A skipped folder is not entered: tests write and remove scratch files under node_modules while this walk runs.
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) return entry.name === '.git' ? [] : sources(full)
-    return scanned(path.relative(library, full)) ? [full] : []
+    const relative = path.relative(library, full)
+    if (entry.isDirectory())
+      return entry.name === '.git' || skippedDir(relative) ? [] : sources(full)
+    return scanned(relative) ? [full] : []
   })
 }
 
@@ -68,8 +71,8 @@ const offenders = (files: { file: string; text: string }[]) =>
     .map(({ file }) => path.relative(library, file))
 
 describe('the ported layout', () => {
-  // The scan walks the whole library tree (node_modules included), so it runs once and the cases only
-  // read the result.
+  // The scan walks the whole library tree but the skipped folders, so it runs once and the cases only read the
+  // result.
   describe('when scanning every code and config file of the library', () => {
     let files: { file: string; text: string }[]
     beforeAll(() => {
@@ -126,7 +129,7 @@ describe('the ported layout', () => {
       'package.json',
       'vitest.config.ts',
       'tsconfig.json',
-      'eslint.config.js',
+      '.oxlintrc.json',
       'pnpm-workspace.yaml'
     ]
     it.each(ROOTS)('should scan %s', (relative) => {

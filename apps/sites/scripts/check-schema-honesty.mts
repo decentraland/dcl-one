@@ -59,12 +59,30 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
-import type * as TSNamespace from "typescript6";
+import type {
+  Argument,
+  ArrowFunctionExpression,
+  Expression,
+  Function as FunctionNode,
+  Node,
+  ObjectExpression,
+  PrivateIdentifier,
+  ReturnStatement,
+  Statement,
+  TSAsExpression,
+} from "oxc-parser";
+import { runAsCommand } from "./run-as-command.mts";
 import { applyExemptions, type SchemaExemption } from "./schema-honesty-exemptions.mts";
-
-const require = createRequire(import.meta.url);
-const ts: typeof TSNamespace = require("typescript6");
+import {
+  ParseError,
+  calledMethod,
+  forEachChild,
+  lineAt,
+  memberName,
+  parseProgram,
+  stringValue,
+  textOf,
+} from "./syntax-tree.mts";
 
 const SITES = fileURLToPath(new URL("..", import.meta.url));
 // /play's data modules and library/web-core carry a SECOND schema tree (catalyst/*.ts) that parses the
@@ -80,11 +98,16 @@ const ALLOWLIST_PATH = join(SITES, "scripts", "schema-honesty-allow.json");
 // Exemptions bind reviewed code to its justification, not to a line number.
 type Rule = "fabricated-default" | "cast-after-failed-parse" | "fabricating-catch";
 
-interface Violation {
+export interface Violation {
   file: string;
   line: number;
   text: string;
   rule: Rule;
+}
+
+function fail(message: string): never {
+  console.error(`schema honesty: ${message}`);
+  process.exit(1);
 }
 
 function tsFiles(dir: string, out: string[] = []): string[] {
@@ -106,18 +129,18 @@ function tsFiles(dir: string, out: string[] = []): string[] {
  * True when the expression fabricates a value: anything except `null` and
  * `undefined`. `?? undefined` is pointless but not a lie, so it is allowed.
  */
-function fabricatesAValue(node: TSNamespace.Expression): boolean {
-  if (node.kind === ts.SyntaxKind.NullKeyword) return false;
-  if (ts.isIdentifier(node) && node.text === "undefined") return false;
+function fabricatesAValue(node: Argument): boolean {
+  if (node.type === "Literal" && node.raw === "null") return false;
+  if (node.type === "Identifier" && node.name === "undefined") return false;
   return true;
 }
 
 /** Wrappers that change the type of an expression but never its value. */
-function unwrap(node: TSNamespace.Expression): TSNamespace.Expression {
-  if (ts.isParenthesizedExpression(node)) return unwrap(node.expression);
-  if (ts.isAsExpression(node)) return unwrap(node.expression);
-  if (ts.isSatisfiesExpression(node)) return unwrap(node.expression);
-  if (ts.isNonNullExpression(node)) return unwrap(node.expression);
+function unwrap(node: Expression): Expression {
+  if (node.type === "ParenthesizedExpression") return unwrap(node.expression);
+  if (node.type === "TSAsExpression") return unwrap(node.expression);
+  if (node.type === "TSSatisfiesExpression") return unwrap(node.expression);
+  if (node.type === "TSNonNullExpression") return unwrap(node.expression);
   return node;
 }
 
@@ -128,12 +151,12 @@ function unwrap(node: TSNamespace.Expression): TSNamespace.Expression {
  * asserts nothing about a payload. `x as unknown as X` lands on the outer cast,
  * which is the one making the false claim.
  */
-function outerCast(expr: TSNamespace.Expression): TSNamespace.AsExpression | null {
-  if (ts.isParenthesizedExpression(expr)) return outerCast(expr.expression);
-  if (ts.isAsExpression(expr)) {
-    const t = expr.type;
+function outerCast(expr: Expression): TSAsExpression | null {
+  if (expr.type === "ParenthesizedExpression") return outerCast(expr.expression);
+  if (expr.type === "TSAsExpression") {
+    const t = expr.typeAnnotation;
     const isConst =
-      ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && t.typeName.text === "const";
+      t.type === "TSTypeReference" && t.typeName.type === "Identifier" && t.typeName.name === "const";
     return isConst ? outerCast(expr.expression) : expr;
   }
   return null;
@@ -147,67 +170,67 @@ function outerCast(expr: TSNamespace.Expression): TSNamespace.AsExpression | nul
  * teach a reader to ignore the gate, so the shape it is trying to encourage is
  * exempt by construction rather than by allowlist entry.
  */
-function carriesFailure(obj: TSNamespace.ObjectLiteralExpression): boolean {
+function carriesFailure(obj: ObjectExpression): boolean {
   const FAILURE_WORDS = /^(error|errors|err|reason|message|issues|unavailable|unreachable|failed)$/i;
   const FAILURE_VALUES = /^(error|errored|unavailable|failed|failure|fixture)$/i;
   return obj.properties.some((p) => {
-    const name = p.name && ts.isIdentifier(p.name) ? p.name.text : "";
+    if (p.type === "SpreadElement") return false;
+    const name = !p.computed && p.key.type === "Identifier" ? p.key.name : "";
     if (FAILURE_WORDS.test(name)) return true;
-    if (!ts.isPropertyAssignment(p)) return false;
-    const v = unwrap(p.initializer);
-    if (/^(ok|success)$/i.test(name) && v.kind === ts.SyntaxKind.FalseKeyword) return true;
-    return (
-      (ts.isStringLiteral(v) || ts.isNoSubstitutionTemplateLiteral(v)) &&
-      FAILURE_VALUES.test(v.text)
-    );
+    const v = unwrap(p.value);
+    if (/^(ok|success)$/i.test(name) && v.type === "Literal" && v.value === false) return true;
+    const text = stringValue(v);
+    return text !== null && FAILURE_VALUES.test(text);
   });
 }
 
-function fabricatesALiteral(expr: TSNamespace.Expression): boolean {
+function fabricatesALiteral(expr: Expression): boolean {
   const e = unwrap(expr);
-  if (ts.isObjectLiteralExpression(e)) return !carriesFailure(e);
-  if (ts.isArrayLiteralExpression(e)) return true;
-  if (ts.isNumericLiteral(e)) return true;
-  if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return e.text.length > 0;
-  return false;
+  if (e.type === "ObjectExpression") return !carriesFailure(e);
+  if (e.type === "ArrayExpression") return true;
+  if (e.type === "Literal" && typeof e.value === "number") return true;
+  const text = stringValue(e);
+  return text !== null && text.length > 0;
 }
 
-function isFunctionish(node: TSNamespace.Node): node is TSNamespace.FunctionLikeDeclaration {
+/**
+ * A method, a constructor or an accessor holds its parameters and body in a function expression. A declared
+ * function and a method signature are functions with no body.
+ */
+function isFunctionish(node: Node): node is ArrowFunctionExpression | FunctionNode {
   return (
-    ts.isArrowFunction(node) ||
-    ts.isFunctionExpression(node) ||
-    ts.isFunctionDeclaration(node) ||
-    ts.isMethodDeclaration(node) ||
-    ts.isConstructorDeclaration(node) ||
-    ts.isGetAccessorDeclaration(node) ||
-    ts.isSetAccessorDeclaration(node)
+    node.type === "ArrowFunctionExpression" ||
+    node.type === "FunctionExpression" ||
+    node.type === "FunctionDeclaration" ||
+    node.type === "TSDeclareFunction" ||
+    node.type === "TSEmptyBodyFunctionExpression"
   );
 }
 
 /** Returns that belong to this body, not to a callback declared inside it. */
-function ownReturns(node: TSNamespace.Node): TSNamespace.ReturnStatement[] {
-  const out: TSNamespace.ReturnStatement[] = [];
-  const walk = (n: TSNamespace.Node): void => {
+function ownReturns(node: Node): ReturnStatement[] {
+  const out: ReturnStatement[] = [];
+  const walk = (n: Node): void => {
     if (n !== node && isFunctionish(n)) return;
-    if (ts.isReturnStatement(n)) out.push(n);
-    ts.forEachChild(n, walk);
+    if (n.type === "ReturnStatement") out.push(n);
+    forEachChild(n, walk);
   };
   walk(node);
   return out;
 }
 
-function callsSafeParse(node: TSNamespace.Node): boolean {
+function callsSafeParse(node: Node): boolean {
   let found = false;
-  const walk = (n: TSNamespace.Node): void => {
+  const walk = (n: Node): void => {
     if (found) return;
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)) {
-      const name = n.expression.name.text;
+    if (n.type === "CallExpression") {
+      const name = calledMethod(n);
       if (name === "safeParse" || name === "safeParseAsync") {
         found = true;
         return;
       }
     }
-    ts.forEachChild(n, walk);
+    forEachChild(n, walk);
   };
   walk(node);
   return found;
@@ -217,31 +240,22 @@ function callsSafeParse(node: TSNamespace.Node): boolean {
  * `true` when the condition holds exactly on a successful parse, `false` when
  * it holds exactly on a failed one, null when it is not about a parse result.
  */
-function successPolarity(cond: TSNamespace.Expression): boolean | null {
-  if (ts.isParenthesizedExpression(cond)) return successPolarity(cond.expression);
-  if (ts.isPrefixUnaryExpression(cond) && cond.operator === ts.SyntaxKind.ExclamationToken) {
-    const inner = successPolarity(cond.operand);
+function successPolarity(cond: Expression | PrivateIdentifier): boolean | null {
+  if (cond.type === "ParenthesizedExpression") return successPolarity(cond.expression);
+  // `r?.success` is a member access inside a chain.
+  if (cond.type === "ChainExpression") return successPolarity(cond.expression);
+  if (cond.type === "UnaryExpression" && cond.operator === "!") {
+    const inner = successPolarity(cond.argument);
     return inner === null ? null : !inner;
   }
-  if (ts.isBinaryExpression(cond)) {
-    const op = cond.operatorToken.kind;
-    if (
-      op !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
-      op !== ts.SyntaxKind.EqualsEqualsToken &&
-      op !== ts.SyntaxKind.ExclamationEqualsEqualsToken &&
-      op !== ts.SyntaxKind.ExclamationEqualsToken
-    ) {
+  if (cond.type === "BinaryExpression") {
+    const op = cond.operator;
+    if (op !== "===" && op !== "==" && op !== "!==" && op !== "!=") {
       return null;
     }
-    const negated =
-      op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
-      op === ts.SyntaxKind.ExclamationEqualsToken;
-    const boolOf = (e: TSNamespace.Expression): boolean | null =>
-      e.kind === ts.SyntaxKind.TrueKeyword
-        ? true
-        : e.kind === ts.SyntaxKind.FalseKeyword
-          ? false
-          : null;
+    const negated = op === "!==" || op === "!=";
+    const boolOf = (e: Expression | PrivateIdentifier): boolean | null =>
+      e.type === "Literal" && typeof e.value === "boolean" ? e.value : null;
     const left = boolOf(cond.left);
     const right = boolOf(cond.right);
     const literal = left ?? right;
@@ -250,14 +264,13 @@ function successPolarity(cond: TSNamespace.Expression): boolean | null {
     if (polarity === null) return null;
     return literal === !negated ? polarity : !polarity;
   }
-  if (ts.isPropertyAccessExpression(cond) && cond.name.text === "success") return true;
-  return null;
+  return memberName(cond) === "success" ? true : null;
 }
 
-function alwaysExits(stmt: TSNamespace.Statement): boolean {
-  if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) return true;
-  if (ts.isBlock(stmt)) {
-    const last = stmt.statements[stmt.statements.length - 1];
+function alwaysExits(stmt: Statement): boolean {
+  if (stmt.type === "ReturnStatement" || stmt.type === "ThrowStatement") return true;
+  if (stmt.type === "BlockStatement") {
+    const last = stmt.body[stmt.body.length - 1];
     return last !== undefined && alwaysExits(last);
   }
   return false;
@@ -269,58 +282,57 @@ function alwaysExits(stmt: TSNamespace.Statement): boolean {
  * `if (r.success) return ...` guard -- the spelling nearly every parse helper in
  * this tree uses.
  */
-function failureRegions(body: TSNamespace.Node): TSNamespace.Node[] {
-  const out: TSNamespace.Node[] = [];
+function failureRegions(body: Node): Node[] {
+  const out: Node[] = [];
 
-  const walkAny = (n: TSNamespace.Node): void => {
+  const walkAny = (n: Node): void => {
     if (isFunctionish(n)) return;
-    if (ts.isBlock(n)) {
-      walkBlock(n.statements);
+    if (n.type === "BlockStatement") {
+      walkBlock(n.body);
       return;
     }
-    ts.forEachChild(n, walkAny);
+    forEachChild(n, walkAny);
   };
 
-  const walkBlock = (stmts: readonly TSNamespace.Statement[]): void => {
+  const walkBlock = (stmts: readonly Node[]): void => {
     for (let i = 0; i < stmts.length; i++) {
-      const st = stmts[i];
-      if (!ts.isIfStatement(st)) {
+      const st = stmts[i]!;
+      if (st.type !== "IfStatement") {
         walkAny(st);
         continue;
       }
-      const polarity = successPolarity(st.expression);
+      const polarity = successPolarity(st.test);
       if (polarity === false) {
-        out.push(st.thenStatement);
-        if (st.elseStatement) walkAny(st.elseStatement);
+        out.push(st.consequent);
+        if (st.alternate) walkAny(st.alternate);
         continue;
       }
       if (polarity === true) {
-        if (st.elseStatement) {
-          out.push(st.elseStatement);
-          walkAny(st.thenStatement);
+        if (st.alternate) {
+          out.push(st.alternate);
+          walkAny(st.consequent);
           continue;
         }
-        if (alwaysExits(st.thenStatement)) {
+        if (alwaysExits(st.consequent)) {
           for (const rest of stmts.slice(i + 1)) out.push(rest);
           return;
         }
       }
-      walkAny(st.thenStatement);
-      if (st.elseStatement) walkAny(st.elseStatement);
+      walkAny(st.consequent);
+      if (st.alternate) walkAny(st.alternate);
     }
   };
 
-  if (ts.isBlock(body)) walkBlock(body.statements);
-  else walkAny(body);
+  walkAny(body);
   return out;
 }
 
 /** The expressions a function-ish argument can hand back. */
-function returnedExpressions(fn: TSNamespace.Expression): TSNamespace.Expression[] {
-  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return [];
-  if (ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) return [fn.body];
+function returnedExpressions(fn: Argument): Expression[] {
+  if (fn.type !== "ArrowFunctionExpression" && fn.type !== "FunctionExpression") return [];
   if (!fn.body) return [];
-  return ownReturns(fn.body).flatMap((r) => (r.expression ? [r.expression] : []));
+  if (fn.body.type !== "BlockStatement") return [fn.body];
+  return ownReturns(fn.body).flatMap((r) => (r.argument ? [r.argument] : []));
 }
 
 /**
@@ -331,58 +343,47 @@ function returnedExpressions(fn: TSNamespace.Expression): TSNamespace.Expression
  * ternary a helper factory reaches for: `num = (d) => z.number().nullish()
  * .transform((v) => (v == null ? d : v))`. One such helper hid nine call sites.
  */
-function fallbackFabricates(expr: TSNamespace.Expression): boolean {
-  if (ts.isParenthesizedExpression(expr)) return fallbackFabricates(expr.expression);
-  if (ts.isBinaryExpression(expr)) {
-    const op = expr.operatorToken.kind;
-    if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken) {
-      return fabricatesAValue(expr.right);
-    }
-    return false;
+function fallbackFabricates(expr: Expression): boolean {
+  if (expr.type === "ParenthesizedExpression") return fallbackFabricates(expr.expression);
+  if (expr.type === "LogicalExpression") {
+    return (expr.operator === "??" || expr.operator === "||") && fabricatesAValue(expr.right);
   }
-  if (ts.isConditionalExpression(expr)) {
+  if (expr.type === "ConditionalExpression") {
     // `v == null ? X : v` and its inverse `v != null ? v : X`: one arm is the
     // input passed through, the other invents a value.
-    const t = expr.whenTrue;
-    const f = expr.whenFalse;
-    if (ts.isIdentifier(f) && fabricatesAValue(t)) return true;
-    if (ts.isIdentifier(t) && fabricatesAValue(f)) return true;
+    const t = expr.consequent;
+    const f = expr.alternate;
+    if (f.type === "Identifier" && fabricatesAValue(t)) return true;
+    if (t.type === "Identifier" && fabricatesAValue(f)) return true;
   }
   return false;
 }
 
-function scan(file: string): Violation[] {
-  const text = readFileSync(file, "utf8");
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+/** The violations in one file's text. `file` places it: the catch rule is claimed over src/data only. */
+export function scan(file: string, text: string): Violation[] {
   const found: Violation[] = [];
   const seen = new Set<number>();
   // The web modules outside src/data own their own fetch idioms and swallows errors on purpose in places the
   // server tree cannot; the catch rule is only claimed over src/data.
   const inDataTree = !relative(DATA_ROOT, file).startsWith("..");
 
-  const record = (node: TSNamespace.Node, rule: Rule): void => {
-    const start = node.getStart(source);
-    if (seen.has(start)) return;
-    seen.add(start);
-    const { line } = source.getLineAndCharacterOfPosition(start);
+  const record = (node: Node, rule: Rule): void => {
+    if (seen.has(node.start)) return;
+    seen.add(node.start);
     found.push({
       file: relative(SITES, file),
-      line: line + 1,
-      text: node.getText(source),
+      line: lineAt(text, node.start),
+      text: textOf(text, node),
       rule,
     });
   };
 
-  const visit = (node: TSNamespace.Node): void => {
+  const visit = (node: Node): void => {
     // Match on the method name alone. Narrowing to zod specifically would need
     // type resolution, and a fallback that invents a value is suspect anywhere.
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.arguments.length > 0
-    ) {
-      const method = node.expression.name.text;
-      const arg = node.arguments[0];
+    if (node.type === "CallExpression" && node.arguments.length > 0) {
+      const method = calledMethod(node);
+      const arg = node.arguments[0]!;
 
       if (method === "transform") {
         if (returnedExpressions(arg).some(fallbackFabricates)) record(node, "fabricated-default");
@@ -393,7 +394,7 @@ function scan(file: string): Violation[] {
         // lie, so it is judged by what it returns. A callback that returns
         // nothing hands back `undefined`: the swallow in
         // `reader.cancel().catch(() => {})` invents no value.
-        const isCallback = ts.isArrowFunction(arg) || ts.isFunctionExpression(arg);
+        const isCallback = arg.type === "ArrowFunctionExpression" || arg.type === "FunctionExpression";
         const fabricates = isCallback
           ? returnedExpressions(arg).some(fabricatesAValue)
           : fabricatesAValue(arg);
@@ -406,25 +407,25 @@ function scan(file: string): Violation[] {
     if (isFunctionish(node) && node.body && callsSafeParse(node.body)) {
       for (const region of failureRegions(node.body)) {
         for (const ret of ownReturns(region)) {
-          if (!ret.expression) continue;
-          if (!outerCast(ret.expression)) continue;
-          if (fabricatesAValue(unwrap(ret.expression))) record(ret, "cast-after-failed-parse");
+          if (!ret.argument) continue;
+          if (!outerCast(ret.argument)) continue;
+          if (fabricatesAValue(unwrap(ret.argument))) record(ret, "cast-after-failed-parse");
         }
       }
     }
 
-    if (inDataTree && ts.isCatchClause(node)) {
-      for (const ret of ownReturns(node.block)) {
-        if (ret.expression && fabricatesALiteral(ret.expression)) {
+    if (inDataTree && node.type === "CatchClause") {
+      for (const ret of ownReturns(node.body)) {
+        if (ret.argument && fabricatesALiteral(ret.argument)) {
           record(ret, "fabricating-catch");
         }
       }
     }
 
-    ts.forEachChild(node, visit);
+    forEachChild(node, visit);
   };
 
-  visit(source);
+  visit(parseProgram(file, text));
   return found;
 }
 
@@ -434,38 +435,52 @@ function loadAllowlist(): SchemaExemption[] {
   return Array.isArray(parsed) ? (parsed as SchemaExemption[]) : [];
 }
 
-const check = process.argv.includes("--check");
-const allow = loadAllowlist();
-const all = ROOTS.filter((root) => existsSync(root)).flatMap(root => tsFiles(root)).flatMap(scan);
-const { violations, stale } = applyExemptions(all, allow);
+function main(): void {
+  const check = process.argv.includes("--check");
+  const allow = loadAllowlist();
+  const all = ROOTS.filter((root) => existsSync(root))
+    .flatMap((root) => tsFiles(root))
+    .flatMap((file) => scan(file, readFileSync(file, "utf8")));
+  const { violations, stale } = applyExemptions(all, allow);
 
-if (stale.length) {
-  console.error("schema honesty: exemption(s) no longer match reviewed code:");
-  for (const row of stale) console.error("  " + row.file + " [" + row.rule + "] " + row.text);
-  console.error("Remove obsolete exemptions or review the changed expression and its justification.");
-  process.exit(1);
+  if (stale.length) {
+    console.error("schema honesty: exemption(s) no longer match reviewed code:");
+    for (const row of stale) console.error("  " + row.file + " [" + row.rule + "] " + row.text);
+    console.error("Remove obsolete exemptions or review the changed expression and its justification.");
+    process.exit(1);
+  }
+
+  if (!violations.length) {
+    console.log("schema honesty: OK (" + allow.length + " reviewed exemptions)");
+    return;
+  }
+
+  const perRule = new Map<Rule, number>();
+  for (const v of violations) perRule.set(v.rule, (perRule.get(v.rule) ?? 0) + 1);
+  const tally = [...perRule].map(([rule, n]) => `${n} ${rule}`).join(", ");
+
+  console.error(`schema honesty: ${violations.length} site(s) fabricate a value (${tally})\n`);
+  for (const v of violations) console.error(`  ${v.file}:${v.line}  [${v.rule}]\n    ${v.text}`);
+  console.error(
+    `\nA default that is not null makes safeParse unable to fail, so a broken` +
+      `\nupstream renders as a real measurement. Either let the parse fail and` +
+      `\nhandle the absence at the call site, or default to null.` +
+      `\n\nA cast after a failed parse and a catch that returns a literal say the` +
+      `\nsame thing later: the check ran, rejected the payload, and the value` +
+      `\nshipped anyway. Return null, or let the failure reach the caller.` +
+      `\n\nIf a fabricated value is genuinely correct here, add it to` +
+      `\n  scripts/schema-honesty-allow.json  with a "why" that says what makes` +
+      `\nthe fabricated value true.`,
+  );
+  process.exit(check ? 1 : 0);
 }
 
-if (!violations.length) {
-  console.log("schema honesty: OK (" + allow.length + " reviewed exemptions)");
-  process.exit(0);
+// A test imports `scan` without running the check.
+if (runAsCommand(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    if (!(error instanceof ParseError)) throw error;
+    fail(error.message);
+  }
 }
-
-const perRule = new Map<Rule, number>();
-for (const v of violations) perRule.set(v.rule, (perRule.get(v.rule) ?? 0) + 1);
-const tally = [...perRule].map(([rule, n]) => `${n} ${rule}`).join(", ");
-
-console.error(`schema honesty: ${violations.length} site(s) fabricate a value (${tally})\n`);
-for (const v of violations) console.error(`  ${v.file}:${v.line}  [${v.rule}]\n    ${v.text}`);
-console.error(
-  `\nA default that is not null makes safeParse unable to fail, so a broken` +
-    `\nupstream renders as a real measurement. Either let the parse fail and` +
-    `\nhandle the absence at the call site, or default to null.` +
-    `\n\nA cast after a failed parse and a catch that returns a literal say the` +
-    `\nsame thing later: the check ran, rejected the payload, and the value` +
-    `\nshipped anyway. Return null, or let the failure reach the caller.` +
-    `\n\nIf a fabricated value is genuinely correct here, add it to` +
-    `\n  scripts/schema-honesty-allow.json  with a "why" that says what makes` +
-    `\nthe fabricated value true.`,
-);
-process.exit(check ? 1 : 0);

@@ -4,8 +4,8 @@
 // Spreads and wider-typed objects are checked too.
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
-import ts from 'typescript'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { checkAlone } from '../../../test/tsc.helpers.js'
 import { viewKey } from '../../review/src/components/figma-view-state.js'
 
 const generatedDir = path.resolve(import.meta.dirname, '../../review/src/generated/components')
@@ -37,18 +37,13 @@ function rejected(source: string, statements: string[]): Set<number> {
     contractOf(source)
   ].join('\n')
   const text = `${header}\n${statements.join('\n')}`
-  const input = ts.createSourceFile('c.ts', text, ts.ScriptTarget.Latest, true)
-  const host = ts.createCompilerHost({ noLib: true })
-  host.getSourceFile = (file) => (file === 'c.ts' ? input : undefined)
-  const program = ts.createProgram(['c.ts'], { noLib: true, strict: true }, host)
   const offset = header.split('\n').length
   const lines = new Set<number>()
-  for (const diagnostic of ts.getPreEmitDiagnostics(program)) {
-    if (diagnostic.file?.fileName !== 'c.ts' || diagnostic.start === undefined) continue
-    const line = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line - offset
+  for (const diagnostic of checkAlone('c.ts', text)) {
+    const line = diagnostic.line - offset
     if (line < 0 || !ASSIGNABILITY.has(diagnostic.code))
       throw new Error(
-        `Fixture diagnostic TS${diagnostic.code} on line ${line}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`
+        `Fixture diagnostic TS${diagnostic.code} on line ${line}: ${diagnostic.message}`
       )
     lines.add(line)
   }

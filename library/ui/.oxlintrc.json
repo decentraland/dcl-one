@@ -1,0 +1,115 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": [
+    "node_modules",
+    ".agent-work",
+    "figma/.figma-cache",
+    "figma/figma-snapshot",
+    "figma/test/fixtures",
+    "figma/capture",
+    "figma/review/review-dist",
+    "gallery/dist",
+    "figma/review/src/generated",
+    "templates",
+    // The Explorer HUD UI keeps the conventions of the HUD it moved from (react-web, which has no linter);
+    // its hosts type-check it.
+    "apps/hud"
+  ],
+  "rules": {
+    "no-array-constructor": "error",
+    "no-case-declarations": "error",
+    "no-empty": "error",
+    "no-fallthrough": "error",
+    "no-prototype-builtins": "error",
+    "no-redeclare": "error",
+    "no-regex-spaces": "error",
+    "no-undef": "error",
+    "no-unexpected-multiline": "error",
+    // In the nursery category of oxlint 1.93.0, so no category turns it on.
+    "no-useless-assignment": "error",
+    // No ignore pattern: an unused binding fails whatever its name (the default ignores a leading underscore).
+    "no-unused-vars": [
+      "error",
+      {
+        "args": "after-used",
+        "argsIgnorePattern": null,
+        "caughtErrors": "all",
+        "caughtErrorsIgnorePattern": null,
+        "vars": "all",
+        "varsIgnorePattern": null
+      }
+    ],
+    "preserve-caught-error": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "prefer": "type-imports",
+        "fixStyle": "separate-type-imports",
+        "disallowTypeAnnotations": false
+      }
+    ],
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-function-type": "error",
+    // On by default in oxlint. Off because the tree has findings for them.
+    "unicorn/no-new-array": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/prefer-string-starts-ends-with": "off"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.mjs"],
+      "globals": { "console": "readonly", "process": "readonly", "URL": "readonly" }
+    },
+    {
+      // The compiler resolves the names of a TypeScript file, so no-undef is off there. The other four apply to
+      // TypeScript only.
+      "files": ["**/*.{ts,tsx,mts,cts}"],
+      "rules": {
+        "no-undef": "off",
+        "no-var": "error",
+        "prefer-const": "error",
+        "prefer-rest-params": "error",
+        "prefer-spread": "error"
+      }
+    },
+    {
+      // The hook rules and the React Compiler rules of eslint-plugin-react-hooks 7, by name. In oxlint 1.93.0 the
+      // correctness category turns on twelve of these fourteen; `react/rules-of-hooks` is in the pedantic category
+      // and `react/unsupported-syntax` in the restriction category, so only their names here turn them on. Two have
+      // no oxlint rule: `config` and `gating`, which validate the options of a compiler this library does not run.
+      // The rules that this file does not name come from the correctness category. test/lint-rules.test.ts compares
+      // what `oxlint --print-config` prints with the recorded list (test/lint-rules.json): the rules of every file
+      // and the rules each override names, so a release that moves one of those out of its category fails there.
+      // The `react` plugin also brings its other correctness rules (`react/jsx-key`, for one) to the files of this
+      // override. The command does not print them, so the test does not cover them.
+      "files": ["figma/review/src/**/*.{ts,tsx}", "gallery/src/**/*.{ts,tsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/rules-of-hooks": "error",
+        "react/exhaustive-deps": "error",
+        "react/error-boundaries": "error",
+        "react/globals": "error",
+        "react/immutability": "error",
+        "react/incompatible-library": "error",
+        "react/preserve-manual-memoization": "error",
+        "react/purity": "error",
+        "react/refs": "error",
+        "react/set-state-in-effect": "error",
+        "react/set-state-in-render": "error",
+        "react/static-components": "error",
+        "react/unsupported-syntax": "error",
+        "react/use-memo": "error"
+      }
+    }
+  ]
+}
