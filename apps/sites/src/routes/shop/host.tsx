@@ -81,6 +81,7 @@ function ShopTopBar() {
     <SitesTopBar
       manaReader={reader}
       variant="sites"
+      shadeOnScroll
       active="shop"
       signedIn={wallet.session.kind !== "signedOut"}
       account={wallet.account ?? undefined}
