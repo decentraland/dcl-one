@@ -66,8 +66,8 @@ A part whose settings are missing is skipped; the command exits 1 when a part th
   stops the job with an error line, so the container restarts instead of spending the requests' claims.
 - Logs: one JSON line per event on stdout (`LOG_FORMAT=json`): each claim, item, renderer start and failure (with its
   last log lines), model call, picture upload, verdict and retry.
-- A stop (`SIGTERM`) finishes the item in hand and posts the verdict with the rest undecided, so the builder frees the
-  request after its backoff instead of waiting for the lease to lapse.
+- A stop (`SIGTERM`) cuts the item in hand and posts the verdict with it and the rest undecided, so the builder frees
+  the request after its backoff instead of waiting for the lease to lapse.
 
 ## Local development
 

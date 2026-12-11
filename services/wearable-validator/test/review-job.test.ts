@@ -5,7 +5,7 @@ import { createConfigComponent } from "@well-known-components/env-config-provide
 import { manifest } from "@dcl-regenesislabs/wearable-validator";
 import { createBuilderComponent, SIGNATURE_HEADER, signature, TIMESTAMP_HEADER } from "../src/adapters/builder.js";
 import { noModelReviewer } from "../src/adapters/reviewer.js";
-import { collectionResult, createReviewJob, mergeVisual, picturesOf, PICTURES_PER_ITEM, STOPPED_BEFORE_ITEM, visualRetryDelays, type CollectionResultBody, type ItemResult, type ReviewJobComponents } from "../src/logic/review-job.js";
+import { collectionResult, createReviewJob, mergeVisual, picturesOf, PICTURES_PER_ITEM, STOPPED_BEFORE_ITEM, STOPPED_IN_ITEM, visualRetryDelays, type CollectionResultBody, type ItemResult, type ReviewJobComponents } from "../src/logic/review-job.js";
 import { InvalidReviewRequest, parseReviewRequest, type ValidationRequest } from "../src/logic/review-request.js";
 import { fakeRenderer, fakeReviewer, flakyReviewer, silentLogs, type RenderCalls } from "./fakes.js";
 import type { CaptureRecord, CaptureRequest, Finding, Result, Reviewer } from "@dcl-regenesislabs/wearable-validator";
@@ -406,12 +406,59 @@ describe("the review job", () => {
     assert.deepEqual(builder.body().items.map((entry) => entry.passed), [true, true]);
   });
 
-  it("on a stop finishes the item in hand and posts the rest undecided, so the Builder hands the request out again", async () => {
+  it("on a stop during a wait keeps the item's answers and posts the rest undecided, so the Builder hands the request out again", async () => {
     const builder = fakeBuilder([clean]);
     const during: Awaited<ReturnType<typeof job>> = await job(builder, SECRET, flakyReviewer({ "visual-quality": 1 }), () => during.reviewJob.stop());
     await during.reviewJob.process(request([item(clean, ITEMS[0]), item(clean, ITEMS[1])]));
     const body = builder.body();
     assert.deepEqual(body.items.map((entry) => entry.error ?? null), [null, STOPPED_BEFORE_ITEM]);
+    assert.deepEqual([body.verdict, body.retryable], ["error", true]);
+  });
+
+  /** A renderer that draws every item but `hung` at once, and never finishes drawing `hung` until its signal aborts. */
+  function hangingRenderer(calls: RenderCalls, hung: string, onHang: () => void = () => {}): ReturnType<typeof fakeRenderer> {
+    const drawing = fakeRenderer(calls);
+    return {
+      ...drawing,
+      forItem: async (itemId) => {
+        const drawer = await drawing.forItem(itemId);
+        if (itemId !== hung) return drawer;
+        return {
+          ...drawer,
+          capture: (_input, _requests, signal) =>
+            new Promise((_resolve, reject) => {
+              signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+              onHang();
+            })
+        };
+      }
+    };
+  }
+
+  it("cuts an item that runs past the claim's time and posts the items already finished", async () => {
+    const builder = fakeBuilder([clean]);
+    const calls: RenderCalls = { started: 0 };
+    const lines: string[] = [];
+    const record = (message: string) => void lines.push(message);
+    const logs = { getLogger: () => ({ log: record, debug: record, info: record, warn: record, error: record }) };
+    // time enough for the first item on a slow runner; the second never finishes
+    const { reviewJob } = await job(builder, SECRET, fakeReviewer(), undefined, { logs, renderer: hangingRenderer(calls, ITEMS[1]), claimTimeMs: 4_000 });
+    const third = "33333333-4444-4555-8666-777777777777";
+    await reviewJob.process(request([item(clean, ITEMS[0]), item(clean, ITEMS[1]), item(clean, third)]));
+    const body = builder.body();
+    assert.deepEqual(body.items.map((entry) => [entry.passed, entry.error ?? null]), [[true, null], [null, STOPPED_IN_ITEM], [null, STOPPED_BEFORE_ITEM]]);
+    assert.deepEqual([body.verdict, body.retryable], ["error", true], "worth sending again");
+    assert.ok(!lines.includes("collection validated") && lines.some((line) => line.startsWith("collection not finished")));
+  });
+
+  it("cuts the item in hand on a stop instead of waiting for it", async () => {
+    const builder = fakeBuilder([clean]);
+    const calls: RenderCalls = { started: 0 };
+    const running: Awaited<ReturnType<typeof job>> = await job(builder, SECRET, fakeReviewer(), undefined, { renderer: hangingRenderer(calls, ITEMS[0], () => running.reviewJob.stop()) });
+    await running.reviewJob.process(request([item(clean, ITEMS[0]), item(clean, ITEMS[1])]));
+    assert.equal(calls.started, 1);
+    const body = builder.body();
+    assert.deepEqual(body.items.map((entry) => entry.error ?? null), [STOPPED_IN_ITEM, STOPPED_BEFORE_ITEM]);
     assert.deepEqual([body.verdict, body.retryable], ["error", true]);
   });
 

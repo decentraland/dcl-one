@@ -22,6 +22,9 @@ const VERDICT_MARGIN_MS = 5 * 60_000;
 export const LEASE_EVERY_MS = 10 * 60_000;
 const MAX_CLAIM_BACKOFF_MS = 15 * 60_000;
 export const STOPPED_BEFORE_ITEM = "The job stopped before it reached this item.";
+export const STOPPED_IN_ITEM = "The job stopped before it finished this item.";
+// AbortSignal.timeout fires at once past setTimeout's limit
+const MAX_TIMER_MS = 2 ** 31 - 1;
 // the checks that need the renderer or the model: run after the code checks, with both
 const MODEL_CHECKS = registry.filter((check) => check.group === "rendering" || check.group === "code").map((check) => check.name);
 // a model check the model did not answer — its row is errored and `retryable`: the call failed, timed out or was rate
@@ -256,13 +259,13 @@ export function createReviewJob(components: ReviewJobComponents) {
   /**
    * Renders and reviews one item. A model check left unanswered is asked again, reusing the views already drawn, so
    * one failed call does not leave the item without a verdict; a render that may pass on another run is drawn again.
-   * Rejects once `lost` aborts: nothing more is drawn or asked of the model for a claim the Builder no longer holds.
+   * Rejects once `cut` aborts while it draws or asks the model; a wait it cuts ends the retries with the answers in hand.
    */
-  async function renderAndReview(item: ReviewItem, input: Input, lost: AbortSignal): Promise<Result> {
-    lost.throwIfAborted();
+  async function renderAndReview(item: ReviewItem, input: Input, cut: AbortSignal): Promise<Result> {
+    cut.throwIfAborted();
     const drawer = await renderer.forItem(item.itemId);
     try {
-      let visual = await validate(input, { checks: MODEL_CHECKS, services: { renderer: drawer, reviewer }, signal: lost });
+      let visual = await validate(input, { checks: MODEL_CHECKS, services: { renderer: drawer, reviewer }, signal: cut });
       for (const delayMs of retryDelaysMs) {
         const checks = unanswered(visual);
         if (checks.length === 0) break;
@@ -272,9 +275,9 @@ export function createReviewJob(components: ReviewJobComponents) {
           break;
         }
         log.info("asking the model again", { item: item.itemId, checks: checks.join(","), afterMs: delayMs });
-        await sleep(delayMs, AbortSignal.any([stopped.signal, lost]));
-        if (stopping) break;
-        visual = mergeVisual(visual, await validate(input, { checks, services: { renderer: drawer, reviewer }, captures: visual.captures, signal: lost }));
+        await sleep(delayMs, cut);
+        if (cut.aborted) break;
+        visual = mergeVisual(visual, await validate(input, { checks, services: { renderer: drawer, reviewer }, captures: visual.captures, signal: cut }));
       }
       const stillUnanswered = visual.checks.filter((row) => row.status === "errored").map((row) => `${row.check}${row.retryable ? "" : " (not retryable)"}`);
       if (stillUnanswered.length) log.warn("model checks still unanswered", { item: item.itemId, checks: stillUnanswered.join(",") });
@@ -315,21 +318,29 @@ export function createReviewJob(components: ReviewJobComponents) {
     return stored;
   }
 
-  /** One item's result, naming the pictures stored of it. */
+  /**
+   * One item's result, naming the pictures stored of it. A lost claim, a stop or the end of the claim's time cuts the
+   * item's work, so the items already finished still reach the verdict; a cut item is undecided.
+   */
   async function validateItem(request: ValidationRequest, item: ReviewItem, lost: AbortController): Promise<ItemResult> {
     const started = Date.now();
+    const cut = AbortSignal.any([lost.signal, stopped.signal, AbortSignal.timeout(Math.min(Math.max(0, deadline - started), MAX_TIMER_MS))]);
     try {
-      const files = await builder.fetchFiles(item);
+      const files = await builder.fetchFiles(item, cut);
       // the entity mode: metadata, the files, and the hash each file was published under, so content integrity is checked too
       const input: Input = { files, metadata: item.metadata, content: Object.entries(item.contents).map(([file, hash]) => ({ file, hash })) };
-      const gate = await runCodeChecks(input, { signal: new AbortController().signal, onProgress: () => {}, timeoutMs: CODE_CHECKS_TIMEOUT_MS });
+      const gate = await runCodeChecks(input, { signal: cut, onProgress: () => {}, timeoutMs: CODE_CHECKS_TIMEOUT_MS });
       // curators look at the views whatever the code checks said, as a standalone run on the site does
-      const visual = await renderAndReview(item, input, lost.signal);
+      const visual = await renderAndReview(item, input, cut);
       const result = itemResult(item, gate, visual);
       const pictures = await storePictures(request, item, visual.captures, lost);
       log.info("item validated", { item: item.itemId, passed: String(result.passed), pictures: pictures.length, ms: Date.now() - started });
       return pictures.length ? { ...result, pictures } : result;
     } catch (error) {
+      if (cut.aborted && !lost.signal.aborted) {
+        log.warn("item cut", { item: item.itemId, reason: stopping ? "the job is stopping" : "the claim's time is spent", ms: Date.now() - started });
+        return { itemId: item.itemId, contentHash: item.contentHash, passed: null, findings: [], error: STOPPED_IN_ITEM };
+      }
       const reason = error instanceof Error ? error.message : String(error);
       log.warn("item could not be validated", { item: item.itemId, reason });
       return { itemId: item.itemId, contentHash: item.contentHash, passed: null, findings: [], error: reason };
@@ -347,7 +358,8 @@ export function createReviewJob(components: ReviewJobComponents) {
   /**
    * Validates one claimed request and posts its verdict. The lease is extended every `leaseEveryMs` until then; once
    * the Builder says the claim is no longer current the work stops and nothing is posted. Once the job is stopping, or
-   * the claim's time is spent, the items not reached are undecided and the verdict asks to be sent again.
+   * the claim's time is spent, the item in hand and the items not reached are undecided and the verdict asks to be sent
+   * again.
    */
   async function process(value: unknown): Promise<void> {
     deadline = Date.now() + claimTimeMs;
@@ -391,7 +403,10 @@ export function createReviewJob(components: ReviewJobComponents) {
       if (lost.signal.aborted) return;
       const body = collectionResult(request, items);
       await builder.postResult(request.collectionId, body);
-      log.info("collection validated", { validation: request.validationId, collection: request.collectionId, items: items.length, verdict: body.verdict, ms: Date.now() - started });
+      const unfinished = items.filter((entry) => entry.error === STOPPED_BEFORE_ITEM || entry.error === STOPPED_IN_ITEM).length;
+      const outcome = { validation: request.validationId, collection: request.collectionId, items: items.length, verdict: body.verdict, ms: Date.now() - started };
+      if (unfinished) log.warn("collection not finished: the verdict asks to be sent again", { ...outcome, unfinished });
+      else log.info("collection validated", outcome);
     } catch (error) {
       // the lease lapses and the Builder hands the request to a later claim
       log.warn("could not post the verdict", { validation: request.validationId, reason: reasonOf(error) });
@@ -432,7 +447,7 @@ export function createReviewJob(components: ReviewJobComponents) {
   return {
     process,
     run,
-    /** The item in hand finishes with no more waits or retries; the verdict is posted and no claim is made after it. */
+    /** The item in hand is cut and the verdict is posted with what is finished; no claim is made after it. */
     stop(): void {
       stopping = true;
       stopped.abort();

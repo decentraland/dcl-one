@@ -54,7 +54,9 @@ all answer the same 401. `services/catalyst/tests/fixtures/validator-signature/v
   told by `metadata.emoteDataADR74`.
 - The claim lasts 30 minutes. `POST …/claims/<validationId>/lease` with `{"claimId"}` extends it 30 minutes from now,
   up to two hours after the claim, and answers `{"leaseUntil"}`; 409 means the claim is no longer the request's
-  current one, and the job stops without posting.
+  current one, and the job stops without posting. The job works on a claim for two hours less five minutes kept for
+  the verdict: an item still in hand then is cut, and the verdict names it and the items not reached undecided, with
+  `retryable: true`.
 - A lease that lapses frees the request for another claim, after a backoff. A request is claimed at most three times;
   one not settled in seven days expires with a notice to the curators.
 - A claim the job cannot act on (it does not match this shape) is answered with an `error` verdict, `retryable: false`,
