@@ -75,7 +75,7 @@ use scene_material::{
 use super::{
     animation::{Clips, PlaysOnce},
     lights::LightEntity,
-    mesh_collider::{ColliderShapes, MeshCollider, MeshColliderShape, MeshShape},
+    mesh_collider::{ColliderShapes, MeshCollider, MeshColliderShape, MeshShape, ShapeRequest},
     transform_and_parent::TransformHelperPub,
     AddCrdtInterfaceExt, ComponentTracker,
 };
@@ -325,6 +325,49 @@ pub(crate) struct GltfProcessing {
     collider_counter: HashMap<Option<String>, u32>,
     has_animations: bool,
     named_nodes: HashMap<String, Entity>,
+    /// Nodes whose colliders wait for a shape that is being built. The model is not done, and
+    /// stays hidden, until there are none.
+    waiting: Vec<WaitingCollider>,
+}
+
+/// A processed node's colliders, less their shape.
+struct WaitingCollider {
+    node: Entity,
+    mesh: Handle<Mesh>,
+    collider_name: Option<String>,
+    collider: Option<NodeCollider>,
+    trigger: Option<NodeCollider>,
+}
+
+impl WaitingCollider {
+    fn insert(&self, commands: &mut Commands, shape: SharedShape) {
+        let make = |collider: NodeCollider| {
+            (
+                MeshColliderShape::Shape(MeshShape::Strong(shape.clone()), self.mesh.clone()),
+                collider,
+                self.collider_name.clone(),
+            )
+        };
+        let mut node = commands.entity(self.node);
+        if let Some((shape, collider, mesh_name)) = self.collider.map(make) {
+            node.try_insert(MeshCollider::<CtCollider> {
+                shape,
+                collision_mask: collider.collision_mask,
+                mesh_name,
+                index: collider.index,
+                _p: Default::default(),
+            });
+        }
+        if let Some((shape, collider, mesh_name)) = self.trigger.map(make) {
+            node.try_insert(MeshCollider::<CtTrigger> {
+                shape,
+                collision_mask: collider.collision_mask,
+                mesh_name,
+                index: collider.index,
+                _p: Default::default(),
+            });
+        }
+    }
 }
 
 /// The collider mask in the extras of a node or a primitive, given as their JSON. ADR-215
@@ -1220,6 +1263,24 @@ pub(crate) struct NodeProcessing<'w, 's> {
     asset_server: Res<'w, AssetServer>,
     config: Res<'w, AppConfig>,
     collider_shapes: ResMut<'w, ColliderShapes>,
+    time: Res<'w, Time<bevy::time::Real>>,
+}
+
+impl NodeProcessing<'_, '_> {
+    /// Gives a waiting node its colliders once their shape is built. False while it is not.
+    fn finish_collider(&mut self, commands: &mut Commands, waiting: &WaitingCollider) -> bool {
+        match self
+            .collider_shapes
+            .request(waiting.mesh.id(), &self.meshes, self.time.elapsed())
+        {
+            ShapeRequest::Building => false,
+            ShapeRequest::Ready(shape) => {
+                waiting.insert(commands, shape);
+                true
+            }
+            ShapeRequest::Unavailable => true,
+        }
+    }
 }
 
 /// The model a node belongs to.
@@ -1269,6 +1330,7 @@ impl NodeProcessing<'_, '_> {
             asset_server,
             config,
             collider_shapes,
+            time,
         } = self;
 
         // special behaviours, mainly from ADR-215
@@ -1524,17 +1586,23 @@ impl NodeProcessing<'_, '_> {
                     source.colliders(&definition.0, &mut progress.collider_counter);
                 // the shape is built for the first node that makes a collider or trigger from the
                 // mesh: most visible meshes get mask 0 and need none
-                let collider = collider
-                    .and_then(|c| source.mesh_collider::<CtCollider>(c, collider_shapes, meshes));
-                let trigger = trigger
-                    .and_then(|c| source.mesh_collider::<CtTrigger>(c, collider_shapes, meshes));
+                if collider.is_some() || trigger.is_some() {
+                    let waiting = WaitingCollider {
+                        node: spawned_ent,
+                        mesh: source.mesh.clone(),
+                        collider_name: source.collider_name.clone(),
+                        collider,
+                        trigger,
+                    };
+                    match collider_shapes.request(source.mesh.id(), meshes, time.elapsed()) {
+                        ShapeRequest::Ready(shape) => waiting.insert(commands, shape),
+                        ShapeRequest::Building => progress.waiting.push(waiting),
+                        ShapeRequest::Unavailable => warn!(
+                            "mesh for colliders is gone or has no main-world data; its colliders are dropped"
+                        ),
+                    }
+                }
                 let mut node = commands.entity(spawned_ent);
-                if let Some(collider) = collider {
-                    node.try_insert(collider);
-                }
-                if let Some(trigger) = trigger {
-                    node.try_insert(trigger);
-                }
                 // a scene may change its container's masks; a stand-in's parts are not a
                 // scene's to change
                 if part.is_none() {
@@ -1696,8 +1764,16 @@ pub(crate) fn update_ready_gltfs(
                 nodes: processed_now,
                 time: started.elapsed(),
             });
+            processing
+                .waiting
+                .retain(|waiting| !node_processing.finish_collider(&mut commands, waiting));
             if !complete {
                 // out of time: the rest waits for the next frame
+                continue;
+            }
+            if !processing.waiting.is_empty() {
+                // every node is processed: only the shapes are left
+                processing.next = usize::MAX;
                 continue;
             }
 
@@ -1959,7 +2035,14 @@ pub(crate) fn collider_shape(mesh_data: &Mesh) -> SharedShape {
 /// such a primitive (the lenient fork loader accepts accessors with no bufferView), and
 /// panicking here would abort the shared engine and every co-tenant scene.
 pub fn mesh_to_parry_shape(mesh_data: &Mesh) -> Option<SharedShape> {
-    // create collider shape
+    collider_shape_input(mesh_data).map(build_collider_shape)
+}
+
+/// A mesh's vertices and triangles, copied for [`build_collider_shape`].
+pub(crate) type ColliderShapeInput = (Vec<Point<f64>>, Vec<[u32; 3]>);
+
+/// The copy of a mesh a collision shape is built from; None as [`mesh_to_parry_shape`].
+pub(crate) fn collider_shape_input(mesh_data: &Mesh) -> Option<ColliderShapeInput> {
     let VertexAttributeValues::Float32x3(positions_ref) =
         mesh_data.attribute(Mesh::ATTRIBUTE_POSITION)?
     else {
@@ -1996,19 +2079,22 @@ pub fn mesh_to_parry_shape(mesh_data: &Mesh) -> Option<SharedShape> {
         );
     }
 
-    Some(
-        SharedShape::trimesh_with_flags(
-            positions_parry,
-            indices_parry,
-            TriMeshFlags::DELETE_DEGENERATE_TRIANGLES
-                | TriMeshFlags::DELETE_DUPLICATE_TRIANGLES
-                | TriMeshFlags::MERGE_DUPLICATE_VERTICES,
-        )
-        .unwrap_or_else(|_| {
-            warn!("empty indices, can't generate collider");
-            SharedShape::ball(0.01)
-        }),
+    Some((positions_parry, indices_parry))
+}
+
+/// The collision shape of a mesh's triangles: the costly part, which needs no world access.
+pub(crate) fn build_collider_shape((positions, indices): ColliderShapeInput) -> SharedShape {
+    SharedShape::trimesh_with_flags(
+        positions,
+        indices,
+        TriMeshFlags::DELETE_DEGENERATE_TRIANGLES
+            | TriMeshFlags::DELETE_DUPLICATE_TRIANGLES
+            | TriMeshFlags::MERGE_DUPLICATE_VERTICES,
     )
+    .unwrap_or_else(|_| {
+        warn!("empty indices, can't generate collider");
+        SharedShape::ball(0.01)
+    })
 }
 
 #[derive(Component, Debug)]

@@ -2,6 +2,7 @@ use std::{
     f64::consts::FRAC_1_SQRT_2,
     marker::PhantomData,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use bevy::{
@@ -25,7 +26,10 @@ use rapier3d_f64::{
 use crate::{
     gltf_resolver::GltfMeshResolver,
     update_world::{
-        gltf_container::{collider_shape, mesh_to_parry_shape, GltfProcessing},
+        gltf_container::{
+            build_collider_shape, collider_shape, collider_shape_input, mesh_to_parry_shape,
+            GltfProcessing,
+        },
         mesh_renderer::truncated_cone::TruncatedCone,
     },
     ContainerEntity, PrimaryUser, RendererSceneContext, SceneSets,
@@ -143,7 +147,23 @@ impl MeshShape {
 pub struct ColliderShapes {
     /// the one place a glTF node, a rescale and a collider added again get the shape from
     unscaled: WeakShapes<AssetId<Mesh>>,
+    /// large shapes being built off the main thread, with when each build started
+    building: HashMap<AssetId<Mesh>, (bevy::tasks::Task<SharedShape>, Duration)>,
 }
+
+/// What [`ColliderShapes::request`] has for a mesh.
+pub(crate) enum ShapeRequest {
+    Ready(SharedShape),
+    /// being built on a compute thread: ask again on a later frame
+    Building,
+    /// the mesh is not in `meshes` or keeps no main-world data
+    Unavailable,
+}
+
+/// A mesh with at least this many triangles has its shape built off the main thread.
+const ASYNC_SHAPE_TRIANGLES: usize = 2048;
+/// A finished build no caller came back for is dropped after this long.
+const UNCLAIMED_SHAPE_AGE: Duration = Duration::from_secs(30);
 
 impl ColliderShapes {
     /// The unscaled shape of the collider mesh `mesh`: the copy something still holds, else one
@@ -166,6 +186,57 @@ impl ColliderShapes {
         let shape = collider_shape(mesh_data);
         self.unscaled.insert(mesh, &shape);
         Some(shape)
+    }
+
+    /// As [`Self::unscaled_shape`], but a large mesh's shape is built on a compute thread: the
+    /// caller that gets `Ready` holds the shape, and the rest share it.
+    pub(crate) fn request(
+        &mut self,
+        mesh: AssetId<Mesh>,
+        meshes: &Assets<Mesh>,
+        now: Duration,
+    ) -> ShapeRequest {
+        use common::util::TaskExt;
+
+        // a build whose model went before it finished has no one to claim it
+        self.building.retain(|_, (task, started)| {
+            !task.is_finished() || now.saturating_sub(*started) < UNCLAIMED_SHAPE_AGE
+        });
+        if let Some(shape) = self.unscaled.get(&mesh) {
+            return ShapeRequest::Ready(shape);
+        }
+        if let Some((task, _)) = self.building.get_mut(&mesh) {
+            let Some(shape) = task.complete() else {
+                return ShapeRequest::Building;
+            };
+            self.building.remove(&mesh);
+            self.unscaled.insert(mesh, &shape);
+            return ShapeRequest::Ready(shape);
+        }
+        // reading a mesh the render world took panics
+        let Some(mesh_data) = meshes.get(mesh).filter(|mesh_data| {
+            mesh_data
+                .asset_usage
+                .contains(RenderAssetUsages::MAIN_WORLD)
+        }) else {
+            return ShapeRequest::Unavailable;
+        };
+        let triangles = mesh_data
+            .indices()
+            .map_or(mesh_data.count_vertices(), |indices| indices.len())
+            / 3;
+        let input = (triangles >= ASYNC_SHAPE_TRIANGLES)
+            .then(|| collider_shape_input(mesh_data))
+            .flatten();
+        let Some(input) = input else {
+            let shape = collider_shape(mesh_data);
+            self.unscaled.insert(mesh, &shape);
+            return ShapeRequest::Ready(shape);
+        };
+        let task = bevy::tasks::AsyncComputeTaskPool::get()
+            .spawn(async move { build_collider_shape(input) });
+        self.building.insert(mesh, (task, now));
+        ShapeRequest::Building
     }
 }
 
@@ -2934,6 +3005,103 @@ mod scaled_shape_tests {
         assert!(weak.upgrade().is_none());
         let again = scaled_shape(&mut cache, &base, mesh, Vec3::splat(2.0));
         assert_eq!(again.as_cuboid().unwrap().half_extents.x, 2.0);
+    }
+
+    /// A flat grid with [`ASYNC_SHAPE_TRIANGLES`] triangles: the smallest mesh built off-thread.
+    fn large_mesh() -> Mesh {
+        let side = (ASYNC_SHAPE_TRIANGLES as f32 / 2.0).sqrt().ceil() as u32;
+        let positions: Vec<[f32; 3]> = (0..=side)
+            .flat_map(|z| (0..=side).map(move |x| [x as f32, 0.0, z as f32]))
+            .collect();
+        let row = side + 1;
+        let indices: Vec<u32> = (0..side)
+            .flat_map(|z| (0..side).map(move |x| z * row + x))
+            .flat_map(|i| [i, i + row, i + 1, i + 1, i + row, i + row + 1])
+            .collect();
+        Mesh::new(
+            bevy::render::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_indices(bevy::render::mesh::Indices::U32(indices))
+    }
+
+    /// Asks for the shape until its build is done.
+    fn request_until_built(
+        shapes: &mut ColliderShapes,
+        mesh: AssetId<Mesh>,
+        meshes: &Assets<Mesh>,
+    ) -> SharedShape {
+        for _ in 0..2000 {
+            if let ShapeRequest::Ready(shape) = shapes.request(mesh, meshes, Duration::ZERO) {
+                return shape;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the shape was never built");
+    }
+
+    #[test]
+    fn a_small_mesh_gets_its_shape_at_once() {
+        let mut meshes = Assets::<Mesh>::default();
+        let (h_mesh, _) = triangle(&mut meshes);
+        let mut shapes = ColliderShapes::default();
+
+        let request = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
+
+        assert!(matches!(request, ShapeRequest::Ready(_)));
+    }
+
+    #[test]
+    fn a_large_mesh_gets_its_shape_from_a_build_off_the_thread() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut meshes = Assets::<Mesh>::default();
+        let h_mesh = meshes.add(large_mesh());
+        let mut shapes = ColliderShapes::default();
+
+        let first = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
+        let built = request_until_built(&mut shapes, h_mesh.id(), &meshes);
+
+        assert!(matches!(first, ShapeRequest::Building));
+        assert_eq!(
+            built.as_trimesh().unwrap().indices().len(),
+            ASYNC_SHAPE_TRIANGLES
+        );
+        // later callers share the copy the first one holds
+        let shared = shapes.unscaled_shape(h_mesh.id(), &meshes).unwrap();
+        assert!(Arc::ptr_eq(&built.0, &shared.0));
+    }
+
+    // the build copied what it needs, so the mesh may go while it runs
+    #[test]
+    fn a_shape_being_built_outlives_its_mesh() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut meshes = Assets::<Mesh>::default();
+        let h_mesh = meshes.add(large_mesh());
+        let mut shapes = ColliderShapes::default();
+        let _ = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
+        meshes.remove(&h_mesh);
+
+        let built = request_until_built(&mut shapes, h_mesh.id(), &meshes);
+
+        assert!(built.as_trimesh().is_some());
+    }
+
+    #[test]
+    fn a_finished_build_no_one_claims_is_dropped() {
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let mut meshes = Assets::<Mesh>::default();
+        let h_mesh = meshes.add(large_mesh());
+        let (h_other, _) = triangle(&mut meshes);
+        let mut shapes = ColliderShapes::default();
+        let _ = shapes.request(h_mesh.id(), &meshes, Duration::ZERO);
+        while !shapes.building[&h_mesh.id()].0.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let _ = shapes.request(h_other.id(), &meshes, UNCLAIMED_SHAPE_AGE);
+
+        assert!(shapes.building.is_empty());
     }
 
     fn triangle(meshes: &mut Assets<Mesh>) -> (Handle<Mesh>, SharedShape) {
