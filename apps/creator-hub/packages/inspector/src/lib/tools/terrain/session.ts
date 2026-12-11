@@ -80,7 +80,6 @@ import { generate, heightPicture, paintFromImage } from './generate';
 import {
   DEFAULT_DEPTH_RANGE,
   WATER_DEPTH_COLOURS,
-  rippleComponents,
   WATER_NORMAL_PATH,
   bakeWater,
   fitsWater,
@@ -148,7 +147,10 @@ export const GROUND = 'inspector::Ground';
 export const TILE = 'inspector::Tile';
 /** The scene's metadata, whose spawn points a save lifts out of the ground. */
 export const SCENE = 'inspector::SceneMetadata';
-/** A water body's moving ripples: its own mesh again, a material and a texture tween. */
+/**
+ * Components of the moving-ripple entities an earlier build of the tool put under water
+ * bodies. Hosts on an older SDK saved their mesh empty, drawing a box, so a load removes them.
+ */
 export const MESH_RENDERER = 'core::MeshRenderer';
 export const MATERIAL = 'core::Material';
 export const TWEEN = 'core::Tween';
@@ -732,8 +734,8 @@ export async function startTerrainSession(
   /** Scatter entities by `parcel|model`, and water entities by body id, with the src last seen. */
   let scatterEntities = new Map<string, { entity: Entity; src: string }>();
   let waterEntities = new Map<string, { entity: Entity; src: string }>();
-  /** Each water body's ripples entity, by body id. */
-  let rippleEntities = new Map<string, Entity>();
+  /** Ripple entities an earlier build left under the water bodies, to remove. */
+  let rippleEntities: Entity[] = [];
   /** Grass entities by parcel key, and the triangles each parcel's grass draws. */
   let grassEntities = new Map<string, { entity: Entity; src: string }>();
   const grassTriangles = new Map<string, number>();
@@ -889,17 +891,27 @@ export async function startTerrainSession(
   };
 
   /** The scene's entities showing a baked ground chunk, scatter or water file. */
-  /** The ripple entities the scene holds, by the water body whose mesh they show. */
+  /** The mesh entities under a water body: ripples an earlier build of the tool added. */
   const readRipples = async () => {
-    const ripples = new Map<string, Entity>();
-    for (const { entity, value } of await ctx.scene.query<{
-      mesh?: { $case?: string; gltf?: { gltfSrc?: string } };
-    }>(MESH_RENDERER)) {
-      const src = value.mesh?.$case === 'gltf' ? value.mesh.gltf?.gltfSrc : undefined;
-      const body = src ? waterOfPath(src) : null;
-      if (body) ripples.set(body, entity);
-    }
-    return ripples;
+    const water = new Set([...waterEntities.values()].map(w => w.entity));
+    const meshes = new Set((await ctx.scene.query(MESH_RENDERER)).map(({ entity }) => entity));
+    if (meshes.size === 0) return [];
+    return (await ctx.scene.query<{ parent?: number }>(TRANSFORM))
+      .filter(
+        ({ entity, value }) =>
+          meshes.has(entity) && value.parent !== undefined && water.has(value.parent as Entity),
+      )
+      .map(({ entity }) => entity);
+  };
+
+  /** Remove the ripple entities an earlier build left, in one save. */
+  const removeRipples = async () => {
+    if (rippleEntities.length === 0) return;
+    await enqueue(async () => {
+      const ecs: EcsEdit[] = rippleEntities.map(entity => ({ op: 'removeEntity', entity }));
+      rippleEntities = [];
+      if (ecs.length > 0) await commit({ files: {}, ecs });
+    });
   };
 
   const readBaked = async () => {
@@ -1328,6 +1340,7 @@ export async function startTerrainSession(
     };
     showSettings();
     void loadStamps();
+    void removeRipples();
     if (chunks.size === 0) {
       field = null;
       scatterCopies = new Map();
@@ -1598,12 +1611,10 @@ export async function startTerrainSession(
         if (existing) {
           ecs.push({ op: 'removeEntity', entity: existing.entity });
           waterEntities.delete(body.id);
-          rippleEntities.delete(body.id);
         }
         continue;
       }
-      const ripples = rippleEntities.get(body.id);
-      if (baked.path === existing?.src && (ripples || existing.entity === (-1 as Entity))) continue;
+      if (baked.path === existing?.src) continue;
       addFile(files, baked.path, baked.bytes);
       const transform = atOrigin(baked.origin.x, baked.origin.y, baked.origin.z);
       if (existing) {
@@ -1615,21 +1626,6 @@ export async function startTerrainSession(
           value: looksOnly(baked.path),
         });
         existing.src = baked.path;
-        // Water saved before the ripples moved gets them on its next save.
-        const parts = rippleComponents(body, baked.path);
-        if (ripples !== undefined) {
-          for (const name of [MESH_RENDERER, MATERIAL, TWEEN]) {
-            ecs.push({ op: 'put', entity: ripples, component: name, value: parts[name] });
-          }
-        } else if (existing.entity !== (-1 as Entity)) {
-          ecs.push({
-            op: 'createEntity',
-            ref: `water-ripples:${body.id}`,
-            name: `Water ${body.id} ripples`,
-            parent: existing.entity,
-            components: { ...parts, [LOCK]: { value: true } },
-          });
-        }
       } else {
         ecs.push({
           op: 'createEntity',
@@ -1643,13 +1639,6 @@ export async function startTerrainSession(
           },
         });
         waterEntities.set(body.id, { entity: -1 as Entity, src: baked.path });
-        ecs.push({
-          op: 'createEntity',
-          ref: `water-ripples:${body.id}`,
-          name: `Water ${body.id} ripples`,
-          parent: { ref: `water:${body.id}` },
-          components: { ...rippleComponents(body, baked.path), [LOCK]: { value: true } },
-        });
       }
     }
   };
@@ -3265,7 +3254,6 @@ export async function startTerrainSession(
       if (existing) {
         ecs.push({ op: 'removeEntity', entity: existing.entity });
         waterEntities.delete(id);
-        rippleEntities.delete(id);
       }
       const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };
       await saveAroundWater([body], files, ecs);

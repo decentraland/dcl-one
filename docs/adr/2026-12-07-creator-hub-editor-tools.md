@@ -22,8 +22,7 @@ Editor tools are a small framework in the inspector (`packages/inspector/src/lib
 terrain is its first tool.
 
 1. **Tools bake to standard content.** A tool's output is files plus standard components
-   (`GltfContainer`, `Transform`, and for terrain water `MeshRenderer`, `Material` and
-   `Tween`). It adds no runtime code and no protocol component, so a
+   (`GltfContainer`, `Transform`). It adds no runtime code and no protocol component, so a
    deployed scene never needs the tool. A tool that cannot meet this needs its own decision.
 2. **A tool keeps its source data in the scene folder**, under `assets/<tool>/`. The baked
    models derive from it and can always be rebuilt.
@@ -242,11 +241,7 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   and see-through amount go from a shallow to a deep colour over a depth the creator sets, on a
   1 m grid along the shore and large rectangles where it is deep. The Babylon viewport dims the
   sky that the water materials reflect to a quarter, because its sky is far brighter than
-  Explorer's and would wash the water out to white. Each body also has a child entity,
-  `Water <id> ripples`, a few centimetres above it: a `MeshRenderer` that draws the `water`
-  mesh of the body's own model, a `Material` with the shared normal map, and a continuous
-  texture-move `Tween`, so the surface moves in a running scene. Its speed and direction
-  depend on the style and the body. The three styles differ in colour, depth colours,
+  Explorer's and would wash the water out to white. The three styles differ in colour, depth colours,
   see-through amount and roughness: Lake is deep blue, Tropical clear turquoise and Swamp
   murky olive.
 - **Scatter:** one model per parcel and scattered model,
@@ -365,10 +360,15 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - After an undo, the files the undone edit wrote stay in the scene folder for a redo, until a
   later load's cleanup.
 - While Generate previews, scattered copies and water are hidden.
-- Water ripples move only in a running scene: the editor forwards no `Tween` to Bevy, and the
-  Babylon viewport draws only primitive meshes, so the surface is still while editing.
-  `MeshRenderer`'s glTF mesh option is in `@dcl/ecs` 7.35; a scene on an older SDK drops the
-  ripples and keeps the still water.
+- Water is a still, see-through model: its surface does not move. Bevy moves a texture
+  continuously with a `Tween` on a `Material`, but only on the entity that carries the
+  `Material`; a `GltfContainer`'s nodes cannot take a tween. Moving water needs the water as a
+  `MeshRenderer` of the body's own model (its glTF mesh option, `@dcl/ecs` 7.35) with a
+  `Material` and a texture-move `Tween`. The scene host the Bevy editor runs on, the
+  published inspector bundled in `@dcl/sdk-commands`, keeps an older `MeshRenderer` that
+  drops the glTF mesh option, so it saves the mesh empty and every client draws a box. The
+  tool therefore adds no ripples, and a load removes the ripple entities an earlier build
+  of it put under water bodies.
 - A texture already copied into a scene stays as it was when a starter texture changes; the
   creator picks the new file for the layer to use it.
 - In the Bevy editor, the engine's landscape ground draws red around and under the scene. The
@@ -386,8 +386,10 @@ toggle is shown and honoured only in non-production builds. A change reloads the
    store or from a file marked unverified, with the manifest's permissions shown first; the
    tools a project's data comes from recorded in `.editor/project.json`; older `apiVersion`s
    kept working within a major version.
-3. Show the water's motion in the editor: forward `Tween` to Bevy, and draw `MeshRenderer`'s
-   glTF mesh option in the Babylon viewport.
+3. Moving water, once the published inspector's `@dcl/ecs` keeps `MeshRenderer`'s glTF mesh
+   option: bake each body's ripples as a `MeshRenderer` of its water model with a `Material`
+   and a continuous texture-move `Tween`, forward `Tween` to Bevy, and draw the glTF mesh
+   option in the Babylon viewport.
 4. Find why the Bevy editor draws the landscape ground red around and under the scene, in the
    engine the inspector pins.
 5. A larger CC0 rock texture (1024 px or more, with less contrast) to replace the calmed

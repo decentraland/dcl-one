@@ -39,7 +39,7 @@ export const terrainTool: EditorTool<TerrainState, TerrainAction> = {
       ],
       // Ground and Tile: creating a terrain can replace the ground tiles. The scene's
       // metadata: a save lifts the spawn points its ground buries. Mesh, material and tween:
-      // the ripples that move on each water body.
+      // removing the ripple entities an earlier build put under water bodies.
       components: [TRANSFORM, GLTF, LOCK, GROUND, TILE, SCENE, MESH_RENDERER, MATERIAL, TWEEN],
       // The asset packs' nature models, for the scatter brush.
       catalog: true,

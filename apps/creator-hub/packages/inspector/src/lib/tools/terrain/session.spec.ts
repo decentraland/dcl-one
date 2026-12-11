@@ -450,18 +450,12 @@ describe('the terrain session with model previews', () => {
       session.dispose();
     });
 
-    it('should give water moving ripples, and a new style its own depth colours', async () => {
+    it('should give a new water style its own depth colours, and remove old ripple entities', async () => {
       const session = await start('valley');
       const Gltf = engine.getComponent(GLTF) as any;
       const Mesh = engine.getComponent(MESH_RENDERER) as any;
-      const Tween = engine.getComponent(TWEEN) as any;
-      const [pond, water] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) =>
-        /water-/.test(v.src),
-      )!;
-      const [ripples, mesh] = [...engine.getEntitiesWith(Mesh)][0] as [Entity, any];
-      expect(mesh.mesh).toEqual({ $case: 'gltf', gltf: { gltfSrc: water.src, name: 'water' } });
-      expect((engine.getComponent(TRANSFORM) as any).get(ripples).parent).toBe(pond);
-      expect(Tween.get(ripples).mode.$case).toBe('textureMoveContinuous');
+      const Transform = engine.getComponent(TRANSFORM) as any;
+      expect([...engine.getEntitiesWith(Mesh)]).toEqual([]);
 
       const read = () => decodeSettings(files.get(SETTINGS_PATH) ?? null).water[0];
       const before = read();
@@ -470,12 +464,17 @@ describe('the terrain session with model previews', () => {
         expect(read().shallow).toEqual(WATER_DEPTH_COLOURS.swamp.shallow);
         expect(read().deep).toEqual(WATER_DEPTH_COLOURS.swamp.deep);
       }
-      // The ripples follow the new model.
-      const [, after] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) =>
-        /water-/.test(v.src),
-      )!;
-      expect(Mesh.get(ripples).mesh.gltf.gltfSrc).toBe((after as any).src);
       session.dispose();
+
+      // An earlier build put a ripple mesh under each body; an old host saved it empty.
+      const [pond] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) => /water-/.test(v.src))!;
+      const ripples = engine.addEntity();
+      Transform.create(ripples, { parent: pond });
+      Mesh.create(ripples, {});
+      await engine.update(1);
+      const again = await reopen();
+      await until(() => [...engine.getEntitiesWith(Mesh)].length === 0);
+      again.dispose();
     });
 
     it('should hide the water while a preview stands and show it again on Cancel or Apply', async () => {
