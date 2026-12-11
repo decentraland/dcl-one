@@ -272,7 +272,6 @@ impl ClusterFeedPublisher for NatsClusterFeed {
     }
 
     fn publish_members(&self, taken_at_ms: i64, members: Vec<Member>) {
-        let members = crate::pulse::statistics::sorted_members(members);
         if self.shared.statistics.lock().members(taken_at_ms, members) {
             self.shared.statistics_pending.notify_one();
         }
@@ -510,8 +509,6 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
     let mut interval = tokio::time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut recovery = true;
-    // The first snapshot of a producer is the cold start, not a forced recovery.
-    let mut started = false;
     let mut pending = false;
     loop {
         let full = tokio::select! {
@@ -525,23 +522,29 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
             pending = false;
             continue;
         };
-        let update = {
+        // The first snapshot of a producer is the cold start, not a forced recovery. The mark
+        // lives with the statistics, so a restart of this loop after a reconnect counts alike.
+        let (update, forced) = {
             let mut statistics = shared.statistics.lock();
+            let forced = recovery && statistics.has_started();
             if recovery {
                 statistics.require_recovery();
-                if started {
-                    crate::pulse::metrics::statistics_forced_recovery(
-                        crate::pulse::metrics::RECOVERY_TRANSFER,
-                    );
-                }
             }
-            statistics.next_update(full)
+            let update = statistics.next_update(full);
+            if update.is_some() {
+                statistics.mark_started();
+            }
+            (update, forced)
         };
+        if forced {
+            crate::pulse::metrics::statistics_forced_recovery(
+                crate::pulse::metrics::RECOVERY_TRANSFER,
+            );
+        }
         pending = update.is_some();
         let Some(update) = update else {
             continue;
         };
-        started = true;
         let measured: Option<fn(usize)> = match &update {
             Update::Snapshot { .. } => Some(crate::pulse::metrics::statistics_checkpoint_bytes),
             Update::Change {
@@ -569,13 +572,15 @@ async fn publish_statistics_with<F: Future<Output = bool>>(
             tracing::warn!("statistics transfer exceeds supported capacity or frame budget");
             continue;
         };
-        if let Some(record) = measured {
-            record(parts.payload_len());
-        }
+        let size = parts.payload_len();
         recovery = !matches!(
             tokio::time::timeout(TRANSFER_TIMEOUT, send(parts)).await,
             Ok(true)
         );
+        // Only a transfer that completed counts toward the size series.
+        if let (false, Some(record)) = (recovery, measured) {
+            record(size);
+        }
         if recovery {
             pending = false;
             tracing::warn!("statistics transfer interrupted; awaiting complete recovery");

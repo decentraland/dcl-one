@@ -737,14 +737,32 @@ describe('ShopCard motion', () => {
 })
 
 describe('ShopCardFavorite', () => {
-  it('shows the saved state and count and invokes the supplied action', () => {
+  it('shows the saved state and count on the favorite counter and hands the press to the supplied action', () => {
     const onClick = vi.fn()
-    render(<ShopCardFavorite saved label="Remove from favorites" count={1234} onClick={onClick} />)
+    render(
+      <ShopCardFavorite saved label="Remove from favorites, 1234 saved" count={1234} onClick={onClick} testId="card-fav" />
+    )
 
-    const favorite = screen.getByRole('button', { name: 'Remove from favorites', pressed: true })
-    expect(within(favorite).getByText('1,234')).toBeVisible()
-    fireEvent.click(favorite)
+    const heart = screen.getByRole('button', { name: 'Remove from favorites, 1234 saved', pressed: true })
+    // FavoriteCounter light/sm: the count beside the heart, named by the heart's label and hidden from the tree.
+    const pill = heart.parentElement!
+    expect(pill).toHaveAttribute('data-theme', 'light')
+    expect(pill).toHaveAttribute('data-size', 'sm')
+    expect(within(pill).getByTestId('card-fav-count')).toHaveTextContent('1,234')
+    expect(within(pill).getByTestId('card-fav-count')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('card-fav')).toContainElement(pill)
+    // Saved, it stays shown without the card's hover.
+    expect(screen.getByTestId('card-fav')).toHaveAttribute('data-on')
+    fireEvent.click(heart)
     expect(onClick).toHaveBeenCalledTimes(1)
+    expect(onClick.mock.calls[0]![0]).toHaveProperty('type', 'click')
+  })
+
+  it('draws the heart alone, unsaved and marked so, before a count is known', () => {
+    render(<ShopCardFavorite saved={false} label="Add to favorites" onClick={() => {}} testId="card-fav" />)
+    const heart = screen.getByRole('button', { name: 'Add to favorites', pressed: false })
+    expect(heart.parentElement).toHaveAttribute('data-alone')
+    expect(screen.getByTestId('card-fav')).not.toHaveAttribute('data-on')
   })
 })
 
@@ -776,5 +794,19 @@ describe('ShopDiscountBadge', () => {
       expect(screen.getByTestId('sale')).toHaveTextContent('🔥-10%')
       expect(screen.getByTestId('sale')).toHaveAttribute('data-size', 'sm')
     })
+  })
+})
+
+describe('ShopCard note', () => {
+  it("draws a suggestion's note under the creator, marking the card for its hover room", () => {
+    setup({ note: 'Because you own one' })
+    expect(screen.getByTestId('card-note')).toHaveTextContent('Because you own one')
+    expect(screen.getByRole('article')).toHaveAttribute('data-note')
+  })
+
+  it('draws no note, and no mark, when there is none', () => {
+    setup()
+    expect(screen.queryByTestId('card-note')).toBeNull()
+    expect(screen.getByRole('article')).not.toHaveAttribute('data-note')
   })
 })

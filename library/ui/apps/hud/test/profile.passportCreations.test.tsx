@@ -74,7 +74,7 @@ describe('passport creations', () => {
     await openCreations()
     await screen.findByText('Neon Hat')
     const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
-    expect(titles).toEqual(['Wearables', 'Emotes'])
+    expect(titles).toEqual(['Wearables:', 'Emotes:'])
 
     const hat = screen.getByText('Neon Hat').closest('article') as HTMLElement
     // the Shop card's Credits price: the coin, the amount, and "credits" for a screen reader
@@ -112,7 +112,8 @@ describe('passport creations', () => {
     stubCatalog({ wearable: [], emote: [DANCE] })
     await openCreations()
     await screen.findByText('Robot Dance')
-    expect(screen.queryByRole('heading', { name: 'Wearables' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Wearables:' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Emotes:' })).toBeInTheDocument()
   })
 
   it('says so when the player has created nothing', async () => {
