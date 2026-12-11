@@ -40,7 +40,9 @@ at 4 MiB; a trap, or a panic on the scene's thread, ends the scene; and a
 scene that does not answer within the engine's limit is killed at the next check of its kill
 flag, which a running guest meets every 100 ms (`crates/dcl_wasmtime/src/wasm_guest.rs`,
 `crates/dcl_wasmtime/src/lib.rs`). On web the worker is terminated. Of what the host keeps for
-a guest outside its memory, the calls it has open stop at 16,384 (past that the scene ends),
+a guest outside its memory, the calls it has open stop at 16,384 (past that the scene ends, even
+when those calls are only waiting on the host: refusing the next call instead would keep an
+answer for each refusal, which a guest calling on in one turn would grow without bound),
 what it cancels is kept only for those, and what it hands over to compile stops at 256 MiB in
 all. The bytes a queued call's request holds, and answers and stream items the guest has not
 taken, have no bound of their own yet. A scene's bundle is

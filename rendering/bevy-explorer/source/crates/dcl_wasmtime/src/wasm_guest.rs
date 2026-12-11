@@ -3027,6 +3027,41 @@ mod tests {
         assert!(error.contains("no renderer interaction"), "{error}");
     }
 
+    // The web host copies these from this one: each copy has to agree.
+    #[test]
+    fn the_web_host_copies_these_limits_as_they_are() {
+        let web = include_str!(concat!(
+            env!("DCL_ONE_ROOT"),
+            "/rendering/bevy-explorer/source/deploy/web/engine/scene_guest.js"
+        ));
+        let copied = |name: &str| -> i64 {
+            let line = web
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("const {name} = ")))
+                .unwrap_or_else(|| panic!("scene_guest.js has no {name}"));
+            line.trim_end_matches(';')
+                .split('*')
+                .map(|factor| factor.trim().parse::<i64>().expect(name))
+                .product()
+        };
+        for (name, here) in [
+            ("ABI_VERSION", i64::from(ABI_VERSION)),
+            ("DONE", i64::from(DONE)),
+            ("WAITING", i64::from(WAITING)),
+            ("SCENE_ERROR", i64::from(SCENE_ERROR)),
+            ("EVENT_RESULT", i64::from(EVENT_RESULT)),
+            ("EVENT_ERROR", i64::from(EVENT_ERROR)),
+            ("EVENT_ITEM", i64::from(EVENT_ITEM)),
+            ("MAX_GUEST_MEMORY_BYTES", MAX_GUEST_MEMORY_BYTES as i64),
+            ("MAX_JIT_MODULE_BYTES", MAX_JIT_MODULE_BYTES as i64),
+            ("MAX_JIT_MODULES", MAX_JIT_MODULES as i64),
+            ("MAX_JIT_BYTES", MAX_JIT_BYTES as i64),
+            ("MAX_OPEN_CALLS", MAX_OPEN_CALLS as i64),
+        ] {
+            assert_eq!(copied(name), here, "{name}");
+        }
+    }
+
     fn idle_host() -> Host {
         Host::new(Default::default(), None)
     }

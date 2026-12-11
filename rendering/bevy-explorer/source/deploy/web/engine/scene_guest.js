@@ -354,6 +354,7 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
   let jitEnv;
   let jitModules = 0;
   let jitBytes = 0;
+  let jitBudgetSpent = false;
   if (source !== undefined) {
     const text = encoder.encode(source);
     imports.dcl_engine = {
@@ -366,11 +367,16 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
       },
       jit_compile: (ptr, len) => {
         try {
-          if (
-            len >>> 0 > MAX_JIT_MODULE_BYTES ||
-            jitBytes + (len >>> 0) > MAX_JIT_BYTES ||
-            jitModules >= MAX_JIT_MODULES
-          ) {
+          if (len >>> 0 > MAX_JIT_MODULE_BYTES || jitModules >= MAX_JIT_MODULES) {
+            return -1;
+          }
+          if (jitBytes + (len >>> 0) > MAX_JIT_BYTES) {
+            if (!jitBudgetSpent) {
+              jitBudgetSpent = true;
+              console.warn(
+                `the scene's guest has handed over ${MAX_JIT_BYTES} bytes to compile: what it asks for next stays interpreted`,
+              );
+            }
             return -1;
           }
           jitBytes += len >>> 0;
