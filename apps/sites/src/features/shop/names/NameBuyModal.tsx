@@ -103,6 +103,8 @@ export type NameBuyModalProps = {
    * dialog opens on Credits added, whose DONE goes on to Confirm.
    */
   creditsAdded?: number;
+  /** DONE on Credits added: the Credits were seen, so the page doesn't open on them again. */
+  onAddedSeen?(): void;
   timing?: { wait?: { pollMs?: number; timeoutMs?: number }; acrossPoll?: { intervalMs?: number; maxAttempts?: number; fetchImpl?: typeof fetch } };
 };
 
@@ -115,7 +117,7 @@ function plainClick(event: MouseEvent<HTMLElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
-export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, creditsAdded, timing }: NameBuyModalProps) {
+export default function NameBuyModal({ name, offer, onClose, client: givenClient, readerFor, submitUseCredits, iapMode = false, creditsAdded, onAddedSeen, timing }: NameBuyModalProps) {
   const client = givenClient ?? shopClient();
   const wallet = useLandWallet();
   const navigate = useNavigate();
@@ -259,7 +261,11 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
   // Back from the checkout through the browser's page cache, the page comes back as it was left: Completing (Credits).
   useEffect(() => {
     const onShow = (e: PageTransitionEvent) => {
-      if (e.persisted) setPhase((p) => (p === "ordering" ? "packs" : p));
+      // The order it was left on is over: the next BUY CREDITS, for any pack, starts a new one.
+      if (e.persisted) {
+        setOrderedFor(null);
+        setPhase((p) => (p === "ordering" ? "packs" : p));
+      }
     };
     window.addEventListener("pageshow", onShow);
     return () => window.removeEventListener("pageshow", onShow);
@@ -797,7 +803,15 @@ export default function NameBuyModal({ name, offer, onClose, client: givenClient
       </>
     ) : phase === "added" ? (
       <div className={styles.addedAction}>
-        <Button ref={doneRef} size="lg" viewport="responsive" onClick={() => setPhase("confirm")}>
+        <Button
+          ref={doneRef}
+          size="lg"
+          viewport="responsive"
+          onClick={() => {
+            onAddedSeen?.();
+            setPhase("confirm");
+          }}
+        >
           Done
         </Button>
       </div>

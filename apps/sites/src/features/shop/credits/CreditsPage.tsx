@@ -324,7 +324,7 @@ function CreditsScreen() {
           const back = takeTopUpReturn(Date.now(), orderId);
           if (back) {
             // A continued order comes back without paying: the buyer confirms again what is there now.
-            navigate(back.path, { state: { ...(back.confirmAgain ? {} : { resumeCheckout: true }), topUpOrder: orderId, ...(credits > 0 ? { creditsAdded: credits } : {}) } });
+            navigate(back.path, { state: { ...(back.confirmAgain ? {} : { resumeCheckout: true }), topUpOrder: orderId, ...(credits > 0 ? { creditsAdded: credits, ...(account ? { creditsFor: account.toLowerCase() } : {}) } : {}) } });
             return;
           }
           setPhase("success");
@@ -352,7 +352,7 @@ function CreditsScreen() {
         setPhase("error");
       }
     },
-    [packs, services.client, qc, navigate],
+    [packs, services.client, qc, navigate, account],
   );
 
   useEffect(() => {

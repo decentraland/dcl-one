@@ -176,7 +176,8 @@ describe("the credits page", () => {
     bindTopUpReturn("order-1");
     renderCredits({ path: "/shop/credits?order=order-1", handlers: { packOrder: () => ({ status: "credited", creditsGranted: 100 }) } });
     const state = JSON.parse((await screen.findByTestId("names-state")).textContent ?? "null");
-    expect(state).toMatchObject({ topUpOrder: "order-1", creditsAdded: 100 });
+    // The account the Credits were added to: the NAMEs page shows Credits added only while it is signed in.
+    expect(state).toMatchObject({ topUpOrder: "order-1", creditsAdded: 100, creditsFor: BOOK.buyer.toLowerCase() });
   });
 
   it("Stripe return, credited, for another order: a NAME's way back is not taken, and the grant is shown here", async () => {

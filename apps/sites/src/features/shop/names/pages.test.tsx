@@ -30,6 +30,7 @@ import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
 const MANA = 10n ** 18n;
 const BUYER = "0x0000000000000000000000000000000000000b0b";
+const OTHER = "0x0000000000000000000000000000000000000c0c";
 const MAINNET = LAND_NETWORKS[CHAIN.ETHEREUM]!;
 // The transaction opens in a new tab: the link's name says so, and its mark is only drawn.
 const TX_LINK = "View transaction (opens in a new tab)";
@@ -114,8 +115,8 @@ function setup(o: Setup) {
   const offerSource = interimNameOffer({ client, reader: reader(1), chainId: 1 });
   // Stable across a re-render (the session ending), as the page's own props are.
   const loadBanned = async () => ["banned"];
-  const tree = (session: Setup["session"]) => (
-    <ShopHarness session={session} account={BUYER} provider={session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} state={o.state} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
+  const tree = (session: Setup["session"], account: string = BUYER) => (
+    <ShopHarness session={session} account={account} provider={session === "web3" ? wallet : null} path={o.path ?? "/shop/names"} state={o.state} route="/shop/names" host={o.relayed ? { ...o.host, provider: () => wallet } : o.host}>
       <>
         <NamesHub client={client} offerSource={offerSource} loadBanned={loadBanned} debounceMs={0} modal={{ readerFor: dialogReader, timing: o.timing ?? timing, ...(o.relayed ? { submitUseCredits: async () => RELAYED_TX } : {}) }} />
         <Where />
@@ -125,7 +126,9 @@ function setup(o: Setup) {
   const view = render(tree(o.session));
   /** The session ends while the page stays open. */
   const signOut = () => view.rerender(tree("signedOut"));
-  return { wallet, client, view, signOut };
+  /** The session changes while the page stays open: the NAME's check runs again, so the dialog unmounts and remounts. */
+  const switchTo = (session: Setup["session"], account: string = BUYER) => view.rerender(tree(session, account));
+  return { wallet, client, view, signOut, switchTo };
 }
 
 const type = (value: string) => fireEvent.change(screen.getByRole("textbox", { name: "Search for a NAME" }), { target: { value } });
@@ -309,7 +312,7 @@ describe("NAME registration search", () => {
 
   it("back from the pack checkout a NAME's top-up started: Credits added, and DONE goes on to Confirm the same NAME", async () => {
     sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
-    setup({ session: "web2", state: { resumeCheckout: true, topUpOrder: "o1", creditsAdded: 500 } });
+    setup({ session: "web2", state: { resumeCheckout: true, topUpOrder: "o1", creditsAdded: 500, creditsFor: BUYER } });
     const dialog = await screen.findByRole("dialog", { name: "Purchase complete!" });
     expect(within(dialog).getByText(/Your purchase was successful!/)).toHaveTextContent("Your purchase was successful! 500 Credits added to your account.");
     expect(within(dialog).getByTestId("credits-card-art")).toBeInTheDocument();
@@ -327,7 +330,7 @@ describe("NAME registration search", () => {
   });
 
   it("Credits added with no NAME saved (a reload, or Back to the entry): nothing opens", async () => {
-    setup({ session: "web2", state: { resumeCheckout: true, topUpOrder: "o1", creditsAdded: 500 } });
+    setup({ session: "web2", state: { resumeCheckout: true, topUpOrder: "o1", creditsAdded: 500, creditsFor: BUYER } });
     await screen.findByRole("textbox", { name: "Search for a NAME" });
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -335,7 +338,7 @@ describe("NAME registration search", () => {
 
   it("a dialog Credits added opened, once closed, opens on Confirm the next time", async () => {
     sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
-    setup({ session: "web2", state: { creditsAdded: 500 } });
+    setup({ session: "web2", state: { creditsAdded: 500, creditsFor: BUYER } });
     const dialog = await screen.findByRole("dialog", { name: "Purchase complete!" });
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -343,9 +346,58 @@ describe("NAME registration search", () => {
     expect(await screen.findByRole("dialog", { name: "Buy NAME" })).toBeInTheDocument();
   });
 
+  it("Credits added shows once: after DONE, a session change that remounts the dialog opens it on Confirm", async () => {
+    sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
+    const { switchTo } = setup({ session: "web2", state: { creditsAdded: 500, creditsFor: BUYER } });
+    const dialog = await screen.findByRole("dialog", { name: "Purchase complete!" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(dialog).toHaveAccessibleName("Buy NAME");
+    switchTo("web2");
+    await waitFor(() => expect(screen.getByRole("dialog")).not.toBe(dialog));
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Buy NAME");
+    expect(screen.queryByText(/Credits added to your account/)).toBeNull();
+  });
+
+  it("Credits added for one account never shows for another, nor again once the first comes back", async () => {
+    sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
+    const { switchTo } = setup({
+      session: "web2",
+      state: { creditsAdded: 500, creditsFor: BUYER },
+      extra: { [`GET /shop-api/v1/users/${OTHER}/credits`]: { body: { credits: [], totalCredits: 0, totals: { expiring: 0, nonExpiring: 0 }, usd: { balanceCents: 0, credits: 0 } } } },
+    });
+    const added = await screen.findByRole("dialog", { name: "Purchase complete!" });
+    switchTo("web2", OTHER);
+    await waitFor(() => expect(screen.getByRole("dialog")).not.toBe(added));
+    const other = screen.getByRole("dialog");
+    expect(other).toHaveAccessibleName("Buy NAME");
+    expect(screen.queryByText(/Credits added to your account/)).toBeNull();
+    switchTo("web2", BUYER);
+    await waitFor(() => expect(screen.getByRole("dialog")).not.toBe(other));
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Buy NAME");
+    expect(screen.queryByText(/Credits added to your account/)).toBeNull();
+  });
+
+  it("Credits added for a saved NAME whose dialog never opened stays out of a Claim for another NAME", async () => {
+    sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
+    setup({ session: "web2", state: { creditsAdded: 500, creditsFor: BUYER } });
+    // The buyer types another NAME before the saved one's check answers: its dialog never opens.
+    type("Other");
+    await screen.findByText("Other is available!");
+    fireEvent.click(screen.getByRole("button", { name: /^Claim/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Buy NAME" });
+    expect(within(dialog).getByText("Other.dcl.eth")).toBeInTheDocument();
+    expect(screen.queryByText(/Credits added to your account/)).toBeNull();
+  });
+
+  it("Credits added the credits page didn't bind to an account opens on Confirm", async () => {
+    sessionStorage.setItem(RESUME_NAME_KEY, "Nacho");
+    setup({ session: "web2", state: { creditsAdded: 500 } });
+    expect(await screen.findByRole("dialog", { name: "Buy NAME" })).toBeInTheDocument();
+  });
+
   it("a NAME a link names opens on Confirm even with Credits added: only the saved NAME's checkout added them", async () => {
     sessionStorage.setItem(RESUME_NAME_KEY, "Stashed");
-    setup({ session: "web2", path: "/shop/names?name=Nacho", state: { creditsAdded: 500 } });
+    setup({ session: "web2", path: "/shop/names?name=Nacho", state: { creditsAdded: 500, creditsFor: BUYER } });
     expect(within(await screen.findByRole("dialog", { name: "Buy NAME" })).getByText("Nacho.dcl.eth")).toBeInTheDocument();
   });
 });
@@ -769,6 +821,42 @@ describe("the NAME buy dialog", () => {
     });
     expect(within(dialog).getByRole("group", { name: "Choose a Credits pack" })).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Buy Credits" })).toBeEnabled();
+  });
+
+  it("back through the page cache, another pack: the first BUY CREDITS orders it", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    let orders = 0;
+    setup({
+      session: "web2",
+      balanceCents: 4_500,
+      extra: {
+        "POST /shop-api/v1/pack-orders": () => {
+          orders += 1;
+          // The first order is the one the buyer left for the checkout: its answer never comes back to this page.
+          return orders === 1 ? new Promise(() => {}) : { body: { orderId: "o2", url: "https://checkout.stripe.test/o2" } };
+        },
+      },
+    });
+    const dialog = await open();
+    const packs = await toPacks(dialog);
+    expect(within(packs).getByRole("radio", { name: /100\s*Credits/ })).toBeChecked();
+    await orderPack(dialog);
+    await within(dialog).findByText("Completing transaction...");
+    act(() => {
+      const shown = new Event("pageshow") as PageTransitionEvent;
+      Object.defineProperty(shown, "persisted", { value: true });
+      window.dispatchEvent(shown);
+    });
+    const again = within(dialog).getByRole("group", { name: "Choose a Credits pack" });
+    fireEvent.click(within(again).getByRole("radio", { name: /500\s*Credits/ }));
+    await orderPack(dialog);
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://checkout.stripe.test/o2"));
+    expect(orders).toBe(2);
+    expect(within(dialog).queryByText(/We couldn't start the Credits checkout/)).toBeNull();
   });
 
   it("an order with no id opens its checkout, but leaves no way back to bind", async () => {
