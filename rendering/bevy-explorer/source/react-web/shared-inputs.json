@@ -16696,11 +16696,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "8083305fb44a4279fcc336d3206de02a61b07f8f59594b88e236f56ecd700ae4"
+      "sha256": "deac4e6803e8e32a968c23e4c93e38fb0616835145352b5adb20ff3dcb75d8a0"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "b7bc255e19bc96c2ba354f9380c86bb0549e6334f566b2371dd8d349d1ab15ba"
+      "sha256": "7d7f3d923a087cca0262b96debc5c7abd68480e94eb371a5344a2611e81ed64e"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18312,7 +18312,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpack.clicks.test.tsx",
-      "sha256": "a7c369b5d17d5046742893fd49c61e26268dfa1d622e1bf373233b82cfac3669"
+      "sha256": "6089e952c9afa6db3aabbb0db2efa49db402a8ef8474e7e56c82e4dab24838fc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackColors.test.tsx",
@@ -18324,7 +18324,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackEmotePreview.test.tsx",
-      "sha256": "a92c39c3b0b969273a33a4e28ca506c7d17dc6288ff86552504d25cabdf2804a"
+      "sha256": "7a62708767d6ac2156fa478a7560acb51fbe19f40c90059b508ea49c9737bc44"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackFilter.test.tsx",
@@ -18368,15 +18368,15 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackReopen.test.tsx",
-      "sha256": "f742b1bff9f28b5fad0ad16190a369b2c81655501995a53dad5bea41940798ab"
+      "sha256": "31a827bbea8f2697475e6076e745f528f56f5c86d676dee6b29b84d23fb3874e"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackRules.test.tsx",
-      "sha256": "3980e842ce09f20ca8fe6242b711943d14d06e426a9c9626b2d84407d34124a2"
+      "sha256": "82e615e37c596ab6ea59848e86b19031b1cf65543b7737c7cc7bd1d66171ce80"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "sha256": "6e1e0c8dc1c5673b715ffac76bbee39c9070bae218374f0fd848e8773f3adff1"
+      "sha256": "3a005295a80d36d4e66ee91333483d884f1f3be911c7508eaa766559c7e4b2bb"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
@@ -18760,7 +18760,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/previewFocus.test.tsx",
-      "sha256": "62343dac776c3a1392086213eede1cd0c8c80b61b0b08a1a993bc7f45982c178"
+      "sha256": "9d4987523aa9cb6ab3abbb727424dcc30588397a13ea1f1eb115edfcfa4e499f"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/profile.clicks.test.tsx",
