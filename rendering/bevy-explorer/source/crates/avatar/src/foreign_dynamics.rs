@@ -33,7 +33,7 @@ use crate::{
         buffer::{Inserted, SampleBuffer},
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
         curve::{EdgeMode, PoseSampler, RenderedPose, YawMode},
-        delay::{DelayController, DelayMode, PlayheadStep, Tier},
+        delay::{DelayController, DelayMode, NeedPrior, PlayheadStep, SessionNeeds, Tier},
         state::{Announced, Locomotion, StateSampler},
         Pose, Sample, SampleKind,
     },
@@ -320,11 +320,31 @@ fn movement_report(
     report["unavailable"]["interval"] = json!("Too few regular packets to estimate the interval");
 }
 
-/// The clock floor of the Pulse server's clock, shared by every remote avatar: one connection
-/// stamps them all, so an avatar first heard in a settled session plays on the settled offset
-/// from its first state. A new clock epoch starts the floor over (see [`ClockFloor`]).
+/// The clock floor of the Pulse server's clock and the needs measured against it, shared by
+/// every remote avatar: one connection stamps them all, so an avatar first heard in a settled
+/// session plays on the settled offset and from the session's delay from its first state. A new
+/// clock epoch starts both over (see [`ClockFloor`], [`SessionNeeds`]).
 #[derive(Resource, Default)]
-struct PulseClock(ClockFloor);
+struct PulseClock {
+    floor: ClockFloor,
+    needs: SessionNeeds,
+}
+
+impl PulseClock {
+    /// Takes in one Pulse sample of any avatar.
+    fn observe(&mut self, sample: &Sample) {
+        if self.floor.observe(sample) {
+            self.needs = SessionNeeds::default();
+        }
+    }
+
+    /// The session's prior for an avatar at `tier` that received `sample`: `None` for a sample
+    /// of another clock, such as its sender's own.
+    fn prior(&self, tier: Tier, sample: &Sample) -> Option<NeedPrior> {
+        let theta = self.floor.theta_for(sample)?;
+        self.needs.prior(tier, theta)
+    }
+}
 
 /// The gait blend a remote avatar's sender sends, read at the playhead
 /// ([`Locomotion::movement_blend`]). `None` where the server sends none (the far tier): the
@@ -372,11 +392,12 @@ pub(crate) struct RemoteTimeline {
 }
 
 impl RemoteTimeline {
-    fn new() -> Self {
+    /// A new avatar's playback, `prior` being its session's needs at the starting cadence.
+    fn new(prior: Option<NeedPrior>) -> Self {
         let cadence = Cadence::default();
         Self {
             sender_clock: ClockFloor::default(),
-            delay: DelayController::new(DelayMode::default(), cadence.tier()),
+            delay: DelayController::new(DelayMode::default(), cadence.tier(), prior),
             buffer: SampleBuffer::new(cadence.tier()),
             sampler: new_sampler(),
             cadence,
@@ -389,8 +410,8 @@ impl RemoteTimeline {
     }
 
     /// Takes in one received state, `frame_dt_real` being the real length of the frame that
-    /// decoded it and `pulse_clock` the floor of the Pulse clock. Returns whether it is the newest
-    /// state now: newer than every kept one, or the newest one's tick sent again.
+    /// decoded it and `pulse_clock` the Pulse clock's floor and needs. Returns whether it is the
+    /// newest state now: newer than every kept one, or the newest one's tick sent again.
     ///
     /// A state of another clock epoch, or one more than [`CLOCK_ROLLBACK_SECS`] behind the newest
     /// (a server restart, a sender's restarted clock), starts the buffer over: times of two
@@ -399,7 +420,7 @@ impl RemoteTimeline {
         &mut self,
         received: Received,
         frame_dt_real: f64,
-        pulse_clock: &mut ClockFloor,
+        pulse_clock: &mut PulseClock,
     ) -> bool {
         let mut sample = received.sample;
         let new_clock = self.newest.is_some_and(|newest| {
@@ -419,11 +440,12 @@ impl RemoteTimeline {
             }
         }
         let clock = if sample.clock_epoch == SENDER_CLOCK_EPOCH {
-            &mut self.sender_clock
+            self.sender_clock.observe(&sample);
+            &self.sender_clock
         } else {
-            pulse_clock
+            pulse_clock.observe(&sample);
+            &pulse_clock.floor
         };
-        clock.observe(&sample);
         let theta = clock
             .theta_for(&sample)
             .unwrap_or(sample.received_secs - sample.server_secs);
@@ -441,7 +463,12 @@ impl RemoteTimeline {
             sample.pose.movement_blend = None;
         }
 
-        self.delay.observe(&sample, theta, frame_dt_real);
+        let taken = self.delay.observe(&sample, theta, frame_dt_real);
+        if sample.clock_epoch != SENDER_CLOCK_EPOCH {
+            for need in taken.into_iter().flatten() {
+                pulse_clock.needs.insert(self.cadence.tier(), need, theta);
+            }
+        }
         let newest = match self.buffer.insert(sample) {
             Inserted::Newest => true,
             // The newest tick sent again (an emote's full state, a teleport on the tick of a
@@ -470,7 +497,11 @@ impl RemoteTimeline {
         let theta = clock
             .theta_for(&newest.sample)
             .unwrap_or(newest.sample.received_secs - newest.sample.server_secs);
-        self.step = Some(self.delay.advance(now_real, theta, dt_real));
+        let buffer = &self.buffer;
+        self.step = Some(
+            self.delay
+                .advance(now_real, theta, dt_real, |a, b| buffer.at_rest(a, b)),
+        );
     }
 
     /// Reads the path and the movement state at this frame's playhead, `now` being the frame's
@@ -690,11 +721,14 @@ fn ingest_remote_samples(
         let Some(mut timeline) = timeline else {
             first_seen
                 .entry(ev.player)
-                .or_insert_with(|| RemoteTimeline::in_mode(mode))
-                .ingest(received, frame_dt_real, &mut pulse_clock.0);
+                .or_insert_with(|| {
+                    let prior = pulse_clock.prior(Cadence::default().tier(), &received.sample);
+                    RemoteTimeline::in_mode(mode, prior)
+                })
+                .ingest(received, frame_dt_real, &mut pulse_clock);
             continue;
         };
-        if !timeline.ingest(received, frame_dt_real, &mut pulse_clock.0) {
+        if !timeline.ingest(received, frame_dt_real, &mut pulse_clock) {
             continue;
         }
         // Movement trigger: the first packet after an anim arrives arms it; the next one
@@ -767,7 +801,7 @@ fn advance_remote_playheads(
     let now_real = real.elapsed_secs_f64();
     let dt_real = real.delta_secs_f64();
     for mut timeline in timelines.iter_mut() {
-        timeline.advance(now_real, dt_real, &pulse_clock.0);
+        timeline.advance(now_real, dt_real, &pulse_clock.floor);
     }
 }
 
@@ -1307,7 +1341,7 @@ mod tests {
         let mut feed = feed(states);
         until_first_state(&mut app, newcomer, &mut feed);
 
-        let settled = app.world().resource::<PulseClock>().0.theta().unwrap();
+        let settled = app.world().resource::<PulseClock>().floor.theta().unwrap();
         assert!((settled - (0.020 - SERVER_AHEAD)).abs() < 1e-6, "{settled}");
         let timeline = timeline(&app, newcomer);
         let step = timeline.step.unwrap();
@@ -1370,11 +1404,11 @@ mod tests {
 
     #[test]
     fn the_movement_report_keeps_the_position_the_comms_end_to_end_tool_reads() {
-        let mut timeline = RemoteTimeline::new();
+        let mut timeline = RemoteTimeline::new(None);
         timeline.ingest(
             received(5.0, Vec3::X),
             1.0 / 60.0,
-            &mut ClockFloor::default(),
+            &mut PulseClock::default(),
         );
         let mut report = json!({});
         let rendered = Transform::from_xyz(1.0, 2.0, 3.0);
@@ -1459,8 +1493,8 @@ mod tests {
     /// the decoder kept; the report still shows the velocity as received.
     #[test]
     fn the_far_tier_drops_the_velocity() {
-        let mut timeline = RemoteTimeline::new();
-        let mut clock = ClockFloor::default();
+        let mut timeline = RemoteTimeline::new(None);
+        let mut clock = PulseClock::default();
         for k in 0..8 {
             timeline.ingest(received(0.2 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
             let newest = timeline.buffer.points().last().unwrap();
@@ -1928,5 +1962,142 @@ mod tests {
             AnimationSourceCounts::count([]),
             AnimationSourceCounts::default()
         );
+    }
+
+    /// An avatar first heard in a settled session starts from the delay the session measured:
+    /// its first frame plays within 30 ms of the delay of the avatar already there, not at the
+    /// cold start, which is 80 ms off on this network.
+    #[test]
+    fn an_avatar_first_heard_in_a_settled_session_starts_on_its_delay() {
+        let (mut app, walker) = app_with_avatar(FRAME);
+        let smooth = DelayModeOverride(DelayMode::Smooth);
+        app.world_mut().entity_mut(walker).insert(smooth);
+        let newcomer = app
+            .world_mut()
+            .spawn((ForeignAvatar, Transform::default(), smooth))
+            .id();
+        let mut states = walk(&app, walker, (SERVER_AHEAD + 0.5, 0.0), 30, 0, SERVER_AHEAD);
+        let r_first = 2.5;
+        let first = event(newcomer, r_first + SERVER_AHEAD - 0.020, 5.0, 1.0);
+        states.push(pulse(&app, first, PulseSampleKind::Delta, 0, r_first));
+        let mut feed = feed(states);
+        until_first_state(&mut app, newcomer, &mut feed);
+
+        let settled = timeline(&app, walker).delay.target_delay();
+        let first = timeline(&app, newcomer).delay.target_delay();
+        assert!(
+            (first - settled).abs() <= 0.030,
+            "the newcomer starts at {first}, the session plays at {settled}"
+        );
+        let cold = DelayController::new(DelayMode::Smooth, Tier::Mid, None).target_delay();
+        assert!((cold - settled).abs() > 0.060, "the cold start {cold}");
+    }
+
+    /// The needs a session measured are counted from its clock's floor: a new clock epoch starts
+    /// them over with the floor.
+    #[test]
+    fn a_new_clock_epoch_starts_the_sessions_needs_over() {
+        let mut clock = PulseClock::default();
+        let mut timeline = RemoteTimeline::new(None);
+        for k in 0..20 {
+            timeline.ingest(received(0.1 * k as f64, Vec3::X), 1.0 / 60.0, &mut clock);
+        }
+        let old = received(2.0, Vec3::X).sample;
+        assert!(clock.prior(Tier::Mid, &old).is_some());
+
+        let mut new = received(100.0, Vec3::X);
+        new.sample.clock_epoch = 1;
+        timeline.ingest(new, 1.0 / 60.0, &mut clock);
+        assert!(clock.floor.theta_for(&new.sample).is_some());
+        assert!(clock.prior(Tier::Mid, &new.sample).is_none());
+    }
+
+    /// An avatar without a delay mode of its own plays the default one, from its session's
+    /// prior.
+    #[test]
+    fn an_avatar_in_the_default_mode_starts_from_its_sessions_prior() {
+        let mut needs = SessionNeeds::default();
+        for _ in 0..50 {
+            needs.insert(Tier::Mid, 0.3, 0.0);
+        }
+        let timeline = RemoteTimeline::in_mode(None, needs.prior(Tier::Mid, 0.0));
+        assert_eq!(timeline.delay.mode(), DelayMode::default());
+        let target = timeline.delay.target_delay();
+        // Every need lies in the 300-305 ms bucket; the smooth mode plays its 95th percentile
+        // plus 10 ms. A cold start would be 220 ms.
+        assert!((0.300..=0.320).contains(&target), "starts at {target}");
+    }
+
+    /// States on their sender's own clock are measured for the avatar alone: their needs count
+    /// from a floor no other avatar shares, so the session does not take them in.
+    #[test]
+    fn states_on_the_senders_clock_do_not_feed_the_sessions_needs() {
+        let mut clock = PulseClock::default();
+        let mut timeline = RemoteTimeline::new(None);
+        for k in 0..20 {
+            let mut received = received(0.1 * k as f64, Vec3::X);
+            received.sample.clock_epoch = SENDER_CLOCK_EPOCH;
+            timeline.ingest(received, 1.0 / 60.0, &mut clock);
+        }
+        assert!(
+            timeline.delay.target_delay() < 0.15,
+            "the avatar measured its pairs"
+        );
+        assert!(clock.needs.prior(Tier::Mid, 0.0).is_none());
+    }
+
+    /// A sender that stops while its playhead still catches up a delay that fell: once the
+    /// playhead passes the stop the path is at rest, and the playhead jumps to its goal there,
+    /// drawing the avatar where it stood, instead of speeding through the rest.
+    #[test]
+    fn a_playhead_catching_up_jumps_to_its_goal_once_the_avatar_stops() {
+        let (mut app, avatar) = app_with_avatar(FRAME);
+        // The smooth cold start is 80 ms above what this network needs: after the first pairs the
+        // playhead speeds up for over a second.
+        app.world_mut()
+            .entity_mut(avatar)
+            .insert(DelayModeOverride(DelayMode::Smooth));
+        let s0 = SERVER_AHEAD + 0.5;
+        let mut states = walk(&app, avatar, (s0, 0.0), 10, 0, SERVER_AHEAD);
+        let s_stop = s0 + 1.0;
+        let r_stop = s_stop - SERVER_AHEAD + 0.020 + jitter(10);
+        let stop = event(avatar, s_stop, 1.0, 0.0);
+        states.push(pulse(&app, stop, PulseSampleKind::Delta, 0, r_stop));
+        let mut feed = feed(states);
+        until_first_state(&mut app, avatar, &mut feed);
+
+        let dt = FRAME.as_secs_f64();
+        let mut previous: Option<PlayheadStep> = None;
+        let mut caught_up = false;
+        while real_now(&app) < r_stop + 1.5 {
+            frame(&mut app, &mut feed);
+            let timeline = timeline(&app, avatar);
+            let step = timeline.step.unwrap();
+            let Some(before) = previous.replace(step) else {
+                continue;
+            };
+            // Until the frame starts past the stop, the avatar walks.
+            if before.t_play + dt < s_stop {
+                continue;
+            }
+            if !caught_up {
+                assert!(
+                    before.rate > 1.0,
+                    "the playhead was not catching up at the stop: rate {}",
+                    before.rate
+                );
+                assert!(step.hard_reset, "the playhead dilates past the stop");
+                let offset = timeline.pose.unwrap().offset.length();
+                assert!(offset < 1e-6, "the jump left an offset of {offset} m");
+                caught_up = true;
+            }
+            assert!(step.rate <= 1.0, "rate {} at rest", step.rate);
+            let x = rendered_x(&app, avatar);
+            assert!(
+                (x - 1.0).abs() < 1e-4,
+                "the standing avatar is drawn at {x}"
+            );
+        }
+        assert!(caught_up, "the playhead did not reach the stop");
     }
 }

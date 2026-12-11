@@ -6,13 +6,20 @@ use super::{clock::CLOCK_ROLLBACK_SECS, Sample};
 const BUCKET_SECS: f64 = 0.005;
 /// The buckets cover 0..1 s; a longer need lands in the last one.
 const BUCKETS: usize = 200;
-/// Weight older needs keep each time a new one arrives: a memory of about 50 pairs, five
-/// seconds at 10 Hz.
+/// Weight older needs keep each time a new one arrives, once the histogram holds enough of them:
+/// a memory of about 50 pairs, five seconds at 10 Hz.
 const FORGET: f64 = 0.98;
+/// What the session's prior weighs in a new avatar's histogram, in pairs. The `n`th need taken
+/// in keeps `1 − 1/(n + PRIOR_PAIRS)` of the older weights, up to [`FORGET`]: every pair measured
+/// so far weighs the same, and the prior as much as this many of them, so the avatar's own pairs
+/// outweigh it within a second of movement.
+const PRIOR_PAIRS: f64 = 4.0;
 const MIN_DELAY_SECS: f64 = 0.060;
 const MAX_DELAY_SECS: f64 = 0.600;
-/// Pairs measured before the histogram replaces the tier's cold-start delay.
-const COLD_START_PAIRS: u32 = 10;
+/// Pairs an avatar without a prior measures before its histogram alone sets the delay. Until
+/// then the delay is the larger of the cold start and the histogram's, so three noisy pairs do
+/// not pull it down.
+const COLD_START_PAIRS: u32 = 4;
 /// Fast attack: this many underruns among the last [`ATTACK_WINDOW`] measured pairs raise the
 /// delay at once to cover the worst of them, without waiting for the histogram's memory. A
 /// single underrun does not: the extrapolation and the playhead's catch-up absorb it.
@@ -25,6 +32,10 @@ const ATTACK_MARGIN_SECS: f64 = 0.010;
 /// pairs; counted, those fired the attack about every two minutes on a network that had not
 /// changed. Past this tolerance it fires about once an hour.
 const UNDERRUN_TOLERANCE_SECS: f64 = 0.010;
+/// An underrun this far past the target is a stall rather than the need's own tail: past the
+/// longest extrapolation the responsive mode accepts. In a young histogram a single one is held
+/// back (see [`DelayController::measure`]).
+const STALL_PAST_SECS: f64 = 0.100;
 /// A delta arriving this soon after the previous one came out of the same stall: the server
 /// never sends a subject's deltas closer than its 50 ms tick. Its pair is not measured, so a
 /// stall counts as one late pair, not as several.
@@ -38,14 +49,17 @@ const HITCH_FRAME_SECS: f64 = 0.100;
 /// a tempo change in a walk cycle.
 const RATE_MIN: f64 = 0.90;
 const RATE_MAX: f64 = 1.06;
-/// Rate change per second of playhead error.
-const DILATION_GAIN_PER_SEC: f64 = 1.0;
+/// Rate change per second of playhead error. At this gain a 30 ms error, what a new avatar
+/// starts with in a settled session, is worked off in about 0.6 s; within 5 ms of steady
+/// jitter of the delay the rate moves by under 1.5 %.
+const DILATION_GAIN_PER_SEC: f64 = 3.0;
 /// Playhead errors below this play at rate 1.
 const DILATION_DEAD_ZONE_SECS: f64 = 0.005;
-/// A playhead error past this jumps the playhead to its goal instead of dilating. Within the
-/// rate bounds a 250 ms error takes 2.5 s to work off slowing down and over 4 s speeding up;
-/// past it the avatar would play off tempo for longer than a single jump disturbs it. A
-/// starting value, not yet calibrated against measured playback.
+/// A playhead error past this jumps the playhead to its goal instead of dilating, in motion.
+/// Within the rate bounds a 250 ms error takes over 2 s to work off slowing down and over 4 s
+/// speeding up; past it the avatar would play off tempo for longer than a single jump disturbs
+/// it. A starting value, not yet calibrated against measured playback. Where the path is at rest
+/// any error past the dead zone jumps: the jump draws the same pose.
 const HARD_RESET_SECS: f64 = 0.250;
 
 /// What the target delay trades. Both measure the same need; they differ in how much of it they
@@ -114,23 +128,33 @@ impl Tier {
         }
     }
 
-    /// Delay before enough pairs are measured: the send interval, the tier's tick and 20 ms of
-    /// jitter, 100 + 50 + 20, 100 + 100 + 20 and 200 + 200 + 20 ms.
-    fn cold_start_delay(self) -> f64 {
-        match self {
+    /// Delay of an avatar with no prior before enough pairs are measured. In the smooth mode the
+    /// send interval, the tier's tick and 20 ms of jitter, 100 + 50 + 20, 100 + 100 + 20 and
+    /// 200 + 200 + 20 ms: about the mode's delay on each tier. In the responsive mode the
+    /// responsive delay of the near tier, and of the far tier: from below, so the measured delay
+    /// is reached by slowing the playhead down, which shows less than speeding it up.
+    fn cold_start_delay(self, mode: DelayMode) -> f64 {
+        match (mode, self) {
             #[cfg(test)]
-            Tier::Near => 0.17,
-            Tier::Mid => 0.22,
-            Tier::Far => 0.42,
+            (DelayMode::Responsive, Tier::Near) => 0.15,
+            (DelayMode::Responsive, Tier::Mid) => 0.15,
+            (DelayMode::Responsive, Tier::Far) => 0.33,
+            #[cfg(test)]
+            (DelayMode::Smooth, Tier::Near) => 0.17,
+            (DelayMode::Smooth, Tier::Mid) => 0.22,
+            (DelayMode::Smooth, Tier::Far) => 0.42,
         }
     }
 }
 
-/// Decaying histogram of needs: each new need scales the old weights by [`FORGET`], so the
-/// quantile tracks the last few seconds.
+/// Decaying histogram of needs: each new need scales the old weights by a forget factor that
+/// ramps up to [`FORGET`] (see [`PRIOR_PAIRS`]), so the quantile tracks the last few seconds.
+#[derive(Clone)]
 struct NeedHistogram {
     weights: [f64; BUCKETS],
     total: f64,
+    /// Needs taken in, saturating.
+    count: u32,
 }
 
 impl NeedHistogram {
@@ -138,16 +162,57 @@ impl NeedHistogram {
         Self {
             weights: [0.0; BUCKETS],
             total: 0.0,
+            count: 0,
         }
     }
 
+    /// What the `count`th need keeps of the older weights.
+    fn forget(count: u32) -> f64 {
+        FORGET.min(1.0 - 1.0 / (f64::from(count) + PRIOR_PAIRS))
+    }
+
+    /// The share of the total weight the next need taken in will hold: `1/(n + 4)` for the
+    /// `n`th after a prior, `1/n` for the `n`th of an empty histogram.
+    fn next_share(&self) -> f64 {
+        let forget = Self::forget(self.count.saturating_add(1));
+        (1.0 - forget) / (self.total * forget + 1.0 - forget)
+    }
+
     fn insert(&mut self, need: f64) {
+        self.count = self.count.saturating_add(1);
+        let forget = Self::forget(self.count);
         for weight in &mut self.weights {
-            *weight *= FORGET;
+            *weight *= forget;
         }
         let bucket = ((need / BUCKET_SECS).max(0.0) as usize).min(BUCKETS - 1);
-        self.weights[bucket] += 1.0 - FORGET;
-        self.total = self.total * FORGET + (1.0 - FORGET);
+        self.weights[bucket] += 1.0 - forget;
+        self.total = self.total * forget + (1.0 - forget);
+    }
+
+    /// Moves every need `buckets` buckets later (earlier when negative); needs moved past either
+    /// end stay in the end bucket.
+    fn shift(&mut self, buckets: i64) {
+        if buckets == 0 {
+            return;
+        }
+        let mut shifted = [0.0; BUCKETS];
+        for (bucket, &weight) in self.weights.iter().enumerate() {
+            let to = (bucket as i64 + buckets).clamp(0, BUCKETS as i64 - 1) as usize;
+            shifted[to] += weight;
+        }
+        self.weights = shifted;
+    }
+
+    /// The same distribution with a total weight of one and no needs taken in: what a new
+    /// avatar starts from, weighing [`PRIOR_PAIRS`] pairs.
+    fn as_prior(&self) -> Self {
+        let mut prior = self.clone();
+        for weight in &mut prior.weights {
+            *weight /= self.total;
+        }
+        prior.total = 1.0;
+        prior.count = 0;
+        prior
     }
 
     /// Interpolated within the bucket, so the result is not stepped by the bucket width.
@@ -161,6 +226,83 @@ impl NeedHistogram {
             below += weight;
         }
         BUCKETS as f64 * BUCKET_SECS
+    }
+}
+
+/// A new avatar's starting histogram: the needs its session measured at its cadence, against
+/// the clock floor it plays on. See [`SessionNeeds`].
+pub(crate) struct NeedPrior(NeedHistogram);
+
+/// The needs every avatar of one session measured, one histogram for each cadence the playback
+/// tells apart (the middle and far tiers). Most of a need is shared by every avatar a session
+/// hears at one cadence: the send interval, the wait for the tier's tick and the downlink's
+/// jitter. So a new avatar starts from the session's histogram instead of a fixed cold start.
+/// What sets its own needs apart is left for its own pairs to correct: the near and middle tiers
+/// share a histogram, though a near avatar waits for a 50 ms tick and a middle one for a 100 ms
+/// tick, so its first delay can be up to that difference off.
+///
+/// A need is measured against the clock floor as it stood then. The floor of a fresh session
+/// settles down over its first second, as faster deliveries arrive, and every need measured
+/// before against the higher floor reads short by the difference. So each histogram keeps the
+/// floor its needs are counted from, moves its needs when the floor moves, and hands a new
+/// avatar needs counted from the floor it is about to play on.
+///
+/// One per Pulse clock epoch: a new epoch's floor counts from another offset.
+#[derive(Default)]
+pub(crate) struct SessionNeeds {
+    mid: Option<SharedNeeds>,
+    far: Option<SharedNeeds>,
+}
+
+struct SharedNeeds {
+    histogram: NeedHistogram,
+    /// The clock floor the needs are counted from, local minus server seconds.
+    theta: f64,
+}
+
+impl SharedNeeds {
+    /// Recounts the needs from the floor `theta`, by whole buckets: within half a bucket of it.
+    fn rebase(&mut self, theta: f64) {
+        let buckets = ((self.theta - theta) / BUCKET_SECS).round() as i64;
+        self.histogram.shift(buckets);
+        self.theta -= buckets as f64 * BUCKET_SECS;
+    }
+}
+
+impl SessionNeeds {
+    fn slot(&mut self, tier: Tier) -> &mut Option<SharedNeeds> {
+        match tier {
+            #[cfg(test)]
+            Tier::Near => &mut self.mid,
+            Tier::Mid => &mut self.mid,
+            Tier::Far => &mut self.far,
+        }
+    }
+
+    /// Takes in a need one avatar at `tier` measured against the floor `theta`.
+    pub(crate) fn insert(&mut self, tier: Tier, need: f64, theta: f64) {
+        let shared = self.slot(tier).get_or_insert_with(|| SharedNeeds {
+            histogram: NeedHistogram::new(),
+            theta,
+        });
+        shared.rebase(theta);
+        shared.histogram.insert(need + theta - shared.theta);
+    }
+
+    /// The prior of a new avatar at `tier` that plays on the floor `theta`: `None` until the
+    /// session measured as many pairs at that cadence as an avatar's own cold start takes.
+    pub(crate) fn prior(&self, tier: Tier, theta: f64) -> Option<NeedPrior> {
+        let shared = match tier {
+            #[cfg(test)]
+            Tier::Near => &self.mid,
+            Tier::Mid => &self.mid,
+            Tier::Far => &self.far,
+        }
+        .as_ref()
+        .filter(|shared| shared.histogram.count >= COLD_START_PAIRS)?;
+        let mut histogram = shared.histogram.as_prior();
+        histogram.shift(((shared.theta - theta) / BUCKET_SECS).round() as i64);
+        Some(NeedPrior(histogram))
     }
 }
 
@@ -181,6 +323,23 @@ impl Anchor {
     }
 }
 
+/// An underrun held back from a young histogram.
+#[derive(Clone, Copy)]
+struct Held {
+    need: f64,
+    /// How far past the target it came, seconds.
+    past: f64,
+}
+
+/// How one of the recent pairs counts for the fast attack.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Late {
+    No,
+    Underrun,
+    /// The underrun held back, not counted until a second one confirms it.
+    Held,
+}
+
 /// One frame's advance of the playhead.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PlayheadStep {
@@ -188,8 +347,9 @@ pub(crate) struct PlayheadStep {
     pub(crate) t_play: f64,
     /// Server seconds played per real second this frame.
     pub(crate) rate: f64,
-    /// The playhead jumped to its goal: the first frame, or an error past [`HARD_RESET_SECS`].
-    /// The pose jumps with it unless the sampler smooths it.
+    /// The playhead jumped to its goal: the first frame, an error past [`HARD_RESET_SECS`], or
+    /// one past the dead zone where the path is at rest. The pose jumps with it unless the
+    /// sampler smooths it.
     pub(crate) hard_reset: bool,
 }
 
@@ -205,10 +365,16 @@ pub(crate) struct DelayController {
     mode: DelayMode,
     tier: Tier,
     histogram: NeedHistogram,
+    /// Pairs measured since the histogram started over.
     pairs: u32,
+    /// The histogram started from its session's prior rather than empty.
+    primed: bool,
     previous: Option<Anchor>,
-    /// `(need, underrun)` of the last [`ATTACK_WINDOW`] measured pairs.
-    recent: VecDeque<(f64, bool)>,
+    /// `(need, late)` of the last [`ATTACK_WINDOW`] measured pairs.
+    recent: VecDeque<(f64, Late)>,
+    /// An underrun the histogram has not taken in yet: it came while the histogram was so young
+    /// that one need alone would set the mode's quantile. See [`DelayController::measure`].
+    held: Option<Held>,
     /// Delay raised by the fast attack, 0 when none. Decays toward the quantile with the
     /// histogram's memory.
     attack: f64,
@@ -217,22 +383,36 @@ pub(crate) struct DelayController {
 }
 
 impl DelayController {
-    pub(crate) fn new(mode: DelayMode, tier: Tier) -> Self {
-        Self {
+    /// A new avatar's delay at `tier`: from its session's `prior` when the session has one,
+    /// else from the tier's cold start.
+    pub(crate) fn new(mode: DelayMode, tier: Tier, prior: Option<NeedPrior>) -> Self {
+        let mut delay = Self {
             mode,
             tier,
-            histogram: NeedHistogram::new(),
+            primed: prior.is_some(),
+            histogram: prior.map_or_else(NeedHistogram::new, |NeedPrior(prior)| prior),
             pairs: 0,
             previous: None,
             recent: VecDeque::with_capacity(ATTACK_WINDOW + 1),
+            held: None,
             attack: 0.0,
-            target: tier.cold_start_delay(),
+            target: 0.0,
             playhead: None,
-        }
+        };
+        delay.retarget();
+        delay
     }
 
+    /// The avatar now plays at the cadence of `tier`. Its needs at the old cadence describe the
+    /// new one only in part, so once measured they become its prior, weighing [`PRIOR_PAIRS`]
+    /// pairs: the delay does not step, and the new cadence's needs take it over as a new
+    /// avatar's own pairs take over its session's. Until then the new tier's cold start applies.
     pub(crate) fn set_tier(&mut self, tier: Tier) {
         self.tier = tier;
+        if self.primed || self.pairs >= COLD_START_PAIRS {
+            self.histogram = self.histogram.as_prior();
+            self.primed = true;
+        }
         self.retarget();
     }
 
@@ -248,12 +428,20 @@ impl DelayController {
     /// Takes in one of this avatar's samples; `theta` is the offset of the [`ClockFloor`] of
     /// that sample's clock after it, and `frame_dt_real` the real length of the frame that decoded it. Only
     /// regular deltas are measured; other kinds pass without effect. A sample of a new server
-    /// clock starts a new pair, by the same rule as the floor's.
+    /// clock starts a new pair, by the same rule as the floor's. Returns the needs the histogram
+    /// took in with it, oldest first, for the session's histogram: none, this pair's, or one
+    /// held back before it (see [`DelayController::measure`]) and this pair's.
     ///
     /// [`ClockFloor`]: super::clock::ClockFloor
-    pub(crate) fn observe(&mut self, sample: &Sample, theta: f64, frame_dt_real: f64) {
+    pub(crate) fn observe(
+        &mut self,
+        sample: &Sample,
+        theta: f64,
+        frame_dt_real: f64,
+    ) -> [Option<f64>; 2] {
+        const NONE: [Option<f64>; 2] = [None, None];
         if !sample.feeds_statistics() {
-            return;
+            return NONE;
         }
         let anchor = Anchor {
             server_secs: sample.server_secs,
@@ -262,10 +450,10 @@ impl DelayController {
         };
         let Some(previous) = self.previous.filter(|p| p.same_clock(sample)) else {
             self.previous = Some(anchor);
-            return;
+            return NONE;
         };
         if sample.server_secs <= previous.server_secs {
-            return;
+            return NONE;
         }
         self.previous = Some(anchor);
         let gap = sample.server_secs - previous.server_secs;
@@ -273,17 +461,54 @@ impl DelayController {
             || sample.received_secs - previous.received_secs < BURST_GAP_SECS
             || frame_dt_real > HITCH_FRAME_SECS
         {
-            return;
+            return NONE;
         }
-        self.measure(sample.received_secs - theta - previous.server_secs);
+        let need = sample.received_secs - theta - previous.server_secs;
+        self.measure(need)
     }
 
-    fn measure(&mut self, need: f64) {
-        let underrun =
-            need > self.target + self.mode.underrun_allowance() + UNDERRUN_TOLERANCE_SECS;
-        self.histogram.insert(need);
-        self.pairs = self.pairs.saturating_add(1);
-        self.recent.push_back((need, underrun));
+    /// Takes in one pair's need; returns the needs the histogram took in, oldest first.
+    ///
+    /// While the histogram is young, one need weighs more than the share the mode's quantile
+    /// leaves above it: a single stall would set the smooth delay on its own and hold it there for
+    /// about a second, until enough pairs outweigh it. A delay raised after a stall does not
+    /// cover the stall, which has passed, only the pairs after it. So an underrun of a stall's
+    /// size that comes then is held back, and the fast attack does not count it, as it does not
+    /// act on a single underrun either. A second underrun at least half as far past the target
+    /// takes both in and counts both: a network that got worse raises the delay on its second
+    /// underrun. A smaller one is taken in and counted like any other, even past a stall's size:
+    /// only one underrun is held back at a time, and a second stall shows that the stream does
+    /// stall. Without a second, the held one is taken in, uncounted, once a single need weighs too
+    /// little to set the quantile.
+    fn measure(&mut self, need: f64) -> [Option<f64>; 2] {
+        let past = need - self.target;
+        let underrun = past > self.mode.underrun_allowance() + UNDERRUN_TOLERANCE_SECS;
+        let young = self.histogram.next_share() > 1.0 - self.mode.quantile();
+        let mut late = if underrun { Late::Underrun } else { Late::No };
+        let taken = match self.held.take() {
+            Some(held) if underrun && past >= held.past / 2.0 => {
+                self.settle_held(Late::Underrun);
+                [Some(held.need), Some(need)]
+            }
+            Some(held) if !young => {
+                self.settle_held(Late::No);
+                [Some(held.need), Some(need)]
+            }
+            None if young && underrun && past > STALL_PAST_SECS => {
+                self.held = Some(Held { need, past });
+                late = Late::Held;
+                [None, None]
+            }
+            held => {
+                self.held = held;
+                [None, Some(need)]
+            }
+        };
+        for need in taken.into_iter().flatten() {
+            self.histogram.insert(need);
+            self.pairs = self.pairs.saturating_add(1);
+        }
+        self.recent.push_back((need, late));
         if self.recent.len() > ATTACK_WINDOW {
             self.recent.pop_front();
         }
@@ -294,13 +519,25 @@ impl DelayController {
         } else {
             0.0
         };
-        let underruns = self.recent.iter().filter(|(_, underrun)| *underrun);
+        let underruns = self
+            .recent
+            .iter()
+            .filter(|(_, late)| *late == Late::Underrun);
         if underruns.clone().count() >= ATTACK_UNDERRUNS {
             let worst = underruns.map(|&(need, _)| need).fold(0.0, f64::max);
             let covering = worst + ATTACK_MARGIN_SECS - self.mode.underrun_allowance();
             self.attack = self.attack.max(covering);
         }
         self.retarget();
+        taken
+    }
+
+    /// Settles the held underrun among the recent pairs as `late`: counted for the fast attack
+    /// or not.
+    fn settle_held(&mut self, late: Late) {
+        if let Some(recent) = self.recent.iter_mut().find(|(_, l)| *l == Late::Held) {
+            recent.1 = late;
+        }
     }
 
     fn quantile_delay(&self) -> f64 {
@@ -308,10 +545,13 @@ impl DelayController {
     }
 
     fn retarget(&mut self) {
-        let measured = if self.pairs < COLD_START_PAIRS {
-            self.tier.cold_start_delay()
-        } else {
+        let cold_start = self.tier.cold_start_delay(self.mode);
+        let measured = if self.primed || self.pairs >= COLD_START_PAIRS {
             self.quantile_delay()
+        } else if self.pairs == 0 {
+            cold_start
+        } else {
+            cold_start.max(self.quantile_delay())
         };
         self.target = measured
             .max(self.attack)
@@ -319,11 +559,24 @@ impl DelayController {
     }
 
     /// Moves the playhead by a frame of `dt_real` real seconds toward its goal,
-    /// `now_real − theta − target`, all in seconds.
-    pub(crate) fn advance(&mut self, now_real: f64, theta: f64, dt_real: f64) -> PlayheadStep {
+    /// `now_real − theta − target`, all in seconds. `at_rest(a, b)` tells whether the avatar's
+    /// path holds still between the server times `a` and `b`: then the playhead jumps to its
+    /// goal at any error past the dead zone, as the pose drawn does not change.
+    pub(crate) fn advance(
+        &mut self,
+        now_real: f64,
+        theta: f64,
+        dt_real: f64,
+        at_rest: impl FnOnce(f64, f64) -> bool,
+    ) -> PlayheadStep {
         let goal = now_real - theta - self.target;
+        let jumps = self.playhead.is_none_or(|t_play| {
+            let error = goal - (t_play + dt_real);
+            error.abs() > HARD_RESET_SECS
+                || (error.abs() >= DILATION_DEAD_ZONE_SECS && at_rest(t_play + dt_real, goal))
+        });
         let step = match self.playhead {
-            Some(t_play) if (goal - (t_play + dt_real)).abs() <= HARD_RESET_SECS => {
+            Some(t_play) if !jumps => {
                 let error = goal - (t_play + dt_real);
                 let rate = dilation_rate(error);
                 let catch_up = dt_real * (rate - 1.0);
@@ -441,6 +694,29 @@ mod tests {
         }
     }
 
+    /// A path in motion everywhere, for the playhead tests.
+    fn in_motion(_: f64, _: f64) -> bool {
+        false
+    }
+
+    /// Regular deltas 100 ms apart from `s0`, each received `transit` seconds after its server
+    /// time on top of [`THETA`]: pairs whose need is `0.1 + transit`.
+    fn steady(delay: &mut DelayController, s0: f64, count: usize, transit: f64) {
+        for k in 0..count {
+            let s = s0 + 0.1 * k as f64;
+            delay.observe(&delta(s, s + THETA + transit), THETA, FRAME);
+        }
+    }
+
+    /// The session's needs: `count` of `need` seconds at `tier`, measured against [`THETA`].
+    fn session_of(tier: Tier, need: f64, count: usize) -> SessionNeeds {
+        let mut session = SessionNeeds::default();
+        for _ in 0..count {
+            session.insert(tier, need, THETA);
+        }
+        session
+    }
+
     fn mean(values: &[f64]) -> f64 {
         values.iter().sum::<f64>() / values.len() as f64
     }
@@ -482,7 +758,7 @@ mod tests {
         for mode in [DelayMode::Responsive, DelayMode::Smooth] {
             let expected = need_quantile(mode.quantile()) + mode.margin();
             let mut stream = Stream::new(5);
-            let mut delay = DelayController::new(mode, Tier::Near);
+            let mut delay = DelayController::new(mode, Tier::Near, None);
             stream.run(&mut delay, 10.0);
             // An hour of steady state. The attack is for a network that got worse; firing on
             // the need's own tail, it would hold the delay above its quantile for seconds.
@@ -523,7 +799,7 @@ mod tests {
     fn a_single_500ms_stall_moves_the_delay_by_at_most_10ms() {
         for mode in [DelayMode::Responsive, DelayMode::Smooth] {
             let mut stream = Stream::new(6);
-            let mut delay = DelayController::new(mode, Tier::Near);
+            let mut delay = DelayController::new(mode, Tier::Near, None);
             stream.run(&mut delay, 30.0);
             let before = delay.target_delay();
             // Five deltas held by the network, released together 500 ms late.
@@ -550,7 +826,7 @@ mod tests {
     fn two_200ms_frames_of_the_receiver_do_not_raise_the_delay() {
         for mode in [DelayMode::Responsive, DelayMode::Smooth] {
             let mut stream = Stream::new(15);
-            let mut delay = DelayController::new(mode, Tier::Near);
+            let mut delay = DelayController::new(mode, Tier::Near, None);
             stream.run(&mut delay, 30.0);
             let before = delay.target_delay();
             // Two frames of 200 ms a second apart: what arrived during each is decoded at its
@@ -589,13 +865,177 @@ mod tests {
         0.1 + extra
     }
 
+    /// Five deltas held by the network for `hold` seconds and released together: one pair
+    /// measured, of a need of `0.1 + hold`.
+    fn stall(stream: &mut Stream, delay: &mut DelayController, hold: f64) -> [Option<f64>; 2] {
+        let release = stream.s + 0.1 + THETA + hold;
+        let mut taken = [None, None];
+        for i in 0..5 {
+            stream.s += 0.1;
+            let sample = delta(stream.s, release + i as f64 * 0.001);
+            let now = delay.observe(&sample, THETA, FRAME);
+            if now != [None, None] {
+                taken = now;
+            }
+        }
+        taken
+    }
+
+    /// A stall within the first second of an avatar's stream: one need of its young histogram
+    /// would weigh more than the 5 % the smooth quantile leaves above it, and hold the delay at
+    /// the stall's for a second. It is held back until it weighs less, as a later one would.
+    #[test]
+    fn a_single_stall_in_the_first_second_does_not_raise_the_delay() {
+        for mode in [DelayMode::Responsive, DelayMode::Smooth] {
+            let mut stream = Stream::new(22);
+            let mut delay = DelayController::new(mode, Tier::Mid, None);
+            stream.run(&mut delay, 0.8);
+            let mut targets = vec![delay.target_delay()];
+            stall(&mut stream, &mut delay, 0.5);
+            targets.push(delay.target_delay());
+            targets.extend(stream.run(&mut delay, 3.0));
+            let before = targets[0];
+            for (i, target) in targets.iter().enumerate() {
+                assert!(
+                    *target < before.max(Tier::Mid.cold_start_delay(mode)) + 0.020,
+                    "{mode:?}: {before} → {target} at {i}"
+                );
+            }
+        }
+    }
+
+    /// A network slow from an avatar's first pair underruns its cold start on every pair: the
+    /// second underrun takes both in and raises the delay to cover them.
+    #[test]
+    fn a_network_slow_from_the_first_pair_raises_the_delay_on_the_second() {
+        let mut stream = Stream::new(23);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Mid, None);
+        stream.run_late(&mut delay, 0.1, 0.2);
+        let mut worst: f64 = 0.0;
+        for pair in 1..=2 {
+            stream.s += 0.1;
+            let sample = delta(stream.s, stream.s + THETA + transit(&mut stream.rng) + 0.2);
+            worst = worst.max(sample.received_secs - THETA - (stream.s - 0.1));
+            delay.observe(&sample, THETA, FRAME);
+            if pair == 2 {
+                assert!(
+                    delay.target_delay() >= worst,
+                    "delay {} after the second pair, needs {worst}",
+                    delay.target_delay()
+                );
+            }
+        }
+    }
+
+    /// An underrun short of a stall in the first second is the need's own tail or a slower
+    /// network: it raises the young delay at once, as any need does.
+    #[test]
+    fn an_underrun_short_of_a_stall_raises_a_young_delay_at_once() {
+        let mut stream = Stream::new(25);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Mid, None);
+        stream.run(&mut delay, 0.8);
+        let need = delay.target_delay() + 0.06;
+        stream.s += 0.1;
+        let sample = delta(stream.s, stream.s - 0.1 + THETA + need);
+        delay.observe(&sample, THETA, FRAME);
+        assert!(
+            delay.target_delay() >= need,
+            "delay {} after a need of {need}",
+            delay.target_delay()
+        );
+    }
+
+    /// Two stalls within the first second: the second takes the first in with it, and the delay
+    /// covers both.
+    #[test]
+    fn a_second_stall_in_the_first_second_raises_the_delay() {
+        let mut stream = Stream::new(26);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Mid, None);
+        stream.run(&mut delay, 0.6);
+        stall(&mut stream, &mut delay, 0.3);
+        assert!(delay.target_delay() < 0.25, "{}", delay.target_delay());
+        stream.run(&mut delay, 0.3);
+        stall(&mut stream, &mut delay, 0.25);
+        let first = 0.4;
+        assert!(
+            delay.target_delay() >= first + ATTACK_MARGIN_SECS - 0.002,
+            "delay {} after the second stall, the first needs {first}",
+            delay.target_delay()
+        );
+    }
+
+    /// A stall held back and a second confirming it are both counted for the fast attack: the
+    /// delay covers the first even once the histogram no longer does.
+    #[test]
+    fn a_confirmed_stall_counts_both_underruns_for_the_attack() {
+        let prior = session_of(Tier::Mid, 0.15, 50).prior(Tier::Mid, THETA);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Mid, prior);
+        steady(&mut delay, 0.0, 3, 0.05);
+        assert_eq!(
+            delay.measure(0.5),
+            [None, None],
+            "the first stall is held back"
+        );
+        assert_eq!(delay.measure(0.4), [Some(0.5), Some(0.4)]);
+        assert!(
+            delay.attack >= 0.5 + ATTACK_MARGIN_SECS - 1e-9,
+            "attack {} after the second stall",
+            delay.attack
+        );
+    }
+
+    /// A stall held back and never confirmed is taken in once one need no longer sets the
+    /// quantile, and reaches the session then.
+    #[test]
+    fn a_held_stall_is_taken_in_once_the_histogram_is_no_longer_young() {
+        let prior = session_of(Tier::Mid, 0.15, 50).prior(Tier::Mid, THETA);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Mid, prior);
+        assert_eq!(delay.measure(0.5), [None, None]);
+        let released = (0..30).position(|_| delay.measure(0.15)[0] == Some(0.5));
+        assert!(released.is_some(), "the held stall was never taken in");
+        assert!(delay.held.is_none());
+        assert!(
+            delay.recent.iter().all(|&(_, late)| late == Late::No),
+            "the released stall still counts as held or as an underrun"
+        );
+    }
+
+    /// A need held back reaches the session only when the avatar's histogram takes it in: an
+    /// avatar first heard just after another's early stall does not start at the stall's delay.
+    #[test]
+    fn an_early_stall_held_back_does_not_reach_a_newcomers_prior() {
+        let mut stream = Stream::new(24);
+        let mut session = SessionNeeds::default();
+        let mut first = DelayController::new(DelayMode::Smooth, Tier::Mid, None);
+        for _ in 0..8 {
+            for need in first
+                .observe(&stream.next(), THETA, FRAME)
+                .into_iter()
+                .flatten()
+            {
+                session.insert(Tier::Mid, need, THETA);
+            }
+        }
+        let taken = stall(&mut stream, &mut first, 0.5);
+        for need in taken.into_iter().flatten() {
+            session.insert(Tier::Mid, need, THETA);
+        }
+        let prior = session.prior(Tier::Mid, THETA);
+        let newcomer = DelayController::new(DelayMode::Smooth, Tier::Mid, prior);
+        assert!(
+            newcomer.target_delay() < 0.25,
+            "the newcomer starts at {}",
+            newcomer.target_delay()
+        );
+    }
+
     #[test]
     fn two_underruns_in_20_pairs_raise_the_delay_on_the_second() {
         // Late enough to underrun each mode, including the responsive extrapolation allowance;
         // the delta queued behind stays within it.
         for (mode, extra) in [(DelayMode::Smooth, 0.12), (DelayMode::Responsive, 0.18)] {
             let mut stream = Stream::new(7);
-            let mut delay = DelayController::new(mode, Tier::Near);
+            let mut delay = DelayController::new(mode, Tier::Near, None);
             stream.run(&mut delay, 30.0);
             let before = delay.target_delay();
 
@@ -622,7 +1062,7 @@ mod tests {
     #[test]
     fn a_raised_delay_holds_then_decays_slowly() {
         let mut stream = Stream::new(8);
-        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
         stream.run(&mut delay, 30.0);
         let baseline = delay.target_delay();
         late_pair(&mut stream, &mut delay, 0.2);
@@ -651,7 +1091,7 @@ mod tests {
     #[test]
     fn a_server_restart_within_the_epoch_starts_new_pairs() {
         let mut stream = Stream::new(16);
-        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
         stream.run(&mut delay, 90.0);
         let before = delay.target_delay();
         // The server restarts and counts from zero again; the floor reads the new offset.
@@ -668,7 +1108,7 @@ mod tests {
 
     #[test]
     fn the_tier_sets_the_cold_start_and_which_pairs_are_measured() {
-        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
         assert_eq!(delay.target_delay(), 0.17);
         delay.set_tier(Tier::Mid);
         assert_eq!(delay.target_delay(), 0.22);
@@ -678,14 +1118,14 @@ mod tests {
         // A far avatar's deltas 400 ms apart are its regular stream; for a near one they are
         // pauses, and the cold start stays.
         for (tier, measured) in [(Tier::Near, false), (Tier::Far, true)] {
-            let mut delay = DelayController::new(DelayMode::Smooth, tier);
+            let mut delay = DelayController::new(DelayMode::Smooth, tier, None);
             for i in 1..=30 {
                 let s = i as f64 * 0.4;
                 delay.observe(&delta(s, s + THETA + 0.1), THETA, FRAME);
             }
             let target = delay.target_delay();
             assert_eq!(
-                target != tier.cold_start_delay(),
+                target != tier.cold_start_delay(DelayMode::Smooth),
                 measured,
                 "{tier:?}: {target}"
             );
@@ -694,8 +1134,8 @@ mod tests {
 
     #[test]
     fn only_regular_deltas_are_measured() {
-        let mut plain = DelayController::new(DelayMode::Smooth, Tier::Near);
-        let mut mixed = DelayController::new(DelayMode::Smooth, Tier::Near);
+        let mut plain = DelayController::new(DelayMode::Smooth, Tier::Near, None);
+        let mut mixed = DelayController::new(DelayMode::Smooth, Tier::Near, None);
         let mut stream = Stream::new(9);
         for i in 0..300 {
             let sample = stream.next();
@@ -729,14 +1169,14 @@ mod tests {
         assert_eq!(dilation_rate(0.2), RATE_MAX);
         assert_eq!(dilation_rate(-0.2), RATE_MIN);
         assert_eq!(dilation_rate(0.003), 1.0);
-        assert!((dilation_rate(0.03) - 1.03).abs() < 1e-12);
+        assert!((dilation_rate(0.01) - 1.03).abs() < 1e-12);
 
         let mut rng = StdRng::seed_from_u64(11);
-        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near);
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
         let mut theta = THETA;
         let mut now = 0.0;
         let (mut lowest, mut highest) = (f64::MAX, f64::MIN);
-        delay.advance(now, theta, 0.0);
+        delay.advance(now, theta, 0.0, in_motion);
         for frame in 0..20_000 {
             let dt = rng.gen_range(1.0 / 144.0..1.0 / 20.0);
             now += dt;
@@ -744,7 +1184,7 @@ mod tests {
                 // The floor steps, short of a hard reset.
                 theta += rng.gen_range(-0.2..0.2);
             }
-            let step = delay.advance(now, theta, dt);
+            let step = delay.advance(now, theta, dt, in_motion);
             assert!(!step.hard_reset, "frame {frame}");
             assert!(
                 (RATE_MIN..=RATE_MAX).contains(&step.rate),
@@ -757,41 +1197,49 @@ mod tests {
         assert_eq!((lowest, highest), (RATE_MIN, RATE_MAX));
     }
 
+    /// A new avatar in a settled session starts within about 30 ms of its delay: the playhead
+    /// works that off within 0.7 s, either way, without stepping back and only toward the goal.
     #[test]
-    fn the_playhead_dilates_to_a_new_goal() {
-        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near);
-        let dt = 1.0 / 60.0;
-        let mut now = 100.0;
-        delay.advance(now, THETA, dt);
-        let mut previous = f64::MIN;
-        // The goal moves 50 ms later, as a delay shrinking by 50 ms would move it.
-        let theta = THETA - 0.05;
-        for frame in 0..180 {
-            now += dt;
-            let step = delay.advance(now, theta, dt);
+    fn the_playhead_dilates_to_a_new_goal_within_0_7s() {
+        for shift in [0.03, -0.03] {
+            let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
+            let dt = 1.0 / 60.0;
+            let mut now = 100.0;
+            delay.advance(now, THETA, dt, in_motion);
+            let mut previous = f64::MIN;
+            // The goal moves 30 ms later (earlier), as a delay 30 ms shorter (longer) moves it.
+            let theta = THETA - shift;
+            for frame in 0..42 {
+                now += dt;
+                let step = delay.advance(now, theta, dt, in_motion);
+                assert!(
+                    step.t_play > previous,
+                    "shift {shift}, frame {frame}: the playhead went back"
+                );
+                assert!(
+                    (step.rate - 1.0) * shift >= 0.0,
+                    "shift {shift}, frame {frame}: rate {}",
+                    step.rate
+                );
+                previous = step.t_play;
+            }
+            let error = now - theta - delay.target_delay() - previous;
             assert!(
-                step.t_play > previous,
-                "frame {frame}: the playhead went back"
+                error.abs() < DILATION_DEAD_ZONE_SECS,
+                "shift {shift}: error {error} after 0.7 s"
             );
-            assert!(step.rate >= 1.0, "frame {frame}: rate {}", step.rate);
-            previous = step.t_play;
         }
-        let error = now - theta - delay.target_delay() - previous;
-        assert!(
-            error.abs() < DILATION_DEAD_ZONE_SECS,
-            "error {error} after 3 s"
-        );
     }
 
     #[test]
     fn a_frame_longer_than_the_gain_stops_the_playhead_at_its_goal() {
-        // A 2 s frame at a 30 ms error: the bounded rate alone would carry it 60 ms, past the
-        // goal.
+        // A 2 s frame at a 30 ms error: the bounded rate alone would carry it 120 ms or more,
+        // past the goal.
         for shift in [0.03, -0.03] {
-            let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near);
-            delay.advance(100.0, THETA, FRAME);
+            let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
+            delay.advance(100.0, THETA, FRAME, in_motion);
             let theta = THETA - shift;
-            let step = delay.advance(102.0, theta, 2.0);
+            let step = delay.advance(102.0, theta, 2.0, in_motion);
             let goal = 102.0 - theta - delay.target_delay();
             assert!(!step.hard_reset, "shift {shift}");
             assert!(
@@ -811,20 +1259,280 @@ mod tests {
     fn a_playhead_error_past_250ms_resets_and_below_dilates() {
         let dt = 1.0 / 60.0;
         for (shift, reset) in [(0.24, false), (0.26, true), (-0.24, false), (-0.26, true)] {
-            let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near);
+            let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
             assert!(
-                delay.advance(100.0, THETA, dt).hard_reset,
+                delay.advance(100.0, THETA, dt, in_motion).hard_reset,
                 "the first frame starts at the goal"
             );
             // The goal moves by `shift` on top of the frame.
             let theta = THETA - shift;
-            let step = delay.advance(100.0 + dt, theta, dt);
+            let step = delay.advance(100.0 + dt, theta, dt, in_motion);
             assert_eq!(step.hard_reset, reset, "shift {shift}");
             if reset {
                 let goal = 100.0 + dt - theta - delay.target_delay();
                 assert_eq!(step.t_play, goal, "shift {shift}");
             } else {
                 assert_eq!(step.rate, if shift > 0.0 { RATE_MAX } else { RATE_MIN });
+            }
+        }
+    }
+
+    #[test]
+    fn the_cold_start_of_the_responsive_mode_starts_below_its_delay() {
+        for (tier, cold) in [(Tier::Near, 0.15), (Tier::Mid, 0.15), (Tier::Far, 0.33)] {
+            let delay = DelayController::new(DelayMode::Responsive, tier, None);
+            assert_eq!(delay.target_delay(), cold, "{tier:?}");
+        }
+        for (tier, cold) in [(Tier::Near, 0.17), (Tier::Mid, 0.22), (Tier::Far, 0.42)] {
+            let delay = DelayController::new(DelayMode::Smooth, tier, None);
+            assert_eq!(delay.target_delay(), cold, "{tier:?}");
+        }
+    }
+
+    /// Without a prior the cold start is a floor for the first pairs: a slow network raises
+    /// the delay from the first pair, a fast one lowers it from the fourth.
+    #[test]
+    fn the_cold_start_holds_as_a_floor_for_four_pairs() {
+        let cold = Tier::Mid.cold_start_delay(DelayMode::Responsive);
+        let mut fast = DelayController::new(DelayMode::Responsive, Tier::Mid, None);
+        let mut slow = DelayController::new(DelayMode::Responsive, Tier::Mid, None);
+        // The first delta only anchors the first pair.
+        steady(&mut fast, 0.0, 1, 0.0);
+        steady(&mut slow, 0.0, 1, 0.15);
+        for pair in 1..=6 {
+            let s = 0.1 * pair as f64;
+            steady(&mut fast, s, 1, 0.0);
+            steady(&mut slow, s, 1, 0.15);
+            assert!(
+                slow.target_delay() > 0.24,
+                "pair {pair}: slow {}",
+                slow.target_delay()
+            );
+            if pair < COLD_START_PAIRS {
+                assert_eq!(fast.target_delay(), cold, "pair {pair}");
+            } else {
+                assert!(
+                    (fast.target_delay() - 0.1).abs() < 0.01,
+                    "pair {pair}: fast {}",
+                    fast.target_delay()
+                );
+            }
+        }
+    }
+
+    /// A new avatar in a settled session plays its first frame within 30 ms of its delay, on a
+    /// network slower than either cold start: up to 120 ms of queueing past the tier-0 transit.
+    #[test]
+    fn a_new_avatar_starts_within_30ms_of_its_delay() {
+        const QUEUEING: f64 = 0.12;
+        for mode in [DelayMode::Responsive, DelayMode::Smooth] {
+            let mut rng = StdRng::seed_from_u64(21);
+            let mut stream = Stream::new(20);
+            let mut session = SessionNeeds::default();
+            let mut settled = DelayController::new(mode, Tier::Mid, None);
+            for _ in 0..100 {
+                let sample = stream.next_late(rng.gen_range(0.0..QUEUEING));
+                for need in settled.observe(&sample, THETA, FRAME).into_iter().flatten() {
+                    session.insert(Tier::Mid, need, THETA);
+                }
+            }
+            let mut needs: Vec<f64> = (0..200_000)
+                .map(|_| 0.1 + transit(&mut rng) + rng.gen_range(0.0..QUEUEING))
+                .collect();
+            needs.sort_by(f64::total_cmp);
+            let delay = needs[(mode.quantile() * needs.len() as f64) as usize] + mode.margin();
+
+            let prior = session.prior(Tier::Mid, THETA);
+            let first = DelayController::new(mode, Tier::Mid, prior).target_delay();
+            assert!(
+                (first - delay).abs() <= 0.030,
+                "{mode:?}: the newcomer starts at {first}, its delay is {delay}"
+            );
+            let cold = Tier::Mid.cold_start_delay(mode);
+            assert!(
+                (cold - delay).abs() > 0.030,
+                "{mode:?}: the cold start {cold} is as close to {delay}"
+            );
+        }
+    }
+
+    /// The prior weighs as four of the avatar's own pairs, whatever their number: after `n`
+    /// pairs it holds `4 / (n + 4)` of the histogram.
+    #[test]
+    fn the_prior_weighs_as_four_pairs_of_the_avatars_own() {
+        let prior = session_of(Tier::Mid, 0.3, 100).prior(Tier::Mid, THETA);
+        let mut delay = DelayController::new(DelayMode::Responsive, Tier::Mid, prior);
+        assert!((delay.target_delay() - 0.3).abs() < 0.005);
+        steady(&mut delay, 0.0, 1, 0.0);
+        // The 60th percentile leaves the prior once the own pairs hold 60 % of the weight: 5/9
+        // after the fifth, 7/11 after the seventh.
+        for pair in 1..=8 {
+            steady(&mut delay, 0.1 * pair as f64, 1, 0.0);
+            let target = delay.target_delay();
+            if pair <= 5 {
+                assert!(target > 0.28, "pair {pair}: {target}");
+            } else if pair >= 7 {
+                assert!(target < 0.12, "pair {pair}: {target}");
+            }
+        }
+    }
+
+    /// The floor of a fresh session settles down over its first pairs; the needs measured
+    /// against it before read short by as much. A new avatar's prior counts them from the floor
+    /// it plays on.
+    #[test]
+    fn the_sessions_needs_follow_the_floor() {
+        let mut session = SessionNeeds::default();
+        // Every delta lands 150 ms after the settled floor; the floor starts 80 ms high and
+        // settles over the first 15 pairs.
+        for k in 0..20 {
+            let theta = THETA + 0.08 * (1.0 - k as f64 / 15.0).max(0.0);
+            session.insert(Tier::Mid, THETA + 0.15 - theta, theta);
+        }
+        let prior = session.prior(Tier::Mid, THETA);
+        let delay = DelayController::new(DelayMode::Responsive, Tier::Mid, prior);
+        assert!(
+            (delay.target_delay() - 0.15).abs() < 0.007,
+            "the prior's delay {}",
+            delay.target_delay()
+        );
+    }
+
+    /// A prior counts its needs from the floor the new avatar plays on: one 30 ms lower than
+    /// the session's reads every need 30 ms longer, and one 30 ms higher 30 ms shorter.
+    #[test]
+    fn a_prior_counts_its_needs_from_the_floor_the_avatar_plays_on() {
+        let session = session_of(Tier::Mid, 0.2, 50);
+        for shift in [-0.03, 0.0, 0.03] {
+            let prior = session.prior(Tier::Mid, THETA + shift);
+            let delay = DelayController::new(DelayMode::Responsive, Tier::Mid, prior);
+            let expected = 0.2 - shift;
+            assert!(
+                (delay.target_delay() - expected).abs() < 0.005,
+                "floor {shift}: {}, expected {expected}",
+                delay.target_delay()
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_lends_a_prior_once_it_measured_a_cold_starts_worth_of_pairs() {
+        let short = COLD_START_PAIRS as usize - 1;
+        let session = session_of(Tier::Mid, 0.2, short);
+        assert!(session.prior(Tier::Mid, THETA).is_none());
+        let session = session_of(Tier::Mid, 0.2, short + 1);
+        assert!(session.prior(Tier::Mid, THETA).is_some());
+        assert!(
+            session.prior(Tier::Near, THETA).is_some(),
+            "the near tier plays as the middle one"
+        );
+        assert!(
+            session.prior(Tier::Far, THETA).is_none(),
+            "the far tier has its own"
+        );
+    }
+
+    /// Deltas at the cadence of `tier` from `s0` to `s1`, paired with their receive times: one
+    /// every 100 ms on a 100 ms tick, or every 200 ms on a 200 ms tick for the far tier, each
+    /// after the wait for its tick, 10 ms of network jitter and the receiver's frame.
+    fn cadenced(rng: &mut StdRng, tier: Tier, s0: f64, s1: f64) -> Vec<Sample> {
+        let interval = if tier == Tier::Far { 0.2 } else { 0.1 };
+        let mut samples = Vec::new();
+        let mut s = s0;
+        while s < s1 {
+            let transit = rng.gen_range(0.0..interval)
+                + gaussian(rng, 0.010).abs()
+                + rng.gen_range(0.0..FRAME);
+            samples.push(delta(s, s + THETA + transit));
+            s += interval;
+        }
+        samples
+    }
+
+    /// An avatar that moves to another cadence while it walks keeps its own needs as a prior:
+    /// the delay does not step at the change, and moves to the new cadence's while the playhead
+    /// dilates toward it, without a jump. A delay that falls, which the playhead works off
+    /// speeding up, moves by under 50 ms a frame; one that rises does so by the fast attack on
+    /// the new cadence's underruns, as on a network that got worse.
+    #[test]
+    fn a_cadence_change_in_motion_moves_the_delay_without_a_step() {
+        for mode in [DelayMode::Responsive, DelayMode::Smooth] {
+            for (from, to) in [(Tier::Far, Tier::Mid), (Tier::Mid, Tier::Far)] {
+                let mut rng = StdRng::seed_from_u64(31);
+                let mut samples = cadenced(&mut rng, from, 0.0, 20.0);
+                samples.extend(cadenced(&mut rng, to, 20.0, 40.0));
+                samples.sort_by(|a, b| a.received_secs.total_cmp(&b.received_secs));
+                let mut settled = DelayController::new(mode, to, None);
+                for sample in cadenced(&mut rng, to, 0.0, 20.0) {
+                    settled.observe(&sample, THETA, FRAME);
+                }
+                let mut delay = DelayController::new(mode, from, None);
+                let (mut next, mut now) = (0, THETA);
+                let mut changed = false;
+                let mut previous = None;
+                let mut largest: f64 = 0.0;
+                while now < THETA + 40.0 {
+                    now += FRAME;
+                    while samples.get(next).is_some_and(|s| s.received_secs <= now) {
+                        if !changed && samples[next].server_secs >= 20.0 {
+                            changed = true;
+                            let before = delay.target_delay();
+                            delay.set_tier(to);
+                            let step = (delay.target_delay() - before).abs();
+                            assert!(step < 0.005, "{mode:?} {from:?} → {to:?}: stepped {step}");
+                        }
+                        delay.observe(&samples[next], THETA, FRAME);
+                        next += 1;
+                    }
+                    let step = delay.advance(now, THETA, FRAME, in_motion);
+                    let target = delay.target_delay();
+                    if let Some(previous) = previous.replace(target) {
+                        assert!(
+                            !step.hard_reset,
+                            "{mode:?} {from:?} → {to:?}: the playhead jumped at {now}"
+                        );
+                        if changed {
+                            largest = largest.max(previous - target);
+                        }
+                    }
+                }
+                assert!(
+                    largest <= 0.050,
+                    "{mode:?} {from:?} → {to:?}: the delay fell by {largest} in a frame"
+                );
+                let (end, expected) = (delay.target_delay(), settled.target_delay());
+                assert!(
+                    (end - expected).abs() < 0.030,
+                    "{mode:?} {from:?} → {to:?}: {end} after the change, {expected} on {to:?}"
+                );
+            }
+        }
+    }
+
+    /// Where the path is at rest the playhead jumps to its goal at any error past the dead
+    /// zone, asked about the span it would jump; in motion the same error dilates.
+    #[test]
+    fn at_rest_the_playhead_jumps_to_its_goal() {
+        let dt = 1.0 / 60.0;
+        for (shift, resting, reset) in [
+            (0.03, true, true),
+            (-0.03, true, true),
+            (0.003, true, false),
+            (0.03, false, false),
+        ] {
+            let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
+            let first = delay.advance(100.0, THETA, dt, in_motion).t_play;
+            let theta = THETA - shift;
+            let goal = 100.0 + dt - theta - delay.target_delay();
+            let mut asked = None;
+            let step = delay.advance(100.0 + dt, theta, dt, |a, b| {
+                asked = Some((a, b));
+                resting
+            });
+            assert_eq!(step.hard_reset, reset, "shift {shift}, at rest {resting}");
+            if reset {
+                assert_eq!(step.t_play, goal, "shift {shift}");
+                assert_eq!(asked, Some((first + dt, goal)));
             }
         }
     }

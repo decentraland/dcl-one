@@ -4,7 +4,7 @@
 use bevy::prelude::Component;
 
 use super::RemoteTimeline;
-use crate::remote_timeline::delay::{DelayController, DelayMode, Tier};
+use crate::remote_timeline::delay::{DelayController, DelayMode, NeedPrior, Tier};
 
 /// One frame of a remote avatar's playback, as [`RemoteTimeline::probe`] reads it after the
 /// playback systems ran.
@@ -47,13 +47,17 @@ impl RemoteTimeline {
         }
     }
 
-    /// A new avatar's playback, in the delay mode `mode` names, else in the default one.
-    pub(super) fn in_mode(mode: Option<&DelayModeOverride>) -> Self {
-        let mut timeline = Self::new();
-        if let Some(DelayModeOverride(mode)) = mode {
-            timeline.delay = DelayController::new(*mode, timeline.cadence.tier());
+    /// A new avatar's playback, in the delay mode `mode` names, else in the default one, from
+    /// its session's `prior`.
+    pub(super) fn in_mode(mode: Option<&DelayModeOverride>, prior: Option<NeedPrior>) -> Self {
+        match mode {
+            Some(DelayModeOverride(mode)) => {
+                let mut timeline = Self::new(None);
+                timeline.delay = DelayController::new(*mode, timeline.cadence.tier(), prior);
+                timeline
+            }
+            None => Self::new(prior),
         }
-        timeline
     }
 }
 
@@ -66,5 +70,5 @@ pub(crate) struct DelayModeOverride(pub(crate) DelayMode);
 /// that check what leaves it alone.
 #[cfg(test)]
 pub(crate) fn shared_pulse_theta(world: &bevy::prelude::World) -> Option<f64> {
-    world.get_resource::<super::PulseClock>()?.0.theta()
+    world.get_resource::<super::PulseClock>()?.floor.theta()
 }
