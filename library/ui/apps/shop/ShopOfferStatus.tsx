@@ -74,7 +74,7 @@ export function ShopOfferStock({
         <span className={styles.caption}>{t('offerStock.label')}</span>
         <span>{label}</span>
       </div>
-      <ProgressBar className={styles.bar} value={taken} max={total} aria-label={t('offerStock.label')} aria-valuetext={label} />
+      <ProgressBar size="sm" value={taken} max={total} aria-label={t('offerStock.label')} aria-valuetext={label} />
       <span>{t('offerStock.percent', { pct })}</span>
     </div>
   )

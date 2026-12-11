@@ -103,15 +103,6 @@
   color: var(--dcl-text-secondary);
   text-decoration: line-through;
 }
-.shop-pay__sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 /* The few units left at the sale's price, when the coupon itself sets no limit worth a bar. */
 .shop-pay__units {
   margin: 0;
@@ -297,7 +288,7 @@
     align-items: center;
     gap: var(--dcl-space-12);
     padding: var(--dcl-space-16) var(--dcl-space-16) calc(var(--dcl-space-16) + env(safe-area-inset-bottom));
-    background: var(--dcl-bg-surface-brand, #4c147c);
+    background: var(--dcl-bg-surface-brand);
   }
   .shop-pay__options {
     grid-template-columns: 1fr;

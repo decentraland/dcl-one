@@ -233,6 +233,39 @@ describe("the item route (a collection item, sold by its creator)", () => {
     await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" })));
   });
 
+  it("an item the creator sold out of, listed only as a resale: the resale panel says Sold out, never Out of stock", async () => {
+    // A resale row has no stock of its own, so the page reads the creator's from the item's metadata: sold out here.
+    const soldOutResale: CatalogAnswers = {
+      "/v3/catalog/unified": (url: URL) => {
+        const listingType = url.searchParams.get("listingType");
+        const rows = listingType && listingType !== "secondary" ? [] : [RESALE_WEARABLE];
+        return { data: rows, total: rows.length };
+      },
+      "/v1/items": { data: [{ ...ITEM_META, available: "0" }], total: 1 },
+    };
+    // The metadata read is held, so the page first draws the resale with no creator's stock known yet.
+    let releaseMeta = (): void => undefined;
+    const metaHeld = new Promise<void>((r) => (releaseMeta = r));
+    const held: CatalogAnswers = { ...soldOutResale, "/v1/items": async () => (await metaHeld, soldOutResale["/v1/items"]) };
+    onTestFinished(marketplaceOn());
+    itemPage({ session: "web3", overrides: held, offers: { kind: "resale" } });
+    // Figma pdp-buy-section, type=secondary: the panel over the resale, with the creator's "Sold out" beside "Not for Sale".
+    expect(await screen.findByTestId("price-mana")).toBeTruthy();
+    expect(screen.getByTestId("payment-panel")).toBeTruthy();
+    expect(screen.getByTestId("resale-status").textContent).not.toContain("Sold out");
+    // Once the metadata lands with the creator's stock at 0, the panel stays and says Sold out.
+    releaseMeta();
+    await waitFor(() => expect(screen.getByTestId("resale-status").textContent).toContain("Sold out"));
+    expect(screen.getByTestId("payment-panel")).toBeTruthy();
+    expect(screen.getByTestId("resale-status").textContent).toContain("Not for Sale");
+    expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with MANA");
+    expect(screen.getByTestId("view-resellers")).toBeTruthy();
+    // The resale is bought, not the creator's stock: no "Stock 0/N" row and no Not-for-Sale section with Out of stock.
+    expect(screen.queryByTestId("detail-stock")).toBeNull();
+    expect(screen.queryByTestId("detail-not-for-sale")).toBeNull();
+    expect(screen.queryByTestId("out-of-stock")).toBeNull();
+  });
+
   it("a web3 visitor keeps the creator's price on screen while the rollout answers and the wider read lands", async () => {
     let answerFlags = (_on: boolean): void => undefined;
     const flags = new Promise<Response>((resolve) => (answerFlags = (on) => resolve(Response.json({ flags: { "dapps-shop-marketplace-features": on }, variants: {} }))));

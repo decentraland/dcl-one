@@ -96,8 +96,9 @@ export function saleUnitsHint(saleUnitsLeft: number | undefined): number | null 
 /**
  * The coupon's scale the item page draws as "Limited offer stock" (Figma pdp-buy-section, type=offer), or null.
  *
- * Only a coupon that runs out before the item's stock limits the offer: its uses left are then the units left at that
- * price, and "12 of 24 claimed" says so. A coupon with more uses left than the stock has no limit worth a bar (a
+ * Only a coupon that runs out no later than the item's stock (uses left at most the stock left) limits the offer: its
+ * uses left are then the units left at that price, and "12 of 24 claimed" says so. A coupon with more uses left than
+ * the stock has no limit worth a bar (a
  * creator's sale is often a coupon of a million uses): the stock already shows what remains. Zero, negative and
  * non-finite counts say nothing, as does an unknown stock.
  */

@@ -21,8 +21,9 @@ export type ItemThumbProps = {
 }
 
 /**
- * The image of Figma's item-card with its rarity glow, at any size and without the card's flap or badges: a search
- * row's thumbnail (ResultsAssetEntry, 56px) or the product page's collection picture (32px).
+ * The image of Figma's item-card with its rarity glow, at any size and without the card's badges: a search row's
+ * thumbnail (ResultsAssetEntry, 56px) or the product page's collection picture (32px). With `categoryIcon` it also
+ * draws the card's category flap.
  */
 export function ItemThumb({ image, rarity, size = 56, alt = '', className, categoryIcon }: ItemThumbProps) {
   return (
