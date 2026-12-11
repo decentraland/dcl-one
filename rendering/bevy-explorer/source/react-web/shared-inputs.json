@@ -10784,6 +10784,10 @@
       "path": "library/ui/components/Chip",
       "entries": [
         {
+          "name": "Chip.figma.ts",
+          "kind": "regular"
+        },
+        {
           "name": "Chip.module.css",
           "kind": "regular"
         },
@@ -12251,6 +12255,10 @@
         },
         {
           "name": "SearchBarSemiTransparent.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "SearchBarWhite.figma.ts",
           "kind": "regular"
         },
         {
