@@ -758,14 +758,16 @@
   pointer-events: none;
   cursor: default;
 }
-/* A hovered or keyboard-focused saved outfit is framed with EQUIP under the card, as the design draws it: the
-   frame reaches 54px below the slot, over the row or the banner beneath while it is shown. */
+/* A hovered or keyboard-focused saved outfit is framed and shows EQUIP, both within 12px of its slot:
+   the rows are 28px apart and the HUD canvas has no room to spread them, so anything further would
+   cover the slot below and its delete button. (The design's five-slot frame puts EQUIP under the card;
+   with ten slots that would cover the second row.) */
 .outfitHover {
   position: absolute;
   left: -12px;
   top: -12px;
   width: 261px;
-  height: 432px;
+  height: 384px;
   border-style: solid;
   border-width: 34.7px 25.9px 32.4px 25.3px;
   border-image: url('../../assets/backpack/hover-bg.webp') 59 44 55 43 fill / 34.7px 25.9px 32.4px 25.3px stretch;
@@ -860,9 +862,9 @@
 }
 .outfitEquipBtn {
   position: absolute;
-  left: 0;
-  top: 366px;
-  width: 237px;
+  left: 10px;
+  bottom: 10px;
+  width: 217px;
   height: 46px;
   border: none;
   border-radius: var(--r-md);
