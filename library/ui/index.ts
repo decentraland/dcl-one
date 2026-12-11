@@ -15,6 +15,13 @@ export type {
   NavBarSection,
   NavBarSignIn
 } from './components/NavBar/NavBar'
+export { DECENTRALAND_SOCIALS, Footer, FooterChevron } from './components/Footer/Footer'
+export type {
+  FooterColumn,
+  FooterLink,
+  FooterProps,
+  FooterSocial
+} from './components/Footer/Footer'
 export {
   decentralandNavigation,
   decentralandNavigationSection,
@@ -183,6 +190,8 @@ export { pressedWith } from './components/ContextMenu/pressedWith'
 export type { PressedWith } from './components/ContextMenu/pressedWith'
 export { CountBadge } from './components/CountBadge/CountBadge'
 export type { CountBadgeProps } from './components/CountBadge/CountBadge'
+export { Table } from './components/Table/Table'
+export type { TableColumn, TableProps } from './components/Table/Table'
 export { DateField } from './components/DateField/DateField'
 export type { DateFieldProps } from './components/DateField/DateField'
 export { DclLogo } from './components/DclLogo/DclLogo'
@@ -302,6 +311,11 @@ export type {
 } from './components/PaymentOption/PaymentOption'
 
 export { Dropdown } from './components/Dropdown/Dropdown'
+export { LanguageDropdown } from './components/LanguageDropdown/LanguageDropdown'
+export type {
+  LanguageDropdownProps,
+  LanguageOption
+} from './components/LanguageDropdown/LanguageDropdown'
 export type {
   HudDropdownOption,
   HudDropdownProps,
