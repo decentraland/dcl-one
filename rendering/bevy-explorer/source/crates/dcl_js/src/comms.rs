@@ -42,26 +42,40 @@ pub(crate) fn try_spend_budget(state: &mut impl State) -> bool {
 struct OversizedBinaryWarned;
 struct OverBudgetBinaryWarned;
 struct RpcQueueFullBinaryWarned;
+struct SubscribeDeferredWarned;
 
-/// Drops only this message: an error would end the scene's send loop, losing the rest of the
-/// batch and the tick's receive. Counted, and warned once per scene and reason.
-fn drop_binary<Warned: 'static>(state: &mut impl State, warned: Warned, reason: String) {
+/// Counts one outbound message (binary or topic) the scene's ops dropped.
+pub(crate) fn count_dropped(state: &mut impl State) -> u64 {
     let counters = state.borrow_mut::<SceneResourceCounters>();
     counters.comms_msgs_dropped += 1;
-    let dropped = counters.comms_msgs_dropped;
+    counters.comms_msgs_dropped
+}
+
+/// Logs `message` and adds it to the scene console the first time per scene and `Warned`;
+/// returns false, doing nothing, after that.
+fn warn_once<Warned: 'static>(state: &mut impl State, warned: Warned, message: String) -> bool {
     if state.has::<Warned>() {
-        debug!("scene binary message dropped: {reason} ({dropped} dropped so far)");
-        return;
+        return false;
     }
     state.put(warned);
     let scene = state
         .try_borrow::<CrdtContext>()
         .map(|context| context.hash.clone())
         .unwrap_or_default();
-    let message = format!("binary message not sent: {reason} (warned once per scene)");
+    let message = format!("{message} (warned once per scene)");
     warn!("scene {scene}: {message}");
     let time = state.borrow::<SceneElapsedTime>().0;
     super::push_scene_log(state, SceneLogLevel::SceneError, message, time);
+    true
+}
+
+/// Drops only this message: an error would end the scene's send loop, losing the rest of the
+/// batch and the tick's receive. Counted, and warned once per scene and reason.
+fn drop_binary<Warned: 'static>(state: &mut impl State, warned: Warned, reason: String) {
+    let dropped = count_dropped(state);
+    if !warn_once(state, warned, format!("binary message not sent: {reason}")) {
+        debug!("scene binary message dropped: {reason} ({dropped} dropped so far)");
+    }
 }
 
 /// Counts the rest of a batch as dropped once nothing more can be sent this tick (send budget
@@ -170,6 +184,8 @@ pub async fn op_comms_recv_binary(
             .push(RpcCall::SubscribeBinaryBus { sender: sx })
             .is_err()
         {
+            let message = "binary message subscribe deferred: this tick's RPC queue is full";
+            warn_once(&mut *state, SubscribeDeferredWarned, message.to_owned());
             return Ok(results);
         }
         state.put(BinaryBusReceiver(rx));
@@ -289,6 +305,34 @@ mod tests {
         assert!(logs[0]
             .message
             .contains(&format!("{MAX_SEND_MESSAGES_PER_TICK} messages this tick")));
+    }
+
+    #[test]
+    fn a_deferred_binary_subscribe_is_reported_once_to_the_scene_console() {
+        let mut state = TestState::default();
+        let mut calls = RpcCalls::default();
+        while !calls.is_full() {
+            calls
+                .push(RpcCall::MoveCamera {
+                    facing: Default::default(),
+                })
+                .unwrap();
+        }
+        state.put(calls);
+        state.put(SceneResourceCounters::default());
+        state.put(SceneElapsedTime(1.0));
+        state.put(Vec::<SceneLogMessage>::default());
+        let state = Rc::new(RefCell::new(state));
+        for _ in 0..3 {
+            let received =
+                futures_lite::future::block_on(op_comms_recv_binary(state.clone())).unwrap();
+            assert!(received.is_empty());
+        }
+        let state = state.borrow();
+        assert!(!state.has::<BinaryBusReceiver>());
+        let logs = state.borrow::<Vec<SceneLogMessage>>();
+        assert_eq!(logs.len(), 1);
+        assert!(logs[0].message.contains("subscribe deferred"));
     }
 
     #[test]

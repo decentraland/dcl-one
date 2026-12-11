@@ -104,7 +104,7 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("CRDT bytes from scene", "worker.crdt_bytes"),
                     ("CRDT bytes/s from scene", "bytesPerSecond"),
                     ("IPC responses from scene", "worker.ipc_responses"),
-                    ("Binary messages dropped", "worker.comms_msgs_dropped"),
+                    ("Messages dropped", "worker.comms_msgs_dropped"),
                     #[cfg(not(target_arch = "wasm32"))]
                     ("Worker fetches started", "worker.fetch_started"),
                     #[cfg(not(target_arch = "wasm32"))]
