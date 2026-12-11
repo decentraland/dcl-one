@@ -37,7 +37,7 @@ type Focus = { name: string | null; whole: boolean; page: string | null }
 
 /** The focused element's name, whether it shows whole inside the grid's clip, and the page marked current. */
 const focus = () =>
-  browser.evaluate<Focus>(`new Promise((resolve) => setTimeout(() => {
+  browser.evaluate<Focus>(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
     const active = document.activeElement
     const box = active.getBoundingClientRect(), edge = document.querySelector('ul').getBoundingClientRect()
     resolve({
@@ -45,7 +45,7 @@ const focus = () =>
       whole: box.left >= edge.left - 1 && box.right <= edge.right + 1,
       page: document.querySelector('[aria-current="true"]')?.getAttribute('aria-label') ?? null
     })
-  }, 300))`)
+  })))`)
 
 beforeEach(async () => {
   await browser.session.send('Emulation.setDeviceMetricsOverride', {
@@ -53,6 +53,10 @@ beforeEach(async () => {
     height: 844,
     deviceScaleFactor: 1,
     mobile: true
+  })
+  // Reduced motion makes the page's scroll jump, so the focus is measured where the scroll ends.
+  await browser.session.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
   })
   await browser.session.navigate(browser.origin)
 })

@@ -260,7 +260,7 @@ export function PagedRail({
   const countPages = Math.max(1, Math.ceil(count / (cardsPerPage === 'fit' ? 1 : cardsPerPage)))
   const [pages, setPages] = useState(countPages)
   const [page, setShownPage] = useState(0)
-  // An arrow hides, or with `controls` turns disabled, at its end of the rail; if it had the keyboard focus, the
+  // An arrow turns disabled at its end of the rail (with `dots` and `controls`); if it had the keyboard focus, the
   // focus moves to the other arrow. Each change of page notes the focus first.
   const noteArrowFocus = useArrowFocusHandoff(previousArrow, nextArrow, `${page}/${pages}`)
   const setPage = useCallback(
@@ -388,7 +388,8 @@ export function PagedRail({
   )
 
   if (pagination != null) {
-    // `dots`: a NavArrow over each edge of the cards, disabled at its end so both stay in view and in reach.
+    // `dots`: a NavArrow over each edge of the cards, disabled at its end so both stay in view; a disabled arrow
+    // leaves the Tab order.
     const arrow = (direction: 'left' | 'right') => {
       const previous = direction === 'left'
       return (

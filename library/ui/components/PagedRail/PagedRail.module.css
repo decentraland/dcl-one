@@ -168,9 +168,6 @@
     display: inline-flex;
   }
 }
-.side[hidden] {
-  display: none;
-}
 .pager {
   display: flex;
   justify-content: center;
