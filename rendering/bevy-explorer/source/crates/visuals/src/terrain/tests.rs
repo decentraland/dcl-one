@@ -247,88 +247,131 @@ fn a_late_parcel_takes_its_heights_at_once() {
     assert!(terrain.changes.targets.is_some());
 }
 
+/// A realm that lists the parcels `0,0` and `1,0`.
+fn preview_realm() -> CurrentRealm {
+    let mut realm = CurrentRealm::default();
+    realm.config.local_scene_parcels = Some(vec!["0,0".to_owned(), "1,0".to_owned()]);
+    realm
+}
+
+/// The surface following `realm`, synced through the frame the realm changed in.
+fn surface_app(realm: CurrentRealm) -> App {
+    let mut app = App::new();
+    app.insert_resource(realm).init_resource::<ScenePointers>();
+    add_surface_systems(&mut app);
+    app.update();
+    app
+}
+
+/// The realm lifecycle's reset of the pointers for a realm of the parcels `0,0` and `1,0`,
+/// followed by `results`.
+fn resolve_parcels(app: &mut App, results: impl IntoIterator<Item = (IVec2, PointerResult)>) {
+    let mut pointers = app.world_mut().resource_mut::<ScenePointers>();
+    pointers.set_realm(IVec2::ZERO, IVec2::X);
+    for (parcel, result) in results {
+        pointers.insert(parcel, result);
+    }
+}
+
+fn exists(hash: &str) -> PointerResult {
+    PointerResult::Exists {
+        hash: hash.to_owned(),
+        urn: None,
+    }
+}
+
+/// The loaded definition of `scene`.
+fn scene_definition(metadata: serde_json::Value) -> Assets<EntityDefinition> {
+    let mut definitions = Assets::default();
+    definitions.add(EntityDefinition {
+        id: "scene".to_owned(),
+        metadata: Some(metadata),
+        ..Default::default()
+    });
+    definitions
+}
+
+fn opted_out() -> serde_json::Value {
+    serde_json::json!({ "landscapeTerrain": false })
+}
+
+fn landscape_enabled(app: &App) -> bool {
+    app.world().resource::<TerrainSurface>().enabled
+}
+
 /// A realm whose only scene sets `landscapeTerrain: false` shows no landscape, whether its `about`
 /// lists the scene or the scene's parcels.
 #[test]
 fn a_realm_of_one_opted_out_scene_has_no_landscape() {
-    let parcels = [IVec2::ZERO, IVec2::X];
-    // the scene on each of `parcels`, and whether the realm lists `scene` itself
-    let enabled = |scenes: [&str; 2], listed: bool, metadata: serde_json::Value| {
-        let mut realm = CurrentRealm::default();
-        if listed {
-            realm.config.scenes_urn = Some(vec!["urn:decentraland:entity:scene".to_owned()]);
-        } else {
-            realm.config.local_scene_parcels = Some(vec!["0,0".to_owned(), "1,0".to_owned()]);
-        }
-        let mut pointers = ScenePointers::default();
-        pointers.set_realm(parcels[0], parcels[1]);
-        for (parcel, scene) in parcels.into_iter().zip(scenes) {
-            pointers.insert(
-                parcel,
-                PointerResult::Exists {
-                    hash: scene.to_owned(),
-                    urn: None,
-                },
-            );
-        }
-        let mut definitions = Assets::<EntityDefinition>::default();
-        definitions.add(EntityDefinition {
-            id: "scene".to_owned(),
-            metadata: Some(metadata),
-            ..Default::default()
-        });
-        let mut app = App::new();
-        app.insert_resource(realm)
-            .insert_resource(pointers)
-            .insert_resource(definitions);
-        add_surface_systems(&mut app);
+    // the scene on each of the realm's parcels, or none for a realm that lists `scene` itself
+    let enabled = |scenes: Option<[&str; 2]>, metadata: serde_json::Value| {
+        let mut app = match scenes {
+            Some(scenes) => {
+                let mut app = surface_app(preview_realm());
+                resolve_parcels(
+                    &mut app,
+                    [IVec2::ZERO, IVec2::X].into_iter().zip(scenes.map(exists)),
+                );
+                app
+            }
+            None => {
+                let mut realm = CurrentRealm::default();
+                realm.config.scenes_urn = Some(vec!["urn:decentraland:entity:scene".to_owned()]);
+                surface_app(realm)
+            }
+        };
+        app.insert_resource(scene_definition(metadata));
         app.update();
-        app.world().resource::<TerrainSurface>().enabled
+        landscape_enabled(&app)
     };
-    let opted_out = || serde_json::json!({ "landscapeTerrain": false });
 
-    assert!(!enabled(["scene", "scene"], false, opted_out()));
-    assert!(!enabled(["scene", "scene"], true, opted_out()));
-    assert!(enabled(["scene", "scene"], false, serde_json::json!({})));
+    assert!(!enabled(Some(["scene", "scene"]), opted_out()));
+    assert!(!enabled(None, opted_out()));
+    assert!(enabled(Some(["scene", "scene"]), serde_json::json!({})));
     // a second scene on the realm's parcels keeps the landscape
-    assert!(enabled(["scene", "other"], false, opted_out()));
+    assert!(enabled(Some(["scene", "other"]), opted_out()));
 }
 
 /// The opt-out of a realm's one scene holds when the last of the realm's parcels resolves after
 /// that scene's definition has loaded.
 #[test]
 fn an_opt_out_holds_once_the_realm_parcels_resolve() {
-    let mut realm = CurrentRealm::default();
-    realm.config.local_scene_parcels = Some(vec!["0,0".to_owned(), "1,0".to_owned()]);
-    let mut pointers = ScenePointers::default();
-    pointers.set_realm(IVec2::ZERO, IVec2::X);
-    pointers.insert(
-        IVec2::ZERO,
-        PointerResult::Exists {
-            hash: "scene".to_owned(),
-            urn: None,
-        },
-    );
-    let mut definitions = Assets::<EntityDefinition>::default();
-    definitions.add(EntityDefinition {
-        id: "scene".to_owned(),
-        metadata: Some(serde_json::json!({ "landscapeTerrain": false })),
-        ..Default::default()
-    });
-    let mut app = App::new();
-    app.insert_resource(realm)
-        .insert_resource(pointers)
-        .insert_resource(definitions);
-    add_surface_systems(&mut app);
+    let mut app = surface_app(preview_realm());
+    resolve_parcels(&mut app, [(IVec2::ZERO, exists("scene"))]);
+    app.insert_resource(scene_definition(opted_out()));
     app.update();
     // a parcel is unresolved: it may hold a second scene
-    assert!(app.world().resource::<TerrainSurface>().enabled);
+    assert!(landscape_enabled(&app));
 
     app.world_mut()
         .resource_mut::<ScenePointers>()
         .insert(IVec2::X, PointerResult::Nothing);
     app.update();
-    assert!(!app.world().resource::<TerrainSurface>().enabled);
+    assert!(!landscape_enabled(&app));
+}
+
+/// The opt-out is not decided from the previous realm's pointers, which are still in place when
+/// the surface syncs in the frame the realm changes.
+#[test]
+fn an_opt_out_is_not_decided_from_the_previous_realm() {
+    let mut app = surface_app(CurrentRealm::default());
+    // the previous realm: both parcels resolved, with no scene on them
+    resolve_parcels(
+        &mut app,
+        [IVec2::ZERO, IVec2::X].map(|parcel| (parcel, PointerResult::Nothing)),
+    );
+    app.insert_resource(scene_definition(opted_out()));
+    app.update();
+    assert!(landscape_enabled(&app));
+
+    *app.world_mut().resource_mut::<CurrentRealm>() = preview_realm();
+    app.update();
+    resolve_parcels(
+        &mut app,
+        [IVec2::ZERO, IVec2::X].map(|parcel| (parcel, exists("scene"))),
+    );
+    app.update();
+    assert!(!landscape_enabled(&app));
 }
 
 /// The ground is gone while the landscape is off, and back once when it returns.
