@@ -1090,6 +1090,9 @@ const REVEAL_DEBOUNCE_MS = 600
 const AVATAR_PREVIEW_READY_TIMEOUT_MS = 3000
 // Likewise the minimap's Camera style, waiting for minimapReady.
 const MINIMAP_CAMERA_READY_TIMEOUT_MS = 3000
+// The realm reply and the World access stream are independent. Give the specific refusal a
+// chance to arrive before offering a generic fallback for a failed link.
+const LINK_DENIAL_FALLBACK_MS = 250
 
 /** A timeout started and cleared at will, and cleared on unmount. */
 function useFallbackTimer(ms: number): { start: (fire: () => void) => void; clear: () => void } {
@@ -1976,15 +1979,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     worldPasswordRef.current = prompt
     setWorldPassword(prompt)
   }, [])
-  // The world whose prompt the player gave up while its answer was checked: the engine's re-ask
-  // for it is answered with the same giving up rather than shown again.
-  const abandonedWorld = useRef<string | null>(null)
   const worldPasswordAsks = useRef(0)
   const [worldDenied, setWorldDenied] = useState<WorldAccessDeniedMessage | null>(null)
   // The link's travel the HUD sent after the terms (releaseLink) has not landed: its world's
   // prompt and refusal are a link's, as the engine marks those of a link it enters itself.
   const linkPending = useRef(false)
   const linkWorld = useRef('')
+  const linkDenialFallback = useFallbackTimer(LINK_DENIAL_FALLBACK_MS)
+  const linkJump = useRef<{ travelId: number; world: string; ask: number | undefined } | null>(null)
   const worldDeniedRef = useRef<WorldAccessDeniedMessage | null>(null)
   const [portables, setPortables] = useState<PortableInfo[]>([])
   // Each portable's last reported state, for the change toasts (null: no list yet). Toasts start
@@ -2884,40 +2886,57 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           }
           // a teleport inside the realm: no realm was left, and no loader shown
           if (msg.travelId < 0) break
+          const world = worldOfRealm(msg.realm) ?? msg.realm
+          const prompt = worldPasswordRef.current
           if (msg.ok) {
             travelCount.traveled()
             setArrivedRealm(msg.realm)
             linkPending.current = false
             worldDeniedRef.current = null
             setWorldDenied(null)
+            linkDenialFallback.clear()
+            if (msg.travelId === travelSeq.current && prompt?.world === world && prompt.checking) showWorldPassword(null)
           }
           if (msg.travelId !== travelSeq.current) break
+          const jump = linkJump.current?.travelId === msg.travelId ? linkJump.current : null
+          linkJump.current = null
           setTravellingTo(null)
           if (!msg.ok) {
-            if (banned) setBanRefusedTravel(true)
-            // a newer realm change already asks for another world's password: the player is on
-            // their way there, and that prompt stays
-            else if (worldPasswordRef.current != null && worldPasswordRef.current.world !== (worldOfRealm(msg.realm) ?? msg.realm)) {
-              /* nothing to offer */
-            }
-            // a link's refusal is the denial dialog, which offers somewhere else to go: offered
-            // afresh when a jump from it fails, as the engine re-asks a link it holds itself
-            else if (worldDeniedRef.current != null || linkPending.current) {
-              // the link's own refusal keeps the engine's words; a failed jump says where it failed
-              const own = (worldOfRealm(msg.realm) ?? msg.realm) === linkWorld.current
-              if (!own || worldDeniedRef.current == null) {
-                worldDeniedRef.current = {
-                  kind: 'worldAccessDenied',
-                  world: worldDeniedRef.current?.world ?? linkWorld.current,
-                  reason: own ? (msg.message ?? 'unknown error') : `Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`,
-                  inviteOnly: false,
-                  link: true
-                }
-              }
+            if (banned) {
+              linkDenialFallback.clear()
+              setBanRefusedTravel(true)
+            } else if (jump != null && (prompt == null || (prompt.world === jump.world && prompt.ask === jump.ask))) {
+              // A jump can fail before it ever supersedes the password check. Give the player
+              // another way out even if the engine never withdraws and re-asks that prompt.
               showWorldPassword(null)
-              setWorldDenied({ ...worldDeniedRef.current })
+              worldDeniedRef.current = {
+                kind: 'worldAccessDenied',
+                world: jump.world,
+                reason: `Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`,
+                inviteOnly: false,
+                link: true
+              }
+              setWorldDenied(worldDeniedRef.current)
+            } else if (prompt != null && prompt.world !== world) {
+              // A newer World already asks for its password. Its prompt stays.
+            } else if (linkPending.current && world === linkWorld.current) {
+              if (worldDeniedRef.current == null) {
+                linkDenialFallback.start(() => {
+                  if (!linkPending.current || travelSeq.current !== msg.travelId || worldDeniedRef.current != null) return
+                  showWorldPassword(null)
+                  worldDeniedRef.current = {
+                    kind: 'worldAccessDenied',
+                    world,
+                    reason: msg.message ?? 'unknown error',
+                    inviteOnly: false,
+                    link: true
+                  }
+                  setWorldDenied(worldDeniedRef.current)
+                })
+              }
+            } else if (reply == null) {
+              setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
             }
-            else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
           }
           if (lobbyRef.current) {
             if (msg.ok) setLobby(false)
@@ -3150,25 +3169,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (!submittedRef.current) break
           worldDeniedRef.current = null
           setWorldDenied(null)
-          if (abandonedWorld.current != null && abandonedWorld.current === msg.world && msg.error != null) {
-            abandonedWorld.current = null
-            driverRef.current?.send({ kind: 'worldPasswordResolve', password: null })
-            break
-          }
-          abandonedWorld.current = null
+          linkDenialFallback.clear()
           if (msg.error == null) worldPasswordAsks.current += 1
           showWorldPassword({ ...msg, ...(linkPending.current ? { link: true } : {}), ask: worldPasswordAsks.current })
           break
         case 'worldAccessDenied':
           // elsewhere the player stays where they were, and the travel's own error says why
-          if (!submittedRef.current || (!msg.link && !linkPending.current)) break
+          if (!submittedRef.current || (!msg.link && (!linkPending.current || linkWorld.current !== msg.world))) break
+          if (worldPasswordRef.current != null && worldPasswordRef.current.world !== msg.world) break
+          linkDenialFallback.clear()
           showWorldPassword(null)
           setTravelError(null)
+          if (
+            worldDeniedRef.current?.world === msg.world &&
+            worldDeniedRef.current.reason === msg.reason &&
+            worldDeniedRef.current.inviteOnly === msg.inviteOnly
+          ) break
           worldDeniedRef.current = { ...msg, link: true }
           setWorldDenied(worldDeniedRef.current)
           break
         case 'worldPasswordWithdrawn':
-          abandonedWorld.current = null
           showWorldPassword(null)
           break
         case 'itemPurchaseRequest':
@@ -4263,21 +4283,21 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const restartSmartWearable = useCallback((urn: string) => ownConsoleCommand('smart_wearable', ['restart', urn]), [ownConsoleCommand])
   const resolveWorldPassword = useCallback((password: string | null) => {
     const prompt = worldPasswordRef.current
-    if (prompt == null) return
-    // the engine holds no prompt while it checks an answer: another answer has nothing to go to
-    if (prompt.checking === true) {
-      if (password != null) return
-      abandonedWorld.current = prompt.world
-      showWorldPassword(null)
-      return
-    }
+    // The engine is already deciding whether this answer admits the player.
+    if (prompt == null || prompt.checking === true) return
     driverRef.current?.send({ kind: 'worldPasswordResolve', password })
     showWorldPassword(password == null ? null : { ...prompt, checking: true })
   }, [showWorldPassword])
   const jumpFromLink = useCallback(
     (to: LinkJump) => {
-      if (to === 'lobby') returnToLobby()
-      else travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
+      if (to === 'lobby') {
+        returnToLobby()
+        return
+      }
+      const prompt = worldPasswordRef.current
+      const world = worldDeniedRef.current?.world ?? prompt?.world ?? linkWorld.current
+      const travelId = travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
+      linkJump.current = { travelId, world, ask: prompt?.ask }
     },
     [travel]
   )
@@ -5120,7 +5140,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     // a world's prompt or refusal belongs to the session it was for
     linkPending.current = false
     worldDeniedRef.current = null
-    abandonedWorld.current = null
+    linkJump.current = null
+    linkDenialFallback.clear()
     setWorldDenied(null)
     showWorldPassword(null)
     // a /goto still waiting for its answer has no chat of this session to post it in

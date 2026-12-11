@@ -37,7 +37,7 @@ import type { PassportTab } from './features/profile/ProfilePassport'
 import { openWorldVisit } from './components/WorldVisitModal'
 import { confirmOpenLink, confirmTeleport } from './features/chat/chatLinkPrompts'
 import { openPermissionDialog } from './features/permissions/PermissionDialog'
-import { openWorldDeniedDialog, useWorldPasswordCard } from './features/worldAccess/WorldPasswordDialog'
+import { useWorldDeniedCard, useWorldPasswordCard } from './features/worldAccess/WorldPasswordDialog'
 import { linkJumps } from './features/worldAccess/linkJumps'
 import { PopupHost, ToastHost, showDialog } from './design'
 import { SessionProvider } from './features/session/SessionContext'
@@ -371,12 +371,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
   // engine's re-ask after a refused one (now with the reason) update it in place. A link's world
   // that refused the player offers its first jump.
   useWorldPasswordCard(session.worldPassword.pending, session.worldPassword.resolve, linkJumps(isNativeHud()), session.worldPassword.jump)
-  const worldDenied = session.worldPassword.denied
-  useEffect(() => {
-    if (worldDenied == null) return
-    return openWorldDeniedDialog(worldDenied, linkJumps(isNativeHud()), session.worldPassword.jump)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-open only when the refusal changes
-  }, [worldDenied])
+  useWorldDeniedCard(session.worldPassword.denied, linkJumps(isNativeHud()), session.worldPassword.jump)
 
   // A refused in-world travel (destination missing/unreachable): the player stays put and is told why.
   const travelError = session.travelError

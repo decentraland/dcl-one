@@ -18,6 +18,19 @@
     color: var(--dcl-neutrals-snow);
     max-width: 100%;
   }
+  .card[data-appearance='illustrated'] {
+    box-sizing: border-box;
+    padding: var(--dcl-space-48) var(--dcl-space-64);
+    border: none;
+    border-radius: var(--dcl-radius-xl);
+    box-shadow: none;
+    color: var(--dcl-text-primary);
+    background:
+      radial-gradient(372px 156px at calc(100% - 48px) -42px, var(--shop-modal-glow-top), transparent),
+      radial-gradient(510px 104px at 50% calc(100% + 42px), var(--shop-modal-glow-bottom), transparent),
+      var(--dcl-brand-purple-dark);
+    text-align: center;
+  }
   .card:focus,
   .card:focus-visible {
     outline: none;

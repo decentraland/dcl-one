@@ -98,7 +98,7 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .root[data-surface='explorer']::after {
+  .root[data-surface='explorer']:not([data-reserve-status='false'])::after {
     content: '';
     height: 17px;
   }

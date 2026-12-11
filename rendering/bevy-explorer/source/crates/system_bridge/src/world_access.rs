@@ -170,10 +170,7 @@ mod tests {
 
     #[test]
     fn a_refused_world_entry_reaches_every_stream_as_a_denial() {
-        let mut app = App::new();
-        app.add_event::<SystemApi>()
-            .add_systems(Update, handle_world_access);
-        install_prompter(&mut app);
+        let mut app = app();
         let (stream, mut received) = RpcStreamSender::channel();
         app.world_mut()
             .send_event(SystemApi::GetWorldAccessStream(stream));
@@ -203,10 +200,7 @@ mod tests {
 
     #[test]
     fn a_links_prompt_waits_for_the_hud_and_any_other_is_refused_without_one() {
-        let mut app = App::new();
-        app.add_event::<SystemApi>()
-            .add_systems(Update, handle_world_access);
-        install_prompter(&mut app);
+        let mut app = app();
         let prompter = app.world().resource::<WorldPasswordPrompter>().clone();
         let ask = |link: bool| {
             let (answer, answered) = tokio::sync::oneshot::channel();
@@ -241,11 +235,8 @@ mod tests {
 
     #[test]
     fn a_refusal_while_held_reaches_a_hud_that_subscribes_later_until_the_hold_ends() {
-        let mut app = App::new();
-        app.add_event::<SystemApi>()
-            .insert_resource(WorldHold)
-            .add_systems(Update, handle_world_access);
-        install_prompter(&mut app);
+        let mut app = app();
+        app.insert_resource(WorldHold);
         app.world_mut().send_event(WorldEntryRefused {
             world: "club.dcl.eth".to_owned(),
             reason: "not listed".to_owned(),
@@ -271,40 +262,52 @@ mod tests {
         );
     }
 
-    /// One prompt sent and answered with `password`: its answer's receiver and check's sender,
-    /// which the asker holds while it checks the answer, and the HUD's stream.
-    fn answered(
+    fn ask(
         app: &mut App,
-        password: Option<&str>,
     ) -> (
-        tokio::sync::oneshot::Receiver<Option<String>>,
-        tokio::sync::oneshot::Sender<()>,
+        oneshot::Receiver<Option<String>>,
+        oneshot::Sender<()>,
         common::rpc::RpcStreamReceiver<WorldAccessEvent>,
     ) {
         let (stream, mut received) = RpcStreamSender::channel();
         app.world_mut()
             .send_event(SystemApi::GetWorldAccessStream(stream));
         app.update();
-        let (answer, asked) = tokio::sync::oneshot::channel();
-        let (check, checked) = tokio::sync::oneshot::channel();
-        let prompter = app.world().resource::<WorldPasswordPrompter>().clone();
-        let _ = prompter.0.send(WorldPasswordPrompt {
-            world: "club.dcl.eth".to_owned(),
-            error: None,
-            link: false,
-            answer,
-            checked,
-        });
+        let (answer, asked) = oneshot::channel();
+        let (check, checked) = oneshot::channel();
+        let prompter = app.world().resource::<WorldPasswordPrompter>();
+        prompter
+            .0
+            .send(WorldPasswordPrompt {
+                world: "club.dcl.eth".to_owned(),
+                error: None,
+                link: false,
+                answer,
+                checked,
+            })
+            .unwrap();
         app.update();
         assert!(matches!(
             received.try_recv(),
             Ok(WorldAccessEvent::PasswordRequest(_))
         ));
+        (asked, check, received)
+    }
+
+    fn answered(
+        app: &mut App,
+        password: Option<&str>,
+    ) -> (
+        oneshot::Receiver<Option<String>>,
+        oneshot::Sender<()>,
+        common::rpc::RpcStreamReceiver<WorldAccessEvent>,
+    ) {
+        let prompt = ask(app);
         app.world_mut().send_event(SystemApi::SetWorldPassword(
             password.map(|p| WorldPassword(p.to_owned())),
         ));
         app.update();
-        (asked, check, received)
+        prompt
     }
 
     fn app() -> App {
@@ -378,25 +381,7 @@ mod tests {
     #[test]
     fn an_answer_to_a_prompt_whose_realm_change_just_ended_withdraws_it() {
         let mut app = app();
-        let (stream, mut received) = RpcStreamSender::channel();
-        app.world_mut()
-            .send_event(SystemApi::GetWorldAccessStream(stream));
-        app.update();
-        let (answer, asked) = tokio::sync::oneshot::channel();
-        let (_check, checked) = tokio::sync::oneshot::channel();
-        let prompter = app.world().resource::<WorldPasswordPrompter>().clone();
-        let _ = prompter.0.send(WorldPasswordPrompt {
-            world: "club.dcl.eth".to_owned(),
-            error: None,
-            link: false,
-            answer,
-            checked,
-        });
-        app.update();
-        assert!(matches!(
-            received.try_recv(),
-            Ok(WorldAccessEvent::PasswordRequest(_))
-        ));
+        let (asked, _check, mut received) = ask(&mut app);
         // the asker is gone, and the answer arrives in the same update that would have noticed
         drop(asked);
         app.world_mut()

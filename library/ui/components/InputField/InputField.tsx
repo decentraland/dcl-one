@@ -27,6 +27,8 @@ export type InputFieldProps = Omit<
   label: InputFieldLabel
   ref?: Ref<HTMLInputElement>
   labelHidden?: boolean
+  /** Reserve room for the Explorer status line when no message is shown. */
+  reserveStatusSpace?: boolean
   hint?: string
   hintIcon?: ReactNode
   action?: ReactNode
@@ -47,6 +49,7 @@ export function InputField({
   label,
   ref: forwardedRef,
   labelHidden = false,
+  reserveStatusSpace,
   hint,
   hintIcon,
   action,
@@ -123,6 +126,7 @@ export function InputField({
       inputId={inputId}
       label={label}
       labelHidden={surface === 'explorer' || labelHidden}
+      reserveStatusSpace={reserveStatusSpace}
       ids={messageIds}
       description={description}
       error={error}
@@ -210,6 +214,7 @@ export function FieldChrome({
   inputId,
   label,
   labelHidden,
+  reserveStatusSpace = true,
   description,
   error,
   counter,
@@ -224,13 +229,18 @@ export function FieldChrome({
   ids: ReturnType<typeof fieldMessageIds>
   label?: ReactNode
   labelHidden?: boolean
+  reserveStatusSpace?: boolean
   hintIcon?: ReactNode
   className?: string
   children: ReactNode
 }) {
   const { descriptionId, errorId, counterId, hintId } = ids
   return (
-    <div className={[styles.root, className].filter(Boolean).join(' ')} data-surface={surface}>
+    <div
+      className={[styles.root, className].filter(Boolean).join(' ')}
+      data-surface={surface}
+      data-reserve-status={reserveStatusSpace ? undefined : 'false'}
+    >
       {hasLabel(label) ? (
         <label className={styles.label} htmlFor={inputId} data-hidden={labelHidden || undefined}>
           {label}
