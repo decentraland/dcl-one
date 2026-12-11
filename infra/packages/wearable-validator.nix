@@ -21,7 +21,7 @@ let
     src = depsSrc;
     sourceRoot = "${depsSrc.name}/services/wearable-validator";
     fetcherVersion = 4;
-    hash = "sha256-hqkTV2ePTdWstazZxFK7ZzlLagh6eGvRTsqyWLWfZLY=";
+    hash = "sha256-gEYLx1NZLD39hMQlDqlHWXLvNrFt9HfOvoLgnvuf128=";
   };
   # A changed lockfile renames the fixed-output derivation, so a stale hash fails instead of reusing old modules.
   pnpmDepsKey = builtins.substring 0 12
