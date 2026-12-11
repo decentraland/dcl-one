@@ -368,3 +368,5 @@ export type {
   DateRangeLabels,
   DateRangePreset
 } from './components/DateRangePicker/DateRangePicker'
+export { ManaAmount } from './components/ManaAmount/ManaAmount'
+export type { ManaAmountProps, ManaNetwork } from './components/ManaAmount/ManaAmount'
