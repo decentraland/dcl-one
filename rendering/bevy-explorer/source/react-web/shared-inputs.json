@@ -19220,11 +19220,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
-      "sha256": "6979820c4ce0110e626ade7be52f8a9378e5f507d0ff32175a261ff137ac4d1c"
+      "sha256": "8c655d8accc2acbb6bbd0d4a1e57328eb4fce57c170a3c1e4e67c8e52faa62b2"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "3d308539e2e449b3c85ba853dc611454236c6820d03d229eae28dbb57ca2f0af"
+      "sha256": "8bc158f6e7cff5aaa3562fd9809ebf1ec959d512175e89962256d9480ca8f6af"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -19236,7 +19236,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryFilter.tsx",
-      "sha256": "058eaa314dad0c69b72b46b9e23990b460a18057006895f0acda1d38a0325fc9"
+      "sha256": "7793eeaedcc7906c2166ab0ebe1062b60d0c1c14804de96ca5b32722a844d922"
     },
     {
       "path": "library/ui/apps/shop/ShopCategoryGlyph.tsx",
@@ -19360,11 +19360,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.module.css",
-      "sha256": "1d91266a788464730041c45fe8513cef23ed06de91fef1d93d00b713ce1f146a"
+      "sha256": "a6de27d1c65b781114426450191036e1f6909618dbc677e1d1fdecca07fc2a1f"
     },
     {
       "path": "library/ui/apps/shop/ShopLandFilters.tsx",
-      "sha256": "230f45666c0a7f928187205ea83ef10938c0e3b76b964a361b174b606b246115"
+      "sha256": "8dfadfd077e1d0d8dc3fe8ed38a1b702b3a8309cddbe055096c368167982a1d3"
     },
     {
       "path": "library/ui/apps/shop/ShopLoadMore.module.css",
@@ -19724,11 +19724,11 @@
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.module.css",
-      "sha256": "c02cfb04dc4446f7ebb81342ebe1ce892005d2350cad33959e56835500db1b6f"
+      "sha256": "9f24fe157e2d05195bb2f2908efa5982d2a623d0193f1b21395071b597a19b36"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesFilters.tsx",
-      "sha256": "efe78892655517c0e163beb579238455107f780b71fc6a8b9145f9e95bf1a171"
+      "sha256": "1310ec3fd225e24ad3bd5c4462edce334a5579127233e242d05e2f75777d8f2d"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNamesHero.module.css",
@@ -22056,7 +22056,7 @@
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.module.css",
-      "sha256": "813a222a1034540814853f7b309c328d5f7b87d51c5371814df5e346d4f58022"
+      "sha256": "3c3beac139f99fa39ececa6461d86650a08d77517f40fc523edee5dcc74ccd4e"
     },
     {
       "path": "library/ui/components/PriceRange/PriceRange.tsx",
@@ -22200,11 +22200,11 @@
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
-      "sha256": "f1ef1a9e02fb35145f65184f6974ff30d6d21fc4f58b1a367c7df4d232ac1cb3"
+      "sha256": "fee261adf6b11a279bb0645df572b2c45525afe791d6fa7ec3fdd2b5b2237517"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.tsx",
-      "sha256": "c4b5de8160e4d4961c4760becc9dc1f7f44bec6452e0303a394b4d258cd213c9"
+      "sha256": "2e0c0b68558a058a20dc7ceb2b4c0f8d7dd1fafa8cf96a690ae27c9876d3a766"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -65875,21 +65875,6 @@
     },
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/shop/discovery/lib/categories.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/shop/discovery/lib/categories.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "to": "library/shop/discovery/lib/categories.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/shop/discovery/lib/price-slider.ts",
       "kind": "native:runtime"
     },
@@ -67806,6 +67791,21 @@
     {
       "from": "library/ui/apps/shop/ShopLandFilters.tsx",
       "to": "library/ui/components/RadioLabel/RadioLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/ShopFilters/ShopFilters.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/ShopFilters/ShopFilters.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopLandFilters.tsx",
+      "to": "library/ui/components/ShopFilters/ShopFilters.tsx",
       "kind": "test:runtime"
     },
     {

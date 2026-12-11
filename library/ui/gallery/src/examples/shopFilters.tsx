@@ -5,6 +5,7 @@ import {
   FilterSection,
   FilterSwitchRow,
   RadioLabel,
+  ShopCategoryButton,
   ShopFilters,
   ShopFiltersSheet
 } from '@dcl/one-ui'
@@ -18,6 +19,9 @@ const STATUSES = [
   ['not_for_sale', 'Not for Sale']
 ] as const
 const TYPES = ['Wearables', 'Emotes'] as const
+const SECTIONS = ['Wearables', 'Emotes', 'NAMEs'] as const
+// A section's checkboxes and radios with their 20px mark on the titles' line, space/12 in: their 32px box holds it 6px in.
+const MARKS_INSET = { paddingInlineStart: 6 }
 
 function FiltersExample({
   allClosed = false,
@@ -32,10 +36,21 @@ function FiltersExample({
   const [types, setTypes] = useState<readonly string[]>(['Wearables'])
   const [onSale, setOnSale] = useState(true)
   const [smart, setSmart] = useState(false)
+  const [section, setSection] = useState<string>('Wearables')
   const statusLabel = STATUSES.find(([value]) => value === status)?.[1] ?? ''
   return (
     <div style={{ width: fill ? '100%' : 291 }}>
       <ShopFilters>
+        <FilterSection title="My Items" titleStyle="label" divider>
+          {SECTIONS.map((label) => (
+            <ShopCategoryButton
+              key={label}
+              label={label}
+              selected={section === label}
+              onClick={() => setSection(label)}
+            />
+          ))}
+        </FilterSection>
         <FilterSection
           title="Type"
           open={open.type}
@@ -43,7 +58,7 @@ function FiltersExample({
           summary={types.join(', ')}
           divider
         >
-          <div role="group" aria-label="Type" className={styles.stack}>
+          <div role="group" aria-label="Type" className={styles.stack} style={MARKS_INSET}>
             {TYPES.map((type) => (
               <CheckboxLabel
                 key={type}
@@ -63,7 +78,7 @@ function FiltersExample({
           summary={status === 'all' ? '' : statusLabel}
           divider
         >
-          <div role="radiogroup" aria-label="Status" className={styles.stack}>
+          <div role="radiogroup" aria-label="Status" className={styles.stack} style={MARKS_INSET}>
             {STATUSES.map(([value, label]) => (
               <RadioLabel
                 key={value}
@@ -110,7 +125,7 @@ export const shopFiltersEntry: GalleryEntry = {
   name: 'ShopFilters',
   group: 'Forms',
   summary:
-    'The Shop filters column: collapsible filter sections, each closed by its divider, then the on/off rows with a switch. On a phone it sits in a bottom sheet with one full-width action.',
+    'The Shop filters column: a fixed first section that names the panel (no chevron), collapsible filter sections, each closed by its divider, then the on/off rows with a switch, all from one left edge space/12 in. On a phone it sits in a bottom sheet with one full-width action.',
   components: ['ShopFilters', 'FilterSection', 'FilterSwitchRow', 'ShopFiltersSheet'],
   minHeight: 720,
   examples: [
