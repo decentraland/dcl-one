@@ -1054,6 +1054,7 @@ export interface ChatState {
 const MAX_CHAT_LINES = 200
 /** What a /goto is told when another travel took its place. */
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
+const gotoError = (reason: string): string => `🔴 Error: ${reason}`
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
 // The least time between two plays of one repeating sound, an incoming line's, the chat input's, a
@@ -3180,6 +3181,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           linkDenialFallback.clear()
           showWorldPassword(null)
           setTravelError(null)
+          if (msg.inviteOnly) {
+            linkPending.current = false
+            worldDeniedRef.current = null
+            setWorldDenied(null)
+            pushSystemMessageRef.current(gotoError(msg.reason))
+            // The engine redirects its boot link. The HUD redirects a link it released after terms.
+            if (!msg.link && linkJump.current == null) jumpFromLink('genesis')
+            break
+          }
           if (
             worldDeniedRef.current?.world === msg.world &&
             worldDeniedRef.current.reason === msg.reason &&
@@ -3478,7 +3488,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       if (plan.kind === 'teleport') {
         const travelId = --gotoTeleportSeq.current
         for (const id of gotoReplies.current.keys()) if (id < 0) gotoReplies.current.delete(id)
-        gotoReplies.current.set(travelId, { ok: plan.reply, failed: (reason) => `🔴 Error: ${reason}` })
+        gotoReplies.current.set(travelId, { ok: plan.reply, failed: gotoError })
         driverRef.current?.send({ kind: 'teleport', x: plan.x, y: plan.y, spawnPoint, travelId })
         return
       }
@@ -3491,7 +3501,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (reason.startsWith('superseded')) return GOTO_CANCELED
           // the worlds server has no such world; any other refusal is told in the engine's words
           if (world != null && /\b404\b/.test(reason)) return `🔴 Error: The world ${world} doesn't exist or not reachable!`
-          return `🔴 Error: ${reason}`
+          return gotoError(reason)
         }
       })
     },
