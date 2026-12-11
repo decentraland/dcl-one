@@ -175,9 +175,13 @@ that `collection` moves with its third-party collection stay the node's.
   its curations and events (the foreign keys cascade); its cheques stay,
   with no collection. The ledger rows of everything deleted are forgotten.
   The step refuses, naming the collection, to delete a collection that has a
-  `builder.collection_publications` or `builder.validation_requests` row, and,
-  naming the item, an item a validation request names: resolve those on the
-  node, then run again.
+  `builder.collection_publications` or `builder.validation_requests` row, an
+  item with `is_published`, `in_catalyst` or `blockchain_item_id` set, or an
+  approved collection or item curation; and, naming the item, an item a
+  validation request names, an item with one of those columns set, or an item
+  with an approved curation: resolve those on the node, then run again. A
+  third-party publication writes neither of those two tables, so its approved
+  curations are what stop the step.
 
 How each unique key of the builder tables (`schemas/50_create.sql`) meets an
 upstream row in this mode:
@@ -198,9 +202,11 @@ The other builder tables (`collection_publications`, `validation_requests`,
 `validator_seen_signatures`) are the node's alone; the import reads the first
 two only to refuse a deletion.
 
-A displaced collection that upstream also holds, in another batch of the
-step, comes back on the next run that reads it, its items with it (see
-"Re-runs"). The node's own rows can't be told from rows an earlier import
+A displaced collection (with its items) or item that upstream also holds
+comes back only when a later batch of the same walk reads it. A catch-up
+reads it again only once upstream changes it, so bring it back with `run
+builder-server --keep-node-rows --restart`; the displacement notice says so
+(see "Re-runs"). The node's own rows can't be told from rows an earlier import
 wrote and the node then changed: both are its own.
 
 A node that keeps its own rows cannot start over (see "Start over"). Its full
@@ -369,7 +375,7 @@ only once upstream changes it; see "Re-runs").
 | `item` | `changed_at`: the latest of the item's `created_at` and `updated_at`, its collection's `updated_at` and its newest item curation's `created_at` and `updated_at`, the rows its URN, `is_published` and `content_hash` derive from |
 | `item_content` | `changed_at`, as `item`'s, so it reads an item whenever `item` does (its draft entries follow the newest curation) |
 | `virtual_third_party` | `updated_at` |
-| `collection_event` | `created_at` |
+| `collection_event` | `changed_at`: the later of the event's `created_at` and its collection's `updated_at`, so a collection imported late brings its older events |
 
 Every one of those upstream columns is `NOT NULL`, so no watermark is null
 (the engine stops a batch on a null one rather than skip the row).
@@ -399,10 +405,10 @@ revision):
   item derives its content hash from an older curation whose timestamps
   don't move.
 - Rows left out for a reason on the node, which a later run would take: an
-  item naming a file `--retry-missing` copied since, an item whose collection
-  wasn't on the node, a row whose URN the node held and has since freed. A
-  catch-up retries them only once upstream changes them; `--restart` retries
-  them all.
+  item naming a file `--retry-missing` copied since, an item or event whose
+  collection wasn't on the node, a row whose URN the node held and has since
+  freed. A catch-up retries them only once upstream changes them (an item or
+  event also when its collection does); `--restart` retries them all.
 
 Everything else a save, a lock, a forum post, an ownership sync, a
 publication or a curation changes bumps the row's or the item curation's

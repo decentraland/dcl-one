@@ -111,8 +111,16 @@ DO $displace$ DECLARE r record; BEGIN
     'builder-server/item: the node''s own item % holds the URN item part of upstream item %, and a validation request names it, which the import does not delete; resolve it on the node, then run again',
     r.id, r.upstream_id;
   END IF;
+  SELECT d.id, d.upstream_id INTO r FROM item_displaced d JOIN builder.items i ON i.id = d.id
+   WHERE i.is_published OR i.in_catalyst OR i.blockchain_item_id IS NOT NULL
+      OR EXISTS (SELECT 1 FROM builder.item_curations k WHERE k.item_id = d.id AND k.status = 'approved')
+   ORDER BY d.id LIMIT 1;
+  IF FOUND THEN RAISE EXCEPTION
+    'builder-server/item: the node''s own item % holds the URN item part of upstream item %, and it was published (published, deployed, or an approved curation), which the import does not delete; resolve it on the node, then run again',
+    r.id, r.upstream_id;
+  END IF;
   FOR r IN SELECT d.id, d.upstream_id, d.part FROM item_displaced d ORDER BY d.id, d.upstream_id LOOP
-    RAISE NOTICE 'builder-server/item: displaced builder.items % (the node''s own), which held the item part % of upstream item %; deleted with its contents and curations',
+    RAISE NOTICE 'builder-server/item: displaced builder.items % (the node''s own), which held the item part % of upstream item %; deleted with its contents and curations; if upstream also holds it, a run with --restart brings it back',
       r.id, r.part, r.upstream_id;
   END LOOP;
   PERFORM pg_temp.builder_displace('{}', ARRAY(SELECT DISTINCT id FROM item_displaced));

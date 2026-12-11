@@ -43,17 +43,19 @@ END $lock$;
 
 -- With --keep-node-rows, a collection of the node's own (adopted, and not in this batch) that holds
 -- the URN, contract or linked contract a written upstream collection needs gives way to it, unless
--- another holder of that key is not the node's own.
+-- another holder of that key is not the node's own. A row sharing its URN with another of the batch
+-- is left out (collection_urn_taken), so it displaces nothing.
 CREATE TEMP TABLE collection_displaced ON COMMIT DROP AS
 WITH written AS MATERIALIZED (
   SELECT s.* FROM incoming_collection s
-   WHERE pg_temp.builder_keep_node_rows() AND (NOT s.imported OR s.id IN (SELECT id FROM changed_collection))),
+   WHERE pg_temp.builder_keep_node_rows() AND (NOT s.imported OR s.id IN (SELECT id FROM changed_collection))
+     AND NOT (s.third_party_id IS NOT NULL AND s.urn_suffix IS NOT NULL
+              AND EXISTS (SELECT 1 FROM incoming_collection y
+                           WHERE y.third_party_id IS NOT NULL AND y.urn_suffix = s.urn_suffix AND y.id <> s.id))),
 holders AS MATERIALIZED (
   SELECT w.id AS upstream_id, x.id, 'URN ' || w.urn_suffix AS held
     FROM written w JOIN builder.collections x ON x.third_party_id IS NOT NULL AND x.urn_suffix = w.urn_suffix AND x.id <> w.id
    WHERE w.third_party_id IS NOT NULL AND w.urn_suffix IS NOT NULL
-     AND NOT EXISTS (SELECT 1 FROM incoming_collection y
-                      WHERE y.third_party_id IS NOT NULL AND y.urn_suffix = w.urn_suffix AND y.id <> w.id)
   UNION ALL
   SELECT w.id, x.id, 'contract ' || w.contract_address
     FROM written w JOIN builder.collections x ON x.contract_address = w.contract_address AND x.id <> w.id
@@ -78,8 +80,20 @@ DO $displace$ DECLARE r record; BEGIN
     'builder-server/collection: the node''s own collection % holds the % of upstream collection %, and it has a publication or a validation request, which the import does not delete; resolve it on the node, then run again',
     r.id, r.held, r.upstream_id;
   END IF;
+  -- What a publication leaves on the collection's rows (a third-party one writes neither table above).
+  SELECT d.id, d.upstream_id, d.held INTO r FROM collection_displaced d
+   WHERE EXISTS (SELECT 1 FROM builder.items i
+                  WHERE i.collection_id = d.id AND (i.is_published OR i.in_catalyst OR i.blockchain_item_id IS NOT NULL))
+      OR EXISTS (SELECT 1 FROM builder.collection_curations k WHERE k.collection_id = d.id AND k.status = 'approved')
+      OR EXISTS (SELECT 1 FROM builder.item_curations k JOIN builder.items i ON i.id = k.item_id
+                  WHERE i.collection_id = d.id AND k.status = 'approved')
+   ORDER BY d.id LIMIT 1;
+  IF FOUND THEN RAISE EXCEPTION
+    'builder-server/collection: the node''s own collection % holds the % of upstream collection %, and it was published (a published or deployed item, or an approved curation), which the import does not delete; resolve it on the node, then run again',
+    r.id, r.held, r.upstream_id;
+  END IF;
   FOR r IN SELECT d.id, d.upstream_id, d.held FROM collection_displaced d ORDER BY d.id, d.upstream_id LOOP
-    RAISE NOTICE 'builder-server/collection: displaced builder.collections % (the node''s own), which held the % of upstream collection %; deleted with its items, curations and events',
+    RAISE NOTICE 'builder-server/collection: displaced builder.collections % (the node''s own), which held the % of upstream collection %; deleted with its items, curations and events; if upstream also holds it, a run with --restart brings it back',
       r.id, r.held, r.upstream_id;
   END LOOP;
   PERFORM pg_temp.builder_displace(ARRAY(SELECT DISTINCT id FROM collection_displaced), '{}');

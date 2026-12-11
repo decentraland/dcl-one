@@ -72,8 +72,11 @@ END $$;
 
 CREATE OR REPLACE FUNCTION pg_temp.builder_adopted_count() RETURNS bigint LANGUAGE plpgsql STABLE AS $$
 DECLARE n bigint := 0; BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-              AND table_name = 'builder_imported' AND column_name = 'adopted') THEN
+  -- pg_catalog, not information_schema, which hides a table the role holds no privilege on.
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute att JOIN pg_catalog.pg_class rel ON rel.oid = att.attrelid
+              JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace
+              WHERE nsp.nspname = 'dcl_migration' AND rel.relname = 'builder_imported' AND att.attname = 'adopted'
+              AND att.attnum > 0 AND NOT att.attisdropped) THEN
     EXECUTE 'SELECT count(*) FROM dcl_migration.builder_imported WHERE adopted' INTO n;
   END IF;
   RETURN n;

@@ -80,9 +80,12 @@ CREATE TABLE IF NOT EXISTS dcl_migration.blob_inventory (
     content_type text,
     PRIMARY KEY (source, object_key)
 );
+-- Column checks read pg_catalog: information_schema hides a table the role holds no privilege on.
 DO $ddl$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-                 AND table_name = 'blob_inventory' AND column_name = 'content_type') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'blob_inventory' AND a.attname = 'content_type'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.blob_inventory ADD COLUMN content_type text;
   END IF;
 END $ddl$;
@@ -104,8 +107,10 @@ CREATE TABLE IF NOT EXISTS dcl_migration.builder_imported (
     PRIMARY KEY (step, id)
 );
 DO $ddl$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-                 AND table_name = 'builder_imported' AND column_name = 'adopted') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'builder_imported' AND a.attname = 'adopted'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.builder_imported ADD COLUMN adopted boolean NOT NULL DEFAULT false;
   END IF;
 END $ddl$;
@@ -207,8 +212,10 @@ CREATE TABLE IF NOT EXISTS dcl_migration.world_permission_loaded (
     PRIMARY KEY (world_name, permission, address)
 );
 DO $ddl$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-                 AND table_name = 'world_permission_loaded' AND column_name = 'parcels') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'world_permission_loaded' AND a.attname = 'parcels'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.world_permission_loaded ADD COLUMN parcels text[];
   END IF;
 END $ddl$;
@@ -249,8 +256,10 @@ CREATE TABLE IF NOT EXISTS dcl_migration.social_community_ban_loaded (
     PRIMARY KEY (community_id, banned_address)
 );
 DO $ddl$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-                 AND table_name = 'social_community_ban_loaded' AND column_name = 'banned_at') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'dcl_migration' AND c.relname = 'social_community_ban_loaded' AND a.attname = 'banned_at'
+                 AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.social_community_ban_loaded ADD COLUMN banned_at timestamp;
   END IF;
 END $ddl$;
@@ -270,8 +279,10 @@ CREATE TABLE IF NOT EXISTS dcl_migration.social_community_ranking_loaded (
     ranking_score real NOT NULL
 );
 DO $ddl$ BEGIN
-  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
-             AND table_name = 'social_community_ranking_loaded' AND column_name = 'written_photos_count') THEN
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'dcl_migration' AND c.relname = 'social_community_ranking_loaded' AND a.attname = 'written_photos_count'
+             AND a.attnum > 0 AND NOT a.attisdropped) THEN
     ALTER TABLE dcl_migration.social_community_ranking_loaded
         DROP COLUMN written_photos_count, DROP COLUMN written_streams_count,
         DROP COLUMN written_streams_total_participants;
@@ -2291,8 +2302,13 @@ def cmd_blobs(args, sources):
     if args.source not in BLOB_SETS:
         raise MigrationError(f'no blob set for {args.source!r}; known: {", ".join(sorted(BLOB_SETS))}')
     by_url = BLOB_SETS[args.source].get('from_url', False)
-    if (args.from_url and not by_url) or args.refresh:
-        raise MigrationError('--from-url and --refresh apply to `blobs badges` only')
+    if args.from_url and not by_url:
+        takers = sorted({'badges', SOCIAL, EVENTS, *(s for s, v in BLOB_SETS.items() if v.get('from_url'))})
+        raise MigrationError(f'--from-url applies to {", ".join(f"`blobs {s}`" for s in takers)} only')
+    if args.refresh:
+        raise MigrationError('--refresh applies to `blobs badges` and `blobs shop-server` only')
+    if args.verify and (args.from_dir or args.from_s3 or args.from_url or args.s3_prefix is not None):
+        raise MigrationError('--verify reads only the node; it takes no --from-dir, --from-s3, --from-url or --s3-prefix')
     blobs = load_blobs_module()
     store = blob_store(args.source, args, blobs)
     target_url = database_url(args.target_env)

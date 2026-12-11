@@ -147,7 +147,7 @@ class Manifests(unittest.TestCase):
         self.assertEqual({s.name: s.watermark for s in source.steps},
                          {'collection': 'updated_at', 'item': 'changed_at', 'item_content': 'changed_at',
                           'virtual_third_party': 'updated_at', 'collection_curation': None, 'item_curation': None,
-                          'collection_event': 'created_at', 'slot_usage_cheque': None})
+                          'collection_event': 'changed_at', 'slot_usage_cheque': None})
 
     def test_when_a_cursor_column_is_undeclared_it_should_refuse(self):
         write_source(self.tmp, {**FILES, 'source.toml': MANIFEST.replace('key = ["id"]', 'key = ["uuid"]')})
@@ -1103,6 +1103,15 @@ class HttpBlobCopy(unittest.TestCase):
             with self.assertRaises(ValueError, msg=base):
                 blobs.HttpSource(base)
 
+    def test_when_the_base_carries_credentials_it_should_refuse_it_without_naming_them(self):
+        for base in ('https://jane:sk-example123@bucket.example.test/contents',
+                     'https://sk-example123@bucket.example.test/contents',
+                     'https://:sk-example123@bucket.example.test/contents', 'https://@bucket.example.test/contents'):
+            with self.subTest(base=base), self.assertRaisesRegex(ValueError, 'user or password') as refused:
+                blobs.HttpSource(base, opener=self.http)
+            self.assertNotIn('sk-example123', str(refused.exception))
+        self.assertEqual(self.http.requests, [])
+
 
 class BadgeArt(unittest.TestCase):
     def setUp(self):
@@ -1471,7 +1480,15 @@ class ItemFilesTreeSelection(unittest.TestCase):
                     (('blobs', 'builder-server', *tree, '--from-url', 'ftp://b.example.test/contents'),
                      'is not an http(s) base URL'),
                     (('blobs', 'worlds-content-server', '--to', str(self.tmp), '--from-url', 'https://b.example.test'),
-                     '--from-url and --refresh apply')):
+                     '--from-url applies to `blobs badges`, `blobs builder-server`, `blobs events`, '
+                     '`blobs social-service-ea` only'),
+                    (('blobs', 'worlds-content-server', '--to', str(self.tmp), '--refresh'),
+                     '--refresh applies to `blobs badges` and `blobs shop-server` only'),
+                    (('blobs', 'builder-server', *tree, '--verify', '--from-url', 'https://b.example.test/contents'),
+                     '--verify reads only the node'),
+                    (('blobs', 'builder-server', *tree, '--verify', '--from-dir', str(self.tmp)), '--verify reads only the node'),
+                    (('blobs', 'worlds-content-server', '--to', str(self.tmp), '--verify', '--from-s3', 'bucket'),
+                     '--verify reads only the node')):
                 with self.subTest(argv=argv):
                     code, err = self.run_cli(*argv)
                     self.assertEqual((code, message in err), (1, True), err)
@@ -1842,6 +1859,21 @@ class AgainstPostgres(CommsMigrationCases, SocialMigrationCases, WorldsMigration
         real = self.db_name(name)
         self.sql('postgres', f'DROP DATABASE IF EXISTS {real};\nCREATE DATABASE {real};\n')
         return name
+
+    def test_when_the_role_holds_no_privilege_on_an_existing_ledger_table_the_setup_should_not_alter_it(self):
+        db = self.fresh_db('ddl_unprivileged')
+        migrate.ensure_checkpoint_table(self.url(db))
+        role = f'ddl_unprivileged{self.suffix}'
+        self.sql(db, f"""CREATE ROLE {role} LOGIN PASSWORD 'test';
+                         GRANT CREATE ON DATABASE {self.db_name(db)} TO {role};
+                         GRANT USAGE, CREATE ON SCHEMA dcl_migration TO {role};\n""")
+        self.addCleanup(self.sql, 'postgres', f'DROP ROLE IF EXISTS {role};\n')
+        self.addCleanup(self.sql, db, f'DROP OWNED BY {role};\n')
+        host = urllib.parse.urlsplit(self.base).netloc.rsplit('@', 1)[-1]
+        migrate.ensure_checkpoint_table(f'postgres://{role}:test@{host}/{self.db_name(db)}')
+        with self.assertRaisesRegex(migrate.MigrationError, 'permission denied'):
+            migrate.psql(f'postgres://{role}:test@{host}/{self.db_name(db)}',
+                         'SELECT count(*) FROM dcl_migration.builder_imported;\n')
 
     def migrate(self, *args, sources_dir, seed_parents=True):
         """Runs the CLI. A `run` of real sources first records the sources they run after as

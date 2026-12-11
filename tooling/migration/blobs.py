@@ -394,6 +394,9 @@ class HttpSource:
 
     def __init__(self, base, opener=None, cap=MAX_ITEM_FILE_BYTES):
         parsed = urllib.parse.urlsplit(base)
+        if '@' in parsed.netloc:
+            # Not echoed: it would name the credentials.
+            raise ValueError('the base URL carries a user or password; pass a public URL without credentials')
         if parsed.scheme not in ('http', 'https') or not parsed.netloc or parsed.query or parsed.fragment:
             raise ValueError(f'{base!r} is not an http(s) base URL')
         self.base = base.rstrip('/')
