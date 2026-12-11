@@ -5,7 +5,6 @@ import {
   FilterSection,
   FilterSwitchRow,
   RadioLabel,
-  ShopCategoryButton,
   ShopFilters,
   ShopFiltersSheet
 } from '@dcl/one-ui'
@@ -19,6 +18,8 @@ const STATUSES = [
   ['not_for_sale', 'Not for Sale']
 ] as const
 const TYPES = ['Wearables', 'Emotes'] as const
+// The hosted gallery builds from components/ alone, so the panel's own rows stand in as radios here: the Shop's
+// category rows live in apps/shop.
 const SECTIONS = ['Wearables', 'Emotes', 'NAMEs'] as const
 // A section's checkboxes and radios with their 20px mark on the titles' line, space/12 in: their 32px box holds it 6px in.
 const MARKS_INSET = { paddingInlineStart: 6 }
@@ -31,6 +32,7 @@ function FiltersExample({
   fill?: boolean
 }) {
   const name = useId()
+  const sectionName = useId()
   const [open, setOpen] = useState({ type: !allClosed, status: !allClosed })
   const [status, setStatus] = useState<string>('on_sale')
   const [types, setTypes] = useState<readonly string[]>(['Wearables'])
@@ -42,14 +44,18 @@ function FiltersExample({
     <div style={{ width: fill ? '100%' : 291 }}>
       <ShopFilters>
         <FilterSection title="My Items" titleStyle="label" divider>
-          {SECTIONS.map((label) => (
-            <ShopCategoryButton
-              key={label}
-              label={label}
-              selected={section === label}
-              onClick={() => setSection(label)}
-            />
-          ))}
+          <div role="radiogroup" aria-label="My Items" className={styles.stack} style={MARKS_INSET}>
+            {SECTIONS.map((label) => (
+              <RadioLabel
+                key={label}
+                label={label}
+                name={sectionName}
+                value={label}
+                checked={section === label}
+                onChange={() => setSection(label)}
+              />
+            ))}
+          </div>
         </FilterSection>
         <FilterSection
           title="Type"
