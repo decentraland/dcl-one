@@ -412,7 +412,7 @@ impl RendererSceneContext {
             ));
         }
         if SceneEntityId::FOREIGN_PLAYER_RANGE.contains(&id.id) {
-            // follows that player once `follow_foreign_players` finds them
+            // synced to that player by `follow_foreign_players`
             commands.entity(spawned).try_insert(ForeignPlayerProxy);
         }
 
