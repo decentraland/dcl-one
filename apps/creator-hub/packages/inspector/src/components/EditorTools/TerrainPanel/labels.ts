@@ -1,4 +1,13 @@
-import type { TerrainState } from '../../../lib/tools/terrain/session';
+import {
+  DEFAULT_GRASS,
+  DEFAULT_HOLE_WALL,
+  DEFAULT_LAYER_EDGE,
+  NEW_TERRAIN_VARIATION,
+} from '../../../lib/tools/terrain/codec';
+import { NO_MASK } from '../../../lib/tools/terrain/masks';
+import type { BrushMask } from '../../../lib/tools/terrain/masks';
+import { NEW_SCATTER_MODEL } from '../../../lib/tools/terrain/session';
+import type { TerrainMode, TerrainState } from '../../../lib/tools/terrain/session';
 
 export type BudgetLevel = 'ok' | 'near' | 'over';
 
@@ -42,4 +51,72 @@ export const cursorText = (state: TerrainState): string | null => {
     return `Along ${brush.axis.toUpperCase()}`;
   if (brush.lockPaint) return 'Locking ground · Shift unlocks';
   return null;
+};
+
+const masked = (mask: BrushMask | undefined) =>
+  !!mask &&
+  (mask.slopeMin !== NO_MASK.slopeMin ||
+    mask.slopeMax !== NO_MASK.slopeMax ||
+    mask.layers !== null);
+
+const sameColor = (a: readonly number[], b: readonly number[]) => a.every((v, i) => v === b[i]);
+
+/**
+ * Whether a setting behind the tool's "⋯" differs from what a new terrain starts with, so the
+ * button can say that something out of sight is shaping the brush.
+ */
+export const hiddenSettingsChanged = (state: TerrainState, mode: TerrainMode): boolean => {
+  const { brush } = state;
+  const shared = brush.axis !== 'free' || brush.lockPaint;
+  switch (mode) {
+    case 'sculpt':
+      return (
+        shared ||
+        masked(state.masks.sculpt) ||
+        brush.falloff !== 'smooth' ||
+        state.flattenHeight !== null ||
+        !brush.holeFloor ||
+        state.holeWall !== DEFAULT_HOLE_WALL ||
+        brush.stampMode !== 'raise' ||
+        brush.stampHeight !== 2 ||
+        brush.stampRotation !== 0 ||
+        brush.rotationJitter !== 0 ||
+        brush.sizeJitter !== 0
+      );
+    case 'paint':
+      return (
+        shared ||
+        masked(state.masks.paint) ||
+        (brush.paintMode === 'tint' && brush.falloff !== 'smooth') ||
+        state.variation.strength !== NEW_TERRAIN_VARIATION.strength ||
+        state.variation.size !== NEW_TERRAIN_VARIATION.size ||
+        state.layers.some(
+          l =>
+            l.edge !== DEFAULT_LAYER_EDGE ||
+            !!l.rule ||
+            !!l.cover ||
+            !!l.color ||
+            l.roughness !== undefined,
+        )
+      );
+    case 'scatter': {
+      const g = state.grass;
+      return (
+        shared ||
+        masked(state.masks.scatter) ||
+        g.height !== DEFAULT_GRASS.height ||
+        g.budget !== DEFAULT_GRASS.budget ||
+        g.avoidWater !== DEFAULT_GRASS.avoidWater ||
+        !sameColor(g.color, DEFAULT_GRASS.color) ||
+        Object.keys(g.layerColors ?? {}).length > 0 ||
+        state.scatter.some(m =>
+          (Object.keys(NEW_SCATTER_MODEL) as (keyof typeof NEW_SCATTER_MODEL)[]).some(
+            key => m[key] !== NEW_SCATTER_MODEL[key],
+          ),
+        )
+      );
+    }
+    default:
+      return false;
+  }
 };

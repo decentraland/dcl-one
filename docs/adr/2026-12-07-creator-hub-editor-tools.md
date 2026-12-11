@@ -289,7 +289,7 @@ toggle is shown and honoured only in non-production builds. A change reloads the
 - **Controls over the viewport:** a vertical toolbar of Sculpt, Paint, Scatter, Water, Biome
   and Generate, then View, settings and close. Each tool shows a card of its main controls as
   pictures (brushes, texture swatches, model thumbnails, water spheres, preset pictures) with
-  size and strength; one "⋯" per tool opens every other setting it has. The settings menu holds
+  size and strength; one "⋯" per tool opens every other setting it has, and carries a dot while any of them differs from what a new terrain starts with. The settings menu holds
   edge lock, mesh detail, grid size and removal. A small ring shows the terrain's triangles
   against 10,000 per parcel, and turns amber near the limit and red past it; it opens the full
   meter (ground and scatter apart, textures, materials, height). Nothing is blocked past the

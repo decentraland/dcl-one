@@ -205,6 +205,18 @@ export type ScatterMode = 'models' | 'grass';
 /** A brush stroke kept to a line through where it started. */
 export type AxisLock = 'free' | 'x' | 'z';
 /** The tabs that keep masks of their own. */
+/** The settings a scatter model starts with. */
+export const NEW_SCATTER_MODEL = {
+  density: 2,
+  scaleMin: 0.85,
+  scaleMax: 1.15,
+  turnMax: 360,
+  tiltMax: 0,
+  weight: 1,
+  lean: false,
+  water: 'dry',
+} as const satisfies Partial<ScatterModel>;
+
 export type MaskTab = 'sculpt' | 'paint' | 'scatter';
 /** The paint brush's layer that hands cells back to the layers' rules. */
 export const AUTO_LAYER = -1;
@@ -2992,6 +3004,7 @@ export async function startTerrainSession(
     scatterSources.delete(src);
     const read = await scatterSource({ src } as ScatterModel);
     return {
+      ...NEW_SCATTER_MODEL,
       id: freshId(
         name,
         others.map(m => m.id),
@@ -2999,14 +3012,6 @@ export async function startTerrainSession(
       name,
       src,
       triangles: read.triangles,
-      density: 2,
-      scaleMin: 0.85,
-      scaleMax: 1.15,
-      turnMax: 360,
-      tiltMax: 0,
-      weight: 1,
-      lean: false,
-      water: 'dry',
     };
   };
 

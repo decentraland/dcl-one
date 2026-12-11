@@ -28,7 +28,7 @@ import { SculptMore } from './SculptTab';
 import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from './onCanvas';
 import { PreviewSlot, usePreviewSlot } from './preview';
 import { BiomeCard, BiomeMore } from './biome';
-import { budgetLevel } from './labels';
+import { budgetLevel, hiddenSettingsChanged } from './labels';
 import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
@@ -295,6 +295,7 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   }
 
   const tool = TOOLS.find(t => t.mode === state.mode) ?? TOOLS[0];
+  const changed = hiddenSettingsChanged(state, tool.mode);
 
   return (
     <div
@@ -381,13 +382,19 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
               )}
               <button
                 type="button"
-                className={styles.iconButton}
-                aria-label="More settings"
-                title="More settings"
+                className={`${styles.iconButton} ${styles.moreButton}`}
+                aria-label={changed ? 'More settings, some changed' : 'More settings'}
+                title={changed ? 'More settings: some are changed from the start' : 'More settings'}
                 aria-expanded={popover === 'more'}
                 onClick={() => toggle('more')}
               >
                 <TbDots />
+                {changed && (
+                  <span
+                    className={styles.changedDot}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             </header>
             <previews.Provider value={previews.show}>
