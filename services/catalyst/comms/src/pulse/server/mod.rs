@@ -185,7 +185,7 @@ fn top_level_has_arm(mut data: &[u8], first: u64, last: u64) -> bool {
     false
 }
 
-pub(crate) mod validate {
+mod validate {
     use crate::protocol::pulse::decentraland::pulse::{PlayerState, TeleportRequest};
     use crate::pulse::interest::ParcelEncoder;
 
