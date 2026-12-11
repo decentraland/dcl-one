@@ -371,7 +371,9 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   clip without an `Animator`, so no component and no SDK version is needed. The layer is
   built from 2 m blocks that fade out where the water is shallow, so its slide leaves no hard
   edge at the shore; each copy adds its blocks' triangles. The editor's frozen scene shows it
-  still. A load removes the ripple entities an earlier build put under water bodies.
+  still. A load removes the ripple entities an earlier build put under water bodies, and
+  rebakes, as one undo step, each body whose model an earlier build baked; a model's name holds
+  its content's hash, so an up-to-date scene saves nothing.
 - A texture already copied into a scene stays as it was when a starter texture changes; the
   creator picks the new file for the layer to use it.
 - In the Bevy editor, the engine's landscape ground draws red around and under the scene. The

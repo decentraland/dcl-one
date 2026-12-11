@@ -1384,7 +1384,7 @@ export async function startTerrainSession(
     summarize(layout);
     drawLocks();
     showAnalysis();
-    void tidyScatter();
+    void tidyScatter().then(updateWater);
   };
 
   /** Read the creators' stamp images not read yet; one that can't be read is skipped. */
@@ -1465,6 +1465,37 @@ export async function startTerrainSession(
         hint: `Removed ${dropped} scattered ${dropped === 1 ? 'copy' : 'copies'} that reached outside the scene.`,
       });
       showLists();
+    });
+  };
+
+  /** Water is checked against the current bake once per session. */
+  let waterUpdated = false;
+
+  /**
+   * Rebake water whose model an earlier build of the tool baked (without moving ripples, say).
+   * A model's name holds its content's hash, so only a body whose bake now differs is written,
+   * and a scene already up to date saves nothing. One undo step, saying so.
+   */
+  const updateWater = async () => {
+    if (waterUpdated || !field || settings.water.length === 0) return;
+    waterUpdated = true;
+    await enqueue(async () => {
+      if (!field || root === null) return;
+      const ground = bakedNow();
+      const stale = settings.water
+        .map(body => ({ body, baked: bakeWater(ground, body) }))
+        .filter(({ body, baked }) => {
+          const existing = waterEntities.get(body.id);
+          return existing && baked && baked.path !== existing.src;
+        });
+      if (stale.length === 0) return;
+      const files: Record<string, Uint8Array> = {};
+      const ecs: EcsEdit[] = [];
+      await putWater(stale, root, files, ecs);
+      await commit({ files, ecs });
+      setState({
+        hint: `Updated ${stale.length} water ${stale.length === 1 ? 'body' : 'bodies'} to the current look.`,
+      });
     });
   };
 

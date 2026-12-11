@@ -477,6 +477,33 @@ describe('the terrain session with model previews', () => {
       again.dispose();
     });
 
+    it('should rebake water an earlier build baked, once, when the tool opens', async () => {
+      const first = await start('valley');
+      first.dispose();
+      const Gltf = engine.getComponent(GLTF) as any;
+      const [pond, value] = [...engine.getEntitiesWith(Gltf)].find(([, v]: any) =>
+        /water-/.test(v.src),
+      )! as any;
+      const current = value.src;
+      // The model of a build before the ripples moved: another bake, so another hash.
+      const old = 'assets/terrain/chunks/water-pond.00000000.glb';
+      files.set(old, files.get(current)!);
+      Gltf.createOrReplace(pond, { ...value, src: old });
+      await engine.update(1);
+
+      const commits = dataLayer.importAsset.mock.calls.length;
+      const again = await reopen();
+      await until(() => Gltf.get(pond).src === current);
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      expect(again.getState().hint).toMatch(/Updated 1 water body/);
+      again.dispose();
+
+      const third = await reopen();
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      third.dispose();
+    });
+
     it('should hide the water while a preview stands and show it again on Cancel or Apply', async () => {
       const session = await start('valley');
       const Gltf = engine.getComponent(GLTF) as any;
