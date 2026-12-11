@@ -9,7 +9,7 @@ import { setSplitPaymentForTests } from "@shop/payment/present";
 import { manaFromWhole, usdCents, type ManaWei, type UsdCents } from "@shop/model/money";
 import type { PurchaseOffer } from "@shop/model/purchase";
 import type { Session } from "@shop/model/settlement";
-import { nameRegistration, parcelResale, SIGNED_OUT, storeMint, wearableResale, web2, web3, BOOK } from "@shop/payment/fixtures";
+import { nameRegistration, nameResale, parcelResale, SIGNED_OUT, storeMint, wearableResale, web2, web3, BOOK } from "@shop/payment/fixtures";
 import { ruleFor } from "@shop/payment/rule";
 import { withCreditsOutage } from "../fixtures";
 import type { OffersStatus } from "@shop/checkout/offer-source";
@@ -208,18 +208,27 @@ describe("a MANA-only purchase", () => {
     expect(screen.getByTestId("cta-buy")).toHaveAccessibleName("Buy with MANA");
   });
 
-  it("web2 resale: the network, exact MANA and wallet guidance, never credits", () => {
+  it("web2 resale on Polygon: MANA on Polygon, never credits, and no wallet asked for (its in-app signer pays it)", () => {
     show(wearableResale(web2()), web2());
     const panel = screen.getByTestId("payment-panel");
-    expect(panel.textContent).toContain("This purchase is paid in MANA");
     expect(panel.textContent).toContain("Polygon");
+    expect(panel.textContent).not.toMatch(/Credit/);
+    expect(panel.textContent).not.toContain("This purchase is paid in MANA");
+    expect(screen.queryByRole("link", { name: "Set up a wallet" })).toBeNull();
+  });
+
+  it("web2 NAME resale on Ethereum: the network, exact MANA and wallet guidance, never credits", () => {
+    show(nameResale(web2()), web2());
+    const panel = screen.getByTestId("payment-panel");
+    expect(panel.textContent).toContain("This purchase is paid in MANA");
+    expect(panel.textContent).toContain("Ethereum");
     expect(panel.textContent).not.toMatch(/Credit/);
     expect((screen.getByTestId("cta-buy") as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("web2 resale: the guidance carries the wallet setup path and the after-switch check", () => {
+  it("web2 resale on Ethereum: the guidance carries the wallet setup path and the after-switch check", () => {
     const onRetry = vi.fn();
-    show(wearableResale(web2()), web2(), { wallet: { walletAccount: null }, setupUrl: "https://wallets.test/setup", revalidation: { status: "failed", onRetry } });
+    show(nameResale(web2()), web2(), { wallet: { walletAccount: null }, setupUrl: "https://wallets.test/setup", revalidation: { status: "failed", onRetry } });
     expect(screen.getByRole("link", { name: "Set up a wallet" })).toHaveAttribute("href", "https://wallets.test/setup");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalled();
@@ -287,9 +296,9 @@ describe("before the server answers", () => {
 
   it("a failed quote for a resale keeps it MANA only with the guidance", () => {
     const session = web2();
-    const resale = wearableResale(session);
+    const resale = nameResale(session);
     const eligibility = ruleFor(resale, session);
-    show(null, session, { status: "failed", listing: { eligibility, credits: null, mana: manaFromWhole(2), chainId: 137 } });
+    show(null, session, { status: "failed", listing: { eligibility, credits: null, mana: manaFromWhole(2), chainId: 1 } });
     const panel = screen.getByTestId("payment-panel");
     expect(panel.textContent).toContain("could not be loaded");
     expect(panel.textContent).toContain("This purchase is paid in MANA");
