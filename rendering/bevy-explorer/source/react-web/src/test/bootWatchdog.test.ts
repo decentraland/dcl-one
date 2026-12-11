@@ -219,9 +219,22 @@ describe('an engine panic', () => {
     page.__onEngineCrash = host
     page.__engineHeartbeat?.()
     console.error('panicked at src/lib.rs:5:9:\nseeded panic')
-    // the heartbeat stops: the panic corroborates the stall at once, rather than after a hang
+    // a panic is a crash on the next tick, without waiting for the heartbeat to stop
     expect(ticksUntil(() => host.mock.calls.length > 0)).toBeLessThan(8)
     expect(host).toHaveBeenCalledExactlyOnceWith('panicked at src/lib.rs:5:9:\nseeded panic', 'panic')
+  })
+  it('on a worker the engine does not wait on is shown while the frames keep coming', () => {
+    page.__perfStream = { crash: vi.fn() }
+    const host = vi.fn()
+    page.__onEngineCrash = host
+    page.__engineHeartbeat?.()
+    console.error('panicked at crates/scene_runner/src/lib.rs:1:1:\nseeded worker panic')
+    // the async-compute worker is gone, but the engine thread keeps beating
+    for (let i = 0; i < 20; i++) {
+      page.__engineHeartbeat?.()
+      tick()
+    }
+    expect(host).toHaveBeenCalledExactlyOnceWith('panicked at crates/scene_runner/src/lib.rs:1:1:\nseeded worker panic', 'panic')
   })
 })
 

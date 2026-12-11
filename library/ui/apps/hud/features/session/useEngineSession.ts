@@ -3228,7 +3228,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => clearInterval(id)
   }, [])
 
-  // Runtime engine crashes (heartbeat stall) are detected by the bundle's watchdog and surfaced to us
+  // Runtime engine crashes (a heartbeat stall or an engine thread's panic) are detected by the bundle's watchdog and surfaced to us
   // directly (the engine's own crash overlay is hidden behind react-web's HUD).
   useEffect(() => {
     // Same-document engine (no iframe): the crash watchdog in engine/boot.js calls this directly

@@ -13176,7 +13176,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/boot.js",
-      "sha256": "9b67fc663cf9c2396ea77bb6d7fc2450e290c8595d8931eaaf92027dff46e598"
+      "sha256": "2016dd593714d2acdcd5b798780a2f39012d943baac1096a7ff9eb9fe02bc65b"
     },
     {
       "path": "rendering/bevy-explorer/source/deploy/web/engine/content_cache.js",
@@ -13576,7 +13576,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootWatchdog.test.ts",
-      "sha256": "b16d26264b805f36607a4641c2759256cb55325e527e7278cf196e8146934a2a"
+      "sha256": "b280f69e87f00fa264dc1209a15fef3612cdd2fddffe177bea3f86562257bdc6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarDraft.test.ts",
@@ -17828,7 +17828,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "5e3715eaebe93055fc15d907ece57523e7771e4cb9618214358029286e9d0368"
+      "sha256": "6f7f5cad60f4086506b00beb854e8c1635d0617f9183041ef4c65fe47c7a68a5"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
