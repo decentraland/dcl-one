@@ -4,19 +4,20 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { useShopQuery, type ShopCardLinkProps } from "@dcl/one-ui";
-import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import {
   SHOP_ACTIVITY_PAGE,
   ShopActivityListings,
   ShopActivityOffers,
   ShopActivityOwners,
   ShopItemActivity,
+  useShopQuery,
   type ShopActivityTab,
+  type ShopCardLinkProps,
   type ShopListingSort,
   type ShopOfferSort,
   type ShopOwnerSort,
-} from "@dcl/one-ui/apps/shop/ShopItemActivity";
+} from "@dcl/one-ui";
+import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import type { Bid } from "@catalyst-api/market/Bid";
 import type { UnifiedListing } from "@shop/discovery/api";
 import { tokenRoute } from "@shop/discovery/lib/routes";
@@ -27,6 +28,7 @@ import { shopPath } from "@shop/route-pages";
 import { shopReads } from "@/data/lib/shop/reads";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { epochMs, relativeText } from "../../land/format";
+import { pdpText } from "@shop/detail/lib/copy";
 
 export const ACTIVITY_PAGE = SHOP_ACTIVITY_PAGE;
 
@@ -69,16 +71,21 @@ export function ActivityLink({ href, ...props }: ShopCardLinkProps) {
 /** An account's page in the Shop. */
 export const accountHref = (address: string) => shopPath("account", { address });
 
-function expiresText(expiresAt: number | null | undefined): string {
-  return expiresAt ? relativeText(epochMs(expiresAt), Date.now(), { counted: true }) : "—";
+/** When a listing or an offer runs out: "in 3 days", "Expired" once past, "—" when the feed sends no date. */
+export function expiresText(expiresAt: number | null | undefined, now: number = Date.now()): string {
+  if (!expiresAt) return "—";
+  const ms = epochMs(expiresAt);
+  return ms <= now ? pdpText("activity.expired") : relativeText(ms, now, { counted: true });
 }
 
-function ListingsPanel({ contractAddress, resales, classic, network, viewer }: Omit<ItemActivityProps, "itemId" | "bidHref" | "tab" | "onTab">) {
+function ListingsPanel({ contractAddress, resales, classic, listingsRead, network, viewer }: Omit<ItemActivityProps, "itemId" | "bidHref" | "tab" | "onTab">) {
   const [sort, setSort] = useState<ShopListingSort>("cheapest");
   const [page, setPage] = useState(0);
   const navigate = useNavigate();
   const rows = useMemo(() => activityListings(resales, classic, sort), [resales, classic, sort]);
-  const visible = rows.slice(page * ACTIVITY_PAGE, (page + 1) * ACTIVITY_PAGE);
+  // A refetch (or a purchase) can leave fewer pages than the one shown: show the last that still has rows.
+  const shownPage = Math.min(page, Math.max(0, Math.ceil(rows.length / ACTIVITY_PAGE) - 1));
+  const visible = rows.slice(shownPage * ACTIVITY_PAGE, (shownPage + 1) * ACTIVITY_PAGE);
   const missing = visible.filter((r) => !r.seller || !r.issuedId).map((r) => r.tokenId);
   const { data: infos } = useShopQuery(missing.length ? ["resale-infos", contractAddress, ...missing] : null, (signal) => fetchResaleTokenInfos(contractAddress, missing, shopReads(signal)), { staleMs: 60_000 });
   const shown = visible.map((r) => {
@@ -98,9 +105,11 @@ function ListingsPanel({ contractAddress, resales, classic, network, viewer }: O
   return (
     <ShopActivityListings
       rows={shown}
+      loaded={listingsRead.loaded}
+      failed={listingsRead.failed}
       sort={sort}
       onSort={(v) => (setSort(v), setPage(0))}
-      page={page}
+      page={shownPage}
       total={rows.length}
       onPage={setPage}
       network={network}
@@ -126,6 +135,7 @@ function OwnersPanel({ contractAddress, itemId }: { contractAddress: string; ite
     <ShopActivityOwners
       rows={rows.map((o) => ({ key: o.tokenId, owner: o.ownerId, issuedId: o.issuedId ?? null, href: tokenRoute(contractAddress, o.tokenId) }))}
       loaded={!!q.data}
+      failed={q.error ? { onRetry: q.refetch } : null}
       sort={sort}
       onSort={(v) => (setSort(v), setPage(0))}
       page={page}
@@ -141,6 +151,7 @@ function OwnersPanel({ contractAddress, itemId }: { contractAddress: string; ite
 function OffersPanel({ contractAddress, itemId, network, bidHref }: { contractAddress: string; itemId: string; network: "polygon" | "ethereum"; bidHref: string }) {
   const [sort, setSort] = useState<ShopOfferSort>("highest");
   const [page, setPage] = useState(0);
+  const navigate = useNavigate();
   const q = useShopQuery(["activity-offers", contractAddress.toLowerCase(), itemId], () => fetchBidsByAsset(shopClient(), { contractAddress, itemId }, { status: "open" }), { staleMs: 60_000 });
   const all = useMemo(() => activityOffers(q.data?.results ?? [], sort), [q.data, sort]);
   const visible = all.slice(page * ACTIVITY_PAGE, (page + 1) * ACTIVITY_PAGE);
@@ -149,6 +160,7 @@ function OffersPanel({ contractAddress, itemId, network, bidHref }: { contractAd
     <ShopActivityOffers
       rows={visible.map((b) => ({ key: b.id, bidder: b.bidder, mana: parseManaWei(b.price), expires: expiresText(b.expiresAt) }))}
       loaded={!!q.data}
+      failed={q.error ? { onRetry: q.refetch } : null}
       sort={sort}
       onSort={(v) => (setSort(v), setPage(0))}
       page={page}
@@ -159,6 +171,7 @@ function OffersPanel({ contractAddress, itemId, network, bidHref }: { contractAd
       Link={ActivityLink}
       accountHref={accountHref}
       profiles={profiles}
+      onNavigate={navigate}
     />
   );
 }
@@ -168,6 +181,8 @@ export type ItemActivityProps = {
   itemId: string;
   resales: UnifiedListing[];
   classic: ClassicOrder[];
+  /** Whether the resales and the classic orders have answered, and the retry when either failed. */
+  listingsRead: { loaded: boolean; failed: { onRetry(): void } | null };
   network: "polygon" | "ethereum";
   viewer: string | null;
   bidHref: string;
@@ -178,9 +193,9 @@ export type ItemActivityProps = {
 /** Figma pdp-activity: Listings, Owners and Offers, the tab kept by the page so "View all resellers" can open Listings. */
 export default function ItemActivity(props: ItemActivityProps) {
   return (
-    <ShopItemActivity tab={props.tab} onTab={props.onTab}>
+    <ShopItemActivity id="shop-resales" tab={props.tab} onTab={props.onTab}>
       {props.tab === "listings" ? (
-        <ListingsPanel contractAddress={props.contractAddress} resales={props.resales} classic={props.classic} network={props.network} viewer={props.viewer} />
+        <ListingsPanel contractAddress={props.contractAddress} resales={props.resales} classic={props.classic} listingsRead={props.listingsRead} network={props.network} viewer={props.viewer} />
       ) : props.tab === "owners" ? (
         <OwnersPanel contractAddress={props.contractAddress} itemId={props.itemId} />
       ) : (

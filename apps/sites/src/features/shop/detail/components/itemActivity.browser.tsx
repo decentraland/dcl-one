@@ -50,6 +50,7 @@ function Block({ initial }: { initial: ActivityTab }) {
         itemId="7"
         resales={Array.from({ length: 9 }, (_, i) => listing(i))}
         classic={[]}
+        listingsRead={{ loaded: true, failed: null }}
         network="polygon"
         viewer={null}
         bidHref="/shop/item/x/7/bid"

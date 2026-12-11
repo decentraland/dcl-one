@@ -76,3 +76,18 @@ describe("when the activity block is drawn at Figma's phone width", () => {
     expect(g.offers).toEqual({ height: 689, tab: 35, row: null, buy: null, pagerLayout: null });
   }, 90_000);
 });
+
+describe("when the activity and the latest sales are drawn at either width", () => {
+  // Where scrollbars take room (Linux, Windows), a scroller overflowing by a pixel adds a 15px scrollbar to the block.
+  it("should leave no horizontal scroller overflowing, the pager's included", async () => {
+    for (const width of [1280, 390]) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 3200, deviceScaleFactor: 1, mobile: false });
+      await page.load();
+      await page.until(`document.querySelectorAll('#frame-sales [data-testid="sale-row"]').length === 5 && document.fonts.status === "loaded" && document.querySelectorAll('[data-testid="activity-owner"]').length === 5`);
+      const overflowing = await page.evaluate<string[]>(
+        `[...document.querySelectorAll('[id^="frame-"] *')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth).map((e) => e.tagName + ' ' + e.scrollWidth + '>' + e.clientWidth)`,
+      );
+      expect({ width, overflowing }).toEqual({ width, overflowing: [] });
+    }
+  }, 120_000);
+});

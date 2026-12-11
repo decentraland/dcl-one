@@ -461,6 +461,23 @@ describe('Dropdown', () => {
     })
   })
 
+  describe('when semi-transparent', () => {
+    it('draws its own field and chevron over the dark list, with the same listbox and keyboard', async () => {
+      const user = userEvent.setup()
+      const onChange = vi.fn()
+      const { container } = render(
+        <Dropdown variant="semiTransparent" label="Sort listings" labelHidden options={SORTS} value="newest" onChange={onChange} />
+      )
+      expect(container.firstElementChild).toHaveAttribute('data-variant', 'semiTransparent')
+      // Figma's 16px chevron, not the dark variant's caret.
+      expect(combobox('Sort listings').querySelector('svg[viewBox="0 0 16 16"]')).not.toBeNull()
+      await user.click(combobox('Sort listings'))
+      expect(screen.getByRole('option', { name: 'Newest' })).toHaveAttribute('aria-selected', 'true')
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(onChange).toHaveBeenCalledWith('cheapest')
+    })
+  })
+
   describe('when disabled', () => {
     it('closes the list and omits its value from the form', async () => {
       const user = userEvent.setup()

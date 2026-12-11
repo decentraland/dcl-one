@@ -168,6 +168,33 @@ describe("the item route (a collection item, sold by its creator)", () => {
     expect(link).not.toHaveAttribute("aria-describedby");
   });
 
+  it("Listings says its read failed, with a retry, rather than that no copy is on sale", async () => {
+    onTestFinished(marketplaceOn());
+    let ordersUp = false;
+    const answers = catalogFixtures.defaultAnswers();
+    const unified = answers["/v3/catalog/unified"]!;
+    const overrides: CatalogAnswers = {
+      // No resale, and the classic order book down until the retry.
+      "/v3/catalog/unified": async (url: URL) => {
+        const answer = (await unified(url)) as { data: Array<{ tokenId?: unknown }>; total: number };
+        const data = answer.data.filter((row) => !row.tokenId);
+        return { ...answer, data, total: data.length };
+      },
+      "/v1/orders": () => {
+        if (!ordersUp) throw new Error("orders down");
+        return { data: [], total: 0 };
+      },
+    };
+    itemPage({ offers: { kind: "storeMint" }, overrides });
+    const activity = await screen.findByTestId("item-activity");
+    expect((await within(activity).findByRole("alert")).textContent).toContain("This page could not be loaded.");
+    expect(activity.textContent).not.toContain("No copies are on sale right now.");
+    ordersUp = true;
+    fireEvent.click(within(activity).getByRole("button", { name: "Try again" }));
+    expect(await within(activity).findByText("No copies are on sale right now.")).toBeTruthy();
+    expect(within(activity).queryByRole("alert")).toBeNull();
+  });
+
   it("lists the item's resales as MANA-only offers, never with their feed credit figure", async () => {
     onTestFinished(marketplaceOn());
     itemPage({ offers: { kind: "storeMint" } });

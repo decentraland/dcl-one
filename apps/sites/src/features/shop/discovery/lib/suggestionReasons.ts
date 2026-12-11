@@ -1,5 +1,6 @@
 // from: shop@71433483:app/src/lib/suggestionReasons.ts
 import type { SuggestionReasonKind } from "@catalyst-api/market/SuggestionReasonKind";
+import type { ShopSuggestedReasonCategory } from "@dcl/one-ui";
 
 /**
  * The four explanations a suggested card can carry.
@@ -7,7 +8,7 @@ import type { SuggestionReasonKind } from "@catalyst-api/market/SuggestionReason
  * The server's reasons are finer than a reader needs, so several share one: an item worn is also an item owned.
  * `trending` has none on purpose: a rail that is personal says why of every card, and "popular right now" is not a why.
  */
-export type ReasonCategory = "owned" | "favorites" | "creator" | "activity";
+export type ReasonCategory = ShopSuggestedReasonCategory;
 
 const CATEGORY_BY_KIND: Record<SuggestionReasonKind, ReasonCategory | null> = {
   co_owned: "owned",
@@ -29,8 +30,4 @@ export function reasonCategory(kind: SuggestionReasonKind): ReasonCategory | und
  */
 export function explainedRows<T extends { reason: { kind: SuggestionReasonKind } }>(rows: T[]): T[] {
   return rows.filter((row) => reasonCategory(row.reason.kind));
-}
-
-export function reasonCopyKey(category: ReasonCategory): string {
-  return `overview.suggested.reason.${category}`;
 }

@@ -30,7 +30,7 @@
 .tabs [role="tab"],
 .tabs [role="tab"][aria-selected="true"] {
   padding: 0 var(--dcl-space-4);
-  font-size: 16px;
+  font-size: var(--dcl-font-size-label-md-caps);
   font-weight: 600;
   line-height: normal;
   letter-spacing: 0;
@@ -53,7 +53,7 @@
 /* The sort sits in the tab bar on desktop: 200px, centred on the 64px tabs. */
 .sortSlot {
   position: absolute;
-  top: calc(var(--dcl-space-24) + 8px);
+  top: calc(var(--dcl-space-24) + var(--dcl-space-8));
   right: var(--dcl-space-24);
   width: 200px;
 }
@@ -144,8 +144,7 @@
 }
 
 .user:focus-visible,
-.chevron:focus-visible,
-.textAction:focus-visible {
+.chevron:focus-visible {
   outline: 2px solid var(--dcl-neutrals-snow);
   outline-offset: 2px;
   border-radius: var(--dcl-radius-xs, 6px);
@@ -221,13 +220,22 @@
   flex: 1 1 auto;
   justify-content: flex-end;
   min-width: 0;
-  padding: 0;
+  /* No vertical room, but the Pager's inline padding stays: the NavArrow glyph overhangs its button, and without it the
+     pager's own overflow-x scroller overflows by a few pixels (a 15px scrollbar where scrollbars take room). The end
+     margin keeps the last arrow on the table's edge. */
+  padding-block: 0;
+  margin-inline-end: calc(-1 * var(--dcl-space-4));
 }
 
 /* table-cell, type price: the MANA mark at 20px beside body/sm-strong. */
 .priceCell :is(svg, img) {
   width: 20px !important;
   height: 20px !important;
+}
+
+/* The latest sales' table role: no box of its own, so its header and rows stay in the block's layout. */
+.table {
+  display: contents;
 }
 
 .summary {
@@ -245,21 +253,6 @@
   margin-block: auto;
 }
 
-/* The empty state's action: Figma's text button, 48px, button/lg in text/primary. */
-.textAction {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 48px;
-  padding: 0 var(--dcl-space-24);
-  font-size: var(--dcl-font-size-button-lg, 15px);
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  color: var(--dcl-text-primary);
-  text-decoration: none;
-}
 
 /* Figma pdp-activity (mobile, 390): full width, space/16 around, no radius; the tabs in label/xs-caps 35px high, the
    sort under them across the width, and each row a stacked card. */
@@ -331,12 +324,8 @@
   .buy {
     min-height: 44px;
     padding: 0 var(--dcl-space-12);
-    font-size: 12px;
+    font-size: var(--dcl-font-size-label-xs-caps);
     font-weight: 600;
-  }
-
-  .buy svg {
-    display: none;
   }
 
   /* owners-row (mobile): one line, "# 1" in body/md-strong before the chevron, whose glyph is 32px there. */

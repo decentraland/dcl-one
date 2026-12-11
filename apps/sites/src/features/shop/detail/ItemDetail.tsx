@@ -1180,6 +1180,10 @@ export default function ItemDetail() {
           itemId={pageItemId!}
           resales={resales}
           classic={classicQ.data ?? []}
+          listingsRead={{
+            loaded: !!resalesQ.data && !!classicQ.data,
+            failed: resalesQ.error || classicQ.error ? { onRetry: () => (resalesQ.refetch(), classicQ.refetch()) } : null,
+          }}
           network={network}
           viewer={account}
           bidHref={bidHref}

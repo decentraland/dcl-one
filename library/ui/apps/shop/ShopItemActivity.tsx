@@ -218,9 +218,29 @@ function follow(href: string, onNavigate?: (href: string) => void) {
   }
 }
 
-/** Listings: seller, issue number, price and expiry; BUY on another's listing, a link to the visitor's own. */
+/** A panel's read failed and nothing is shown yet: say so, with a retry, where the empty state would be. */
+function ActivityFailed({ onRetry }: { onRetry(): void }) {
+  return (
+    <p className={styles.failed} role="alert" data-testid="activity-error">
+      {t('history.loadError')}{' '}
+      <button type="button" className={styles.retry} onClick={onRetry}>
+        {t('loadMore.retry')}
+      </button>
+    </p>
+  )
+}
+
+/** A panel's failed read: its retry, or null while the read stands. */
+type ActivityFailure = { failed?: { onRetry(): void } | null }
+
+/**
+ * Listings: seller, issue number, price and expiry; BUY on another's listing, a link to the visitor's own. `loaded`
+ * once its reads answered, so the empty state never stands in for a pending or failed read (`failed`).
+ */
 export function ShopActivityListings({
   rows,
+  loaded,
+  failed,
   sort,
   onSort,
   page,
@@ -232,13 +252,17 @@ export function ShopActivityListings({
   profiles,
   onNavigate
 }: Routing &
-  Paging & {
+  Paging &
+  ActivityFailure & {
     rows: ShopActivityListingRow[]
+    loaded: boolean
     sort: ShopListingSort
     onSort(sort: ShopListingSort): void
     network: ShopActivityNetwork
     onNavigate?(href: string): void
   }) {
+  // Figma's phone Buy is a label alone; the desktop one leads with the sale glyph.
+  const phone = useMediaQuery(PHONE)
   return (
     <Panel
       sort={
@@ -257,7 +281,9 @@ export function ShopActivityListings({
       ]}
       action
       empty={
-        total === 0 ? (
+        failed && rows.length === 0 ? (
+          <ActivityFailed onRetry={failed.onRetry} />
+        ) : loaded && total === 0 ? (
           <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noListings')} />
         ) : null
       }
@@ -297,7 +323,7 @@ export function ShopActivityListings({
                 size="sm"
                 className={styles.buy}
                 href={r.href}
-                startIcon={<ShopSale size={16} aria-hidden="true" />}
+                startIcon={phone ? undefined : <ShopSale size={16} aria-hidden="true" />}
                 data-testid="activity-buy"
                 onClick={follow(r.href, onNavigate)}
               >
@@ -318,6 +344,7 @@ export function ShopActivityListings({
 export function ShopActivityOwners({
   rows,
   loaded,
+  failed,
   sort,
   onSort,
   page,
@@ -327,7 +354,8 @@ export function ShopActivityOwners({
   accountHref,
   profiles
 }: Routing &
-  Paging & {
+  Paging &
+  ActivityFailure & {
     rows: ShopActivityOwnerRow[]
     loaded: boolean
     sort: ShopOwnerSort
@@ -346,7 +374,9 @@ export function ShopActivityOwners({
       header={[pdpText('activity.owner'), pdpText('activity.issueNumber')]}
       chevron
       empty={
-        loaded && total === 0 ? (
+        failed && rows.length === 0 ? (
+          <ActivityFailed onRetry={failed.onRetry} />
+        ) : loaded && total === 0 ? (
           <EmptyState appearance="shop" variant="inline" title={pdpText('activity.noOwners')} />
         ) : null
       }
@@ -380,6 +410,7 @@ export function ShopActivityOwners({
 export function ShopActivityOffers({
   rows,
   loaded,
+  failed,
   sort,
   onSort,
   page,
@@ -389,15 +420,18 @@ export function ShopActivityOffers({
   bidHref,
   Link,
   accountHref,
-  profiles
+  profiles,
+  onNavigate
 }: Routing &
-  Paging & {
+  Paging &
+  ActivityFailure & {
     rows: ShopActivityOfferRow[]
     loaded: boolean
     sort: ShopOfferSort
     onSort(sort: ShopOfferSort): void
     network: ShopActivityNetwork
     bidHref: string
+    onNavigate?(href: string): void
   }) {
   return (
     <Panel
@@ -415,7 +449,9 @@ export function ShopActivityOffers({
           : null
       }
       empty={
-        loaded && total === 0 ? (
+        failed && rows.length === 0 ? (
+          <ActivityFailed onRetry={failed.onRetry} />
+        ) : loaded && total === 0 ? (
           <EmptyState
             variant="inline"
             size="lg"
@@ -425,9 +461,15 @@ export function ShopActivityOffers({
             title={pdpText('activity.noOffers')}
             subtitle={pdpText('activity.noOffersLine')}
             actions={
-              <Link className={styles.textAction} href={bidHref} data-testid="activity-make-offer">
+              <Button
+                variant="text"
+                size="lg"
+                href={bidHref}
+                data-testid="activity-make-offer"
+                onClick={follow(bidHref, onNavigate)}
+              >
                 {pdpText('activity.makeOffer')}
-              </Link>
+              </Button>
             }
           />
         ) : null
@@ -459,35 +501,43 @@ export function ShopActivityOffers({
 
 const TABS: ShopActivityTab[] = ['listings', 'owners', 'offers']
 
-/** Figma pdp-activity: the Listings, Owners and Offers tabs over the open tab's panel (`children`). */
+/**
+ * Figma pdp-activity: the Listings, Owners and Offers tabs over the open tab's panel (`children`). `id` names the block
+ * for a page that scrolls to it; the tabs and the panel take ids of their own, unique to each block.
+ */
 export function ShopItemActivity({
+  id,
   tab,
   onTab,
   children
 }: {
+  id?: string
   tab: ShopActivityTab
   onTab(tab: ShopActivityTab): void
   children: ReactNode
 }) {
+  const base = useId()
+  const tabId = (t: ShopActivityTab) => `${base}-tab-${t}`
+  const panelId = `${base}-panel`
   return (
     <section
       className={styles.activity}
-      id="shop-resales"
+      id={id}
       data-testid="item-activity"
       data-tab={tab}
       aria-label={pdpText('activity.label')}
     >
       <div className={styles.topBar}>
         <TabsBar label={pdpText('activity.label')} variant="compact" className={styles.tabs}>
-          {TABS.map((id) => (
+          {TABS.map((each) => (
             <Tabs
-              key={id}
+              key={each}
               variant="underline"
-              label={pdpText(`activity.${id}`)}
-              id={`item-activity-${id}`}
-              aria-controls="item-activity-panel"
-              selected={tab === id}
-              onClick={() => onTab(id)}
+              label={pdpText(`activity.${each}`)}
+              id={tabId(each)}
+              aria-controls={panelId}
+              selected={tab === each}
+              onClick={() => onTab(each)}
             />
           ))}
         </TabsBar>
@@ -495,8 +545,8 @@ export function ShopItemActivity({
       <div
         className={styles.panel}
         role="tabpanel"
-        id="item-activity-panel"
-        aria-labelledby={`item-activity-${tab}`}
+        id={panelId}
+        aria-labelledby={tabId(tab)}
       >
         {children}
       </div>
@@ -532,36 +582,46 @@ export function ShopLatestSales({
       <h2 id={titleId} className={styles.salesTitle}>
         {t('history.latestSales')}
       </h2>
-      <div className={styles.header} data-sales aria-hidden="true">
-        <span>{t('history.from')}</span>
-        <span>{t('history.to')}</span>
-        <span>{t('history.type')}</span>
-        <span>{t('history.when')}</span>
-        <span>{t('history.price')}</span>
+      {/* A table to assistive technology (each value read with its column), laid out as the grid: the wrapper draws no
+          box of its own. */}
+      <div className={styles.table} role="table" aria-labelledby={titleId}>
+        <div className={styles.header} data-sales role="row">
+          <span role="columnheader">{t('history.from')}</span>
+          <span role="columnheader">{t('history.to')}</span>
+          <span role="columnheader">{t('history.type')}</span>
+          <span role="columnheader">{t('history.when')}</span>
+          <span role="columnheader">{t('history.price')}</span>
+        </div>
+        <ul className={styles.rows} role="rowgroup">
+          {rows.map((s) => (
+            <li key={s.key} className={styles.row} data-kind="sale" data-testid="sale-row" role="row">
+              <span className={`${styles.cell} ${styles.parties}`} role="cell">
+                {user(s.seller)}
+                <GeneralRightArrow size={24} aria-hidden="true" className={styles.mobileOnly} />
+                <span className={styles.mobileOnly}>{user(s.buyer)}</span>
+              </span>
+              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+                {user(s.buyer)}
+              </span>
+              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+                {s.type}
+              </span>
+              <span className={`${styles.cell} ${styles.desktopOnly}`} role="cell">
+                {s.when}
+              </span>
+              <span className={`${styles.cell} ${styles.desktopOnly} ${styles.priceCell}`} role="cell">
+                <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="sm" />
+              </span>
+              <span className={`${styles.action} ${styles.mobileOnly}`} role="cell">
+                <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="md" />
+              </span>
+              <span className={`${styles.meta} ${styles.mobileOnly}`} role="cell">
+                {s.type} · {s.when}
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
-      <ul className={styles.rows} aria-label={t('history.latestSales')}>
-        {rows.map((s) => (
-          <li key={s.key} className={styles.row} data-kind="sale" data-testid="sale-row">
-            <span className={`${styles.cell} ${styles.parties}`}>
-              {user(s.seller)}
-              <GeneralRightArrow size={24} aria-hidden="true" className={styles.mobileOnly} />
-              <span className={styles.mobileOnly}>{user(s.buyer)}</span>
-            </span>
-            <span className={`${styles.cell} ${styles.desktopOnly}`}>{user(s.buyer)}</span>
-            <span className={`${styles.cell} ${styles.desktopOnly}`}>{s.type}</span>
-            <span className={`${styles.cell} ${styles.desktopOnly}`}>{s.when}</span>
-            <span className={`${styles.cell} ${styles.desktopOnly} ${styles.priceCell}`}>
-              <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="sm" />
-            </span>
-            <span className={`${styles.action} ${styles.mobileOnly}`}>
-              <ShopCatalogueManaAmount wei={s.mana} network={s.network} size="md" />
-            </span>
-            <span className={`${styles.meta} ${styles.mobileOnly}`}>
-              {s.type} · {s.when}
-            </span>
-          </li>
-        ))}
-      </ul>
       {failed && rows.length === 0 ? (
         <p className={styles.failed} role="alert" data-testid="history-error">
           {t('history.loadError')}{' '}

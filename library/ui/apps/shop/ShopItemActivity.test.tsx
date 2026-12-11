@@ -7,6 +7,7 @@ import {
   ShopActivityListings,
   ShopActivityOffers,
   ShopActivityOwners,
+  ShopItemActivity,
   ShopLatestSales,
   type ShopActivityListingRow
 } from './ShopItemActivity'
@@ -36,6 +37,7 @@ function listings(props: Partial<ComponentProps<typeof ShopActivityListings>> = 
   return render(
     <ShopActivityListings
       rows={[listing()]}
+      loaded
       sort="cheapest"
       onSort={() => undefined}
       total={1}
@@ -98,6 +100,20 @@ describe('ShopActivityListings', () => {
     expect(screen.getByText('No copies are on sale right now.')).toBeInTheDocument()
     expect(screen.queryByTestId('activity-listing')).toBeNull()
   })
+
+  it('should not say no copies are on sale while its reads have not answered', () => {
+    listings({ rows: [], total: 0, loaded: false })
+    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+  })
+
+  it('should say a failed read failed, with a retry, instead of saying no copies are on sale', () => {
+    const onRetry = vi.fn()
+    listings({ rows: [], total: 0, loaded: false, failed: { onRetry } })
+    expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
+    expect(screen.queryByText('No copies are on sale right now.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('ShopActivityOwners', () => {
@@ -116,8 +132,19 @@ describe('ShopActivityOwners', () => {
     )
 
   it('should say no one owns the item only once the owners answered', () => {
-    owners({ loaded: false })
+    const view = owners({ loaded: false })
     expect(screen.queryByText('No one owns this item yet.')).toBeNull()
+    view.unmount()
+    owners({ loaded: true })
+    expect(screen.getByText('No one owns this item yet.')).toBeInTheDocument()
+  })
+
+  it('should say a failed read failed, with a retry, instead of an empty table', () => {
+    const onRetry = vi.fn()
+    owners({ loaded: false, failed: { onRetry } })
+    expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
   it("should link each copy from its owner's row", () => {
@@ -148,6 +175,28 @@ describe('ShopActivityOffers', () => {
     expect(screen.getByText('There are no offers yet')).toBeInTheDocument()
     expect(screen.getByTestId('activity-make-offer')).toHaveAttribute('href', '/shop/item/0xc0/1/bid')
   })
+
+  it('should say a failed read failed, with a retry, instead of the empty state', () => {
+    const onRetry = vi.fn()
+    render(
+      <ShopActivityOffers
+        rows={[]}
+        loaded={false}
+        failed={{ onRetry }}
+        sort="highest"
+        onSort={() => undefined}
+        total={0}
+        network="polygon"
+        bidHref="/shop/item/0xc0/1/bid"
+        {...paging}
+        {...routing}
+      />
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('This page could not be loaded.')
+    expect(screen.queryByText('There are no offers yet')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('ShopLatestSales', () => {
@@ -171,6 +220,20 @@ describe('ShopLatestSales', () => {
     expect(screen.getByText('Showing 1-1 of 1')).toBeInTheDocument()
   })
 
+  it('should read as a table: the five columns as headers, each sale a row of cells', () => {
+    render(<ShopLatestSales rows={[sale]} total={1} failed={null} {...paging} {...routing} />)
+    const table = screen.getByRole('table', { name: 'Latest Sales' })
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+      'From',
+      'To',
+      'Type',
+      'When',
+      'Price'
+    ])
+    expect(within(table).getAllByRole('row')).toHaveLength(2)
+    expect(within(screen.getByTestId('sale-row')).getAllByRole('cell').length).toBeGreaterThanOrEqual(5)
+  })
+
   it('should say a later page failed, with a retry, instead of an empty table', () => {
     const onRetry = vi.fn()
     render(<ShopLatestSales rows={[]} page={1} total={6} onPage={() => undefined} failed={{ onRetry }} {...routing} />)
@@ -178,5 +241,28 @@ describe('ShopLatestSales', () => {
     expect(alert).toHaveTextContent('This page could not be loaded.')
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ShopItemActivity', () => {
+  it('should give each block its own tab and panel ids, so two blocks never point at each other', () => {
+    render(
+      <>
+        <ShopItemActivity id="first" tab="listings" onTab={() => undefined}>
+          <p>one</p>
+        </ShopItemActivity>
+        <ShopItemActivity tab="owners" onTab={() => undefined}>
+          <p>two</p>
+        </ShopItemActivity>
+      </>
+    )
+    const panels = screen.getAllByRole('tabpanel')
+    expect(new Set(panels.map((p) => p.id)).size).toBe(2)
+    for (const panel of panels) {
+      const tab = document.getElementById(panel.getAttribute('aria-labelledby')!)!
+      expect(tab.getAttribute('aria-controls')).toBe(panel.id)
+      expect(panel.closest('section')!.contains(tab)).toBe(true)
+    }
+    expect(screen.getAllByTestId('item-activity')[0]).toHaveAttribute('id', 'first')
   })
 })

@@ -5,8 +5,7 @@ import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
 import "@dcl/one-ui/foundations/typography/inter.css";
 import { createRoot } from "react-dom/client";
-import { Button, ShopCard } from "@dcl/one-ui";
-import { ShopSuggestedReason } from "@dcl/one-ui/apps/shop/ShopSuggestedReason";
+import { Button, ShopCard, ShopSuggestedReason } from "@dcl/one-ui";
 import "./rail.css";
 
 const card = (n: number) => (

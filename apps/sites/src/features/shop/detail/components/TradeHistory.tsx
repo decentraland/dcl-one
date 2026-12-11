@@ -6,8 +6,7 @@
 import { useState } from "react";
 
 import { t } from "@shop/discovery/intl";
-import { useShopQuery } from "@dcl/one-ui";
-import { ShopLatestSales } from "@dcl/one-ui/apps/shop/ShopItemActivity";
+import { ShopLatestSales, useShopQuery } from "@dcl/one-ui";
 import { useProfiles } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { dateText, epochMs, relativeText } from "../../land/format";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -73,4 +72,3 @@ export function LatestSales({ contractAddress, tokenId, itemId }: { contractAddr
   );
 }
 
-/** Who holds each token of an item, by issue number. `total` counts tokens, not distinct holders. */
