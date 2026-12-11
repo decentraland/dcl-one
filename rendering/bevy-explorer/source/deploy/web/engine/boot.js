@@ -97,8 +97,9 @@ publish()
 
 // ---- crash watchdog + panic capture (ported from the old page, UI-less) -------------------------
 // Uncaught errors are only recorded as context; the real "is it dead" signal is the heartbeat the
-// Rust loop drives every frame. On a confirmed stall the watchdog calls the HOST's callback
-// (window.__onEngineCrash) — React shows the error modal; there is no overlay here.
+// Rust loop drives every frame, or a recorded panic from any engine thread. On a confirmed crash
+// the watchdog calls the HOST's callback (window.__onEngineCrash) — React shows the error modal;
+// there is no overlay here.
 ;(function () {
   let shown = false
   // Set when the crash came from the FLOOD detector: there the heartbeat never stopped, so
@@ -301,6 +302,13 @@ publish()
       // as a hang: until then it may still recover, and the run with it.
       missedTicks = advanced ? 0 : missedTicks + 1
       if (missedTicks >= HANG_TICKS && !window.__engineExited) endRun('watchdog')
+      return
+    }
+    // A panic on a worker the engine does not wait on (the async-compute pool) leaves the heartbeat
+    // going: the web build aborts on panic, so that worker is gone and its work never lands. Bevy's
+    // workers are the only ones whose console reaches this page. Latched: the frames never stopped.
+    if (lastError?.source === 'panic') {
+      crash(lastError.err, 'panic', true, null)
       return
     }
     if (advanced) { missedTicks = 0; return }
