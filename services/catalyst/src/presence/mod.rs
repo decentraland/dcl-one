@@ -5,8 +5,9 @@
 //! (`comms::population`); it counts nothing itself and reads no LiveKit
 //! roster. Realm and position are what the Pulse client states, so a World's
 //! counts are as trustworthy as Pulse's placement admission, and self-reported
-//! where admission is not configured. Distinct from live presence (comms' voice presence, the worlds
-//! presence map), which follows the transport and is never persisted.
+//! where admission is not configured. Distinct from live presence (comms' voice
+//! presence, the worlds presence map), which follows the transport and is never
+//! persisted.
 //!
 //! Where each route reads: every route is
 //! **local**, `presence.*`, filled by the `presence-collector` job
@@ -15,8 +16,9 @@
 //! the busiest scenes. A World's `count` and `live_users` are one number: its
 //! members in the view. A pass that finds the view unavailable records
 //! nothing (never a row of zeros), skips the rollup and the retention sweep
-//! too, counts itself in `presence_passes_skipped_total` and leaves the next sample on schedule. A
-//! pass is one transaction ([`collector::store_snapshot`]) and is local authority, so the job runs
+//! too, counts itself in `presence_passes_skipped_total` and leaves the next
+//! sample on schedule. A pass is one transaction ([`collector::store_snapshot`])
+//! and is local authority, so the job runs
 //! only with `DATA_WRITES_ENABLED=true` (`crate::shared::writes::DataWrites`,
 //! the social switch's twin) unless `PRESENCE_COLLECTOR_ENABLED` decides it
 //! ([`Settings::switch`] names the deciding key); the old service had no HTTP write, so nothing

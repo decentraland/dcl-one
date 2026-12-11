@@ -51,6 +51,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
     dcl_metrics::Registry::new(&[
         jobs::FAMILIES,
         crate::abgen::FAMILIES,
+        crate::presence::collector::FAMILIES,
         crate::shared::fleet_limit::FAMILIES,
         crate::storage::FAMILIES,
         crate::worlds::core::metrics::FAMILIES,
@@ -204,6 +205,26 @@ mod tests {
             expected.push("+Inf".to_string());
             assert_eq!(le, expected, "{name}");
         }
+    }
+
+    /// The skipped-pass counter of the presence collector is declared on the serve registry.
+    #[test]
+    fn serve_declares_the_presence_skipped_pass_counter() {
+        let recorder = super::registry()
+            .unwrap()
+            .build_recorder(dcl_metrics::PrometheusBuilder::new())
+            .unwrap();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        crate::presence::collector::SKIPPED_PASSES
+            .handle(["view_unavailable"])
+            .increment(1);
+        let rendered = recorder.handle().render();
+        assert!(
+            rendered.contains(
+                "# HELP presence_passes_skipped_total Presence collector passes that recorded nothing, by reason."
+            ) && rendered.contains("presence_passes_skipped_total{reason=\"view_unavailable\"} 1"),
+            "{rendered}"
+        );
     }
 
     /// The serve registry exports every sync histogram with its declared buckets, and each sync

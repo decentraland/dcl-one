@@ -17,6 +17,17 @@ use super::{PresenceState, RETENTION_SWEEP_LIMIT};
 use crate::jobs::{Fence, JobContext};
 use crate::shared::casts::len_i32 as count;
 
+/// Passes that recorded nothing, by reason (the one reason today: the population view was
+/// unavailable).
+pub const SKIPPED_PASSES: dcl_metrics::CounterFamily<1> = dcl_metrics::CounterFamily::new(
+    "presence_passes_skipped_total",
+    "Presence collector passes that recorded nothing, by reason.",
+    Some(dcl_metrics::Unit::Count),
+    &["reason"],
+);
+/// The presence collector's metric families, declared for the serve registry.
+pub const FAMILIES: &[dcl_metrics::Descriptor] = &[SKIPPED_PASSES.descriptor];
+
 /// The error of a pass cancelled before it recorded its snapshot.
 pub const CANCELLED: &str = "the presence pass was cancelled before it recorded a snapshot";
 
@@ -422,8 +433,7 @@ async fn collect_and_maintain(
     let Some(data) = data else {
         // Nothing is known: not an error to back off from, and not a row of
         // zeros either. The next pass reads the view again.
-        dcl_metrics::counter!("presence_passes_skipped_total", "reason" => "view_unavailable")
-            .increment(1);
+        SKIPPED_PASSES.handle(["view_unavailable"]).increment(1);
         tracing::warn!("presence: the population view is unavailable; nothing recorded");
         if let Some(report) = report {
             report.progress("the population view is unavailable; nothing recorded");
