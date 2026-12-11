@@ -352,7 +352,8 @@ async fn runner<F>(
     for file_modification in file_modifications {
         match file_modification {
             FileModifications::Create(path) => {
-                if test_folder.touch_file(Path::new(path)).is_err() {
+                if let Err(err) = test_folder.touch_file(Path::new(path)) {
+                    log::error!("{err}");
                     drop(test_websocket);
                     test_server.kill().await;
                     drop(test_folder);
@@ -360,7 +361,8 @@ async fn runner<F>(
                 }
             }
             FileModifications::Update(path) => {
-                if test_folder.update_file(Path::new(path)).is_err() {
+                if let Err(err) = test_folder.update_file(Path::new(path)) {
+                    log::error!("{err}");
                     drop(test_websocket);
                     test_server.kill().await;
                     drop(test_folder);
@@ -368,7 +370,8 @@ async fn runner<F>(
                 }
             }
             FileModifications::Remove(path) => {
-                if test_folder.remove_file(Path::new(path)).is_err() {
+                if let Err(err) = test_folder.remove_file(Path::new(path)) {
+                    log::error!("{err}");
                     drop(test_websocket);
                     test_server.kill().await;
                     drop(test_folder);
