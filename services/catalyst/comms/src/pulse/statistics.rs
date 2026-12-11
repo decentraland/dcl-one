@@ -344,7 +344,14 @@ fn change_bytes(change: &Change) -> usize {
             upserts
                 .iter()
                 .map(|member| {
-                    member.wallet.len() + member.realm.as_ref().map_or(0, String::len) + 96
+                    // The size the record has on the wire (plus its separator), so the backlog
+                    // budget tracks what the readers actually receive.
+                    serde_json::to_vec(member).map_or_else(
+                        |_| {
+                            member.wallet.len() + member.realm.as_ref().map_or(0, String::len) + 192
+                        },
+                        |encoded| encoded.len() + 1,
+                    )
                 })
                 .sum::<usize>()
                 + removes.iter().map(String::len).sum::<usize>()
@@ -1165,6 +1172,60 @@ mod tests {
             1,
             "the snapshot still carries the members"
         );
+    }
+    #[test]
+    fn a_members_change_is_counted_at_its_encoded_size() {
+        let mut stats = Statistics::default();
+        let members: Vec<Member> = (0..20)
+            .map(|number| {
+                member(
+                    number,
+                    Some("realm.example"),
+                    Some((-12, 34)),
+                    1234.567_89,
+                    1_700_000_000_000,
+                )
+            })
+            .collect();
+        stats.members(1_700_000_000_000, members);
+        let Some(Update::Change { change, .. }) = stats.changes.front() else {
+            panic!("one members change");
+        };
+        let encoded = serde_json::to_vec(change).unwrap().len();
+        let counted = stats.pending_bytes;
+        assert!(
+            counted >= encoded * 9 / 10 && counted <= encoded * 11 / 10,
+            "counted {counted} bytes against {encoded} encoded"
+        );
+    }
+    #[test]
+    fn a_checkpoint_carries_the_whole_member_table() {
+        let mut stats = Statistics::default();
+        stats.members(
+            1,
+            vec![
+                member(1, Some("r"), Some((0, 0)), 1.0, 1),
+                member(2, None, None, 0.0, 1),
+            ],
+        );
+        // A steady pass records no change, yet a checkpoint must still list everyone.
+        stats.members(
+            2,
+            vec![
+                member(1, Some("r"), Some((0, 0)), 2.0, 2),
+                member(2, None, None, 0.0, 2),
+            ],
+        );
+        // The checkpoint follows the changes that were queued before it.
+        let state = loop {
+            match stats.next_update(true).expect("a checkpoint arrives") {
+                Update::Snapshot { state, .. } => break state,
+                Update::Change { .. } => {}
+            }
+        };
+        assert_eq!(state.members.len(), 2);
+        assert_eq!(state.members[0].position, [2.0, 0.0, 0.0]);
+        assert_eq!(state.taken_at_ms, 2);
     }
     #[test]
     fn members_metrics_report_the_count_and_the_forced_recovery() {
