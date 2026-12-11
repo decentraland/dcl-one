@@ -342,7 +342,7 @@ pub fn member_peers(population: &Population) -> Vec<Peer> {
 }
 fn peer_of(member: &Member) -> Peer {
     Peer {
-        address: member.wallet.clone(),
+        address: member.wallet.to_string(),
         position: member.position,
         time: member.updated_ms,
     }

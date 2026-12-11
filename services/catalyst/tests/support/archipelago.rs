@@ -271,8 +271,8 @@ pub async fn heartbeat(
 pub async fn member(state: &AppState, wallet: &str, realm: &str, position: [f32; 3]) {
     snapshot(state, |snapshot| {
         let member = catalyst::comms::protocol::bus::statistics::Member {
-            wallet: wallet.to_owned(),
-            realm: Some(realm.to_owned()),
+            wallet: wallet.into(),
+            realm: Some(realm.into()),
             position: position.map(f64::from),
             parcel: Some((
                 (f64::from(position[0]) / 16.).floor() as i32,
@@ -280,7 +280,7 @@ pub async fn member(state: &AppState, wallet: &str, realm: &str, position: [f32;
             )),
             updated_ms: chrono::Utc::now().timestamp_millis(),
         };
-        if let Some(held) = snapshot.members.iter_mut().find(|m| m.wallet == wallet) {
+        if let Some(held) = snapshot.members.iter_mut().find(|m| &*m.wallet == wallet) {
             *held = member;
         } else {
             snapshot.members.push(member);
@@ -303,7 +303,7 @@ pub fn peer(
 /// The member's session ended: Pulse drops it from the next snapshot.
 pub async fn member_leaves(state: &AppState, wallet: &str) {
     snapshot(state, |snapshot| {
-        snapshot.members.retain(|member| member.wallet != wallet)
+        snapshot.members.retain(|member| &*member.wallet != wallet)
     })
     .await;
 }

@@ -108,7 +108,7 @@ fn publish(bus: &InProcessBus, s: Snapshot) {
 )]
 fn native(i: usize, realm: &str, position: [f64; 3]) -> Member {
     Member {
-        wallet: format!("0x{i:040x}"),
+        wallet: format!("0x{i:040x}").into(),
         realm: Some(realm.into()),
         position,
         parcel: Some((

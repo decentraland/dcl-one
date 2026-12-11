@@ -922,7 +922,7 @@ mod tests {
         // `/core-status` counts the members Pulse published, not the discovery beacon.
         let members = (0..7)
             .map(|i| crate::protocol::bus::statistics::Member {
-                wallet: format!("0x{i:040x}"),
+                wallet: format!("0x{i:040x}").into(),
                 realm: Some("main".into()),
                 position: [0.; 3],
                 parcel: Some((0, 0)),

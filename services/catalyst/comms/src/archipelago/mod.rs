@@ -383,7 +383,7 @@ mod tests {
         let snapshot = Snapshot {
             members: (0..2)
                 .map(|i| Member {
-                    wallet: format!("0x{i:040x}"),
+                    wallet: format!("0x{i:040x}").into(),
                     realm: Some("main".into()),
                     position: [f64::from(coordinate + i) * 16., 0., 0.],
                     parcel: Some((coordinate + i, 0)),
