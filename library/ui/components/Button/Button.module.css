@@ -891,6 +891,10 @@
   pointer-events: none;
 }
 
+:where(.hudControl)[data-size='xs'] {
+  width: 20px;
+  height: 20px;
+}
 :where(.hudControl)[data-size='sm'] {
   width: 26px;
   height: 26px;
@@ -911,6 +915,10 @@
 
 :where(.hudControl)[data-shape='square'] {
   border-radius: var(--dcl-radius-sm);
+}
+/* the smallest square (a clear or remove mark inside a row) takes the smallest corner */
+:where(.hudControl)[data-shape='square'][data-size='xs'] {
+  border-radius: var(--dcl-radius-xs);
 }
 :where(.hudControl)[data-shape='circle'] {
   border-radius: var(--dcl-radius-full);

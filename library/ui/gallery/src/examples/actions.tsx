@@ -409,7 +409,7 @@ export const actionEntries: GalleryEntry[] = [
               </Button>
             </div>
             <div className={layout.strip}>
-              {(['sm', 'md', 'lg'] as const).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as const).map((size) => (
                 <Button
                   key={size}
                   appearance="hud"

@@ -648,14 +648,7 @@
 .aboutNone {
   color: var(--ink-7);
 }
-/* The edit form's grid of inputs (ProfileEditForm composes this class). */
-.fields {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px 24px;
-  margin-top: 24px;
-}
-/* The read-only grid is its own class: its fixed columns would squeeze the edit form's inputs, which need flexible ones. */
+/* Four fixed columns, which the editor's grid of inputs keeps. */
 .infoGrid {
   display: grid;
   grid-template-columns: repeat(4, 240px);
@@ -700,7 +693,7 @@
   padding: 0 10px 0 8px;
   border-radius: var(--r-md);
   background: var(--passport-link-bg);
-  color: var(--white);
+  color: var(--passport-link);
   font-size: var(--type-18);
   font-weight: var(--fw-semibold);
   text-decoration: none;
@@ -710,7 +703,7 @@
 }
 .linkIcon {
   flex: none;
-  color: var(--passport-link-icon);
+  color: var(--passport-link);
 }
 
 /* An empty tab's mark, passed to the shared empty state: an outlined 70px tile around its glyph. */
