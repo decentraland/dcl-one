@@ -405,13 +405,17 @@ def control_paint(css, name):
             stack.append(tuple((s.replace('&', parent) if '&' in s else f'{parent} {s}').strip()
                                for s in selectors for parent in parents))
             continue
-        prop, colon, value = text.partition(':')
+        prop, colon, _ = text.partition(':')
+        prop = prop.strip()
         if colon:
             for selector in stack[-1]:
+                # Normalized so that rewrapping a selector, or reformatting or retokening the value of paint
+                # that is already there, is not reported as new paint.
+                selector = re.sub(r'\s*([(),\[\]])\s*', r'\1', ' '.join(selector.split())).replace(',', ', ')
                 match = CONTROL_SELECTOR.fullmatch(selector)
-                if match and match['name'] == name and (PAINT.fullmatch(prop.strip()) or
-                                                        (match['pseudo'] and prop.strip() == 'content')):
-                    found.add((selector, prop.strip(), value.strip()))
+                if match and match['name'] == name and (PAINT.fullmatch(prop) or
+                                                        (match['pseudo'] and prop == 'content')):
+                    found.add((selector, prop))
         if token == '}' and len(stack) > 1:
             stack.pop()
     return found
@@ -442,7 +446,7 @@ def control_override_issues(changed, untracked, current, previous, staged):
             except (OSError, subprocess.CalledProcessError):
                 continue
             before = control_paint(previous(module), name) if (module, name) in old else set()
-            for selector, prop, _ in sorted(control_paint(css, name) - before):
+            for selector, prop in sorted(control_paint(css, name) - before):
                 issues.append(f'{module}: {selector} sets {prop} on a shared control in {script}; '
                               'use its appearance or state variant')
     return issues

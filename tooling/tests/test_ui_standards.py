@@ -395,6 +395,25 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         source.write_text(consumer)
         self.assertEqual(ui_standards.check('HEAD'), issues)
 
+    def test_shared_control_paint_ignores_reformatted_and_retokened_existing_declarations(self):
+        source = self.path / 'Home.tsx'
+        css = self.path / 'Home.module.css'
+        source.write_text("import { Button } from '@dcl/one-ui'\n"
+                          "import local from './Home.module.css'\n"
+                          "const home = <Button className={local.cta} />\n")
+        css.write_text('.cta { width: 240px; color: #fff }\n'
+                       '.cta:hover:not([data-disabled], [data-loading]) { box-shadow: 0 0 0 1px red }\n')
+        self.git('add', '.')
+        self.commit('existing paint')
+        css.write_text('.cta {\n  width: 320px;\n  margin: 0 auto;\n  color: var(--dcl-text-primary);\n}\n'
+                       '.cta:hover:not(\n  [data-disabled],\n  [data-loading]\n) {\n'
+                       '  box-shadow:\n    0 0 0 1px\n    red;\n}\n')
+        self.assertEqual(ui_standards.check('HEAD'), [])
+        css.write_text(css.read_text() + '.cta:hover:not([data-disabled], [data-loading]) { background: red }\n')
+        issues = ui_standards.check('HEAD')
+        self.assertEqual(len(issues), 1)
+        self.assertIn('.cta:hover:not([data-disabled], [data-loading]) sets background', issues[0])
+
     def test_library_app_relative_control_import_and_component_owned_variants(self):
         css = '.action:hover { background-color: pink }'
         shared = self.root / 'library/ui/components/JumpInCTA'
