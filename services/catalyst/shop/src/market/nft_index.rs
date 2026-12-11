@@ -1382,7 +1382,9 @@ impl ChainIndex for NftIndex {
         .bind(self.net.db_name())
         .fetch_all(pool)
         .await?;
-        // A pass the lanes pause never closes: the hold's limit is kept here too.
+        // A pass the lanes pause never closes: the hold's limit is kept here
+        // too, before the loop, so a lane that keeps failing cannot outlast it.
+        // A pass that completes the backfill republishes at its close.
         if !owed.is_empty()
             && chain_walk::standing_publication(pool, INDEXER_NFT, self.net).await? == Some(false)
         {
