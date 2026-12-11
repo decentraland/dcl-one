@@ -7,7 +7,7 @@ field of view widens while running.
 
 Both clients record with their movement trace recorders, which exist only in measurement builds:
 `/movement_trace` in the Bevy measurement build of this branch, and the locomotion recorder of
-unity-explorer's measurement draft (based on decentraland/unity-explorer#10652). The format both
+unity-explorer's measurement draft decentraland/unity-explorer#10772 (https://github.com/decentraland/unity-explorer/pull/10772, branch `feat/camera-measurement`, based on decentraland/unity-explorer#10652). The format both
 write is [trace-format.md](trace-format.md).
 
 | Path | What it is |
@@ -36,7 +36,7 @@ rates in both clients: 60 first, then 30 and 144 (`--fps 30,60,144`).
 
 ## 1. unity-explorer
 
-Get the Windows build of the measurement draft: its pull request builds on GitHub Actions with
+Get the Windows build of decentraland/unity-explorer#10772: the pull request builds on GitHub Actions with
 the `force-build` label, and the build's artifact is `Decentraland_windows64`
 (`gh run download <run id> -R decentraland/unity-explorer -n Decentraland_windows64`). Start it with
 the debug tools and the MCP server, in a window:
