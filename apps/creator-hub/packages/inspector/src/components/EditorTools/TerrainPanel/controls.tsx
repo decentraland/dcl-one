@@ -12,6 +12,7 @@ import {
 import type { TerrainAction, TerrainState } from '../../../lib/tools/terrain/session';
 
 import styles from './TerrainPanel.module.css';
+import { Hint } from './Hint';
 
 export type Props = ToolPanelProps<TerrainState, TerrainAction>;
 
@@ -74,18 +75,19 @@ export function Segmented<T extends string>(props: {
       aria-label={props.label}
     >
       {props.options.map(option => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={props.value === option.value}
-          title={option.hint}
-          disabled={props.disabled}
-          className={styles.brush}
-          onClick={() => props.onChange(option.value)}
-        >
-          {option.label}
-        </button>
+        <Hint label={option.hint}>
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={props.value === option.value}
+            disabled={props.disabled}
+            className={styles.brush}
+            onClick={() => props.onChange(option.value)}
+          >
+            {option.label}
+          </button>
+        </Hint>
       ))}
     </div>
   );
@@ -139,12 +141,9 @@ export const BrushBlock: React.FC<
       />
     )}
     <div className={styles.rowBetween}>
-      <span
-        className={styles.label}
-        title="Keep each stroke on a straight line through where it starts. X and Z switch it from the keyboard."
-      >
-        Stroke line
-      </span>
+      <Hint label="Keep each stroke on a straight line through where it starts. X and Z switch it from the keyboard.">
+        <span className={styles.label}>Stroke line</span>
+      </Hint>
       <Segmented
         label="Stroke line"
         value={state.brush.axis}
@@ -178,49 +177,51 @@ export const TriangleMeter: React.FC<{ state: TerrainState }> = ({ state }) => {
   const overMaterials = state.materials > state.materialBudget;
   const nearLimit = state.maxHeight > 0 && state.highest >= state.maxHeight * 0.9;
   return (
-    <div
-      className={styles.meter}
-      data-level={level}
-      title={title}
-    >
+    <Hint label={title}>
       <div
-        className={styles.meterBar}
-        role="meter"
-        aria-label="Triangles"
-        aria-valuemin={0}
-        aria-valuemax={state.triangleBudget}
-        aria-valuenow={total}
-        aria-valuetext={title}
+        className={styles.meter}
+        data-level={level}
       >
-        <span
-          className={styles.meterGround}
-          style={{ width: width(state.triangles) }}
-        />
-        <span
-          className={styles.meterScatter}
-          style={{ width: width(scattered) }}
-        />
-      </div>
-      <span className={styles.meterText}>
-        {total.toLocaleString()} / {state.triangleBudget.toLocaleString()} triangles
-      </span>
-      <span
-        className={styles.meterText}
-        data-over={overTextures || overMaterials || undefined}
-        title="Textures and materials the terrain's models use, of what the scene may hold"
-      >
-        {state.textures} / {state.textureBudget} textures · {state.materials} /{' '}
-        {state.materialBudget} materials
-      </span>
-      {nearLimit && (
-        <span
-          className={styles.meterText}
-          data-over
+        <div
+          className={styles.meterBar}
+          role="meter"
+          aria-label="Triangles"
+          aria-valuemin={0}
+          aria-valuemax={state.triangleBudget}
+          aria-valuenow={total}
+          aria-valuetext={title}
         >
-          The highest ground ({state.highest.toFixed(1)} m) is near the {state.maxHeight.toFixed(1)}{' '}
-          m limit.
+          <span
+            className={styles.meterGround}
+            style={{ width: width(state.triangles) }}
+          />
+          <span
+            className={styles.meterScatter}
+            style={{ width: width(scattered) }}
+          />
+        </div>
+        <span className={styles.meterText}>
+          {total.toLocaleString()} / {state.triangleBudget.toLocaleString()} triangles
         </span>
-      )}
-    </div>
+        <Hint label="Textures and materials the terrain's models use, of what the scene may hold">
+          <span
+            className={styles.meterText}
+            data-over={overTextures || overMaterials || undefined}
+          >
+            {state.textures} / {state.textureBudget} textures · {state.materials} /{' '}
+            {state.materialBudget} materials
+          </span>
+        </Hint>
+        {nearLimit && (
+          <span
+            className={styles.meterText}
+            data-over
+          >
+            The highest ground ({state.highest.toFixed(1)} m) is near the{' '}
+            {state.maxHeight.toFixed(1)} m limit.
+          </span>
+        )}
+      </div>
+    </Hint>
   );
 };

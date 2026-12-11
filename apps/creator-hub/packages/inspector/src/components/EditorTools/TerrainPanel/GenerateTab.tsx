@@ -9,6 +9,7 @@ import { Segmented, numberOf } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
+import { Hint } from './Hint';
 
 /** How long the form rests before the viewport previews it again. */
 const PREVIEW_DELAY_MS = 150;
@@ -44,15 +45,16 @@ const ApplyBar: React.FC<{
     >
       Apply
     </Button>
-    <Button
-      variant="secondary"
-      size="sm"
-      disabled={busy}
-      title="Back to the other ways to make ground; the ground stays as it was"
-      onClick={onCancel}
-    >
-      Cancel
-    </Button>
+    <Hint label="Back to the other ways to make ground; the ground stays as it was">
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={busy}
+        onClick={onCancel}
+      >
+        Cancel
+      </Button>
+    </Hint>
   </div>
 );
 
@@ -357,15 +359,16 @@ export const GenerateMore: React.FC<Props & { busy: boolean }> = props => {
           >
             Raise base level…
           </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={props.busy}
-            title="Saves the heights as a 16-bit greyscale PNG that imports back exactly"
-            onClick={() => void perform({ type: 'exportHeightmap' })}
-          >
-            Export 16-bit PNG
-          </Button>
+          <Hint label="Saves the heights as a 16-bit greyscale PNG that imports back exactly">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={props.busy}
+              onClick={() => void perform({ type: 'exportHeightmap' })}
+            >
+              Export 16-bit PNG
+            </Button>
+          </Hint>
         </div>
       )}
       {form === 'hills' && (

@@ -11,6 +11,7 @@ import type { Props } from './controls';
 import type { TerrainAction } from '../../../lib/tools/terrain/session';
 
 import styles from './TerrainPanel.module.css';
+import { Hint } from './Hint';
 
 /** Where a model's copies may stand around water, as the scatter tab offers it. */
 const WATER_PLACES: { value: ScatterWater; label: string; hint: string }[] = [
@@ -78,27 +79,28 @@ export const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, 
           <span className={styles.label}>From the asset packs: Nature</span>
           <div className={styles.catalog}>
             {state.catalogModels.map(model => (
-              <button
-                key={model.id}
-                type="button"
-                className={styles.catalogItem}
-                disabled={busy}
-                title={model.name}
-                onClick={() => {
-                  setOpen(false);
-                  void perform({ type: 'addScatterModel', source: { catalogId: model.id } });
-                }}
-              >
-                {model.thumbnail ? (
-                  <img
-                    src={model.thumbnail}
-                    alt=""
-                  />
-                ) : (
-                  <span className={styles.swatch} />
-                )}
-                <span className={styles.layerName}>{model.name}</span>
-              </button>
+              <Hint label={model.name}>
+                <button
+                  key={model.id}
+                  type="button"
+                  className={styles.catalogItem}
+                  disabled={busy}
+                  onClick={() => {
+                    setOpen(false);
+                    void perform({ type: 'addScatterModel', source: { catalogId: model.id } });
+                  }}
+                >
+                  {model.thumbnail ? (
+                    <img
+                      src={model.thumbnail}
+                      alt=""
+                    />
+                  ) : (
+                    <span className={styles.swatch} />
+                  )}
+                  <span className={styles.layerName}>{model.name}</span>
+                </button>
+              </Hint>
             ))}
           </div>
         </>
@@ -201,15 +203,16 @@ const ModelSettings: React.FC<Props & { busy: boolean; index: number }> = ({
         <p className={styles.hint}>
           {WATER_PLACES.find(place => place.value === model.water)?.hint}
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          title="Removes every copy of this model"
-          onClick={() => void perform({ type: 'removeScatterModel', index })}
-        >
-          <TbTrash /> Remove model
-        </Button>
+        <Hint label="Removes every copy of this model">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => void perform({ type: 'removeScatterModel', index })}
+          >
+            <TbTrash /> Remove model
+          </Button>
+        </Hint>
       </div>
     </Accordion>
   );
@@ -236,15 +239,16 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
             disabled={busy}
             onCommit={height => void perform({ type: 'setGrass', patch: { height } })}
           />
-          <CheckboxField
-            label="Avoid water"
-            checked={grass.avoidWater}
-            disabled={busy}
-            title="Grows no grass under water"
-            onChange={e =>
-              void perform({ type: 'setGrass', patch: { avoidWater: e.target.checked } })
-            }
-          />
+          <Hint label="Grows no grass under water">
+            <CheckboxField
+              label="Avoid water"
+              checked={grass.avoidWater}
+              disabled={busy}
+              onChange={e =>
+                void perform({ type: 'setGrass', patch: { avoidWater: e.target.checked } })
+              }
+            />
+          </Hint>
           <ColorPicker
             label="Colour"
             value={hexOfLinear(grass.color)}
@@ -271,13 +275,14 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
                   key={layer.id}
                   className={styles.layerEditor}
                 >
-                  <CheckboxField
-                    label={`Own colour on ${layer.name}`}
-                    checked={!!own}
-                    disabled={busy}
-                    title="Grass on this layer keeps its own colour; the Colour above no longer changes it"
-                    onChange={e => setOwn(e.target.checked ? grass.color : null)}
-                  />
+                  <Hint label="Grass on this layer keeps its own colour; the Colour above no longer changes it">
+                    <CheckboxField
+                      label={`Own colour on ${layer.name}`}
+                      checked={!!own}
+                      disabled={busy}
+                      onChange={e => setOwn(e.target.checked ? grass.color : null)}
+                    />
+                  </Hint>
                   {own && (
                     <ColorPicker
                       label={`Grass on ${layer.name}`}

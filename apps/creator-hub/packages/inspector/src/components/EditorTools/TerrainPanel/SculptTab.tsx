@@ -12,6 +12,7 @@ import { BrushBlock, CommitRange, Segmented, numberOf } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
+import { Hint } from './Hint';
 
 /** The hole brush's floor and the walls around holes. */
 const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
@@ -205,12 +206,9 @@ export const SculptMore: React.FC<Props & { busy: boolean }> = ({ state, perform
         />
       </section>
       <section className={styles.section}>
-        <span
-          className={styles.label}
-          title="Sets the ground of the whole scene to one height, wiping out hills and hollows"
-        >
-          Level the whole scene
-        </span>
+        <Hint label="Sets the ground of the whole scene to one height, wiping out hills and hollows">
+          <span className={styles.label}>Level the whole scene</span>
+        </Hint>
         <div className={styles.row}>
           <RangeField
             label="Height (m)"

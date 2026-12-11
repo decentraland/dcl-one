@@ -11,6 +11,7 @@ import { CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
+import { Hint } from './Hint';
 
 type Rgba = [number, number, number, number];
 
@@ -114,16 +115,17 @@ export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform,
       >
         <div className={styles.rowBetween}>
           <span className={styles.itemTitle}>{body.id}</span>
-          <button
-            type="button"
-            className={styles.iconButton}
-            disabled={busy}
-            aria-label={`Remove ${body.id}`}
-            title="Remove this water"
-            onClick={() => void perform({ type: 'removeWater', id: body.id })}
-          >
-            <TbTrash />
-          </button>
+          <Hint label="Remove this water">
+            <button
+              type="button"
+              className={styles.iconButton}
+              disabled={busy}
+              aria-label={`Remove ${body.id}`}
+              onClick={() => void perform({ type: 'removeWater', id: body.id })}
+            >
+              <TbTrash />
+            </button>
+          </Hint>
         </div>
         <CommitRange
           label="Level (m)"

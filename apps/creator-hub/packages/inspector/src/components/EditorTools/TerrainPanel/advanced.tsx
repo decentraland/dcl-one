@@ -10,6 +10,7 @@ import { CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
+import { Hint } from './Hint';
 
 type Busy = Props & { busy: boolean };
 
@@ -46,27 +47,26 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
           Keep the brush off some ground: only on slopes in a range
           {tab === 'scatter' ? ', only on some layers' : ''}, and never on the locked area.
         </p>
-        <div
-          className={styles.pair}
-          title="The brush only works where the ground is this steep: 0° is flat, 90° a wall"
-        >
-          <CommitRange
-            label="Slopes from (°)"
-            min={0}
-            max={90}
-            step={1}
-            value={mask.slopeMin}
-            onCommit={slopeMin => set({ slopeMin: Math.min(slopeMin, mask.slopeMax) })}
-          />
-          <CommitRange
-            label="To (°)"
-            min={0}
-            max={90}
-            step={1}
-            value={mask.slopeMax}
-            onCommit={slopeMax => set({ slopeMax: Math.max(slopeMax, mask.slopeMin) })}
-          />
-        </div>
+        <Hint label="The brush only works where the ground is this steep: 0° is flat, 90° a wall">
+          <div className={styles.pair}>
+            <CommitRange
+              label="Slopes from (°)"
+              min={0}
+              max={90}
+              step={1}
+              value={mask.slopeMin}
+              onCommit={slopeMin => set({ slopeMin: Math.min(slopeMin, mask.slopeMax) })}
+            />
+            <CommitRange
+              label="To (°)"
+              min={0}
+              max={90}
+              step={1}
+              value={mask.slopeMax}
+              onCommit={slopeMax => set({ slopeMax: Math.max(slopeMax, mask.slopeMin) })}
+            />
+          </div>
+        </Hint>
         {tab === 'scatter' && (
           <div
             className={styles.chips}
@@ -274,15 +274,16 @@ export const LayerSettings: React.FC<Busy & { index: number }> = ({
             disabled={busy}
             onCommit={shine => setLayer({ roughness: Math.round((1 - shine) * 100) / 100 })}
           />
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy || state.layers.length >= state.maxLayers}
-            title="Adds a layer with this texture, darker and glossier"
-            onClick={() => void perform({ type: 'addWetCopy', index })}
-          >
-            Make wet copy
-          </Button>
+          <Hint label="Adds a layer with this texture, darker and glossier">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy || state.layers.length >= state.maxLayers}
+              onClick={() => void perform({ type: 'addWetCopy', index })}
+            >
+              Make wet copy
+            </Button>
+          </Hint>
         </div>
       </Accordion>
       <Accordion label="Cover">

@@ -28,6 +28,7 @@ import { SCULPT_ICONS } from './sculptIcons';
 import { SCATTER_ART, WATER_ART } from './pictures';
 
 import styles from './Overlay.module.css';
+import { Hint } from './Hint';
 
 type CardProps = Props & { busy: boolean; openMore(): void };
 
@@ -53,13 +54,9 @@ const MiniSlider: React.FC<{
   max: number;
   step: number;
   text: string;
-  title?: string;
   onChange(value: number): void;
-}> = ({ label, value, min, max, step, text, title, onChange }) => (
-  <label
-    className={styles.mini}
-    title={title}
-  >
+}> = ({ label, value, min, max, step, text, onChange }) => (
+  <label className={styles.mini}>
     <span className={styles.miniLabel}>{label}</span>
     <input
       type="range"
@@ -81,27 +78,29 @@ export const BrushSliders: React.FC<Props & { strength?: boolean; sizeLabel?: st
   sizeLabel = 'Size',
 }) => (
   <div className={styles.sliders}>
-    <MiniSlider
-      label={sizeLabel}
-      min={MIN_BRUSH_RADIUS}
-      max={MAX_BRUSH_RADIUS}
-      step={0.5}
-      value={state.brush.radius}
-      text={`${state.brush.radius.toFixed(1)} m`}
-      title="[ and ] over the viewport"
-      onChange={radius => void perform({ type: 'setBrush', brush: { radius } })}
-    />
-    {strength && (
+    <Hint label="[ and ] over the viewport">
       <MiniSlider
-        label="Strength"
-        min={MIN_BRUSH_STRENGTH}
-        max={1}
-        step={0.05}
-        value={state.brush.strength}
-        text={`${Math.round(state.brush.strength * 100)}%`}
-        title="Shift+[ and Shift+] over the viewport"
-        onChange={value => void perform({ type: 'setBrush', brush: { strength: value } })}
+        label={sizeLabel}
+        min={MIN_BRUSH_RADIUS}
+        max={MAX_BRUSH_RADIUS}
+        step={0.5}
+        value={state.brush.radius}
+        text={`${state.brush.radius.toFixed(1)} m`}
+        onChange={radius => void perform({ type: 'setBrush', brush: { radius } })}
       />
+    </Hint>
+    {strength && (
+      <Hint label="Shift+[ and Shift+] over the viewport">
+        <MiniSlider
+          label="Strength"
+          min={MIN_BRUSH_STRENGTH}
+          max={1}
+          step={0.05}
+          value={state.brush.strength}
+          text={`${Math.round(state.brush.strength * 100)}%`}
+          onChange={value => void perform({ type: 'setBrush', brush: { strength: value } })}
+        />
+      </Hint>
     )}
   </div>
 );
@@ -276,20 +275,21 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore 
           </button>
         ))}
         {state.layers.length < state.maxLayers && (
-          <button
-            type="button"
-            className={styles.swatch}
-            disabled={busy}
-            aria-label="Add a layer"
-            title="Add a layer"
-            aria-expanded={adding}
-            onClick={() => setAdding(!adding)}
-          >
-            <span className={`${styles.swatchArt} ${styles.swatchAdd}`}>
-              <TbPlus size={20} />
-            </span>
-            <span className={styles.swatchName}>Add</span>
-          </button>
+          <Hint label="Add a layer">
+            <button
+              type="button"
+              className={styles.swatch}
+              disabled={busy}
+              aria-label="Add a layer"
+              aria-expanded={adding}
+              onClick={() => setAdding(!adding)}
+            >
+              <span className={`${styles.swatchArt} ${styles.swatchAdd}`}>
+                <TbPlus size={20} />
+              </span>
+              <span className={styles.swatchName}>Add</span>
+            </button>
+          </Hint>
         )}
       </div>
       {adding && state.layers.length < state.maxLayers && (
@@ -303,25 +303,27 @@ export const PaintCard: React.FC<CardProps> = ({ state, perform, busy, openMore 
         </div>
       )}
       <div className={styles.actions}>
-        <button
-          type="button"
-          className={styles.action}
-          aria-pressed={tint}
-          title="Colour the ground; Shift removes the tint"
-          onClick={() =>
-            void perform({ type: 'setBrush', brush: { paintMode: tint ? 'texture' : 'tint' } })
-          }
-        >
-          <TbPalette /> Tint
-        </button>
-        <button
-          type="button"
-          className={styles.action}
-          title="Paint a layer from a greyscale image, and the layer's own settings"
-          onClick={openMore}
-        >
-          <TbPhoto /> From image
-        </button>
+        <Hint label="Colour the ground; Shift removes the tint">
+          <button
+            type="button"
+            className={styles.action}
+            aria-pressed={tint}
+            onClick={() =>
+              void perform({ type: 'setBrush', brush: { paintMode: tint ? 'texture' : 'tint' } })
+            }
+          >
+            <TbPalette /> Tint
+          </button>
+        </Hint>
+        <Hint label="Paint a layer from a greyscale image, and the layer's own settings">
+          <button
+            type="button"
+            className={styles.action}
+            onClick={openMore}
+          >
+            <TbPhoto /> From image
+          </button>
+        </Hint>
       </div>
       {tint && (
         <TintField
@@ -395,31 +397,32 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
           {state.layers.map(layer => {
             const on = state.grass.layers.includes(layer.id);
             return (
-              <button
-                key={layer.id}
-                type="button"
-                aria-pressed={on}
-                aria-label={layer.name}
-                className={styles.swatch}
-                disabled={busy}
-                title={on ? `Grass grows on ${layer.name}` : `No grass on ${layer.name}`}
-                onClick={() =>
-                  void perform({
-                    type: 'setGrass',
-                    patch: {
-                      layers: on
-                        ? state.grass.layers.filter(id => id !== layer.id)
-                        : [...state.grass.layers, layer.id],
-                    },
-                  })
-                }
-              >
-                <span
-                  className={styles.swatchArt}
-                  style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
-                />
-                <span className={styles.swatchName}>{layer.name}</span>
-              </button>
+              <Hint label={on ? `Grass grows on ${layer.name}` : `No grass on ${layer.name}`}>
+                <button
+                  key={layer.id}
+                  type="button"
+                  aria-pressed={on}
+                  aria-label={layer.name}
+                  className={styles.swatch}
+                  disabled={busy}
+                  onClick={() =>
+                    void perform({
+                      type: 'setGrass',
+                      patch: {
+                        layers: on
+                          ? state.grass.layers.filter(id => id !== layer.id)
+                          : [...state.grass.layers, layer.id],
+                      },
+                    })
+                  }
+                >
+                  <span
+                    className={styles.swatchArt}
+                    style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
+                  />
+                  <span className={styles.swatchName}>{layer.name}</span>
+                </button>
+              </Hint>
             );
           })}
         </div>
@@ -475,18 +478,19 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
                 </button>
               );
             })}
-            <button
-              type="button"
-              className={styles.model}
-              disabled={busy}
-              aria-label="Add a model"
-              title="Add a model from the scene or the asset packs"
-              aria-expanded={adding}
-              onClick={() => setAdding(!adding)}
-            >
-              <TbPlus size={26} />
-              <span className={styles.swatchName}>Add</span>
-            </button>
+            <Hint label="Add a model from the scene or the asset packs">
+              <button
+                type="button"
+                className={styles.model}
+                disabled={busy}
+                aria-label="Add a model"
+                aria-expanded={adding}
+                onClick={() => setAdding(!adding)}
+              >
+                <TbPlus size={26} />
+                <span className={styles.swatchName}>Add</span>
+              </button>
+            </Hint>
           </div>
           {(adding || state.scatter.length === 0) && (
             <div className={styles.inset}>
@@ -499,17 +503,18 @@ export const ScatterCard: React.FC<CardProps> = ({ state, perform, busy }) => {
             </div>
           )}
           <div className={styles.actions}>
-            <button
-              type="button"
-              className={styles.action}
-              aria-pressed={state.brush.erase}
-              title="Remove copies instead of placing them (as Shift does)"
-              onClick={() =>
-                void perform({ type: 'setBrush', brush: { erase: !state.brush.erase } })
-              }
-            >
-              <TbEraser /> Erase
-            </button>
+            <Hint label="Remove copies instead of placing them (as Shift does)">
+              <button
+                type="button"
+                className={styles.action}
+                aria-pressed={state.brush.erase}
+                onClick={() =>
+                  void perform({ type: 'setBrush', brush: { erase: !state.brush.erase } })
+                }
+              >
+                <TbEraser /> Erase
+              </button>
+            </Hint>
           </div>
         </>
       )}
@@ -636,37 +641,39 @@ export const GenerateCard: React.FC<CardProps> = ({ state, perform, busy, openMo
         ))}
       </div>
       <div className={styles.actions}>
-        <button
-          type="button"
-          className={styles.action}
-          aria-pressed={picked === 'hills'}
-          disabled={busy}
-          title="Previews new random hills; press again for others"
-          onClick={() => {
-            setPicked('hills');
-            void perform({
-              type: 'previewGenerate',
-              recipe: {
-                kind: 'hills',
-                height: Math.min(4, top),
-                size: 24,
-                roughness: 0.45,
-                seed: newSeed(),
-                base: 0,
-              },
-            });
-          }}
-        >
-          <TbArrowsShuffle /> Roll new hills
-        </button>
-        <button
-          type="button"
-          className={styles.action}
-          title="Import or export a heightmap, shape hills by hand, raise the base level"
-          onClick={openMore}
-        >
-          <TbPhoto /> Import map
-        </button>
+        <Hint label="Previews new random hills; press again for others">
+          <button
+            type="button"
+            className={styles.action}
+            aria-pressed={picked === 'hills'}
+            disabled={busy}
+            onClick={() => {
+              setPicked('hills');
+              void perform({
+                type: 'previewGenerate',
+                recipe: {
+                  kind: 'hills',
+                  height: Math.min(4, top),
+                  size: 24,
+                  roughness: 0.45,
+                  seed: newSeed(),
+                  base: 0,
+                },
+              });
+            }}
+          >
+            <TbArrowsShuffle /> Roll new hills
+          </button>
+        </Hint>
+        <Hint label="Import or export a heightmap, shape hills by hand, raise the base level">
+          <button
+            type="button"
+            className={styles.action}
+            onClick={openMore}
+          >
+            <TbPhoto /> Import map
+          </button>
+        </Hint>
       </div>
       {state.generating && picked !== null && (
         <div className={styles.applyBar}>

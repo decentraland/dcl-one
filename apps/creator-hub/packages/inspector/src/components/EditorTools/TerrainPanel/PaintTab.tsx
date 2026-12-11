@@ -11,6 +11,7 @@ import { BrushBlock, CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
+import { Hint } from './Hint';
 
 /** Name, texture, border and removal of the layer the brush lays down. */
 const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
@@ -82,15 +83,16 @@ const LayerEditor: React.FC<Props & { busy: boolean }> = ({ state, perform, busy
         >
           Import image…
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || state.layers.length <= 1}
-          title="Ground painted with this layer shows the first layer"
-          onClick={() => void perform({ type: 'removeLayer', index })}
-        >
-          Remove layer
-        </Button>
+        <Hint label="Ground painted with this layer shows the first layer">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || state.layers.length <= 1}
+            onClick={() => void perform({ type: 'removeLayer', index })}
+          >
+            Remove layer
+          </Button>
+        </Hint>
       </div>
       <input
         ref={fileInput}
@@ -291,38 +293,42 @@ export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> =
       <span className={styles.label}>Texture for the new layer</span>
       <div className={styles.layers}>
         {BUILTIN_TEXTURES.map(texture => (
-          <button
-            key={texture.id}
-            type="button"
-            className={styles.layer}
-            disabled={busy}
-            title={`Add a ${texture.name.toLowerCase()} layer`}
-            onClick={() => add({ builtin: texture.id })}
-          >
-            <span
-              className={styles.swatch}
-              style={{ backgroundImage: `url("${texture.url}")` }}
-            />
-            <span className={styles.layerName}>{texture.name}</span>
-          </button>
+          <Hint label={`Add a ${texture.name.toLowerCase()} layer`}>
+            <button
+              key={texture.id}
+              type="button"
+              className={styles.layer}
+              disabled={busy}
+              onClick={() => add({ builtin: texture.id })}
+            >
+              <span
+                className={styles.swatch}
+                style={{ backgroundImage: `url("${texture.url}")` }}
+              />
+              <span className={styles.layerName}>{texture.name}</span>
+            </button>
+          </Hint>
         ))}
       </div>
       <span className={styles.label}>Or a cover that lies on the ground</span>
       <div className={styles.buttons}>
         {COVER_PRESETS.map(preset => (
-          <Button
-            key={preset.id}
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            title={`A ${preset.name.toLowerCase()} layer that raises the ground a little and settles where ${preset.name.toLowerCase()} would`}
-            onClick={() => {
-              onDone();
-              void perform({ type: 'addCoverLayer', preset: preset.id });
-            }}
+          <Hint
+            label={`A ${preset.name.toLowerCase()} layer that raises the ground a little and settles where ${preset.name.toLowerCase()} would`}
           >
-            {preset.name} cover
-          </Button>
+            <Button
+              key={preset.id}
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                onDone();
+                void perform({ type: 'addCoverLayer', preset: preset.id });
+              }}
+            >
+              {preset.name} cover
+            </Button>
+          </Hint>
         ))}
       </div>
       <Dropdown

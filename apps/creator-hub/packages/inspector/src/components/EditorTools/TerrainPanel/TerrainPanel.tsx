@@ -33,6 +33,7 @@ import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
 import styles from './Overlay.module.css';
+import { Hint } from './Hint';
 
 type ToolDef = {
   mode: TerrainMode;
@@ -103,28 +104,29 @@ const Gauge: React.FC<{ state: Props['state']; open: boolean; onToggle(): void }
   const { level, total, share } = budgetLevel(state);
   const pct = Math.min(100, Math.round(share * 100));
   return (
-    <button
-      type="button"
-      className={styles.gauge}
-      data-level={level}
-      aria-expanded={open}
-      aria-label={`Scene budget: ${total.toLocaleString()} of ${state.triangleBudget.toLocaleString()} triangles${
-        level === 'over' ? ', over the limit' : level === 'near' ? ', near the limit' : ''
-      }`}
-      title="Scene budget: triangles, textures and height"
-      onClick={onToggle}
-    >
-      <span
-        className={styles.gaugeRing}
-        style={{ ['--pct' as string]: `${pct}%` }}
-        aria-hidden="true"
-      />
-      <span>
-        {level === 'ok'
-          ? `${pct}%`
-          : `${total.toLocaleString()} / ${state.triangleBudget.toLocaleString()} triangles`}
-      </span>
-    </button>
+    <Hint label="Scene budget: triangles, textures and height">
+      <button
+        type="button"
+        className={styles.gauge}
+        data-level={level}
+        aria-expanded={open}
+        aria-label={`Scene budget: ${total.toLocaleString()} of ${state.triangleBudget.toLocaleString()} triangles${
+          level === 'over' ? ', over the limit' : level === 'near' ? ', near the limit' : ''
+        }`}
+        onClick={onToggle}
+      >
+        <span
+          className={styles.gaugeRing}
+          style={{ ['--pct' as string]: `${pct}%` }}
+          aria-hidden="true"
+        />
+        <span>
+          {level === 'ok'
+            ? `${pct}%`
+            : `${total.toLocaleString()} / ${state.triangleBudget.toLocaleString()} triangles`}
+        </span>
+      </button>
+    </Hint>
   );
 };
 
@@ -146,15 +148,16 @@ const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) 
       role="dialog"
       aria-label="Start a terrain"
     >
-      <button
-        type="button"
-        className={`${styles.iconButton} ${styles.galleryClose}`}
-        aria-label="Close the terrain tool"
-        title="Close (Esc)"
-        onClick={deactivateTool}
-      >
-        <TbX />
-      </button>
+      <Hint label="Close (Esc)">
+        <button
+          type="button"
+          className={`${styles.iconButton} ${styles.galleryClose}`}
+          aria-label="Close the terrain tool"
+          onClick={deactivateTool}
+        >
+          <TbX />
+        </button>
+      </Hint>
       <h2 className={styles.galleryTitle}>Pick a place to start</h2>
       <div className={styles.galleryGrid}>
         {PRESETS.map(p => (
@@ -315,52 +318,68 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           aria-orientation="vertical"
         >
           {TOOLS.map(t => (
-            <button
-              key={t.mode}
-              type="button"
-              className={styles.toolButton}
-              aria-pressed={state.mode === t.mode}
-              aria-label={t.label}
-              title={t.title}
-              disabled={!state.canSculpt}
-              onClick={() => void perform({ type: 'setMode', mode: t.mode })}
+            <Hint
+              label={t.title}
+              side="right"
             >
-              {t.icon}
-            </button>
+              <button
+                key={t.mode}
+                type="button"
+                className={styles.toolButton}
+                aria-pressed={state.mode === t.mode}
+                aria-label={t.label}
+                disabled={!state.canSculpt}
+                onClick={() => void perform({ type: 'setMode', mode: t.mode })}
+              >
+                {t.icon}
+              </button>
+            </Hint>
           ))}
           <span
             className={styles.stripRule}
             aria-hidden="true"
           />
-          <button
-            type="button"
-            className={styles.toolButton}
-            aria-label="View"
-            title="View: slope colours, contour lines, readout"
-            aria-expanded={popover === 'view'}
-            onClick={() => toggle('view')}
+          <Hint
+            label="View: slope colours, contour lines, readout"
+            side="right"
           >
-            <TbEye />
-          </button>
-          <button
-            type="button"
-            className={styles.toolButton}
-            aria-label="Terrain settings"
-            title="Terrain settings"
-            aria-expanded={popover === 'settings'}
-            onClick={() => toggle('settings')}
+            <button
+              type="button"
+              className={styles.toolButton}
+              aria-label="View"
+              aria-expanded={popover === 'view'}
+              onClick={() => toggle('view')}
+            >
+              <TbEye />
+            </button>
+          </Hint>
+          <Hint
+            label="Terrain settings"
+            side="right"
           >
-            <TbSettings />
-          </button>
-          <button
-            type="button"
-            className={styles.toolButton}
-            aria-label="Close the terrain tool"
-            title="Close (Esc)"
-            onClick={deactivateTool}
+            <button
+              type="button"
+              className={styles.toolButton}
+              aria-label="Terrain settings"
+              aria-expanded={popover === 'settings'}
+              onClick={() => toggle('settings')}
+            >
+              <TbSettings />
+            </button>
+          </Hint>
+          <Hint
+            label="Close (Esc)"
+            side="right"
           >
-            <TbX />
-          </button>
+            <button
+              type="button"
+              className={styles.toolButton}
+              aria-label="Close the terrain tool"
+              onClick={deactivateTool}
+            >
+              <TbX />
+            </button>
+          </Hint>
         </div>
       </div>
 
@@ -380,22 +399,25 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
                   Saving…
                 </span>
               )}
-              <button
-                type="button"
-                className={`${styles.iconButton} ${styles.moreButton}`}
-                aria-label={changed ? 'More settings, some changed' : 'More settings'}
-                title={changed ? 'More settings: some are changed from the start' : 'More settings'}
-                aria-expanded={popover === 'more'}
-                onClick={() => toggle('more')}
+              <Hint
+                label={changed ? 'More settings: some are changed from the start' : 'More settings'}
               >
-                <TbDots />
-                {changed && (
-                  <span
-                    className={styles.changedDot}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
+                <button
+                  type="button"
+                  className={`${styles.iconButton} ${styles.moreButton}`}
+                  aria-label={changed ? 'More settings, some changed' : 'More settings'}
+                  aria-expanded={popover === 'more'}
+                  onClick={() => toggle('more')}
+                >
+                  <TbDots />
+                  {changed && (
+                    <span
+                      className={styles.changedDot}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              </Hint>
             </header>
             <previews.Provider value={previews.show}>
               <tool.Card

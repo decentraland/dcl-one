@@ -924,3 +924,18 @@
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--panel);
 }
+
+/* A hint's wrapper lays out as if its control stood there; the tip anchors on the control. */
+.hint {
+  display: contents;
+}
+
+/* The viewport toolbar's tip (ToolButton), so the terrain hints match it. */
+.hintTip {
+  --tooltip-bg: var(--palette-neutral-onyxDark1);
+  --tooltip-text: var(--palette-neutral-softWhite);
+  --tooltip-weight: 400;
+  --tooltip-radius: 8px;
+  --tooltip-pad: 6px 10px;
+  border: 1px solid var(--white-10);
+}
