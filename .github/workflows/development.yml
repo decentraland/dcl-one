@@ -471,6 +471,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
       - name: Fetch the pinned docs integration-test diagram and the error-page art, background and Inter files the static pages embed
         run: git lfs pull --include="apps/sites/content/docs/creator/images/wearables-and-emotes/creating-wearables/19_skin_uv.webp,${ERROR_PAGE_LFS}" --exclude=''
       - uses: ./.github/actions/install-nix
@@ -504,7 +506,9 @@ jobs:
       - name: Run the /play web host unit tests
         if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/bevy-explorer/src/play test
+        env:
+          CI_FULL_TESTS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full-tests') }}
+        run: python3 tooling/vitest-select.py run --suite play -- nix develop --command pnpm --dir apps/bevy-explorer/src/play test
       - name: Run the /play web host browser tests
         if: matrix.app == 'play' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 10
@@ -513,7 +517,9 @@ jobs:
         id: sites-tests
         if: matrix.app == 'sites' && needs.changes.outputs.web-units != 'false'
         timeout-minutes: 20
-        run: nix develop --command pnpm --dir apps/sites test
+        env:
+          CI_FULL_TESTS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full-tests') }}
+        run: python3 tooling/vitest-select.py run --suite sites -- nix develop --command pnpm --dir apps/sites test
       - name: Diagnose isolated header geometry startup
         if: ${{ failure() && steps.sites-tests.outcome == 'failure' && steps.sites-tests.outputs.capture-missing-port == 'true' }}
         timeout-minutes: 4

@@ -412,6 +412,31 @@ the API and gives each unchanged file the time it had in that build
 (`tooling/cargo-mtimes.py`), so Cargo compiles only the crates that a changed
 file reaches.
 
+On a PR, the Sites and /play unit tests (`development.yml`) and the shared UI
+library's Vitest tests (`ui-library.yml`) run only the test files a change
+reaches (`tooling/vitest-select.py`): the tests that import a changed file
+(static JS/TS imports and CSS `@import`/`composes ... from`), directly or
+through the `library/ui` barrel, every test that directly or transitively reads
+files, globs, spawns a process or calls dynamic `import()` with a non-literal
+specifier, and, for `library/ui`, the production-build tests whenever its
+runtime code changes. Barrel piercing intentionally trades off module-load side
+effects in sibling leaves that a consumer does not import; use `ci:full-tests`
+when testing load-order effects across a barrel. The full suite runs instead on
+`main`, when a lockfile, config, setup file (or any module transitively imported
+by a setup/global file), Nix input, the selector or the workflow changes, when a
+file in scope is deleted or is an unscoped non-code input (JSON, assets,
+Markdown; `library/ui`'s Figma ledgers are scoped to `library/ui/figma/` tests
+and ignored by Sites and /play), when a changed path outside the scope is named
+in code by a frontend file (a backend source or fixture a test or helper reads),
+when a file in scope has an import the selector cannot resolve, or when more
+than 65% of the tests are affected.
+The step log says which applied (`vitest-select (sites): mode=…`). A PR
+labelled `ci:full-tests` runs the full suites; as with `ci:macos`, add the
+label, then push or reopen (re-running a job reuses the old event payload). A
+new Vitest project or alias goes into the selector's `SUITES` and alias table in
+the change that adds it; `tooling/tests/test_vitest_select.py` fails until both
+test globs and config aliases are mapped.
+
 Linux jobs run on `ubuntu-26.04` unless they compile the explorer natively or test what
 they compiled. Those run on `ubuntu-24.04`. The uuav runtime set is a Nix build, so its
 libraries do not come from the runner image; its macOS leg runs on `macos-26`. The headless
