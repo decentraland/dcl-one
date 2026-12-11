@@ -25,6 +25,7 @@ import tempfile
 import tomllib
 import urllib.parse
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1129,6 +1130,25 @@ def camera_publication(store, inventory):
             'DROP TABLE camera_verified;']
 
 
+def item_files_presence(store, inventory):
+    """psql lines that take the shared GC lock, then check that every file the batch's items name
+    (their contents and videos, but for those recorded missing) is in the store at its recorded
+    size. The lock is held until the batch commits its `uploaded_contents` rows, which the
+    collector counts, so a GC can no longer remove a copied file the batch is about to reference."""
+    command = shlex.join([sys.executable, str(HERE / 'blobs.py'), 'verify-presence',
+                          str(inventory), *store.verify_args()])
+    query = ("SELECT DISTINCT b.hash, b.size FROM dcl_migration.blob_inventory b"
+             " WHERE b.source = 'builder-server' AND b.object_key IN (SELECT hash FROM stage UNION"
+             " SELECT i.video FROM builder.items i WHERE i.id IN (SELECT item_id FROM stage) AND i.video IS NOT NULL)"
+             " AND NOT EXISTS (SELECT 1 FROM dcl_migration.blob_missing m"
+             " WHERE m.source = b.source AND m.object_key = b.object_key)")
+    return [f'SELECT pg_advisory_xact_lock_shared({STORE_LOCK_KEY});',
+            f"\\copy ({query}) TO {psql_path(inventory)} WITH (FORMAT csv)",
+            'CREATE TEMP TABLE item_files_present (hash text, size bigint) ON COMMIT DROP;',
+            f"\\copy item_files_present FROM PROGRAM {literal(command)} WITH (FORMAT csv)",
+            'DROP TABLE item_files_present;']
+
+
 def step_vars(step, dry_run):
     variables = [f'\\set source {literal(step.source)}', f'\\set step {literal(step.name)}',
                  f"\\set dry_run {'true' if dry_run else 'false'}",
@@ -1304,6 +1324,9 @@ def run_step(step, source_url, target_url, walk, checkpoint, *, batch_size, log,
             else:
                 with data.open('wb') as fh:
                     stream.take(fh, batch_size)
+                if store is not None and not dry and step.name in BLOB_SETS.get(step.source, {}).get('steps', ()) \
+                        and BLOB_SETS[step.source].get('tree') == 'item-files':
+                    publication = item_files_presence(store, Path(tmp) / 'present.csv')
             script.write_text(batch_script(step, batch_walk, batch_size=batch_size, expected=expected,
                                            publication=publication, dry=dry, first=batch_no == 1))
             with data.open('rb') as fh:
@@ -1574,14 +1597,19 @@ def cmd_run(args, sources):
     # into the wrong root since `blobs` fails the run instead of serving missing files.
     verify = sorted({step.source for step, _, _ in plans
                      if step.name in BLOB_SETS.get(step.source, {}).get('steps', ())})
-    store = None
+    stores = {}
     if verify and (not args.dry_run or any(step.source == CAMERA for step, _, _ in plans)):
-        store = content_store(args)
+        stores = {name: blob_store(name, args) for name in verify}
+    if 'shop-server' in verify and not args.dry_run:
+        log('shop-server: checking pictures before any import step commits')
+        if verify_shop_pictures(stores['shop-server'], target_url, log):
+            raise MigrationError('shop-server: missing or corrupt pictures; re-run `blobs shop-server` '
+                                 'before importing (no import steps were run)')
     if args.dry_run:
         for step, source_url, walk in plans:
             if step.source == CAMERA:
                 run_step(step, source_url, target_url, walk, checkpoints.get((step.source, step.checkpoint_name)),
-                         batch_size=args.batch_size, log=log, store=store, dry=True, work_dir=args.work_dir, timeouts=timeouts)
+                         batch_size=args.batch_size, log=log, store=stores.get(step.source), dry=True, work_dir=args.work_dir, timeouts=timeouts)
         other = [plan for plan in plans if plan[0].source != CAMERA]
         if other or not plans:
             log('dry run (one transaction, rolled back):')
@@ -1595,15 +1623,18 @@ def cmd_run(args, sources):
             log(f'  {step.name}: {walk.reason}')
             rows, writes = run_step(step, source_url, target_url, walk,
                                     checkpoints.get((step.source, step.checkpoint_name)), batch_size=args.batch_size, log=log,
-                                    store=store, work_dir=args.work_dir, timeouts=timeouts)
+                                    store=stores.get(step.source), work_dir=args.work_dir, timeouts=timeouts)
             log(f'  {step.name}: done, {rows} rows in this walk; {writes}')
         for name in verify:
             if name == CAMERA:
                 continue  # Each bounded Camera batch was hash-verified before publication.
             log(f'{name}: checking that the store holds every imported blob')
             # Objects upstream itself lost are served as missing, as upstream did.
-            if verify_blobs(name, store, target_url, log, recorded_missing(name, target_url)):
-                raise MigrationError(f'{name}: imported rows name blobs missing from {store.contents};'
+            failed = (verify_shop_pictures(stores[name], target_url, log) if name == 'shop-server' else
+                      verify_blobs(name, stores[name], target_url, log, recorded_missing(name, target_url)))
+            if failed:
+                problem = 'missing or corrupt' if name == 'shop-server' else 'missing'
+                raise MigrationError(f'{name}: imported rows name blobs {problem} from {stores[name].contents};'
                                      ' re-run `blobs` (and never run the storage GC between `blobs` and `run`)')
     return 0
 
@@ -1648,6 +1679,12 @@ def load_blobs_module():
 # blobs (a `run` of one of them ends with the --verify check). Output is hex-encoded so a key
 # holding a line or field separator stays one value.
 BLOB_SETS = {
+    'shop-server': {
+        'target': "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), encode(convert_to(blob_cid, 'UTF8'), 'hex') "
+                  "FROM shop.outfit_thumbnails UNION SELECT encode(convert_to(object_key, 'UTF8'), 'hex'), "
+                  "encode(convert_to(hash, 'UTF8'), 'hex') FROM dcl_migration.blob_inventory WHERE source = 'shop-server'",
+        'steps': {'outfit_thumbnail', 'outfit'},
+    },
     CAMERA: {
         'target': "SELECT encode(convert_to(id::text, 'UTF8'), 'hex'), encode(convert_to(h, 'UTF8'), 'hex') "
                   "FROM camera_reel.images CROSS JOIN LATERAL (VALUES (image_hash), (thumbnail_hash)) b(h)",
@@ -1687,7 +1724,37 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex'
 ) x ORDER BY o, k""",
         'steps': {'world', 'world_scene'},
     },
+    'builder-server': {
+        'source': """
+SELECT encode(convert_to(k, 'UTF8'), 'hex') FROM (
+    SELECT DISTINCT k FROM (
+        SELECT f.value AS k FROM items i
+        CROSS JOIN LATERAL json_each_text(CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{}'::json END) f
+        UNION ALL
+        SELECT NULLIF(video, 'video.mp4') FROM items
+    ) x WHERE coalesce(k, '') <> ''
+) y ORDER BY k""",
+        'target': """
+SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex') FROM (
+    SELECT item_id || '/' || file AS o, hash AS k FROM builder.item_contents
+    UNION ALL
+    SELECT id || ' (video)', video FROM builder.items WHERE coalesce(video, '') <> ''
+) x ORDER BY o, k""",
+        'steps': {'item_content'},
+        'tree': 'item-files',
+        's3_prefix': 'contents/',
+        'verify_bytes': True,
+        'corrupt_named_by': """
+SELECT encode(convert_to(k, 'UTF8'), 'hex'), encode(convert_to(id::text, 'UTF8'), 'hex') FROM (
+    SELECT f.value AS k, i.id FROM items i
+    CROSS JOIN LATERAL json_each_text(CASE WHEN json_typeof(i.contents) = 'object' THEN i.contents ELSE '{{}}'::json END) f
+    UNION
+    SELECT video, id FROM items
+) x WHERE k = ANY({keys}) ORDER BY k, id""",
+    },
 }
+# The sets `cmd_blobs`' own copy serves; Shop and Camera copy through their own commands.
+GENERIC_BLOB_SETS = frozenset(BLOB_SETS) - {'shop-server', CAMERA}
 RECORD_BATCH = 1000
 
 
@@ -1701,6 +1768,14 @@ def hex_rows(out, width):
                 raise MigrationError(f'unexpected psql row with {len(fields)} fields')
             rows.append([bytes.fromhex(f).decode() for f in fields])
     return rows
+
+
+def blob_store(source, args, blobs=None):
+    """The store a source's blobs go to: the item-files tree (`item_files_store`) for a set that
+    names it, else the content tree (`content_store`)."""
+    if BLOB_SETS.get(source, {}).get('tree') == 'item-files':
+        return item_files_store(args, blobs)
+    return content_store(args, blobs)
 
 
 def storage_root(args):
@@ -1734,6 +1809,42 @@ def content_store(args, blobs=None):
             raise MigrationError(f'{e} ({"--content-dir" if flag else "STORAGE_CONTENT_DIR"}); mount or create'
                                  ' it first: the importer never creates the content tree') from e
     return blobs.Store(storage_root(args))
+
+
+def item_files_store(args, blobs=None):
+    """The node's item-files tree, the one `blobs builder-server`, its `--verify` and `run`'s
+    builder check open. `--item-files-dir`, else `STORAGE_ITEM_FILES_DIR`, names the tree itself,
+    as the node reads it; it must be absolute and exist, and nothing falls back to the legacy
+    layout. Without either, the tree is `<root>/item-files` under `--to` (blobs) or
+    `--storage-root` (run), else `STORAGE_ROOT_FOLDER`. As in `content_store`, a root flag is
+    refused while the tree is named; a tree that is, holds or sits inside the content tree is
+    refused, as the node refuses it."""
+    blobs = blobs or load_blobs_module()
+    flag = getattr(args, 'item_files_dir', None)
+    root_flag = '--to' if getattr(args, 'to', None) else '--storage-root' if getattr(args, 'storage_root', None) else None
+    variable = os.environ.get('STORAGE_ITEM_FILES_DIR')
+    if flag and root_flag:
+        raise MigrationError(f'pass either --item-files-dir or {root_flag}, not both')
+    if root_flag and variable:
+        raise MigrationError(f'STORAGE_ITEM_FILES_DIR names the node\'s item-files tree, so {root_flag} would import'
+                             ' elsewhere; pass --item-files-dir, or unset STORAGE_ITEM_FILES_DIR to import under the root')
+    if flag or variable:
+        try:
+            store = blobs.Store(content_dir=flag or variable, tree='item-files')
+        except ValueError as e:
+            raise MigrationError(f'{e} ({"--item-files-dir" if flag else "STORAGE_ITEM_FILES_DIR"}); mount or'
+                                 ' create it first: the importer never creates the item-files tree') from e
+    else:
+        store = blobs.Store(storage_root(args), tree='item-files')
+    content = getattr(args, 'content_dir', None) or os.environ.get('STORAGE_CONTENT_DIR')
+    if not content and (root_flag or os.environ.get('STORAGE_ROOT_FOLDER')):
+        content = storage_root(args) / 'contents'
+    if content:
+        tree, content = store.contents.resolve(), Path(content).resolve()
+        if tree.is_relative_to(content) or content.is_relative_to(tree):
+            raise MigrationError(f'the item-files tree {tree} overlaps the node\'s content tree {content};'
+                                 ' the node keeps them apart')
+    return store
 
 
 def badge_art_apart(args):
@@ -2004,9 +2115,123 @@ def cmd_event_posters(args):
                or (counts['missing'] > 0 and not args.allow_missing))
 
 
+SHOP_PICTURE_BATCH_ROWS = 16  # At most 16 MiB of picture bytes before hex encoding.
+
+
+def verify_shop_pictures(store, target_url, log):
+    try:
+        return verify_blobs('shop-server', store, target_url, log)
+    except (OSError, ValueError) as e:
+        raise MigrationError(f'shop-server: cannot verify picture files: {e}') from e
+
+
+def cmd_shop_pictures(args, sources):
+    """Walk immutable thumbnail metadata; fetch only pictures not confirmed in the store."""
+    if (args.from_dir or args.from_s3 or args.from_url or args.allow_missing or args.retry_missing
+            or args.skip_probe or args.max_missing != 1.0 or args.max_missing_count != 10
+            or args.workers != 8 or args.s3_prefix):
+        raise MigrationError('Shop pictures accept only --to or --content-dir, --verify and --refresh; '
+                             'pictures are read from SHOP_SERVER_DATABASE_URL')
+    target_url = database_url(args.target_env)
+    blobs = load_blobs_module()
+    store = content_store(args, blobs)
+    if args.verify and args.refresh:
+        raise MigrationError('Shop pictures: --verify and --refresh cannot be combined')
+    log = lambda line: print(line, flush=True)  # noqa: E731
+    if args.verify:
+        return verify_shop_pictures(store, target_url, log)
+    ensure_checkpoint_table(target_url)
+    source_url = database_url(sources['shop-server'].database_env)
+    cursor = None
+    counts = {'copied': 0, 'present': 0}
+    while True:
+        stored = []
+        key = '<unreadable key>'
+        try:
+            predicate = '' if cursor is None else f'WHERE hash > {literal(cursor)}'
+            rows = psql(source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size "
+                        f'FROM outfit_thumbnails {predicate} ORDER BY hash LIMIT {SHOP_PICTURE_BATCH_ROWS};\n',
+                        read_only=True).splitlines()
+            if not rows:
+                break
+            metadata = [(bytes.fromhex(k).decode(), n) for k, n in (row.split('\t') for row in rows)]
+            keys = ', '.join(literal(k) for k, _ in metadata)
+            inventory = {k: (cid, n) for k, cid, n in hex_rows(psql(
+                target_url, "SELECT encode(convert_to(object_key, 'UTF8'), 'hex'), "
+                            "encode(convert_to(hash, 'UTF8'), 'hex'), encode(convert_to(size::text, 'UTF8'), 'hex') "
+                            f"FROM dcl_migration.blob_inventory WHERE source = 'shop-server' AND object_key IN ({keys});\n",
+                read_only=True), 3)}
+            held = {}
+            for key, size in metadata:
+                entry = inventory.get(key)
+                if (not args.refresh and re.fullmatch(r'[0-9a-f]{64}', key) and entry
+                        and entry[1] == size and size.isdecimal() and 1 <= int(size) <= 1048576
+                        and blobs.is_canonical_cid(entry[0]) and store.intact(entry[0]) == int(size)):
+                    held[key] = entry[0]
+            needed = [k for k, _ in metadata if k not in held]
+            payloads = {}
+            if needed:
+                wanted = ', '.join(literal(k) for k in needed)
+                # Oversized bytea values never cross the connection, even with false size metadata.
+                payloads = {k: (n, actual, data) for k, n, actual, data in (
+                    row.split('\t') for row in psql(
+                        source_url, "SELECT encode(convert_to(hash, 'UTF8'), 'hex'), size, octet_length(bytes), "
+                                    "CASE WHEN octet_length(bytes) BETWEEN 1 AND 1048576 THEN encode(bytes, 'hex') ELSE '' END "
+                                    f'FROM outfit_thumbnails WHERE hash IN ({wanted});\n', read_only=True).splitlines())}
+            for key, size in metadata:
+                if key in held:
+                    cid, status = held[key], 'present'
+                else:
+                    raw = payloads.get(key.encode().hex())
+                    if raw is None:
+                        raise MigrationError(f'shop-server: thumbnail {key[:80]!r}: source row disappeared; stop writers and retry')
+                    size, actual, data_hex = raw
+                    data = bytes.fromhex(data_hex)
+                    if (not re.fullmatch(r'[0-9a-f]{64}', key) or not data or not size.isdecimal()
+                            or len(data) != int(size) or hashlib.sha256(data).hexdigest() != key):
+                        label = repr(key[:80]) + ('...' if len(key) > 80 else '')
+                        raise MigrationError(f'shop-server: thumbnail {label}: declared size {size}, '
+                                             f'actual size {actual}; bytes do not match their SHA-256 or size '
+                                             '(or exceed 1 MiB); copy stopped')
+                    cid = blobs.hash_bytes_v1(data)
+                    status = blobs._store_bytes(store, cid, data)
+                if status == 'present':
+                    # Renew the GC orphan grace without rewriting already confirmed picture bytes.
+                    os.utime(store.path(cid), None, follow_symlinks=False)
+                stored.append((key, cid, int(size)))
+                counts[status] += 1
+                cursor = key
+        except (MigrationError, OSError, ValueError) as e:
+            # Preserve the original failure even when checkpointing the durable prefix also fails.
+            try:
+                record_blobs(target_url, 'shop-server', stored, [])
+            except (MigrationError, OSError) as inventory_error:
+                log(f'shop-server: could not record completed pictures: {inventory_error}')
+            if isinstance(e, MigrationError):
+                raise
+            raise MigrationError(f'shop-server: thumbnail {key[:80]!r}: copy failed: {e}') from e
+        try:
+            record_blobs(target_url, 'shop-server', stored, [])
+        except OSError as e:
+            raise MigrationError(f'shop-server: cannot record completed pictures: {e}') from e
+    log(f'shop-server: copied {counts["copied"]}, already there {counts["present"]}')
+    return verify_shop_pictures(store, target_url, log)
+
+
 def cmd_blobs(args, sources):
+    if args.accept_corrupt and (args.verify or not BLOB_SETS.get(args.source, {}).get('corrupt_named_by')):
+        raise MigrationError('--accept-corrupt applies only to a copy of `blobs builder-server`')
+    if args.repair and (args.verify or args.source not in GENERIC_BLOB_SETS):
+        raise MigrationError(f'--repair applies only to a copy of {", ".join(sorted(GENERIC_BLOB_SETS))}, not --verify')
+    item_files = BLOB_SETS.get(args.source, {}).get('tree') == 'item-files'
+    if getattr(args, 'item_files_dir', None) and not item_files:
+        raise MigrationError('--item-files-dir applies only to `blobs builder-server`')
+    if item_files and args.content_dir:
+        raise MigrationError(f'{args.source} blobs go to the item-files tree: pass --item-files-dir, not --content-dir')
     if getattr(args, 'object_metadata', None) and args.source != CAMERA:
         raise MigrationError('--object-metadata applies only to Camera snapshot objects')
+    if args.source == 'shop-server':
+        return cmd_shop_pictures(args, sources)
     if args.source == CAMERA and not args.verify:
         return cmd_camera_blobs(args, sources)
     if args.source == 'badges':
@@ -2021,16 +2246,17 @@ def cmd_blobs(args, sources):
     if args.from_url or args.refresh:
         raise MigrationError('--from-url and --refresh apply to `blobs badges` only')
     blobs = load_blobs_module()
-    store = content_store(args, blobs)
+    store = blob_store(args.source, args, blobs)
     target_url = database_url(args.target_env)
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
-        return verify_blobs(args.source, store, target_url, log)
+        return verify_blobs(args.source, store, target_url, log,
+                            rehash=BLOB_SETS[args.source].get('verify_bytes', False))
     if bool(args.from_dir) == bool(args.from_s3):
         raise MigrationError('pass exactly one of --from-dir DIR or --from-s3 BUCKET')
+    prefix = args.s3_prefix if args.s3_prefix is not None else BLOB_SETS[args.source].get('s3_prefix', '')
     try:
-        upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3,
-                                                                                         args.s3_prefix)
+        upstream = blobs.FolderSource(args.from_dir) if args.from_dir else blobs.S3Source(args.from_s3, prefix)
     except (OSError, RuntimeError) as e:
         raise MigrationError(str(e)) from e
     source_url = database_url(sources[args.source].database_env)
@@ -2046,15 +2272,24 @@ def cmd_blobs(args, sources):
     fresh = [k for k in keys if k not in inventory and k not in known_missing
              or k in inventory and not store.has(*inventory[k])]
     retried = [k for k in keys if k in known_missing and k not in inventory] if args.retry_missing else []
-    todo = fresh + retried
+    todo = fresh + retried + (held if args.repair else [])
     log(f'{args.source}: {len(keys)} objects named, {len(held)} already copied,'
         f' {len(known_missing.intersection(keys))} recorded missing{" (retrying)" if retried else ""};'
         f' copying {len(todo)} from {upstream.describe()} into {store.contents}')
     record = lambda stored, missing: record_blobs(target_url, args.source, stored, missing)  # noqa: E731
     newly = {'missing': 0}
+    repairs = set(held) if args.repair else set()
+    unrepaired = []
+
+    renew = [k for k in held if k not in repairs] if item_files else []
 
     def tally(outcomes):
         for outcome in outcomes:
+            if item_files and outcome.status == 'present':
+                renew.append(outcome.cid)
+            if outcome.key in repairs and not outcome.cid and outcome.status != 'failed':
+                unrepaired.append((outcome.key, outcome.reason))
+                continue
             if outcome.status == 'missing' and outcome.key not in known_missing:
                 newly['missing'] += 1
             yield outcome
@@ -2070,6 +2305,9 @@ def cmd_blobs(args, sources):
     log(f'{args.source}: copied {counts["copied"]}, already in the store {counts["present"]},'
         f' absent or unreadable upstream {counts["missing"]}, hash mismatch {counts["corrupt"]},'
         f' not a content id {counts["invalid"]}, read failed {counts["failed"]}')
+    if renew:
+        renew_ages(store, renew, args.workers)
+        log(f'{args.source}: restarted the GC age of {len(renew)} files copied before')
     if too_many_missing(newly['missing'], len(fresh), args) and not args.allow_missing:
         for line in report[:20]:
             log(line)
@@ -2077,13 +2315,18 @@ def cmd_blobs(args, sources):
             f' --max-missing {args.max_missing:g}% and --max-missing-count {args.max_missing_count};'
             ' none recorded missing. Check the source and credentials, or pass --allow-missing to record them')
         return 1
+    for key, reason in unrepaired:
+        log(f'{args.source}: {key}: the stored copy does not hash to its name and upstream has none to replace it'
+            f' ({reason}); left recorded as copied, not marked missing')
+    if refuse_corrupt(args, blobs, source_url, missing, log):
+        return 1
     record_missing(record, missing)
     if report:
         log('not stored (recorded in dcl_migration.blob_missing, which the node serves as missing,'
             ' except read failures, which the next run retries):')
         for line in report:
             log(line)
-    return 1 if counts['failed'] else 0
+    return 1 if counts['failed'] or unrepaired else 0
 
 
 # Every string in the badges' and tiers' `assets` documents (on the target).
@@ -2096,6 +2339,21 @@ SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(u, 'UTF8'), 'hex'
     ) a CROSS JOIN LATERAL jsonb_path_query(a.assets, 'strict $.**') v
     WHERE jsonb_typeof(v) = 'string'
 ) x ORDER BY u, o"""
+
+
+def renew_ages(store, keys, workers):
+    """Restarts the age of files already in the store, as the node does when a write meets a file
+    it holds, so the GC's one-hour orphan grace counts from this copy, not from an earlier one."""
+    def touch(key):
+        try:
+            os.utime(store.path(key), None, follow_symlinks=False)
+        except FileNotFoundError:
+            pass  # gone since it was found; `run`'s check reports it
+        except PermissionError as e:
+            raise MigrationError(f'{store.path(key)}: cannot restart its age ({e.strerror}); run the copy as the'
+                                 ' uid that owns the tree, as the node must (services/catalyst/docs/storage.md)') from e
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(touch, keys))
 
 
 def badge_art_paths(target_url, base):
@@ -2182,9 +2440,28 @@ def recorded_missing(source, target_url):
                     f' WHERE source = {literal(source)};\n'), 1)}
 
 
-def verify_blobs(source, store, target_url, log, skip=frozenset()):
-    """Lists every imported row whose blobs the store lacks, but for the keys in `skip`; existence
-    only, the copy hashed them."""
+def refuse_corrupt(args, blobs, source_url, missing, log):
+    """For a set that names `corrupt_named_by`, logs each upstream object whose bytes do not hash to its
+    name, with the source rows naming it, unless --accept-corrupt names it; True when any is left."""
+    named_by = BLOB_SETS[args.source].get('corrupt_named_by')
+    corrupt = [key for key, reason in missing if reason == blobs.REASONS['corrupt'] and key not in args.accept_corrupt]
+    if not named_by or not corrupt:
+        return False
+    keys = 'ARRAY[' + ', '.join(literal(k) for k in corrupt) + ']::text[]'
+    owners = {}
+    for key, owner in hex_rows(psql(source_url, named_by.format(keys=keys) + ';\n', read_only=True), 2):
+        owners.setdefault(key, []).append(owner)
+    for key in corrupt:
+        log(f'{args.source}: {key}: {blobs.REASONS["corrupt"]}, named by items {", ".join(owners.get(key, [])) or "none"}')
+    log(f'{args.source}: {len(corrupt)} upstream objects do not hash to their names; none recorded missing. Repair'
+        f' the source and run again, or pass --accept-corrupt {corrupt[0]} (repeatable) to record a reviewed one'
+        ' as lost, which leaves out the items naming it')
+    return True
+
+
+def verify_blobs(source, store, target_url, log, skip=frozenset(), rehash=False):
+    """Check imported blob references, excluding `skip`; with `rehash` (always for Shop), also
+    those whose stored bytes do not hash to their name."""
     if source == CAMERA:
         # Do not retain an unbounded target reference set in client memory.
         with tempfile.TemporaryDirectory(prefix='dcl-camera-verify-') as tmp:
@@ -2202,17 +2479,19 @@ def verify_blobs(source, store, target_url, log, skip=frozenset()):
                         log(f'{owner}: missing or corrupt Camera blob {key}')
             log(f'{source}: {checked} references checked, {missing} missing or corrupt')
             return int(missing > 0)
+    rehash = rehash or source == 'shop-server'
     lacking, checked = {}, {}
-    for owner, key in hex_rows(psql(target_url, BLOB_SETS[source]['target'] + ';\n'), 2):
+    for owner, key in hex_rows(psql(target_url, BLOB_SETS[source]['target'] + ';\n', read_only=True), 2):
         if key in skip:
             continue
         if key not in checked:
-            checked[key] = store.has(key)
+            checked[key] = store.has(key) and (not rehash or store.intact(key) is not None)
         if not checked[key]:
             lacking.setdefault(owner, []).append(key)
+    problem = "missing or corrupt" if rehash else "missing"
     for owner, keys in lacking.items():
-        log(f'{owner}: {len(keys)} missing: {", ".join(keys[:5])}{" ..." if len(keys) > 5 else ""}')
-    log(f'{source}: {len(checked)} blobs checked in {store.contents}, {len(lacking)} rows with missing blobs')
+        log(f'{owner}: {len(keys)} {problem}: {", ".join(keys[:5])}{" ..." if len(keys) > 5 else ""}')
+    log(f'{source}: {len(checked)} blobs checked in {store.contents}, {len(lacking)} rows with {problem} blobs')
     return 1 if lacking else 0
 
 
@@ -2426,25 +2705,34 @@ def parser():
                      help='skip sources whose database variable is unset')
     run.add_argument('--storage-root',
                      help="the node's STORAGE_ROOT_FOLDER (default: that variable); runs of steps whose rows"
-                          ' name blobs end by checking the store holds them, in <root>/contents')
+                          ' name blobs end by checking the store holds them, in <root>/contents'
+                          ' (builder-server: <root>/item-files)')
     run.add_argument('--content-dir',
                      help="the node's STORAGE_CONTENT_DIR, an existing absolute directory (default: that variable);"
                           ' the content tree itself, in place of --storage-root')
+    run.add_argument('--item-files-dir',
+                     help="the node's STORAGE_ITEM_FILES_DIR, an existing absolute directory (default: that"
+                          ' variable); the item-files tree builder-server\'s check opens, in place of --storage-root')
     blobs = sub.add_parser('blobs', help="copy a source's blobs into the node's store, or --verify them")
     blobs.add_argument('source', help=f'one of: {", ".join(sorted([*BLOB_SETS, "badges", SOCIAL, EVENTS]))}')
     blobs.add_argument('--to', help='the node\'s STORAGE_ROOT_FOLDER (default: that variable), written below'
-                                    ' <root>/contents; for badges, its BADGES_ASSETS_DIR (default: that variable)')
+                                    ' <root>/contents (builder-server: <root>/item-files); for badges, its'
+                                    ' BADGES_ASSETS_DIR (default: that variable)')
     blobs.add_argument('--content-dir', help="the node's STORAGE_CONTENT_DIR, an existing absolute directory"
                                              ' (default: that variable); the content tree itself, in place of'
-                                             ' --to; not for badges')
+                                             ' --to; not for badges or builder-server')
+    blobs.add_argument('--item-files-dir', help="builder-server: the node's STORAGE_ITEM_FILES_DIR, an existing"
+                                                ' absolute directory (default: that variable); the item-files tree'
+                                                ' itself, in place of --to')
     blobs.add_argument('--object-metadata', type=Path, help='Camera: required JSONL with literal object_key and original content_type')
     blobs.add_argument('--from-dir', help='upstream storage folder (or a local sync of its bucket)')
     blobs.add_argument('--from-url', help='badges, social-service-ea and events: upstream CDN or bucket base URL'
                                           ' (default: its production one)')
     blobs.add_argument('--refresh', action='store_true',
-                       help='badges: copy every texture again, also those already in the directory')
+                       help='badges: copy every texture again; shop-server: recheck every source picture, including confirmed ones')
     blobs.add_argument('--from-s3', metavar='BUCKET', help='upstream S3 bucket (needs boto3)')
-    blobs.add_argument('--s3-prefix', default='', help=argparse.SUPPRESS)
+    blobs.add_argument('--s3-prefix', help='the key prefix of the objects in --from-s3 (default: the source\'s;'
+                                           ' builder-server: contents/, the others: none)')
     blobs.add_argument('--workers', type=int, default=8)
     blobs.add_argument('--allow-missing', action='store_true',
                        help='record objects absent or unreadable upstream as missing however many there are'
@@ -2459,8 +2747,15 @@ def parser():
                             ' --max-missing)')
     blobs.add_argument('--skip-probe', action='store_true',
                        help='copy even when none of the sampled objects reads upstream')
+    blobs.add_argument('--accept-corrupt', action='append', default=[], metavar='KEY',
+                       help='builder-server: record this upstream object, whose bytes do not hash to its name, as'
+                            ' lost, leaving out the items naming it (repeatable); otherwise the copy fails on it')
+    blobs.add_argument('--repair', action='store_true',
+                       help='also hash the objects already copied, and copy again those whose bytes do not hash to'
+                            ' their name')
     blobs.add_argument('--verify', action='store_true',
-                       help='list imported rows whose blobs are missing from the store; copies nothing')
+                       help='list imported rows whose blobs are missing from the store (builder-server: or whose'
+                            ' bytes do not hash to their name); copies nothing')
     limits = sub.add_parser('worlds-limits', help='seed worlds.world_limit_overrides from a WCS whitelist JSON')
     limits.add_argument('whitelist', help='a copy of the document at the old service\'s WHITELIST_URL')
     limits.add_argument('--max-size-mb', type=int,

@@ -155,13 +155,12 @@ const state = {
   // after the last capture
   heldCamera: [],
   heldOverrides: undefined,
-  // on a page that names no `mode`, the view the visitor picked and the item it was picked for:
-  // an update of that item keeps it
-  picked: null,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
   heldEvents: [],
+  // the view picked on the switcher: { urn, type (the page's `type` then), item }
+  picked: null,
   pending: new Map(), // request id -> { resolve, reject }
   camera: { alpha: 0, beta: DEFAULT_BETA, radius: DEFAULT_RADIUS, target: [0, DEFAULT_TARGET_Y, 0] },
   log: () => {},
@@ -762,15 +761,15 @@ async function apply() {
     state.solo = solo;
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
-    // the view the page asks for (`type`); on a page with neither `mode` nor `type`, the one its
-    // subject calls for (`namesAvatar`), except that such a page offering no switcher (the creators'
-    // thumbnail editor frames the item under its own controls) opens on the item, and keeps the
-    // view the visitor picked through updates of the same item; on a page that names its mode, the
-    // view last picked, else the item
-    const picked = state.picked && solo && state.picked.urn === solo.urn && switcherAvailable(o)
-      ? state.picked.item : null;
-    const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false
-      : !o.mode ? (picked ?? (!switcherAvailable(o) || !namesAvatar(o))) : !savedAvatarShown()));
+    // the view picked on the switcher for this item while the page still asks for the same `type`, else the view the
+    // page asks for (`type`); on a page with neither `mode` nor `type`, the one its subject calls for (`namesAvatar`),
+    // except that such a page offering no switcher (the creators' thumbnail editor frames the item under its own
+    // controls) opens on the item; on a page that names its mode, the one last picked (stored), else the item, as
+    // Unity opens. A page that offers no switcher has a pick only if an earlier update showed the switcher for the
+    // same item and `type`
+    const picked = state.picked && solo && state.picked.urn === solo.urn && state.picked.type === o.type ? state.picked.item : null;
+    const itemView = !!solo && (locked || (picked ?? (o.type === 'wearable' ? true : o.type === 'avatar' ? false
+      : !o.mode ? (!switcherAvailable(o) || !namesAvatar(o)) : !savedAvatarShown())));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -993,19 +992,26 @@ const ui = (() => {
   });
   const mute = $('mute');
   mute?.addEventListener('click', () => { state.muted = !state.muted; api.sound(); });
+  const switcherGroup = $('switcher');
   const showItem = $('show-item');
   const showAvatar = $('show-avatar');
+  // the view picked here holds for this item until the page asks for another (`type`): a later update that leaves
+  // `type` as it was (a new profile, say) applies again without turning the view back. During a sized capture the
+  // pick and the stored view are set at the click and the switcher shows it, but the engine keeps the capture's
+  // item view: `showView` sends nothing then, and the last capture's end sends this view, refused or not. The
+  // capture's own switch never comes through here, so it neither picks nor stores a view
+  const pick = (item) => {
+    state.picked = { urn: state.solo?.urn ?? null, type: options().type, item };
+    saveAvatarShown(!item);
+    showView(options(), item);
+  };
   showItem?.addEventListener('click', () => {
     if (state.view === 'item') return;
-    saveAvatarShown(false);
-    state.picked = state.solo && { urn: state.solo.urn, item: true };
-    showView(options(), true);
+    pick(true);
   });
   showAvatar?.addEventListener('click', () => {
     if (state.view === 'avatar' || state.locked) return;
-    saveAvatarShown(true);
-    state.picked = state.solo && { urn: state.solo.urn, item: false };
-    showView(options(), false);
+    pick(false);
   });
 
   const api = {
@@ -1030,12 +1036,14 @@ const ui = (() => {
     },
     switcher(o) {
       body.classList.toggle('switcher', !!state.solo && !o.disableSwitcher);
-      showItem?.classList.toggle('selected', state.view === 'item');
-      showAvatar?.classList.toggle('selected', state.view === 'avatar');
+      switcherGroup?.setAttribute('data-view', state.view);
+      showItem?.setAttribute('aria-checked', String(state.view === 'item'));
+      showAvatar?.setAttribute('aria-checked', String(state.view === 'avatar'));
       if (showAvatar) {
         showAvatar.disabled = !!state.locked;
         const shape = /female/i.test(state.lastBodyShape || '') ? 'Female' : 'Male';
-        showAvatar.title = state.locked ? `This wearable does not have a ${shape} representation` : 'Try On';
+        if (state.locked) showAvatar.title = `This wearable does not have a ${shape} representation`;
+        else showAvatar.removeAttribute('title');
       }
     },
     sound() {
