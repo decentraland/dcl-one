@@ -19,12 +19,11 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use crate::livekit::web::{Room, RoomEvent};
 use crate::livekit::{
     participant::{HostingParticipants, LivekitParticipant, ParticipantDisconnected},
-    plugin::PlayerUpdates,
     LivekitTransport,
 };
 
 #[derive(Component, Deref)]
-#[require(UnannouncedParticipants, PlayerUpdates)]
+#[require(UnannouncedParticipants)]
 pub struct LivekitRoom {
     #[deref]
     room: Arc<Room>,

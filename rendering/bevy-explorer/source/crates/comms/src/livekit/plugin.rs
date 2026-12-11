@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use bevy::prelude::*;
 use common::{
     debug_panic,
@@ -14,7 +12,6 @@ use dcl_component::proto_components::kernel::apis::{
 use input_manager::{InputManager, InputPriority};
 use livestream_manager::{livekit_track_url, ActiveTransmitter, LIVEKIT_CURRENT_STREAM};
 use system_bridge::SystemApi;
-use tokio::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
 use {
     crate::livekit::LivekitAudioManager,
@@ -28,7 +25,6 @@ use {
 #[cfg(feature = "room_debug")]
 use crate::livekit::room_debug::RoomDebugPlugin;
 use crate::{
-    global_crdt::NetworkUpdate,
     livekit::{
         mic::MicPlugin,
         participant::{plugin::LivekitParticipantPlugin, HostingParticipants, LivekitParticipant},
@@ -76,10 +72,7 @@ impl Plugin for LivekitPlugin {
         app.add_plugins(LivekitParticipantPlugin);
         app.add_plugins(LivekitTrackPlugin);
 
-        app.add_systems(
-            Update,
-            (reset_identity_policy, start_livekit, flush_player_updates),
-        );
+        app.add_systems(Update, (reset_identity_policy, start_livekit));
         // on the web the page plays voice (livekit-client), and the engine worker has no audio
         // output; a headless app plays nothing, so opens no audio device
         #[cfg(not(target_arch = "wasm32"))]
@@ -114,44 +107,6 @@ fn reset_identity_policy(
     if wallet.is_changed() && *identity != wallet.address() {
         *identity = wallet.address();
         availability.set(ConnectionAvailability::Available);
-    }
-}
-
-/// The updates a room hands to its crdt context, delivered in the order they were produced. What
-/// the context's channel can't take yet waits here, and the room's later updates queue behind it
-/// until [`flush_player_updates`] gets them through.
-#[derive(Component, Default)]
-pub(super) struct PlayerUpdates(PlayerUpdateBacklog);
-
-type PlayerUpdateBacklog = VecDeque<(mpsc::Sender<NetworkUpdate>, NetworkUpdate)>;
-
-impl PlayerUpdates {
-    pub fn send(&mut self, sender: mpsc::Sender<NetworkUpdate>, update: NetworkUpdate) {
-        let empty = self.0.is_empty();
-        self.0.push_back((sender, update));
-        if empty {
-            deliver(&mut self.0);
-        }
-    }
-
-    fn flush(&mut self) {
-        deliver(&mut self.0);
-    }
-}
-
-/// Sends from the front until a channel is full.
-fn deliver(backlog: &mut PlayerUpdateBacklog) {
-    while let Some((sender, update)) = backlog.pop_front() {
-        match sender.try_send(update) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(update)) => {
-                backlog.push_front((sender, update));
-                return;
-            }
-            Err(err) => {
-                debug_panic!(keyword: continue, "Failed to send PlayerUpdate due to {err}.");
-            }
-        }
     }
 }
 
@@ -202,97 +157,6 @@ fn start_livekit(
 }
 
 #[cfg(test)]
-mod player_update_tests {
-    use alloy_core::primitives::Address;
-
-    use super::*;
-
-    fn left(room: Entity, n: u8) -> NetworkUpdate {
-        NetworkUpdate::PlayerLeft {
-            transport_id: room,
-            address: Address::with_last_byte(n),
-        }
-    }
-
-    fn received(receiver: &mut mpsc::Receiver<NetworkUpdate>) -> Vec<(Entity, u8)> {
-        let mut received = Vec::new();
-        while let Ok(update) = receiver.try_recv() {
-            let NetworkUpdate::PlayerLeft {
-                transport_id,
-                address,
-            } = update
-            else {
-                panic!("unexpected update");
-            };
-            received.push((transport_id, address[19]));
-        }
-        received
-    }
-
-    #[test]
-    fn player_updates_a_full_context_cannot_take_keep_their_room_order() {
-        let (room_a, room_b) = (Entity::from_raw(1), Entity::from_raw(2));
-        let (sender, mut receiver) = mpsc::channel(3);
-        let (mut updates_a, mut updates_b) = (PlayerUpdates::default(), PlayerUpdates::default());
-
-        for n in 0..5 {
-            updates_a.send(sender.clone(), left(room_a, n));
-        }
-        updates_b.send(sender.clone(), left(room_b, 0));
-        assert_eq!(
-            received(&mut receiver),
-            [(room_a, 0), (room_a, 1), (room_a, 2)],
-            "room b overflowed alone"
-        );
-
-        // a later update queues behind its room's backlog, even with room in the channel
-        updates_a.send(sender.clone(), left(room_a, 5));
-        assert_eq!(received(&mut receiver), []);
-
-        let mut rest = Vec::new();
-        for _ in 0..2 {
-            updates_a.flush();
-            updates_b.flush();
-            rest.extend(received(&mut receiver));
-        }
-        let of = |room| {
-            rest.iter()
-                .filter(|(r, _)| *r == room)
-                .map(|(_, n)| *n)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(of(room_a), [3, 4, 5]);
-        assert_eq!(of(room_b), [0]);
-
-        // with the backlog drained, an update goes straight through
-        updates_a.send(sender.clone(), left(room_a, 6));
-        assert_eq!(received(&mut receiver), [(room_a, 6)]);
-    }
-
-    #[test]
-    fn a_despawned_rooms_backlog_is_not_delivered() {
-        let mut app = App::new();
-        app.add_systems(Update, flush_player_updates);
-        let (sender, mut receiver) = mpsc::channel(1);
-        let gone = app.world_mut().spawn(PlayerUpdates::default()).id();
-        let kept = app.world_mut().spawn(PlayerUpdates::default()).id();
-        for (room, n) in [(gone, 0), (gone, 1), (kept, 0)] {
-            let mut updates = app.world_mut().get_mut::<PlayerUpdates>(room).unwrap();
-            updates.send(sender.clone(), left(room, n));
-        }
-        assert_eq!(received(&mut receiver), [(gone, 0)]);
-
-        app.world_mut().despawn(gone);
-        let mut rest = Vec::new();
-        for _ in 0..2 {
-            app.update();
-            rest.extend(received(&mut receiver));
-        }
-        assert_eq!(rest, [(kept, 0)]);
-    }
-}
-
-#[cfg(test)]
 mod stale_start_tests {
     use super::*;
 
@@ -322,14 +186,6 @@ mod stale_start_tests {
         });
         app.update();
         assert!(app.world().get_entity(owner).is_err());
-    }
-}
-
-fn flush_player_updates(mut rooms: Query<&mut PlayerUpdates>) {
-    for mut updates in &mut rooms {
-        if !updates.0.is_empty() {
-            updates.flush();
-        }
     }
 }
 

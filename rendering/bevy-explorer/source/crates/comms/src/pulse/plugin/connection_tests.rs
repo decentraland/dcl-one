@@ -98,7 +98,7 @@ fn joined_at(subject_id: u32, wallet: &str, parcel_index: i32) -> pulse::server_
 }
 
 /// The departures reported to `updates` since the last look: each peer, with the transport it left.
-fn departures(updates: &mut mpsc::Receiver<NetworkUpdate>) -> Vec<(Entity, Address)> {
+fn departures(updates: &mut mpsc::UnboundedReceiver<NetworkUpdate>) -> Vec<(Entity, Address)> {
     std::iter::from_fn(|| updates.try_recv().ok())
         .filter_map(|update| match update {
             NetworkUpdate::PlayerLeft {
@@ -192,7 +192,7 @@ fn teleported_parcels(sent: &[Sent]) -> Vec<i32> {
 struct Harness {
     world: World,
     driver: PulseDriverChannels,
-    updates: mpsc::Receiver<NetworkUpdate>,
+    updates: mpsc::UnboundedReceiver<NetworkUpdate>,
     broadcasts: mpsc::Sender<NetworkMessage>,
     routing: Entity,
     user: Entity,
@@ -204,7 +204,7 @@ impl Harness {
     /// A player whose connection is in `state`.
     fn player(state: Connection) -> Self {
         let mut world = World::new();
-        let (sink, updates) = mpsc::channel(64);
+        let (sink, updates) = mpsc::unbounded_channel();
         let (broadcasts, outbox) = mpsc::channel(8);
         let routing = world
             .spawn((PulseOutbox(outbox), PulseSink(sink.clone())))
@@ -253,10 +253,10 @@ impl Harness {
     /// transport, in the order of `parcels`.
     fn listener<const N: usize>(
         parcels: [IVec2; N],
-    ) -> (Self, [(Entity, mpsc::Receiver<NetworkUpdate>); N]) {
+    ) -> (Self, [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); N]) {
         let mut harness = Self::player(Connection::Established);
         let scenes = parcels.map(|_| {
-            let (sink, updates) = mpsc::channel(64);
+            let (sink, updates) = mpsc::unbounded_channel();
             (harness.world.spawn(PulseSink(sink)).id(), updates)
         });
         let hosted = parcels
@@ -1958,14 +1958,20 @@ fn a_grant_that_adds_less_than_the_renewal_window_keeps_the_session() {
 }
 
 /// A listener with `W1` in parcel 0 and `W2` in parcel 5 that closed its session at 6 s to renew.
-fn renewing_listener() -> (Harness, [(Entity, mpsc::Receiver<NetworkUpdate>); 2]) {
+fn renewing_listener() -> (
+    Harness,
+    [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); 2],
+) {
     renewing_listener_after(None)
 }
 
 /// `renewing_listener`, with `last` the last thing its first session heard.
 fn renewing_listener_after(
     last: Option<pulse::server_message::Message>,
-) -> (Harness, [(Entity, mpsc::Receiver<NetworkUpdate>); 2]) {
+) -> (
+    Harness,
+    [(Entity, mpsc::UnboundedReceiver<NetworkUpdate>); 2],
+) {
     use crate::pulse::grant::PulseListenerGrants;
     let (mut harness, scenes) = Harness::listener([IVec2::new(0, 0), IVec2::new(5, 0)]);
     harness.receive(joined_at(1, W1, parcel_index(0)));
@@ -2080,7 +2086,7 @@ fn a_renewal_stops_the_emote_a_held_peer_was_playing() {
                 mask: None,
             },
         )));
-    let stops = |updates: &mut mpsc::Receiver<NetworkUpdate>| {
+    let stops = |updates: &mut mpsc::UnboundedReceiver<NetworkUpdate>| {
         std::iter::from_fn(|| updates.try_recv().ok())
             .filter(|update| {
                 matches!(
@@ -2271,4 +2277,28 @@ fn a_granted_l_shaped_world_scene_is_announced_exactly() {
 /// The grant the session carried into its handshake.
 fn granted_at_dial(harness: &Harness) -> pulse::SceneListenerGrant {
     harness.session().grant_carried.clone().unwrap().1
+}
+
+#[test]
+fn a_departure_reported_behind_more_than_a_thousand_updates_is_still_delivered() {
+    let mut world = World::new();
+    let (sink, mut updates) = mpsc::unbounded_channel();
+    let transport = world.spawn(PulseSink(sink)).id();
+    let peer = address(W1);
+    world
+        .run_system_once(move |sinks: Query<&PulseSink>| {
+            for _ in 0..1500 {
+                deliver(&sinks, transport, peer, PlayerMessage::Joined);
+            }
+            report_left(&sinks, transport, peer);
+        })
+        .unwrap();
+
+    let queued = std::iter::from_fn(|| updates.try_recv().ok()).collect::<Vec<_>>();
+    assert_eq!(queued.len(), 1501);
+    assert!(matches!(
+        queued.last(),
+        Some(NetworkUpdate::PlayerLeft { transport_id, address })
+            if *transport_id == transport && *address == peer
+    ));
 }

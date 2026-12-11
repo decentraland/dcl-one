@@ -30,7 +30,6 @@ use crate::{
             ParticipantDisconnected, ParticipantIndex, ParticipantMetadataChanged,
             ParticipantPayload,
         },
-        plugin::PlayerUpdates,
         room::LivekitRoom,
         track::{Camera as CameraTrack, Publishing, Video},
     },
@@ -111,7 +110,6 @@ fn participant_connected(
     locals: Query<&LivekitParticipant, With<Local>>,
     mut indexes: Query<&mut ParticipantIndex>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_updates: Query<&mut PlayerUpdates>,
 ) {
     let ParticipantConnected {
         participant,
@@ -148,12 +146,8 @@ fn participant_connected(
     if !is_local {
         if let Some(address) = participant.identity().as_str().as_h160() {
             let transport_id = *room_entity;
-            if let (Some(sender), Ok(mut updates)) = (
-                transport_senders.get(transport_id),
-                player_updates.get_mut(transport_id),
-            ) {
-                updates.send(
-                    sender,
+            if let Some(sender) = transport_senders.get(transport_id) {
+                let _ = sender.send(
                     PlayerUpdate {
                         transport_id,
                         message: PlayerMessage::Joined,
@@ -182,7 +176,6 @@ fn participant_disconnected(
     )>,
     participants: Query<&LivekitParticipant>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_updates: Query<&mut PlayerUpdates>,
 ) {
     let ParticipantDisconnected {
         participant,
@@ -213,17 +206,11 @@ fn participant_disconnected(
             let transport_id = *room_entity;
             // the transport (or its context) may already be torn down; skip only the
             // notification — the participant entity below must still be despawned
-            if let (Some(sender), Ok(mut updates)) = (
-                transport_senders.get(transport_id),
-                player_updates.get_mut(transport_id),
-            ) {
-                updates.send(
-                    sender,
-                    NetworkUpdate::PlayerLeft {
-                        transport_id,
-                        address,
-                    },
-                );
+            if let Some(sender) = transport_senders.get(transport_id) {
+                let _ = sender.send(NetworkUpdate::PlayerLeft {
+                    transport_id,
+                    address,
+                });
             }
         }
     }
@@ -427,7 +414,6 @@ fn participant_connection_quality_changed(
 fn participant_payload(
     trigger: Trigger<ParticipantPayload>,
     transport_senders: crate::global_crdt::TransportSenders,
-    mut player_updates: Query<&mut PlayerUpdates>,
     mut rate_limiter: ResMut<InboundRateLimiter>,
     time: Res<Time>,
     private_rooms: Query<(), With<PrivateChatRoom>>,
@@ -461,9 +447,7 @@ fn participant_payload(
 
     let room = *room_entity;
 
-    let (Some(sender), Ok(mut updates)) =
-        (transport_senders.get(room), player_updates.get_mut(room))
-    else {
+    let Some(sender) = transport_senders.get(room) else {
         return;
     };
 
@@ -488,19 +472,19 @@ fn participant_payload(
         }
         .into()
     };
-    updates.send(sender, update);
+    let _ = sender.send(update);
 }
 
 /// Withdraws the presence of senders that were never announced (see [`UnannouncedParticipants`]):
 /// their players were created from data alone, so no `ParticipantDisconnected` will ever come.
 fn retire_unannounced_participants(
-    rooms: Query<(Entity, &mut UnannouncedParticipants, &mut PlayerUpdates)>,
+    rooms: Query<(Entity, &mut UnannouncedParticipants)>,
     transport_senders: crate::global_crdt::TransportSenders,
     mut rate_limiter: ResMut<InboundRateLimiter>,
     time: Res<Time>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (room, mut unannounced, mut updates) in rooms {
+    for (room, mut unannounced) in rooms {
         if unannounced.values().all(|deadline| *deadline > now) {
             continue;
         }
@@ -510,14 +494,11 @@ fn retire_unannounced_participants(
                 return true;
             }
             rate_limiter.windows.remove(&(room, identity.clone()));
-            if let (Some(sender), Some(address)) = (sender.clone(), identity.as_str().as_h160()) {
-                updates.send(
-                    sender,
-                    NetworkUpdate::PlayerLeft {
-                        transport_id: room,
-                        address,
-                    },
-                );
+            if let (Some(sender), Some(address)) = (&sender, identity.as_str().as_h160()) {
+                let _ = sender.send(NetworkUpdate::PlayerLeft {
+                    transport_id: room,
+                    address,
+                });
             }
             false
         });
