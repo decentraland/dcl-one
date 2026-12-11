@@ -394,10 +394,18 @@ fn the_derived_table_matches_the_confirmed_rule() {
                     ) | (AssetKind::Name, SaleKind::PrimaryNameRegistration)
                 );
                 if eligible {
-                    let want = if session.has_wallet() {
-                        vec![Credits, Mana]
-                    } else {
-                        vec![Credits]
+                    // MANA second where the session can pay it, written out rather than read from
+                    // `pays_mana_on`: a web3 wallet anywhere, a web2 account only on Polygon (its
+                    // in-app signer holds no gas), a signed-out session nowhere.
+                    let mana_chain = line
+                        .venue(Mana)
+                        .map_or(line.asset().chain_id, |venue| venue.chain_id);
+                    let want = match (session, mana_chain) {
+                        (Session::Web3 { .. }, _) => vec![Credits, Mana],
+                        (Session::Web2 { .. }, ChainId::POLYGON) => vec![Credits, Mana],
+                        (Session::Web2 { .. }, ChainId::ETHEREUM) => vec![Credits],
+                        (Session::SignedOut, _) => vec![Credits],
+                        (_, chain) => panic!("{case}: no expectation for chain {chain}"),
                     };
                     assert_eq!(got.allowed, want, "{case}");
                     assert_eq!(got.default, Some(Credits), "{case}");
@@ -405,7 +413,21 @@ fn the_derived_table_matches_the_confirmed_rule() {
                 } else {
                     assert_eq!(got.allowed, vec![Mana], "{case}");
                     assert_eq!(got.default, Some(Mana), "{case}");
-                    assert_eq!(got.guidance.is_some(), !session.has_wallet(), "{case}");
+                    // a wallet is asked for where the session can't pay the MANA, written out: never
+                    // from a web3 wallet, always signed out, and from a web2 account off Polygon (every
+                    // Polygon line here goes through the relay; a Polygon legacy order, which doesn't,
+                    // asks a web2 account too, in its own test below)
+                    let mana_chain = line
+                        .venue(Mana)
+                        .map_or(line.asset().chain_id, |venue| venue.chain_id);
+                    let asks = match (session, mana_chain) {
+                        (Session::Web3 { .. }, _) => false,
+                        (Session::Web2 { .. }, ChainId::POLYGON) => false,
+                        (Session::Web2 { .. }, ChainId::ETHEREUM) => true,
+                        (Session::SignedOut, _) => true,
+                        (_, chain) => panic!("{case}: no expectation for chain {chain}"),
+                    };
+                    assert_eq!(got.guidance.is_some(), asks, "{case}");
                     assert!(!got.reasons.contains(&Reason::CreditsFirst), "{case}");
                     assert!(guard_method(&line, Credits).is_err(), "{case}");
                 }
@@ -939,6 +961,54 @@ fn a_negative_broker_debit_is_refused() {
             debit: UsdCents::new(-100)
         })
     );
+}
+
+/// A wearable resale on the Polygon marketplace's legacy order book: the buyer's own wallet sends its
+/// `executeOrder`, so the relay doesn't take it.
+fn polygon_legacy_order_facts(b: &Book, session: Session) -> Facts {
+    Facts {
+        session,
+        offer: Offer::LegacyOrder {
+            venue: b.legacy,
+            nft: b.collection,
+            token_id: n(TOKEN),
+            price: ManaWei::from_mana(20),
+        },
+        contract: Lookup::Found(ContractRole::Collection),
+        item: Lookup::Found(item_record(b, ChainId::POLYGON, ItemKind::Wearable)),
+        token: Lookup::Found(token_record(ChainId::POLYGON, b.collection, b.reseller)),
+    }
+}
+
+#[test]
+fn a_web2_account_is_asked_for_a_wallet_and_gas_on_a_polygon_legacy_order_but_not_on_a_trade() {
+    let b = book();
+    // the same resale through the relayed `accept`: a web2 account pays its MANA with no wallet
+    let trade = derive(wearable_resale_facts(
+        &b,
+        web2(&b),
+        b.reseller,
+        ItemKind::Wearable,
+    ));
+    assert_eq!(eligibility(&trade).allowed, vec![Mana]);
+    assert_eq!(eligibility(&trade).guidance, None);
+    // a legacy order is the buyer's own transaction: a wallet, and its gas on Polygon too
+    let legacy = derive(polygon_legacy_order_facts(&b, web2(&b)));
+    assert_eq!(eligibility(&legacy).allowed, vec![Mana]);
+    assert_eq!(
+        eligibility(&legacy).guidance,
+        Some(WalletGuidance {
+            chain_id: ChainId::POLYGON,
+            native_gas_required: true,
+            account: Some(b.buyer)
+        })
+    );
+    // a web3 wallet sends it itself: no guidance
+    let web3 = derive(polygon_legacy_order_facts(
+        &b,
+        Session::Web3 { wallet: b.buyer },
+    ));
+    assert_eq!(eligibility(&web3).guidance, None);
 }
 
 fn buy_resale_call(b: &Book) -> ExternalCall {
@@ -2286,8 +2356,13 @@ fn a_cart_never_reroutes_a_line() {
     };
     *price = ManaWei::ZERO;
     let free = derive(free);
+    // A web2 account pays MANA alone on this Polygon mint (a relayed payment), in a group of its own.
+    let web2_mana = priced(&[cart(web2_primary.clone(), Mana)]).unwrap();
+    assert_eq!(web2_mana[0].key.method, Mana);
+    // A session that can't pay MANA (signed out) is refused it, never moved to Credits.
+    let signed_out_primary = derive(store_mint_facts(&b, Session::SignedOut, ItemKind::Wearable));
     let refused = priced(&[
-        cart(web2_primary.clone(), Mana),
+        cart(signed_out_primary, Mana),
         cart(web2_primary.clone(), Credits),
         cart(free, Credits),
     ])
