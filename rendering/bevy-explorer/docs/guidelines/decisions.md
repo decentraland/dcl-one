@@ -1483,11 +1483,6 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   shared menu header, the picture beside the name and wallet, and the passport header copies both.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
-- **The passport's profile is edited in place, as in unity-explorer.** The pencil of About Me turns
-  the text and the fields of the Overview card into white fields in the same four columns, the
-  pencil of Links turns its chips into ones that can be removed with an ADD that asks for a title
-  and an address, and each section has its own CANCEL and SAVE at its bottom right while the header
-  and the tabs stay. The entries below are where the editor differs on purpose.
 - **A profile field holding one of its list's values opens as that list.** unity-explorer shows
   every stored value as typed text and offers the list only for an empty field. Here the list
   stays a list showing the value, so a choice is changed with one pick, and only a value the list
@@ -1511,8 +1506,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
   passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
   the focus trap from the popup layer rather than from code of its own.
-- **The profile editor shows the shared components' focus rings.** unity-explorer's fields show
-  none of their own; the HUD's controls keep theirs everywhere, for a keyboard user.
+- **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
+  mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
+  user: a typed field's border turns ruby, and a list and a button draw a ring.
 - **A guest's Call from the passport is refused by a notice.** unity-explorer asks a guest to
   upgrade the account for Call and for a new direct message; here Call says voice chat is not
   available to guests, and Chat opens the conversation.

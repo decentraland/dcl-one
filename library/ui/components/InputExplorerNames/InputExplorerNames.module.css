@@ -111,6 +111,10 @@
     line-height: 1.5;
   }
 
+  .hudAreaFixed {
+    resize: none;
+  }
+
   .hudWithAction {
     min-height: calc(var(--action-icon, 18px) + 20px);
     padding-right: calc(var(--action-icon, 18px) + 22px);

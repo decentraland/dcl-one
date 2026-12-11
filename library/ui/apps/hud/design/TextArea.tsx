@@ -13,6 +13,8 @@ export interface TextAreaProps extends Omit<React.TextareaHTMLAttributes<HTMLTex
   variant?: 'dark' | 'light'
   /** control: the type and corners of the shared Dropdown's control, for a form that has one. */
   size?: 'md' | 'control'
+  /** none: a box that stays the size its place gives it, with no grip. */
+  resize?: 'vertical' | 'none'
   /** Show a `current/max` counter under the field. Needs `maxLength` to have a max to count to. */
   counter?: boolean
 }
@@ -23,6 +25,7 @@ export function TextArea({
   onChange,
   variant = 'dark',
   size = 'md',
+  resize = 'vertical',
   counter = false,
   className,
   rows = 4,
@@ -42,6 +45,7 @@ export function TextArea({
         className={className}
         variant={variant}
         fieldSize={size}
+        resize={resize}
         value={v}
         onChange={(e) => {
           if (!isControlled) setInternal(e.target.value)

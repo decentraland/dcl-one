@@ -3,6 +3,9 @@
 .editor {
   display: flex;
   flex-direction: column;
+  /* A field's error line: the red reads at 4.4:1 on the card's first row of fields and 2.6:1 at its foot, where
+     the gradient is lightest; the soft error ink at 11.5:1 and 6.8:1. */
+  --field-error-ink: var(--error-text);
 }
 /* Focused by script as it opens, never by Tab: it is a place to start from, not a control. */
 .editor:focus {
@@ -20,10 +23,9 @@
 .about {
   position: relative;
 }
+/* A box of a set height (the field is asked not to resize): the card's grid under it does not move. */
 .aboutField {
   height: 104px;
-  /* A fixed box: the card's grid under it does not move. */
-  resize: none;
 }
 .aboutCount {
   position: absolute;

@@ -32,7 +32,7 @@ export function FieldLabel({
           {icon}
         </span>
       )}
-      {children}
+      {variant === 'caps' ? <span className={styles.text}>{children}</span> : children}
       {notice != null && <sup className={styles.notice}>{notice}</sup>}
     </label>
   )

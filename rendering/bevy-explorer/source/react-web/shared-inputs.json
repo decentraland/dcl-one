@@ -16437,7 +16437,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "7a717226083f4588f39c1cbef3230e49378aea77b696f6e615d68c2a1fb0cda0"
+      "sha256": "1f2aa5737c67c94731af630522650e37de316d1559844519b9003e69591153ed"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
@@ -16457,7 +16457,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/TextArea.tsx",
-      "sha256": "cc36f63f45ceec1fb0c95a92975e2a39deda1fe543c8d9fa2e46e1ccb6a91dcd"
+      "sha256": "ddc9d30426e347c775a290088ad3e23ea45e0d3810800d89188e1500373c7df6"
     },
     {
       "path": "library/ui/apps/hud/design/TextInput.tsx",
@@ -17541,15 +17541,15 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/AddLinkModal.tsx",
-      "sha256": "2a6ba96ec99d003c5a771ace96269d3c7d8dfda49fb6373f423bcab302d9b3f6"
+      "sha256": "f562e998f36902a7069a8288e0b093be6a6a984234fc6530a9f558463a2b530a"
     },
     {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.module.css",
-      "sha256": "0079d50e9d97b22383ec58b8682880ee218e8a633510cd80f2d5e77361aab9b6"
+      "sha256": "f8b315584a2c3cbbcfb82a96fb5a04aa81e7b5fc12497eae797e81568b91db0b"
     },
     {
       "path": "library/ui/apps/hud/features/profile/NameEditModal.tsx",
-      "sha256": "78942d82cd12059d454f90b003365ed56066749bda295afb48807171b4e9b968"
+      "sha256": "10314b223a2e67d9512baf446482d132ab60e96a11851ba71079b9580684c17f"
     },
     {
       "path": "library/ui/apps/hud/features/profile/Passport.tsx",
@@ -17565,11 +17565,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfileEditForm.module.css",
-      "sha256": "71696f676514f1d407bde4ab33d3b3c9a6b2fa6690eff937ee4bb4c39513d82b"
+      "sha256": "c21f14d0a19bdc0a0db2b13506e913e141e8c20d44333176707806a16477bba3"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfileEditForm.tsx",
-      "sha256": "d807a73ce60782ae5e5c0d4e9f0be73fb62d061503c147885e9d61b7f17e43bb"
+      "sha256": "da741222b268626fde6b7305d3a0cd26e6fc609409807ad1405fe9699afd8adf"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePanel.module.css",
@@ -17585,7 +17585,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "b0e0e1ce2e9a7a50705130bd6411282e39aba7301f6d388be56feb6412877cd2"
+      "sha256": "5032f994dd8d739587e0c4a8157106361c2965d25d769ba0550492b34c5c600e"
     },
     {
       "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
@@ -18473,7 +18473,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nameEdit.test.tsx",
-      "sha256": "296f56c04728475992089a4f69f12b47e96bb14fc0b80848354e438da066c235"
+      "sha256": "aaf7a6717e8e30d6b720243d78e9f5ae5eecdf39fef28909bf01caf5fead7abc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nametags.test.tsx",
@@ -18729,7 +18729,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.edit.test.tsx",
-      "sha256": "3d024ed2769db41347e65e4e753190390eb2f8b4f0e1f773bd8492e7e9b92bc8"
+      "sha256": "f5b63c9b07a120199c2f1decd276eb2786d85ee3f99666b8f16271bde6f1b86b"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
@@ -18821,7 +18821,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/textArea.test.tsx",
-      "sha256": "8c693aa5a408beee0b70593e485e630e517809ce3528b8d80030f3991a85990d"
+      "sha256": "25793560bc372c82c71ab60cecf63bf8426493d8e211b61abe4c22ee11ea74fe"
     },
     {
       "path": "library/ui/apps/hud/test/textInput.test.tsx",
@@ -21325,7 +21325,7 @@
     },
     {
       "path": "library/ui/components/DateField/DateField.tsx",
-      "sha256": "d44c8e7f812a1f91e72b01848a7ab0118b30376578d3076ade992bd4ae2e1e0b"
+      "sha256": "615294748c21050321b08cb45e5ffa0e5405f5b354e12d28398be310fa59f0ee"
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.module.css",
@@ -21393,11 +21393,11 @@
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",
-      "sha256": "d8bcfb10ed7bbb942714e0ba53846eeea819dbed88714e48ce0ac14fce8877d3"
+      "sha256": "a5d5a6f5522c9b0c6ff2ecd2c720e481dbd90d41b026d5139613724e2bcdab88"
     },
     {
       "path": "library/ui/components/FieldLabel/FieldLabel.tsx",
-      "sha256": "3204d9cf278bd9d57fcd06e985ba68e852713fe26b357ae3d60e8b8753657f08"
+      "sha256": "2864646c65fe5d50df2b769d2731f3e20ec41efaedc2a8ec4fe4672fe22f7f07"
     },
     {
       "path": "library/ui/components/FriendCTA/FriendCTA.module.css",
@@ -21425,11 +21425,11 @@
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.module.css",
-      "sha256": "3381406b0a2f5b3facc54fd814a4487bb0ea88d26c3afed9e359ba8fa4907c9e"
+      "sha256": "b196f3f9f16931c43cbaf7ded365a43082e8552e5e6e173c4ba909e7a2f526e6"
     },
     {
       "path": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",
-      "sha256": "7580f804582810124019fe3c22f60f7681ca3dcf1c21e96e808de726d3a0ce7e"
+      "sha256": "678a970692da6d145bb32e67ee7d9e35043ef073a44b57a64e2f6e350828cf21"
     },
     {
       "path": "library/ui/components/InputField/InputField.icons.tsx",
@@ -21437,7 +21437,7 @@
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css",
-      "sha256": "f9f7648a1afd556641e14c971fe6b764818ed29109efda54f57422acf73a8bbf"
+      "sha256": "36410b8e0c84de6e532957416b223aea05e8bf5372835dfcac18ebda1ebcdf53"
     },
     {
       "path": "library/ui/components/InputField/InputField.module.css.d.ts",
@@ -80492,6 +80492,21 @@
     {
       "from": "library/ui/components/DateField/DateField.tsx",
       "to": "library/ui/components/InputExplorerNames/InputExplorerNames.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/DateField/DateField.tsx",
+      "to": "library/ui/components/InputField/InputField.tsx",
       "kind": "test:runtime"
     },
     {

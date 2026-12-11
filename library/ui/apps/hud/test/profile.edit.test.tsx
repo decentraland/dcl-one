@@ -186,7 +186,7 @@ describe('editing About Me and the info fields', () => {
 
   it("reaches each kind of control from a click on the label above it", async () => {
     await openEditor(editing())
-    const label = (text: string): HTMLElement => within(infoEditor()).getByText(text, { selector: 'label' })
+    const label = (text: string): HTMLElement => within(infoEditor()).getByText(text, { selector: 'label span' })
     await userEvent.click(label('Real Name'))
     expect(screen.getByRole('textbox', { name: 'Real Name' })).toHaveFocus()
     await userEvent.click(label('Birth Date'))
@@ -235,6 +235,15 @@ describe('editing About Me and the info fields', () => {
     await userEvent.type(date, '09/11/1995')
     await userEvent.click(save(infoEditor()))
     expect(edit.save).toHaveBeenCalledWith({ infoPatch: { birthdate: '1995-11-09' } })
+  })
+
+  it('says what a birth date looks like once one that is not a date is left', async () => {
+    await openEditor(editing())
+    const date = screen.getByRole('textbox', { name: 'Birth Date' })
+    await userEvent.clear(date)
+    await userEvent.type(date, '31/02/2003')
+    await userEvent.click(screen.getByLabelText('About me'))
+    expect(date).toHaveAccessibleDescription('Enter a date as DD/MM/YYYY')
   })
 
   it('holds SAVE while the birth date is not a date', async () => {
@@ -489,19 +498,35 @@ describe('editing the links', () => {
     act(() => resetPopups())
   })
 
-  it('says why an address is refused, as the description of its field', async () => {
+  it('says why an address is refused, as the description of its field, once the field is left', async () => {
     act(() => resetPopups())
     await openLinks(editing())
     await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
     const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
     const url = within(dialog).getByLabelText('Link URL')
     expect(url).not.toHaveAttribute('aria-describedby')
+    // half an address is not wrong yet
     await userEvent.type(url, 'decentraland.org')
+    expect(url).not.toHaveAttribute('aria-invalid')
+    expect(within(dialog).queryByText(/Enter a full address/)).toBeNull()
+    await userEvent.click(within(dialog).getByLabelText('Link title'))
+    expect(url).toHaveAttribute('aria-invalid', 'true')
     expect(url).toHaveAccessibleDescription('Enter a full address that starts with http:// or https://')
     await userEvent.clear(url)
     await userEvent.type(url, 'https://decentraland.org')
     expect(url).not.toHaveAttribute('aria-describedby')
     expect(within(dialog).queryByText(/Enter a full address/)).toBeNull()
+    act(() => resetPopups())
+  })
+
+  it('says why on Enter too, when the address typed cannot be added', async () => {
+    act(() => resetPopups())
+    await openLinks(editing())
+    await userEvent.click(screen.getByRole('button', { name: 'Add link' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Link' })
+    await userEvent.type(within(dialog).getByLabelText('Link title'), 'Docs')
+    await userEvent.type(within(dialog).getByLabelText('Link URL'), 'decentraland.org{Enter}')
+    expect(within(dialog).getByLabelText('Link URL')).toHaveAccessibleDescription(/Enter a full address/)
     act(() => resetPopups())
   })
 
@@ -545,8 +570,8 @@ describe('editing the links', () => {
     expect(add).toBeDisabled()
 
     await userEvent.type(within(dialog).getByLabelText('Link URL'), 'javascript:alert(1)')
-    expect(within(dialog).getByLabelText('Link URL')).toHaveAttribute('aria-invalid', 'true')
     await userEvent.type(within(dialog).getByLabelText('Link title'), 'Bad')
+    expect(within(dialog).getByLabelText('Link URL')).toHaveAttribute('aria-invalid', 'true')
     expect(add).toBeDisabled()
 
     await userEvent.clear(within(dialog).getByLabelText('Link URL'))
@@ -741,6 +766,26 @@ describe('opening the editor changes nothing by itself', () => {
 })
 
 describe('the editors and the tabs', () => {
+  it('holds the other tabs while a save is on its way with an editor open', async () => {
+    const show = (e: PassportEditing): React.JSX.Element => <ProfilePassport profile={profile} isSelf editing={e} onClose={vi.fn()} />
+    const { rerender } = render(show(editing()))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit profile' }))
+    await userEvent.type(screen.getByLabelText('About me'), '!')
+    await userEvent.click(save(infoEditor()))
+    rerender(show(editing({ saving: true })))
+    expect(screen.getByRole('tab', { name: 'BADGES' })).toBeDisabled()
+    expect(screen.getByRole('tab', { name: 'OVERVIEW' })).toBeEnabled()
+    // the refusal has its editor to be said in
+    rerender(show(editing({ error: 'failed to deploy to server.' })))
+    expect(within(infoEditor()).getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'BADGES' })).toBeEnabled()
+  })
+
+  it('leaves the tabs alone during a save with no editor open', () => {
+    render(<ProfilePassport profile={profile} isSelf editing={editing({ saving: true })} onClose={vi.fn()} />)
+    expect(screen.getByRole('tab', { name: 'BADGES' })).toBeEnabled()
+  })
+
   it('another tab closes an untouched editor without asking', async () => {
     act(() => resetPopups())
     await openEditor(editing())

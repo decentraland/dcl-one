@@ -935,6 +935,7 @@ export const formEntries: GalleryEntry[] = [
               multiline
               variant="light"
               fieldSize="control"
+              resize="none"
               label="About me"
               placeholder="Write about you"
             />
@@ -1427,7 +1428,8 @@ export const formEntries: GalleryEntry[] = [
       },
       {
         id: 'text',
-        title: "Typed into one field as DD/MM/YYYY, at the Dropdown control's size",
+        title:
+          "Typed into one field as DD/MM/YYYY, at the Dropdown control's size, saying so under a date that is not one",
         surface: 'light',
         render: () => <DateFieldExample initial="1995-11-09" variant="light" entry="text" />
       }
@@ -1615,6 +1617,7 @@ function DateFieldExample({
         disabled={disabled}
         entry={entry}
         fieldSize={entry === 'text' ? 'control' : undefined}
+        error={entry === 'text' ? 'Enter a date as DD/MM/YYYY' : undefined}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
     </div>

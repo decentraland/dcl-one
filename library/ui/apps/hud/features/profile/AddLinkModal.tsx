@@ -18,7 +18,10 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
   const link = { title: title.trim(), url: url.trim() }
   // The passport draws a link as a real anchor, so only an address that opens can be added.
   const canAdd = link.title !== '' && isValidLinkUrl(link.url)
-  const urlRefused = link.url !== '' && !isValidLinkUrl(link.url)
+  // Half an address is not wrong yet: the mark and its reason wait until the field is left, or Enter
+  // asks for a link that cannot be added, and then stay until the address is one.
+  const [urlLeft, setUrlLeft] = useState(false)
+  const urlRefused = urlLeft && link.url !== '' && !isValidLinkUrl(link.url)
   const hintId = useId()
   // Enter in a field is this dialog's key, taken whether or not the link can be added yet, so nothing
   // behind the dialog acts on the same press.
@@ -27,6 +30,7 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
     e.preventDefault()
     e.stopPropagation()
     if (canAdd) onAdd(link)
+    else setUrlLeft(true)
   }
 
   return (
@@ -64,6 +68,7 @@ function AddLinkModal({ onAdd, onClose }: { onAdd: (link: ProfileLink) => void; 
         value={url}
         onChange={setUrl}
         onKeyDown={addOnEnter}
+        onBlur={() => setUrlLeft(true)}
         invalid={urlRefused}
         aria-describedby={urlRefused ? hintId : undefined}
         placeholder="Enter URL"

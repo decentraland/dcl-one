@@ -12,10 +12,13 @@
     color: rgba(255, 255, 255, 0.85); /* = HUD --ink-85 */
   }
 
+  /* White at 70%. Over the Explorer passport's card, measured from a capture: 8.6:1 on the first row of fields and
+     5.3:1 at the card's foot, where its gradient is lightest. The 2px after the icon is the gap of the label the
+     passport draws over a value it only shows. */
   .caps {
     display: flex;
     align-items: center;
-    gap: var(--dcl-space-4);
+    gap: 2px;
     min-width: 0;
     margin-bottom: 0;
     font-size: var(--dcl-font-size-label-sm-caps);
@@ -23,6 +26,13 @@
     color: color-mix(in srgb, var(--dcl-neutrals-white) 70%, transparent);
     text-transform: uppercase;
     white-space: nowrap;
+  }
+
+  /* A label longer than its cell is cut with an ellipsis, not drawn over the next cell. */
+  .text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .icon {

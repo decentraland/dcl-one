@@ -617,6 +617,10 @@ export function ProfilePassport({
   const onInfoDirty = useCallback((dirty: boolean) => setEditDirty((d) => (d.info === dirty ? d : { ...d, info: dirty })), [])
   const onLinksDirty = useCallback((dirty: boolean) => setEditDirty((d) => (d.links === dirty ? d : { ...d, links: dirty })), [])
   const unsaved = editDirty.info || editDirty.links
+  // While a save is on its way with an editor open, the other tabs wait for its answer: leaving would
+  // ask to discard edits already sent, and a refusal would have no editor left to say so in.
+  const savingInEditor = editing?.saving === true && (editOpen.info || editOpen.links)
+  const tabs = savingInEditor ? PASSPORT_TABS.map((t) => ({ ...t, disabled: t.id !== tab })) : PASSPORT_TABS
   // A section's pencil leaves while it is open, so a section that closes hands the keyboard back to it.
   const pencils = useRef<Record<EditSection, HTMLButtonElement | null>>({ info: null, links: null })
   const refocus = useRef<EditSection | null>(null)
@@ -651,6 +655,7 @@ export function ProfilePassport({
   }
   // The editors live in the Overview, so another tab closes them: unsaved edits are asked about first.
   const changeTab = async (next: PassportTab): Promise<void> => {
+    if (savingInEditor) return
     if (next !== 'overview' && (editOpen.info || editOpen.links)) {
       if (unsaved && !(await confirmDiscard())) return
       // The sections close with whatever they held: a save still on its way has nothing left to close,
@@ -821,7 +826,7 @@ export function ProfilePassport({
           </div>
         </header>
 
-        <Tabs variant="underline" className={styles.tabs} items={PASSPORT_TABS} value={tab} onChange={(next) => void changeTab(next)} aria-label="Passport sections" />
+        <Tabs variant="underline" className={styles.tabs} items={tabs} value={tab} onChange={(next) => void changeTab(next)} aria-label="Passport sections" />
 
           {/* --- right: tab content --- */}
           <div className={styles.scrollWrap}>

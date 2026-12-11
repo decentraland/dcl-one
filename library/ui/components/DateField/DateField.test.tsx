@@ -209,6 +209,24 @@ describe('DateField', () => {
       expect(onValidityChange).toHaveBeenLastCalledWith(false)
     })
 
+    it('says what it was given under a field marked as not a date, as its description, and not before', async () => {
+      render(
+        <>
+          <DateField entry="text" label="Birth Date" value="" onChange={vi.fn()} error="Enter a date as DD/MM/YYYY" />
+          <button type="button">elsewhere</button>
+        </>
+      )
+      const field = screen.getByRole('textbox', { name: 'Birth Date' })
+      await userEvent.type(field, '31/02/2003')
+      expect(screen.queryByText('Enter a date as DD/MM/YYYY')).toBeNull()
+      expect(field).not.toHaveAttribute('aria-describedby')
+      await userEvent.click(screen.getByRole('button', { name: 'elsewhere' }))
+      expect(field).toHaveAccessibleDescription('Enter a date as DD/MM/YYYY')
+      await userEvent.clear(field)
+      await userEvent.click(screen.getByRole('button', { name: 'elsewhere' }))
+      expect(screen.queryByText('Enter a date as DD/MM/YYYY')).toBeNull()
+    })
+
     it('takes a day and a month written with one digit', async () => {
       const onChange = vi.fn()
       render(<DateField entry="text" label="Birth Date" value="" onChange={onChange} />)

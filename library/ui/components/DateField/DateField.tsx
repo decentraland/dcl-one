@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Dropdown } from '../Dropdown/Dropdown'
+import { FieldError } from '../InputField/InputField'
 import { InputExplorerNames } from '../InputExplorerNames/InputExplorerNames'
 import styles from './DateField.module.css'
 
@@ -73,13 +74,19 @@ export type DateFieldProps = {
   onValidityChange?: (valid: boolean) => void
   /** The text entry only: the field's `id`, for a label element outside the component. */
   id?: string
+  /**
+   * The text entry only: what to say under the field while it is marked as not a date, such as the format it
+   * takes. It is the field's description and is announced as it appears.
+   */
+  error?: string
 }
 
 /**
  * The date typed into one field. `value` is '' for the whole of an unfinished date, so the text is its own: a
  * parent cannot clear unfinished text by sending '' again, and gives the field a new `key` to start it over.
  */
-function DateText({ value, onChange, disabled, variant, label, fieldSize, onValidityChange, id }: DateFieldProps) {
+function DateText({ value, onChange, disabled, variant, label, fieldSize, onValidityChange, id, error }: DateFieldProps) {
+  const errorId = useId()
   const [text, setText] = useState(() => textOf(value))
   const [typing, setTyping] = useState(false)
   const typed = dateOfText(text)
@@ -101,7 +108,10 @@ function DateText({ value, onChange, disabled, variant, label, fieldSize, onVali
     if ((typed ?? '') !== value && (value !== '' || typed !== null)) setText(textOf(value))
   }
 
-  return (
+  // Half a date is not wrong yet: the mark, and what it says, wait until the reader leaves the field.
+  const marked = typed === null && !typing
+  const said = marked && !!error?.trim()
+  const field = (
     <InputExplorerNames
       appearance="hud"
       id={id}
@@ -112,8 +122,8 @@ function DateText({ value, onChange, disabled, variant, label, fieldSize, onVali
       inputMode="numeric"
       maxLength={10}
       placeholder="DD/MM/YYYY"
-      // Half a date is not wrong yet: the mark waits until the reader leaves the field.
-      invalid={typed === null && !typing}
+      invalid={marked}
+      aria-describedby={said ? errorId : undefined}
       value={text}
       onFocus={() => setTyping(true)}
       onBlur={() => setTyping(false)}
@@ -122,6 +132,17 @@ function DateText({ value, onChange, disabled, variant, label, fieldSize, onVali
         onChange(dateOfText(e.target.value) ?? '')
       }}
     />
+  )
+  if (error == null) return field
+  return (
+    <>
+      {field}
+      <div aria-live="polite">
+        <FieldError id={errorId} surface="explorer">
+          {said ? error : undefined}
+        </FieldError>
+      </div>
+    </>
   )
 }
 

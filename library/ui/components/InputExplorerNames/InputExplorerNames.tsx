@@ -80,7 +80,7 @@ type HudProps = Omit<
   }
 }
 
-/** The `hud` field over several lines: a textarea the reader can resize downwards. */
+/** The `hud` field over several lines: a textarea the reader can resize downwards, unless `resize` is `none`. */
 type HudMultilineProps = Omit<
   TextareaHTMLAttributes<HTMLTextAreaElement>,
   'children' | 'dangerouslySetInnerHTML'
@@ -93,6 +93,8 @@ type HudMultilineProps = Omit<
   variant?: 'dark' | 'light'
   /** `control` is the type and corners of the `Dropdown` control, for a field in a form that has one. */
   fieldSize?: 'md' | 'control'
+  /** `none` is a box that stays the size its place gives it, with no grip. */
+  resize?: 'vertical' | 'none'
 }
 
 export type InputExplorerNamesProps = FigmaProps | FigmaMultilineProps | HudProps | HudMultilineProps
@@ -147,6 +149,7 @@ function HudTextArea({
   label,
   variant = 'dark',
   fieldSize = 'md',
+  resize = 'vertical',
   rows = 4,
   className,
   ...textarea
@@ -160,6 +163,7 @@ function HudTextArea({
         styles.hudArea,
         variant === 'light' ? styles.hudLight : styles.hudDark,
         fieldSize === 'control' && styles.hudAreaControl,
+        resize === 'none' && styles.hudAreaFixed,
         className
       ]
         .filter(Boolean)

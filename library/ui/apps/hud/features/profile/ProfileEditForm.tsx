@@ -169,6 +169,7 @@ function InfoCell({
           value={value}
           onChange={onChange}
           onValidityChange={onDateValidity}
+          error="Enter a date as DD/MM/YYYY"
           disabled={disabled}
         />
       ) : kind === 'select' && typed === false ? (
@@ -259,6 +260,7 @@ export function ProfileInfoEditor({
           aria-label="About me"
           variant="light"
           size="control"
+          resize="none"
           value={draft.description}
           onChange={(description) => setDraft((d) => ({ ...d, description }))}
           maxLength={DESCRIPTION_MAX}

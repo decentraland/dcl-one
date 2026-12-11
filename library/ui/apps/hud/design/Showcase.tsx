@@ -738,12 +738,12 @@ function FormControlsShowcase(): React.JSX.Element {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>About me</span>
         <TextArea value={bio} onChange={setBio} placeholder="Tell people about yourself" maxLength={400} counter />
-        <TextArea value={bio} onChange={setBio} variant="light" size="control" placeholder="Write about you" aria-label="About me, light" />
+        <TextArea value={bio} onChange={setBio} variant="light" size="control" resize="none" placeholder="Write about you" aria-label="About me, light" />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <span style={{ fontSize: 14 }}>Birth date (no native picker — see DateField)</span>
         <DateField label="Birth date" value={dob} onChange={setDob} />
-        <DateField entry="text" variant="light" fieldSize="control" label="Birth date, typed" value={dob} onChange={setDob} />
+        <DateField entry="text" variant="light" fieldSize="control" label="Birth date, typed" value={dob} onChange={setDob} error="Enter a date as DD/MM/YYYY" />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <span style={{ fontSize: 14 }}>Resolution</span>
