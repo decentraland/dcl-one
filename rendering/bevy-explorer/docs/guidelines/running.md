@@ -676,14 +676,18 @@ State, in every build:
   in the wind. Still, they stand in their rest pose, so two frames of them agree whenever they
   were taken; the visual scenarios hold them still for their frames. The debug panel's
   "Landscape" section toggles it ("Tree wind").
-- `/landscape [ground|trees|grass] [true|false]`: the landscape layers as JSON:
+- `/landscape [ground|trees|grass|impostors] [true|false]`: the landscape layers as JSON:
   `ground`, `trees` and `grass` (each layer's toggle; `grass` covers the grass, flowers and
-  reeds), `treeCount`, `grassParcels` (empty parcels carrying grass), `grassTufts` (grass tufts in
-  their meshes), `loadDistance` (the scene load distance), `landscapeDistance` (how far the
-  landscape reaches, in m), `treeWind` (whether the landscape sways, as `/tree_wind` sets it) and
-  `groundTextures` (`loading`, `loaded` or `failed`: the ground, sand and cliff textures; until
-  one loads, or if it fails, its part of the ground or cliffs is drawn in a flat colour). With a
-  layer and a value it shows or hides that layer, in preview mode only. The debug panel's
+  reeds), `treeCount` (the trees, bushes and stones drawing a model or an impostor), `treeLods`
+  (those in range by what they draw: model, impostor, nothing; one drawing both around its
+  switch counts as each), `grassParcels` (empty parcels
+  carrying grass), `grassTufts` (grass tufts in their meshes), `loadDistance` (the scene load
+  distance), `landscapeDistance` (how far the landscape reaches, in m), `treeWind` (whether the
+  landscape sways, as `/tree_wind` sets it), `impostors` (whether distant trees and bushes draw
+  their impostors; without, they are culled once past their model's range) and `groundTextures`
+  (`loading`, `loaded` or `failed`: the ground, sand and cliff textures; until one loads, or if it
+  fails, its part of the ground or cliffs is drawn in a flat colour). With a layer and a value it
+  shows or hides that layer, or switches the impostors, in preview mode only. The debug panel's
   "Landscape" section binds it.
 - `/scene_logs [count] [--since seq] [--severity trace|debug|info|warn|error] [--client]
   [--panel | --all-scenes]`: the active scene's log lines (the debug panel's parcel with `--panel`,
