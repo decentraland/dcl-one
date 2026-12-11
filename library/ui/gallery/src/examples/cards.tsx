@@ -19,6 +19,7 @@ import {
   GeneralDislikeFilled,
   GeneralFavorites,
   GeneralFavoritesFilled,
+  GeneralExternalLink,
   GeneralHome,
   GeneralHomeFilled,
   GeneralLike,
@@ -121,6 +122,7 @@ function EventExample({
       live={live}
       players={live ? 128 : undefined}
       playersLabel={live ? '128 online' : undefined}
+      attendees={live ? { label: 'Event attendees', people: attendees } : undefined}
       actions={
         <>
           {live ? (
@@ -162,6 +164,12 @@ function EventExample({
 }
 
 const eventWidth = { width: 340, maxWidth: '100%' }
+
+const attendees = Object.entries(people).map(([id, person]) => ({
+  id,
+  name: person.name,
+  avatarUrl: person.picture
+}))
 
 function PlaceCardPreview({
   product,
@@ -372,7 +380,7 @@ export const cardEntries: GalleryEntry[] = [
     name: 'EventCard',
     group: 'Cards',
     summary:
-      'An event in a list (small) or a day column (day), with its host and actions. The cover uses the internal CardImage.',
+      'An event in a list (small), a day column (day) or a recurring event’s artwork alone (web), with its host, attendees and actions. The cover uses the internal CardImage.',
     components: ['EventCard', 'EventCardHost', 'EventCardAction', 'EventCardActionLink'],
     examples: [
       {
@@ -444,6 +452,20 @@ export const cardEntries: GalleryEntry[] = [
                 time={{ label: '20:00' }}
               />
             </div>
+          </div>
+        )
+      },
+      {
+        id: 'web',
+        title: "Web: a recurring event's artwork, Cerise ring on hover",
+        render: () => (
+          <div style={{ width: 750, maxWidth: '100%' }}>
+            <EventCard
+              variant="web"
+              title="Art gallery opening"
+              href="?component=EventCard#web"
+              image={covers.gallery}
+            />
           </div>
         )
       },
@@ -817,6 +839,79 @@ export const cardEntries: GalleryEntry[] = [
           <div className={layout.row}>
             <ShopDiscountBadge label="-20%" />
             <ShopDiscountBadge label="-35%" size="lg" />
+          </div>
+        )
+      },
+      {
+        id: 'tile',
+        title: 'Tile: a profile grid, its ribbon, price and actions under the lifted card',
+        note: 'Point at a card, or tab to its actions: one with a price or actions lifts over its neighbours. The last has neither and stays put.',
+        render: () => (
+          <div className={layout.shopTiles}>
+            <ShopCard
+              variant="tile"
+              name="Swing this way"
+              image={covers.emote}
+              rarity="epic"
+              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              ribbon="On sale"
+              price={<ShopCardPrice kind="credits" coin amount="13" />}
+              headingLevel={3}
+              actions={
+                <>
+                  <Button appearance="hud" size="card">
+                    Buy
+                  </Button>
+                  <Button
+                    appearance="hud"
+                    variant="secondary"
+                    size="cardIcon"
+                    href="#item"
+                    aria-label="Open Swing this way on the web"
+                  >
+                    <GeneralExternalLink size={20} aria-hidden="true" />
+                  </Button>
+                </>
+              }
+            />
+            <ShopCard
+              variant="tile"
+              name="Golden gloves"
+              image={covers.wearable}
+              rarity="legendary"
+              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              headingLevel={3}
+              actions={
+                <Button appearance="hud" variant="secondary" size="card" href="#item">
+                  View
+                  <GeneralExternalLink size={20} aria-hidden="true" />
+                </Button>
+              }
+            />
+            <ShopCard
+              variant="tile"
+              name="Plain gloves"
+              image={covers.wearable}
+              rarity="base"
+              categoryIcon={<BackpackUpperBody size={16} aria-hidden="true" />}
+              headingLevel={3}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'ribbon',
+        title: 'Ribbon on a Shop card',
+        render: () => (
+          <div className={layout.cards}>
+            <ShopCard
+              name="Ribbon gloves"
+              image={covers.wearable}
+              rarity="rare"
+              ribbon="On sale"
+              price={<ShopCardPrice kind="credits" amount="120" />}
+              href="#item"
+            />
           </div>
         )
       },

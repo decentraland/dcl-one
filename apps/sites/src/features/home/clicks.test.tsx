@@ -113,7 +113,7 @@ it("names a weekly ritual by its id", async () => {
       title="Rituals"
       labels={LABELS}
       onCardClick={clicks().ritual}
-      cards={[{ id: "takeover-tuesdays", title: "Takeover Tuesdays", href: "/events?id=t", image: "/t.webp", mobileImage: "/tm.webp" }]}
+      cards={[{ id: "takeover-tuesdays", title: "Takeover Tuesdays", href: "/events?id=t", image: "/t.webp" }]}
     />,
   );
   const [ritual] = screen.getAllByRole("link");
