@@ -43,13 +43,14 @@ const OFFSET_UNSEEN_SNAP: f64 = 4.0;
 /// A correction past this snaps even in view, m: Unity Explorer's `MinTeleportDistance`
 /// (`RemotePlayersMovementSystem.cs`). A nearer one in view is run over.
 const OFFSET_SNAP: f64 = 100.0;
-/// An offset closes no faster than this many times the sender's recent speed, and never slower
-/// than [`CLOSING_FLOOR`], m/s. At 1 the avatar catching its path is drawn at most twice the
-/// sender's speed, near Unity Explorer's catch-up of 1.7 times (`MaxSpeedUpTimeDivider`); Valve's
-/// `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed, and snap
-/// past a few metres instead.
-const CLOSING_SHARE: f64 = 1.0;
-/// The slowest an offset is capped to close at, m/s, for a sender at rest or walking: Unity
+/// An offset closes no faster than this many times the sender's recent speed (see
+/// [`closing_cap`]), and never slower than [`CLOSING_FLOOR`], m/s. At 0.7 the avatar catching its
+/// path is drawn at most 1.7 times the sender's speed: Unity Explorer's catch-up, which divides a
+/// queued segment's time by at most 1.7 (`MaxSpeedUpTimeDivider`), and what its players are used
+/// to. Valve's `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed,
+/// and snap past a few metres instead.
+const CLOSING_SHARE: f64 = 0.7;
+/// The slowest an offset is capped to close at, m/s, for a sender standing or walking: Unity
 /// Explorer's `MaxBlendSpeed`, a jog. Below 0.3 m a correction from rest never reaches it.
 const CLOSING_FLOOR: f64 = 5.0;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
@@ -870,18 +871,28 @@ fn grounded_at(points: &[Point], t: f64) -> bool {
 
 /// The fastest a correction's offset closes at for a path through `points`, m/s:
 /// [`CLOSING_SHARE`] times the fastest the sender moved over them, no lower than
-/// [`CLOSING_FLOOR`]. A point's speed is its sent velocity, or without one its pair's chord; a
-/// snap's pair moves nobody. The buffer keeps a handful of points, so this is a few lengths.
+/// [`CLOSING_FLOOR`]. A point's speed is the larger of its sent velocity and, at the end of a gap
+/// (a pair longer than the regular stream's interval: samples lost, or a pause), the gap's chord
+/// over its length, as Unity Explorer runs to the first state after a gap over the gap's time.
+/// Without a velocity a regular pair's chord stands for it. A regular pair that is a snap moves
+/// nobody, nor does a teleport. The buffer keeps a handful of points, so this is a few lengths.
 fn closing_cap(points: &[Point]) -> f64 {
     let speed = points
         .iter()
         .enumerate()
-        .map(|(i, p)| match (p.velocity, i.checked_sub(1)) {
-            (Some(velocity), _) => velocity.length(),
-            (None, Some(j)) if !p.snap && p.s > points[j].s => {
-                (p.position - points[j].position).length() / (p.s - points[j].s) as f32
-            }
-            _ => 0.0,
+        .map(|(i, p)| {
+            let sent = p.velocity.map_or(0.0, Vec3::length);
+            let chord = match i.checked_sub(1) {
+                Some(j)
+                    if !p.teleport
+                        && p.s > points[j].s
+                        && (!p.continuous || (p.velocity.is_none() && !p.snap)) =>
+                {
+                    (p.position - points[j].position).length() / (p.s - points[j].s) as f32
+                }
+                _ => 0.0,
+            };
+            sent.max(chord)
         })
         .fold(0.0f32, f32::max);
     (CLOSING_SHARE * f64::from(speed)).max(CLOSING_FLOOR)
@@ -2678,10 +2689,10 @@ mod tests {
         }
     }
 
-    /// A run at `speed` along x, sampled at 10 Hz for 6 s, that is `jump` further on from 1.0 s
+    /// A run at `speed` along x, sampled at 10 Hz for 10 s, that is `jump` further on from 1.0 s
     /// than its velocities carry it: a jump the path cannot draw, and no teleport.
     fn run_with_jump(speed: f32, jump: f32) -> Vec<(f64, Pose)> {
-        (0..=60)
+        (0..=100)
             .map(|k| {
                 let s = 0.1 * k as f64;
                 let x = speed * s as f32 + if k >= 10 { jump } else { 0.0 };
@@ -2690,7 +2701,7 @@ mod tests {
             .collect()
     }
 
-    /// Plays `samples` at 60 fps from 0.5 s to 5.9 s, each received 150 ms ahead of the playhead,
+    /// Plays `samples` at 60 fps from 0.5 s to 9.9 s, each received 150 ms ahead of the playhead,
     /// seen by `camera`. Returns the frames, the sampler and how often the camera was asked.
     fn play_jump(
         samples: &[(f64, Pose)],
@@ -2702,7 +2713,7 @@ mod tests {
         let asked = std::cell::Cell::new(0);
         let dt: f64 = 1.0 / 60.0;
         let mut frames = Vec::new();
-        for k in 0..=(5.4 / dt).round() as u32 {
+        for k in 0..=(9.4 / dt).round() as u32 {
             let t = 0.5 + dt * f64::from(k);
             while let Some((s, pose)) = pending.next_if(|(s, _)| *s <= t + 0.15 + 1e-9) {
                 buffer.insert(sample(*s, SampleKind::Delta, *pose));
@@ -2720,12 +2731,14 @@ mod tests {
     }
 
     #[test]
-    fn a_jump_in_view_is_run_over_no_faster_than_the_closing_cap() {
-        // 30 m at 8 m/s: the cap is the sender's 8 m/s, so the avatar is drawn at most 16 m/s.
+    fn a_jump_in_view_is_run_over_at_most_1_7_times_the_sender_s_speed() {
+        // 30 m in one pair at 8 m/s: the offset closes at 0.7 × 8 = 5.6 m/s, so the avatar is
+        // drawn at most 1.7 × 8 = 13.6 m/s, as Unity Explorer catches up. A pair of the regular
+        // stream that jumps is no speed of the sender's.
         let speed = 8.0;
         let samples = run_with_jump(speed, 30.0);
-        let cap = closing_cap(buffer_of(samples.iter().copied()).points());
-        assert_eq!(cap, 8.0);
+        let cap = closing_cap(buffer_of(samples.iter().take(20).copied()).points());
+        assert!((cap - 5.6).abs() < 1e-6, "{cap}");
         let (frames, sampler, asked) = play_jump(&samples, in_view);
         assert_eq!(sampler.snaps(), 0);
         let largest = frames
@@ -2740,10 +2753,7 @@ mod tests {
         for w in frames.windows(2) {
             let ((_, a), (now, b)) = (w[0], w[1]);
             let drawn = (b.position - a.position).length() / dt as f32;
-            assert!(
-                drawn <= speed + cap as f32 + 0.01,
-                "{now}: drawn at {drawn} m/s"
-            );
+            assert!(drawn <= 1.7 * speed + 0.01, "{now}: drawn at {drawn} m/s");
             // The frame of the correction moves the offset onto the jump, not the avatar.
             if b.offset.length() > a.offset.length() {
                 continue;
@@ -2758,6 +2768,29 @@ mod tests {
         assert!(last.offset.length() < 1e-3, "{now}: {}", last.offset);
         // The camera is asked in the frame of the correction only.
         assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn a_gap_s_chord_raises_the_closing_cap() {
+        // A run at 4 m/s whose samples from 1.0 s to 3.0 s are lost, and which the sender left
+        // 22 m further on than its velocities carry it: 30 m over the 2 s gap, 15 m/s.
+        let run = |from: u32, to: u32, ahead: f32| {
+            (from..=to).map(move |k| {
+                let s = 0.1 * f64::from(k);
+                let x = 4.0 * s as f32 + ahead;
+                (s, moving(Vec3::X * x, Vec3::X * 4.0, true))
+            })
+        };
+        let buffer = buffer_of(run(0, 10, 0.0).chain(run(30, 35, 22.0)));
+        let gap = buffer.points().iter().find(|p| p.s > 2.9).unwrap();
+        assert!(gap.snap && !gap.continuous, "{gap:?}");
+        let cap = closing_cap(buffer.points());
+        assert!((cap - 0.7 * 15.0).abs() < 1e-3, "{cap}");
+        // Without the gap, the sender's own 4 m/s: the floor.
+        assert_eq!(
+            closing_cap(buffer_of(run(0, 10, 0.0)).points()),
+            CLOSING_FLOOR
+        );
     }
 
     #[test]
