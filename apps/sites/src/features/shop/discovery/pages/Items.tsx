@@ -59,7 +59,7 @@ export default function Items({ contracts, itemIds, hideNames = false, seo, lock
   useSeo({ title: seo?.title ?? (rawQuery ? seoSearchTitle(rawQuery) : SEO_TITLE) });
 
   const flags = useShopFlags();
-  const marketplace = useMarketplace();
+  const marketplace = useMarketplace("mana");
   // NAME resales settle on Ethereum, which only a web3 wallet can pay gas on.
   const nameResaleAccess = useMarketplaceAccess("web3");
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);

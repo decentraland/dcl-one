@@ -119,11 +119,11 @@ export function useMyStoreAccess(address: string | null, resolving: boolean): My
 
 /**
  * Whether the signed-in web2 account holds Polygon MANA it can spend through the relay (the Marketplace's `mana`
- * audience, market/access-rule.ts). The host reads it and provides it; `null` while unread, or where no host does.
+ * audience, market/access-rule.ts). The host reads it and provides it, `null` while unread; where no host does, `false`.
  */
-export const ShopManaHeldContext = createContext<boolean | null>(null);
+export const ShopManaHeldContext = createContext<boolean | null>(false);
 
-export function useMarketplaceAccess(audience: MarketplaceAudience = "mana"): MarketplaceAccess {
+export function useMarketplaceAccess(audience: MarketplaceAudience): MarketplaceAccess {
   // A host (the native shop, a journey) may declare the switch itself.
   const flag = hostOr("marketplaceFeatures", useRemoteFlagState(REMOTE_FLAG.marketplaceFeatures));
   const wallet = useShopWallet();
@@ -134,6 +134,6 @@ export function useMarketplaceAccess(audience: MarketplaceAudience = "mana"): Ma
 }
 
 /** Whether to draw a Marketplace feature for `audience` now. Fails closed while the answer is pending. */
-export function useMarketplace(audience: MarketplaceAudience = "mana"): boolean {
+export function useMarketplace(audience: MarketplaceAudience): boolean {
   return useMarketplaceAccess(audience) === "on";
 }

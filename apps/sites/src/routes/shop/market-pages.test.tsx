@@ -12,6 +12,8 @@ import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNE
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
+import { createBidTrade } from "@/features/shop/market/lib/trades";
+import { reviewAttempt } from "@shop/model/review";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
 const MARKET = latestOffChainMarketplace(CHAIN.POLYGON).address;
@@ -423,13 +425,13 @@ describe("Transfer", () => {
 describe("Place a bid: MANA only", () => {
   const listed = nftRow({ tokenId: "77", itemId: "7", name: "Glow Visor", owner: BOOK.reseller });
 
-  it("bids are a web3 session's: signed out or web2, a token or an item bid goes to the overview", async () => {
+  it("bids are for a web3 session or MANA held: signed out, or web2 with none, a token or an item bid goes to the overview", async () => {
     for (const [who, path] of [
       ["signedOut", `/shop/token/${BOOK.collection}/77/bid`],
       ["signedOut", `/shop/item/${BOOK.collection}/7/bid`],
       ["web2", `/shop/token/${BOOK.collection}/77/bid`],
     ] as const) {
-      const m = mountShop({ path, who, routes: [nfts([listed])] });
+      const m = mountShop({ path, who, manaHeld: false, routes: [nfts([listed])] });
       await waitFor(() => expect(m.router.state.location.pathname).toBe("/shop/overview"));
       m.unmount();
     }
@@ -459,6 +461,45 @@ describe("Place a bid: MANA only", () => {
     expect(await screen.findByTestId("shop-bid-done")).toHaveTextContent("2.5 MANA");
     expect(posted).toHaveLength(1);
     expect((posted[0] as { signer: string }).signer.toLowerCase()).toBe(wallet.address.toLowerCase());
+  });
+
+  it("a web2 bidder cancels its own Polygon bid with its in-app signer, through the relay only", async () => {
+    const wallet = fakeWallet();
+    chain();
+    const trade = await createBidTrade({ provider: wallet, review: reviewAttempt(), asset: { contractAddress: BOOK.collection, chainId: CHAIN.POLYGON, tokenId: "77" }, priceWei: 3n * 10n ** 18n, expiresAtMs: Date.now() + 86_400_000 });
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: wallet.address }));
+    mountShop({
+      path: "/shop/my-items?section=bids",
+      who: "web2",
+      wallet,
+      manaHeld: true,
+      host: { provider: () => wallet },
+      routes: [
+        importable(0),
+        { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => ({ body: { ok: true, data: { results: url.searchParams.get("bidder") ? made : [], total: 1, page: 0, pages: 1, limit: 1000 } } }) },
+        { method: "GET", path: /^\/v1\/trades\/bid-trade-b3$/, reply: () => ({ body: { ok: true, data: { ...trade, id: "bid-trade-b3", contract: MARKET } } }) },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: "Made" }));
+    const cancel = await screen.findByRole("button", { name: "Cancel bid" });
+    expect(cancel).toBeEnabled();
+    fireEvent.click(cancel);
+    await waitFor(() => expect(relayed).toHaveLength(1));
+    const outer = decodeFunctionData({ abi: MARKETPLACE_ABI, data: relayed[0]! });
+    expect(outer.functionName).toBe("executeMetaTransaction");
+    expect(decodeFunctionData({ abi: MARKETPLACE_ABI, data: outer.args![1] as Hex }).functionName).toBe("cancelSignature");
+  });
+
+  it("a web2 account sees no Review on a bid it received: reviewing and accepting stay a web3 wallet's", async () => {
+    const received = RECEIVED_BIDS.map((b) => ({ ...b, seller: BOOK.buyer }));
+    mountShop({
+      path: "/shop/my-items?section=bids",
+      who: "web2",
+      manaHeld: true,
+      routes: [importable(0), { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => ({ body: { ok: true, data: { results: url.searchParams.get("bidder") ? [] : received, total: received.length, page: 0, pages: 1, limit: 1000 } } }) }],
+    });
+    const rows = await screen.findAllByTestId("shop-bid-row");
+    expect(within(rows[0]!).queryByRole("link", { name: "Review" })).toBeNull();
   });
 
   it("a web2 account holding no MANA never reaches the bid page", async () => {

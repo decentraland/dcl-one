@@ -27,8 +27,8 @@ export type Who = "signedOut" | "web2" | "web3";
 export type Mounted = { shop: FakeShop; wallet: FakeWallet; host: ShopWalletHost; client: QueryClient; router: ReturnType<typeof createMemoryRouter> };
 
 export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; wallet?: FakeWallet; host?: Partial<ShopWalletHost>; marketplace?: boolean | null; manaHeld?: boolean | null }): Mounted & ReturnType<typeof render> {
-  // These are the Marketplace's pages: its rollout is on unless a test says otherwise (market/access.tsx still
-  // asks for a web3 session).
+  // These are the Marketplace's pages: its rollout is on unless a test says otherwise (market/access.tsx then asks
+  // each page's audience of the session, and of a web2 account's MANA for `mana`).
   // `null` declares nothing: the page asks the flags service (a test stubs it).
   if (opts.marketplace !== null) onTestFinished(marketplaceOn(opts.marketplace ?? true));
   const wallet = opts.wallet ?? fakeWallet();
@@ -48,7 +48,7 @@ export function mountShop(opts: { path: string; who: Who; routes?: FakeRoute[]; 
   const view = render(
     <QueryClientProvider client={client}>
       <ShopWalletProvider host={host}>
-        {/* Whether a web2 account holds Polygon MANA (the Marketplace's `mana` audience); unread unless a test says. */}
+        {/* Whether a web2 account holds Polygon MANA (the Marketplace's `mana` audience); unread (pending) unless a test says. */}
         <ShopManaHeldContext.Provider value={opts.manaHeld ?? null}>
           <RouterProvider router={router} />
         </ShopManaHeldContext.Provider>

@@ -23,25 +23,25 @@ afterEach(() => primeRemoteFlags(null));
 
 describe("who sees the Marketplace", () => {
   it("a web3 session, with the rollout on, on a node that offers resales: no one else", () => {
-    expect(marketplaceAccess(true, { session: web3, resolving: false }, true)).toBe("on");
-    expect(marketplaceAccess(true, { session: web2, resolving: false }, true)).toBe("off");
-    expect(marketplaceAccess(true, { session: SIGNED_OUT, resolving: false }, true)).toBe("off");
-    expect(marketplaceAccess(false, { session: web3, resolving: false }, true)).toBe("off");
-    expect(marketplaceAccess(true, { session: web3, resolving: false }, false)).toBe("off");
+    expect(marketplaceAccess(true, { session: web3, resolving: false }, true, "web3")).toBe("on");
+    expect(marketplaceAccess(true, { session: web2, resolving: false }, true, "web3")).toBe("off");
+    expect(marketplaceAccess(true, { session: SIGNED_OUT, resolving: false }, true, "web3")).toBe("off");
+    expect(marketplaceAccess(false, { session: web3, resolving: false }, true, "web3")).toBe("off");
+    expect(marketplaceAccess(true, { session: web3, resolving: false }, false, "web3")).toBe("off");
   });
 
   it("counts a web3 kind the host only guessed (a sign-in it never recorded) as web2", () => {
     expect(marketplaceSession(web3, false)).toEqual({ kind: "web2", account: ME });
     expect(marketplaceSession(web3, true)).toBe(web3);
     expect(marketplaceSession(web2, false)).toBe(web2);
-    expect(marketplaceAccess(true, { session: marketplaceSession(web3, false), resolving: false }, true)).toBe("off");
+    expect(marketplaceAccess(true, { session: marketplaceSession(web3, false), resolving: false }, true, "web3")).toBe("off");
   });
 
   it("waits while the flag has not answered or the session is being read back, never deciding early", () => {
-    expect(marketplaceAccess(null, { session: web3, resolving: false }, true)).toBe("pending");
-    expect(marketplaceAccess(true, { session: SIGNED_OUT, resolving: true }, true)).toBe("pending");
+    expect(marketplaceAccess(null, { session: web3, resolving: false }, true, "web3")).toBe("pending");
+    expect(marketplaceAccess(true, { session: SIGNED_OUT, resolving: true }, true, "web3")).toBe("pending");
     // An answer that is already "off" needs no session at all.
-    expect(marketplaceAccess(false, { session: SIGNED_OUT, resolving: true }, true)).toBe("off");
+    expect(marketplaceAccess(false, { session: SIGNED_OUT, resolving: true }, true, "web3")).toBe("off");
   });
 
   it("reads the flag as unanswered until the file answers, then as it says", () => {
@@ -172,8 +172,11 @@ describe("a Marketplace page for each audience", () => {
     expect(gated("mana", "web3")).toBe(true);
     expect(gated("mana", "web2", true)).toBe(true);
     expect(gated("mana", "web2", false)).toBe(false);
-    expect(gated("mana", "web2", null)).toBe(false);
     expect(gated("mana", "signedOut", true)).toBe(false);
+  });
+
+  it("`mana` keeps a web2 account on the page while its MANA is still being read, never sending a holder away", () => {
+    expect(gated("mana", "web2", null)).toBe(true);
   });
 
   it("`web3` (selling, accepting offers, LAND rentals) draws for web3 only, whatever a web2 account holds", () => {

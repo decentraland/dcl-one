@@ -37,6 +37,22 @@ describe("whether a web2 account holds MANA it can spend (the Marketplace's `man
     expect(held("web2", undefined)).toBeNull();
   });
 
+  it("is false once the balance read failed, so a gate waiting on it ends instead of holding the page", async () => {
+    const host = fixtureHost("web2");
+    // The read already failed (its own retries spent): mounting does not try it again here.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
+    const key = manaBalanceKey(host.identity?.signer ?? null, settlementChainId());
+    await client.fetchQuery({ queryKey: key, queryFn: () => Promise.reject(new Error("rpc down")) }).catch(() => undefined);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <ShopWalletProvider host={host}>
+          <ShopServicesProvider value={{ gasless: true }}>{children}</ShopServicesProvider>
+        </ShopWalletProvider>
+      </QueryClientProvider>
+    );
+    expect(renderHook(() => useWeb2ManaHeld(), { wrapper }).result.current).toBe(false);
+  });
+
   it("is false with the relay off: a web2 account holds no gas, so it is shown no MANA to spend", () => {
     expect(held("web2", 10n ** 18n, false)).toBe(false);
   });

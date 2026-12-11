@@ -48,8 +48,8 @@ describe("who a Marketplace feature is for", () => {
   it("is off with the flag off or the node not offering resales, and waits while the flag or the session is unknown", () => {
     expect(marketplaceAccess(false, { session: web3, resolving: false }, true, "everyone")).toBe("off");
     expect(marketplaceAccess(true, { session: web3, resolving: false }, false, "everyone")).toBe("off");
-    expect(marketplaceAccess(null, { session: web3, resolving: false }, true)).toBe("pending");
-    expect(marketplaceAccess(true, { session: web3, resolving: true }, true)).toBe("pending");
+    expect(marketplaceAccess(null, { session: web3, resolving: false }, true, "mana")).toBe("pending");
+    expect(marketplaceAccess(true, { session: web3, resolving: true }, true, "mana")).toBe("pending");
   });
 
   it("`everyone` takes any visitor, signed out included", () => {
@@ -63,8 +63,11 @@ describe("who a Marketplace feature is for", () => {
     expect(access(out, "mana", true)).toBe("off");
   });
 
-  it("`mana` leaves a web2 account off while its MANA is still being read, rather than holding its page", () => {
-    expect(access(web2, "mana", null)).toBe("off");
+  it("`mana` holds a web2 account pending while its MANA is still being read, so a gate never sends a holder away", () => {
+    expect(access(web2, "mana", null)).toBe("pending");
+  });
+
+  it("`mana` leaves a web2 account off when no host reads its MANA", () => {
     expect(access(web2, "mana")).toBe("off");
   });
 

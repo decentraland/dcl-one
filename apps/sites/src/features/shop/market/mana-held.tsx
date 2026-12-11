@@ -7,7 +7,10 @@ import { EnsureQueryClient, useShopServices } from "../checkout/services";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { manaRelayed, shownManaBalance, useManaBalance } from "../credits/hooks";
 
-/** `true` when the signed-in web2 account holds Polygon MANA it can spend through the relay; `null` while unread. */
+/**
+ * `true` when the signed-in web2 account holds Polygon MANA it can spend through the relay; `null` while unread, and
+ * `false` once a read failed, so a gate waiting on it ends.
+ */
 export function useWeb2ManaHeld(): boolean | null {
   const wallet = useShopWallet();
   const { gasless } = useShopServices();
@@ -16,6 +19,7 @@ export function useWeb2ManaHeld(): boolean | null {
   if (!web2) return null;
   // With the relay off a web2 account is shown no MANA (it holds no gas to pay with), so it holds none here either.
   const shown = shownManaBalance(wallet.session, balance.data, manaRelayed(gasless));
+  if (balance.isError) return false;
   if (shown === null) return balance.data === undefined && manaRelayed(gasless) ? null : false;
   return shown > 0n;
 }

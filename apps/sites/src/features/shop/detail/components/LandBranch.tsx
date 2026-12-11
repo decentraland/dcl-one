@@ -50,6 +50,7 @@ import { useSeo } from "../../discovery/catalogue-document";
 import { useManaRate } from "../../credits/hooks";
 import { manaWeiToUsdCents } from "@shop/checkout/lib/currency";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { marketplaceSession } from "@shop/market/access-rule";
 import LegacyOrderBuy from "./LegacyOrderBuy";
 import LandAtlas from "./LandAtlas";
 import LandTradeBuy from "./LandTradeBuy";
@@ -596,8 +597,10 @@ type SaleRentBoxProps = { result: NftResult; land: LandNftData; account: string 
 
 function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBoxProps) {
   // Anyone may browse a LAND; buying, renting, bidding on and managing it are Ethereum transactions, a web3 wallet's,
-  // so an email account (web2) sees none of them. A signed-out visitor keeps them: each starts with signing in.
-  const web3 = useShopWallet().session.kind !== "web2";
+  // so an email account (web2) sees none of them, nor does a web3 kind the host only guessed (marketplaceSession). A
+  // signed-out visitor keeps them: each starts with signing in.
+  const wallet = useShopWallet();
+  const web3 = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind !== "web2";
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   const rentalOpen = isRentalOpen(rental);

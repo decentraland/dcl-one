@@ -286,7 +286,7 @@ export function MyItemsView({
   // (market/access-rule.ts): without it, they show the wearables instead. While the answer is pending a link to them
   // waits, rather than mounting the wearables (and their reads) first.
   const landAccess = useMarketplaceAccess("everyone");
-  const bidsAccess = useMarketplaceAccess();
+  const bidsAccess = useMarketplaceAccess("mana");
   const access = section === "land" ? landAccess : bidsAccess;
   const shown = (section === "creations" && storeOn) || (access !== "on" && section !== "creations" && MARKETPLACE_SECTIONS.has(section)) ? "wearables" : section;
   const [filtersOpen, setFiltersOpen] = useState(false);

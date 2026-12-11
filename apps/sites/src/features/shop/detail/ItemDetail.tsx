@@ -82,7 +82,7 @@ import { manaRelayed, shownManaBalance, useManaBalance } from "../credits/hooks"
 import { decodeCardPurchases } from "@shop/credits/credits";
 import { useBuysInPlace, usePurchaseLauncher } from "./purchase";
 import { takeBuyNowReturn, type BuyNowReturn } from "../credits/returns";
-import { isResale, listingTypeFor } from "@shop/market/access-rule";
+import { isResale, listingTypeFor, relayedTransfer } from "@shop/market/access-rule";
 import { landCategoryOf } from "@shop/land/contracts";
 import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -327,7 +327,7 @@ export default function ItemDetail() {
   // while the rollout is on (market/access.tsx). Off, the page is the old shop's: the item and its primary sale.
   // The Marketplace by audience (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may
   // see (owners, sales, LAND) is "everyone", and selling or anything on Ethereum is "web3".
-  const marketplaceAccess = useMarketplaceAccess();
+  const marketplaceAccess = useMarketplaceAccess("mana");
   const marketplace = marketplaceAccess === "on";
   const publicAccess = useMarketplaceAccess("everyone");
   const marketplacePublic = publicAccess === "on";
@@ -773,7 +773,7 @@ export default function ItemDetail() {
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
   // editing and taking a listing down stay web3 until a web2 seller is told the sale pays MANA, not Credits.
-  const canTransfer = marketplaceWeb3 || (marketplacePublic && isPolygon(current.chainId));
+  const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
   const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || marketplaceWeb3;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";

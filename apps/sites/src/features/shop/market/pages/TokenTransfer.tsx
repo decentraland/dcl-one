@@ -7,7 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { isPolygon } from "@shop/model/chain";
+import { relayedTransfer } from "@shop/market/access-rule";
 import { shopPath } from "@shop/route-pages";
 import { patchManageCaches } from "../../seller/lib/manage-cache";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
@@ -28,9 +28,8 @@ export function TransferForm({ token, blocked = null }: { token: TokenRecord; bl
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { account } = useShopWallet();
-  const collection = isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote");
-  // A Polygon collection's transfer is relayed, so a web2 account's in-app signer may sign it; anything else sends a
-  // transaction that needs a web3 wallet's gas.
+  // A Polygon collection's transfer is relayed, so a web2 account's in-app signer may sign it (relayedTransfer).
+  const collection = relayedTransfer(token);
   const provider = useShopProvider({ managed: collection });
   const id = useId();
   const [to, setTo] = useState("");
@@ -140,7 +139,7 @@ export function TokenTransferView({ token }: { token: TokenRecord }) {
         {blocked ? (
           <TransferForm token={token} blocked={blocked} />
         ) : (
-          <WalletGate what="Transferring an item" managed={isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote")}>
+          <WalletGate what="Transferring an item" managed={relayedTransfer(token)}>
             <TransferForm token={token} />
           </WalletGate>
         )}

@@ -945,7 +945,7 @@ describe("the token route (one existing copy)", () => {
   });
 
   describe("a web2 owner (an email account), holding no MANA", () => {
-    const owned = (onSale: boolean, chain: { chainId: number; network: string } = { chainId: 137, network: "MATIC" }) => {
+    const owned = (onSale: boolean, chain: { chainId: number; network: string; category?: string } = { chainId: 137, network: "MATIC" }) => {
       const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
       const row = catalogFixtures.tokenNft(RESELLER, onSale);
       return { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [{ ...row, nft: { ...row.nft, ...chain } }], total: 1 } : nfts(url)) };
@@ -966,6 +966,13 @@ describe("the token route (one existing copy)", () => {
       expect(within(manage).getByTestId("owner-price").textContent).toMatch(/\d/);
       expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
       expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+    });
+
+    it("a Polygon token that isn't a wearable or an emote has no relayed transfer, so it shows no Transfer", async () => {
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 137, network: "MATIC", category: "ens" }) });
+      const manage = await screen.findByTestId("manage-actions");
+      await waitFor(() => expect(within(manage).queryByTestId("owner-transfer")).toBeNull());
+      expect(manage.textContent).toContain("You own this");
     });
 
     it("an Ethereum copy needs a web3 wallet to move, so the page only says it is theirs", async () => {
