@@ -348,8 +348,9 @@ def receipt_for(gh, sha, digest, default_branch, now, kept, head=False):
             return 'wait'
         if head:
             raise ReceiptError(f'no trusted key scan read the gallery the Shared UI library run {run["id"]} of {sha} '
-                               f'built, {SCAN_GRACE.seconds // 60} minutes after the run ended: rerun its key scan or '
-                               f'that run within 30 days of it, or land a main commit that changes a gallery input')
+                               f'built, {SCAN_GRACE.seconds // 60} minutes after the run ended: rerun that run '
+                               f'within 30 days of it, which starts a scan, or land a main commit that changes a '
+                               f'gallery input')
         return 'unscanned'
     if scan[0] == 'in_progress':
         return 'wait'
@@ -383,7 +384,7 @@ def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
     deadline = time.monotonic() + wait
     kept = {}
     while True:
-        failed, unscanned, built_unscanned = [], [], []
+        failed, unscanned, rescan = [], [], None
         for sha in tried:
             try:
                 state = receipt_for(gh, sha, digest, default_branch, now, kept, head=sha == head)
@@ -404,14 +405,14 @@ def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
                 return sha
             if state == 'wait':
                 break
-            if state == 'unscanned' and not failed:
-                built_unscanned.append(sha)
+            if state == 'unscanned' and not (failed or unscanned):
+                rescan = sha
             if sha != head:
                 unscanned.append(sha)
         else:
             remedy = 'a main commit that changes one of them makes one'
-            if built_unscanned:
-                remedy = (f'{built_unscanned[0]} built one that no scan read: rerun its Shared UI library run '
+            if rescan:
+                remedy = (f'{rescan} built one that no scan read: rerun its Shared UI library run '
                           f'within 30 days of it, which starts a scan, or {remedy}')
             raise ReceiptError('; '.join([
                 f'neither {head} nor the {len(tried) - 1} ancestors that last changed {", ".join(GALLERY_INPUTS)} '

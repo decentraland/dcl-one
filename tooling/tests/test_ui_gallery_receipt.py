@@ -184,7 +184,9 @@ class ReceiptTest(unittest.TestCase):
         self.gh.scan(PARENT)
         with self.assertRaisesRegex(receipt.ReceiptError, f'scan of {HEAD} did not finish'):
             self.require(now=NOW.replace(minute=19))
-        with self.assertRaisesRegex(receipt.ReceiptError, f'{UNSCANNED_HEAD} of {HEAD} built, 15 minutes after'):
+        with self.assertRaisesRegex(receipt.ReceiptError, f'{UNSCANNED_HEAD} of {HEAD} built, 15 minutes after the '
+                                                          f'run ended: rerun that run within 30 days of it, which '
+                                                          f'starts a scan'):
             self.require(now=NOW.replace(minute=19, second=1))
 
     def test_a_head_scan_whose_prepare_failed_fails_after_the_grace(self):
@@ -441,6 +443,12 @@ class ReceiptTest(unittest.TestCase):
         self.built(GRANDPARENT)
         with self.assertRaisesRegex(receipt.ReceiptError, f'gallery: a main commit that changes one of them makes one; '
                                                           f'the Shared UI library run 2 of {PARENT} concluded failure'):
+            self.require(now=NOW.replace(month=12))
+
+    def test_no_receipt_names_no_older_build_behind_a_newer_input_commit_that_built_none(self):
+        self.gh.library[HEAD] = 'skipped'
+        self.built(GRANDPARENT)
+        with self.assertRaisesRegex(receipt.ReceiptError, 'gallery: a main commit that changes one of them makes one$'):
             self.require(now=NOW.replace(month=12))
 
 
