@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, ItemCategoryTag, KeyCap, MaskIcon, RarityTag, Skeleton, Slot, TitleBar, Tooltip, type RarityTagRarity, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, RarityTag, Skeleton, Slot, Tag, TitleBar, Tooltip, type RarityTagRarity, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -238,7 +238,7 @@ function DetailPanel({ item }: { item: Wearable | Emote | null }): React.JSX.Ele
             </div>
             <div className={styles.detailHides}>
               {item.hides.map((h) => (
-                <ItemCategoryTag key={h} icon={<CategoryIcon category={h} size={16} />} label={categoryName(h)} />
+                <Tag key={h} variant="item" icon={<CategoryIcon category={h} size={16} />}>{categoryName(h)}</Tag>
               ))}
             </div>
           </>

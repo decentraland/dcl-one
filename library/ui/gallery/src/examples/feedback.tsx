@@ -10,10 +10,7 @@ import {
   EventEntry,
   eventEntryBadge,
   FriendEntry,
-  ItemCategoryTag,
   ItemLabel,
-  BackpackHair,
-  BackpackHat,
   ItemThumb,
   Modal,
   ModalActions,
@@ -1323,26 +1320,6 @@ export const feedbackEntries: GalleryEntry[] = [
                 Community
               </Tag>
             </div>
-          </div>
-        )
-      }
-    ]
-  },
-  {
-    name: 'ItemCategoryTag',
-    group: 'Feedback',
-    summary:
-      'A wearable category in a dark pill, as the Explorer Backpack lists what an item hides.',
-    components: ['ItemCategoryTag'],
-    examples: [
-      {
-        id: 'hides',
-        title: 'Categories with their glyphs, and one without',
-        render: () => (
-          <div className={layout.row}>
-            <ItemCategoryTag label="Hair" icon={<BackpackHair size={16} aria-hidden="true" />} />
-            <ItemCategoryTag label="Hat" icon={<BackpackHat size={16} aria-hidden="true" />} />
-            <ItemCategoryTag label="Handwear" />
           </div>
         )
       }
