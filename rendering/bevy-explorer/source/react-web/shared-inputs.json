@@ -20926,7 +20926,7 @@
     },
     {
       "path": "library/ui/apps/sites/home/WeeklyRituals.tsx",
-      "sha256": "7fa491ae6736c1cfc98c18cae73c948e0bc8be999ac54fe7b1e89e09a43a86e0"
+      "sha256": "2ae4955b35aca8e059f2345e7cc560e93e0c8878fcc2960e9a59026c6001e18b"
     },
     {
       "path": "library/ui/apps/sites/home/WhatsOn.module.css",
@@ -21186,11 +21186,11 @@
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.module.css",
-      "sha256": "490edf3beb9a1b029b536498c7942b655468c8d0f701ab721d08fc6f968e70ae"
+      "sha256": "58cca90bbcb883a29fec9381ce39459520fd61286a8e12d41a7bb7aad54ea583"
     },
     {
       "path": "library/ui/apps/sites/shared/Carousel.tsx",
-      "sha256": "eadea391452c10c26bef4f2dcba9660fcab25529ba16862e8e3362a2ecd1c2b1"
+      "sha256": "fe17edb4cb3776f84b874cb474ea2bd628d79804cb817c1f588f489ca1eb0408"
     },
     {
       "path": "library/ui/apps/sites/shared/a11y.module.css",
@@ -21946,11 +21946,11 @@
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
-      "sha256": "1c64e1dbf23b2ad10b37fe00dc467bf9fef68c3bdf5f11f787426315c1f53d6b"
+      "sha256": "f50be6f5bb5a311e3726c359cc822e5ccbd5adcbbae284372e16914546e1e146"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "sha256": "ffff90eb6da867a38a8a9cae49cf1af30d863014df166a3bab26899acec305a4"
+      "sha256": "7242e08b936b8e77db59a44386dd54931ef6f5406a89c71a6560d9362e700c11"
     },
     {
       "path": "library/ui/components/Panel/Panel.module.css",
@@ -80131,6 +80131,21 @@
     {
       "from": "library/ui/apps/sites/shared/Carousel.tsx",
       "to": "library/ui/components/PagedRail/PagedRail.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/shared/Carousel.tsx",
+      "to": "library/ui/components/PaginationDots/PaginationDots.tsx",
       "kind": "test:runtime"
     },
     {
