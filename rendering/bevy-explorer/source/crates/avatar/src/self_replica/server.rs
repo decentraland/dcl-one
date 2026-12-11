@@ -7,6 +7,20 @@
 //! full state and a teleport goes out as one, all reliable. Several inputs between two ticks leave
 //! only the last. It serves the subject at the near tier: every [`TICK_SECS`], with the near tier's
 //! full deltas.
+//!
+//! The server lives in another workspace, so this model restates what it needs of it. A change to
+//! the server in any of these places needs the same change here:
+//! - `services/catalyst/comms/src/pulse/snapshot.rs`, `PeerSnapshot::matches_player_state` and
+//!   `PeerSnapshot::publish_teleport`: the fields that `matches_player_state` below compares, and
+//!   the state [`Server::teleport`] leaves;
+//! - `services/catalyst/comms/src/pulse/server/mod.rs`, `DEFAULT_SIMULATION_STEPS`: [`TICK_SECS`]
+//!   is its first step, 50 ms; the 100 and 200 ms tiers are not modelled;
+//! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `resync_with_delta`: a resync here is
+//!   always answered with the full state;
+//! - `services/catalyst/comms/src/pulse/simulation/mod.rs`, `flush_delta_batch`, with the batch
+//!   encoding in `services/catalyst/comms/src/pulse/batch.rs`: the server batches deltas by the
+//!   observer's feature bits, with a sample age per subject, where this model sends one
+//!   `PlayerStateDeltaTier0` a tick, stamped with the input's arrival time.
 
 use alloy_core::primitives::Address;
 #[cfg(test)]

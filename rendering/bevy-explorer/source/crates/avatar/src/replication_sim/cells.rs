@@ -4,13 +4,15 @@
 //! counts: the largest of each measure over the runs.
 //!
 //! Each cell lists the measures the current receiver misses ([`Miss`]), each with its recorded
-//! worst value. A cell fails when it misses a measure it does not list by more than
-//! [`ON_THE_BAR`], meets one it lists by more than that, or lets a listed one move past its
-//! recorded value by more than that, up or down, so a regression, an improvement and a fix all
-//! show, and each updates the list. A measure within that band of its bar, or of its recorded
-//! value, may go either way: a run on another platform can land it on the other side. Counts take
-//! [`COUNT_SLACK`] instead of the band. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind the body"
-//! is `anim_offset_ms`); each cell's `misses […]` is its list as the run recorded it.
+//! worst value. A cell fails when it misses a measure it does not list by more than its band,
+//! meets one it lists by more than that, or lets a listed one move past its recorded value by more
+//! than that, up or down, so a regression, an improvement and a fix all show, and each updates the
+//! list. A measure within the band of its bar, or of its recorded value, may go either way: a run
+//! on another platform can land it on the other side. The band is [`ON_THE_BAR`] of the value; at
+//! least [`OBSERVER_FRAME_MS`] for the clip offset, which moves in whole observer frames;
+//! [`COUNT_SLACK`] for jerks and extra clip changes; and none for missed clip changes, which are
+//! held exactly. Run with `--nocapture` for every cell's numbers ("clip … ahead of" or "behind
+//! the body" is `anim_offset_ms`); each cell's `misses […]` is its list as the run recorded it.
 //!
 //! Every scenario but two stands first, and a standing source sends nothing past its join, so
 //! the receiver starts cold once it moves. The `*_from_the_start` cells move from the first frame
@@ -157,10 +159,16 @@ fn keep_nan<T: Copy + Into<f64>>(a: T, b: T, pick: impl Fn(T, T) -> T) -> T {
 /// How far from its bar or its recorded value, as a share of it, a measure may land either side
 /// without failing its cell.
 const ON_THE_BAR: f64 = 0.15;
-/// How far a count (jerks, clip changes) may land either side of its bar or its recorded value
-/// without failing its cell. The counts come from float thresholds on `atan2`, `asin` and
+/// The least band of a clip offset, either side: one frame at 30 frames a second, the slowest of
+/// [`RUNS`]. The offset moves in whole observer frames, so a clip change that lands one frame
+/// earlier or later on another platform stays within it, where 15 % of a few frames is less than
+/// one.
+const OBSERVER_FRAME_MS: f64 = 1000.0 / 30.0;
+/// How far a count of jerks or extra clip changes may land either side of its bar or its recorded
+/// value without failing its cell. These counts come from float thresholds on `atan2`, `asin` and
 /// `to_euler`, whose last bit can differ between the platforms' maths libraries, so a count on its
-/// bar could flip between them.
+/// bar could flip between them. A missed clip change takes no slack: it is a source clip change the
+/// observer never makes within a second of it, a discrete event that does not hang on a last bit.
 const COUNT_SLACK: f64 = 1.0;
 
 fn is_count(miss: Miss) -> bool {
@@ -168,12 +176,13 @@ fn is_count(miss: Miss) -> bool {
 }
 
 /// `limit` for `miss` moved `side` bands: up for 1, down for -1, not at all for 0. A count's limit
-/// stops at 0, so a count of 0 meets a bar of 0.
+/// stops at 0, so a count of 0 meets a bar of 0; a missed clip change's does not move.
 fn widen(miss: Miss, limit: f64, side: f64) -> f64 {
-    if is_count(miss) {
-        (limit + side * COUNT_SLACK).max(0.0)
-    } else {
-        limit * (1.0 + side * ON_THE_BAR)
+    match miss {
+        Miss::MissedChanges => limit,
+        Miss::Jerks | Miss::ExtraChanges => (limit + side * COUNT_SLACK).max(0.0),
+        Miss::ClipOffset => limit + side * (limit * ON_THE_BAR).max(OBSERVER_FRAME_MS),
+        _ => limit * (1.0 + side * ON_THE_BAR),
     }
 }
 
@@ -191,11 +200,11 @@ fn misses(m: &Metrics, bar: &Bar, side: f64) -> Vec<(Miss, f64, String)> {
 /// Latency is left out when the source never moves.
 fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
     let mut measures = Vec::new();
-    let mut over = |miss: Miss, value: f64, limit: f64, words: String| {
+    let mut add = |miss: Miss, value: f64, limit: f64, words: String| {
         measures.push((miss, value, limit, words));
     };
     if let Some(past) = m.latency_past_network_ms {
-        over(
+        add(
             Miss::Latency,
             past,
             bar.latency_past_network_ms,
@@ -205,67 +214,67 @@ fn measures(m: &Metrics, bar: &Bar) -> Vec<(Miss, f64, f64, String)> {
     let mismatch = (1.0 - f64::from(m.clip_match)) * 100.0;
     let offset = m.anim_offset_ms;
     let side = if offset < 0.0 { "ahead of" } else { "behind" };
-    over(
+    add(
         Miss::PosP50,
         m.pos_p50_cm.into(),
         bar.pos_p50_cm,
         format!("pos p50 {:.1} cm", m.pos_p50_cm),
     );
-    over(
+    add(
         Miss::PosP95,
         m.pos_p95_cm.into(),
         bar.pos_p95_cm,
         format!("pos p95 {:.0} cm", m.pos_p95_cm),
     );
-    over(
+    add(
         Miss::Yaw,
         m.yaw_p95_deg.into(),
         bar.yaw_p95_deg,
         format!("yaw p95 {:.0}°", m.yaw_p95_deg),
     );
-    over(
+    add(
         Miss::Peak,
         m.peak_cm.into(),
         bar.peak_cm,
         format!("jump peak off {:.0} cm", m.peak_cm),
     );
-    over(
+    add(
         Miss::Jerks,
         m.jerks as f64,
         bar.jerks,
         format!("jerks {}", m.jerks),
     );
-    over(
+    add(
         Miss::ClipMismatch,
         mismatch,
         bar.clip_mismatch_pct,
         format!("clip mismatch {mismatch:.0}%"),
     );
-    over(
+    add(
         Miss::WeightsP50,
         m.weights_p50.into(),
         bar.weights_p50,
         format!("weights p50 {:.2}", m.weights_p50),
     );
-    over(
+    add(
         Miss::WeightsP95,
         m.weights_p95.into(),
         bar.weights_p95,
         format!("weights p95 {:.2}", m.weights_p95),
     );
-    over(
+    add(
         Miss::ClipOffset,
         offset.abs(),
         bar.anim_offset_ms,
         format!("clip {:.0} ms {side} the body", offset.abs()),
     );
-    over(
+    add(
         Miss::MissedChanges,
         m.missed_changes as f64,
         0.0,
         format!("clip changes missed {}", m.missed_changes),
     );
-    over(
+    add(
         Miss::ExtraChanges,
         m.extra_changes as f64,
         bar.extra_changes,
@@ -346,7 +355,8 @@ struct Verdict {
     fixed: Vec<Miss>,
     /// Listed, and grown past its recorded value by more than the band, or no longer a number.
     worse: Vec<Miss>,
-    /// Listed, still missed, and fallen below its recorded value by more than the band.
+    /// Listed, still missed by more than the band, and fallen below its recorded value by more
+    /// than the band. A listed measure that falls within the band of its bar is on the bar.
     improved: Vec<Miss>,
     /// Within the band of the bar, either way.
     on_the_bar: Vec<Miss>,
@@ -368,6 +378,7 @@ fn judge(m: &Metrics, bar: &Bar, expected: &[(Miss, f64)]) -> Verdict {
     let nearly_missed = misses(m, bar, -1.0);
     let listed = |miss: &Miss| expected.iter().find(|(listed, _)| listed == miss);
     let nearly = |miss: &Miss| nearly_missed.iter().any(|(nearly, _, _)| nearly == miss);
+    let clearly = |miss: &Miss| clearly_missed.iter().any(|(missed, _, _)| missed == miss);
     let measures = measures(m, bar);
     let value = |miss: &Miss| {
         measures
@@ -398,7 +409,7 @@ fn judge(m: &Metrics, bar: &Bar, expected: &[(Miss, f64)]) -> Verdict {
         improved: expected
             .iter()
             .filter(|(miss, recorded)| {
-                nearly(miss)
+                clearly(miss)
                     && value(miss).is_some_and(|value| value < widen(*miss, *recorded, -1.0))
             })
             .map(|(miss, _)| *miss)
@@ -406,7 +417,7 @@ fn judge(m: &Metrics, bar: &Bar, expected: &[(Miss, f64)]) -> Verdict {
         on_the_bar: nearly_missed
             .iter()
             .map(|(miss, _, _)| *miss)
-            .filter(|miss| !clearly_missed.iter().any(|(clearly, _, _)| clearly == miss))
+            .filter(|miss| !clearly(miss))
             .collect(),
     }
 }
@@ -777,7 +788,7 @@ fn a_listed_miss_worse_than_recorded_fails_its_cell() {
     assert!(verdict.passes(), "{verdict:?}");
     let worse = Metrics {
         jerks: 5,
-        anim_offset_ms: -120.0,
+        anim_offset_ms: -140.0,
         ..held.clone()
     };
     let verdict = judge(&worse, &CLEAN, &listed);
@@ -794,8 +805,9 @@ fn a_listed_miss_worse_than_recorded_fails_its_cell() {
     assert_eq!(judge(&broken, &CLEAN, &listed).worse, [Miss::ClipOffset]);
 }
 
-/// A count within one of its bar may go either way: one past it is no new miss, two are, and a
-/// listed count fixes only once it is below its bar, or at 0 for a bar of 0.
+/// A count of jerks or extra clip changes within one of its bar may go either way: one past it is
+/// no new miss, two are, and a listed count fixes only once it is below its bar, or at 0 for a bar
+/// of 0.
 #[test]
 fn a_count_within_one_of_its_bar_may_go_either_way() {
     let jerks = |jerks| Metrics {
@@ -838,7 +850,8 @@ fn a_count_within_one_of_its_bar_may_go_either_way() {
 }
 
 /// A measure a cell lists may not fall below its recorded value by more than the band, or by more
-/// than one for a count, while it still misses its bar: the list then holds it to the better value.
+/// than one for a count, while it still misses its bar by more than the band: the list then holds
+/// it to the better value.
 #[test]
 fn a_listed_miss_better_than_recorded_fails_its_cell() {
     let listed = [(Miss::PosP95, 267.9), (Miss::Jerks, 8.0)];
@@ -858,4 +871,66 @@ fn a_listed_miss_better_than_recorded_fails_its_cell() {
     assert_eq!(verdict.improved, [Miss::PosP95, Miss::Jerks], "{verdict:?}");
     assert!(verdict.fixed.is_empty(), "{verdict:?}");
     assert!(!verdict.passes());
+}
+
+/// A listed measure that falls within the band of its bar may go either way, however far below its
+/// recorded value: it is on the bar, neither fixed nor better than listed.
+#[test]
+fn a_listed_miss_that_falls_onto_its_bar_holds() {
+    let listed = [(Miss::PosP95, 267.9)];
+    let on_the_bar = Metrics {
+        pos_p95_cm: 24.0,
+        ..meets_the_clean_bar()
+    };
+    let verdict = judge(&on_the_bar, &POOR, &listed);
+    assert!(verdict.passes(), "{verdict:?}");
+    assert_eq!(verdict.on_the_bar, [Miss::PosP95], "{verdict:?}");
+}
+
+/// A missed clip change is held exactly: one the cell does not list is a new miss, and a listed
+/// count that moves by one is worse, better or fixed.
+#[test]
+fn a_missed_clip_change_is_held_exactly() {
+    let missed = |missed_changes| Metrics {
+        missed_changes,
+        ..meets_the_clean_bar()
+    };
+    assert_eq!(judge(&missed(1), &CLEAN, &[]).new, [Miss::MissedChanges]);
+    let listed = [(Miss::MissedChanges, 1.0)];
+    assert!(judge(&missed(1), &CLEAN, &listed).passes());
+    assert_eq!(
+        judge(&missed(2), &CLEAN, &listed).worse,
+        [Miss::MissedChanges]
+    );
+    assert_eq!(
+        judge(&missed(0), &CLEAN, &listed).fixed,
+        [Miss::MissedChanges]
+    );
+    let listed = [(Miss::MissedChanges, 2.0)];
+    assert_eq!(
+        judge(&missed(1), &CLEAN, &listed).improved,
+        [Miss::MissedChanges]
+    );
+}
+
+/// A clip offset moves in whole observer frames, so its band is at least one frame of the slowest
+/// run: a listed offset one frame past its recorded value holds, two frames past is worse.
+#[test]
+fn a_clip_offset_one_frame_off_holds() {
+    for (_, frames) in RUNS {
+        assert!(1000.0 / frames.fps <= OBSERVER_FRAME_MS);
+    }
+    let offset = |anim_offset_ms| Metrics {
+        anim_offset_ms,
+        ..meets_the_clean_bar()
+    };
+    let listed = [(Miss::ClipOffset, 66.7)];
+    for held in [100.0, -100.0, 66.7, 33.4] {
+        let verdict = judge(&offset(held), &CLEAN, &listed);
+        assert!(verdict.passes(), "{held}: {verdict:?}");
+    }
+    assert_eq!(
+        judge(&offset(133.4), &CLEAN, &listed).worse,
+        [Miss::ClipOffset]
+    );
 }
