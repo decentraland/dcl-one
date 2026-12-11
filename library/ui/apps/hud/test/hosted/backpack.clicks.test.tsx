@@ -5,6 +5,7 @@ import { BackpackPage } from '../../features/backpack/BackpackPage'
 import type { Emote, Outfit, OutfitSlot, Wearable } from '@explorer-core/engine/protocol'
 import type { BackpackState } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
+import { clickSound } from '../../features/sound/uiSounds'
 import { fakeProfileState, fakeSession, soundsPlayed } from '../harness'
 
 const wearable = (over: Partial<Wearable> = {}): Wearable => ({
@@ -217,6 +218,12 @@ describe('backpack sounds', () => {
     )
     return () => soundsPlayed(session)
   }
+
+  it('the Wearables and Emotes switch sounds as a tab: the other section selects, the shown one is silent', () => {
+    renderSounding('wearables')
+    expect(clickSound(screen.getByRole('button', { name: 'Emotes' }))).toBe('tabSelect')
+    expect(clickSound(screen.getByRole('button', { name: 'Wearables' }))).toBeNull()
+  })
 
   it('a double click that puts a wearable on sounds it; one on a worn item does not', async () => {
     const played = renderSounding('wearables')

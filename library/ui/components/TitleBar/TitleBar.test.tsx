@@ -524,3 +524,23 @@ describe('when the bar is named without a caller label', () => {
     )
   })
 })
+
+describe('when a section names a host sound', () => {
+  it('should forward it to the section button and link, and leave the others without one', () => {
+    render(
+      <TitleBar
+        variant="settings"
+        sections={[
+          { id: 'one', label: 'One', icon: null, 'data-ui-sound': 'tab' },
+          { id: 'two', label: 'Two', icon: null, href: '/two', 'data-ui-sound': 'tab' },
+          { id: 'three', label: 'Three', icon: null }
+        ]}
+        activeId="one"
+        onSelect={() => {}}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'One' })).toHaveAttribute('data-ui-sound', 'tab')
+    expect(screen.getByRole('link', { name: 'Two' })).toHaveAttribute('data-ui-sound', 'tab')
+    expect(screen.getByRole('button', { name: 'Three' })).not.toHaveAttribute('data-ui-sound')
+  })
+})

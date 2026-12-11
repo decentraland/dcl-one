@@ -54,9 +54,10 @@ const NAMES_URL = siteUrl('/marketplace/names/claim')
 const WORLDS_URL = siteUrl('/blog/about-decentraland/decentraland-worlds-your-own-virtual-space')
 
 type BackpackTab = 'wearables' | 'emotes'
+// The switch selects a view, so it sounds as a tab: tabSelect, and nothing on the section already shown.
 const BACKPACK_TABS: TitleBarSection[] = [
-  { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={wearablesIcon} size={20} /> },
-  { id: 'emotes', label: 'Emotes', icon: <MaskIcon src={emotesIcon} size={20} /> }
+  { id: 'wearables', label: 'Wearables', icon: <MaskIcon src={wearablesIcon} size={20} />, 'data-ui-sound': 'tab' },
+  { id: 'emotes', label: 'Emotes', icon: <MaskIcon src={emotesIcon} size={20} />, 'data-ui-sound': 'tab' }
 ]
 
 const PAGE_SIZE = 16

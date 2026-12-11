@@ -9,6 +9,8 @@ export type TitleBarSection = Readonly<{
   icon: ReactNode
   /** A route destination (http(s), relative or fragment); the section then renders as a page link. */
   href?: string
+  /** Forwarded to the section's button or link, for a host that sounds its controls by this attribute. */
+  'data-ui-sound'?: string
 }>
 /** Render one anchor and forward native attributes, children and events. Call the supplied onClick before
  * router cancellation; an earlier cancellation deliberately suppresses onSelect. Consume prefetch in the adapter. */
@@ -16,6 +18,7 @@ export type TitleBarLinkProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
   href: string
   prefetch?: 'intent'
   'data-active'?: boolean
+  'data-ui-sound'?: string
 }
 type SharedProps = Omit<
   HTMLAttributes<HTMLDivElement>,
@@ -142,6 +145,7 @@ export function TitleBar({
                 href: section.href,
                 className: styles.section,
                 'data-active': active || undefined,
+                'data-ui-sound': section['data-ui-sound'],
                 'aria-current': active ? 'page' : undefined,
                 onClick: (event) => {
                   if (isPlainLinkClick(event)) onSelect?.(section.id)
@@ -164,6 +168,7 @@ export function TitleBar({
                 className={styles.section}
                 aria-current={active ? 'true' : undefined}
                 data-active={active || undefined}
+                data-ui-sound={section['data-ui-sound']}
                 onClick={(event) => {
                   if (!event.defaultPrevented) onSelect?.(section.id)
                 }}
