@@ -356,7 +356,7 @@ Every serve subscribes to ordered statistical changes and complete recovery fram
 Contiguous changes become visible at subscription callback completion; no periodic
 timer delays the healthy change path. A gap retains the previous view until a
 watermarked complete recovery arrives. HTTP, about/realms and each archive pass
-retain one immutable snapshot across projection and content I/O. Cold state (no snapshot yet) and an unavailable view (no update for 30 s) answer 503 on the people routes (`/status` always answers), and an outage retains the last complete snapshot for the other readers.
+retain one immutable snapshot across projection and content I/O. Cold state (no snapshot yet) and an unavailable view (no update for 30 s) answer 503 on the people routes (`/status` always answers). The people routes and the island rosters list Genesis members only, so no World wallet or position reaches an unauthenticated caller (an island with no listed member is dropped, and `/islands/{id}` of one answers 404); World members still count in the totals elsewhere. A `/ws`-only client is in none of them, and an outage retains the last complete snapshot for the other readers.
 Social keeps its existing topology subscription, united with World presence, and LiveKit keeps occupancy authority.
 Hot-scene HTTP and archive enrichment use serve's existing content pool and shared
 content denylist, preserving selected local document order before projection,

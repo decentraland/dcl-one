@@ -503,10 +503,10 @@ impl Legacy {
             fold_ids: false,
         }
     }
-    /// Peers, parcels and hot scenes list Genesis members; an island's roster is joined
-    /// against every member, because Pulse forms islands in World realms too. The island
-    /// roster comes from Pulse's topology bytes, as before. Only what the route renders is
-    /// built.
+    /// Peers, parcels, hot scenes and the island rosters list Genesis members only: no World
+    /// wallet or position goes to an unauthenticated caller. The island rosters come from
+    /// Pulse's topology bytes, reduced to the islands that keep a listed member. Only what
+    /// the route renders is built.
     fn of(state: &State, route: Option<&Route>, population: &Population) -> Self {
         let mut snapshot = Snapshot::default();
         match route {
@@ -514,8 +514,9 @@ impl Legacy {
                 snapshot.peers = render::genesis_peers(population);
             }
             Some(Route::Islands | Route::Island(_)) => {
-                snapshot.peers = render::member_peers(population);
-                snapshot.islands = state.reader.snapshot().islands.clone();
+                snapshot.peers = render::genesis_peers(population);
+                snapshot.islands =
+                    render::islands_of_listed(&state.reader.snapshot().islands, &snapshot.peers);
             }
             _ => {}
         }

@@ -931,7 +931,13 @@ mod tests {
             .collect();
         let snapshot = crate::protocol::bus::statistics::Snapshot {
             members,
-            islands: islands_message(),
+            // The island lists a Genesis member, so it is public.
+            islands: {
+                let mut message =
+                    IslandStatusMessage::decode(islands_message().as_slice()).unwrap();
+                message.data[0].peers = vec![format!("0x{:040x}", 0)];
+                message.encode_to_vec()
+            },
             discovery: status_message(u64::try_from(now).unwrap(), 7),
             ..Default::default()
         };

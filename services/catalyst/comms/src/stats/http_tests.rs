@@ -1108,7 +1108,7 @@ mod population_routes {
     }
 
     #[tokio::test]
-    async fn islands_keep_pulses_rosters_and_take_positions_from_every_realm() {
+    async fn islands_list_genesis_members_only() {
         let (state, _, _, bus, _sub) = setup();
         let genesis = native(1, "main", [17., 0., 33.]);
         let world = native(2, "foo.dcl.eth", [4., 0., 4.]);
@@ -1117,25 +1117,37 @@ mod population_routes {
             &bus,
             Snapshot {
                 members: vec![genesis, world],
-                islands: islands(&[("I1", &[wallet(1), ghost.clone()]), ("I2", &[wallet(2)])]),
+                islands: islands(&[
+                    ("I1", &[wallet(1), ghost.clone()]),
+                    ("I2", &[wallet(2)]),
+                    ("I3", &[wallet(2), ghost.clone()]),
+                ]),
                 ..Default::default()
             },
         );
         let app = http::standalone(state);
         let all = json_of(&app, "/islands").await;
         let islands = all["islands"].as_array().unwrap();
-        assert_eq!(islands.len(), 2, "a World's island is listed");
+        assert_eq!(
+            islands.len(),
+            1,
+            "an island with no listed member is dropped"
+        );
+        assert_eq!(islands[0]["id"], "I1");
         assert_eq!(
             ids(&islands[0]),
             [wallet(1)],
             "a wallet no member holds has no record"
         );
-        assert_eq!(ids(&islands[1]), [wallet(2)]);
-        assert_eq!(islands[1]["peers"][0]["position"], json!([4, 0, 4]));
-        let one = json_of(&app, "/islands/I2").await;
-        assert_eq!(one["id"], "I2");
-        assert_eq!(ids(&one), [wallet(2)]);
-        // The World member is in no people route.
+        assert_eq!(
+            request(app.clone(), "GET", "/islands/I2", &[]).await.0,
+            404,
+            "a World island is not served by id either"
+        );
+        assert_eq!(ids(&json_of(&app, "/islands/I1").await), [wallet(1)]);
+        let text = request(app.clone(), "GET", "/comms/islands", &[]).await.2;
+        assert!(!text.contains(&wallet(2)), "{text}");
+        // The World member is in no public route.
         assert_eq!(ids(&json_of(&app, "/peers").await), [wallet(1)]);
     }
 

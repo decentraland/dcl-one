@@ -2,8 +2,8 @@
 //!
 //! The live stack serves the statistics routes at the API root (`/islands`); the connector also
 //! answers them under `/comms` and `/stats`, which this module does not use. The people it reads
-//! come from the island rosters: `/peers` lists members of the node's own realm only, and the bots
-//! of a run stand in a realm of their own.
+//! come from the island rosters, which list Genesis members only: the bots of a run stand in a
+//! realm of their own, so a run's bots are not listed unless they stand in the Genesis realm.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

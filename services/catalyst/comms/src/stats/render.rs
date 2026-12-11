@@ -333,12 +333,17 @@ pub fn genesis_peers(population: &Population) -> Vec<Peer> {
     peers.sort_unstable_by(|a, b| a.address.cmp(&b.address));
     peers
 }
-/// Every member, in any realm: an island's roster is joined against these records. Sorted by
-/// wallet.
-pub fn member_peers(population: &Population) -> Vec<Peer> {
-    let mut peers: Vec<Peer> = population.members().map(peer_of).collect();
-    peers.sort_unstable_by(|a, b| a.address.cmp(&b.address));
-    peers
+/// Pulse's island topology reduced to the islands of the listed members: an island none of
+/// whose roster wallets is in `listed` is dropped (its centre and radius would place World
+/// members), and one that keeps a listed wallet keeps its roster as announced, since the
+/// public shape only renders the wallets that have a record.
+pub fn islands_of_listed(topology: &[u8], listed: &[Peer]) -> Vec<u8> {
+    let listed: HashSet<&str> = listed.iter().map(|p| p.address.as_str()).collect();
+    let mut message = IslandStatusMessage::decode(topology).unwrap_or_default();
+    message
+        .data
+        .retain(|island| island.peers.iter().any(|id| listed.contains(id.as_str())));
+    message.encode_to_vec()
 }
 fn peer_of(member: &Member) -> Peer {
     Peer {
