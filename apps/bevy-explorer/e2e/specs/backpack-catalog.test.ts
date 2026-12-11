@@ -2,8 +2,8 @@
 // (backpack-wearables.test.ts: equip, search, pagination): the category tiles, FILTER & SORT, the
 // empty search with its Marketplace link, and the cases the HUD or one client cannot show. Names are
 // the HUD's (BackpackPage.tsx): a category tile is a button named by its category, pressed while it
-// filters the grid, which then shows a `Clear <category>` chip; an empty grid shows a text with a
-// `Marketplace` link (EmptyResults) instead of the breadcrumb. FILTER & SORT opens a menu of
+// filters the grid, which then shows a `Clear <category>` chip in the breadcrumb; an empty grid keeps
+// the breadcrumb and shows a text with a `Marketplace` link (EmptyState) below it. FILTER & SORT opens a menu of
 // `menuitemradio` options, checked when chosen: Sort by (Newest, Oldest, Rarest, Less rare,
 // Name A-Z, Name Z-A) and View (All Items, Collectibles only, Smart Wearables only).
 //
@@ -124,8 +124,8 @@ scenario(
     await openBackpack(explorer, 'wearables')
     const counts: string[] = []
     let previous: Category | undefined
-    // The Backpack keeps its category across closes, and an empty one (Skin) hides the breadcrumb's
-    // All chip every later Backpack scenario starts from: the tile left pressed is released.
+    // The Backpack keeps its category across closes, and every later Backpack scenario starts from
+    // all categories: the tile left pressed is released.
     restore(async () => {
       if (!previous || !(await explorer.hud.isVisible(PAGES.backpack.marker))) return
       await releaseTile(explorer, previous)
@@ -136,9 +136,10 @@ scenario(
       if ((await explorer.hud.get(tile)).checked !== true) await explorer.hud.click(tile)
       await until(async () => (await explorer.hud.get(tile)).checked, (pressed) => pressed === true, { timeoutMs: CONTROL_TIMEOUT_MS, what: `the ${category} tile to read pressed` })
       await catalogReady(explorer)
-      // A category with items shows its chip and cards; an empty one the text with the Marketplace link.
+      // Both show the category's chip; an empty category also shows the text with the Marketplace link,
+      // so that is checked first, and a category with the chip and no such text has cards.
       const shown = await until(
-        async () => ((await explorer.hud.isVisible({ name: `Clear ${category}`, role: 'button' })) ? 'chip' : (await explorer.hud.isVisible(MARKETPLACE)) ? 'empty' : undefined),
+        async () => ((await explorer.hud.isVisible(MARKETPLACE)) ? 'empty' : (await explorer.hud.isVisible({ name: `Clear ${category}`, role: 'button' })) ? 'chip' : undefined),
         (state) => state !== undefined,
         { timeoutMs: GRID_TIMEOUT_MS, what: `the ${category} grid to show its chip or the empty state` }
       )
@@ -198,7 +199,7 @@ scenario('a search nothing matches empties the grid and links to the Marketplace
     }
   })
   await searchFor(explorer, NO_MATCH)
-  // The Marketplace link is the empty state's alone (EmptyResults): it shows only when no card does.
+  // The Marketplace link is the empty state's alone (EmptyState): it shows only when no card does.
   await explorer.hud.wait(MARKETPLACE, { timeoutMs: GRID_TIMEOUT_MS })
   await searchFor(explorer, '')
   await closePage(explorer, 'backpack')
