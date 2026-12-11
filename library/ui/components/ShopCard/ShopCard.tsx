@@ -477,14 +477,20 @@ export function ShopCardPrice(props: ShopCardPriceProps) {
 /** A ShopCard's place while the grid loads: the thumbnail and two bars under the purple sweep. */
 export function ShopCardSkeleton({
   variant = 'shop',
+  note = false,
   'data-testid': testId
-}: Pick<ShopCardProps, 'variant'> & { 'data-testid'?: string } = {}) {
+}: Pick<ShopCardProps, 'variant'> & {
+  /** The cards it stands for carry a note (a suggestion's reason): it keeps the note's room where the note shows. */
+  note?: boolean
+  'data-testid'?: string
+} = {}) {
   return (
     <span
       className={
         variant === 'catalogue' ? `${styles.skeleton} ${styles.skeletonCatalogue}` : styles.skeleton
       }
       aria-hidden="true"
+      data-note={note || undefined}
       data-testid={testId}
     >
       <span className={`${styles.sheen} ${styles.skeletonTile}`} />
