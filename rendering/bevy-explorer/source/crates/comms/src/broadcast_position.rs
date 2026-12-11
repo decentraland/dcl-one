@@ -484,7 +484,7 @@ pub(crate) mod tests {
 
     /// A player that moves 1 m every frame, as the player's movement moves it: in `PostUpdate`,
     /// before the transforms propagate. Frames last 100 ms, so each one has a regular slot. The
-    /// send sets run after the propagation, as `scene_runner` configures them.
+    /// send set runs after the propagation, as `scene_runner` configures it.
     pub(crate) fn app_moving_the_player() -> App {
         let mut app = App::new();
         app.add_plugins((TimePlugin, TransformPlugin))
@@ -493,9 +493,7 @@ pub(crate) mod tests {
             )))
             .configure_sets(
                 PostUpdate,
-                (PostUpdateSets::Broadcast, PostUpdateSets::OutboxDrain)
-                    .chain()
-                    .after(TransformSystem::TransformPropagate),
+                PostUpdateSets::Broadcast.after(TransformSystem::TransformPropagate),
             )
             .init_resource::<Wallet>()
             .add_plugins(BroadcastPositionPlugin)

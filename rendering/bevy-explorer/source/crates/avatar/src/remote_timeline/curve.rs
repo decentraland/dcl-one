@@ -19,6 +19,9 @@ const EDGE_SPEED_CHANGE: f32 = 3.0;
 /// and the cubic through the velocities would loop.
 const HOLE_MISMATCH: f32 = 0.1;
 const HOLE_MISMATCH_SHARE: f32 = 0.25;
+/// The shortest span of the regular stream whose chord is read as the speed of a sender the ground
+/// carries while it walks, seconds ([`carried_walk_speed`]): three pairs at the 10 Hz cadence.
+const CARRY_SPAN_SECS: f64 = 0.3;
 /// Past the newest sample the avatar keeps its velocity for half this, then slows to a halt over
 /// the other half as a time constant: it never goes further than `v·0.2 s`, 200 ms of travel.
 /// Braking and a rise only shorten that. An avatar in the air at the newest sample hangs there
@@ -189,31 +192,10 @@ pub(crate) enum EdgeMode {
     /// points of an edge. The remote playback settings switch to it, to compare against
     /// [`Self::SharedTangent`].
     OneSidedHermite,
-    /// A straight line across every edge segment, and across a segment with an idle end. No
-    /// cubic can dip on such a segment, but it cuts any apex inside it short.
-    #[cfg(test)]
-    Linear,
-    /// The sent velocities as slopes on every segment, edges included: the control the tests
-    /// measure the edge modes against.
-    #[cfg(test)]
-    Plain,
     /// A straight line across every segment, edge or not: plain linear interpolation between the
     /// received states, which ignores their velocities. The remote playback settings switch to it,
     /// to compare against the curves.
     Straight,
-}
-
-/// How the heading moves between samples.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum YawMode {
-    /// A Catmull-Rom curve through the samples' headings, clamped monotone, so a turn arriving in
-    /// coarse steps neither stairs nor overshoots.
-    #[default]
-    Smooth,
-    /// Each sample's heading from the moment the playhead reaches it until the next one: turns
-    /// lag by up to a segment and step once per sample.
-    #[cfg(test)]
-    Stepped,
 }
 
 /// The pose of a path at one server time.
@@ -236,7 +218,6 @@ pub(crate) fn evaluate(
     points: &[Point],
     t: f64,
     edge: EdgeMode,
-    yaw: YawMode,
     behind: Option<f32>,
     reach: f64,
 ) -> Option<CurvePose> {
@@ -255,17 +236,13 @@ pub(crate) fn evaluate(
     let span = b.s - a.s;
     let u = (t - a.s) / span;
     let (position, velocity) = segment_position(points, i, u, edge);
-    let yaw = match yaw {
-        #[cfg(test)]
-        YawMode::Stepped => a.yaw,
-        YawMode::Smooth => {
-            let chord = f64::from(b.yaw - a.yaw);
-            let mut m0 = catmull_rom(points, i, i, |p| f64::from(p.yaw));
-            let mut m1 = catmull_rom(points, i + 1, i, |p| f64::from(p.yaw));
-            monotone(&mut m0, &mut m1, chord);
-            (f64::from(a.yaw) + hermite(chord, m0, m1, u).0) as f32
-        }
-    };
+    // The heading: a Catmull-Rom curve through the samples' headings, clamped monotone, so a turn
+    // arriving in coarse steps neither stairs nor overshoots.
+    let chord = f64::from(b.yaw - a.yaw);
+    let mut m0 = catmull_rom(points, i, i, |p| f64::from(p.yaw));
+    let mut m1 = catmull_rom(points, i + 1, i, |p| f64::from(p.yaw));
+    monotone(&mut m0, &mut m1, chord);
+    let yaw = (f64::from(a.yaw) + hermite(chord, m0, m1, u).0) as f32;
     Some(CurvePose {
         position,
         velocity: velocity / span as f32,
@@ -304,14 +281,6 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
         m1 = chord;
     } else {
         match edge {
-            #[cfg(test)]
-            EdgeMode::Linear => {
-                let idle = |p: &Point| p.velocity.is_some_and(|v| v.length() < REST_SPEED);
-                if edge_pair || idle(a) || idle(b) {
-                    m0 = chord;
-                    m1 = chord;
-                }
-            }
             EdgeMode::OneSidedHermite => {
                 let keeps_apex = |axis| axis == 1 && !a.grounded && !b.grounded;
                 for axis in 0..3 {
@@ -328,8 +297,6 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
                     }
                 }
             }
-            #[cfg(test)]
-            EdgeMode::Plain => {}
             EdgeMode::Straight => {
                 m0 = chord;
                 m1 = chord;
@@ -904,7 +871,6 @@ pub(crate) struct PoseSampler {
     /// How the last frame drew the path: a change of the segments or of what is drawn past the
     /// newest point is a correction like any other.
     drawn_shaping: Shaping,
-    yaw: YawMode,
     /// Corrections snapped rather than settled, since the sampler was made.
     snaps: u64,
     /// The position's offset across the ground, x and z.
@@ -930,7 +896,7 @@ pub(crate) struct PoseSampler {
 }
 
 impl PoseSampler {
-    pub(crate) fn new(edge: EdgeMode, yaw: YawMode) -> Self {
+    pub(crate) fn new(edge: EdgeMode) -> Self {
         let shaping = Shaping {
             edge,
             ..Shaping::default()
@@ -938,7 +904,6 @@ impl PoseSampler {
         Self {
             shaping,
             drawn_shaping: shaping,
-            yaw,
             snaps: 0,
             across: Settling::default(),
             height: Settling::default(),
@@ -999,7 +964,7 @@ impl PoseSampler {
                 });
             }
         }
-        let mut pose = evaluate(points, t, shaping.edge, self.yaw, behind, shaping.reach)?;
+        let mut pose = evaluate(points, t, shaping.edge, behind, shaping.reach)?;
         if let (Some(floor), Some(last)) = (floor, points.last()) {
             if pose.extrapolating && pose.position.y > floor {
                 let (depth, speed) = descent(points, t - last.s, shaping);
@@ -1398,8 +1363,9 @@ fn closing_cap(points: &[Point], shaping: &Shaping) -> f64 {
 /// the sender's speed across the ground, path and a correction closing on top of it together: a
 /// backlog played faster than that reads as another motion rather than the sender's own;
 /// [`CLOSING_FLOOR`] when it stood throughout. A point's speed is its sent velocity across the
-/// ground, or without one, or at a [`carried`] point, the chord [`sender_speed`] reads. Where a
-/// velocity was sent and not carried, a gap's chord is not taken: it reads the server's receive
+/// ground, or without one, or at a [`carried`] point, the chord [`sender_speed`] reads, and no
+/// less than the ground's carry while the sender walks on it ([`carried_walk_speed`]). Where a
+/// velocity was sent and no carry shows, a gap's chord is not taken: it reads the server's receive
 /// stamps, which carry the jitter of the sender's uplink, so a queue that fills and drains packs
 /// states 100 ms apart into a few milliseconds and stretches the gaps around them.
 fn drawn_cap(points: &[Point], shaping: &Shaping) -> f64 {
@@ -1410,11 +1376,65 @@ fn drawn_cap(points: &[Point], shaping: &Shaping) -> f64 {
 /// [`drawn_cap`] reads it.
 fn top_speed_across(points: &[Point]) -> f32 {
     (0..points.len())
-        .map(|i| match points[i].velocity {
-            Some(velocity) if !carried(points, i) => horizontal(velocity).length(),
-            _ => sender_speed(points, i),
+        .map(|i| {
+            let own = match points[i].velocity {
+                Some(velocity) if !carried(points, i) => horizontal(velocity).length(),
+                _ => sender_speed(points, i),
+            };
+            own.max(carried_walk_speed(points, i))
         })
         .fold(0.0f32, f32::max)
+}
+
+/// How fast a sender that walks on moving ground went across it at point `i`, m/s: the chord's
+/// speed across the ground over the shortest run of the regular stream (no pause, no snap) ending
+/// at `i` that spans [`CARRY_SPAN_SECS`], when each of its pairs, two at least, went further the
+/// same way than its sent velocities carry it, together by more than a hole's mismatch
+/// ([`HOLE_MISMATCH`] plus [`HOLE_MISMATCH_SHARE`] of the sent travel); zero otherwise. A player on
+/// a moving platform sends the velocity of its own walk and the position the platform carries it
+/// to ([`carried`] reads one that stands). A jump the path cannot draw moves one pair, and a state
+/// the uplink held up moves one pair further and the next one less, so neither reads as a carry.
+fn carried_walk_speed(points: &[Point], i: usize) -> f32 {
+    let end = &points[i];
+    let mut j = i;
+    while end.s - points[j].s < CARRY_SPAN_SECS {
+        let regular = j > 0
+            && points[j].continuous
+            && !points[j].snap
+            && points[j].velocity.is_some()
+            && points[j - 1].velocity.is_some();
+        if !regular {
+            return 0.0;
+        }
+        j -= 1;
+    }
+    if i - j < 2 {
+        return 0.0;
+    }
+    // Each pair across the ground: its chord past its sent velocities' trapezoid, the trapezoid and
+    // its length in seconds.
+    let pairs = || {
+        points[j..=i].windows(2).map(|w| {
+            let (a, b) = (&w[0], &w[1]);
+            let sent = horizontal(a.velocity.unwrap_or_default() + b.velocity.unwrap_or_default())
+                * (0.5 * (b.s - a.s) as f32);
+            (horizontal(b.position - a.position) - sent, sent, b.s - a.s)
+        })
+    };
+    let (excess, sent) = pairs().fold((Vec3::ZERO, Vec3::ZERO), |(excess, sent), pair| {
+        (excess + pair.0, sent + pair.1)
+    });
+    let course = excess.normalize_or_zero();
+    // The carry every pair shares, m/s.
+    let shared = pairs()
+        .map(|(excess, _, span)| excess.dot(course) / span as f32)
+        .fold(f32::INFINITY, f32::min);
+    let span = (end.s - points[j].s) as f32;
+    if shared * span > HOLE_MISMATCH + HOLE_MISMATCH_SHARE * sent.length() {
+        horizontal(end.position - points[j].position).length() / span
+    } else {
+        0.0
+    }
 }
 
 /// How fast a drawn avatar turns to its course and back, rad/s: the fastest the sender turned
@@ -1522,11 +1542,8 @@ mod tests {
         true
     }
     const JUMP_SPEED: f32 = 8.9;
-    const MODES: [EdgeMode; 3] = [
-        EdgeMode::SharedTangent,
-        EdgeMode::OneSidedHermite,
-        EdgeMode::Linear,
-    ];
+    /// The edge modes that draw curves; [`EdgeMode::Straight`] draws none.
+    const MODES: [EdgeMode; 2] = [EdgeMode::SharedTangent, EdgeMode::OneSidedHermite];
 
     /// Position and velocity `t` seconds into a free flight from `p0` at `v0`.
     fn ballistic(t: f64, p0: Vec3, v0: Vec3) -> (Vec3, Vec3) {
@@ -1551,15 +1568,7 @@ mod tests {
     }
 
     fn pose_at(buffer: &SampleBuffer, t: f64, edge: EdgeMode) -> CurvePose {
-        evaluate(
-            buffer.points(),
-            t,
-            edge,
-            YawMode::Smooth,
-            None,
-            EXTRAPOLATE_REACH_SECS,
-        )
-        .unwrap()
+        evaluate(buffer.points(), t, edge, None, EXTRAPOLATE_REACH_SECS).unwrap()
     }
 
     /// Times from `from` to `to` in 1 ms steps.
@@ -1606,6 +1615,26 @@ mod tests {
             .fold(f32::MAX, f32::min)
     }
 
+    /// The lowest height over `[from, to]` of the cubics with the sent velocities as their slopes,
+    /// edges included: the control the edge modes are measured against.
+    fn lowest_through_velocities(buffer: &SampleBuffer, from: f64, to: f64) -> f32 {
+        let points = buffer.points();
+        millis(from, to)
+            .map(|t| {
+                let i = points
+                    .partition_point(|p| p.s <= t)
+                    .clamp(1, points.len() - 1)
+                    - 1;
+                let (a, b) = (&points[i], &points[i + 1]);
+                let span = b.s - a.s;
+                let slope = |p: &Point| f64::from(p.velocity.unwrap().y) * span;
+                let chord = f64::from(b.position.y - a.position.y);
+                let u = ((t - a.s) / span).clamp(0.0, 1.0);
+                a.position.y + hermite(chord, slope(a), slope(b), u).0 as f32
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
     #[test]
     fn a_take_off_does_not_dip_under_the_ground() {
         let run = Vec3::new(4.0, 0.0, 0.0);
@@ -1626,7 +1655,7 @@ mod tests {
             }
             if late == 0.0 {
                 // Through the sent velocities alone the same take-off goes 13 cm under.
-                let plain = lowest(&buffer, 0.0, 0.3, EdgeMode::Plain);
+                let plain = lowest_through_velocities(&buffer, 0.0, 0.3);
                 assert!(plain < -0.12, "{plain}");
             }
         }
@@ -1647,7 +1676,7 @@ mod tests {
             assert!(lowest >= -1e-3, "{edge:?}: {lowest} m");
         }
         // Through the sent velocities alone it sinks 10 cm under.
-        let plain = lowest(&buffer, 0.0, 0.2, EdgeMode::Plain);
+        let plain = lowest_through_velocities(&buffer, 0.0, 0.2);
         assert!(plain < -0.09, "{plain}");
     }
 
@@ -1819,7 +1848,7 @@ mod tests {
     }
 
     #[test]
-    fn linear_edges_cut_the_apex_that_one_sided_hermite_keeps() {
+    fn straight_segments_cut_the_apex_that_the_curves_keep() {
         let (buffer, apex) = double_jump();
         let peak = |edge| {
             millis(0.4, 0.48)
@@ -1833,10 +1862,10 @@ mod tests {
                 "{edge:?}: {one_sided} vs {apex}"
             );
         }
-        let linear = peak(EdgeMode::Linear);
+        let straight = peak(EdgeMode::Straight);
         assert!(
-            apex - linear >= 0.01,
-            "linear peaks at {linear}, apex {apex}"
+            apex - straight >= 0.01,
+            "straight peaks at {straight}, apex {apex}"
         );
     }
 
@@ -2652,7 +2681,7 @@ mod tests {
     }
 
     #[test]
-    fn stepped_yaw_lags_and_jumps_where_smooth_yaw_follows() {
+    fn the_heading_follows_a_steady_turn_without_steps() {
         // A steady turn at 90°/s, sampled at 10 Hz.
         let rate = FRAC_PI_2;
         let samples = (0..=10).map(|k| {
@@ -2664,37 +2693,30 @@ mod tests {
             (s, pose)
         });
         let buffer = buffer_of(samples);
-        let yaw = |t: f64, mode| {
+        let yaw = |t: f64| {
             evaluate(
                 buffer.points(),
                 t,
                 EdgeMode::default(),
-                mode,
                 None,
                 EXTRAPOLATE_REACH_SECS,
             )
             .unwrap()
             .yaw
         };
-        let worst_error = |mode| {
-            millis(0.0, 1.0)
-                .map(|t| (yaw(t, mode) - rate * t as f32).abs())
-                .fold(0.0f32, f32::max)
-                .to_degrees()
-        };
-        let worst_jump = |mode| {
-            (1..10)
-                .map(|k| {
-                    let s = 0.1 * k as f64;
-                    (yaw(s + 1e-4, mode) - yaw(s - 1e-4, mode)).abs()
-                })
-                .fold(0.0f32, f32::max)
-                .to_degrees()
-        };
-        assert!(worst_error(YawMode::Smooth) < 0.1);
-        assert!(worst_jump(YawMode::Smooth) < 0.1);
-        assert!(worst_error(YawMode::Stepped) > 8.0);
-        assert!(worst_jump(YawMode::Stepped) > 8.0);
+        let worst_error = millis(0.0, 1.0)
+            .map(|t| (yaw(t) - rate * t as f32).abs())
+            .fold(0.0f32, f32::max)
+            .to_degrees();
+        let worst_jump = (1..10)
+            .map(|k| {
+                let s = 0.1 * k as f64;
+                (yaw(s + 1e-4) - yaw(s - 1e-4)).abs()
+            })
+            .fold(0.0f32, f32::max)
+            .to_degrees();
+        assert!(worst_error < 0.1, "{worst_error}°");
+        assert!(worst_jump < 0.1, "{worst_jump}°");
     }
 
     #[test]
@@ -2821,7 +2843,7 @@ mod tests {
     /// hard reset), returning the frame times and poses.
     fn play(fps: u32, arrivals: &[Arrival], until: f64) -> Vec<(f64, RenderedPose)> {
         let mut buffer = SampleBuffer::new(Tier::Near);
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
         let dt = 1.0 / f64::from(fps);
         let mut delay = 0.15;
@@ -2928,8 +2950,8 @@ mod tests {
             })
             .collect();
         let mut buffer = SampleBuffer::new(Tier::Near);
-        let mut kept = PoseSampler::new(EdgeMode::default(), YawMode::default());
-        let mut switched = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut kept = PoseSampler::new(EdgeMode::default());
+        let mut switched = PoseSampler::new(EdgeMode::default());
         let mut pending = arrivals.iter().peekable();
         let dt = 1.0 / 60.0;
         let switch_at = 60;
@@ -2987,7 +3009,7 @@ mod tests {
     #[test]
     fn a_long_frame_settles_as_half_a_second() {
         let settled = |dt: f64| {
-            let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+            let mut sampler = PoseSampler::new(EdgeMode::default());
             sampler.correct(DVec3::X * 20.0, DVec3::ZERO, 0.0);
             sampler.settle(&[], Vec3::ZERO, false, dt);
             sampler.across.offset
@@ -3104,7 +3126,7 @@ mod tests {
         // A 4 m/s run whose playhead jumps 100 ms back: a 0.4 m offset over a path of the same
         // speed. The avatar goes on at the run's speed and slows down over several frames.
         let buffer = run_at(4.0);
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         let mut t = 0.3;
         let mut drawn = Vec::new();
@@ -3296,7 +3318,7 @@ mod tests {
                 buffer.insert(arrival.sample);
             }
         }
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt: f64 = 1.0 / 60.0;
         let mut previous: Option<RenderedPose> = None;
         for k in 0..=(2.0 / dt).round() as u32 {
@@ -3326,7 +3348,7 @@ mod tests {
                 buffer.insert(arrival.sample);
             }
         }
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt: f64 = 1.0 / 60.0;
         let mut previous: Option<RenderedPose> = None;
         for k in 0..=(2.0 / dt).round() as u32 {
@@ -3396,7 +3418,7 @@ mod tests {
         let held = Vec3::Y * 2.0;
         let buffer =
             buffer_of((0..=2).map(|k| (0.1 * f64::from(k), airborne(held, Vec3::ZERO, 0))));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt: f64 = 1.0 / 60.0;
         for k in 0..=(1.0 / dt).round() as u32 {
             let t = 0.2 + dt * f64::from(k);
@@ -3411,7 +3433,7 @@ mod tests {
     /// Offsets on `buffer` from a hard reset of `back` seconds at `t`, for `frames` frames at
     /// 60 fps after it.
     fn after_reset(buffer: &SampleBuffer, t: f64, back: f64, frames: usize) -> Vec<Vec3> {
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         sampler.sample(buffer, &step(t, false), dt, in_view);
         let mut t = t + dt - back;
@@ -3447,7 +3469,7 @@ mod tests {
         // A run on a floor 10 cm up turns out, with the playhead at 0.5 s, to be on the floor at
         // 0: the avatar is 10 cm above the ground and comes down twice as fast as the spring.
         let mut buffer = buffer_of(run_on(0.1));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         sampler.sample(&buffer, &step(0.5, false), dt, in_view);
         for (s, pose) in run_on(0.0) {
@@ -3508,7 +3530,7 @@ mod tests {
             })
         };
         let mut buffer = buffer_of(platform(Vec3::ZERO));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         sampler.sample(&buffer, &step(0.5, false), dt, in_view);
         for (s, pose) in platform(Vec3::new(-0.05, 1.0, 0.0)) {
@@ -3533,7 +3555,7 @@ mod tests {
         // Standing still; the sample of 1.0 s, 30 cm aside, arrives with the playhead at 1.2 s.
         let mut buffer =
             buffer_of((0..10).map(|k| (0.1 * k as f64, moving(Vec3::ZERO, Vec3::ZERO, true))));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         sampler.sample(&buffer, &step(1.2, false), dt, in_view);
         buffer.insert(sample(
@@ -3643,7 +3665,7 @@ mod tests {
             (30.0, false, false),
         ] {
             let buffer = run_at(speed);
-            let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+            let mut sampler = PoseSampler::new(EdgeMode::default());
             let dt = 1.0 / 60.0;
             let camera = |_: Vec3| seen;
             sampler.sample(&buffer, &step(0.5, true), dt, camera);
@@ -3680,7 +3702,7 @@ mod tests {
         camera: impl Fn(Vec3) -> bool,
     ) -> (Vec<(f64, RenderedPose)>, PoseSampler, usize) {
         let mut buffer = SampleBuffer::new(Tier::Near);
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let mut pending = samples.iter().peekable();
         let asked = std::cell::Cell::new(0);
         let dt: f64 = 1.0 / 60.0;
@@ -3814,7 +3836,7 @@ mod tests {
         let buffer = carried_at(speed);
         let cap = drawn_cap(buffer.points(), &Shaping::default());
         assert!(cap >= 1.7 * f64::from(speed) - 1e-3, "{cap}");
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt: f64 = 1.0 / 60.0;
         for k in 0..=(1.6 / dt).round() as u32 {
             let t = 0.3 + dt * f64::from(k);
@@ -3824,6 +3846,34 @@ mod tests {
             assert!(pose.offset.length() < 1e-3, "{t}: {pose:?}");
         }
         assert_eq!(sampler.snaps(), 0);
+    }
+
+    /// A player walking along x at `walk` by the velocity it sends, on a platform that carries it
+    /// along x at `carrier`, m/s, sampled at 10 Hz for 10 s.
+    fn walk_on_carrier(walk: f32, carrier: f32) -> Vec<(f64, Pose)> {
+        (0..=100)
+            .map(|k| {
+                let s = 0.1 * k as f64;
+                let position = Vec3::X * (walk + carrier) * s as f32;
+                (s, moving(position, Vec3::X * walk, true))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_walk_on_a_moving_platform_keeps_up_with_its_path() {
+        // A 2 m/s walk on a platform at 3 m/s, and on one at 10 m/s: the sent velocity leaves the
+        // platform out, and at 1.7 times the walk the avatar would trail its path until the
+        // offset snapped. The cap reads the platform from the chord, and no offset builds up.
+        for carrier in [3.0, 10.0] {
+            let (frames, sampler, _) = play_jump(&walk_on_carrier(2.0, carrier), in_view);
+            assert_eq!(sampler.snaps(), 0, "{carrier} m/s");
+            let largest = frames
+                .iter()
+                .map(|(_, pose)| pose.offset.length())
+                .fold(0.0f32, f32::max);
+            assert!(largest < 0.01, "{carrier} m/s: {largest} m behind");
+        }
     }
 
     /// A run north, the way a yaw of zero faces, at `speed` for 10 s at 10 Hz, that is `aside` m
@@ -3980,7 +4030,7 @@ mod tests {
     fn passing_a_teleport_clears_the_offset() {
         let speed = 4.0;
         let mut buffer = run_at(speed);
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         // Extrapolating past the run's end at 1.0 s.
         let mut t = 1.0;
@@ -4017,7 +4067,7 @@ mod tests {
             let s = 0.1 * k as f64;
             (s, moving(Vec3::X * speed * s as f32, Vec3::X * speed, true))
         }));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         let mut t = 0.5;
         while t < 0.65 {
@@ -4051,7 +4101,7 @@ mod tests {
             };
             (s, pose)
         }));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 60.0;
         sampler.sample(&buffer, &step(0.3, true), dt, in_view);
         // The playhead jumps 200 ms back, 36° of the turn: from 207° to 171°.
@@ -4100,7 +4150,7 @@ mod tests {
             .collect();
         arrivals.sort_by(|a, b| a.r.total_cmp(&b.r));
         let mut buffer = SampleBuffer::new(Tier::Near);
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 120.0;
         let mut pending = arrivals.iter().peekable();
         let mut previous: Option<RenderedPose> = None;
@@ -4164,7 +4214,7 @@ mod tests {
                     airborne(position, velocity, 1),
                 ));
             }
-            let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+            let mut sampler = PoseSampler::new(EdgeMode::default());
             let dt: f64 = 1.0 / 60.0;
             let mut last = None;
             for k in 0..=(2.0 / dt).round() as u32 {
@@ -4199,7 +4249,7 @@ mod tests {
                 moving(Vec3::X * speed * s as f32, Vec3::X * speed, true),
             )
         }));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt: f64 = 1.0 / 60.0;
         let mut previous: Option<RenderedPose> = None;
         for k in 0..=(1.2 / dt).round() as u32 {
@@ -4228,7 +4278,7 @@ mod tests {
             SampleKind::Teleport,
             moving(Vec3::ZERO, Vec3::ZERO, true),
         ));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         let dt = 1.0 / 30.0;
         sampler.sample(&buffer, &step(-0.1, false), dt, in_view);
         let jog = Vec3::X * 6.0;
@@ -4251,7 +4301,7 @@ mod tests {
             SampleKind::Delta,
             moving(Vec3::ZERO, Vec3::ZERO, true),
         ));
-        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let mut sampler = PoseSampler::new(EdgeMode::default());
         sampler.sample(&buffer, &step(0.5, false), dt, in_view);
         let far = Vec3::X * 50.0;
         buffer.insert(sample(

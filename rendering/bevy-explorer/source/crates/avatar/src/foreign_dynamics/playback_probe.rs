@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use super::RemoteTimeline;
 use crate::remote_timeline::{
     buffer::Point,
-    curve::{evaluate, YawMode},
+    curve::evaluate,
     delay::{DelayMode, Tier},
 };
 
@@ -107,7 +107,6 @@ impl RemoteTimeline {
             points,
             t,
             shaping.edge,
-            YawMode::default(),
             self.buffer.floor_behind(),
             shaping.reach,
         )

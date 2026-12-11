@@ -39,7 +39,7 @@ use crate::{
     remote_timeline::{
         buffer::{Inserted, SampleBuffer},
         clock::{ClockFloor, CLOCK_ROLLBACK_SECS},
-        curve::{EdgeMode, PoseSampler, RenderedPose, YawMode},
+        curve::{EdgeMode, PoseSampler, RenderedPose},
         delay::{DelayController, DelayMode, NeedPrior, PlayheadStep, SessionNeeds, Tier},
         state::{Announced, Locomotion, StateSampler},
         Pose, Sample, SampleKind,
@@ -591,7 +591,7 @@ impl RemoteTimeline {
 }
 
 fn new_sampler() -> PoseSampler {
-    PoseSampler::new(EdgeMode::default(), YawMode::default())
+    PoseSampler::new(EdgeMode::default())
 }
 
 /// A received state as playback takes it: its sample, and what the debug report reads from the

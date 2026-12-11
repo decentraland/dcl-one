@@ -69,7 +69,4 @@ pub enum PostUpdateSets {
     /// `TransformPropagate`: `broadcast_position` and the player's teleports read this frame's
     /// final pose. Not chained after the variants above, which run before the propagation.
     Broadcast,
-    /// The Pulse outbox drained after `Broadcast`, so the frame goes to the server in the frame
-    /// it was taken in.
-    OutboxDrain,
 }

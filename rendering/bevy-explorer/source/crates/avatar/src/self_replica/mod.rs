@@ -308,7 +308,9 @@ impl Plugin for SelfReplicaPlugin {
         {
             app.add_systems(
                 PostUpdate,
-                gizmos::draw_trajectory.after(gizmos::trace_ghost),
+                gizmos::draw_trajectory
+                    .after(gizmos::trace_ghost)
+                    .run_if(running),
             );
         }
         // a debug tool, as `/noclip` is: in preview (and the editor) alone
@@ -334,20 +336,28 @@ fn add_replica_systems(app: &mut App) {
     app.init_resource::<SelfReplica>()
         .init_resource::<Impairment>()
         .add_event::<PlayerTeleported>()
-        .add_systems(PreUpdate, deliver_to_ghost)
+        .add_systems(PreUpdate, deliver_to_ghost.run_if(running))
         .add_systems(
             PostUpdate,
             (
                 probe_from_ghost,
                 send_to_loopback.in_set(PostUpdateSets::Broadcast),
-            ),
+            )
+                .run_if(running),
         )
         // the ghost's pose as this frame places it
         .add_systems(
             PostUpdate,
-            gizmos::trace_ghost.after(TransformSystem::TransformPropagate),
+            gizmos::trace_ghost
+                .after(TransformSystem::TransformPropagate)
+                .run_if(running),
         )
-        .add_systems(Last, record_frame);
+        .add_systems(Last, record_frame.run_if(running));
+}
+
+/// Whether a ghost runs. Only a preview starts one, so elsewhere the replica's systems never run.
+fn running(replica: Res<SelfReplica>) -> bool {
+    replica.run.is_some()
 }
 
 /// Marks the self replica's ghost.
@@ -480,8 +490,8 @@ struct Counts {
 }
 
 /// Whether Shift is held.
-fn shift_held(keys: Option<&ButtonInput<KeyCode>>) -> bool {
-    keys.is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]))
+fn shift_held(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
 }
 
 /// The recording, kept for `drain`.
@@ -564,6 +574,9 @@ struct Run {
     awaiting_offset: Option<f32>,
     /// What the trajectory's gizmos keep.
     trace: gizmos::Trace,
+    /// The remote playback settings the recording holds last: the header's, or a change marked
+    /// since.
+    playback: RemotePlayback,
     /// This client's sender, run beside `broadcast_position` on the same frames: it builds what
     /// that sends, so the replica reads nothing from the transports.
     sender: PositionSender,
@@ -819,6 +832,7 @@ fn start(
         pending_offset: None,
         awaiting_offset: None,
         trace: gizmos::Trace::default(),
+        playback: *playback,
         sender: PositionSender::default(),
         outbox: Vec::new(),
     });
@@ -861,9 +875,14 @@ fn tune(
     Ok(settings.json())
 }
 
-/// Despawn the ghost and end the recording with its footer. What is left of it stays for `drain`
-/// until the next start.
-fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
+/// Let the view go ([`view::release`]), with `player` the player's entity, despawn the ghost and
+/// end the recording with its footer. What is left of it stays for `drain` until the next start.
+fn stop(
+    commands: &mut Commands,
+    replica: &mut SelfReplica,
+    player: Option<Entity>,
+) -> Option<Value> {
+    view::release(commands, &mut replica.view, player);
     let run = replica.run.take()?;
     commands.entity(run.ghost).try_despawn();
     let links = record::links_json(&run.loopback.stats());
@@ -887,17 +906,18 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
 /// record both frame by frame on one clock. `start` replies once the ghost is spawned, and is
 /// refused while it runs; `drain` replies the oldest of the recording's lines not yet drained
 /// (JSON Lines, the header first), at most `--max-lines` of them: drain until the reply is empty;
-/// `status` replies JSON; `stop` removes the ghost and ends the recording with its footer. The
-/// ghost plays as every remote avatar does, by the settings `/remote_playback` sets. The other
-/// actions set, with their value, what reaches the ghost and where it is drawn, the ghost alone,
-/// for this run and the next: `silence-probe` (off: no resync request when silent in motion),
-/// `shift-loss` (on: the player's unreliable sends are lost while Shift
-/// is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst apply only while Shift
-/// is held, the default; `full`: every unreliable send is lost while it is held) and `offset`
-/// (metres east of where it plays the ghost is drawn, 0 included; a running ghost moves there).
-/// Each replies the settings. `freeze-camera` holds the camera where it is, over any scene's
-/// camera, `hide-avatar` stops drawing the player's avatar and `gizmos` draws the ghost's
-/// trajectory (`on` or `off`); none changes input or movement. In preview (and the editor) only
+/// `status` replies JSON; `stop` removes the ghost, ends the recording with its footer and turns
+/// `freeze-camera`, `hide-avatar` and `gizmos` off. The ghost plays as every remote avatar does,
+/// by the settings `/remote_playback` sets. The other actions set, with their value, what reaches
+/// the ghost and where it is drawn, the ghost alone, for this run and the next: `silence-probe`
+/// (off: no resync request when silent in motion), `shift-loss` (on: the player's unreliable sends
+/// are lost while Shift is held), `shift-loss-mode` (`fields`: the conditions' Loss % and burst
+/// apply only while Shift is held, the default; `full`: every unreliable send is lost while it is
+/// held) and `offset` (metres east of where it plays the ghost is drawn, 0 included; a running
+/// ghost moves there). Each replies the settings. `freeze-camera` holds the camera where it is,
+/// over any scene's camera, `hide-avatar` stops drawing the player's avatar and `gizmos` draws the
+/// ghost's trajectory (`on` or `off`); none changes input or movement. In preview (and the editor)
+/// only
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/self_replica")]
 struct SelfReplicaCommand {
@@ -928,7 +948,7 @@ fn self_replica_command(
     ghosts: Query<(&GlobalTransform, Option<&RemoteTimeline>), With<SelfReplicaGhost>>,
     real: Res<Time<Real>>,
     wallet: Res<Wallet>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
+    keys: Res<ButtonInput<KeyCode>>,
     cameras: Query<(Entity, &GlobalTransform, &Projection), With<PrimaryCamera>>,
     players: Query<Entity, With<PrimaryUser>>,
 ) {
@@ -969,7 +989,7 @@ fn self_replica_command(
                 Err(e) => input.reply_failed(e),
             }
         }
-        "stop" => match stop(&mut commands, &mut replica) {
+        "stop" => match stop(&mut commands, &mut replica, players.single().ok()) {
             Some(reply) => input.reply_ok(reply.to_string()),
             None => input.reply_ok(json!({"stopped": false}).to_string()),
         },
@@ -987,7 +1007,7 @@ fn self_replica_command(
             }
         }
         "status" => {
-            let shift = shift_held(keys.as_deref());
+            let shift = shift_held(&keys);
             input.reply_ok(status(&replica, &impairment, &playback, &ghosts, shift).to_string())
         }
         "drain" => match command.max_lines.unwrap_or(DEFAULT_DRAIN_LINES) {
@@ -1431,7 +1451,7 @@ fn send_to_loopback(
     time: Res<Time>,
     wallet: Res<Wallet>,
     mut teleports: EventReader<PlayerTeleported>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
+    keys: Res<ButtonInput<KeyCode>>,
     player: SendingPlayer,
 ) {
     // the latest teleport of the frame, as the client coalesces them
@@ -1470,7 +1490,7 @@ fn send_to_loopback(
             });
         }
     }
-    let held = shift_held(keys.as_deref());
+    let held = shift_held(&keys);
     let lost = settings.shift_loss && settings.shift_loss_mode == ShiftLossMode::Full && held;
     let gated = settings.shift_loss && settings.shift_loss_mode == ShiftLossMode::Fields && !held;
     if gated != run.loss_gated {
@@ -1572,12 +1592,12 @@ type Animators<'w, 's> = Query<
 fn playing_clips(
     anim_player: Option<&AvatarAnimPlayer>,
     animators: &Animators,
-    graphs: Option<&Assets<AnimationGraph>>,
-    clips: Option<&Assets<AnimationClip>>,
+    graphs: &Assets<AnimationGraph>,
+    clips: &Assets<AnimationClip>,
     names: &HashMap<String, String>,
 ) -> Option<Vec<PlayingClip>> {
     let (animator, named, graph) = animators.get(anim_player?.0).ok()?;
-    let graph = graph.and_then(|graph| graphs?.get(graph));
+    let graph = graph.and_then(|graph| graphs.get(graph));
     Some(
         animator
             .playing_animations()
@@ -1586,7 +1606,7 @@ fn playing_clips(
                 let duration = graph
                     .and_then(|graph| graph.get(*ix))
                     .and_then(|node| match &node.node_type {
-                        AnimationNodeType::Clip(clip) => clips?.get(clip),
+                        AnimationNodeType::Clip(clip) => clips.get(clip),
                         _ => None,
                     })
                     .map_or(0.0, AnimationClip::duration);
@@ -1633,14 +1653,15 @@ fn record_frame(
         With<SelfReplicaGhost>,
     >,
     animators: Animators,
-    graphs: Option<Res<Assets<AnimationGraph>>>,
-    clips: Option<Res<Assets<AnimationClip>>>,
+    graphs: Res<Assets<AnimationGraph>>,
+    clips: Res<Assets<AnimationClip>>,
 ) {
     let SelfReplica { run, recording, .. } = &mut *replica;
     let Some(run) = run.as_mut() else {
         return;
     };
-    if playback.is_changed() {
+    if *playback != run.playback {
+        run.playback = *playback;
         recording.push(
             json!({
                 "type": "playback",
@@ -1675,13 +1696,7 @@ fn record_frame(
         grounded: landed(dynamics.ground_height),
         jump: dynamics.jump_time > 0.0,
         selection: emote.and_then(|emote| selection(emote, names)),
-        clips: playing_clips(
-            anim_player,
-            &animators,
-            graphs.as_deref(),
-            clips.as_deref(),
-            names,
-        ),
+        clips: playing_clips(anim_player, &animators, &graphs, &clips, names),
     };
     let player_side = side(transform, dynamics, emote, anim_player, Vec3::ZERO);
     let ghost =
@@ -1750,19 +1765,20 @@ mod tests {
     struct HandedAnims(Vec<(Entity, Option<String>)>);
 
     /// The remote avatar playback with the self replica, and a player standing at the origin. The
-    /// send sets run after the propagation, as `scene_runner` configures them.
+    /// send set runs after the propagation, as `scene_runner` configures it.
     fn app() -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin))
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .configure_sets(
                 PostUpdate,
-                (PostUpdateSets::Broadcast, PostUpdateSets::OutboxDrain)
-                    .chain()
-                    .after(TransformSystem::TransformPropagate),
+                PostUpdateSets::Broadcast.after(TransformSystem::TransformPropagate),
             )
             .init_resource::<Wallet>()
             .init_resource::<HandedAnims>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Assets<AnimationGraph>>()
+            .init_resource::<Assets<AnimationClip>>()
             .add_event::<PlayerPositionEvent>()
             .add_event::<PlayerSceneAnimEvent>()
             .add_systems(
@@ -1833,9 +1849,13 @@ mod tests {
 
     fn stop_run(app: &mut App) {
         app.world_mut()
-            .run_system_once(|mut commands: Commands, mut replica: ResMut<SelfReplica>| {
-                stop(&mut commands, &mut replica).unwrap();
-            })
+            .run_system_once(
+                |mut commands: Commands,
+                 mut replica: ResMut<SelfReplica>,
+                 players: Query<Entity, With<PrimaryUser>>| {
+                    stop(&mut commands, &mut replica, players.single().ok()).unwrap();
+                },
+            )
             .unwrap();
         app.update();
     }
@@ -2212,14 +2232,8 @@ mod tests {
                     (&GlobalTransform, Option<&RemoteTimeline>),
                     With<SelfReplicaGhost>,
                 >,
-                 keys: Option<Res<ButtonInput<KeyCode>>>| {
-                    status(
-                        &replica,
-                        &impairment,
-                        &playback,
-                        &ghosts,
-                        shift_held(keys.as_deref()),
-                    )
+                 keys: Res<ButtonInput<KeyCode>>| {
+                    status(&replica, &impairment, &playback, &ghosts, shift_held(&keys))
                 },
             )
             .unwrap()
@@ -3040,6 +3054,40 @@ mod tests {
         view(&mut app, "hide-avatar", "off").unwrap();
         assert!(app.world().get::<HidePlayerAvatar>(player).is_none());
         assert_eq!(status_now(&mut app)["view"]["hideAvatar"], false);
+    }
+
+    /// stopping the run lets the view go: the camera is no longer held, its anchor is gone, the
+    /// player's avatar is drawn and the trajectory is not
+    #[test]
+    fn a_stop_lets_the_view_go() {
+        let (mut app, player) = app();
+        let camera = app
+            .world_mut()
+            .spawn((
+                PrimaryCamera::default(),
+                Transform::default(),
+                Projection::Perspective(PerspectiveProjection::default()),
+            ))
+            .id();
+        app.update();
+        start_run(&mut app, Net::N0, 1.0);
+        for action in ["freeze-camera", "hide-avatar", "gizmos"] {
+            view(&mut app, action, "on").unwrap();
+        }
+        app.update();
+        let Some(CameraOverride::Cinematic(held)) = camera_hold(&mut app) else {
+            panic!("not held: {:?}", camera_hold(&mut app));
+        };
+        assert!(app.world().get::<HidePlayerAvatar>(player).is_some());
+
+        stop_run(&mut app);
+        assert!(app.world().get::<CameraHold>(camera).is_none());
+        assert!(app.world().get_entity(held.origin).is_err());
+        assert!(app.world().get::<HidePlayerAvatar>(player).is_none());
+        assert_eq!(
+            status_now(&mut app)["view"],
+            json!({"freezeCamera": false, "hideAvatar": false, "gizmos": false})
+        );
     }
 
     /// Let the frames of `secs` pass, the player as it is.

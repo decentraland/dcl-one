@@ -2426,6 +2426,12 @@ fn a_silence_probe_sends_one_resync_from_the_sequence_held() {
     assert!(harness.sent().is_empty());
 }
 
+/// The whole probes `budget` holds at `now`.
+fn probe_tokens(budget: &SilenceProbeBudget, now: f64) -> usize {
+    let mut bucket = budget.0;
+    (0..).take_while(|_| bucket.try_spend(now)).count()
+}
+
 /// A probe the link refuses leaves no trace: the decoder and the budget count it only once sent,
 /// so the same silence goes on the next try.
 #[test]
@@ -2450,16 +2456,16 @@ fn a_probe_the_link_refuses_goes_on_the_next_try() {
     let mut budget = SilenceProbeBudget::default();
     let probes = probes_of(&[W1.to_owned()]);
     send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
-    assert!(budget.0.is_empty());
+    assert_eq!(probe_tokens(&budget, 0.0), SILENCE_PROBES_PER_SECOND);
     harness.driver.outbound.try_recv().unwrap();
 
     send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
     assert_eq!(resynced(&harness.sent()), [42]);
-    assert_eq!(budget.0.len(), 1);
+    assert_eq!(probe_tokens(&budget, 0.0), SILENCE_PROBES_PER_SECOND - 1);
 }
 
-/// Fifteen avatars go silent at once: ten probes go at once, the other five a second later, and
-/// none twice.
+/// Fifteen avatars go silent at once: ten probes go at once, the other five as the budget refills
+/// at ten a second, and none twice.
 #[test]
 fn silence_probes_go_ten_a_second() {
     let mut harness = Harness::player(Connection::Established);
@@ -2472,15 +2478,17 @@ fn silence_probes_go_ten_a_second() {
     let mut budget = SilenceProbeBudget::default();
     let mut send_at = |harness: &mut Harness, secs: f64| {
         let now = start + Duration::from_secs_f64(secs);
-        send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+        send_probes(&mut harness.session_mut(), &probes, &mut budget, now, secs);
         resynced(&harness.sent())
     };
     let first = send_at(&mut harness, 2.0);
     assert_eq!(first.len(), SILENCE_PROBES_PER_SECOND, "{first:?}");
-    assert!(send_at(&mut harness, 2.9).is_empty());
-    let second = send_at(&mut harness, 3.0);
-    assert_eq!(second.len(), 5, "{second:?}");
-    let mut all: Vec<u32> = first.into_iter().chain(second).collect();
+    assert!(send_at(&mut harness, 2.05).is_empty());
+    let second = send_at(&mut harness, 2.3);
+    assert_eq!(second.len(), 3, "{second:?}");
+    let third = send_at(&mut harness, 2.5);
+    assert_eq!(third.len(), 2, "{third:?}");
+    let mut all: Vec<u32> = first.into_iter().chain(second).chain(third).collect();
     all.sort_unstable();
     all.dedup();
     assert_eq!(all.len(), 15);

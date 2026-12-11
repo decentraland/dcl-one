@@ -1,11 +1,13 @@
 //! What the tester sees while the ghost plays, apart from the ghost: the camera held where it was,
 //! over any scene's camera, the player's own avatar not drawn, and the ghost's trajectory drawn
-//! ([`super::gizmos`]). Each is off until the debug panel or `/self_replica` turns it on, and
-//! changes nothing else: input, movement, what is sent and the ghost stay as they are.
+//! ([`super::gizmos`]). Each is off until the debug panel or `/self_replica` turns it on, and off
+//! again once `/self_replica stop` ends the run ([`release`]). None changes anything else: input,
+//! movement, what is sent and the ghost stay as they are.
 
 use bevy::prelude::*;
-use common::structs::{
-    CameraHold, CameraOverride, CinematicSettings, HidePlayerAvatar, PLAYER_CAMERA_FOV,
+use common::{
+    structs::{CameraHold, CameraOverride, CinematicSettings, HidePlayerAvatar, PLAYER_CAMERA_FOV},
+    util::DespawnWith,
 };
 use serde_json::{json, Value};
 
@@ -76,6 +78,7 @@ pub(super) fn freeze_camera(
                 .spawn((
                     Name::new("self replica held camera"),
                     transform.compute_transform(),
+                    DespawnWith(camera),
                 ))
                 .id();
             let held = HeldCamera {
@@ -96,6 +99,18 @@ pub(super) fn freeze_camera(
             Ok(())
         }
     }
+}
+
+/// Let the camera go, draw the player's avatar again and stop drawing the ghost's trajectory.
+pub(super) fn release(commands: &mut Commands, view: &mut View, player: Option<Entity>) {
+    if let Some(held) = view.camera {
+        commands.entity(held.camera).try_remove::<CameraHold>();
+        commands.entity(held.anchor).try_despawn();
+    }
+    if let Some(player) = player.filter(|_| view.hide_avatar) {
+        commands.entity(player).try_remove::<HidePlayerAvatar>();
+    }
+    *view = View::default();
 }
 
 /// Stop drawing the player's avatar, or draw it again ([`HidePlayerAvatar`]).

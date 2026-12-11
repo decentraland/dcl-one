@@ -63,9 +63,7 @@ impl Plugin for TransformAndParentPlugin {
         // the player's frame goes out once this frame's pose has propagated
         app.configure_sets(
             PostUpdate,
-            (PostUpdateSets::Broadcast, PostUpdateSets::OutboxDrain)
-                .chain()
-                .after(TransformSystem::TransformPropagate),
+            PostUpdateSets::Broadcast.after(TransformSystem::TransformPropagate),
         );
 
         app.add_crdt_lww_interface::<DclTransformAndParent>(

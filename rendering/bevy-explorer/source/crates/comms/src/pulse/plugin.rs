@@ -22,9 +22,8 @@
 //! from `Down` when the [`ReconnectPolicy`] says, or parks in `Dead` for a terminal reason. Initial
 //! connect is just the first such build.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
@@ -34,6 +33,7 @@ use common::{
     bounds_calc::scene_regions,
     sets::PostUpdateSets,
     structs::{CurrentRealm, EmoteMask, OutOfWorld, PlayerTeleported, PrimaryUser, WorldHold},
+    token_bucket::TokenBucket,
     util::{TaskCompat, TaskExt},
 };
 use dcl_component::proto_components::kernel::comms::rfc4;
@@ -619,30 +619,19 @@ pub struct SilenceProbe {
     pub seq: u32,
 }
 
-/// Silence probes the client sends at most within any second: the server does not limit resync
-/// requests, so the client does. A probe over the limit is dropped, and the playback raises it
-/// again the next frame while its silence lasts.
+/// Silence probes the client sends at most a second, and at once after a quiet spell: the server
+/// does not limit resync requests, so the client does. A probe over the limit is dropped, and the
+/// playback raises it again the next frame while its silence lasts.
 pub(crate) const SILENCE_PROBES_PER_SECOND: usize = 10;
 
-/// When the client's silence probes of the last second went.
-#[derive(Resource, Default)]
-pub(crate) struct SilenceProbeBudget(VecDeque<Instant>);
+/// The client's silence probes, paced on the frame clock as the teleports and emotes are.
+#[derive(Resource)]
+pub(crate) struct SilenceProbeBudget(TokenBucket);
 
-impl SilenceProbeBudget {
-    /// Whether a probe can go at `now`.
-    fn free(&mut self, now: Instant) -> bool {
-        while self
-            .0
-            .front()
-            .is_some_and(|sent| now.saturating_duration_since(*sent) >= Duration::from_secs(1))
-        {
-            self.0.pop_front();
-        }
-        self.0.len() < SILENCE_PROBES_PER_SECOND
-    }
-
-    fn take(&mut self, now: Instant) {
-        self.0.push_back(now);
+impl Default for SilenceProbeBudget {
+    fn default() -> Self {
+        let rate = SILENCE_PROBES_PER_SECOND as f64;
+        Self(TokenBucket::new(rate, rate))
     }
 }
 
@@ -967,7 +956,7 @@ fn send_at_end_of_frame(app: &mut App) {
                 pulse_teleport_on_grid_reentry.after(pulse_teleport_on_local_move),
             )
                 .in_set(PostUpdateSets::Broadcast),
-            drain_pulse_outbox.in_set(PostUpdateSets::OutboxDrain),
+            drain_pulse_outbox.after(PostUpdateSets::Broadcast),
         ),
     );
 }
@@ -1225,8 +1214,8 @@ fn send_silence_probes(
 }
 
 /// Send each probe the decoder lets go as one `Resync` from the sequence held, while
-/// [`SilenceProbeBudget`] has room at `now`. The decoder and the budget count a probe only once
-/// the link took it: one the link refused is raised again the next frame.
+/// [`SilenceProbeBudget`] has a token at `stats_now`. The decoder and the budget count a probe only
+/// once the link took it: one the link refused is raised again the next frame.
 fn send_probes<'a>(
     session: &mut PulseSession,
     probes: impl IntoIterator<Item = &'a SilenceProbe>,
@@ -1235,7 +1224,7 @@ fn send_probes<'a>(
     stats_now: f64,
 ) {
     for probe in probes {
-        if !budget.free(now) {
+        if !budget.0.has_token(stats_now) {
             return;
         }
         let Some(request) = session.decoder.probe_at(probe.address, probe.seq, now) else {
@@ -1250,7 +1239,7 @@ fn send_probes<'a>(
             stats_now,
         ) {
             session.decoder.probe_sent(subject_id, now);
-            budget.take(now);
+            budget.0.try_spend(stats_now);
         }
     }
 }
