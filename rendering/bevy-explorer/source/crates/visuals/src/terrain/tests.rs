@@ -247,6 +247,73 @@ fn a_late_parcel_takes_its_heights_at_once() {
     assert!(terrain.changes.targets.is_some());
 }
 
+/// A realm whose only scene sets `landscapeTerrain: false` shows no landscape, whether its `about`
+/// lists the scene or the scene's parcels.
+#[test]
+fn a_realm_of_one_opted_out_scene_has_no_landscape() {
+    let parcels = [IVec2::ZERO, IVec2::X];
+    // the scene on each of `parcels`, and whether the realm lists `scene` itself
+    let enabled = |scenes: [&str; 2], listed: bool, metadata: serde_json::Value| {
+        let mut realm = CurrentRealm::default();
+        if listed {
+            realm.config.scenes_urn = Some(vec!["urn:decentraland:entity:scene".to_owned()]);
+        } else {
+            realm.config.local_scene_parcels = Some(vec!["0,0".to_owned(), "1,0".to_owned()]);
+        }
+        let mut pointers = ScenePointers::default();
+        pointers.set_realm(parcels[0], parcels[1]);
+        for (parcel, scene) in parcels.into_iter().zip(scenes) {
+            pointers.insert(
+                parcel,
+                PointerResult::Exists {
+                    hash: scene.to_owned(),
+                    urn: None,
+                },
+            );
+        }
+        let mut definitions = Assets::<EntityDefinition>::default();
+        definitions.add(EntityDefinition {
+            id: "scene".to_owned(),
+            metadata: Some(metadata),
+            ..Default::default()
+        });
+        let mut app = App::new();
+        app.insert_resource(realm)
+            .insert_resource(pointers)
+            .insert_resource(definitions);
+        add_surface_systems(&mut app);
+        app.update();
+        app.world().resource::<TerrainSurface>().enabled
+    };
+    let opted_out = || serde_json::json!({ "landscapeTerrain": false });
+
+    assert!(!enabled(["scene", "scene"], false, opted_out()));
+    assert!(!enabled(["scene", "scene"], true, opted_out()));
+    assert!(enabled(["scene", "scene"], false, serde_json::json!({})));
+    // a second scene on the realm's parcels keeps the landscape
+    assert!(enabled(["scene", "other"], false, opted_out()));
+}
+
+/// The ground is gone while the landscape is off, and back once when it returns.
+#[test]
+fn the_ground_exists_only_while_the_landscape_is_shown() {
+    let mut app = App::new();
+    app.init_resource::<TerrainSurface>()
+        .add_systems(Update, show_ground);
+    let mut grounds = |enabled: bool| {
+        app.world_mut().resource_mut::<TerrainSurface>().enabled = enabled;
+        app.update();
+        app.world_mut()
+            .query_filtered::<(), With<Ground>>()
+            .iter(app.world())
+            .count()
+    };
+    assert_eq!(grounds(true), 1);
+    assert_eq!(grounds(false), 0);
+    assert_eq!(grounds(true), 1);
+    assert_eq!(grounds(true), 1);
+}
+
 /// Ground that rises under the player is floored before collisions resolve. Pushing the player
 /// out of it instead would reach the movement scene as a launch velocity.
 #[test]
