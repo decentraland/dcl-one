@@ -940,6 +940,14 @@
           "kind": "regular"
         },
         {
+          "name": "googleTagEmbed.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "googleTagPlacesFrame.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "googleTagSignInReturn.test.ts",
           "kind": "regular"
         },
@@ -13599,7 +13607,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/engineLaunch.ts",
-      "sha256": "cbe91da627c7526dc97672e1c043677cc0afa78f261ea0d27c488ac908878e6d"
+      "sha256": "f0bbdcfdcbcb360edba09adc0ff20961f22536697011b97c31e61d3ca7b56b5f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/lib/entryParams.ts",
@@ -13667,7 +13675,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/benchmarkSwitches.test.tsx",
-      "sha256": "132250dcc7deaa1137d5b63a6e004ee866e4bcbd7b1115d008e624c716e40ca2"
+      "sha256": "d42a183402039720a01027f97a78b174a48be6d9783a80263082d93e4b44b088"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootExitFullscreen.test.ts",
@@ -14744,7 +14752,7 @@
     },
     {
       "path": "library/explorer-core/shell/googleTag.ts",
-      "sha256": "4140451e05e4bd199030898f4f790ef0d82511a205d747906672ecbc88bf4db0"
+      "sha256": "9244812629d52c27d800ddef81550ea0781bbf4f6c4053e97f869cdce6c9612f"
     },
     {
       "path": "library/explorer-core/shell/guestLogin.ts",
@@ -14833,6 +14841,14 @@
     {
       "path": "library/explorer-core/test/googleTag.test.ts",
       "sha256": "ce251bd79c22cf7ea9344030678460e6c86b61c3c03b81acd5122208dce38bde"
+    },
+    {
+      "path": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "sha256": "e35cfaaa89746ab4cbec414877a70ccc69cb2390a3c9ca60de769b339f39d7bf"
+    },
+    {
+      "path": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
+      "sha256": "47f0ac20d9b4710cd9171e01ffdd7c0e14b6de521db1814d69aa7f7013804073"
     },
     {
       "path": "library/explorer-core/test/googleTagSignInReturn.test.ts",
@@ -25064,6 +25080,36 @@
     },
     {
       "from": "library/explorer-core/test/googleTag.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
       "to": "library/explorer-core/shell/googleTag.ts",
       "kind": "test:runtime"
     },
@@ -89950,6 +89996,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/googleTag.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
       "kind": "type"
     },
     {
