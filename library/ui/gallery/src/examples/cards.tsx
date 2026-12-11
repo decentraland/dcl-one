@@ -36,6 +36,9 @@ import {
   ShopCardSkeleton,
   ShopDiscountBadge,
   WearableCard,
+  Slot,
+  BackpackHat,
+  GeneralLock,
   type ShopCardRarity,
   type WearableCardRarity
 } from '@dcl/one-ui'
@@ -827,6 +830,31 @@ export const cardEntries: GalleryEntry[] = [
           <div className={layout.cards}>
             <ShopCardSkeleton />
             <ShopCardSkeleton />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Slot',
+    group: 'Cards',
+    summary:
+      "A category slot of the Explorer's Backpack: the category's glyph and the equipped item's preview, with unequip and hide buttons beside it.",
+    components: ['Slot'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, filled, selected, hidden, shown anyway, loading and blocked',
+        note: 'Point at a filled slot for its orange ring and its unequip button. The hide toggle shows while another item hides this one.',
+        render: () => (
+          <div className={layout.tiles}>
+            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} />
+            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="epic" onUnequip={() => {}} />
+            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="legendary" selected onUnequip={() => {}} />
+            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="rare" hidden hiddenIcon={<BackpackHat size={20} aria-hidden="true" />} onToggleHidden={() => {}} />
+            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="rare" hidden forced shownIcon={<BackpackHat size={20} aria-hidden="true" />} onToggleHidden={() => {}} />
+            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} loading />
+            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} blocked lockIcon={<GeneralLock size={32} aria-hidden="true" />} />
           </div>
         )
       }

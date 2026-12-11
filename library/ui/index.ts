@@ -139,6 +139,8 @@ export type {
 export { Switch } from './components/Switch/Switch'
 export type { SwitchProps } from './components/Switch/Switch'
 
+export { Slot } from './components/Slot/Slot'
+export type { SlotLabels, SlotProps } from './components/Slot/Slot'
 export { TitleBar } from './components/TitleBar/TitleBar'
 export type {
   TitleBarProps,

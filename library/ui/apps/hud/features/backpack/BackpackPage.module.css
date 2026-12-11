@@ -319,67 +319,6 @@
 .catColumn::after {
   grid-row: 7;
 }
-.slot {
-  position: relative;
-  width: 138px;
-  height: 80px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--text);
-  cursor: pointer;
-}
-.slotSelected,
-.slotHover {
-  position: absolute;
-  pointer-events: none;
-  transform: scale(0);
-  transition: transform var(--dur-pop) var(--ease-spring);
-}
-.slotSelected {
-  inset: 0;
-  border-radius: var(--r-lg);
-  background: var(--accent);
-}
-.slotActive .slotSelected {
-  transform: scale(1);
-}
-.slotIcon {
-  position: absolute;
-  left: 12px;
-  top: 20.5px;
-  display: flex;
-}
-.slotThumb {
-  position: absolute;
-  left: 62px;
-  top: 4px;
-  width: 72px;
-  height: 72px;
-  border-radius: var(--r-slot);
-  background-size: cover;
-  background-position: center;
-  box-shadow: inset 0 0 0 2.6px var(--text);
-}
-.slotEmpty {
-  background: linear-gradient(transparent 50%, var(--slot-edge-20) 50%), var(--slot-empty);
-  box-shadow: inset 0 0 0 2.6px var(--slot-edge);
-}
-.slotImg {
-  position: absolute;
-  inset: 5px;
-  width: 62px;
-  height: 62px;
-  object-fit: contain;
-}
-.slotHover {
-  inset: 0;
-  border-radius: var(--r-slot);
-  box-shadow: inset 0 0 0 2.6px var(--accent);
-}
-.slot:hover .slotHover {
-  transform: scale(1);
-}
 .slotTip {
   z-index: 3;
 }
@@ -395,63 +334,6 @@
 .tooltipNote b {
   font-weight: var(--fw-bold);
 }
-.hideToggle {
-  position: absolute;
-  left: 111px;
-  top: 53px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--r-button);
-  background: var(--hide-overlay);
-}
-.hideToggleInner {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--r-sm);
-  background: var(--surface-light);
-  color: var(--red);
-}
-.hideToggleInner[data-forced='true'] {
-  color: var(--shown);
-}
-.hideToggle:hover .hideToggleInner {
-  background: var(--pearl);
-}
-.slotUnequip {
-  position: absolute;
-  left: 106.5px;
-  top: 10px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--r-xs);
-  background: var(--panel);
-  color: var(--text);
-  opacity: 0;
-  pointer-events: none;
-  transition: background-color var(--dur-tap) linear;
-}
-.slot:hover .slotUnequip {
-  opacity: 1;
-  pointer-events: auto;
-}
-.slotUnequip:hover {
-  background: var(--unequip-hover);
-}
-.slotUnequip:active {
-  background: var(--black);
-}
-
 /* Grid area. */
 .gridArea {
   position: absolute;

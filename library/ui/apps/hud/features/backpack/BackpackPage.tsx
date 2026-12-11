@@ -4,7 +4,7 @@
 // grid, and a right-hand detail panel. Wearables + Emotes tabs. Data via the bridge relay
 // of fetchWearablesPage; equipping goes back through setAvatar.
 
-import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
+import { Button, EmptyState, KeyCap, MaskIcon, Skeleton, Slot, TitleBar, Tooltip, type TitleBarSection } from '@dcl/one-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { track } from '@explorer-core/lib/analytics'
 import { useOptionalSession } from '../session/SessionContext'
@@ -144,8 +144,6 @@ function CategoryTile({
   /** Present when the equipped item here is hidden — renders the show/hide toggle. */
   onToggleHide?: () => void
 }): React.JSX.Element {
-  const [failed, setFailed] = useState(false)
-  const filled = equipped != null
   return (
     <Tooltip
       appearance="hud"
@@ -159,49 +157,24 @@ function CategoryTile({
         </>
       )}
     >
-      <button
-        type="button"
-        className={`${styles.slot} ${active ? styles.slotActive : ''}`.trim()}
-        aria-label={humanize(cat)}
-        aria-pressed={active}
-        onClick={onClick}
-      >
-        <span className={styles.slotSelected} aria-hidden="true" />
-        <span className={styles.slotIcon}><CategoryIcon category={cat} size={39} /></span>
-        <span
-          className={`${styles.slotThumb} ${filled ? '' : styles.slotEmpty}`.trim()}
-          style={filled ? { backgroundImage: `url(${rarityTile(equipped.rarity)})` } : undefined}
-        >
-          {filled && equipped.thumbnail && !failed && (
-            <img className={styles.slotImg} src={equipped.thumbnail} alt="" onError={() => setFailed(true)} />
-          )}
-          <span className={styles.slotHover} aria-hidden="true" />
-        </span>
-        {onToggleHide != null && (
-          <span
-            className={styles.hideToggle}
-            role="button"
-            aria-label={forced ? `Hide ${categoryName(cat)}` : `Show ${categoryName(cat)}`}
-            aria-pressed={forced}
-            onClick={(e) => { e.stopPropagation(); onToggleHide() }}
-          >
-            <span className={styles.hideToggleInner} data-forced={forced}>
-              <MaskIcon src={forced ? visibleIcon : hiddenIcon} size={20} />
-            </span>
-          </span>
-        )}
-        {onUnequip != null && (
-          <span
-            className={styles.slotUnequip}
-            role="button"
-            aria-label={`Unequip ${humanize(cat)}`}
-            data-ui-sound="unequip"
-            onClick={(e) => { e.stopPropagation(); onUnequip() }}
-          >
-            <MaskIcon src={closeIcon} size={10} />
-          </span>
-        )}
-      </button>
+      <Slot
+        label={humanize(cat)}
+        icon={<CategoryIcon category={cat} size={39} />}
+        thumbnail={equipped?.thumbnail ?? (equipped != null ? '' : undefined)}
+        rarity={equipped != null ? asRarity(equipped.rarity) : undefined}
+        tile={equipped != null ? rarityTile(equipped.rarity) : undefined}
+        selected={active}
+        hidden={onToggleHide != null}
+        forced={forced}
+        onSelect={onClick}
+        onUnequip={onUnequip}
+        onToggleHidden={onToggleHide}
+        hiddenIcon={<MaskIcon src={hiddenIcon} size={20} />}
+        shownIcon={<MaskIcon src={visibleIcon} size={20} />}
+        unequipIcon={<MaskIcon src={closeIcon} size={10} />}
+        unequipSound="unequip"
+        labels={{ show: `Show ${categoryName(cat)}`, hide: `Hide ${categoryName(cat)}` }}
+      />
     </Tooltip>
   )
 }
