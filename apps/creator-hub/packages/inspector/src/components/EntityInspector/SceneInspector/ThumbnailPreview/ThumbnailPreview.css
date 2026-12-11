@@ -39,32 +39,19 @@
   top: 0;
   bottom: 0;
   width: var(--thumbnail-safe-area-inset);
-  background-color: var(--modal-overlay-bg-color);
+  background-color: var(--palette-blackTransparent-blurry);
   pointer-events: none;
 }
 
+/* The cut-off sides: Black 40 behind a dashed White 60 edge. */
 .ThumbnailPreview .ThumbnailCrop.left {
   left: 0;
-  border-right: 1px dashed var(--base-06);
+  border-right: 1px dashed var(--palette-whiteTransparent-backdrop);
 }
 
 .ThumbnailPreview .ThumbnailCrop.right {
   right: 0;
-  border-left: 1px dashed var(--base-06);
-}
-
-.ThumbnailPreview .ThumbnailPreviewCaption {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  min-height: 16px;
-}
-
-.ThumbnailPreview .ThumbnailPreviewDimensions {
-  font-size: 11px;
-  color: var(--base-10);
-  font-variant-numeric: tabular-nums;
+  border-left: 1px dashed var(--palette-whiteTransparent-backdrop);
 }
 
 .ThumbnailPreview .Message span {

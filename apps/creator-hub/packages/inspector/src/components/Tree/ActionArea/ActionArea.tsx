@@ -1,6 +1,4 @@
 import React, { useCallback } from 'react';
-import { IoEyeOutline as VisibleIcon, IoEyeOffOutline as InvisibleIcon } from 'react-icons/io5';
-import { MdOutlineLock as LockIcon, MdOutlineLockOpen as UnlockIcon } from 'react-icons/md';
 import type { Entity } from '@dcl/ecs';
 
 import type { WithSdkProps } from '../../../hoc/withSdk';
@@ -8,6 +6,7 @@ import { withSdk } from '../../../hoc/withSdk';
 import { useHasComponent } from '../../../hooks/sdk/useHasComponent';
 import { CAMERA, PLAYER, ROOT } from '../../../lib/sdk/tree';
 import { InfoTooltip } from '../../ui';
+import { HiddenIcon, LockedIcon, UnlockIcon, VisibleIcon } from '../../Icons/Design';
 
 import './ActionArea.css';
 import { Event, analytics } from '../../../lib/logic/analytics';
@@ -79,14 +78,14 @@ const ActionArea: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
         onClick={handleToggleLockComponent}
       >
         {isEntityLocked ? (
-          <LockIcon
+          <LockedIcon
             className="lock-icon"
-            size={16}
+            size={12}
           />
         ) : (
           <UnlockIcon
             className="unlock-icon"
-            size={16}
+            size={12}
           />
         )}
       </div>
@@ -102,14 +101,14 @@ const ActionArea: React.FC<WithSdkProps & Props> = ({ sdk, ...props }) => {
         onClick={handleToggleHideComponent}
       >
         {isEntityHidden ? (
-          <InvisibleIcon
+          <HiddenIcon
             className="invisible-icon"
-            size={16}
+            size={12}
           />
         ) : (
           <VisibleIcon
             className="visible-icon"
-            size={16}
+            size={12}
           />
         )}
       </div>

@@ -1,10 +1,12 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { FiAlertTriangle as WarningIcon } from 'react-icons/fi';
-import { GeneralCopy, GeneralDelete, GeneralPaste, GeneralReset } from '@dcl/one-ui';
+import { GeneralCopy, GeneralPaste, GeneralReset } from '@dcl/one-ui';
 import { cx } from '../../lib/utils/cx';
+import { titleCaseNode } from '../../lib/utils/title-case';
 import { Button } from '../Button';
 import { ArrowDownIcon } from '../ui/Dropdown/ArrowDownIcon';
 import { InfoTooltip } from '../ui/InfoTooltip';
+import { DeleteIcon } from '../Icons/Design';
 import MoreOptionsMenu from '../EntityInspector/MoreOptionsMenu';
 import { useComponentClipboard } from '../../hooks/sdk/useComponentClipboard';
 
@@ -146,11 +148,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
                 className="RemoveButton"
                 onClick={props.onRemoveContainer}
               >
-                <GeneralDelete
-                  size="1em"
-                  aria-hidden
-                />{' '}
-                Delete Component
+                <DeleteIcon size="1em" /> Delete Component
               </Button>
             ) : null}
           </MoreOptionsMenu>
@@ -186,7 +184,7 @@ const Container: React.FC<React.PropsWithChildren<Props>> = props => {
           }}
         >
           {Icon}
-          <span>{props.label}</span>
+          <span>{titleCaseNode(props.label)}</span>
           {renderIndicator()}
           {shouldRenderRightContent && renderRightContent()}
         </div>

@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { cx } from '../../../lib/utils/cx';
+import { toTitleCase } from '../../../lib/utils/title-case';
 import { CheckboxField } from '../CheckboxField';
 import { ArrowDownIcon } from '../Dropdown/ArrowDownIcon';
 
@@ -55,7 +56,7 @@ export const Accordion: React.FC<AccordionProps> = ({
               onClick={e => e.stopPropagation()}
             />
           )}
-          <span className="label">{label}</span>
+          <span className="label">{toTitleCase(label)}</span>
         </div>
         <div className="right-content">{rightContent}</div>
       </div>

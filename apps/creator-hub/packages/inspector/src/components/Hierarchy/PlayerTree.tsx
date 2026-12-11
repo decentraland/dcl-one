@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 
 import { useContextMenu, Item } from 'react-contexify';
 import { IoIosArrowDown, IoIosArrowForward } from 'react-icons/io';
-import { IoEyeOutline as VisibleIcon, IoEyeOffOutline as InvisibleIcon } from 'react-icons/io5';
 import { AiFillDelete as DeleteIcon } from 'react-icons/ai';
 import {
   MdOutlineDriveFileRenameOutline as RenameIcon,
@@ -30,6 +29,7 @@ import { ContextMenu as Menu } from '../ContexMenu';
 import { useContextMenu as useContextMenuAction } from '../../hooks/sdk/useContextMenu';
 import { Edit } from '../Tree/Edit';
 import { InfoTooltip } from '../ui';
+import { HiddenIcon, VisibleIcon } from '../Icons/Design';
 
 import './PlayerTree.css';
 
@@ -427,12 +427,12 @@ function VisibilityIcon({
   isHidden: boolean;
   onClick: (e: React.MouseEvent) => void;
 }) {
-  const Icon = isHidden ? InvisibleIcon : VisibleIcon;
+  const Icon = isHidden ? HiddenIcon : VisibleIcon;
   const className = isHidden ? 'invisible-icon' : 'visible-icon';
   return (
     <Icon
       className={className}
-      size={16}
+      size={12}
       onClick={onClick}
     />
   );

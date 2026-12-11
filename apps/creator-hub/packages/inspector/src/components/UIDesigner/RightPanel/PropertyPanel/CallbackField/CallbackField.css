@@ -16,18 +16,17 @@
   min-width: 0;
 }
 
+/* The design's event chip: a 22px White 10 pill with the handler's name in Snow and a round close
+   button, or the "Bind an event handler" prompt in Cloudy Sky when nothing is bound. */
 .ui-designer-callback-row {
   display: flex;
   align-items: center;
+  gap: 2px;
   width: 100%;
-  min-height: 30px;
-  padding-right: var(--uid-space-1);
-  border-radius: 999px;
-  background: var(--ui-designer-control-empty-bg);
-}
-
-.ui-designer-callback-row.bound {
-  background: var(--ui-designer-control-bg);
+  height: 22px;
+  padding-right: var(--s-1);
+  border-radius: var(--r-pill);
+  background: var(--white-10);
 }
 
 .ui-designer-callback-trigger {
@@ -35,17 +34,49 @@
   flex: 1 1 auto;
   min-width: 0;
   align-items: center;
-  height: 30px;
-  padding: 0 var(--uid-space-3);
+  height: 22px;
+  padding: 0 0 0 var(--s-2);
   background: transparent;
   border: none;
-  border-radius: 999px;
-  color: var(--ui-designer-text-value);
+  border-radius: var(--r-pill);
+  color: var(--palette-neutral-softWhite);
+  font-size: 12px;
+  line-height: 1.5;
   cursor: pointer;
 }
 
 .ui-designer-callback-trigger.empty {
-  color: var(--ui-designer-text-muted);
+  color: var(--palette-neutral-gray2);
+}
+
+.ui-designer-callback-clear {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-pill);
+  background: var(--white-10);
+  color: var(--palette-neutral-gray3);
+  cursor: pointer;
+}
+
+.ui-designer-callback-clear > svg {
+  width: 8.75px;
+  height: 8.75px;
+}
+
+.ui-designer-callback-clear:hover {
+  background: var(--palette-whiteTransparent-soft);
+  color: var(--palette-neutral-softWhite);
+}
+
+.ui-designer-callback-clear:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .ui-designer-callback-trigger:focus-visible {

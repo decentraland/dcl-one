@@ -44,7 +44,8 @@ import {
   validateThumbnailPath,
 } from './utils';
 import { SceneInfoInput } from './SceneInfoInput';
-import { ThumbnailPreview } from './ThumbnailPreview';
+import { ThumbnailInfo, ThumbnailPreview } from './ThumbnailPreview';
+import type { ThumbnailDimensions } from './utils';
 
 import './SceneInspector.css';
 
@@ -126,6 +127,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     Scene,
   );
   const [rejectedThumbnail, setRejectedThumbnail] = useState<string | null>(null);
+  const [thumbnailDimensions, setThumbnailDimensions] = useState<ThumbnailDimensions | null>(null);
 
   const handleSkyboxAutoChange = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -276,14 +278,21 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             <FileUploadField
               {...thumbnailProps}
               onChange={undefined}
-              label="Thumbnail"
+              label={
+                <>
+                  Thumbnail <ThumbnailInfo dimensions={thumbnailDimensions} />
+                </>
+              }
               accept={ACCEPTED_FILE_TYPES['image']}
               options={imageOptions}
               onDrop={handleThumbnailChange}
               isValidFile={isImage}
               validateFile={validateThumbnailFile}
             />
-            <ThumbnailPreview path={(thumbnailProps.value as unknown as string) ?? ''} />
+            <ThumbnailPreview
+              path={(thumbnailProps.value as unknown as string) ?? ''}
+              onDimensionsChange={setThumbnailDimensions}
+            />
           </div>
           <Modal
             isOpen={rejectedThumbnail !== null}

@@ -1,6 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { MdOutlineDriveFileRenameOutline as RenameIcon } from 'react-icons/md';
-import { VscTrash as TrashIcon } from 'react-icons/vsc';
 
 import { type Entity } from '@dcl/ecs';
 import { EditorHexagon, GeneralAdd } from '@dcl/one-ui';
@@ -17,6 +15,7 @@ import { selectCustomAssets } from '../../../redux/app';
 
 import { Edit as EditInput } from '../../Tree/Edit';
 import CustomAssetIcon from '../../Icons/CustomAsset';
+import { DeleteIcon, EditIcon } from '../../Icons/Design';
 import { Dropdown } from '../../ui';
 
 import MoreOptionsMenu from '../MoreOptionsMenu';
@@ -434,12 +433,12 @@ export default React.memo(
                 options={[
                   {
                     label: 'Rename Entity',
-                    leftIcon: <RenameIcon />,
+                    leftIcon: <EditIcon size="1em" />,
                     onClick: () => enterEditMode(),
                   },
                   {
                     label: 'Delete Entity',
-                    leftIcon: <TrashIcon />,
+                    leftIcon: <DeleteIcon size="1em" />,
                     onClick: () => void handleRemoveEntity(),
                   },
                 ]}
