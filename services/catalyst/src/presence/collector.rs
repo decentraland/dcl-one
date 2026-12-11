@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
 use tokio_util::sync::CancellationToken;
 
-use super::model::{self, HotScene, Island, Peer};
+use super::model::{HotScene, Island, Peer};
 use super::sources::Sources;
 use super::{PresenceState, RETENTION_SWEEP_LIMIT};
 use crate::jobs::{Fence, JobContext};
@@ -66,6 +66,8 @@ pub async fn fetch(sources: &dyn Sources, taken_at: NaiveDateTime) -> Result<Opt
     let Some(observation) = sources.observe().await? else {
         return Ok(None);
     };
+    // `world_membership.count` and `live_users` are one number: the members the view
+    // places in the World.
     let world_users: usize = observation.worlds.iter().map(|(_, a)| a.len()).sum();
     Ok(Some(SnapshotData {
         taken_at,
@@ -75,7 +77,7 @@ pub async fn fetch(sources: &dyn Sources, taken_at: NaiveDateTime) -> Result<Opt
         hot_scenes: observation.hot_scenes,
         occupancy: observation.occupancy,
         world_rows: observation.worlds,
-        worlds_live_total: Some(model::clamp_i32(i64::try_from(world_users)?)),
+        worlds_live_total: Some(count(world_users)),
     }))
 }
 

@@ -3,7 +3,8 @@
 //! Peers, scene occupancy and world membership all come from one retained
 //! [`Population`] state, so a pass never mixes two moments of the view even
 //! while the content lookup for the hot scenes awaits. Islands come from the
-//! snapshot the same statistics reader holds, taken at the same moment.
+//! snapshot the same statistics reader holds, read right after the view and
+//! so at most one revision apart from it.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -92,6 +93,16 @@ pub async fn observe(
     let mut hot_scenes = Vec::with_capacity(projected.len());
     let mut occupancy = Vec::with_capacity(projected.len());
     for scene in projected {
+        let parcels: Vec<(i32, i32)> = scene
+            .parcels
+            .iter()
+            .filter_map(|parcel| Some((integer(*parcel.first()?)?, integer(*parcel.get(1)?)?)))
+            .collect();
+        // The scene's users are the wallets on its distinct parcels: a parcel a
+        // malformed scene lists twice holds its users once. (The projection's own
+        // total, which the `/hot-scenes` route serves, counts a repeated parcel twice.)
+        let wallets = population.wallets_in(&Realm::Genesis, &parcels);
+        let users_in_scene = wallets.len();
         let hot_scene = HotScene {
             scene_id: scene
                 .id
@@ -104,7 +115,7 @@ pub async fn observe(
                 .map(str::to_owned),
             base_x: scene.base_coords.first().copied().and_then(integer),
             base_y: scene.base_coords.get(1).copied().and_then(integer),
-            users_count: Some(i32::try_from(scene.users_total_count)?),
+            users_count: Some(i32::try_from(users_in_scene)?),
             parcel_count: i32::try_from(scene.parcels.len())?,
             creator: scene
                 .creator
@@ -116,16 +127,7 @@ pub async fn observe(
                 .map(str::to_owned),
         };
         if let Some(pointer) = super::model::hot_scene_pointer(&hot_scene) {
-            let parcels: Vec<(i32, i32)> = scene
-                .parcels
-                .iter()
-                .filter_map(|parcel| Some((integer(*parcel.first()?)?, integer(*parcel.get(1)?)?)))
-                .collect();
-            occupancy.push((
-                pointer,
-                hot_scene.name.clone(),
-                population.wallets_in(&Realm::Genesis, &parcels),
-            ));
+            occupancy.push((pointer, hot_scene.name.clone(), wallets));
         }
         hot_scenes.push(hot_scene);
     }

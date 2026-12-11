@@ -2678,6 +2678,14 @@ neither; the presence collector owns them.
   100 occupied scenes of five wallets; a shorter interval scales all three.
   The cost figures below were measured at the former 300 s interval, a
   fifth of these volumes.
+- Series continuity: the presence archive's inputs changed meaning at the
+  deploy that moved it onto the population view. `peers_count`,
+  `daily_stats.peak_peers` and `avg_peers` used to count every archipelago
+  peer and now count the Genesis members Pulse reports; occupancy and
+  `peak_scene_users` used to come from LiveKit rooms and now come from the
+  same view; the snapshot interval fell from 300 s to 60 s. Compare a series
+  across that date with care. The `scene_occupancy.realm` label is the node's
+  `REALM_NAME` (default `main`); `PRESENCE_GENESIS_REALM` is no longer read.
 - Update rule: the leased `place-visits` job runs hourly, in one transaction
   that sets its own `statement_timeout` (300 s, instead of the serve pool's
   60 s) and `work_mem` (64 MB). One statement finds the window's first and

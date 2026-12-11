@@ -1471,7 +1471,7 @@ mod module_sources {
         let docs = source.fetch(std::slice::from_ref(&pointer)).await.unwrap();
         let http = stats::content::hot_scenes(&docs, &[(pointer, 1)], "").unwrap();
         assert!(http.contains(r#""name":{"z":1,"a":2}"#));
-        assert!(http.contains(r#""usersTotalCount":1"#));
+        assert!(http.contains(r#""usersTotalCount":2"#));
         assert!(http.contains(&format!(r#""id":"{id}""#)));
     }
 
@@ -1482,6 +1482,66 @@ mod module_sources {
         let reader = stats::Reader::default();
         assert!(
             super::super::sources::observe(&reader, &NoContent, "")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// A clock the test moves by hand.
+    struct ManualClock {
+        base: std::time::Instant,
+        offset: parking_lot::Mutex<std::time::Duration>,
+    }
+    impl crate::comms::population::Clock for ManualClock {
+        fn now(&self) -> std::time::Instant {
+            self.base + *self.offset.lock()
+        }
+    }
+
+    /// The view's age decides: a pass over a `Stale` view still reads the last
+    /// state, and one over a view silent past the stale window reads nothing.
+    #[tokio::test]
+    async fn a_stale_view_is_recorded_and_an_aged_out_one_is_not() {
+        use crate::comms::population::{State, View};
+        struct Empty;
+        #[async_trait]
+        impl stats::content::Source for Empty {
+            async fn fetch(
+                &self,
+                _: &[String],
+            ) -> Result<Vec<crate::content::OrderedJson>, stats::content::Error> {
+                Ok(Vec::new())
+            }
+        }
+        let clock = Arc::new(ManualClock {
+            base: std::time::Instant::now(),
+            offset: parking_lot::Mutex::new(std::time::Duration::ZERO),
+        });
+        let reader = Arc::new(stats::Reader::with_population(Arc::new(View::with_clock(
+            "main",
+            clock.clone(),
+        ))));
+        let bus = InProcessBus::new();
+        let _sub = reader.subscribe(&bus);
+        let snapshot = Snapshot {
+            members: vec![genesis_member(1, (4, 4))],
+            taken_at_ms: 1,
+            ..Default::default()
+        };
+        publish_snapshot(&bus, &snapshot, 1);
+        let advance = |secs| *clock.offset.lock() = std::time::Duration::from_secs(secs);
+        advance(20);
+        assert_eq!(reader.population().read().state(), State::Stale);
+        let stale = super::super::sources::observe(&reader, &Empty, "")
+            .await
+            .unwrap()
+            .expect("a stale view is still the last known state");
+        assert_eq!(stale.peers.len(), 1);
+        advance(31);
+        assert_eq!(reader.population().read().state(), State::Unavailable);
+        assert!(
+            super::super::sources::observe(&reader, &Empty, "")
                 .await
                 .unwrap()
                 .is_none()
@@ -2123,7 +2183,7 @@ async fn the_envelope_has_the_data_plane_shape() {
 }
 
 #[test]
-fn settings_keep_the_old_defaults_for_unset_or_zero_knobs() {
+fn settings_use_the_defaults_for_unset_or_zero_knobs() {
     let s = Settings::new(false).with_knobs(0, Some(0));
     assert_eq!(s.snapshot_interval, std::time::Duration::from_secs(60));
     assert_eq!(s.retention_days, None);

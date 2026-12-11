@@ -195,12 +195,9 @@ pub fn project_hot_scenes<'a>(
             id: scene.get("id"),
             name: metadata.get("display").and_then(|v| v.get("title")),
             base_coords: coords(base)?,
-            // A parcel listed twice still holds its users once.
             users_total_count: raw_parcels
                 .iter()
                 .filter_map(OrderedJson::as_str)
-                .collect::<std::collections::HashSet<_>>()
-                .into_iter()
                 .map(|p| counts.get(p).copied().unwrap_or(0))
                 .sum(),
             parcels: parsed,
