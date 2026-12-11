@@ -608,7 +608,10 @@ fn dispatch_attempt(
         ctx.cancel.clone(),
         ctx.clone(),
     );
-    let handle = tasks.spawn(task);
+    let index = acquisition.index.as_ref();
+    let handle = tasks.spawn(
+        dcl_http::jsonrpc::usage::Context::index(index.indexer(), index.chain_id()).scope(task),
+    );
     running.insert(handle.id(), Running::one(i));
     slot.phase = Phase::Running;
 }
@@ -656,7 +659,9 @@ fn dispatch_group(
     // even when the task panics.
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = sent.clone();
-    let handle = tasks.spawn(async move {
+    let context =
+        dcl_http::jsonrpc::usage::Context::index("shared_walk", walkers[0].index.chain_id());
+    let handle = tasks.spawn(context.scope(async move {
         let walk = chain_group::walk_together(
             &sup.pool,
             &sup.http,
@@ -675,7 +680,7 @@ fn dispatch_group(
             _ = any_cancelled(lost) => Done::GroupInterrupted,
             ends = walk => Done::Grouped(ends),
         }
-    });
+    }));
     for &j in &members {
         slots[j].phase = Phase::Running;
         slots[j].line = line.clone();
@@ -715,7 +720,8 @@ fn dispatch_close(
         ctx.cancel.clone(),
         slot.checkpoint.clone(),
     );
-    let handle = tasks.spawn(async move {
+    let context = dcl_http::jsonrpc::usage::Context::index(index.indexer(), index.chain_id());
+    let handle = tasks.spawn(context.scope(async move {
         let close = async {
             let projection = &sup.projections[i];
             let source = Shadowed::new(
@@ -767,7 +773,7 @@ fn dispatch_close(
             _ => false,
         };
         Done::Attempted(attempt, checkpoint, alone)
-    });
+    }));
     running.insert(handle.id(), Running::one(i));
     slot.phase = Phase::Running;
     slot.line = "closing after a shared walk".into();

@@ -235,13 +235,16 @@ impl LogSource for RpcSource<'_> {
 
     async fn block_times(&self, logs: &[RpcLog]) -> Result<Read<HashMap<i64, i64>>, RpcError> {
         let sent = AtomicUsize::new(0);
-        block_times(&self.rpc.also_counting(&sent), logs)
-            .await
-            .map(|(value, requests)| Read { value, requests })
-            .map_err(|source| RpcError::Counted {
-                requests: sent.load(Ordering::SeqCst),
-                source: Box::new(source),
-            })
+        dcl_http::jsonrpc::usage::purpose(
+            "event_timestamp",
+            block_times(&self.rpc.also_counting(&sent), logs),
+        )
+        .await
+        .map(|(value, requests)| Read { value, requests })
+        .map_err(|source| RpcError::Counted {
+            requests: sent.load(Ordering::SeqCst),
+            source: Box::new(source),
+        })
     }
 }
 

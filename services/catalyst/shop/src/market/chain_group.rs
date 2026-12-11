@@ -541,6 +541,10 @@ pub async fn walk_together(
     };
     let stop = settings.stop_block(net);
     let target = chain_walk::target_block(safe, stop);
+    for w in &walking {
+        let index = &w.member.index;
+        dcl_http::jsonrpc::usage::backlog(index.indexer(), index.chain_id(), target, at.block);
+    }
     // Each member's first walk under its generation marks its cursor's age, as
     // a walk alone does once its head reads answered: the touches run side by
     // side, each under the member deadline, so a row lock on one member holds
@@ -660,7 +664,11 @@ pub async fn walk_together(
         let read = async {
             let before = match finalized.as_ref().filter(|f| f.number == to) {
                 Some(f) => f.clone(),
-                None => source.header(to).await?.value,
+                None => {
+                    dcl_http::jsonrpc::usage::purpose("consistency_check", source.header(to))
+                        .await?
+                        .value
+                }
             };
             let window = source
                 .window(next, to, &groups, &mut chunk)
@@ -676,8 +684,15 @@ pub async fn walk_together(
             } else {
                 Some(source.header(window.reached).await?.value)
             };
-            let predecessor = source.header(casts::to_u64(extends.0)?).await?.value;
-            let after = source.header(to).await?.value;
+            let predecessor = dcl_http::jsonrpc::usage::purpose(
+                "consistency_check",
+                source.header(casts::to_u64(extends.0)?),
+            )
+            .await?
+            .value;
+            let after = dcl_http::jsonrpc::usage::purpose("consistency_check", source.header(to))
+                .await?
+                .value;
             anyhow::ensure!(before == after, "chain changed while fetching window");
             let header = reached.unwrap_or(after);
             let reached_at = casts::to_i64(window.reached)?;

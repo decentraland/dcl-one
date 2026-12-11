@@ -126,6 +126,18 @@ impl PublicationChain<'_> {
         publisher: &Publisher,
         hash: &str,
     ) -> Result<PublicationState, ApiError> {
+        let network = dcl_http::jsonrpc::usage::network(store.network.chain_id);
+        dcl_http::jsonrpc::usage::Context::new("builder", network, "publication_verification")
+            .scope(self.verify_publication(store, publisher, hash))
+            .await
+    }
+
+    async fn verify_publication(
+        &self,
+        store: &ItemsComponent,
+        publisher: &Publisher,
+        hash: &str,
+    ) -> Result<PublicationState, ApiError> {
         let owner = publisher.signer();
         let hash = format!("{:#x}", parse::<B256>(hash)?);
         let state = store.publication_state(publisher).await?.ok_or_else(|| {

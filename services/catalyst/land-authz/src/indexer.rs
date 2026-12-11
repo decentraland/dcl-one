@@ -2441,7 +2441,18 @@ async fn publication_pass(
 /// Refresh a publication within its live deadline, then repair history.
 /// A first replay without a publication keeps the full bootstrap fold budget.
 pub async fn run_pass(state: &LandAuthzState, ctx: &JobContext) -> anyhow::Result<PassOutcome> {
-    run_pass_with_budget(state, ctx, crate::LIVE_PASS_TIME_LIMIT).await
+    let network = match state.settings.network.as_str() {
+        crate::chain_index::registries::NETWORK_MAINNET => "mainnet",
+        crate::chain_index::registries::NETWORK_SEPOLIA => "sepolia",
+        _ => "other",
+    };
+    dcl_http::jsonrpc::usage::Context::new("land_authz", network, "index_walk")
+        .scope(run_pass_with_budget(
+            state,
+            ctx,
+            crate::LIVE_PASS_TIME_LIMIT,
+        ))
+        .await
 }
 
 pub(crate) async fn run_pass_with_budget(

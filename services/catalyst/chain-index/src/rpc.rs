@@ -323,7 +323,8 @@ impl<'a> Rpc<'a> {
             }
             for n in chunk {
                 if !out.contains_key(n) {
-                    let header = self.block_header(*n).await?;
+                    let header =
+                        dcl_http::jsonrpc::usage::repeat(true, self.block_header(*n)).await?;
                     requests += 1;
                     out.insert(*n, header);
                 }
@@ -369,7 +370,9 @@ impl<'a> Rpc<'a> {
                 "address": address,
                 "topics": topics,
             }]);
-            let v = self.call("eth_getLogs", params).await?;
+            let v =
+                dcl_http::jsonrpc::usage::repeat(requests > 1, self.call("eth_getLogs", params))
+                    .await?;
             if let Some(result) = v.get("result").filter(|r| !r.is_null()) {
                 let logs: Vec<RpcLog> = serde_json::from_value(result.clone())
                     .map_err(|e| RpcError::Rpc(format!("cannot read logs: {e}")))?;
