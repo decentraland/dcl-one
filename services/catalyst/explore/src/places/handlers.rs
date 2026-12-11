@@ -128,10 +128,9 @@ fn capped(key: &str, values: Vec<String>) -> Result<Vec<String>, ApiError> {
 /// `getPlaceMostActiveList.ts:83-99`: the rows by headcount, busiest first
 /// (`order=asc`: emptiest first), the stored order on ties, then the requested
 /// page; `total` is the size of the set. An offset past the places with
-/// players answers nothing, total 0 (`:51-56`): `hot` is the hot-scenes
-/// length, the positions with players in the presence snapshot whatever the
-/// filters kept; without a snapshot the rows of the set with a mirrored
-/// headcount.
+/// players answers nothing, total 0 (`:51-56`): `hot` is the number of places
+/// with players in the population, whatever the filters kept (`None`: the rows
+/// of the set that show players).
 fn busiest_first(
     mut rows: Vec<PlaceRow>,
     (offset, limit): (usize, usize),
@@ -210,10 +209,7 @@ pub async fn get_place(
         .await?
     {
         Some(mut p) => {
-            live::fill_user_counts(
-                std::slice::from_mut(&mut p),
-                &*state.live.live_user_counts().await,
-            );
+            live::fill_user_counts(std::slice::from_mut(&mut p), &state.live.headcount());
             p.apply_realms_detail(realms_detail_for(&state, &pairs, false));
             Ok(Json(ApiData::ok(p)))
         }
@@ -259,23 +255,22 @@ pub async fn get_place_list(
         filters.owner = Some(owner.to_lowercase());
         filters.operated_positions = state.places.operated_positions(owner).await?;
     }
-    let counts = state.live.live_user_counts().await;
+    let counts = state.live.headcount();
     let most_active = matches!(filters.order_by, PlaceOrderBy::MostActive);
     let page = (casts::page(filters.offset), casts::page(filters.limit));
     let mut hot = None;
     if most_active {
-        filters.active = if counts.snapshot {
-            let positions: Vec<String> = counts
-                .places
-                .iter()
-                .filter(|(_, n)| *n > 0)
-                .map(|(position, _)| position.clone())
-                .collect();
-            hot = Some(positions.len());
-            ActiveRows::Live(positions)
-        } else {
-            ActiveRows::Mirrored
-        };
+        // The places with players lead the 100-row cut, then the rest follow
+        // in like-score order; `hot` is how many places have players.
+        let ids: Vec<String> = state
+            .live
+            .counts_by_id(&counts)
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        hot = Some(ids.len());
+        filters.active = ActiveRows::Live(ids);
         filters.order_by = PlaceOrderBy::LikeScore;
         filters.offset = 0;
         filters.limit = 100;
@@ -388,9 +383,10 @@ pub async fn post_place_list_by_id(
     state
         .places
         .scope_to_viewer(&mut filters, user.as_deref(), false);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
     let (mut data, _) = state.places.list_page(&filters).await?;
     let total = state.places.count_by_ids(&ids).await?;
-    live::fill_user_counts(&mut data, &*state.live.live_user_counts().await);
+    live::fill_user_counts(&mut data, &counts);
     Ok(Json(ApiDataTotal::ok(data, total)))
 }
 
@@ -627,8 +623,7 @@ pub async fn get_map_places(
         // an array, not the keyed object (capture `places.get_map.only_favorites_anonymous`).
         return Ok(Json(ApiDataTotal::<MapEntry>::ok(vec![], 0)).into_response());
     }
-    let counts = state.live.live_user_counts().await;
-    live::apply_count_order(&mut filters, &counts);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
     let (mut data, total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
     let realms = realms_detail_for(&state, &pairs, true);
@@ -664,8 +659,7 @@ pub async fn get_all_places_list(
     {
         return Ok(Json(ApiDataTotal::ok(vec![], 0)));
     }
-    let counts = state.live.live_user_counts().await;
-    live::apply_count_order(&mut filters, &counts);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
     let (mut data, total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
     let realms = realms_detail_for(&state, &pairs, true);
@@ -721,10 +715,7 @@ pub async fn get_world(
         .filter(|w| w.id == world_id && w.is_world_catalogue_row())
     {
         Some(mut w) => {
-            live::fill_user_counts(
-                std::slice::from_mut(&mut w),
-                &*state.live.live_user_counts().await,
-            );
+            live::fill_user_counts(std::slice::from_mut(&mut w), &state.live.headcount());
             Ok(Json(ApiData::ok(WorldRow::from(w))))
         }
         None => Err(ApiError::not_found(format!(
@@ -791,8 +782,7 @@ pub async fn get_world_list(
     {
         return Ok(Json(ApiDataTotal::ok(vec![], 0)));
     }
-    let counts = state.live.live_user_counts().await;
-    live::apply_count_order(&mut filters, &counts);
+    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
     let (mut data, total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
     state.places.fill_world_place_fields(&mut data).await?;
@@ -1074,6 +1064,428 @@ mod tests {
             let body = response(state.clone(), &uri).await;
             assert_eq!(body["total"], 1, "{uri}: {body}");
             assert_eq!(body["data"][0]["id"], excluded, "{uri}");
+        }
+    }
+
+    /// A mirror whose places and worlds are counted from a fake population:
+    /// every route answers the players standing there and never the figure the
+    /// old places service reported, every `most_active` list orders on the
+    /// number it shows, a place of two parcels adds both, and with the
+    /// population unavailable or not attached every count is 0, every
+    /// `connected_addresses` is `null` and the lists fall to their tie order.
+    #[tokio::test]
+    async fn most_active_orders_every_list_on_the_headcount_it_shows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let owner = "0x00000000000000000000000000000000000000a1";
+        let document = |extra: Value| {
+            let mut raw = json!({"owner": owner, "image": "https://example.com/card.png"});
+            raw.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            raw
+        };
+        // (title, position, mirrored headcount, the players standing there, day deployed);
+        // no position is a road, which the destinations leave out. The tie
+        // order (newest first) is the mirrored order reversed.
+        let places = [
+            ("Amber", "12,12", Some(5), Some(9), 3),
+            ("Birch", "20,20", Some(7), None, 2),
+            ("Cedar", "30,30", None, Some(6), 5),
+            ("Dune", "40,40", Some(8), Some(3), 1),
+            ("Ember", "52,52", Some(1), None, 4),
+        ];
+        let deployed = |day: i32| format!("2026-01-0{day}T00:00:00");
+        let mut place_ids = Vec::new();
+        for (title, position, mirrored, _, day) in places {
+            let id = uuid::Uuid::new_v4().to_string();
+            // A place derived here carries no mirrored figure.
+            let (origin, raw) = match mirrored {
+                Some(n) => (
+                    "upstream",
+                    document(json!({"positions": [position], "user_count": n})),
+                ),
+                None => (
+                    "local",
+                    document(json!({"positions": [position], "source": "content"})),
+                ),
+            };
+            // Categorized, as `/api/map` asks.
+            sqlx::query("INSERT INTO explore.place (id, base_position, title, origin, raw, deployed_at, categories) VALUES ($1, $2, $3, $4, $5, $6::timestamp, '{art}')")
+                .bind(&id).bind(position).bind(title).bind(origin).bind(raw).bind(deployed(day))
+                .execute(&pool).await.unwrap();
+            place_ids.push(id);
+        }
+        // (title, name, mirrored headcount, the players in its realm, day deployed);
+        // the world without a mirrored figure is one this node hosts.
+        let worlds = [
+            ("Fjord", "fjord.dcl.eth", Some(4), None, 7),
+            ("Grove", "grove.dcl.eth", Some(2), Some(11), 8),
+            ("Haven", "haven.dcl.eth", None, Some(5), 9),
+            ("Isle", "isle.dcl.eth", Some(10), Some(1), 6),
+        ];
+        for (title, name, mirrored, _, day) in worlds {
+            match mirrored {
+                Some(n) => sqlx::query("INSERT INTO explore.place (id, base_position, title, raw, deployed_at) VALUES ($1, '0,0', $2, $3, $4::timestamp)")
+                    .bind(name).bind(title)
+                    .bind(document(json!({"world": true, "world_name": name, "user_count": n}))),
+                None => sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw, deployed_at) VALUES ($1, $1, true, '0,0', $2, $3, $4::timestamp)")
+                    .bind(name).bind(title).bind(document(json!({}))),
+            }
+            .bind(deployed(day)).execute(&pool).await.unwrap();
+        }
+        // Cedar spans two parcels; its players stand on both.
+        sqlx::query("UPDATE explore.place SET raw = jsonb_set(raw, '{positions}', '[\"30,30\", \"30,31\"]') WHERE title = 'Cedar'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (amber, birch, dune) = (&place_ids[0], &place_ids[1], &place_ids[3]);
+        // An event at Dune and one at Birch, for the destination each embeds.
+        let mut event_ids = Vec::new();
+        for place in [dune, birch] {
+            let id = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO explore.event (id, name, approved, raw) VALUES ($1, 'e', true, $2)",
+            )
+            .bind(&id)
+            .bind(json!({"id": id, "name": "e", "approved": true, "place_id": place}))
+            .execute(&pool)
+            .await
+            .unwrap();
+            event_ids.push(id);
+        }
+        sqlx::raw_sql(
+            "INSERT INTO explore.mirror_state (mirror, source_url, last_complete_pass_at) VALUES
+                 ('places', 'https://places.example', timezone('UTC', now())),
+                 ('worlds', 'https://places.example', timezone('UTC', now()));",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Who stands where: each wallet is its own member. Cedar's six are
+        // split over its two parcels; a world's players are in its realm, the
+        // first of them on parcel (0,0) and the rest on none.
+        let crowd = {
+            let mut crowd = crate::places::live::Crowd::default();
+            for (title, position, _, seen, _) in places {
+                let Some(n) = seen else { continue };
+                let (x, y) = position.split_once(',').unwrap();
+                let (x, y): (i32, i32) = (x.parse().unwrap(), y.parse().unwrap());
+                for i in 0..n {
+                    let parcel = if title == "Cedar" && i >= 4 {
+                        (x, y + 1)
+                    } else {
+                        (x, y)
+                    };
+                    crowd.place(None, Some(parcel), &format!("0x{title}{i}"));
+                }
+            }
+            for (title, name, _, seen, _) in worlds {
+                let Some(n) = seen else { continue };
+                for i in 0..n {
+                    let parcel = (i == 0).then_some((0, 0));
+                    crowd.place(Some(name), parcel, &format!("0x{title}{i}"));
+                }
+            }
+            // Genesis and a World's parcel (12,12) are different places.
+            crowd.place(Some("grove.dcl.eth"), Some((12, 12)), "0xelsewhere");
+            std::sync::Arc::new(crowd)
+        };
+
+        // One state per phase: the population it reads, or none attached.
+        let state = |population: Option<crate::places::live::Headcount>| {
+            let settings = crate::Settings {
+                places_upstream: Some(crate::MirrorSource::unchecked("https://places.example")),
+                worlds_upstream: Some(crate::MirrorSource::unchecked("https://places.example")),
+                ..crate::Settings::for_tests()
+            };
+            let state = Arc::new(crate::ExploreState::new(pool.clone(), settings, None));
+            if let Some(headcount) = population {
+                state
+                    .live
+                    .set_population(Arc::new(crate::places::live::tests::Fixed(headcount)));
+            }
+            state
+        };
+        let shown = |body: &Value| -> Vec<(String, i64)> {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["title"].as_str().unwrap().to_string(),
+                        row["user_count"].as_i64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let named = |rows: &[(&str, i64)]| -> Vec<(String, i64)> {
+            rows.iter().map(|(t, n)| (t.to_string(), *n)).collect()
+        };
+        let posted = |state: SharedState, uri: &'static str, body: Value| async move {
+            let response = crate::router(state)
+                .oneshot(
+                    Request::post(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            // The old service answers 201 to every POST.
+            assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+            serde_json::from_slice::<Value>(
+                &to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+            )
+            .unwrap()
+        };
+        // Every route that answers one row, a map entry or an embedded
+        // destination, with the headcount each of Dune, Birch, Isle and
+        // Fjord must show.
+        let singles = |state: SharedState, [dune_n, birch_n, isle_n, fjord_n]: [i64; 4]| {
+            let (dune, birch) = (dune.clone(), birch.clone());
+            let events = event_ids.clone();
+            async move {
+                for (id, n) in [(&dune, dune_n), (&birch, birch_n)] {
+                    let body = response(
+                        state.clone(),
+                        &format!("/api/places/{id}?with_realms_detail=true"),
+                    )
+                    .await;
+                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                    let realms = if n > 0 {
+                        json!([{"serverName": "main", "usersCount": n}])
+                    } else {
+                        json!([])
+                    };
+                    assert_eq!(body["data"]["realms_detail"], realms, "{body}");
+                    let body = response(state.clone(), &format!("/v1/destinations/{id}")).await;
+                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                }
+                for (name, n) in [("isle.dcl.eth", isle_n), ("fjord.dcl.eth", fjord_n)] {
+                    let body = response(state.clone(), &format!("/api/worlds/{name}")).await;
+                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                    let body = response(state.clone(), &format!("/v1/destinations/{name}")).await;
+                    assert_eq!(body["data"]["user_count"], n, "{body}");
+                }
+                let body =
+                    response(state.clone(), "/api/map?positions=40,40&positions=20,20").await;
+                assert_eq!(body["data"]["40,40"]["user_count"], dune_n, "{body}");
+                assert_eq!(body["data"]["20,20"]["user_count"], birch_n, "{body}");
+                for (event, n) in events.iter().zip([dune_n, birch_n]) {
+                    let body = response(state.clone(), &format!("/v1/events/{event}")).await;
+                    assert_eq!(body["data"]["destination"]["user_count"], n, "{body}");
+                }
+                // The in-process batch read the communities use.
+                let batch = super::super::destinations::destinations_by_ids(
+                    &state,
+                    vec![dune.clone(), birch.clone()],
+                )
+                .await
+                .unwrap();
+                let mut counts: Vec<_> =
+                    batch.iter().map(|d| d.user_count.map(i64::from)).collect();
+                counts.sort();
+                let mut want = [Some(dune_n), Some(birch_n)];
+                want.sort();
+                assert_eq!(counts, want);
+            }
+        };
+
+        let live = state(Some(crate::places::live::Headcount::known(crowd.clone())));
+        // Amber and Dune show the players there, Dune's mirrored figure being
+        // the larger; Birch and Ember, mirrored and empty, show nobody.
+        let seen_places = named(&[
+            ("Amber", 9),
+            ("Cedar", 6),
+            ("Dune", 3),
+            ("Ember", 0),
+            ("Birch", 0),
+        ]);
+        let body = response(live.clone(), "/api/places?order_by=most_active").await;
+        assert_eq!(
+            (shown(&body), &body["total"]),
+            (seen_places.clone(), &json!(5))
+        );
+        let body = response(live.clone(), "/api/places?order_by=most_active&order=asc").await;
+        assert_eq!(
+            shown(&body),
+            named(&[
+                ("Ember", 0),
+                ("Birch", 0),
+                ("Dune", 3),
+                ("Cedar", 6),
+                ("Amber", 9),
+            ])
+        );
+        let body = response(
+            live.clone(),
+            "/api/places?order_by=most_active&limit=2&offset=1",
+        )
+        .await;
+        assert_eq!(
+            (shown(&body), &body["total"]),
+            (seen_places[1..3].to_vec(), &json!(5))
+        );
+        let body = response(live.clone(), "/api/map/places?order_by=most_active").await;
+        assert_eq!(shown(&body), seen_places);
+        let body = posted(
+            live.clone(),
+            "/api/places?order_by=most_active",
+            json!(place_ids),
+        )
+        .await;
+        assert_eq!(shown(&body), seen_places);
+        // Another order shows the same figures.
+        let body = response(live.clone(), "/api/places").await;
+        let mut any_order = shown(&body);
+        any_order.sort();
+        let mut want = seen_places.clone();
+        want.sort();
+        assert_eq!(any_order, want);
+        let seen_worlds = named(&[("Grove", 12), ("Haven", 5), ("Isle", 1), ("Fjord", 0)]);
+        let body = response(live.clone(), "/api/worlds?order_by=most_active").await;
+        assert_eq!(shown(&body), seen_worlds, "{body}");
+        let body = response(live.clone(), "/api/worlds?order_by=most_active&order=asc").await;
+        assert_eq!(
+            shown(&body),
+            seen_worlds.iter().rev().cloned().collect::<Vec<_>>()
+        );
+        let seen_destinations = named(&[
+            ("Grove", 12),
+            ("Amber", 9),
+            ("Cedar", 6),
+            ("Haven", 5),
+            ("Dune", 3),
+            ("Isle", 1),
+            ("Fjord", 0),
+            ("Ember", 0),
+            ("Birch", 0),
+        ]);
+        for uri in [
+            "/api/destinations?order_by=most_active",
+            "/v1/destinations?order_by=most_active",
+        ] {
+            let body = response(live.clone(), uri).await;
+            assert_eq!(shown(&body), seen_destinations, "{uri}: {body}");
+        }
+        let body = posted(
+            live.clone(),
+            "/api/destinations?order_by=most_active",
+            json!([amber, birch, "isle.dcl.eth"]),
+        )
+        .await;
+        assert_eq!(
+            shown(&body),
+            named(&[("Amber", 9), ("Isle", 1), ("Birch", 0)]),
+            "{body}"
+        );
+        // The wallets standing there: both parcels of Cedar, a known empty
+        // place as `[]`, a world's whole realm.
+        let connected = |body: &Value| -> HashMap<String, Value> {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["title"].as_str().unwrap().to_string(),
+                        row["connected_addresses"].clone(),
+                    )
+                })
+                .collect()
+        };
+        let body = response(
+            live.clone(),
+            "/api/destinations?order_by=most_active&with_connected_users=true",
+        )
+        .await;
+        let wallets = connected(&body);
+        assert_eq!(
+            wallets["Cedar"],
+            json!([
+                "0xCedar0", "0xCedar1", "0xCedar2", "0xCedar3", "0xCedar4", "0xCedar5"
+            ]),
+            "{body}"
+        );
+        assert_eq!(wallets["Birch"], json!([]), "{body}");
+        assert_eq!(wallets["Ember"], json!([]), "{body}");
+        assert_eq!(wallets["Isle"], json!(["0xIsle0"]), "{body}");
+        assert_eq!(wallets["Fjord"], json!([]), "{body}");
+        assert_eq!(
+            wallets["Grove"].as_array().map(Vec::len),
+            Some(12),
+            "{body}"
+        );
+        singles(live, [3, 0, 1, 0]).await;
+
+        // The population is unavailable (nothing received for 30 s) or none is
+        // attached: nobody is counted, and the lists read in their tie order
+        // (newest first), which no mirrored figure moves.
+        let unseen_places = named(&[
+            ("Cedar", 0),
+            ("Ember", 0),
+            ("Amber", 0),
+            ("Birch", 0),
+            ("Dune", 0),
+        ]);
+        let unseen_worlds = named(&[("Haven", 0), ("Grove", 0), ("Fjord", 0), ("Isle", 0)]);
+        let unseen_destinations: Vec<_> = unseen_worlds
+            .iter()
+            .chain(&unseen_places)
+            .cloned()
+            .collect();
+        for phase in ["unavailable", "none"] {
+            let state =
+                state((phase == "unavailable").then(crate::places::live::Headcount::unknown));
+            let body = response(state.clone(), "/api/places?order_by=most_active").await;
+            assert_eq!(
+                (shown(&body), &body["total"]),
+                (unseen_places.clone(), &json!(5)),
+                "{phase}"
+            );
+            // Nobody has players: an offset past none answers nothing.
+            let body = response(
+                state.clone(),
+                "/api/places?order_by=most_active&limit=2&offset=1",
+            )
+            .await;
+            assert_eq!(
+                (&body["data"], &body["total"]),
+                (&json!([]), &json!(0)),
+                "{phase}"
+            );
+            let body = response(state.clone(), "/api/map/places?order_by=most_active").await;
+            assert_eq!(shown(&body), unseen_places, "{phase}");
+            let body = posted(
+                state.clone(),
+                "/api/places?order_by=most_active",
+                json!(place_ids),
+            )
+            .await;
+            assert_eq!(shown(&body), unseen_places, "{phase}");
+            let body = response(state.clone(), "/api/worlds?order_by=most_active").await;
+            assert_eq!(shown(&body), unseen_worlds, "{phase}");
+            for uri in [
+                "/api/destinations?order_by=most_active",
+                "/v1/destinations?order_by=most_active",
+            ] {
+                let body = response(state.clone(), uri).await;
+                assert_eq!(shown(&body), unseen_destinations, "{phase} {uri}");
+            }
+            // Nothing is known: `null`, never an empty room.
+            let body = response(
+                state.clone(),
+                "/api/destinations?order_by=most_active&with_connected_users=true",
+            )
+            .await;
+            assert!(
+                connected(&body).values().all(Value::is_null),
+                "{phase}: {body}"
+            );
+            singles(state, [0, 0, 0, 0]).await;
         }
     }
 
@@ -1999,8 +2411,8 @@ mod tests {
         let filtered = || vec![row(5.0, 3), row(2.0, 0), row(1.0, 0)];
         let (page, total) = busiest_first(filtered(), (2, 1), true, Some(3));
         assert_eq!((page[0].like_score, page.len(), total), (Some(1.0), 1, 3));
-        // Without a presence snapshot the mirrored headcounts of the set are
-        // the only hot list there is.
+        // Without a hot count the rows of the set that show players are the
+        // only hot list there is.
         let (page, total) = busiest_first(filtered(), (2, 1), true, None);
         assert_eq!((page.len(), total), (0, 0));
     }

@@ -40,7 +40,7 @@ use crate::shared::errors::ApiError;
 use query::{
     Bind, bind_param, build_active_lead, build_live_user_count_order, build_order_by,
     build_where_from, destinations_lead_prefix, destinations_ranking_prefix,
-    like_score_recount_join, order_tail,
+    like_score_recount_join, order_tail, user_count_sql,
 };
 pub use rows::{
     ActiveRows, CategoryTarget, PlaceListFilters, PlaceOrderBy, PlaceRow, PlaceStatusRow, WorldRow,
@@ -792,7 +792,6 @@ fn list_sql_from(
     } else {
         ""
     };
-    let order = f.order_by.order_expr();
     let dir = if f.order_desc { "DESC" } else { "ASC" };
     // `Place/model.ts:323-328,631`: `ts_rank_cd(textsearch, query) as rank`,
     // selected and sorted first when a search is set.
@@ -812,7 +811,18 @@ fn list_sql_from(
         .unwrap_or_default();
     let search_count = if f.search.is_some() { 1 } else { 0 };
     let live_start = binds.len() + search_count + 1;
-    let (live_prefix, mut live_binds) = build_live_user_count_order(f, live_start);
+    let (user_count, mut live_binds) = match user_count_sql(f, live_start) {
+        Some((expr, binds)) => (Some(expr), binds),
+        None => (None, Vec::new()),
+    };
+    let live_prefix = user_count
+        .as_deref()
+        .map(|expr| build_live_user_count_order(f, expr))
+        .unwrap_or_default();
+    // `most_active` orders on the headcount itself where one is known.
+    let order = user_count
+        .as_deref()
+        .unwrap_or_else(|| f.order_by.order_expr());
     let (active_prefix, active_binds) = build_active_lead(f, live_start + live_binds.len());
     live_binds.extend(active_binds);
     let order_clause = build_order_by(
@@ -1134,7 +1144,7 @@ mod list_sql_tests {
             let f = PlaceListFilters {
                 destinations_mode: true,
                 order_by,
-                place_user_counts: vec![("1,1".into(), 5)],
+                place_user_counts: vec![("place-a".into(), 5)],
                 ..default_list()
             };
             let (sql, _, _) = list_sql(&f, false);
@@ -1142,8 +1152,7 @@ mod list_sql_tests {
         };
         let most_active = order_of(PlaceOrderBy::MostActive);
         assert!(
-            most_active.find("CASE WHEN world THEN").unwrap()
-                < most_active.find("highlighted DESC").unwrap(),
+            most_active.find("->> id").unwrap() < most_active.find("highlighted DESC").unwrap(),
             "{most_active}"
         );
         let like_score = order_of(PlaceOrderBy::LikeScore);
@@ -1151,7 +1160,7 @@ mod list_sql_tests {
             like_score.starts_with("ORDER BY highlighted DESC, "),
             "{like_score}"
         );
-        assert!(!like_score.contains("CASE WHEN world THEN"), "{like_score}");
+        assert!(!like_score.contains("->> id"), "{like_score}");
     }
 
     #[test]

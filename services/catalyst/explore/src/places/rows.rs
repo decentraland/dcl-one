@@ -75,7 +75,6 @@ pub(super) fn place_columns() -> &'static str {
     {USER_FAVORITE_SQL} AS user_favorite,
     {USER_LIKE_SQL} AS user_like,
     {USER_DISLIKE_SQL} AS user_dislike,
-    user_count_num AS user_count,
     {USER_VISITS_SQL} AS user_visits,
     settings_version_num AS settings_version,
     CASE WHEN ic.imported > 0 THEN ic.like_rate ELSE COALESCE(ic.like_rate, like_rate_num) END AS like_rate,
@@ -318,15 +317,14 @@ impl From<PlaceRow> for WorldRow {
     }
 }
 
-/// The rows that lead `order_by=most_active`: on `GET /api/places` the base
-/// positions with players (`Place/model.ts:291-303,630`); without a presence
-/// snapshot, there and on the destinations, the mirrored headcount.
+/// The rows that lead `order_by=most_active` on `GET /api/places`: the places
+/// with players (`Place/model.ts:291-303,630`), by id, as `live::Live::counts_by_id`
+/// lists them. Without players (or without a known population) nobody leads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ActiveRows {
     #[default]
     All,
     Live(Vec<String>),
-    Mirrored,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -373,8 +371,10 @@ pub struct PlaceListFilters {
     pub destinations_mode: bool,
     pub require_content_places: bool,
     pub require_content_worlds: bool,
+    /// The headcount of each place that has players, by place id
+    /// (`live::Live::counts_by_id`), which `query::build_live_user_count_order`
+    /// sorts on. A place not listed counts 0.
     pub place_user_counts: Vec<(String, i32)>,
-    pub world_user_counts: Vec<(String, i32)>,
     /// Lowercased signer whose favorites/likes ride along in the page query.
     pub viewer: Option<String>,
     /// Restrict the page to `viewer`'s favorites inside the query (EXISTS).
@@ -430,7 +430,10 @@ impl PlaceOrderBy {
             Self::UpdatedAt => "updated_at_ts",
             Self::CreatedAt => "created_at_ts",
             Self::UserVisits => USER_VISITS_SQL,
-            Self::MostActive => "COALESCE(user_count_num, 0)",
+            // No stored read: the headcount is the population's, and the mirrored
+            // `user_count_num` is never ordered on. A cast, not a bare `0`:
+            // ORDER BY reads that as a position.
+            Self::MostActive => "0::int",
         }
     }
 
@@ -612,7 +615,8 @@ pub(super) fn row_to_place(
         user_favorite,
         user_like,
         user_dislike,
-        user_count: r.try_get::<Option<i32>, _>("user_count").unwrap_or(None),
+        // Never the mirrored figure: `live::fill_user_counts` sets it.
+        user_count: None,
         user_visits: r.try_get::<i32, _>("user_visits").unwrap_or(0),
         like_rate: r.try_get::<Option<f64>, _>("like_rate").unwrap_or(None),
         like_score: r.try_get::<Option<f64>, _>("like_score").unwrap_or(None),

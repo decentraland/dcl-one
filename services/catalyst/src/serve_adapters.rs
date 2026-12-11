@@ -1,5 +1,5 @@
 //! What `serve` hands Shop from Social and from Builder, Shop's answer Comms
-//! asks for, the live participants Comms gives Explore, Shop's LAND listings
+//! asks for, the population Comms gives Explore, Shop's LAND listings
 //! Explore's map grid reads, the world layouts Worlds gives Explore's Registry
 //! route and Shop's catalogue Social's first-wear notices read: those crates
 //! build without each other, so these wrappers connect them here.
@@ -79,16 +79,64 @@ impl comms::gatekeeper::events::RoomEventStore for CreditsRoomEvents {
     }
 }
 
-/// The gatekeeper's live room members, counted by Explore's destinations feed.
-pub(super) struct CommsParticipants(pub(super) comms::gatekeeper::SharedState);
+/// Where the members stand, counted by Explore's places and events: the comms
+/// module's population view (Pulse's native sessions), turned into the places
+/// they are in. The grouping is rebuilt only when the view has swapped in a new
+/// state, and an unavailable view reads as nothing known.
+pub(super) struct CommsPopulation {
+    view: Arc<comms::population::View>,
+    grouped: parking_lot::Mutex<
+        Option<(
+            Arc<comms::population::Population>,
+            Arc<explore::places::live::Crowd>,
+        )>,
+    >,
+}
 
-impl explore::places::live::Participants for CommsParticipants {
-    fn participants<'a>(
-        &'a self,
-        world: bool,
-        key: &'a str,
-    ) -> futures::future::BoxFuture<'a, Option<Vec<String>>> {
-        Box::pin(self.0.live_participants(world, key))
+impl CommsPopulation {
+    pub(super) fn new(view: Arc<comms::population::View>) -> Self {
+        Self {
+            view,
+            grouped: parking_lot::Mutex::new(None),
+        }
+    }
+
+    fn group(state: &comms::population::Population) -> explore::places::live::Crowd {
+        use comms::population::{Realm, classify};
+        let mut crowd = explore::places::live::Crowd::default();
+        for member in state.members() {
+            let Some(realm) = member
+                .realm
+                .as_deref()
+                .and_then(|realm| classify(realm, state.genesis_realm()))
+            else {
+                continue;
+            };
+            match realm {
+                Realm::Genesis => crowd.place(None, member.parcel, &member.wallet),
+                Realm::World(name) => crowd.place(Some(&name), member.parcel, &member.wallet),
+            }
+        }
+        crowd
+    }
+}
+
+impl explore::places::live::Population for CommsPopulation {
+    fn headcount(&self) -> explore::places::live::Headcount {
+        let state = self.view.read();
+        if state.state() == comms::population::State::Unavailable {
+            return explore::places::live::Headcount::unknown();
+        }
+        let mut grouped = self.grouped.lock();
+        let crowd = match grouped.as_ref() {
+            Some((from, crowd)) if Arc::ptr_eq(from, &state) => crowd.clone(),
+            _ => {
+                let crowd = Arc::new(Self::group(&state));
+                *grouped = Some((state, crowd.clone()));
+                crowd
+            }
+        };
+        explore::places::live::Headcount::known(crowd)
     }
 }
 

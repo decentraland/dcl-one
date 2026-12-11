@@ -3,14 +3,14 @@
 //! decorations. The old service asked the events service over HTTP for those;
 //! here they are one query over `explore.event` (`EventsComponent`).
 //!
-//! Live occupancy and connected wallets (`places::live`): `most_active`
-//! orders by the presence collector's latest headcounts, `user_count` is
-//! that headcount (the mirrored figure while no snapshot exists), and
-//! `with_connected_users` lists the wallets in the room from the comms
-//! module (`null`, "unknown", without it; an empty array is an empty room).
+//! Live occupancy and connected wallets (`places::live`): `user_count` is
+//! the headcount of the population (0 while it is unavailable, never the
+//! mirrored figure), `most_active` orders by that same number, and
+//! `with_connected_users` lists the wallets standing there (`null`,
+//! "unknown", while the population is unavailable; an empty array is a place
+//! known to be empty).
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use super::live;
 use axum::Json;
@@ -475,18 +475,15 @@ async fn enrich_with_counts(
     state: &ExploreState,
     data: &mut [PlaceRow],
     flags: &DestinationFlags,
-    counts: Option<Arc<live::LiveUserCounts>>,
+    counts: Option<live::Headcount>,
 ) {
     if data.is_empty() {
         return;
     }
-    let counts = match counts {
-        Some(c) => c,
-        None => state.live.live_user_counts().await,
-    };
+    let counts = counts.unwrap_or_else(|| state.live.headcount());
     live::fill_user_counts(data, &counts);
     if flags.with_connected_users {
-        live::fill_connected(&state.live, data).await;
+        live::fill_connected(data, &counts);
     }
     if flags.with_live_events {
         let ids: Vec<String> = data.iter().map(event_key).collect();
@@ -584,7 +581,7 @@ async fn list_page(
     flags: &DestinationFlags,
 ) -> Result<(Vec<Destination>, i64), ApiError> {
     require_feed_content(&mut filters);
-    let counts = live::inject_live_user_counts(&state.live, &mut filters).await;
+    let counts = Some(live::inject_live_user_counts(&state.live, &mut filters).await);
     let (mut data, total) = state.places.list_page(&filters).await?;
     state.places.fill_world_place_fields(&mut data).await?;
     enrich_with_counts(state, &mut data, flags, counts).await;

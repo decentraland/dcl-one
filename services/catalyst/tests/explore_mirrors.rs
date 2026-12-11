@@ -265,7 +265,6 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
             "single_player",
             "skybox_time",
             "user_visits",
-            "user_count",
             "user_favorite",
             "user_like",
             "user_dislike",
@@ -277,6 +276,8 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
                 upstream[key]
             );
         }
+        // Never upstream's headcount: the population's, and nobody is counted here.
+        assert_eq!(world["user_count"], 0, "{id}");
         for key in ["created_at", "updated_at", "deployed_at"] {
             assert_eq!(
                 as_ts(&world[key]),
@@ -989,7 +990,9 @@ async fn a_complete_places_pass_replaces_the_derived_rows_keeps_worlds_and_serve
     );
     assert_eq!(p["positions"], json!(["0,0", "0,1"]));
     assert_eq!(p["owner"], "0xabc");
-    assert_eq!(p["user_count"], 7);
+    // The mirrored headcount (7) is never served: live counts are this
+    // deployment's population, and none is attached here.
+    assert_eq!(p["user_count"], 0);
     assert_eq!(p["like_score"], 0.9);
     let (status, one) = get_json(
         &pool,
@@ -997,11 +1000,8 @@ async fn a_complete_places_pass_replaces_the_derived_rows_keeps_worlds_and_serve
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    // A place with users lists this realm with its count, as upstream does.
-    assert_eq!(
-        one["data"]["realms_detail"],
-        json!([{ "serverName": "main", "usersCount": 7 }])
-    );
+    // Nor does it list this realm: nobody is counted here.
+    assert_eq!(one["data"]["realms_detail"], json!([]));
     let alias = catalyst::explore::places::parcel_place_id("0,0");
     let (status, aliased) = get_json(&pool, &format!("/api/places/{alias}")).await;
     assert_eq!(

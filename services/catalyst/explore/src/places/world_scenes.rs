@@ -357,7 +357,7 @@ pub async fn get_world_scene_places(
         }
     };
     let viewer = state.viewer(&headers, method.as_str(), uri.path()).await;
-    let (places, total) = state
+    let (mut places, total) = state
         .places
         .world_scene_places(
             &world,
@@ -366,6 +366,8 @@ pub async fn get_world_scene_places(
             get("offset", 0)?,
         )
         .await?;
+    // Each scene answers the players on its parcels inside its world.
+    super::live::fill_user_counts(&mut places, &state.live.headcount());
     Ok(Json(ApiDataTotal::ok(places, total)))
 }
 

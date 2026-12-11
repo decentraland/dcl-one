@@ -18,7 +18,15 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 ## Player counts
 
-Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population. Both come from the latest presence snapshot, collected every five minutes by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
+A row's `user_count` is the number of players this deployment sees there, and nothing else. A mirrored row keeps the `user_count` the old places service stored in its document, but that figure is never shown, ordered on or filtered on; this is a stated difference from the old service, whose figure counts the players of its own network.
+
+The players come from the population: the wallets with a live native Pulse session, each with the realm it stated and the parcel it stands on, which every `serve` holds in process (`comms::population`). Places reads it on every request and keeps no count of its own.
+
+- A Genesis City place counts the wallets standing on its parcels, each parcel once, so a place of several parcels adds them up and a wallet is counted once. There is no cut to the busiest scenes and no lag behind the collector.
+- A world counts the wallets in its realm, whether they stand on a parcel or not. A world scene counts the wallets on its own parcels inside its world.
+- `most_active` orders on the same numbers, and `GET /api/places` pages the places that have players first.
+
+With `with_connected_users` (destinations and events) the wallets that make up the count are listed. `connected_addresses` is `null` only while the population is unavailable: nothing has been received from Pulse, or nothing for 30 s. Then `user_count` reads 0, and `null` tells that apart from a place known to be empty, which lists `[]`. An event lists the wallets on the parcels of the place it names, or on its own parcel, or in its world. LiveKit rooms are not read for any count or list: a room roster tells who is in a media room, not who is online. The counts cover this deployment only; counting across several instances is later work. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
 
 ## Like rates
 
@@ -52,7 +60,7 @@ The old places service computed `user_visits` differently:
 - It took a single scene-statistics entry per place: the entry for the base position, else the first of the place's positions that had one. This node merges the wallets of every pointer that maps to the place, so a wallet seen at two parcels of a place counts once.
 - It answered 0 for a place without a statistics entry. This node answers the mirrored figure when the place carries one.
 
-Live counts (`user_count`, `most_active`) read the latest collector pass in the same way and describe the same population.
+Live counts (`user_count`, `most_active`) read the population (see Player counts), not the collector pass: the two describe the same players, but the archive samples them every `PRESENCE_SNAPSHOT_INTERVAL_SECS` and live counts do not wait for it.
 
 ## Moderation notices
 

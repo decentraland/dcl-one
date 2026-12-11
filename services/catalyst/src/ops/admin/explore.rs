@@ -515,7 +515,7 @@ async fn moderate_place(
                 Json(json!({ "ok": true, "data": { "id": row, "disabled": disabled } }))
                     .into_response()
             }
-            _ => match place_moderation::answer(&explore.places, &target, &row).await {
+            _ => match place_moderation::answer(&explore, &target, &row).await {
                 Ok(place) => Json(json!({ "ok": true, "data": place })).into_response(),
                 Err(e) => e.into_response(),
             },
