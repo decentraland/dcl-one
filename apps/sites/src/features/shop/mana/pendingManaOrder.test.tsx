@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TRANSAK_FOLLOW_MS, TRANSAK_MAX_BACKOFF_POLLS } from "@shop/checkout/lib/transak";
 import { ORDER_POLL_MS } from "./BuyManaModal";
-import { PENDING_POLL_MS } from "./useBuyManaPending";
 
 import {
   PENDING_MANA_ORDER_PREFIX,
@@ -14,6 +13,7 @@ import {
   clearPendingManaOrder,
   holdsManaFollow,
   MANA_FOLLOWER_MAX_HOLD_MS,
+  PENDING_POLL_MS,
   isPendingManaOrderLive,
   manaFollowerKey,
   parsePendingManaOrder,

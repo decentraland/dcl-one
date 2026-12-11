@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import {
   Checkbox,
+  CoverUploader,
   CheckboxLabel,
   Dropdown,
   GeneralSearch,
@@ -20,6 +21,7 @@ import {
   type PaymentOptionProps,
   Radio,
   RadioLabel,
+  ResultsBlogEntry,
   SearchBar,
   Step,
   StepConnector,
@@ -49,6 +51,7 @@ import {
   Slider
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
+import { covers } from './data'
 import layout from './layout.module.css'
 
 function QuantityExamples({ size }: { size: 'md' | 'sm' }) {
@@ -154,7 +157,7 @@ function SingleDropdownDemo({
   variant
 }: {
   initial: Network | null
-  variant?: 'light' | 'dark' | 'secondary'
+  variant?: 'light' | 'dark' | 'secondary' | 'white' | 'semiTransparent'
 }) {
   const [value, setValue] = useState<Network | null>(initial)
   return (
@@ -869,9 +872,25 @@ export const formEntries: GalleryEntry[] = [
     examples: [
       ...inputExamples(InputExplorerNames),
       {
+        id: 'textarea',
+        title: 'textarea-white: empty, with a description, and with an error',
+        render: () => (
+          <div className={`${layout.stack} ${layout.field}`}>
+            <InputExplorerNames multiline label="Description" placeholder="Write here" />
+            <InputExplorerNames
+              multiline
+              label="Description"
+              description="Be as descriptive as you can"
+              defaultValue="Complete the parkour challenge"
+            />
+            <InputExplorerNames multiline label="Description" error="Add a description" />
+          </div>
+        )
+      },
+      {
         id: 'hud',
         title:
-          'Explorer HUD: the dark field, the light field, an invalid value, an action, the large field and a multi-line one',
+          "Explorer HUD: the dark field, the light field, an invalid value, an action, the large field, a multi-line one, and the field and the multi-line one at the Dropdown control's size",
         render: () => (
           <div className={`${layout.stack} ${layout.field}`}>
             <InputExplorerNames appearance="hud" label="Name" defaultValue="robtfm" />
@@ -903,6 +922,79 @@ export const formEntries: GalleryEntry[] = [
               multiline
               label="About me"
               placeholder="Tell people about yourself"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              variant="light"
+              fieldSize="control"
+              label="Profession"
+              placeholder="Write here"
+            />
+            <InputExplorerNames
+              appearance="hud"
+              multiline
+              variant="light"
+              fieldSize="control"
+              resize="none"
+              label="About me"
+              placeholder="Write about you"
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'CoverUploader',
+    group: 'Forms',
+    summary: "Figma's cover-uploader, vertical: picks or takes a dropped picture.",
+    components: ['CoverUploader'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Empty, error, and empty with the edit button at 200px',
+        render: () => (
+          <div className={layout.row}>
+            <CoverUploader
+              label="Choose a cover"
+              title="Select an event cover"
+              description="Choose a picture from your gallery or drop it here"
+              sizeHint="Recommended size: 1340 × 670"
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a cover"
+              title="Select an event cover"
+              description="Choose a picture from your gallery or drop it here"
+              error="The file is too large. Max 500kb."
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a picture"
+              editLabel="Edit picture"
+              className={layout.square200}
+              onSelect={() => {}}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'filled',
+        title: 'Filled, and filled with an error',
+        render: () => (
+          <div className={layout.row}>
+            <CoverUploader
+              label="Choose a cover"
+              editLabel="Edit cover"
+              image={covers.plaza}
+              onSelect={() => {}}
+            />
+            <CoverUploader
+              label="Choose a cover"
+              editLabel="Edit cover"
+              image={covers.plaza}
+              error="The file is too large. Max 500kb."
+              onSelect={() => {}}
             />
           </div>
         )
@@ -1071,6 +1163,18 @@ export const formEntries: GalleryEntry[] = [
         note: "Figma's dropdown-secondary: the label inside the trigger, no container until hovered or open, and its dropdown-panel.",
         render: () => <SingleDropdownDemo initial="ethereum" variant="secondary" />
       },
+      {
+        id: 'white',
+        title: 'White (the Explorer dropdown-field)',
+        note: "Figma's dropdown-field over a White dropdown-trigger, and the White dropdown-panel.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="white" />
+      },
+      {
+        id: 'semi-transparent',
+        title: 'Semi-transparent (the item page activity sort)',
+        note: "Figma's dropdown-trigger in its Semi-transparent theme: a White 5 field in a White 40 border, over the dark list.",
+        render: () => <SingleDropdownDemo initial="ethereum" variant="semiTransparent" />
+      },
       { id: 'multiple', title: 'Multiple', render: () => <MultipleDropdownDemo /> },
       {
         id: 'disabled',
@@ -1154,9 +1258,75 @@ export const formEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'ResultsBlogEntry',
+    group: 'Forms',
+    summary:
+      'A blog search result: the article picture, a one-line title and a two-line summary, the words the search term starts drawn bold.',
+    components: ['ResultsBlogEntry'],
+    examples: [
+      {
+        id: 'web',
+        title: 'Web (dark background): default, hover (keyboard selection), no picture, long text',
+        render: () => (
+          <div className={layout.entries}>
+            <ResultsBlogEntry
+              product="web"
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland. Protect your wallet, NAMEs, and assets with tips on impersonation, phishing, fake giveaways and more."
+              term="decentraland"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              product="web"
+              active
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland."
+              term="scam"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              product="web"
+              title="Genesis Plaza relaunched"
+              summary="No picture: the placeholder gradient is painted."
+              term="genesis"
+            />
+            <ResultsBlogEntry
+              product="web"
+              title="A very long title that does not fit on a single line of the result and is cut with an ellipsis"
+              summary="A very long summary that keeps going well past two lines so the clamp has something to cut, with the term decentraland near the end of the text where it is no longer visible."
+              term="decentraland"
+              image={covers.plaza}
+            />
+          </div>
+        )
+      },
+      {
+        id: 'explorer',
+        title: 'Explorer (light background): default and hover',
+        render: () => (
+          <div className={`${layout.entries} ${layout.lightRoom}`}>
+            <ResultsBlogEntry
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland. Protect your wallet, NAMEs, and assets with tips on impersonation, phishing, fake giveaways and more."
+              term="decentraland"
+              image={covers.plaza}
+            />
+            <ResultsBlogEntry
+              active
+              title="Spot Scams & Stay Safe in Decentraland"
+              summary="Learn how to spot scams in Decentraland."
+              term="decentraland"
+            />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'FieldLabel',
     group: 'Forms',
-    summary: 'A field label with an optional notice and helper line.',
+    summary:
+      'A field label with an optional mark, notice and helper line, plain or in small capitals.',
     components: ['FieldLabel'],
     examples: [
       {
@@ -1168,6 +1338,18 @@ export const formEntries: GalleryEntry[] = [
             <FieldLabel notice="Optional" sublabel="Shown on your passport">
               Country
             </FieldLabel>
+          </div>
+        )
+      },
+      {
+        id: 'caps',
+        title: 'In small capitals, with a mark before the text',
+        render: () => (
+          <div className={layout.stack}>
+            <FieldLabel variant="caps" icon={<GeneralSearch size={20} />}>
+              Favorite hobby
+            </FieldLabel>
+            <FieldLabel variant="caps">Real name</FieldLabel>
           </div>
         )
       }
@@ -1229,7 +1411,8 @@ export const formEntries: GalleryEntry[] = [
   {
     name: 'DateField',
     group: 'Forms',
-    summary: 'A date entered as three lists, day, month and year, with no native date picker.',
+    summary:
+      'A date entered as three lists, day, month and year, or typed into one field, with no native date picker.',
     components: ['DateField'],
     minHeight: 420,
     examples: [
@@ -1248,6 +1431,13 @@ export const formEntries: GalleryEntry[] = [
         id: 'disabled',
         title: 'Disabled',
         render: () => <DateFieldExample initial="2001-07-04" disabled />
+      },
+      {
+        id: 'text',
+        title:
+          "Typed into one field as DD/MM/YYYY, at the Dropdown control's size, saying so under a date that is not one",
+        surface: 'light',
+        render: () => <DateFieldExample initial="1995-11-09" variant="light" entry="text" />
       }
     ]
   },
@@ -1414,11 +1604,13 @@ function ColorPickerExample({ swatch = false }: { swatch?: boolean }) {
 function DateFieldExample({
   initial,
   variant,
-  disabled
+  disabled,
+  entry
 }: {
   initial: string
   variant?: 'light'
   disabled?: boolean
+  entry?: 'text'
 }) {
   const [date, setDate] = useState(initial)
   return (
@@ -1429,6 +1621,9 @@ function DateFieldExample({
         onChange={setDate}
         variant={variant}
         disabled={disabled}
+        entry={entry}
+        fieldSize={entry === 'text' ? 'control' : undefined}
+        error={entry === 'text' ? 'Enter a date as DD/MM/YYYY' : undefined}
       />
       <p>{date === '' ? 'No date yet' : date}</p>
     </div>

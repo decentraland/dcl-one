@@ -1961,6 +1961,20 @@ async fn reclaim_uploads(
             .filter(|id| !broken.contains(id) && !unsettled.contains(id))
             .collect();
         delete(kept).fetch_all(&mut *lock).await?;
+        // The keys this hold settled are done: the next run starts from the ones it did not reach.
+        let settled: Vec<&String> = keys
+            .iter()
+            .filter(|k| !unlinked.unsettled.contains(*k) && !unlinked.failed.contains(*k))
+            .collect();
+        let left: Vec<&String> = broken.iter().chain(&unsettled).copied().collect();
+        sqlx::query(
+            "UPDATE content.pending_deployment_files SET written = false
+             WHERE entity_id = ANY($1) AND hash = ANY($2)",
+        )
+        .bind(left)
+        .bind(settled)
+        .execute(&mut *lock)
+        .await?;
     }
     lock.commit().await?;
     Ok(Reclaimed {

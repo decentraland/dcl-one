@@ -233,8 +233,9 @@ describe("Sites native chrome integration", () => {
       expect(screen.getByRole("link", { name: /names/i }).getAttribute("href")).toBe("/shop/names");
     });
 
-    it("should not offer LAND yet", () => {
-      expect(screen.queryByRole("link", { name: "LAND" })).toBeNull();
+    // LAND's page is anyone's with the rollout on (market/access-rule.ts `everyone`): no wallet read decides it.
+    it("should offer LAND before the wallet read answers", async () => {
+      expect((await screen.findByRole("link", { name: "LAND" })).getAttribute("href")).toBe("/shop/lands");
     });
 
     describe("and the wallet read matches the session", () => {
@@ -269,8 +270,8 @@ describe("Sites native chrome integration", () => {
             act(() => wallet.emit("accountsChanged", [otherAccount]));
           });
 
-          it("should hide LAND", () => {
-            expect(menu.queryByRole("link", { name: "LAND" })).toBeNull();
+          it("should keep LAND", () => {
+            expect(menu.getByRole("link", { name: "LAND" })).toBeTruthy();
           });
 
           describe("and it switches back", () => {
@@ -320,8 +321,8 @@ describe("Sites native chrome integration", () => {
           expect(screen.getByRole("link", { name: /names/i })).toBeTruthy();
         });
 
-        it("should keep LAND hidden", () => {
-          expect(screen.queryByRole("link", { name: "LAND" })).toBeNull();
+        it("should still offer LAND: the wallet does not decide it", () => {
+          expect(screen.getByRole("link", { name: "LAND" })).toBeTruthy();
         });
       });
     },
@@ -355,8 +356,8 @@ describe("Sites native chrome integration", () => {
       await act(async () => resolve([checksummedAccount]));
     });
 
-    it("should keep LAND hidden", () => {
-      expect(screen.queryByRole("link", { name: "LAND" })).toBeNull();
+    it("should still offer LAND: the wallet does not decide it", () => {
+      expect(screen.getByRole("link", { name: "LAND" })).toBeTruthy();
     });
   });
 
