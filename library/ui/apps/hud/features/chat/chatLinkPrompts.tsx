@@ -6,8 +6,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { DEFAULT_REALM, isNativeHud } from '@hud-host'
 import { fetchPlaceAt, isEmptyPlace } from '@explorer-core/features/map/mapApi'
-import { Button, CheckboxLabel, ModalCard, Spinner } from '@dcl/one-ui'
-import { openPopup, showToast } from '../../design'
+import { Button, CheckboxLabel, Spinner } from '@dcl/one-ui'
+import { Modal, openPopup, showToast } from '../../design'
 import type { OpenExternalUrl } from '../gallery/reelActions'
 import defaultPlace from '../../assets/map/panel/default-place.png'
 import styles from './chatLinkPrompts.module.css'
@@ -98,13 +98,13 @@ function ChangeRealmPrompt({ message, realm, answer }: { message: string; realm:
   const destination = destinationHostFor(realm)
   const realmRef = useAutoSize<HTMLParagraphElement>(destination)
   return (
-    <ModalCard width={600} className={styles.card} ariaLabel={message}>
+    <Modal width={600} className={styles.card} ariaLabel={message}>
       <h2 className={styles.title}>{message}</h2>
       <p ref={realmRef} className={styles.realm}>
         {destination}
       </p>
       <Actions confirm="Continue" onCancel={() => answer(false)} onConfirm={() => answer(true)} />
-    </ModalCard>
+    </Modal>
   )
 }
 
@@ -133,7 +133,7 @@ function ExternalUrlPrompt({ url, answer }: { url: URL; answer: (ok: boolean, tr
   const [trust, setTrust] = useState(false)
   const urlRef = useAutoSize<HTMLParagraphElement>(url.href)
   return (
-    <ModalCard width={600} className={styles.card} ariaLabel={LINK_TITLE}>
+    <Modal width={600} className={styles.card} ariaLabel={LINK_TITLE}>
       <div className={styles.header}>
         <h2 className={styles.title}>{LINK_TITLE}</h2>
         {/* The parsed host, past any userinfo and in punycode, named before the link and shown whole: a lookalike
@@ -150,7 +150,7 @@ function ExternalUrlPrompt({ url, answer }: { url: URL; answer: (ok: boolean, tr
       </div>
       <Actions confirm="Continue" onCancel={() => answer(false, false)} onConfirm={() => answer(true, trust)} />
       <CheckboxLabel size="sm" variant="filled" label="Always allow links from this domain" checked={trust} onCheckedChange={setTrust} />
-    </ModalCard>
+    </Modal>
   )
 }
 
@@ -242,7 +242,7 @@ function TeleportPrompt({ x, y, realm, answer }: { x: number; y: number; realm: 
   }, [x, y, realm])
   const image = info == null || info.image === '' || imageFailed ? defaultPlace : info.image
   return (
-    <ModalCard width={410} className={`${styles.card} ${styles.teleportCard}`} ariaLabel="Jump to this location?">
+    <Modal width={410} className={`${styles.card} ${styles.teleportCard}`} ariaLabel="Jump to this location?">
       <div className={styles.teleportImage}>
         <img src={image} alt="" draggable={false} onError={() => setImageFailed(true)} />
         <span className={styles.teleportShade} aria-hidden="true" />
@@ -262,7 +262,7 @@ function TeleportPrompt({ x, y, realm, answer }: { x: number; y: number; realm: 
         {/* Cancel answers while the place loads too; Jump in waits for it. */}
         <Actions confirm={info == null ? null : 'Jump in'} onCancel={() => answer(false)} onConfirm={() => answer(true)} />
       </div>
-    </ModalCard>
+    </Modal>
   )
 }
 
