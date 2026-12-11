@@ -1,6 +1,6 @@
 use bevy::math::Vec3;
 
-use super::{delay::Tier, state::Announced, wrap_angle, Sample, SampleKind};
+use super::{curve::overstated, delay::Tier, state::Announced, wrap_angle, Sample, SampleKind};
 
 /// Samples kept: three seconds at 10 Hz, enough for the far tier through a stall.
 pub(crate) const CAPACITY: usize = 32;
@@ -261,15 +261,18 @@ impl SampleBuffer {
         predicted.clamp(observed - half_step, observed + half_step)
     }
 
-    /// Whether entry `k`, followed by a pause longer than the tier's interval, is at rest. Without
-    /// a velocity the pause itself says so: a moving sender keeps sending, and a standing one sends
-    /// its stop once and then nothing.
+    /// Whether entry `k`, the newest point built so far, followed by a pause longer than the tier's
+    /// interval, is at rest. Without a velocity the pause itself says so: a moving sender keeps
+    /// sending, and a standing one sends its stop once and then nothing. So does a velocity its
+    /// pair's travel does not confirm ([`overstated`]): a stop sent with the velocity from before
+    /// it.
     fn rests_before_pause(&self, k: usize) -> bool {
         self.entries[k]
             .sample
             .pose
             .velocity
             .is_none_or(|velocity| velocity.length() < REST_SPEED)
+            || overstated(&self.points)
     }
 
     fn rebuild(&mut self) {
