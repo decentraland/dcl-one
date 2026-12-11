@@ -72,7 +72,8 @@ type PendingEvent = {
   startedAt: number
 }
 
-type SenderHolding = { bytes: number; events: number }
+// A sender's partial events, oldest first.
+type SenderHolding = { bytes: number; events: Set<PendingEvent> }
 
 export type EventReassemblerOptions = {
   /** Bytes of partial events kept per sender; past it that sender's oldest are dropped. */
@@ -108,16 +109,13 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
   const senders = new Map<string, SenderHolding>()
   let pendingBytes = 0
 
-  function holding(sender: string): SenderHolding {
-    return senders.get(sender) ?? { bytes: 0, events: 0 }
-  }
-
   function forget(entry: PendingEvent, at: number) {
     pending.delete(entry.key)
     pendingBytes -= entry.bytes
-    const held = holding(entry.sender)
-    if (held.events > 1) senders.set(entry.sender, { bytes: held.bytes - entry.bytes, events: held.events - 1 })
-    else senders.delete(entry.sender)
+    const held = senders.get(entry.sender)!
+    held.bytes -= entry.bytes
+    held.events.delete(entry)
+    if (held.events.size === 0) senders.delete(entry.sender)
     remember(entry.key, at)
   }
 
@@ -127,23 +125,25 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
     if (finished.size > maxRememberedIds) finished.delete(finished.keys().next().value!)
   }
 
-  // Oldest partial event other than `keep`, of `sender` when given.
-  function oldestBesides(keep: PendingEvent | undefined, sender?: string): PendingEvent | undefined {
-    for (const entry of pending.values()) {
-      if (entry !== keep && (sender === undefined || entry.sender === sender)) return entry
+  // Oldest partial event in `events` other than `keep`.
+  function oldestBesides(events: Iterable<PendingEvent>, keep: PendingEvent): PendingEvent | undefined {
+    for (const entry of events) {
+      if (entry !== keep) return entry
     }
     return undefined
   }
 
   // Drops other partial events until `bytes` more for `entry` fit both byte caps.
   function makeRoom(entry: PendingEvent, bytes: number, at: number) {
-    while (holding(entry.sender).bytes + bytes > maxPendingBytesPerSender) {
-      const victim = oldestBesides(entry, entry.sender)
+    const held = senders.get(entry.sender)!
+    while (held.bytes + bytes > maxPendingBytesPerSender) {
+      const victim = oldestBesides(held.events, entry)
       if (!victim) break
       forget(victim, at)
     }
+    // An event is dropped here only if about maxPendingBytes of other fragments arrive while it is in flight.
     while (pendingBytes + bytes > maxPendingBytes) {
-      const victim = oldestBesides(entry)
+      const victim = oldestBesides(pending.values(), entry)
       if (!victim) break
       forget(victim, at)
     }
@@ -193,14 +193,13 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
         remember(key, at)
         return undefined
       }
-      if (holding(sender).events >= maxPendingEventsPerSender) {
-        const oldest = oldestBesides(undefined, sender)
-        if (oldest) forget(oldest, at)
-      }
+      const own = senders.get(sender)
+      if (own && own.events.size >= maxPendingEventsPerSender) forget(own.events.values().next().value!, at)
       entry = { key, sender, count, received: 0, bytes: 0, parts: new Array(count), startedAt: at }
       pending.set(key, entry)
-      const held = holding(sender)
-      senders.set(sender, { bytes: held.bytes, events: held.events + 1 })
+      const held = senders.get(sender) ?? { bytes: 0, events: new Set<PendingEvent>() }
+      held.events.add(entry)
+      senders.set(sender, held)
     }
     if (entry.parts[index]) return undefined
     makeRoom(entry, data.byteLength, at)
@@ -208,8 +207,7 @@ export function createEventReassembler(options: EventReassemblerOptions = {}) {
     entry.received++
     entry.bytes += data.byteLength
     pendingBytes += data.byteLength
-    const held = holding(sender)
-    senders.set(sender, { bytes: held.bytes + data.byteLength, events: held.events })
+    senders.get(sender)!.bytes += data.byteLength
     if (entry.received < count) return undefined
 
     forget(entry, at)
