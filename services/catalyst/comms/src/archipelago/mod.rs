@@ -554,9 +554,13 @@ mod tests {
 
     #[tokio::test]
     async fn connector_status_counts_authenticated_registrations_and_keeps_its_own_fallback() {
-        let state =
-            super::test_support::state_over(Settings::for_tests(), Arc::new(InProcessBus::new()))
-                .await;
+        use crate::protocol::bus::statistics::{SNAPSHOTS_SUBJECT, Snapshot, frames};
+        let bus = Arc::new(InProcessBus::new());
+        let state = super::test_support::state_over(Settings::for_tests(), bus.clone()).await;
+        // The statistics routes answer 503 until the population view has a snapshot.
+        for frame in frames(&Snapshot::default(), uuid::Uuid::nil(), 1, 200).unwrap() {
+            bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
         let (old, _events, _) = state.registry.on_peer_connected("wallet", "session");
         let (_second, _events, _) = state.registry.on_peer_connected("wallet", "other");
         let (_replacement, _events, _) = state.registry.on_peer_connected("wallet", "session");

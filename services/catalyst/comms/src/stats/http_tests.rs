@@ -258,7 +258,9 @@ async fn selected_sql_metadata_order_reaches_hot_scenes_http() {
 }
 #[tokio::test]
 async fn standalone_normalizes_dot_segments_without_collapsing_slashes() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     for path in ["/x/../peers", "/x/%2e%2e/peers", "/./peers"] {
         let (status, _, body) = request(app.clone(), "GET", path, &[]).await;
@@ -428,7 +430,9 @@ async fn query_filters_are_urlsearchparams_with_exact_case_and_store_order() {
 }
 #[tokio::test]
 async fn head_options_method_and_cors_headers_follow_the_original_middleware() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     for path in ["/peers", "/islands/missing", "/unknown", "/status"] {
         let (_, headers, body) =
@@ -527,6 +531,8 @@ async fn retired_scrapes_follow_the_stats_fallback_and_lifecycle_probes_keep_the
 #[tokio::test]
 async fn hot_scenes_fetches_ordered_tiles_on_each_request_and_returns_empty_500_on_throw() {
     let (state, docs, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     assert_eq!(
         request(app.clone(), "GET", "/hot-scenes", &[]).await.2,
@@ -563,7 +569,9 @@ async fn hot_scenes_fetches_ordered_tiles_on_each_request_and_returns_empty_500_
 }
 #[tokio::test]
 async fn root_projection_preserves_other_service_routes_and_fallback() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let root = Router::new()
         .route("/status", get(|| async { "content-status" }))
         .fallback(|| async { (StatusCode::IM_A_TEAPOT, "other") });
@@ -597,7 +605,9 @@ async fn root_projection_preserves_other_service_routes_and_fallback() {
 }
 #[tokio::test]
 async fn nested_head_and_options_do_not_invent_content_length_and_status_reads_each_time() {
-    let (mut state, _, _, _, _sub) = setup();
+    let (mut state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let version = Arc::new(Mutex::new("first".to_string()));
     let read = version.clone();
     state.environment = Arc::new(move || (read.lock().clone(), String::new()));
@@ -624,7 +634,9 @@ async fn nested_head_and_options_do_not_invent_content_length_and_status_reads_e
 
 #[tokio::test]
 async fn an_empty_origin_sets_credentials_but_does_not_reflect_or_replace_status_origin() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let app = http::standalone(state);
     for method in ["GET", "OPTIONS"] {
         let r = request(app.clone(), method, "/peers", &[("Origin", "")]).await;
@@ -788,7 +800,9 @@ async fn source_handler_fixtures_match_pulse_state_and_all_http_aliases() {
 
 #[tokio::test]
 async fn source_host_fallback_excludes_shared_root_statistics_aliases() {
-    let (state, _, _, _, _sub) = setup();
+    let (state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     let standalone = http::standalone(state.clone());
     let root = http::merge_root(Router::new(), state);
     for path in [
@@ -872,7 +886,9 @@ async fn camera_reel_paths_bypass_shared_trailing_slash_normalization() {
 
 #[tokio::test]
 async fn status_reports_the_host_commit_hash() {
-    let (mut state, _, _, _, _sub) = setup();
+    let (mut state, _, _, bus, _sub) = setup();
+    // The routes answer 503 until the population view has a snapshot.
+    publish(&bus, Snapshot::default());
     state.settings.commit_hash = Some("built-commit".into());
     let app = http::standalone(state);
     let response = request(app, "GET", "/status", &[]).await;
@@ -1228,11 +1244,24 @@ mod population_routes {
         let (state, clock, bus, _sub) = timed();
         let app = http::standalone(state.clone());
         let status = || async { request(app.clone(), "GET", "/core-status", &[]).await.2 };
-        assert_eq!(
-            status().await,
-            r#"{"healthy":false,"userCount":0}"#,
-            "nothing received yet"
-        );
+        let unavailable = || async {
+            let mut codes = Vec::new();
+            for path in [
+                "/comms/peers",
+                "/peers",
+                "/hot-scenes",
+                "/islands",
+                "/islands/x",
+                "/parcels",
+                "/core-status",
+                "/status",
+            ] {
+                codes.push(request(app.clone(), "GET", path, &[]).await.0);
+            }
+            assert!(codes.iter().all(|c| *c == 503), "{codes:?}");
+            503
+        };
+        assert_eq!(unavailable().await, 503, "nothing received yet");
         send(
             &bus,
             uuid::Uuid::new_v4(),
@@ -1255,10 +1284,6 @@ mod population_routes {
         assert_eq!(status().await, r#"{"healthy":true,"userCount":2}"#);
         *clock.offset.lock() = Duration::from_secs(31);
         assert_eq!(state.reader.population().state(), ViewState::Unavailable);
-        assert_eq!(
-            status().await,
-            r#"{"healthy":false,"userCount":2}"#,
-            "unhealthy, and the last known total is still the number"
-        );
+        assert_eq!(unavailable().await, 503, "no last known total once unavailable");
     }
 }

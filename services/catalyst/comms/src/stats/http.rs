@@ -539,6 +539,26 @@ async fn handle(
     route: Option<&Route>,
     request: &axum::http::request::Parts,
 ) -> Result<Reply, content::Error> {
+    // While the population view is `Unavailable` (before the first snapshot, or after it went
+    // quiet for too long) these routes answer 503 instead of a body built from nothing or from
+    // old data. `Stale` still serves the last state.
+    if matches!(
+        route,
+        Some(
+            Route::Parcels
+                | Route::Peers
+                | Route::Peer(_)
+                | Route::Islands
+                | Route::Island(_)
+                | Route::HotScenes
+                | Route::CoreStatus
+                | Route::Status
+        )
+    ) && fixed(state).is_none()
+        && state.reader.population().state() == crate::population::State::Unavailable
+    {
+        return Ok(Reply::empty(503));
+    }
     let legacy = fixed(state).unwrap_or_else(|| Arc::new(Legacy::of(state, route)));
     let snapshot = &legacy.snapshot;
     let fold = |id: &str| {
