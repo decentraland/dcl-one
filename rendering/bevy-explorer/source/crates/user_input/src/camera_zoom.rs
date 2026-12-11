@@ -639,6 +639,12 @@ impl CameraZoom {
         self.blend.is_some()
     }
 
+    /// MEASUREMENT ONLY, for the movement trace: the weight the pose takes of the level blended
+    /// to, 0 to 1 on the blend's ease; none outside a blend.
+    pub fn blend_weight(&self) -> Option<f32> {
+        self.blend.as_ref().map(Blend::weight)
+    }
+
     pub fn shoulder_offset(&self, level: CameraZoomLevel) -> Vec2 {
         shoulder_slot(level).map_or(Vec2::ZERO, |slot| self.shoulder_offsets[slot])
     }

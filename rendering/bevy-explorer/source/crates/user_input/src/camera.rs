@@ -107,6 +107,8 @@ pub fn update_camera(
     input_manager: InputManager,
     config: Res<AppConfig>,
     mut look_axes: Local<LookAxes>,
+    // MEASUREMENT ONLY: the movement trace's `in.look`
+    look_taken: Option<ResMut<crate::movement_trace::LookTaken>>,
 ) {
     let dt = time.delta_secs();
 
@@ -160,6 +162,9 @@ pub fn update_camera(
             look.other +=
                 input_manager.get_analog(POINTER_SET, InputPriority::Scroll) - look.pointer;
         }
+    }
+    if let Some(mut look_taken) = look_taken {
+        look_taken.0 = look.pointer;
     }
     let turn = look_axes.turn(
         options.level_in_effect(),
