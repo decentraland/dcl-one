@@ -45,6 +45,13 @@ impl TestFolder {
         std::fs::File::create_new(full_path)?;
         Ok(())
     }
+
+    pub fn remove_file(&self, file_path: &Path) -> Result<(), anyhow::Error> {
+        let full_path = self.0.join(file_path);
+        log::debug!("Removing file {}", full_path.display());
+        std::fs::remove_file(full_path)?;
+        Ok(())
+    }
 }
 
 impl Display for TestFolder {

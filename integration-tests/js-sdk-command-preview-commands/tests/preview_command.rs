@@ -39,7 +39,11 @@ async fn adding_new_txt_file() {
     }
 
     tokio::select! {
-        _ = runner(&[FileModifications::Create("assets/a.txt")], matcher) => {},
+        _ = runner(
+            &[],
+            &[FileModifications::Create("assets/a.txt")],
+            matcher
+        ) => {},
         _ = tokio::time::sleep(Duration::from_secs(30)) => {
             panic!("Test timeout")
         }
@@ -62,7 +66,11 @@ async fn adding_new_png_file() {
     }
 
     tokio::select! {
-        _ = runner(&[FileModifications::Create("assets/a.png")], matcher) => {},
+        _ = runner(
+            &[],
+            &[FileModifications::Create("assets/a.png")],
+            matcher
+        ) => {},
         _ = tokio::time::sleep(Duration::from_secs(30)) => {
             panic!("Test timeout")
         }
@@ -89,15 +97,107 @@ async fn adding_new_glb_file() {
     }
 
     tokio::select! {
-        _ = runner(&[FileModifications::Create("assets/a.glb")], matcher) => {},
+        _ = runner(
+            &[],
+            &[FileModifications::Create("assets/a.glb")],
+            matcher
+        ) => {},
         _ = tokio::time::sleep(Duration::from_secs(30)) => {
             panic!("Test timeout")
         }
     };
 }
 
-async fn runner<F>(file_modifications: &[FileModifications], mut matcher: F)
-where
+/// Removing a txt file should send UpdateScene
+#[tokio::test]
+async fn removing_txt_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        matches!(first_message, PreviewMessage::UpdateScene(_))
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt"],
+            &[FileModifications::Remove("assets/a.txt")],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Removing a png file should send UpdateScene
+#[tokio::test]
+async fn removing_png_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        matches!(first_message, PreviewMessage::UpdateScene(_))
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.png"],
+            &[FileModifications::Remove("assets/a.png")],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Adding a glb file should send UpdateModel with type UmtRemove
+#[tokio::test]
+async fn removing_glb_file() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+        let PreviewMessage::UpdateModel(update_model) = first_message else {
+            log::error!("First message was not a `UpdateModel`.");
+            return false;
+        };
+
+        update_model.r#type() == UpdateModelType::UmtRemove && update_model.src == "assets/a.glb"
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.glb"],
+            &[FileModifications::Remove("assets/a.glb")],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+async fn runner<F>(
+    initial_files: &[&'static str],
+    file_modifications: &[FileModifications],
+    mut matcher: F,
+) where
     F: for<'a> AsyncFnMut(&'a mut TestWebsocket) -> bool,
 {
     init_logger();
@@ -108,6 +208,13 @@ where
         panic!("Failed to create test folder.");
     };
     log::debug!("Created test folder at {test_folder}");
+
+    for initial_file in initial_files {
+        if test_folder.touch_file(Path::new(initial_file)).is_err() {
+            drop(test_folder);
+            panic!("Failed to create initial files in test folder");
+        }
+    }
 
     let Ok(test_server) = TestServer::new(&test_folder)
         .await
@@ -138,7 +245,14 @@ where
                 }
             }
             FileModifications::Update(path) => todo!(),
-            FileModifications::Remove(path) => todo!(),
+            FileModifications::Remove(path) => {
+                if test_folder.remove_file(Path::new(path)).is_err() {
+                    drop(test_websocket);
+                    test_server.kill().await;
+                    drop(test_folder);
+                    panic!("Failed to create new file in test folder");
+                }
+            }
         }
     }
 
