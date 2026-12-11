@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod bounds;
 mod coast;
 mod day_night;
 mod debug_panel;
@@ -52,7 +51,6 @@ use common::{
 use console::DoAddConsoleCommand;
 
 use crate::{
-    bounds::BoundsPlugin,
     coast::CoastPlugin,
     day_night::{day_fraction, DayNightPlugin},
     grass::GrassPlugin,
@@ -118,7 +116,6 @@ impl Plugin for VisualsPlugin {
             .add_plugins(WireframePlugin::default())
             .add_plugins(DayNightPlugin)
             .add_plugins((landscape, SolidsPlugin))
-            .add_plugins(BoundsPlugin)
             .add_systems(
                 Update,
                 apply_global_light

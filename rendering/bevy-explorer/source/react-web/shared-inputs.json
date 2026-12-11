@@ -944,6 +944,10 @@
           "kind": "regular"
         },
         {
+          "name": "googleTagPlacesFrame.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "googleTagSignInReturn.test.ts",
           "kind": "regular"
         },
@@ -13606,7 +13610,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/benchmarkSwitches.test.tsx",
-      "sha256": "20a105db7f8ba5c99bb4c04f61e2e0a0b00cbedf18aa07702e90149e6e568c22"
+      "sha256": "d42a183402039720a01027f97a78b174a48be6d9783a80263082d93e4b44b088"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bootExitFullscreen.test.ts",
@@ -14678,7 +14682,7 @@
     },
     {
       "path": "library/explorer-core/shell/googleTag.ts",
-      "sha256": "4412f3121ee53f60aef6ccb7eb008dd26e7341fa39d91c22e0e8f1572109bfe2"
+      "sha256": "9244812629d52c27d800ddef81550ea0781bbf4f6c4053e97f869cdce6c9612f"
     },
     {
       "path": "library/explorer-core/shell/guestLogin.ts",
@@ -14771,6 +14775,10 @@
     {
       "path": "library/explorer-core/test/googleTagEmbed.test.ts",
       "sha256": "e35cfaaa89746ab4cbec414877a70ccc69cb2390a3c9ca60de769b339f39d7bf"
+    },
+    {
+      "path": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
+      "sha256": "47f0ac20d9b4710cd9171e01ffdd7c0e14b6de521db1814d69aa7f7013804073"
     },
     {
       "path": "library/explorer-core/test/googleTagSignInReturn.test.ts",
@@ -24973,6 +24981,21 @@
     },
     {
       "from": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
+      "to": "library/explorer-core/shell/googleTag.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
       "to": "library/explorer-core/shell/googleTag.ts",
       "kind": "test:runtime"
     },
@@ -89164,6 +89187,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/googleTagEmbed.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/googleTagPlacesFrame.test.ts",
       "kind": "type"
     },
     {

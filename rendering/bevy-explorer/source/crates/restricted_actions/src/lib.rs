@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent_commands;
+mod bounds;
 pub mod explorer_ui;
 mod home;
 mod hud_streams;
@@ -39,7 +40,7 @@ use common::{
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
     runtime_analytics::LoadingEvent,
-    sets::{PostUpdateSets, SceneSets},
+    sets::SceneSets,
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
         PlayerAddress, PlayerBounds, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera,
@@ -149,14 +150,7 @@ impl Plugin for RestrictedActionsPlugin {
             )
                 .in_set(SceneSets::RestrictedActions),
         );
-        // once the player's physics has moved it, before the camera follows
-        app.add_systems(
-            PostUpdate,
-            hold_on_set
-                .run_if(resource_exists::<PlayerBounds>)
-                .after(PostUpdateSets::PlayerUpdate)
-                .before(PostUpdateSets::CameraUpdate),
-        );
+        app.add_plugins(bounds::BoundsPlugin);
         app.add_plugins(SceneCreditsPlugin);
         app.add_plugins(scene_storage::SceneStoragePlugin);
         app.init_resource::<PendingPortableCommands>();
@@ -400,10 +394,14 @@ pub fn handle_player_move_requests(
                     continue;
                 }
                 // a move off the bounds is refused before the player is asked to allow it, as a
-                // teleport or a realm change is. The same check runs again once allowed (below): a
-                // guard of one parcel lookup on the path that writes the player's position
-                if let (Some(bounds), Ok(scene)) = (bounds.as_deref(), scenes.get(scene_ent)) {
-                    if !bounds_allow(bounds, scene_move_target(&pending, scene.base)) {
+                // teleport or a realm change is: the only bounds check on this path, so a scene
+                // that can't be found is refused too. Its target and the bounds can't change while
+                // the prompt is open
+                if let Some(bounds) = bounds.as_deref() {
+                    let held = scenes.get(scene_ent).is_ok_and(|scene| {
+                        bounds_allow(bounds, scene_move_target(&pending, scene.base))
+                    });
+                    if !held {
                         warn!(
                             "player move request from {scene_ent:?}: {}",
                             PlayerBounds::HELD
@@ -437,17 +435,6 @@ pub fn handle_player_move_requests(
             warn!("player move request from {scene_entity:?}: target is outside scene bounds");
             pending.send_fail();
             continue;
-        }
-
-        if let Some(bounds) = bounds.as_deref() {
-            if !bounds_allow(bounds, world_target) {
-                warn!(
-                    "player move request from {scene_entity:?}: {}",
-                    PlayerBounds::HELD
-                );
-                pending.send_fail();
-                continue;
-            }
         }
 
         apply_player_move(
@@ -641,78 +628,6 @@ fn bounded_step(bounds: &PlayerBounds, from: Vec3, target: Vec3, t: f32) -> Opti
         from + (target - from) * t
     };
     bounds.holds_point(at).then_some(at)
-}
-
-/// How far the player's centre may stand off the set before [`hold_on_set`] moves it back: the
-/// avatar's radius. Against a wall the centre is on the set's edge, a few centimetres past it at
-/// most, at a corner.
-const OFF_SET_TOLERANCE: f32 = PlayerBounds::WALL_OFFSET;
-
-/// The last position on the set of a run held to its parcels (`--bounds`) where [`hold_on_set`]
-/// saw the player: where it puts back a player that leaves the set. Kept on the player, from its
-/// first frame on the set.
-#[derive(Component, Debug, Clone, Copy, PartialEq)]
-pub struct LastHeldPosition(pub Vec3);
-
-/// Belt and braces for a run held to its parcels (`--bounds`): whatever moved the player (a scene's
-/// push, a platform, a path no check knows of), a centre more than [`OFF_SET_TOLERANCE`] off the set
-/// goes back to its [`LastHeldPosition`], at rest. With none yet, the landing runs again, which puts
-/// the player on the set. A landing under way is left to place the player.
-fn hold_on_set(
-    mut commands: Commands,
-    bounds: Res<PlayerBounds>,
-    mut player: Query<
-        (
-            Entity,
-            &mut Transform,
-            &mut AvatarDynamicState,
-            Option<&mut LastHeldPosition>,
-            Has<OutOfWorld>,
-        ),
-        With<PrimaryUser>,
-    >,
-) {
-    let Ok((entity, mut transform, mut dynamics, last_held, landing)) = player.single_mut() else {
-        return;
-    };
-    if landing {
-        return;
-    }
-    let at = transform.translation;
-    if bounds.holds_point(at) {
-        match last_held {
-            Some(mut held) => {
-                held.set_if_neq(LastHeldPosition(at));
-            }
-            None => {
-                commands.entity(entity).try_insert(LastHeldPosition(at));
-            }
-        }
-        return;
-    }
-    if near_set(&bounds, at) {
-        return;
-    }
-    match last_held {
-        Some(held) => {
-            transform.translation = held.0;
-            dynamics.velocity = Vec3::ZERO;
-        }
-        None => {
-            commands.entity(entity).try_insert(OutOfWorld::default());
-        }
-    }
-}
-
-/// Whether `at` is within [`OFF_SET_TOLERANCE`] of a parcel of the set on each axis: a parcel is
-/// far wider than the tolerance, so then one of the nine points around `at` lies on it.
-fn near_set(bounds: &PlayerBounds, at: Vec3) -> bool {
-    let reach = [-OFF_SET_TOLERANCE, 0.0, OFF_SET_TOLERANCE];
-    reach.iter().any(|&dx| {
-        reach
-            .iter()
-            .any(|&dz| bounds.holds_point(at + Vec3::new(dx, 0.0, dz)))
-    })
 }
 
 pub fn update_player_move(
@@ -4281,102 +4196,6 @@ mod player_move_tests {
         let (mut app, player, scene) = held_scene(&[IVec2::ZERO, IVec2::new(2, 0)]);
         assert_eq!(scene_walk(&mut app, scene, [40.0, 0.0, 8.0]), None);
         assert!(app.world().get::<ActivePlayerMove>(player).is_some());
-    }
-
-    /// An app running only [`hold_on_set`], held to 0,0, with the player at `at`.
-    fn holding(at: Vec3) -> (App, Entity) {
-        let mut app = App::new();
-        app.insert_resource(PlayerBounds::new(vec![IVec2::ZERO]))
-            .add_systems(Update, hold_on_set);
-        let player = app
-            .world_mut()
-            .spawn((
-                PrimaryUser::default(),
-                Transform::from_translation(at),
-                AvatarDynamicState::default(),
-            ))
-            .id();
-        app.update();
-        (app, player)
-    }
-
-    fn place(app: &mut App, player: Entity, at: Vec3, velocity: Vec3) {
-        app.world_mut()
-            .get_mut::<Transform>(player)
-            .unwrap()
-            .translation = at;
-        app.world_mut()
-            .get_mut::<AvatarDynamicState>(player)
-            .unwrap()
-            .velocity = velocity;
-        app.update();
-    }
-
-    #[test]
-    fn a_bounded_player_pushed_off_the_set_goes_back_to_where_it_last_stood_on_it() {
-        let held = Vec3::new(8.0, 0.0, -8.0);
-        let (mut app, player) = holding(held);
-        let at = |app: &App| app.world().get::<Transform>(player).unwrap().translation;
-        // the place is kept on the player itself
-        let kept = |app: &App| app.world().get::<LastHeldPosition>(player).copied();
-        assert_eq!(kept(&app), Some(LastHeldPosition(held)));
-        // over the wall tops and off the set, as a scene's push could take it: back, at rest
-        place(
-            &mut app,
-            player,
-            Vec3::new(-6.0, 12_000.0, -8.0),
-            Vec3::Y * 1e6,
-        );
-        assert_eq!(at(&app), held);
-        let rest = app.world().get::<AvatarDynamicState>(player).unwrap();
-        assert_eq!(rest.velocity, Vec3::ZERO);
-        // through a wall at its own height, as a platform could carry it
-        place(&mut app, player, Vec3::new(17.2, 0.0, -8.0), Vec3::ZERO);
-        assert_eq!(at(&app), held);
-        // a position that is not a number goes back too
-        place(&mut app, player, Vec3::NAN, Vec3::ZERO);
-        assert_eq!(at(&app), held);
-        // anywhere on the set, at any height, is where it last stood
-        let high = Vec3::new(15.9, 9_000.0, -0.1);
-        place(&mut app, player, high, Vec3::ZERO);
-        assert_eq!(kept(&app), Some(LastHeldPosition(high)));
-        place(&mut app, player, Vec3::new(30.0, 0.0, -8.0), Vec3::ZERO);
-        assert_eq!(at(&app), high);
-    }
-
-    #[test]
-    fn a_bounded_player_at_the_sets_edge_stays_where_it_is() {
-        // a body against a wall has its centre on the edge, a few centimetres past it at a corner
-        let (mut app, player) = holding(Vec3::new(8.0, 0.0, -8.0));
-        let edge = Vec3::new(16.0 + OFF_SET_TOLERANCE * 0.9, 0.0, 0.05);
-        place(&mut app, player, edge, Vec3::X);
-        let world = app.world();
-        assert_eq!(world.get::<Transform>(player).unwrap().translation, edge);
-        assert_eq!(
-            world.get::<AvatarDynamicState>(player).unwrap().velocity,
-            Vec3::X
-        );
-    }
-
-    #[test]
-    fn a_bounded_player_off_the_set_with_no_place_held_lands_again() {
-        let off = Vec3::new(40.0, 0.0, -8.0);
-        let (app, player) = holding(off);
-        assert!(app.world().get::<OutOfWorld>(player).is_some());
-    }
-
-    #[test]
-    fn a_bounded_landing_under_way_places_the_player_itself() {
-        let (mut app, player) = holding(Vec3::new(8.0, 0.0, -8.0));
-        app.world_mut().entity_mut(player).insert(OutOfWorld {
-            spawn_point: Some("door".to_owned()),
-        });
-        let off = Vec3::new(40.0, 0.0, -8.0);
-        place(&mut app, player, off, Vec3::ZERO);
-        let world = app.world();
-        assert_eq!(world.get::<Transform>(player).unwrap().translation, off);
-        let landing = world.get::<OutOfWorld>(player).unwrap();
-        assert_eq!(landing.spawn_point.as_deref(), Some("door"));
     }
 
     #[test]

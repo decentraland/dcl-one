@@ -239,7 +239,7 @@ describe('bounds on /play', () => {
   it('goes to the engine only from the HUD-less embed; a page with the HUD never hands it over', () => {
     const q = new URLSearchParams('bounds=0,0;1,0&logFps=true')
     expect(launchOptionsFromUrl(q, launchOmits(true)).bounds).toBe('0,0;1,0')
-    expect(launchOptionsFromUrl(q, launchOmits(false)).bounds).toBeUndefined()
+    expect('bounds' in launchOptionsFromUrl(q, launchOmits(false))).toBe(false)
     // the other launch params still go
     expect(launchOptionsFromUrl(q, launchOmits(false)).logFps).toBe(true)
   })

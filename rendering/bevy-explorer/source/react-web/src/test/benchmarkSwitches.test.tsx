@@ -81,7 +81,7 @@ describe('what the engine is handed', () => {
     expect(entryEngineOptions(entry('?portables=a'), true).launch.autopilot).toBe(false)
     // `bounds` goes from the HUD-less embed only
     expect(entryEngineOptions(entry('?bounds=0,0'), false, true).launch.bounds).toBe('0,0')
-    expect(entryEngineOptions(entry('?bounds=0,0'), false, false).launch.bounds).toBeUndefined()
+    expect('bounds' in entryEngineOptions(entry('?bounds=0,0'), false, false).launch).toBe(false)
   })
 
   it('has no autopilot key and no stream anywhere else', () => {
