@@ -1,15 +1,16 @@
 // The web shell's purchase dialog's avatar (shop/purchasePreview): the buyer's own avatar, wearing the wearable being
 // bought or playing the emote, drawn by the engine on the passport's stage (../profile/PassportAvatar) where the shell's
 // dialog leaves its window. Every layer of this page is cut open there (lib/engineWindow, over every popup), and the
-// shell hears when the avatar is drawn, or can't be, so it opens its window only then. While it is up, a passport under
-// the dialog shows its picture, and takes the stage back after.
+// shell hears when the avatar is drawn, or can't be, so it opens its window only then. The buyer's drag and wheel over
+// the window come from the shell (its dialog is over this page) and turn and zoom the avatar. While it is up, a passport
+// under the dialog shows its picture, and takes the stage back after.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { hexToColor3 } from '@explorer-core/lib/color'
 import { onShellMessage, postToShell } from '@explorer-core/lib/shell'
-import { parsePreviewEvent, SHOP_PREVIEW_EVENT, SHOP_PREVIEW_PROTOCOL, SHOP_PREVIEW_STATE, type ShopPreviewOpen } from '../../../shop/purchasePreview'
+import { parsePreviewEvent, parsePreviewInput, SHOP_PREVIEW_EVENT, SHOP_PREVIEW_INPUT, SHOP_PREVIEW_PROTOCOL, SHOP_PREVIEW_STATE, type ShopPreviewOpen } from '../../../shop/purchasePreview'
 import { wornTryingOn } from '../../../shop/tryOn'
 import { OVER_EVERY_POPUP, setEngineWindow } from '../../lib/engineWindow'
 import { takePassportStage } from '../profile/PassportAvatar'
@@ -119,6 +120,23 @@ export function ShellPurchasePreview(): null {
     const timer = setTimeout(() => tell('failed'), ANSWER_TIMEOUT_MS)
     return () => clearTimeout(timer)
   }, [shellId, state])
+
+  // The buyer's hand on the window: only this dialog's, and only once its avatar is drawn.
+  const handTo = useRef<{ shellId: number; stageId: number; height: number } | null>(null)
+  handTo.current = state === 'ready' && stage != null && asked != null ? { shellId: stage.shellId, stageId: stage.id, height: asked.rect.height } : null
+  useEffect(
+    () =>
+      onShellMessage(SHOP_PREVIEW_INPUT, (m) => {
+        const input = parsePreviewInput(m)
+        const to = handTo.current
+        if (input == null || to == null || input.id !== to.shellId) return
+        const { hand } = input
+        if (hand.kind === 'drag') send.current({ kind: 'passportPreviewDrag', id: to.stageId, dx: hand.dx, seconds: hand.seconds })
+        // the height in the window, as a height in the rect the engine draws (BLEED past each of its edges)
+        else send.current({ kind: 'passportPreviewZoom', id: to.stageId, zoom: hand.zoom, anchor: (hand.anchor * to.height + BLEED) / (to.height + 2 * BLEED) })
+      }),
+    []
+  )
 
   // An emote plays once the avatar is drawn, and stops or plays again with the dialog's STOP / PLAY.
   const emote = asked?.emote === true ? asked.urn : null

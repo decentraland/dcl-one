@@ -1,9 +1,9 @@
 // The purchase dialog's avatar window (shell/shop/purchaseAvatar) as the shop overlay draws it: what it asks the app
 // for, when it opens the dialog over the engine's picture, and STOP / PLAY for an emote.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { holeClip } from '@explorer-core/lib/holeClip'
-import type { ShopPreviewEvent, ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
+import { SHOP_PREVIEW_EVENT, SHOP_PREVIEW_INPUT, type ShopPreviewEvent, type ShopPreviewInput, type ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
 import { createShopOverlay } from '../shell/shop/overlay'
 import { windowCut, type ShopPreviewLink } from '../shell/shop/purchaseAvatar'
 
@@ -12,9 +12,9 @@ const hat = { name: "Santa's Hat", creator: 'Aurora', rarity: 'mythic', credits:
 const emote = { ...hat, name: 'Backflip', category: 'emote' }
 const WINDOW = { x: 100, y: 200, width: 283, height: 456 }
 
-function link(): ShopPreviewLink & { posted: ShopPreviewEvent[]; answer: (state: ShopPreviewState) => void } {
+function link(): ShopPreviewLink & { posted: Array<ShopPreviewEvent | ShopPreviewInput>; answer: (state: ShopPreviewState) => void } {
   const listeners = new Set<(state: ShopPreviewState) => void>()
-  const posted: ShopPreviewEvent[] = []
+  const posted: Array<ShopPreviewEvent | ShopPreviewInput> = []
   return {
     posted,
     post: (event) => void posted.push(event),
@@ -25,7 +25,10 @@ function link(): ShopPreviewLink & { posted: ShopPreviewEvent[]; answer: (state:
     answer: (state) => act(() => listeners.forEach((listener) => listener(state)))
   }
 }
-const opened = (l: ReturnType<typeof link>) => l.posted.at(-1)?.open
+const asks = (l: ReturnType<typeof link>) => l.posted.filter((e): e is ShopPreviewEvent => e.type === SHOP_PREVIEW_EVENT)
+const opened = (l: ReturnType<typeof link>) => asks(l).at(-1)?.open
+const hands = (l: ReturnType<typeof link>) => l.posted.flatMap((e) => (e.type === SHOP_PREVIEW_INPUT ? [e] : []))
+const overlayRoot = () => document.querySelector<HTMLElement>('[data-shell-dialog]')!
 const dialogRoot = () => document.querySelector<HTMLElement>('[data-shell-dialog-layers]')!
 
 describe('the purchase dialog’s avatar window', () => {
@@ -84,6 +87,12 @@ describe('the purchase dialog’s avatar window', () => {
     // The button's own box (here the mocked window's) is shut again inside the opening.
     expect(dialogRoot().style.clipPath).toBe(windowCut(WINDOW, 12, stop.getBoundingClientRect()))
     expect(dialogRoot().style.clipPath).not.toBe(windowCut(WINDOW, 12))
+    // a press on it is the button's, not a drag of the avatar
+    fireEvent.pointerDown(stop, { pointerId: 1, button: 0, clientX: 200, clientY: 620 })
+    fireEvent.pointerMove(overlayRoot(), { pointerId: 1, clientX: 240, clientY: 620 })
+    fireEvent.pointerUp(stop, { pointerId: 1, clientX: 240, clientY: 620 })
+    await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+    expect(hands(l)).toEqual([])
     fireEvent.click(stop)
     expect(opened(l)).toMatchObject({ playing: false })
     fireEvent.click(screen.getByRole('button', { name: 'Play' }))
@@ -102,6 +111,65 @@ describe('the purchase dialog’s avatar window', () => {
     vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({ ...lower, left: lower.x, top: lower.y, right: lower.x + lower.width, bottom: lower.y + lower.height, toJSON: () => null } as DOMRect)
     await act(async () => void window.dispatchEvent(new Event('resize')))
     expect(opened(l)).toMatchObject({ rect: lower })
+  })
+
+  it('turns the drawn avatar with a drag in the window, and only there', async () => {
+    const l = link()
+    const ui = createShopOverlay(vi.fn(), l)
+    await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+    const id = opened(l)!.id
+    const root = overlayRoot()
+    // not before the avatar is drawn
+    fireEvent.pointerDown(root, { pointerId: 1, button: 0, clientX: 200, clientY: 400 })
+    fireEvent.pointerMove(root, { pointerId: 1, clientX: 230, clientY: 400 })
+    fireEvent.pointerUp(root, { pointerId: 1, clientX: 230, clientY: 400 })
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
+    expect(hands(l)).toEqual([])
+    // outside the window, the press is the dialog's own
+    fireEvent.pointerDown(root, { pointerId: 2, button: 0, clientX: 50, clientY: 400 })
+    fireEvent.pointerMove(root, { pointerId: 2, clientX: 90, clientY: 400 })
+    fireEvent.pointerUp(root, { pointerId: 2, clientX: 90, clientY: 400 })
+    // in it
+    expect(fireEvent.pointerDown(root, { pointerId: 3, button: 0, clientX: 200, clientY: 400 })).toBe(false)
+    expect(root.style.cursor).toBe('grabbing')
+    fireEvent.pointerMove(root, { pointerId: 3, clientX: 230, clientY: 410 })
+    await waitFor(() => expect(hands(l)).toHaveLength(1))
+    expect(hands(l)[0]).toMatchObject({ type: SHOP_PREVIEW_INPUT, v: 1, id, hand: { kind: 'drag', dx: 30 } })
+    expect((hands(l)[0]!.hand as { seconds: number }).seconds).toBeGreaterThan(0)
+    fireEvent.pointerUp(root, { pointerId: 3, clientX: 230, clientY: 410 })
+    expect(root.style.cursor).toBe('grab')
+    await act(async () => ui.hide())
+    expect(root.style.cursor).toBe('')
+  })
+
+  it('zooms the drawn avatar with the wheel toward the pointer, between the Shop’s bounds, and leaves the wheel alone elsewhere', async () => {
+    const l = link()
+    const ui = createShopOverlay(vi.fn(), l)
+    await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+    const id = opened(l)!.id
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })
+    const root = overlayRoot()
+    expect(fireEvent.wheel(root, { deltaY: -200, clientX: 50, clientY: 314 })).toBe(true)
+    expect(fireEvent.wheel(root, { deltaY: -200, clientX: 200, clientY: 314 })).toBe(false)
+    await waitFor(() => expect(hands(l)).toHaveLength(1))
+    expect(hands(l)[0]!.hand).toEqual({ kind: 'zoom', zoom: Math.exp(0.3), anchor: 0.25 })
+    for (let i = 0; i < 20; i++) fireEvent.wheel(root, { deltaY: -400, clientX: 200, clientY: 314 })
+    await waitFor(() => expect(hands(l).at(-1)!.hand).toMatchObject({ zoom: 2.5 }))
+  })
+
+  it('sends the wheel waiting for its frame when the window moves before it', async () => {
+    const l = link()
+    const ui = createShopOverlay(vi.fn(), l)
+    await act(async () => ui.show({ step: 'confirm', items: [hat], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
+    l.answer({ type: 'bevy-app:shop-preview', v: 1, id: opened(l)!.id, state: 'ready' })
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    fireEvent.wheel(overlayRoot(), { deltaY: -200, clientX: 200, clientY: 314 })
+    expect(hands(l)).toEqual([])
+    const moved = { ...WINDOW, y: 150 }
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockReturnValue({ ...moved, left: moved.x, top: moved.y, right: moved.x + moved.width, bottom: moved.y + moved.height, toJSON: () => null } as DOMRect)
+    await act(async () => void window.dispatchEvent(new Event('resize')))
+    expect(hands(l).map((h) => h.hand)).toEqual([{ kind: 'zoom', zoom: Math.exp(0.3), anchor: 0.25 }])
+    frame.mockRestore()
   })
 
   it('draws no avatar for a cart, a NAME, or where the page has no line to the app', async () => {

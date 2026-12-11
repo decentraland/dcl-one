@@ -1,17 +1,19 @@
 // A page for test/browser/purchaseAvatar.browser.test.ts: the shop's purchase dialog with its avatar window open over an
 // interactive page, laid out in a real browser. The app's answer is faked: the avatar is "drawn" as soon as it is asked.
-import type { ShopPreviewEvent, ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
+import { SHOP_PREVIEW_INPUT, type ShopPreviewEvent, type ShopPreviewHand, type ShopPreviewInput, type ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
 import { createShopOverlay } from '../../shell/shop/overlay'
 import type { ShopPreviewLink } from '../../shell/shop/purchaseAvatar'
 
 document.documentElement.style.setProperty('--ui-scale', '1')
 document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{animation:none!important;transition:none!important}' }))
 
-type Probe = { appPresses: number; pressedOn: string | null; playing: boolean | null }
+type Probe = { appPresses: number; pressedOn: string | null; playing: boolean | null; hands: ShopPreviewHand[]; wheelKept: boolean | null }
 const probe = window as unknown as Probe & { renderPurchase: (kind: 'hat' | 'emote') => void }
 probe.appPresses = 0
 probe.pressedOn = null
 probe.playing = null
+probe.hands = []
+probe.wheelKept = null
 
 // Where each press lands, before anything handles it.
 addEventListener(
@@ -22,10 +24,16 @@ addEventListener(
   },
   { capture: true }
 )
+// Whether the last wheel was kept from the page (no scroll, no browser zoom), once the dialog has handled it.
+addEventListener('wheel', (e) => void (probe.wheelKept = e.defaultPrevented), { passive: true })
 
 const listeners = new Set<(state: ShopPreviewState) => void>()
 const link: ShopPreviewLink = {
-  post(event: ShopPreviewEvent) {
+  post(event: ShopPreviewEvent | ShopPreviewInput) {
+    if (event.type === SHOP_PREVIEW_INPUT) {
+      probe.hands.push(event.hand)
+      return
+    }
     if (event.open == null) return
     probe.playing = event.open.playing
     const id = event.open.id

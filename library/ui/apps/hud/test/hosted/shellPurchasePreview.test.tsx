@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import type { PassportPreviewMessage, Wearable } from '@explorer-core/engine/protocol'
-import { SHOP_PREVIEW_EVENT, SHOP_PREVIEW_STATE, type ShopPreviewOpen } from '../../../shop/purchasePreview'
+import { SHOP_PREVIEW_EVENT, SHOP_PREVIEW_INPUT, SHOP_PREVIEW_STATE, type ShopPreviewHand, type ShopPreviewOpen } from '../../../shop/purchasePreview'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { lookFor, ShellPurchasePreview } from '../../features/shop/ShellPurchasePreview'
@@ -49,6 +49,9 @@ function setup(backpack: Partial<EngineSession['backpack']> = {}) {
     /** The shell's ask, as it posts it to the app's frame. */
     shell: (open: Partial<ShopPreviewOpen> | null) =>
       act(() => void window.dispatchEvent(new MessageEvent('message', { data: { type: SHOP_PREVIEW_EVENT, v: 1, open: ask(open) }, origin: location.origin, source: window }))),
+    /** The buyer's hand on the window, as the shell passes it on. */
+    hand: (id: number, hand: ShopPreviewHand) =>
+      act(() => void window.dispatchEvent(new MessageEvent('message', { data: { type: SHOP_PREVIEW_INPUT, v: 1, id, hand }, origin: location.origin, source: window }))),
     /** The engine's answer about its stage. */
     engine: (state: EngineSession['passportPreview']['state']) => view.rerender(tree(state)),
     stageId: () => (opens(sent).at(-1) as { id: number }).id
@@ -127,6 +130,31 @@ describe('the purchase dialog’s avatar, on the app’s side', () => {
     expect(s.sent.at(-1)).toEqual({ kind: 'passportPreviewEmote', id: s.stageId(), urn: EMOTE })
   })
 
+  it('turns and zooms the avatar with the buyer’s hand once it is drawn, the wheel’s height counted in the rect the engine draws', () => {
+    const s = setup()
+    s.shell({ id: 7 })
+    const before = s.sent.length
+    s.hand(7, { kind: 'drag', dx: 24, seconds: 0.016 })
+    expect(s.sent.length).toBe(before)
+    s.engine({ id: s.stageId(), state: 'ready' })
+    s.hand(7, { kind: 'drag', dx: 24, seconds: 0.016 })
+    expect(s.sent.at(-1)).toEqual({ kind: 'passportPreviewDrag', id: s.stageId(), dx: 24, seconds: 0.016 })
+    s.hand(7, { kind: 'zoom', zoom: 1.6, anchor: 0 })
+    expect(s.sent.at(-1)).toEqual({ kind: 'passportPreviewZoom', id: s.stageId(), zoom: 1.6, anchor: 3 / 462 })
+    s.hand(7, { kind: 'zoom', zoom: 1.6, anchor: 1 })
+    expect(s.sent.at(-1)).toEqual({ kind: 'passportPreviewZoom', id: s.stageId(), zoom: 1.6, anchor: 459 / 462 })
+  })
+
+  it('drops a hand meant for another dialog’s avatar', () => {
+    const s = setup()
+    s.shell({ id: 7 })
+    s.engine({ id: s.stageId(), state: 'ready' })
+    const before = s.sent.length
+    s.hand(6, { kind: 'drag', dx: 24, seconds: 0.016 })
+    s.hand(8, { kind: 'zoom', zoom: 2, anchor: 0.5 })
+    expect(s.sent.length).toBe(before)
+  })
+
   it('moves the avatar with the window', () => {
     const s = setup()
     s.shell({})
@@ -163,6 +191,9 @@ describe('the purchase dialog’s avatar, on the app’s side', () => {
       act(() => setEngineWindow({ popup: 3, rect: { x: 0, y: 0, width: 500, height: 900 }, round: {} }))
       expect(s.told().at(-1)).toEqual({ type: SHOP_PREVIEW_STATE, v: 1, id: 7, state: 'failed' })
       const asked = s.sent.length
+      // the passport's avatar is not the dialog's to turn
+      s.hand(7, { kind: 'drag', dx: 24, seconds: 0.016 })
+      expect(s.sent.length).toBe(asked)
       s.shell(null)
       expect(s.sent.length).toBe(asked)
       expect(JSON.parse(screen.getByTestId('window').textContent!)).toMatchObject({ popup: 3 })

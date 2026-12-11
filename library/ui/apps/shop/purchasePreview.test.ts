@@ -1,6 +1,6 @@
 // The purchase dialog's avatar messages between the web shell and the app (./purchasePreview): what each side accepts.
 import { describe, expect, it } from 'vitest'
-import { parsePreviewEvent, parsePreviewState, SHOP_PREVIEW_EVENT, SHOP_PREVIEW_STATE } from './purchasePreview'
+import { parsePreviewEvent, parsePreviewInput, parsePreviewState, SHOP_PREVIEW_EVENT, SHOP_PREVIEW_INPUT, SHOP_PREVIEW_STATE } from './purchasePreview'
 
 const URN = 'urn:decentraland:matic:collections-v2:0xabc:1'
 const open = { id: 4, urn: URN, emote: false, category: 'hat', rect: { x: 10, y: 20, width: 283, height: 456 }, dpr: 2, radius: 12, playing: true }
@@ -45,5 +45,34 @@ describe('the app’s answer, as the shell reads it', () => {
     ['another state', { type: SHOP_PREVIEW_STATE, v: 1, id: 4, state: 'loading' }]
   ])('rejects %s', (_what, m) => {
     expect(parsePreviewState(m)).toBeNull()
+  })
+})
+
+describe('the shell’s hand on the window, as the app reads it', () => {
+  it('reads a drag', () => {
+    expect(parsePreviewInput({ type: SHOP_PREVIEW_INPUT, v: 1, id: 3, hand: { kind: 'drag', dx: -12, seconds: 0.016 } })).toEqual({
+      type: SHOP_PREVIEW_INPUT,
+      v: 1,
+      id: 3,
+      hand: { kind: 'drag', dx: -12, seconds: 0.016 }
+    })
+  })
+
+  it('reads the wheel, its anchor kept inside the window', () => {
+    expect(parsePreviewInput({ type: SHOP_PREVIEW_INPUT, v: 1, id: 3, hand: { kind: 'zoom', zoom: 1.8, anchor: 1.4 } })?.hand).toEqual({ kind: 'zoom', zoom: 1.8, anchor: 1 })
+  })
+
+  it.each([
+    ['another type', { type: SHOP_PREVIEW_EVENT, v: 1, id: 3, hand: { kind: 'drag', dx: 1, seconds: 1 } }],
+    ['another protocol', { type: SHOP_PREVIEW_INPUT, v: 2, id: 3, hand: { kind: 'drag', dx: 1, seconds: 1 } }],
+    ['no id', { type: SHOP_PREVIEW_INPUT, v: 1, hand: { kind: 'drag', dx: 1, seconds: 1 } }],
+    ['no hand', { type: SHOP_PREVIEW_INPUT, v: 1, id: 3 }],
+    ['a drag over no time', { type: SHOP_PREVIEW_INPUT, v: 1, id: 3, hand: { kind: 'drag', dx: 1, seconds: 0 } }],
+    ['a drag of no length', { type: SHOP_PREVIEW_INPUT, v: 1, id: 3, hand: { kind: 'drag', dx: Number.NaN, seconds: 1 } }],
+    ['no zoom', { type: SHOP_PREVIEW_INPUT, v: 1, id: 3, hand: { kind: 'zoom', zoom: 0, anchor: 0.5 } }],
+    ['a zoom with no anchor', { type: SHOP_PREVIEW_INPUT, v: 1, id: 3, hand: { kind: 'zoom', zoom: 2 } }],
+    ['another hand', { type: SHOP_PREVIEW_INPUT, v: 1, id: 3, hand: { kind: 'pan', dy: 4 } }]
+  ])('rejects %s', (_what, m) => {
+    expect(parsePreviewInput(m)).toBeNull()
   })
 })

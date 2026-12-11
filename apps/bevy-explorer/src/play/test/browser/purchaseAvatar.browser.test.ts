@@ -1,6 +1,7 @@
 // @vitest-environment node
 // The purchase dialog's avatar window over the page under it: the dialog is cut open where the engine's avatar shows,
-// yet a press there still lands on the dialog, never on the page under it, and an emote's STOP still takes its own.
+// yet a press there still lands on the dialog, never on the page under it, and an emote's STOP still takes its own. A drag
+// there turns the avatar and the wheel zooms it, passed to the app from the dialog.
 // jsdom has no layout or hit-testing, so this drives Chrome or Chromium.
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -34,6 +35,7 @@ const avatarWindow = () =>
 /** What the pointer reaches at a point: the overlay itself, the page under it, or what in the dialog. */
 const hit = (x: number, y: number) =>
   evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button[aria-pressed]') ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.tagName.toLowerCase() })()`);
+const frames = () => evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
 async function press(x: number, y: number): Promise<void> {
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
     await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
@@ -64,5 +66,38 @@ describe("the purchase dialog's avatar window", () => {
     await press(at.x, at.y);
     expect(await evaluate("window.playing")).toBe(false);
     expect(await evaluate("window.appPresses")).toBe(0);
+  });
+
+  it("turns the avatar with a real drag in the window, and keeps it off the page under the dialog", async () => {
+    const w = await avatarWindow();
+    const from = { x: w.x + w.width / 2 - 40, y: w.y + 80 };
+    await evaluate("window.hands = []");
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...from, button: "none", buttons: 0 });
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...from, button: "left", buttons: 1, clickCount: 1 });
+    for (let step = 1; step <= 6; step++) {
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x + step * 10, y: from.y, button: "left", buttons: 1 });
+      await frames();
+    }
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: from.x + 60, y: from.y, button: "left", buttons: 0, clickCount: 1 });
+    await frames();
+    const hands = await evaluate<Array<{ kind: string; dx: number; seconds: number }>>("window.hands");
+    expect(hands.length).toBeGreaterThan(0);
+    expect(hands.every((h) => h.kind === "drag" && h.seconds > 0)).toBe(true);
+    expect(hands.reduce((total, h) => total + h.dx, 0)).toBe(60);
+    expect(await evaluate("window.appPresses")).toBe(0);
+  });
+
+  it("zooms the avatar with the real wheel toward the pointer, and keeps the wheel from the page", async () => {
+    const w = await avatarWindow();
+    const at = { x: w.x + w.width / 2, y: w.y + w.height / 4 };
+    await evaluate("window.hands = []");
+    await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...at, deltaX: 0, deltaY: -200 });
+    await frames();
+    const hands = await evaluate<Array<{ kind: string; zoom: number; anchor: number }>>("window.hands");
+    expect(hands).toHaveLength(1);
+    expect(hands[0]!.kind).toBe("zoom");
+    expect(hands[0]!.zoom).toBeCloseTo(Math.exp(0.3), 6);
+    expect(hands[0]!.anchor).toBeCloseTo(0.25, 2);
+    expect(await evaluate("window.wheelKept")).toBe(true);
   });
 });

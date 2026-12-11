@@ -141,7 +141,13 @@ async function stage() {
       const color = c.props.uiBackground?.color
       return color == null ? [] : [[[color.r, color.g, color.b, color.a].map((v) => Math.round(v * 255)) as [number, number, number, number], c.props.uiTransform.zIndex]]
     })
-  return { emit, frames, open, avatars, cameras, loaded, states, yaw, backgrounds, fills }
+  /** The camera's view: how far it tilts down and how wide it sees up and down, in radians. */
+  const view = (): { pitch: number; fov: number } => {
+    const [entity, camera] = cameras().at(-1)! as unknown as [number, { mode: { perspective: { fieldOfView: number } } }]
+    const pitch = (ecs.stores.get('Transform')!.get(entity) as { rotation: { euler: { x: number } } }).rotation.euler.x
+    return { pitch: (pitch * Math.PI) / 180, fov: camera.mode.perspective.fieldOfView }
+  }
+  return { emit, frames, open, avatars, cameras, loaded, states, yaw, backgrounds, fills, view }
 }
 
 describe('when the page opens the passport avatar', () => {
@@ -377,5 +383,80 @@ describe("when the shell's purchase dialog borrows the stage", () => {
     s.open(2, { background: 'overview' })
     expect(s.fills()).toEqual([])
     expect(s.backgrounds()).toContainEqual(['images/passport-overview.png', 1])
+  })
+})
+
+describe("when the purchase dialog's wheel zooms the avatar", () => {
+  // The rect's height `anchor` in the picture (960 tall, from 18 down the 928 column), and the angle below the
+  // camera's level that the view shows there.
+  const inPicture = (anchor: number): number => (anchor * 928 - 18) / 960
+  const angleAt = (v: { pitch: number; fov: number }, anchor: number): number => v.pitch + Math.atan((2 * inPicture(anchor) - 1) * Math.tan(v.fov / 2))
+  const zoom = (s: Awaited<ReturnType<typeof stage>>, zoom: number, anchor: number, id = 1): void =>
+    s.emit({ kind: 'passportPreviewZoom', id, zoom, anchor } as PageToScene)
+
+  it('should narrow the view toward the pointer, keeping what is under it where it is', async () => {
+    const s = await stage()
+    s.open(1, { background: 'purchase' })
+    const whole = s.view()
+    expect(whole.fov).toBeCloseTo((24 * Math.PI) / 180, 12)
+    zoom(s, 2, 0.3)
+    const zoomed = s.view()
+    expect(Math.tan(zoomed.fov / 2)).toBeCloseTo(Math.tan(whole.fov / 2) / 2, 12)
+    expect(angleAt(zoomed, 0.3)).toBeCloseTo(angleAt(whole, 0.3), 12)
+    expect(zoomed.pitch).toBeLessThan(whole.pitch)
+  })
+
+  it("should keep the zoomed view inside the whole body's, and zoom no further than the Shop's", async () => {
+    const s = await stage()
+    s.open(1, { background: 'purchase' })
+    const whole = s.view()
+    zoom(s, 9, 0)
+    const zoomed = s.view()
+    expect(Math.tan(zoomed.fov / 2)).toBeCloseTo(Math.tan(whole.fov / 2) / 2.5, 12)
+    // its top is the whole body's top
+    expect(zoomed.pitch - zoomed.fov / 2).toBeCloseTo(whole.pitch - whole.fov / 2, 12)
+    // at the window's foot, which the picture runs a little past, it zooms toward the pointer and stays inside
+    zoom(s, 1, 0.5)
+    zoom(s, 2.5, 1)
+    const low = s.view()
+    expect(angleAt(low, 1)).toBeCloseTo(angleAt(whole, 1), 12)
+    expect(low.pitch + low.fov / 2).toBeLessThan(whole.pitch + whole.fov / 2)
+  })
+
+  it('should widen about the feet when zoomed out', async () => {
+    const s = await stage()
+    s.open(1, { background: 'purchase' })
+    const whole = s.view()
+    const feet = Math.atan2(1.8, 6)
+    zoom(s, 0.5, 0.2)
+    const wide = s.view()
+    expect(Math.tan(wide.fov / 2)).toBeCloseTo(Math.tan(whole.fov / 2) * 2, 12)
+    // the feet at the same height of the picture: their angle from its middle, over its half height
+    expect(Math.tan(feet - wide.pitch) / Math.tan(wide.fov / 2)).toBeCloseTo(Math.tan(feet - whole.pitch) / Math.tan(whole.fov / 2), 12)
+  })
+
+  it('should come back to the whole body at 1, and start a new avatar there', async () => {
+    const s = await stage()
+    s.open(1, { background: 'purchase' })
+    const whole = s.view()
+    zoom(s, 2, 0.2)
+    zoom(s, 1.4, 0.8)
+    zoom(s, 1, 0.5)
+    expect(s.view().pitch).toBeCloseTo(whole.pitch, 12)
+    expect(s.view().fov).toBeCloseTo(whole.fov, 12)
+    zoom(s, 2, 0.2)
+    s.open(2, { background: 'purchase' })
+    expect(s.view()).toEqual(whole)
+    // and zooms from there, not from the last avatar's view
+    zoom(s, 1.5, 0.3, 2)
+    expect(angleAt(s.view(), 0.3)).toBeCloseTo(angleAt(whole, 0.3), 12)
+  })
+
+  it('should ignore a zoom meant for another avatar', async () => {
+    const s = await stage()
+    s.open(1, { background: 'purchase' })
+    const whole = s.view()
+    zoom(s, 2, 0.2, 2)
+    expect(s.view()).toEqual(whole)
   })
 })

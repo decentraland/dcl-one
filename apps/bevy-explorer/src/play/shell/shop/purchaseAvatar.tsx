@@ -2,25 +2,38 @@
 // playing the emote, drawn by the engine in the app under this page (@dcl/one-ui/apps/shop/purchasePreview). The window
 // tells the app where it is, shows a spinner until the app says the avatar is drawn, then is cut out of this page's
 // dialog (its scrim and its card), so the engine's picture shows through. The dialog's overlay is not cut: a press in
-// the window still lands on the dialog, never on the page under it. An emote's STOP / PLAY stays drawn here, kept out
-// of the cut. An avatar that can't be drawn leaves the window empty.
+// the window still lands on the dialog, never on the page under it, and is passed to the app from there: a drag turns
+// the avatar and the wheel zooms it toward the pointer, as the Shop's TRY ON does. An emote's STOP / PLAY stays drawn
+// here, kept out of the cut. An avatar that can't be drawn leaves the window empty.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Spinner } from '@dcl/one-ui'
+import { PREVIEW_MAX_ZOOM, PREVIEW_MIN_ZOOM } from '@explorer-core/engine/protocol'
 import { holeClip } from '@explorer-core/lib/holeClip'
 import { subscribeHudScale } from '@explorer-core/lib/hudScale'
-import { SHOP_PREVIEW_EVENT, SHOP_PREVIEW_PROTOCOL, type ShopPreviewEvent, type ShopPreviewRect, type ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
+import {
+  SHOP_PREVIEW_EVENT,
+  SHOP_PREVIEW_INPUT,
+  SHOP_PREVIEW_PROTOCOL,
+  type ShopPreviewEvent,
+  type ShopPreviewHand,
+  type ShopPreviewInput,
+  type ShopPreviewRect,
+  type ShopPreviewState
+} from '@dcl/one-ui/apps/shop/purchasePreview'
 import styles from './purchaseAvatar.module.css'
 
 /** The page's line to the app: its event out, the app's answers in. */
 export interface ShopPreviewLink {
-  post(event: ShopPreviewEvent): void
+  post(event: ShopPreviewEvent | ShopPreviewInput): void
   /** Hears the app's answers; returns the unsubscribe. */
   listen(listener: (state: ShopPreviewState) => void): () => void
 }
 
 /** The window's corners, in the design's pixels (the panel's avatar box, radius/md). */
 const RADIUS = 12
+/** How fast the wheel zooms: the zoom scales by e^(−deltaY × this) a wheel event, as the Shop's TRY ON's does. */
+const ZOOM_PER_DELTA = 0.0015
 
 let nextId = 1
 
@@ -88,6 +101,88 @@ export function PurchaseAvatar({ link, urn, category }: { link: ShopPreviewLink;
     })
   }, [link, id, urn, emote, category, rect, playing])
   useEffect(() => () => link.post({ type: SHOP_PREVIEW_EVENT, v: SHOP_PREVIEW_PROTOCOL, open: null }), [link])
+
+  // The buyer's hand on the drawn avatar. A press in the window lands on the dialog's overlay itself (its layers are cut
+  // there; STOP is not, and takes its own); from there a drag turns the avatar, and the wheel zooms it.
+  const zoom = useRef(1)
+  useEffect(() => {
+    const root = self.current?.closest<HTMLElement>('[data-shell-dialog]')
+    if (state !== 'ready' || rect == null || root == null) return
+    const inside = (e: MouseEvent): boolean =>
+      e.target === root && e.clientX >= rect.x && e.clientX < rect.x + rect.width && e.clientY >= rect.y && e.clientY < rect.y + rect.height
+    const hand = (h: ShopPreviewHand): void => link.post({ type: SHOP_PREVIEW_INPUT, v: SHOP_PREVIEW_PROTOCOL, id, hand: h })
+    let drag: { pointer: number; x: number } | null = null
+    // Sent at most once a frame: the drag since the last one (in screen pixels: the engine turns the avatar a degree a
+    // pixel), and the zoom last asked for.
+    const pending = { dx: 0, since: 0, zoom: null as { zoom: number; anchor: number } | null, frame: 0 }
+    const flush = (): void => {
+      pending.frame = 0
+      const now = performance.now()
+      if (pending.dx !== 0) hand({ kind: 'drag', dx: pending.dx * (window.devicePixelRatio || 1), seconds: Math.max(1 / 240, (now - pending.since) / 1000) })
+      if (pending.zoom != null) hand({ kind: 'zoom', ...pending.zoom })
+      pending.dx = 0
+      pending.since = now
+      pending.zoom = null
+    }
+    const schedule = (): void => {
+      if (pending.frame === 0) pending.frame = requestAnimationFrame(flush)
+    }
+    const grab = (e: PointerEvent): void => {
+      root.style.cursor = drag != null ? 'grabbing' : inside(e) ? 'grab' : ''
+    }
+    const down = (e: PointerEvent): void => {
+      if (e.button !== 0 || drag != null || !inside(e)) return
+      // the focus stays where it is, and nothing is selected
+      e.preventDefault()
+      drag = { pointer: e.pointerId, x: e.clientX }
+      pending.since = performance.now()
+      // kept while the pointer leaves the window mid-drag, as a turntable is
+      root.setPointerCapture?.(e.pointerId)
+      grab(e)
+    }
+    const move = (e: PointerEvent): void => {
+      if (drag?.pointer === e.pointerId) {
+        pending.dx += e.clientX - drag.x
+        drag.x = e.clientX
+        schedule()
+      }
+      grab(e)
+    }
+    const up = (e: PointerEvent): void => {
+      if (drag?.pointer !== e.pointerId) return
+      drag = null
+      grab(e)
+    }
+    const wheel = (e: WheelEvent): void => {
+      if (!inside(e)) return
+      e.preventDefault()
+      const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, zoom.current * Math.exp(-e.deltaY * ZOOM_PER_DELTA)))
+      if (next === zoom.current) return
+      zoom.current = next
+      pending.zoom = { zoom: next, anchor: (e.clientY - rect.y) / rect.height }
+      schedule()
+    }
+    root.addEventListener('pointerdown', down)
+    root.addEventListener('pointermove', move)
+    root.addEventListener('pointerup', up)
+    root.addEventListener('pointercancel', up)
+    root.addEventListener('lostpointercapture', up)
+    root.addEventListener('wheel', wheel, { passive: false })
+    return () => {
+      root.removeEventListener('pointerdown', down)
+      root.removeEventListener('pointermove', move)
+      root.removeEventListener('pointerup', up)
+      root.removeEventListener('pointercancel', up)
+      root.removeEventListener('lostpointercapture', up)
+      root.removeEventListener('wheel', wheel)
+      // what is waiting for its frame goes now: the window moved (this runs again), or the dialog closed
+      if (pending.frame !== 0) {
+        cancelAnimationFrame(pending.frame)
+        flush()
+      }
+      root.style.cursor = ''
+    }
+  }, [state, rect, link, id])
 
   // Open once the avatar is drawn, never before: until then the app's page, not the avatar, is under the window.
   useLayoutEffect(() => {

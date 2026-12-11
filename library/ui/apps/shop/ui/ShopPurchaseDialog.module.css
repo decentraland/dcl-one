@@ -258,8 +258,8 @@
 }
 
 /* The Preview layout's panel (the Shop file's Buy Item with the avatar): 504 tall on Transparencies/Black 20, 24px in,
-   the avatar's 283px window and the item's 302px card 16px apart; the card alone, centred, without the avatar. A name on
-   two lines makes the card, and the window beside it, that much taller. */
+   the avatar's 283px window and the item's 302px card 16px apart; the card alone, centred, without the avatar. The name
+   takes one line, as the design's and Unity's do: a longer one ends in an ellipsis, whole on hover and to a reader. */
 .preview {
   display: flex;
   flex: none;
@@ -359,12 +359,11 @@
 }
 /* A long name takes a second line, then ends in an ellipsis. */
 .previewNameText {
-  display: -webkit-box;
+  min-width: 0;
   overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
   padding-top: 2px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* The rarity in its colour on 20% of it. */
 .previewRarity {
@@ -483,6 +482,10 @@
 
 /* The design system's payment-option, desktop: 66px, 12px padding and gaps, 12px corners, Transparencies/White 10
    (White 20 picked or hovered), a picked one ringed by a 2px Gradients/Button Primary that doesn't move its content. */
+/* Under the Preview's panel, the payment options sit 16px below it (as Unity's do), not the dialog's 32. */
+.preview + .options {
+  margin-top: -16px;
+}
 .options {
   display: flex;
   flex-direction: column;

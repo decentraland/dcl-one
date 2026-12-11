@@ -57,6 +57,11 @@
 .modal[data-size='preview'] .content {
   width: 649px;
 }
+/* The Preview's CTAs keep the design's 190px each, 16px apart, centred under the panel. */
+.modal[data-size='preview'] .actions {
+  gap: 16px;
+  width: 396px;
+}
 /* The close-button (filled, 40px) 16px in from the top-right corner, over the content's padding. */
 .close {
   position: absolute;

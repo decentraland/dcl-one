@@ -13459,7 +13459,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
-      "sha256": "d25376146e516f8b79e2fcd16361e67c6ce3df7ef9727be782b71541d7942cb4"
+      "sha256": "8ce917724050b4d5e044464202581cc1c290f113fd3d6c024af9dafb4dca77a1"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/permissions.ts",
@@ -13791,7 +13791,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePassportPreview.test.ts",
-      "sha256": "e3ed873b5a5b66e2e4f897952fd6b4895d75f35bf66a5c92c27550b750efdc5a"
+      "sha256": "c9c5d23d34c79093c698b5fd1d50e4733d997cbe15ea089ecbb4da5317f2cf8d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgePermissionsInForce.test.ts",
@@ -14232,7 +14232,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "4252303bc483d90c946babf209226eceb6dd337adc03b40ed9f3e5ceb0e5d28f"
+      "sha256": "189114ef782da7b0fa63e441ddeb74911c95f3cad2019f1036a508ef099d6153"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -14272,7 +14272,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "17c468aca0ac7a43715b9bb2d62452019a735b9731a7c51653ca54887ece638b"
+      "sha256": "a47554b826d8428cdfaf5e744ad86e9a72339ee7f6ce0da6c2c80361ca123a3e"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -18024,7 +18024,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/shop/ShellPurchasePreview.tsx",
-      "sha256": "e409eca991d236883b5fba3c976a8b64749fe60cc8f501091ee70b8735687fdb"
+      "sha256": "e8b1ff637a850b6885b9f6ad17dd494c565f8a11855a08aa31bbec12e5cd7ceb"
     },
     {
       "path": "library/ui/apps/hud/features/shop/ShopPage.module.css",
@@ -18960,7 +18960,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shellPurchasePreview.test.tsx",
-      "sha256": "54258b768957d8abe188af491ce80f084c62d4a7e6ebfd0340c8016252b775a1"
+      "sha256": "69e2bba00c6c833cf47d5095172de9d9c4b5f5a5f1df21164fee8d8212691f2c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/shop.test.tsx",
@@ -19800,7 +19800,7 @@
     },
     {
       "path": "library/ui/apps/shop/purchasePreview.ts",
-      "sha256": "844de37098fac840200a4e146860bd255893cb2ca9478a0ed4c81cd9f2fba21a"
+      "sha256": "a5d697237e6ac35b84f5a0b41ad52ac1a971fd28e95107f1cedef163ff84f3f5"
     },
     {
       "path": "library/ui/apps/shop/tryOn.ts",
@@ -19816,7 +19816,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.module.css",
-      "sha256": "36ec48df23648851162ff537ce437457964cdc1115dc4c18a736241f9d715733"
+      "sha256": "ecaa314b99186e7b89c7bb640b577b4d08a9078bb29c9072383dec921d06d2db"
     },
     {
       "path": "library/ui/apps/shop/ui/ShopModal.tsx",
@@ -88426,6 +88426,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
       "to": "library/explorer-core/engine/avatarTurn.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/passportPreview.tsx",
+      "to": "library/explorer-core/engine/protocol.ts",
       "kind": "test:runtime"
     },
     {
