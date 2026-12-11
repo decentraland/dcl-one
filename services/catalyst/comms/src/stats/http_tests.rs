@@ -1284,6 +1284,10 @@ mod population_routes {
         assert_eq!(status().await, r#"{"healthy":true,"userCount":2}"#);
         *clock.offset.lock() = Duration::from_secs(31);
         assert_eq!(state.reader.population().state(), ViewState::Unavailable);
-        assert_eq!(unavailable().await, 503, "no last known total once unavailable");
+        assert_eq!(
+            unavailable().await,
+            503,
+            "no last known total once unavailable"
+        );
     }
 }
