@@ -82,12 +82,13 @@ fn discovery(current_time_ms: i64, user_count: u32) -> Vec<u8> {
 async fn the_islands_endpoints_serve_the_topology_the_feed_announced() {
     let (port, state) = start_server().await;
 
-    let (status, body) = get_json(port, "/islands").await;
-    assert_eq!(status, 200);
+    let before = reqwest::get(format!("http://127.0.0.1:{port}/islands"))
+        .await
+        .expect("request");
     assert_eq!(
-        body["islands"].as_array().unwrap().len(),
-        0,
-        "no topology announced yet"
+        before.status().as_u16(),
+        503,
+        "nothing from Pulse yet: the population is unavailable"
     );
 
     archipelago::member(&state, A, "main", [16.0, 0.0, 32.0]).await;
@@ -127,13 +128,14 @@ async fn the_islands_endpoints_serve_the_topology_the_feed_announced() {
 async fn core_status_reports_the_population_pulse_published() {
     let (port, state) = start_server().await;
 
-    let (status, body) = get_json(port, "/core-status").await;
-    assert_eq!(status, 200);
+    let before = reqwest::get(format!("http://127.0.0.1:{port}/core-status"))
+        .await
+        .expect("request");
     assert_eq!(
-        body["healthy"], false,
+        before.status().as_u16(),
+        503,
         "nothing from Pulse yet: the population is unavailable"
     );
-    assert_eq!(body["userCount"], 0);
 
     // The count is the members Pulse published; the discovery beacon is not read.
     let now = Utc::now().timestamp_millis();

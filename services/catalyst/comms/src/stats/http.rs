@@ -1,6 +1,7 @@
 //! Stats HTTP surface. Root merging claims only statistics paths; the standalone
 //! router owns its complete fallback, methods and CORS contract.
 use super::{Reader, content, render};
+use crate::population::Population;
 use crate::protocol::bus::statistics::Snapshot;
 use axum::{
     Router,
@@ -506,22 +507,21 @@ impl Legacy {
     /// against every member, because Pulse forms islands in World realms too. The island
     /// roster comes from Pulse's topology bytes, as before. Only what the route renders is
     /// built.
-    fn of(state: &State, route: Option<&Route>) -> Self {
-        let population = state.reader.population().read();
+    fn of(state: &State, route: Option<&Route>, population: &Population) -> Self {
         let mut snapshot = Snapshot::default();
         match route {
             Some(Route::Peers | Route::Peer(_) | Route::Parcels | Route::HotScenes) => {
-                snapshot.peers = render::genesis_peers(&population);
+                snapshot.peers = render::genesis_peers(population);
             }
             Some(Route::Islands | Route::Island(_)) => {
-                snapshot.peers = render::member_peers(&population);
+                snapshot.peers = render::member_peers(population);
                 snapshot.islands = state.reader.snapshot().islands.clone();
             }
             _ => {}
         }
         Self {
             snapshot,
-            core: render::population_core(&population),
+            core: render::population_core(population),
             fold_ids: true,
         }
     }
@@ -540,26 +540,33 @@ async fn handle(
     request: &axum::http::request::Parts,
 ) -> Result<Reply, content::Error> {
     // While the population view is `Unavailable` (before the first snapshot, or after it went
-    // quiet for too long) these routes answer 503 instead of a body built from nothing or from
-    // old data. `Stale` still serves the last state.
-    if matches!(
-        route,
-        Some(
-            Route::Parcels
-                | Route::Peers
-                | Route::Peer(_)
-                | Route::Islands
-                | Route::Island(_)
-                | Route::HotScenes
-                | Route::CoreStatus
-                | Route::Status
-        )
-    ) && fixed(state).is_none()
-        && state.reader.population().state() == crate::population::State::Unavailable
-    {
-        return Ok(Reply::empty(503));
-    }
-    let legacy = fixed(state).unwrap_or_else(|| Arc::new(Legacy::of(state, route)));
+    // quiet for too long) the routes that render it answer 503 instead of a body built from
+    // nothing or from old data. `Stale` still serves the last state. `/status` carries nothing
+    // from the population (clients poll it to find out whether the service is up), so it is
+    // not gated. One read serves both the check and the rendering.
+    let legacy = match fixed(state) {
+        Some(fixed) => fixed,
+        None => {
+            let population = state.reader.population().read();
+            if population.state() == crate::population::State::Unavailable
+                && matches!(
+                    route,
+                    Some(
+                        Route::Parcels
+                            | Route::Peers
+                            | Route::Peer(_)
+                            | Route::Islands
+                            | Route::Island(_)
+                            | Route::HotScenes
+                            | Route::CoreStatus
+                    )
+                )
+            {
+                return Ok(Reply::empty(503));
+            }
+            Arc::new(Legacy::of(state, route, &population))
+        }
+    };
     let snapshot = &legacy.snapshot;
     let fold = |id: &str| {
         if legacy.fold_ids {

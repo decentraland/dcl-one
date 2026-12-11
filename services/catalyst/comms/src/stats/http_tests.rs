@@ -1254,11 +1254,17 @@ mod population_routes {
                 "/islands/x",
                 "/parcels",
                 "/core-status",
-                "/status",
+                "/peers/0x1",
+                "/comms/islands",
+                "/comms/islands/x",
+                "/comms/parcels",
+                "/comms/peers/0x1",
             ] {
                 codes.push(request(app.clone(), "GET", path, &[]).await.0);
             }
             assert!(codes.iter().all(|c| *c == 503), "{codes:?}");
+            // The status route reads nothing from the population and always answers.
+            assert_eq!(request(app.clone(), "GET", "/status", &[]).await.0, 200);
             503
         };
         assert_eq!(unavailable().await, 503, "nothing received yet");
