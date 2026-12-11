@@ -4,29 +4,22 @@ import { describe, it, expect, vi } from 'vitest'
 import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { FakeDriver, renderSession, enterAsGuest } from '../harness'
-import { WorldDeniedDialog, WorldPasswordDialog, openWorldDeniedDialog, openWorldPasswordDialog, useWorldDeniedCard, useWorldPasswordCard } from '../../features/worldAccess/WorldPasswordDialog'
-import type { WorldPasswordPrompt } from '../../features/session/useEngineSession'
+import { WorldDeniedDialog, WorldPasswordDialog, openWorldDeniedDialog, openWorldPasswordDialog, useWorldPasswordCard } from '../../features/worldAccess/WorldPasswordDialog'
+import type { WorldLinkDenial, WorldPasswordPrompt } from '../../features/session/useEngineSession'
 import { LINK_JUMP_ORDER, linkJumps } from '../../features/worldAccess/linkJumps'
 import { PopupHost, closeTopPopup, resetPopups } from '../../design'
 import { DEFAULT_REALM } from '@hud-host'
-import { PLATFORM_BANNED_REFUSAL, type WorldAccessDeniedMessage, type WorldPasswordRequestMessage } from '@explorer-core/engine/protocol'
+import { PLATFORM_BANNED_REFUSAL, type WorldPasswordRequestMessage } from '@explorer-core/engine/protocol'
 
 const { returnToLobby } = vi.hoisted(() => ({ returnToLobby: vi.fn() }))
 vi.mock('../../features/gate/returnToLobby', () => ({ returnToLobby }))
 
 const REQ: WorldPasswordRequestMessage = { kind: 'worldPasswordRequest', world: 'secret-garden.dcl.eth' }
 const PASSWORD_TITLE = 'secret-garden.dcl.eth is password-protected.'
-const LINK_REQ: WorldPasswordRequestMessage = { ...REQ, link: true }
-const DENIED: WorldAccessDeniedMessage = {
-  kind: 'worldAccessDenied',
-  world: 'club.dcl.eth',
-  reason: "you are not on this world's access list",
-  inviteOnly: true,
-  link: true
-}
-
-const REFUSED: WorldAccessDeniedMessage = { ...DENIED, inviteOnly: false, reason: "couldn't check who may enter" }
-const INVITATION_ERROR = `🔴 Error: ${DENIED.reason}`
+const LINK_REQ: WorldPasswordPrompt = { ...REQ, link: true }
+const REFUSED: WorldLinkDenial = { world: 'club.dcl.eth', reason: "couldn't check who may enter" }
+const INVITATION_REASON = "you are not on this world's access list"
+const INVITATION_ERROR = `🔴 Error: ${INVITATION_REASON}`
 
 // DOMAIN: world access — the engine's password prompt for a protected world is held, and the
 // player's answer is posted back.
@@ -143,59 +136,6 @@ describe('world access domain', () => {
     expect(h.driver.last('worldPasswordResolve')).toBeUndefined()
   })
 
-  it("a link's refusal is held, and a new prompt replaces it", async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit(REFUSED)
-    expect(h.session().worldPassword.denied).toMatchObject({ world: 'club.dcl.eth', inviteOnly: false })
-    h.driver.emit(LINK_REQ)
-    expect(h.session().worldPassword.denied).toBeNull()
-    expect(h.session().worldPassword.pending).toMatchObject({ link: true })
-  })
-
-  it("reports a boot link's invite-only refusal in chat while the engine redirects", async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit(DENIED)
-    expect(h.session().worldPassword.denied).toBeNull()
-    expect(h.session().chat.messages).toContainEqual(expect.objectContaining({ message: INVITATION_ERROR }))
-    expect(h.driver.sentOf('teleport')).toHaveLength(0)
-  })
-
-  it("signing out drops the session's refusal and prompt", async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit(REFUSED)
-    act(() => h.session().logout())
-    expect(h.session().worldPassword.denied).toBeNull()
-    await enterAsGuest(h)
-    h.driver.emit(LINK_REQ)
-    act(() => h.session().logout())
-    expect(h.session().worldPassword.pending).toBeNull()
-    // a check that ends after the sign-out opens nothing over the sign-in
-    h.driver.emit(REFUSED)
-    h.driver.emit(LINK_REQ)
-    expect(h.session().worldPassword.denied).toBeNull()
-    expect(h.session().worldPassword.pending).toBeNull()
-  })
-
-  it("an explorer travel's refusal opens no denial: the player stays where they were", async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit({ ...DENIED, link: false })
-    expect(h.session().worldPassword.denied).toBeNull()
-  })
-
-  it('jumping to Genesis Plaza travels to its parcel, and jumping to the Lobby returns there', async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    act(() => h.session().worldPassword.jump('genesis'))
-    expect(h.driver.last('teleport')).toMatchObject({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
-    expect(returnToLobby).not.toHaveBeenCalled()
-    act(() => h.session().worldPassword.jump('lobby'))
-    expect(returnToLobby).toHaveBeenCalledOnce()
-  })
-
   it('a withdrawn prompt is dropped without an answer', async () => {
     const h = renderSession()
     await enterAsGuest(h)
@@ -206,144 +146,95 @@ describe('world access domain', () => {
   })
 })
 
-// A link's travel that fails while the engine asks for another world's password.
-describe("a failed link travel and another world's prompt", () => {
-  async function linkTravel(): Promise<{ h: ReturnType<typeof renderSession>; travelId: number }> {
-    const driver = new FakeDriver()
-    driver.welcome = null
-    const h = renderSession({ userId: null }, driver)
-    await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
-    act(() => h.session().login.exploreAsGuest())
-    await waitFor(() => expect(h.driver.sentOf('getWelcome')).toHaveLength(1))
-    h.driver.emit({ kind: 'welcome', terms: true, newProfile: false })
-    h.driver.emit({ kind: 'welcomeAccepted', ok: true })
-    await waitFor(() => expect(h.driver.last('changeRealm')).toMatchObject({ realm: 'club.dcl.eth' }))
-    return { h, travelId: h.driver.last('changeRealm')!.travelId! }
-  }
-  const withLink = async (run: () => Promise<void>): Promise<void> => {
-    const url = new URL(location.href)
-    history.replaceState(null, '', '/?realm=club.dcl.eth')
+describe('held World link travel', () => {
+  async function withLink(run: (h: ReturnType<typeof renderSession>, travelId: number) => Promise<void> | void): Promise<void> {
+    const url = location.href
+    history.replaceState(null, '', `/?realm=${REFUSED.world}&realmHeld=1`)
     try {
-      await run()
+      const driver = new FakeDriver()
+      driver.welcome = null
+      const h = renderSession({ userId: null }, driver)
+      await waitFor(() => expect(h.session().login.status).toBe('sign-in-or-guest'))
+      act(() => h.session().login.exploreAsGuest())
+      await waitFor(() => expect(driver.sentOf('getWelcome')).toHaveLength(1))
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      await waitFor(() => expect(driver.last('changeRealm')?.realm).toBe(REFUSED.world))
+      await run(h, driver.last('changeRealm')!.travelId!)
     } finally {
-      history.replaceState(null, '', url.pathname + url.search)
+      history.replaceState(null, '', url)
     }
   }
 
-  it('leaves the other prompt open and offers no denial', () =>
-    withLink(async () => {
-      const { h, travelId } = await linkTravel()
+  const prompt = { ...REQ, world: REFUSED.world }
+  const reject = (h: ReturnType<typeof renderSession>, travelId: number, message = REFUSED.reason) =>
+    h.driver.emit({ kind: 'travelResult', travelId, realm: REFUSED.world, ok: false, message })
+
+  it('associates the engine password request with the held link', () =>
+    withLink((h) => {
+      h.driver.emit(prompt)
+      expect(h.session().worldPassword.pending).toMatchObject({ world: REFUSED.world, link: true })
+    }))
+
+  it('redirects an invitation refusal to main once and posts the /goto line', () =>
+    withLink((h, travelId) => {
+      reject(h, travelId, INVITATION_REASON)
+      reject(h, travelId, INVITATION_REASON)
+      expect(h.driver.sentOf('teleport')).toEqual([expect.objectContaining({ realm: DEFAULT_REALM, x: 0, y: 0 })])
+      expect(h.session().chat.messages.filter(({ message }) => message === INVITATION_ERROR)).toHaveLength(1)
+      expect(h.session().worldPassword.denied).toBeNull()
+    }))
+
+  it('uses the same refusal reply to offer other destinations', () =>
+    withLink((h, travelId) => {
+      h.driver.emit(prompt)
+      reject(h, travelId)
+      expect(h.session().worldPassword.pending).toBeNull()
+      expect(h.session().worldPassword.denied).toEqual(REFUSED)
+    }))
+
+  it('leaves another prompt open if the earlier link travel fails', () =>
+    withLink((h, travelId) => {
       h.driver.emit({ ...REQ, world: 'other.dcl.eth' })
-      h.driver.emit({ kind: 'travelResult', travelId, realm: 'club.dcl.eth', ok: false, message: 'superseded' })
+      reject(h, travelId)
       expect(h.session().worldPassword.pending).toMatchObject({ world: 'other.dcl.eth' })
       expect(h.session().worldPassword.denied).toBeNull()
     }))
 
-  it("replaces the link's own prompt with the denial", () =>
-    withLink(async () => {
-      const { h, travelId } = await linkTravel()
-      h.driver.emit({ ...REQ, world: 'club.dcl.eth' })
-      h.driver.emit({ kind: 'travelResult', travelId, realm: 'club.dcl.eth', ok: false, message: 'boom' })
-      await waitFor(() => expect(h.session().worldPassword.denied).toMatchObject({ world: 'club.dcl.eth', reason: 'boom' }))
+  it('clears the link prompt after arriving at Genesis without a withdrawal', () =>
+    withLink((h) => {
+      h.driver.emit(prompt)
+      act(() => h.session().worldPassword.jump('genesis'))
+      h.driver.emit({ kind: 'travelResult', travelId: h.driver.last('teleport')!.travelId!, realm: DEFAULT_REALM, ok: true })
       expect(h.session().worldPassword.pending).toBeNull()
     }))
 
-  it.each(['denial first', 'travel result first', 'late denial'] as const)('opens one refusal card with %s', (order) =>
-    withLink(async () => {
-      resetPopups()
-      const { h, travelId } = await linkTravel()
-      const refusal = { ...REFUSED, link: false }
-      const result = { kind: 'travelResult', travelId, realm: REFUSED.world, ok: false, message: REFUSED.reason } as const
-      // Read the session again on each message, just as App does on its own render.
-      function Refusal(): null {
-        useWorldDeniedCard(h.session().worldPassword.denied, ['genesis', 'lobby'], h.session().worldPassword.jump)
-        return null
-      }
-      const view = render(<><PopupHost /><Refusal /></>)
-      const refresh = () => view.rerender(<><PopupHost /><Refusal /></>)
-      try {
-        if (order === 'denial first') h.driver.emit(refusal)
-        else h.driver.emit(result)
-        if (order === 'late denial') await waitFor(() => expect(h.session().worldPassword.denied).not.toBeNull())
-        refresh()
-        const first = screen.queryByRole('alertdialog')
-        if (order === 'travel result first') expect(first).toBeNull()
-        else expect(first).toBeInTheDocument()
-        const focus = screen.queryByRole('button', { name: 'Jump to Lobby' })
-
-        h.driver.emit(order === 'denial first' ? result : refusal)
-        refresh()
-        const dialog = screen.getByRole('alertdialog', { name: "club.dcl.eth couldn't be entered." })
-        expect(screen.getAllByRole('alertdialog', { hidden: true })).toEqual([dialog])
-        if (first != null) {
-          expect(dialog).toBe(first)
-          expect(focus).toHaveFocus()
-        }
-      } finally {
-        view.unmount()
-        resetPopups()
-      }
+  it.each(['Destination unavailable', PLATFORM_BANNED_REFUSAL])('keeps the exit choices after a failed jump: %s', (message) =>
+    withLink((h) => {
+      h.driver.emit(prompt)
+      act(() => h.session().worldPassword.jump('genesis'))
+      h.driver.emit({ kind: 'travelResult', travelId: h.driver.last('teleport')!.travelId!, realm: DEFAULT_REALM, ok: false, message })
+      expect(h.session().platformBan.travelRefused).toBe(message === PLATFORM_BANNED_REFUSAL)
+      expect(h.session().worldPassword.pending).toBeNull()
+      expect(h.session().worldPassword.denied).toMatchObject({ world: REFUSED.world, reason: expect.stringContaining(message) })
     }))
 
-  it.each(['denial first', 'travel result first'] as const)('redirects a refused link to main once with %s', (order) =>
-    withLink(async () => {
-      const { h, travelId } = await linkTravel()
-      const refusal = { ...DENIED, link: false }
-      const result = { kind: 'travelResult', travelId, realm: DENIED.world, ok: false, message: DENIED.reason } as const
-      h.driver.emit(order === 'denial first' ? refusal : result)
-      h.driver.emit(order === 'denial first' ? result : refusal)
-      expect(h.driver.sentOf('teleport')).toEqual([
-        expect.objectContaining({ realm: DEFAULT_REALM, x: 0, y: 0 })
-      ])
+  it('keeps an exit available if the automatic jump failed', () =>
+    withLink((h, travelId) => {
+      reject(h, travelId, INVITATION_REASON)
+      const jump = h.driver.last('teleport')!
+      h.driver.emit({ kind: 'travelResult', travelId: jump.travelId!, realm: DEFAULT_REALM, ok: false, message: 'Unavailable' })
+      expect(h.session().worldPassword.denied).toMatchObject({ world: REFUSED.world, reason: expect.stringContaining('Unavailable') })
+    }))
+
+  it('drops a pending password on sign-out', () =>
+    withLink((h, travelId) => {
+      h.driver.emit(prompt)
+      act(() => h.session().logout())
+      reject(h, travelId, INVITATION_REASON)
+      expect(h.session().worldPassword.pending).toBeNull()
       expect(h.session().worldPassword.denied).toBeNull()
-      expect(h.session().chat.messages.filter(({ message }) => message === INVITATION_ERROR)).toHaveLength(1)
+      expect(h.driver.sentOf('teleport')).toHaveLength(0)
     }))
-
-  it('clears the link password prompt after arriving in Genesis without a withdrawal', async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit(LINK_REQ)
-    act(() => h.session().worldPassword.jump('genesis'))
-    h.driver.emit({ kind: 'travelResult', travelId: h.driver.last('teleport')!.travelId!, realm: DEFAULT_REALM, ok: true })
-    expect(h.session().worldPassword.pending).toBeNull()
-  })
-
-  it('reports a platform ban and recovers the exit choices if the jump was refused', async () => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit(LINK_REQ)
-    act(() => h.session().worldPassword.jump('genesis'))
-    h.driver.emit({
-      kind: 'travelResult',
-      travelId: h.driver.last('teleport')!.travelId!,
-      realm: DEFAULT_REALM,
-      ok: false,
-      message: PLATFORM_BANNED_REFUSAL
-    })
-    expect(h.session().platformBan.travelRefused).toBe(true)
-    expect(h.session().worldPassword.pending).toBeNull()
-    expect(h.session().worldPassword.denied).toMatchObject({ world: REQ.world, reason: expect.stringContaining(PLATFORM_BANNED_REFUSAL) })
-  })
-
-  it.each(['password', 'refusal'] as const)('offers another jump when Genesis fails from the link %s card', async (card) => {
-    const h = renderSession()
-    await enterAsGuest(h)
-    h.driver.emit(card === 'password' ? LINK_REQ : REFUSED)
-    act(() => h.session().worldPassword.jump('genesis'))
-    h.driver.emit({
-      kind: 'travelResult',
-      travelId: h.driver.last('teleport')!.travelId!,
-      realm: DEFAULT_REALM,
-      ok: false,
-      message: 'Destination unavailable'
-    })
-    expect(h.session().worldPassword.pending).toBeNull()
-    expect(h.session().worldPassword.denied).toMatchObject({
-      world: card === 'password' ? REQ.world : DENIED.world,
-      reason: expect.stringContaining('Destination unavailable')
-    })
-  })
-
 })
 
 describe('openWorldPasswordDialog', () => {
@@ -390,7 +281,7 @@ describe('openWorldPasswordDialog', () => {
 // A wrong password keeps the card: the reason shows on the field, and Enter waits for an edit.
 describe('a wrong password', () => {
   const WRONG = 'Incorrect password. Please try again.'
-  const open = (request: WorldPasswordRequestMessage, resolve = vi.fn()) => {
+  const open = (request: WorldPasswordPrompt, resolve = vi.fn()) => {
     resetPopups()
     render(<PopupHost />)
     let card!: ReturnType<typeof openWorldPasswordDialog>
@@ -400,7 +291,7 @@ describe('a wrong password', () => {
   const field = (): HTMLElement => screen.getByLabelText('Password')
   const enter = (): HTMLElement => screen.getByRole('button', { name: 'Continue' })
   // the engine checks the answer, then re-asks with the reason
-  const refuse = (card: ReturnType<typeof openWorldPasswordDialog>, request: WorldPasswordRequestMessage): void => {
+  const refuse = (card: ReturnType<typeof openWorldPasswordDialog>, request: WorldPasswordPrompt): void => {
     act(() => card.update({ ...request, checking: true }))
     act(() => card.update({ ...request, error: WRONG }))
   }
@@ -684,7 +575,7 @@ describe('WorldDeniedDialog', () => {
   })
 
   it('a failed check is named by its title and described by its reason', () => {
-    render(<WorldDeniedDialog denial={{ ...DENIED, inviteOnly: false, reason: "couldn't check who may enter" }} jumps={['genesis']} onJump={vi.fn()} />)
+    render(<WorldDeniedDialog denial={REFUSED} jumps={['genesis']} onJump={vi.fn()} />)
     expect(screen.getByRole('alertdialog', { name: "club.dcl.eth couldn't be entered." })).toHaveAccessibleDescription("couldn't check who may enter")
   })
 })

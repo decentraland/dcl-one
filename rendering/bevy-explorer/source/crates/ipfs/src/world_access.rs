@@ -260,7 +260,6 @@ pub(super) async fn check_world_access(
     known_secret: Option<String>,
     client: &reqwest::Client,
     prompter: Option<&WorldPasswordPrompter>,
-    link: bool,
     superseded: &mut Superseded,
 ) -> Result<Option<String>, RealmChangeError> {
     match world_entry(world, wallet, client)
@@ -268,14 +267,13 @@ pub(super) async fn check_world_access(
         .map_err(RealmChangeError::Load)?
     {
         WorldEntry::Open | WorldEntry::Listed => Ok(None),
-        WorldEntry::NotListed => Err(RealmChangeError::NotInvited(
+        WorldEntry::NotListed => Err(RealmChangeError::Refused(
             "you are not on this world's access list".to_owned(),
         )),
         WorldEntry::Password => {
             check_world_password(
                 world,
                 known_secret,
-                link,
                 superseded,
                 |prompt| {
                     prompter
@@ -297,7 +295,6 @@ pub(super) async fn check_world_access(
 async fn check_world_password<F>(
     world: &str,
     known_secret: Option<String>,
-    link: bool,
     superseded: &mut Superseded,
     mut ask: impl FnMut(WorldPasswordPrompt) -> Result<(), &'static str>,
     mut validate: impl FnMut(String) -> F,
@@ -320,7 +317,6 @@ where
         let sent = ask(WorldPasswordPrompt {
             world: world.to_owned(),
             error: error.take(),
-            link,
             answer,
             checked,
         });
@@ -476,10 +472,8 @@ mod tests {
             let mut check = pin!(check_world_password(
                 "club.dcl.eth",
                 None,
-                true,
                 &mut superseded,
                 |prompt| {
-                    assert!(prompt.link);
                     match prompt.error.as_deref() {
                         None => {
                             first_check.replace(Some(prompt.checked));
@@ -527,7 +521,6 @@ mod tests {
             let mut check = pin!(check_world_password(
                 "club.dcl.eth",
                 None,
-                false,
                 &mut superseded,
                 |prompt| {
                     assert!(
@@ -565,7 +558,6 @@ mod tests {
             let mut check = pin!(check_world_password(
                 "club.dcl.eth",
                 None,
-                false,
                 &mut superseded,
                 |prompt| {
                     assert!(

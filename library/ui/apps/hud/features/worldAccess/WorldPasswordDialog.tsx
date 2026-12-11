@@ -7,8 +7,7 @@
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { openPopup } from '../../design'
-import type { WorldAccessDeniedMessage } from '@explorer-core/engine/protocol'
-import type { WorldPasswordPrompt } from '../session/useEngineSession'
+import type { WorldLinkDenial, WorldPasswordPrompt } from '../session/useEngineSession'
 import { LINK_JUMP_LABEL, type LinkJump } from './linkJumps'
 import passwordArt from '../../assets/world-access/password.png'
 import styles from './WorldPasswordDialog.module.css'
@@ -219,7 +218,7 @@ export function WorldDeniedDialog({
   onJump,
   dialog
 }: {
-  denial: WorldAccessDeniedMessage
+  denial: WorldLinkDenial
   jumps: LinkJump[]
   onJump: (to: LinkJump) => void
   dialog?: number
@@ -366,7 +365,7 @@ export function useWorldPasswordCard(
 
 /** Keep a link's refusal open while more specific information or a failed jump updates it. */
 export function useWorldDeniedCard(
-  denial: WorldAccessDeniedMessage | null,
+  denial: WorldLinkDenial | null,
   jumps: LinkJump[],
   onJump: (to: LinkJump) => void
 ): void {
@@ -388,7 +387,7 @@ export function useWorldDeniedCard(
 }
 
 /** Open a link's refusal as a blocking popup. Nothing opens without a jump to offer. */
-export function openWorldDeniedDialog(denial: WorldAccessDeniedMessage, jumps: LinkJump[], onJump: (to: LinkJump) => void) {
+export function openWorldDeniedDialog(denial: WorldLinkDenial, jumps: LinkJump[], onJump: (to: LinkJump) => void) {
   if (jumps.length === 0) return { close: () => {}, update: () => {} }
   let current = denial
   const listeners = new Set<() => void>()
@@ -404,7 +403,7 @@ export function openWorldDeniedDialog(denial: WorldAccessDeniedMessage, jumps: L
   const close = exiting(dialog, openPopup(() => <Current />, BLOCKING))
   return {
     close,
-    update: (next: WorldAccessDeniedMessage) => {
+    update: (next: WorldLinkDenial) => {
       if (current === next) return
       current = next
       listeners.forEach((cb) => cb())

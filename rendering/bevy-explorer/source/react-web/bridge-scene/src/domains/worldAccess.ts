@@ -1,8 +1,6 @@
 // World access: relays the engine's password prompt for a password-protected world the player is
 // travelling to (ipfs::world_access) to the React HUD, and the answer back. A refused answer comes
-// back as a new prompt carrying the reason; the prompt is withdrawn when its realm change is over
-// or its answer is accepted.
-// A refused world entry is relayed too, for the HUD to offer somewhere else to go.
+// back as a new prompt carrying the reason; the prompt is withdrawn when its realm change is over.
 //   from: SystemApi.getWorldAccessStream / setWorldPassword.
 import { BevyApi } from '../bevy-api'
 import { relay } from '../system-helpers'
@@ -16,11 +14,7 @@ export function registerWorldAccess(ctx: Ctx): void {
       ctx.send({ kind: 'worldPasswordWithdrawn' })
       return
     }
-    if (ev.type === 'denied') {
-      ctx.send({ kind: 'worldAccessDenied', world: ev.world, reason: ev.reason, inviteOnly: ev.inviteOnly, link: ev.link })
-      return
-    }
-    ctx.send({ kind: 'worldPasswordRequest', world: ev.world, error: ev.error ?? undefined, link: ev.link })
+    ctx.send({ kind: 'worldPasswordRequest', world: ev.world, error: ev.error ?? undefined })
   })
 
   ctx.on('worldPasswordResolve', (msg) => {

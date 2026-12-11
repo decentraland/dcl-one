@@ -1,6 +1,8 @@
 // Top-level session orchestration: login → entering (scene loading) → world.
 // Owns the driver and exposes the login flow + scene-loading state + phase.
 
+import { returnToLobby } from '../gate/returnToLobby'
+import type { LinkJump } from '../worldAccess/linkJumps'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { clearLogins, getLogin, redirectToAuth, returnedFromAuth, rootAddress, type AuthIdentity, type LoginMethod, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { hoverKey, proximityKey } from '@explorer-core/engine/pointerKeys'
@@ -27,7 +29,7 @@ import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './load
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
-import { REALM_HELD_PARAM } from '@explorer-core/lib/trustedRealm'
+import { isHostedWorld, REALM_HELD_PARAM } from '@explorer-core/lib/trustedRealm'
 import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
@@ -70,8 +72,6 @@ import { editorEntry } from '@explorer-core/features/editorHost/source'
 import { hudActsOn, type EditorHudMode } from '@explorer-core/features/editorHost/hudMode'
 import { streamHere } from '../voiceChat/streamHere'
 import { receiveMapReply, setMapTransport } from '@explorer-core/features/map/mapApi'
-import { returnToLobby } from '../gate/returnToLobby'
-import type { LinkJump } from '../worldAccess/linkJumps'
 import { nearbyPlayers, travelCount } from '@explorer-core/features/map/mapPeople'
 import { mapPins } from '@explorer-core/features/map/mapPins'
 import { eventAnalytics } from '../events/eventFormat'
@@ -135,7 +135,6 @@ import type {
   PermissionRuleValue,
   PermissionUsedMessage,
   WorldPasswordRequestMessage,
-  WorldAccessDeniedMessage,
   ShopRequestMessage,
   ProximityTip,
   Profile,
@@ -223,7 +222,7 @@ const INVITABLE_FAILED = "Error loading 'Invite to Community' menu option. Reope
 // A community member as the profile store keeps them: an unclaimed name with its #tag, as every
 // explorer shows it (the card reads a bare name as claimed).
 function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfiles>[0] {
-  return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName }))
+  return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName, nameColor: m.nameColor }))
 }
 
 // The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
@@ -403,6 +402,33 @@ export const BROWSE_ERROR = 'There was an error loading Communities. Please try 
 
 const NO_BROWSE: CommunityBrowse = { search: '', items: [], total: 0, loading: false, loadingMore: false }
 
+/** The open card's Members tab: the pages of members read so far. */
+export interface CommunityMembers {
+  /** The community they belong to. */
+  id: string
+  members: CommunityMember[]
+  /** Every member the community has (the service's total). */
+  total: number
+  /** The first page is being read. */
+  loading: boolean
+  /** A further page is being read. */
+  loadingMore: boolean
+  /** The first page could not be read: there are no rows to show. */
+  failed?: boolean
+}
+
+/** One of the open card's Members tab sections: the pages read so far. */
+export type CommunityMemberSectionRead = CommunityMemberSectionMessage & {
+  /** A further page is being read. */
+  loadingMore?: boolean
+}
+
+/** A list with a further page added: each row once, by address. */
+function withMemberPage<T extends CommunityMember>(prev: readonly T[], page: readonly T[]): T[] {
+  const held = new Set(prev.map((m) => m.address.toLowerCase()))
+  return [...prev, ...page.filter((m) => !held.has(m.address.toLowerCase()))]
+}
+
 /** The open card's Announcements tab: the pages read so far, newest first. */
 export interface CommunityPosts {
   /** The community they belong to. */
@@ -429,6 +455,8 @@ export interface CommunityPosts {
 export interface CommunitiesState {
   /** My Communities: every community the user is a member of. */
   list: Community[]
+  /** `list` has been read for this account. */
+  loaded: boolean
   /** The browse grid, a page at a time. */
   browse: CommunityBrowse
   /** Read the grid's first page for a search ('' for every community), replacing the grid. */
@@ -478,7 +506,13 @@ export interface CommunitiesState {
   /** Receive a community's notifications or stop. The value shows at once; a failure is toasted
    *  and puts the old one back. */
   setNotifications: (id: string, subscribed: boolean) => void
-  /** Per-community detail (members/posts/places/events) for the open modal. */
+  /** The open card's members, a page at a time. */
+  members: CommunityMembers | null
+  /** Read the first page of a community's members (its card opening). */
+  loadMembers: (id: string) => void
+  /** Read the next page of them, if there is one and none is on its way. */
+  loadMoreMembers: () => void
+  /** Per-community detail (places/events/photos) for the open modal. */
   detail: CommunityDetailMessage | null
   /** Request a community's detail (call when its modal opens). */
   loadDetail: (id: string) => void
@@ -494,6 +528,9 @@ export interface CommunitiesState {
   /** How many invites and requests received wait on the user, for the sidebar's counter; null
    *  until read. */
   pendingCount: number | null
+  /** The join requests each private community the user owns or moderates received, by community
+   *  id, for its My Communities row; read with the counter and the Invites & Requests section. */
+  requestsReceived: Readonly<Record<string, number>>
   /** Read the counter alone (the Communities page opening). */
   loadInvitesCount: () => void
   /** Accept, reject or cancel an invite or a join request. `address` names the member when an
@@ -501,11 +538,13 @@ export interface CommunitiesState {
    *  the user's own invite. A failure is toasted. */
   manageRequest: (id: string, requestId: string, intention: 'accepted' | 'rejected' | 'cancelled', address?: string) => void
   /** The open card's Members tab sections (Banned, Requests, Invites), as last read. */
-  memberSections: Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>>
+  memberSections: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>
   /** The card for a community opened or closed (null), so a failure on it shows on the card. */
   cardOpen: (id: string | null) => void
-  /** Read one of the open card's Members tab sections. */
+  /** Read the first page of one of the open card's Members tab sections. */
   loadMemberSection: (id: string, section: CommunityMemberSection) => void
+  /** Read the next page of one, if there is one and none is on its way. */
+  loadMoreMemberSection: (id: string, section: CommunityMemberSection) => void
   /** The communities the user may invite the person last asked about to, or null until read. */
   invitable: InvitableCommunitiesMessage | null
   /** Read the communities the user may invite someone to (the Invite to Community submenu). */
@@ -879,11 +918,11 @@ export interface PermissionsState {
   resolve: (id: number, allow: boolean, level: PermissionLevelChoice) => void
 }
 
-/** The engine's password prompt as the HUD holds it: `checking` from the moment a password is sent
- *  until the engine re-asks with the reason (a refusal) or withdraws the prompt (accepted, or the
- *  realm change is over). */
+export type WorldLinkDenial = { world: string; reason: string }
+
 export type WorldPasswordPrompt = WorldPasswordRequestMessage & {
   checking?: boolean
+  link?: boolean
   /** Counts the engine's fresh asks: its re-asks after a refusal keep the number, so one card serves
    *  an ask and its retries, and a fresh ask gets a fresh card. */
   ask?: number
@@ -898,7 +937,7 @@ export interface WorldPasswordState {
    *  an answer is checked drops the prompt, and a refusal of that answer is given up for the player. */
   resolve: (password: string | null) => void
   /** A link's world refused the player, who has nowhere to stay: somewhere else is offered. */
-  denied: WorldAccessDeniedMessage | null
+  denied: WorldLinkDenial | null
   /** Leave a link's world for another destination. The prompt or refusal stays until the travel
    *  lands (or the engine withdraws the prompt it supersedes). */
   jump: (to: LinkJump) => void
@@ -969,7 +1008,7 @@ export interface CommunityConversation {
   mention: boolean
   /** The members online now, once asked for (when the tab is first shown); null until then. */
   members: CommunityMember[] | null
-  /** How many of `members` count: not the local user, not anyone they blocked. */
+  /** How many of `members` count: not the local user, not anyone blocked either way. */
   online: number
   /** Community chat's state from the engine while this tab is shown (the private chat room, and
    *  the server's message router in it); null until the first report. */
@@ -1083,8 +1122,9 @@ export interface ChatState {
 
 const MAX_CHAT_LINES = 200
 /** What a /goto is told when another travel took its place. */
-const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
+const WORLD_INVITATION_REQUIRED = "you are not on this world's access list"
 const gotoError = (reason: string): string => `🔴 Error: ${reason}`
+const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
 // The least time between two plays of one repeating sound, an incoming line's, the chat input's, a
@@ -1121,9 +1161,6 @@ const REVEAL_DEBOUNCE_MS = 600
 const AVATAR_PREVIEW_READY_TIMEOUT_MS = 3000
 // Likewise the minimap's Camera style, waiting for minimapReady.
 const MINIMAP_CAMERA_READY_TIMEOUT_MS = 3000
-// The realm reply and the World access stream are independent. Give the specific refusal a
-// chance to arrive before offering a generic fallback for a failed link.
-const LINK_DENIAL_FALLBACK_MS = 250
 
 /** A timeout started and cleared at will, and cleared on unmount. */
 function useFallbackTimer(ms: number): { start: (fire: () => void) => void; clear: () => void } {
@@ -1610,10 +1647,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // for the terms (undefined = none): it goes there once the welcome page is done.
   const welcomeLink = useRef<Destination>(null)
   const heldDest = useRef<Destination | undefined>(undefined)
-  // Native only: the engine holds the world on its own realm rather than enter the launch's, which
-  // its rule does not trust (`realmHeld`, lib/trustedRealm.ts; src/lib.rs). The launch gate has let
-  // the realm through by the time a session exists, so it is travelled to, like a link held for the
-  // terms. Captured once per session mount, as the boot flags are.
+  const heldLinkTravel = useRef<number | null>(null)
+  // Native holds the requested destination for consent or World admission. The launch gate has
+  // let it through by the time a session exists, so the HUD travels there once signed in.
   const realmHeld = useRef(new URLSearchParams(location.search).get(REALM_HELD_PARAM) === '1')
   // The engine launches once per page (boot.js), so after that a destination is a runtime travel.
   const launchedRef = useRef(false)
@@ -1728,6 +1764,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const closedCommunitiesRef = useRef<ReadonlySet<string>>(closedCommunities)
   closedCommunitiesRef.current = closedCommunities
   const [members, setMembers] = useState<NearbyMember[]>([])
+  // The block lists of the last `friends` message sent while social was available.
+  const [knownBlocks, setKnownBlocks] = useState<{ blocked: string[]; blockedBy: string[] }>({ blocked: [], blockedBy: [] })
   const [speaking, setSpeaking] = useState<ReadonlySet<string>>(() => new Set())
   const [nearbyMuted, setNearbyMuted] = useState<ReadonlySet<string>>(() => new Set())
   // `nearbyMuted`, readable before the next render
@@ -1915,7 +1953,25 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const communityInvitesRef = useRef<CommunityInvitesMessage | null>(null)
   communityInvitesRef.current = communityInvites
   const [pendingCount, setPendingCount] = useState<number | null>(null)
-  const [memberSections, setMemberSections] = useState<Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>>>({})
+  const [requestsReceived, setRequestsReceived] = useState<Readonly<Record<string, number>>>({})
+  // The open card's Members tab sections, kept in a ref too for the paging callbacks.
+  const [memberSections, setMemberSectionsState] = useState<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
+  const memberSectionsRef = useRef<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
+  const setMemberSections = useCallback(
+    (next: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>> | ((prev: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>) => Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>)) => {
+      memberSectionsRef.current = typeof next === 'function' ? next(memberSectionsRef.current) : next
+      setMemberSectionsState(memberSectionsRef.current)
+    },
+    []
+  )
+  // The open card's members, and the page read last (0: none yet).
+  const [communityMembers, setCommunityMembers] = useState<CommunityMembers | null>(null)
+  const communityMembersRef = useRef<CommunityMembers | null>(null)
+  const communityMembersPage = useRef(0)
+  const updateCommunityMembers = useCallback((next: (prev: CommunityMembers | null) => CommunityMembers | null) => {
+    communityMembersRef.current = next(communityMembersRef.current)
+    setCommunityMembers(communityMembersRef.current)
+  }, [])
   const [invitable, setInvitable] = useState<InvitableCommunitiesMessage | null>(null)
   const invitableWanted = useRef<string | null>(null)
   // the requests being answered, each released when the bridge says it settled
@@ -2005,21 +2061,19 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // dismissed prompt asks again; an "Always …" answer is the engine's stored rule from here on).
   const answeredPermissions = useRef(new Map<string, boolean | null>())
   const [worldPassword, setWorldPassword] = useState<WorldPasswordPrompt | null>(null)
-  // read by the answer, which must decide and send outside a state updater (StrictMode replays those)
   const worldPasswordRef = useRef<WorldPasswordPrompt | null>(null)
   const showWorldPassword = useCallback((prompt: WorldPasswordPrompt | null) => {
     worldPasswordRef.current = prompt
     setWorldPassword(prompt)
   }, [])
   const worldPasswordAsks = useRef(0)
-  const [worldDenied, setWorldDenied] = useState<WorldAccessDeniedMessage | null>(null)
-  // The link's travel the HUD sent after the terms (releaseLink) has not landed: its world's
-  // prompt and refusal are a link's, as the engine marks those of a link it enters itself.
-  const linkPending = useRef(false)
-  const linkWorld = useRef('')
-  const linkDenialFallback = useFallbackTimer(LINK_DENIAL_FALLBACK_MS)
-  const linkJump = useRef<{ travelId: number; world: string; ask: number | undefined } | null>(null)
-  const worldDeniedRef = useRef<WorldAccessDeniedMessage | null>(null)
+  const [worldDenied, setWorldDenied] = useState<WorldLinkDenial | null>(null)
+  const worldDeniedRef = useRef<WorldLinkDenial | null>(null)
+  const showWorldDenial = useCallback((denial: WorldLinkDenial | null) => {
+    worldDeniedRef.current = denial
+    setWorldDenied(denial)
+  }, [])
+  const linkJump = useRef<{ travelId: number; world: string; ask?: number } | null>(null)
   const [portables, setPortables] = useState<PortableInfo[]>([])
   // Each portable's last reported state, for the change toasts (null: no list yet). Toasts start
   // once the player is in world from a known baseline: the list the player arrived with, or the
@@ -2427,6 +2481,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
           break
         case 'friends':
+          // While social reconnects the lists arrive empty: community members lists keep the last known.
+          if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
             friends: msg.friends,
@@ -2537,6 +2593,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (open != null && joined.includes(open)) {
               driverRef.current?.send({ kind: 'getCommunity', id: open })
               driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
+              driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
             }
           }
           // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
@@ -2731,6 +2788,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           seedProfiles(memberProfiles(msg.requestsReceived.flatMap((g) => g.requests)))
           setCommunityInvites({ ...msg, invites: msg.invites.map(withSavedPicture), requestsSent: msg.requestsSent.map(withSavedPicture) })
           setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
+          // the section lists the communities with requests whose read succeeded: every other one shows none,
+          // including one whose read failed, until the next read
+          if (!msg.failed.includes('requestsReceived')) setRequestsReceived(Object.fromEntries(msg.requestsReceived.map((g) => [g.community.id, g.total])))
           break
         case 'communityJoinRequest': {
           // every copy of the community shows the request (or its cancel) at once
@@ -2742,13 +2802,44 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityInvitesCount':
           setPendingCount(msg.count)
+          if (msg.received != null) setRequestsReceived(msg.received)
           break
         case 'communityMemberSection':
           // only the card open now
           if (msg.id !== detailWanted.current) break
           seedProfiles(memberProfiles(msg.members))
-          setMemberSections((prev) => ({ ...prev, [msg.section]: msg }))
+          setMemberSections((prev) => {
+            const held = prev[msg.section]
+            // a first page, or the list read again after a change, replaces it; a further page is
+            // added, and one that failed leaves the rows as they are
+            if (msg.page === 1 || msg.whole === true) return { ...prev, [msg.section]: msg }
+            // a page asked for before the list was read again would leave out the rows in between
+            if (held == null || held.failed === true || msg.page !== held.page + 1) return prev
+            if (msg.failed === true) return { ...prev, [msg.section]: { ...held, loadingMore: false } }
+            return { ...prev, [msg.section]: { ...msg, members: withMemberPage(held.members, msg.members) } }
+          })
           break
+        case 'communityMembers': {
+          const current = communityMembersRef.current
+          if (current == null || current.id !== msg.id) break
+          // a page asked for before the list was read again would leave out the rows in between
+          if (msg.whole !== true && msg.page !== 1 && msg.page !== communityMembersPage.current + 1) break
+          // a read that failed leaves the list as it is
+          if (msg.failed === true) {
+            const none = communityMembersPage.current === 0
+            updateCommunityMembers((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, loading: false, loadingMore: false, ...(none ? { failed: true } : {}) }))
+            break
+          }
+          communityMembersPage.current = msg.page
+          // the members' names, faces and name colours, for the rows, the member menu and the passport
+          seedProfiles(memberProfiles(msg.members))
+          updateCommunityMembers((prev) => {
+            if (prev == null || prev.id !== msg.id) return prev
+            const members = msg.page === 1 || msg.whole === true ? msg.members : withMemberPage(prev.members, msg.members)
+            return { id: prev.id, members, total: msg.total, loading: false, loadingMore: false }
+          })
+          break
+        }
         case 'invitableCommunities':
           if (msg.address !== invitableWanted.current) break
           if (msg.failed === true) showToast(INVITABLE_FAILED, { tone: 'error' })
@@ -2786,8 +2877,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'communityDetail':
           // only the card open now: a re-read for a card already closed must not replace its detail
           if (msg.id !== detailWanted.current) break
-          // the members' names and faces, for the member menu and the passport they open
-          seedProfiles(memberProfiles(msg.members))
           setCommunityDetail(msg)
           break
         case 'events':
@@ -2913,59 +3002,44 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           }
           // a teleport inside the realm: no realm was left, and no loader shown
           if (msg.travelId < 0) break
-          const world = worldOfRealm(msg.realm) ?? msg.realm
-          const prompt = worldPasswordRef.current
-          const current = msg.travelId === travelSeq.current
-          const jump = current && linkJump.current?.travelId === msg.travelId ? linkJump.current : null
-          const jumpSupersedesPrompt = jump != null && (prompt == null || (prompt.world === jump.world && prompt.ask === jump.ask))
           if (msg.ok) {
             travelCount.traveled()
             setArrivedRealm(msg.realm)
-            linkPending.current = false
-            worldDeniedRef.current = null
-            setWorldDenied(null)
-            linkDenialFallback.clear()
-            if (current && (jumpSupersedesPrompt || (prompt?.world === world && prompt.checking))) showWorldPassword(null)
           }
-          if (!current) break
-          linkJump.current = null
+          if (msg.travelId !== travelSeq.current) break
           setTravellingTo(null)
-          if (!msg.ok) {
-            if (banned) {
-              linkDenialFallback.clear()
-              setBanRefusedTravel(true)
-            }
-            if (jumpSupersedesPrompt) {
-              // A jump can fail before it ever supersedes the password check. Give the player
-              // another way out even if the engine never withdraws and re-asks that prompt.
+          const heldLink = heldLinkTravel.current === msg.travelId
+          if (heldLink) heldLinkTravel.current = null
+          const heldWorld = heldLink && isHostedWorld(msg.realm, serviceUrl('worldsServer'))
+          const world = worldOfRealm(msg.realm.split(/[?#]/, 1)[0]) ?? msg.realm
+          const prompt = worldPasswordRef.current
+          const jump = linkJump.current?.travelId === msg.travelId ? linkJump.current : null
+          linkJump.current = null
+          const jumpOwnsPrompt = jump != null && (prompt == null || (prompt.world === jump.world && prompt.ask === jump.ask))
+          if (msg.ok) {
+            showWorldDenial(null)
+            if (jumpOwnsPrompt || (prompt?.world === world && prompt.checking)) showWorldPassword(null)
+          } else if (jumpOwnsPrompt || (heldWorld && !banned)) {
+            // A prompt for a newer destination may already have arrived from the engine.
+            if (jumpOwnsPrompt || prompt == null || prompt.world === world) {
+              const reason = msg.message ?? 'Unknown error'
               showWorldPassword(null)
-              worldDeniedRef.current = {
-                kind: 'worldAccessDenied',
-                world: jump.world,
-                reason: `Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`,
-                inviteOnly: false,
-                link: true
+              if (heldWorld && reason === WORLD_INVITATION_REQUIRED) {
+                showWorldDenial(null)
+                pushSystemMessageRef.current(gotoError(reason))
+                jumpFromLink('genesis', world)
+              } else {
+                const description = jump == null || banned ? reason : `Couldn't travel to Genesis Plaza. ${reason}`
+                showWorldDenial({ world: jump?.world ?? world, reason: description })
               }
-              setWorldDenied(worldDeniedRef.current)
-            } else if (banned || (prompt != null && prompt.world !== world)) {
-              // A newer World already asks for its password. Its prompt stays.
-            } else if (linkPending.current && world === linkWorld.current) {
-              if (worldDeniedRef.current == null) {
-                linkDenialFallback.start(() => {
-                  if (!linkPending.current || travelSeq.current !== msg.travelId || worldDeniedRef.current != null) return
-                  showWorldPassword(null)
-                  worldDeniedRef.current = {
-                    kind: 'worldAccessDenied',
-                    world,
-                    reason: msg.message ?? 'unknown error',
-                    inviteOnly: false,
-                    link: true
-                  }
-                  setWorldDenied(worldDeniedRef.current)
-                })
-              }
-            } else if (reply == null) {
-              setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            }
+            if (banned) setBanRefusedTravel(true)
+          } else {
+            if (banned) setBanRefusedTravel(true)
+            else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
+            if (heldLink) {
+              setLobby(true)
+              setDestinationPicked(false)
             }
           }
           if (lobbyRef.current) {
@@ -3069,7 +3143,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (welcomeRef.current != null) setWelcome((w) => w ?? welcomeRef.current)
             break
           }
-          releaseLinkRef.current()
+          const releasedLink = releaseLinkRef.current()
           termsOk.current = true
           setWelcome(null)
           // the profile read for the page (a new account's) still holds the name it offered: the accept
@@ -3082,7 +3156,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             track('profile_finalized')
             // A new account made here goes straight in, to its home (Genesis Plaza), not to the lobby. A
             // link's destination was released above; a /hud_login picks its own from the lobby.
-            if (heldDest.current === undefined && welcomeLink.current == null && hudLoginPending.current == null) pickDestinationRef.current(null)
+            if (!releasedLink && hudLoginPending.current == null) pickDestinationRef.current(null)
           }
           welcomeRef.current = null
           break
@@ -3195,37 +3269,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'worldPasswordRequest':
-          // an access check that ends after a sign-out belongs to no session
           if (!submittedRef.current) break
-          worldDeniedRef.current = null
-          setWorldDenied(null)
-          linkDenialFallback.clear()
+          showWorldDenial(null)
           if (msg.error == null) worldPasswordAsks.current += 1
-          showWorldPassword({ ...msg, ...(linkPending.current ? { link: true } : {}), ask: worldPasswordAsks.current })
-          break
-        case 'worldAccessDenied':
-          // elsewhere the player stays where they were, and the travel's own error says why
-          if (!submittedRef.current || (!msg.link && (!linkPending.current || linkWorld.current !== msg.world))) break
-          if (worldPasswordRef.current != null && worldPasswordRef.current.world !== msg.world) break
-          linkDenialFallback.clear()
-          showWorldPassword(null)
-          setTravelError(null)
-          if (msg.inviteOnly) {
-            linkPending.current = false
-            worldDeniedRef.current = null
-            setWorldDenied(null)
-            pushSystemMessageRef.current(gotoError(msg.reason))
-            // The engine redirects its boot link. The HUD redirects a link it released after terms.
-            if (!msg.link && linkJump.current == null) jumpFromLink('genesis')
-            break
-          }
-          if (
-            worldDeniedRef.current?.world === msg.world &&
-            worldDeniedRef.current.reason === msg.reason &&
-            worldDeniedRef.current.inviteOnly === msg.inviteOnly
-          ) break
-          worldDeniedRef.current = { ...msg, link: true }
-          setWorldDenied(worldDeniedRef.current)
+          const link = heldLinkTravel.current === travelSeq.current ? true : undefined
+          showWorldPassword({ ...msg, ...(link && { link }), ask: worldPasswordAsks.current })
           break
         case 'worldPasswordWithdrawn':
           showWorldPassword(null)
@@ -3758,16 +3806,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     })
     if (channelRef.current === key) setChannel('Nearby')
   }, [closedCommunities, setCommunityClosed])
-  // The tabs shown, with the online count: not the local user, not anyone they blocked.
+  // Who a community members list leaves out: anyone blocked either way. (Nearby's list comes from
+  // the engine without them, and without anyone banned from the scene.)
+  const blockedEitherWay = useMemo(() => new Set([...knownBlocks.blocked, ...knownBlocks.blockedBy].map((a) => a.toLowerCase())), [knownBlocks])
+  // The tabs shown, with the online count: not the local user, not anyone blocked either way.
   const communityConversations = useMemo(() => {
-    const blocked = new Set(friendsData.blocked.map((a) => a.toLowerCase()))
     return communityConvos
       .filter((c) => !closedCommunities.has(c.id))
       .map((c) => {
-        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blocked.has(m.address.toLowerCase())) ?? null
+        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blockedEitherWay.has(m.address.toLowerCase())) ?? null
         return { ...c, members, online: members?.length ?? 0 }
       })
-  }, [communityConvos, closedCommunities, chatAccount, friendsData.blocked])
+  }, [communityConvos, closedCommunities, chatAccount, blockedEitherWay])
   const openConversation = useCallback((address: string) => {
     const key = channelKey(address)
     panelSetters.forEach((set) => set(false))
@@ -4332,13 +4382,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     showWorldPassword(password == null ? null : { ...prompt, checking: true })
   }, [showWorldPassword])
   const jumpFromLink = useCallback(
-    (to: LinkJump) => {
+    (to: LinkJump, deniedWorld?: string) => {
       if (to === 'lobby') {
         returnToLobby()
         return
       }
       const prompt = worldPasswordRef.current
-      const world = worldDeniedRef.current?.world ?? prompt?.world ?? linkWorld.current
+      const world = deniedWorld ?? worldDeniedRef.current?.world ?? prompt?.world
+      if (world == null) return
       linkJump.current = { travelId: travelSeq.current + 1, world, ask: prompt?.ask }
       travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
     },
@@ -4393,6 +4444,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         setBusy(false)
         if (welcomeShown()) askWelcome(driver)
+        else releaseLinkRef.current()
       })
       .catch((e: unknown) => {
         console.error('[login] post-launch login failed:', e)
@@ -4535,13 +4587,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const dest = heldDest.current
     heldDest.current = undefined
     welcomeLink.current = null
-    if (dest !== undefined && !lobbyRef.current) {
-      // a link's realm held with nothing loaded: a refusal or failure there has nowhere to stay,
-      // whatever the realm, so it is offered somewhere else to go
-      linkPending.current = dest?.kind === 'world'
-      if (dest?.kind === 'world') linkWorld.current = worldOfRealm(dest.realm) ?? dest.realm
-      travelFromLobby(dest)
-    }
+    if (dest === undefined || lobbyRef.current) return false
+    heldLinkTravel.current = travelSeq.current + 1
+    travelFromLobby(dest)
+    return true
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
   releaseLinkRef.current = releaseLink
@@ -4618,7 +4667,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // A destination launched straight in (a link) holds the world while the terms wait for the page.
   // Not in preview, which refuses the realm change that would release it.
   const holdForTerms = (driver: LoginDriver, dest: Destination): LaunchHostOptions | undefined => {
-    if (!welcomeShown() || new URLSearchParams(location.search).has('preview') || driver.termsAccepted?.() !== false) return undefined
+    const world = dest?.kind === 'world' && isHostedWorld(dest.realm, serviceUrl('worldsServer'))
+    const holdsWorld = world && boot.current.autoLogin !== 'scene-owned' && boot.current.autoLogin !== 'unattended'
+    const holdsForTerms = welcomeShown() && !new URLSearchParams(location.search).has('preview') && driver.termsAccepted?.() === false
+    if (!holdsWorld && !holdsForTerms) return undefined
     heldDest.current = dest
     return { holdWorld: true }
   }
@@ -4664,7 +4716,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       // A realm the engine held the world over (realmHeld) it is not in: the welcome answer
       // travels there once the terms allow (heldDest), and with no welcome page (a --guest
       // launch, a hidden HUD) nothing else would, so this does.
-      pickDestination(realmHeld.current && !welcomeShown() ? dest : null)
+      if (realmHeld.current && !welcomeShown()) heldDest.current = dest
+      pickDestination(null)
       return
     }
     // An unattended run skips the pre-flight: the run is the engine's, and an unreachable realm fails
@@ -4973,8 +5026,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     openCard.current = id
   }, [])
   const loadMemberSection = useCallback((id: string, section: CommunityMemberSection) => {
-    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section })
+    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section, page: 1 })
   }, [])
+  const loadMoreMemberSection = useCallback((id: string, section: CommunityMemberSection) => {
+    const held = memberSectionsRef.current[section]
+    if (held == null || held.id !== id || held.failed === true || held.loadingMore === true || held.members.length >= held.total) return
+    setMemberSections((prev) => (prev[section] == null ? prev : { ...prev, [section]: { ...prev[section], loadingMore: true } }))
+    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section, page: held.page + 1 })
+  }, [setMemberSections])
+  const loadCommunityMembers = useCallback((id: string) => {
+    communityMembersPage.current = 0
+    updateCommunityMembers(() => ({ id, members: [], total: 0, loading: true, loadingMore: false }))
+    driverRef.current?.send({ kind: 'getCommunityMembers', id, page: 1 })
+  }, [updateCommunityMembers])
+  const loadMoreCommunityMembers = useCallback(() => {
+    const current = communityMembersRef.current
+    if (current == null || current.loading || current.loadingMore) return
+    if (communityMembersPage.current === 0 || current.members.length >= current.total) return
+    updateCommunityMembers((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
+    driverRef.current?.send({ kind: 'getCommunityMembers', id: current.id, page: communityMembersPage.current + 1 })
+  }, [updateCommunityMembers])
   const loadInvitable = useCallback((address: string) => {
     invitableWanted.current = address
     setInvitable(null)
@@ -5021,7 +5092,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     detailWanted.current = id
     setCommunityDetail(null) // clear stale detail while the new one loads
     driverRef.current?.send({ kind: 'getCommunityDetail', id })
-  }, [])
+  }, [setMemberSections])
   const playEmote = useCallback((urn: string) => {
     driverRef.current?.send({ kind: 'triggerEmote', urn })
     setEmotesOpen(false)
@@ -5189,12 +5260,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // out); without it (Cancel on Verifying, a sign-in that failed) the next visit still finds it.
   const signOut = useCallback((forget: boolean) => {
     signOuts.current += 1
-    // a world's prompt or refusal belongs to the session it was for
-    linkPending.current = false
-    worldDeniedRef.current = null
     linkJump.current = null
-    linkDenialFallback.clear()
-    setWorldDenied(null)
+    showWorldDenial(null)
     showWorldPassword(null)
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
@@ -5236,6 +5303,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setWelcomeError(null)
     welcomeLink.current = null
     heldDest.current = undefined
+    heldLinkTravel.current = null
     visitedTitle.current = ''
     pendingLogin.current = null
     // nothing to put back: a /hud_login's sign-in the engine still holds goes with the rest
@@ -5278,6 +5346,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCommunityCards({})
     setCommunityInvites(null)
     setPendingCount(null)
+    setRequestsReceived({})
     answering.current.clear()
     setMemberSections({})
     setInvitable(null)
@@ -5301,6 +5370,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setDmLines({})
     setChatUnread(0)
     setNearbyUnread(0)
+    // the next account's community members lists don't follow this one's blocks
+    setKnownBlocks({ blocked: [], blockedBy: [] })
     setPortables([])
     portableStates.current = null
     portableToasts.current = false
@@ -5311,7 +5382,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setBanConfirmed(false)
     travelSeq.current++
     setTravellingTo(null)
-  }, [closeAllPanels, resetEvents, setUiHidden])
+  }, [closeAllPanels, resetEvents, setUiHidden, showWorldDenial, showWorldPassword])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.
@@ -6353,7 +6424,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, loaded: communitiesLoaded, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },

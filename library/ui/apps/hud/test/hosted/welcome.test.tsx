@@ -253,6 +253,40 @@ describe('welcome page', () => {
     })
   })
 
+  it.each([
+    'club.dcl.eth',
+    'https://gateway.decentraland.org/worlds-content-server/world/club.dcl.eth',
+    'https://worlds-content-server.decentraland.zone/world/club.dcl.eth'
+  ])('holds a web World even after terms and when preview is requested: %s', async (realm) => {
+    await withUrl(`/?realm=${encodeURIComponent(realm)}&position=3,4&preview`, async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+      const driver = new LaunchRecordingDriver(true)
+      const h = renderSession({ userId: null }, driver)
+      await signIn(h)
+      expect(driver.hosts).toEqual([{ holdWorld: true }])
+      expect(driver.sentOf('teleport')).toHaveLength(0)
+      driver.emit({ kind: 'welcome', terms: false, newProfile: false })
+      const reply = driver.last('teleport')!
+      expect(reply).toMatchObject({ realm, x: 3, y: 4 })
+      driver.emit({ kind: 'travelResult', travelId: reply.travelId!, realm, ok: false, message: 'World entry refused' })
+      expect(h.session().worldPassword.denied?.reason).toBe('World entry refused')
+      act(() => { h.session().worldPassword.jump('genesis') })
+      expect(driver.last('teleport')).toMatchObject({ x: 0, y: 0 })
+      expect(driver.hosts).toHaveLength(1)
+    })
+  })
+
+  it('releases a web World after an automatic guest login without a welcome page', async () => {
+    await withUrl('/?realm=club.dcl.eth&guest=1&hud=0', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}')))
+      const driver = new LaunchRecordingDriver(true)
+      renderSession({ userId: null }, driver)
+      await waitFor(() => expect(driver.last('changeRealm')).toMatchObject({ realm: 'club.dcl.eth' }))
+      expect(driver.hosts).toEqual([{ holdWorld: true }])
+      expect(driver.sentOf('getWelcome')).toHaveLength(0)
+    })
+  })
+
   it("doesn't hold a web link once the terms are accepted", async () => {
     await withUrl('/?position=10,20', async () => {
       const driver = new LaunchRecordingDriver(true)

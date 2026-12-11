@@ -10,9 +10,8 @@ import type { UntrustedParam } from '../hostContract'
 import { DECENTRALAND_DOMAINS, withinDomain } from './gateway'
 import { isLoopback } from './loopback'
 
-/** On the native HUD's url: the engine held the world on its default realm, because its static rule
- *  does not trust the realm the launch asked for (`realm=`). The page decides, then travels there.
- *  Only the engine writes it; a web page never reads it. */
+/** On the native HUD's URL: the engine held the destination for consent or World admission.
+ * The HUD handles any consent and travels there after sign-in. */
 export const REALM_HELD_PARAM = 'realmHeld'
 
 /** What the static rule needs to know about the session. */
@@ -71,6 +70,23 @@ function realmUrl(realm: string): URL | 'none' | 'unreadable' {
  *  server. The one test of it in the HUD. */
 export function isWorldName(realm: string): boolean {
   return realm.endsWith('.dcl.eth') && !realm.startsWith('https://')
+}
+
+/** Hosted Worlds enter through normal travel after sign-in. Match the routes the engine
+ * recognizes in `ipfs::world_access::admission_world`. */
+export function isHostedWorld(realm: string, worldsServer: string): boolean {
+  if (isWorldName(realm)) return true
+  const url = realmUrl(realm)
+  if (url === 'none' || url === 'unreadable') return false
+  const worldPath = /^\/world\/[^/]/
+  if (
+    DECENTRALAND_DOMAINS.some((domain) => withinDomain(url.hostname, domain)) &&
+    worldPath.test(url.pathname.replace(/^\/worlds-content-server(?=\/)/, ''))
+  ) return true
+  const base = realmUrl(worldsServer)
+  if (base === 'none' || base === 'unreadable' || url.origin !== base.origin) return false
+  const prefix = base.pathname.replace(/\/+$/, '')
+  return worldPath.test(url.pathname) || (url.pathname.startsWith(prefix) && worldPath.test(url.pathname.slice(prefix.length)))
 }
 
 /** Whether `url` is `service` or a path below it, on the same scheme, host and port. */

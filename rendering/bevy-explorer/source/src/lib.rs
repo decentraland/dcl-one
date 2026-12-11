@@ -228,31 +228,45 @@ impl DecentralandAppConfig {
                 .realm_awaits_consent(common::trusted_realm::is_trusted_for_session)
     }
 
-    /// The realm the engine starts on: [`Self::boot_server`], unless that one waits for consent.
-    /// Then it is the home realm, with the world held, and nothing is asked of the launch's realm
-    /// until the HUD travels there.
+    /// A hosted World goes through the HUD's existing held-realm travel after sign-in.
+    fn holds_world_for_admission(&self) -> bool {
+        let hud_travels = if cfg!(target_arch = "wasm32") {
+            self.arguments.client.hold_world
+        } else {
+            cfg!(feature = "react-hud-cef")
+                && self.arguments.hud
+                && !self.arguments.test_mode()
+                && !self.arguments.client.autopilot
+        };
+        hud_travels
+            && ipfs::world_access::admission_world(&map_realm_name(&self.boot_server())).is_some()
+    }
+
+    fn realm_is_held(&self) -> bool {
+        self.realm_awaits_consent() || self.holds_world_for_admission()
+    }
+
+    /// Start on a safe realm while the HUD is waiting to travel to the requested destination.
     pub fn starting_realm(&self) -> String {
-        if self.realm_awaits_consent() {
+        if self.holds_world_for_admission() {
+            common::structs::default_home_realm()
+        } else if self.realm_awaits_consent() {
             self.app_config.home_realm()
         } else {
             self.boot_server()
         }
     }
 
-    /// The `--content-server` override for [`Self::starting_realm`]. None while the launch's realm
-    /// waits for consent: the override is that realm's, not the home realm's the engine starts on
-    /// ([`Self::held_content_server`]).
+    /// An override belongs to the requested realm. Apply it when the held destination is entered.
     pub fn boot_content_server(&self) -> Option<String> {
-        if self.realm_awaits_consent() {
+        if self.realm_is_held() {
             return None;
         }
         self.arguments.launch.content_server.clone()
     }
 
-    /// The `--content-server` override of a launch whose realm waits for consent, with that
-    /// realm: the change that takes the player there applies it.
     pub fn held_content_server(&self) -> Option<ipfs::HeldRealmContentServer> {
-        if !self.realm_awaits_consent() {
+        if !self.realm_is_held() {
             return None;
         }
         Some(ipfs::HeldRealmContentServer {
@@ -524,15 +538,10 @@ impl DecentralandApp {
             let welcome = !decentraland_app_config.app_config.terms_accepted()
                 && !decentraland_app_config.arguments.guest
                 && !autopilot;
-            // a realm that waits for the player's consent holds the world too, on the home realm
-            // (`starting_realm`): the page's launch gate asks, then travels to it or quits
-            let realm_held = decentraland_app_config.realm_awaits_consent();
+            // The HUD travels to a held destination once consent and sign-in are complete.
+            let realm_held = decentraland_app_config.realm_is_held();
             if (server.is_none() || welcome || realm_held) && !launch.preview {
                 app.insert_resource(common::structs::WorldHold);
-            }
-            // its --content-server waits with it, for the change that takes the player there
-            if let Some(held) = decentraland_app_config.held_content_server() {
-                app.insert_resource(held);
             }
             app.add_plugins(react_hud_cef::ReactHudCefPlugin {
                 server,
@@ -542,6 +551,10 @@ impl DecentralandApp {
                 debug_panel: decentraland_app_config.arguments.debug_panel,
                 autopilot,
             });
+        }
+
+        if let Some(held) = decentraland_app_config.held_content_server() {
+            app.insert_resource(held);
         }
 
         let version_hash = version();
@@ -1394,6 +1407,35 @@ mod tests {
             let config = DecentralandAppConfig::new(AppConfig::default(), arguments, None);
             assert_eq!(config.arguments.launch.preview, preview, "{realm}");
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_world_launch_uses_the_hold_only_with_the_react_hud() {
+        let flags = [
+            "--realm",
+            "club.dcl.eth",
+            "--content-server",
+            "http://127.0.0.1:5000",
+        ];
+        let config = DecentralandAppConfig::new(AppConfig::default(), hud_launch(&flags), None);
+        if cfg!(feature = "react-hud-cef") {
+            assert!(config.realm_is_held());
+            assert_eq!(
+                config.starting_realm(),
+                common::structs::default_home_realm()
+            );
+            assert_eq!(config.held_content_server().unwrap().realm, "club.dcl.eth");
+            assert!(config.boot_content_server().is_none());
+        } else {
+            assert!(!config.realm_is_held());
+        }
+        let mut arguments = hud_launch(&flags);
+        arguments.hud = false;
+        let exempt = DecentralandAppConfig::new(AppConfig::default(), arguments, None);
+        assert!(!exempt.realm_is_held());
+        assert_eq!(exempt.starting_realm(), "club.dcl.eth");
+        assert!(exempt.boot_content_server().is_some());
     }
 
     #[test]

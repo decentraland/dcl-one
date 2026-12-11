@@ -79,8 +79,10 @@
     padding: var(--dcl-space-4) var(--dcl-space-16) var(--dcl-space-4) 18px;
   }
 
-  /* Desktop uses the 135px square in the small design. */
+  /* Desktop uses the 135px square in the small design. The cover follows the title in the markup, so it
+     would sit over the card link's hit area: it leaves the pointer to the link. */
   .small .media {
+    pointer-events: none;
     align-self: center;
     width: 135px;
     height: 135px;
@@ -833,6 +835,75 @@
     }
   }
 
+  /* Attendees beside the count: overlapping faces with their white ring, then "+N" on a dark disc. */
+  .attendees {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .attendees > * + * {
+    margin-inline-start: calc(-1 * var(--dcl-space-8));
+  }
+
+  .moreFaces {
+    composes: text626f64792f736d2d7374726f6e67 from '../../foundations/typography/text-styles.module.css';
+    display: inline-grid;
+    place-items: center;
+    min-width: 26px;
+    height: 26px;
+    padding-inline: var(--dcl-space-4);
+    box-sizing: border-box;
+    border-radius: var(--dcl-radius-full);
+    background: var(--dcl-neutrals-shadow);
+    color: var(--dcl-neutrals-snow);
+  }
+
+  /* size=web: the artwork alone, 16:9 inside an 8px frame, at most 750px wide. Hover fades in a 4px
+     Cerise ring on the frame; the card keeps its size in every state. */
+  .web {
+    width: 100%;
+    max-width: 750px;
+    padding: var(--dcl-space-8);
+    border-radius: var(--dcl-radius-xl);
+    background: none;
+  }
+
+  .web::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    padding: 4px;
+    border-radius: inherit;
+    background: var(--dcl-gradient-cerise);
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    opacity: 0;
+    transition: opacity var(--event-card-motion);
+    pointer-events: none;
+  }
+
+  .web:hover::before,
+  .web:has(.link:focus-visible)::before {
+    opacity: 1;
+  }
+
+  /* Inside the card, so a slide that clips its overflow keeps the outline; forced colours draw it too. */
+  .web:has(.link:focus-visible) {
+    outline-offset: -2px;
+  }
+
+  .web .link {
+    display: block;
+    width: 100%;
+  }
+
+  .webImage {
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border-radius: var(--dcl-radius-xl);
+  }
+
   /* Under reduced motion every state changes at once, in place. */
   @media (prefers-reduced-motion: reduce) {
     .action,
@@ -843,6 +914,7 @@
     .day.hasActions .decor,
     .small .body:has(> .reveal)::before,
     .day .showOnHover .revealInner,
+    .web::before,
     .reveal {
       transition: none;
     }

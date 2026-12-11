@@ -59,9 +59,8 @@ pub struct ReactHudCefPlugin {
     /// the page skips its post-login places picker for it (parity with ?realm= on web); the native
     /// driver knows the engine is already there, so it keeps the realm rather than re-switching.
     pub server: Option<String>,
-    /// The engine is NOT on `server`: its rule does not trust that realm
-    /// (`DecentralandAppConfig::realm_awaits_consent`), so it holds the world on the home realm.
-    /// Injected as realmHeld=1: the page's launch gate asks about the realm, then travels there.
+    /// The engine holds `server` for consent or World admission. The injected realmHeld=1
+    /// tells the HUD to travel there after sign-in.
     pub realm_held: bool,
     /// An explicit --position, injected as ?position= alongside the realm for consistency with the
     /// web page URL. The page's native path doesn't read it: the engine already spawned there.
