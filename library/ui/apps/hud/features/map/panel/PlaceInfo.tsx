@@ -361,19 +361,25 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
                 </p>
               </div>
             </div>
-            {categories.length > 0 && <h3 className={styles.label}>APPEARS ON</h3>}
-            <ul className={styles.tags}>
-              {categories.map((c) => (
-                <li key={c} className={styles.tag}>
-                  {APPEARS_ICONS[c.toLowerCase()] != null && <img src={APPEARS_ICONS[c.toLowerCase()]} alt="" />}
-                  {c}
-                </li>
-              ))}
-            </ul>
-            <h3 className={`${styles.label} ${styles.descriptionLabel}`}>DESCRIPTION</h3>
-            <p className={styles.description}>
-              <TextWithLinks text={description} />
-            </p>
+            <div className={styles.overviewSection}>
+              <h3 className={styles.label}>DESCRIPTION</h3>
+              <p className={styles.description}>
+                <TextWithLinks text={description} />
+              </p>
+            </div>
+            {categories.length > 0 && (
+              <div className={styles.overviewSection}>
+                <h3 className={styles.label}>APPEARS ON</h3>
+                <ul className={styles.tags}>
+                  {categories.map((c) => (
+                    <li key={c} className={styles.tag}>
+                      {APPEARS_ICONS[c.toLowerCase()] != null && <img src={APPEARS_ICONS[c.toLowerCase()]} alt="" />}
+                      {c}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
         {tab === 'photos' && <PhotosTab placeId={place.id} onCount={setPhotoCount} onOpen={onOpenPhoto} />}

@@ -531,7 +531,7 @@
   height: 46px;
 }
 /* Placement and size. The shared Button (navigate, navigateExit) draws the navigation looks; JUMP IN and
-   REMIND ME keep their own (unity's SemiBold 16px label, no hover on JUMP IN). */
+   REMIND ME keep their own (unity's SemiBold 16px label). */
 .primaryButton {
   position: absolute;
   top: 0;
@@ -564,6 +564,9 @@
   color: var(--text);
   font-weight: var(--fw-semibold);
 }
+.jumpIn:hover {
+  background: var(--map-jump-hover);
+}
 .jumpIn:active {
   background: var(--map-jump-press);
 }
@@ -592,7 +595,7 @@
   transition: background-color var(--dur-tap) linear;
 }
 .action:hover {
-  background: var(--white);
+  background: var(--text);
 }
 .action:active {
   background: var(--map-action-press);
@@ -624,8 +627,8 @@
 .tabs {
   position: absolute;
   top: 211px;
-  left: 0;
-  right: 0;
+  left: -20px; /* the rules reach the card's edges, past the header's margin */
+  right: -20px;
   display: flex;
   justify-content: center;
   height: 40px;
@@ -660,17 +663,21 @@
   min-height: 0;
   overflow-y: auto;
 }
+/* Location and parcels, the description, then where the place appears, 30px apart. */
 .overview {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 10px 20px 50px;
+  gap: 30px;
+  padding: 26px 20px 50px;
 }
 .additional {
   display: grid;
   grid-template-columns: 150px 1fr;
-  height: 70px;
-  align-content: center;
+}
+.overviewSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .label {
   margin: 0;
@@ -681,9 +688,6 @@
 }
 .labelLarge {
   font-size: var(--type-16);
-}
-.descriptionLabel {
-  margin-top: 10px;
 }
 .value {
   display: flex;
@@ -862,8 +866,9 @@
   height: 34px;
   padding: 0;
   border: none;
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
   background: var(--text);
+  box-shadow: 0 0 0 1.5px var(--map-rule); /* a 1.5px outline outside the box */
   color: var(--map-ink);
   font-family: inherit;
   font-size: var(--type-14);
@@ -874,6 +879,9 @@
 .remind[aria-pressed='true'],
 .remindLarge[aria-pressed='true'] {
   color: var(--brand);
+}
+.remind[aria-pressed='true'] {
+  box-shadow: 0 0 0 1.5px var(--map-remind-on-ring);
 }
 .eventButtons .shareAnchor {
   flex: none;
@@ -886,8 +894,9 @@
   height: 34px;
   padding: 0;
   border: none;
-  border-radius: var(--r-md);
+  border-radius: var(--r-sm);
   background: var(--text);
+  box-shadow: 0 0 0 1.5px var(--map-rule);
   color: var(--map-ink);
   cursor: pointer;
 }
