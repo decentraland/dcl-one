@@ -577,3 +577,44 @@ fn malformed_member_records_are_dropped_and_the_update_still_commits() {
     assert_eq!(kept_upserts(&applied), vec![member(5)]);
     assert_eq!(kept_removes(&applied), vec![wallet(0)]);
 }
+
+/// Pinned wire forms: a change here is a change to what every reader decodes.
+#[test]
+fn member_wire_forms_are_pinned() {
+    let member = Member {
+        wallet: "0x00000000000000000000000000000000000000a1".into(),
+        realm: Some("genesis".into()),
+        position: [1.5, 0.0, -2.25],
+        parcel: Some((3, -4)),
+        updated_ms: 1_700_000_000_000,
+    };
+    let placed_nowhere = Member {
+        wallet: "0x00000000000000000000000000000000000000b2".into(),
+        realm: None,
+        position: [0.0; 3],
+        parcel: None,
+        updated_ms: 1_700_000_000_001,
+    };
+    assert_eq!(
+        serde_json::to_string(&member).unwrap(),
+        r#"{"wallet":"0x00000000000000000000000000000000000000a1","realm":"genesis","position":[4609434218613702656,0,13835621005235585024],"parcel":[3,-4],"updated_ms":1700000000000}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&placed_nowhere).unwrap(),
+        r#"{"wallet":"0x00000000000000000000000000000000000000b2","realm":null,"position":[0,0,0],"parcel":null,"updated_ms":1700000000001}"#
+    );
+    let update = Update::Change {
+        revision: 7,
+        change: Change::Members {
+            taken_at_ms: 1_700_000_000_002,
+            upserts: vec![member],
+            removes: vec!["0x00000000000000000000000000000000000000c3".into()],
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&update).unwrap(),
+        r#"{"Change":{"revision":7,"change":{"Members":{"taken_at_ms":1700000000002,"upserts":[{"wallet":"0x00000000000000000000000000000000000000a1","realm":"genesis","position":[4609434218613702656,0,13835621005235585024],"parcel":[3,-4],"updated_ms":1700000000000}],"removes":["0x00000000000000000000000000000000000000c3"]}}}}"#
+    );
+    let decoded: Update = serde_json::from_str(&serde_json::to_string(&update).unwrap()).unwrap();
+    assert_eq!(decoded, update);
+}
