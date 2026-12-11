@@ -14,6 +14,7 @@ type PreviewProps = {
   onUpdate?: () => void
   onError?: (error: Error) => void
   onRendererFailed?: () => void
+  onModuleLoaded?: () => void
 }
 const previewProps: PreviewProps[] = []
 /** The renderer of each iframe mounted, in order. */
@@ -60,7 +61,7 @@ const { captureError } = vi.hoisted(() => ({ captureError: vi.fn() }))
 vi.mock('@/data/lib/creators/monitoring', () => ({ captureError }))
 
 const { config, Env } = await import('@/data/lib/creators/config')
-const { DraftProcessor, BOOT_BUDGET_MS, READ_BUDGET_MS, RUN_BUDGET_MS } = await import('./DraftProcessor')
+const { DraftProcessor, BOOT_BUDGET_MS, DOWNLOAD_BUDGET_MS, READ_BUDGET_MS, RUN_BUDGET_MS } = await import('./DraftProcessor')
 
 const REAL_METRICS = { triangles: 708, materials: 3, meshes: 5, textures: 4, bodies: 5, entities: 1 }
 const EMPTY_SCENE_METRICS = { triangles: 0, materials: 0, meshes: 0, textures: 0, bodies: 0, entities: 1 }
@@ -92,6 +93,12 @@ function emoteDraft(id = 'emote-1'): PreviewDraft {
 }
 
 /** Plays the iframe's side of the handshake: the UPDATE with the model goes out, then a LOAD comes back. */
+/** The Bevy page has downloaded its engine module. */
+async function moduleLoaded() {
+  const props = previewProps[previewProps.length - 1]
+  await act(async () => props.onModuleLoaded?.())
+}
+
 async function iframeLoads() {
   const props = previewProps[previewProps.length - 1]
   await act(async () => {
@@ -237,6 +244,7 @@ describe('DraftProcessor', () => {
     render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={onResult} onError={onError} />)
     const wedged = document.querySelector('iframe')
 
+    await moduleLoaded()
     await elapse(BOOT_BUDGET_MS)
     expect(document.querySelector('iframe')).not.toBe(wedged)
 
@@ -245,13 +253,45 @@ describe('DraftProcessor', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
+  it('waits out a slow engine download, and times the boot from the moment the module is in', async () => {
+    getMetrics.mockResolvedValue(REAL_METRICS)
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={onResult} onError={onError} />)
+    const first = document.querySelector('iframe')
+
+    // A slow link: two minutes for the module is no wedged preview.
+    await elapse(120_000)
+    expect(document.querySelector('iframe')).toBe(first)
+    await moduleLoaded()
+    await elapse(BOOT_BUDGET_MS - 1_000)
+    expect(document.querySelector('iframe')).toBe(first)
+    await elapse(1_000)
+    expect(document.querySelector('iframe')).not.toBe(first)
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('gives a module that never arrives longer than the frame does, so the frame reports its failed start first', async () => {
+    const onError = vi.fn()
+    render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={vi.fn()} onError={onError} />)
+    const first = document.querySelector('iframe')
+
+    expect(DOWNLOAD_BUDGET_MS).toBeGreaterThan(240_000)
+    await elapse(DOWNLOAD_BUDGET_MS - 1_000)
+    expect(document.querySelector('iframe')).toBe(first)
+    await elapse(1_000)
+    expect(document.querySelector('iframe')).not.toBe(first)
+  })
+
   it('fails the draft as timed out when the fresh preview does not load it either, so the queue moves on', async () => {
     const onResult = vi.fn()
     const onError = vi.fn()
     render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={onResult} onError={onError} />)
 
+    await moduleLoaded()
     await elapse(BOOT_BUDGET_MS)
     const retried = document.querySelector('iframe')
+    await moduleLoaded()
     await elapse(BOOT_BUDGET_MS)
 
     expect(onError).toHaveBeenCalledWith('draft-1', 'timeout')

@@ -26,8 +26,11 @@ const THUMBNAIL_SIZE = 1024
 const MAX_ATTEMPTS = 4
 const RETRY_DELAY_MS = 750
 // A scene that never loads wedges the instance for every later draft, so a run that overruns its budget
-// remounts the iframe once and then fails the draft instead of holding the queue. A fresh iframe has to boot first.
+// remounts the iframe once and then fails the draft instead of holding the queue. A fresh iframe has to boot first:
+// a Bevy frame's boot is timed from its engine module's arrival (`onModuleLoaded`), and the download before it gets
+// longer than the frame's own allowance for it (240 s), so a module that never arrives fails the frame's start first.
 export const BOOT_BUDGET_MS = 45_000
+export const DOWNLOAD_BUDGET_MS = 300_000
 export const RUN_BUDGET_MS = 20_000
 // Once the model's LOAD is in, the reads may still wait out Unity reloads (up to 30s each) and retries.
 export const READ_BUDGET_MS = 75_000
@@ -107,8 +110,8 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   // Emote-only options are URL params, so a type switch is a fresh iframe too, as is a new renderer.
   const iframeKey = `${renderer ?? 'pending'}-${isEmote ? 'emote' : 'wearable'}-${mountCount}`
   // Until a fresh iframe's first LOAD, the run's budget also covers the boot.
-  const bootedRef = useRef({ iframeKey: '', booted: false })
-  if (bootedRef.current.iframeKey !== iframeKey) bootedRef.current = { iframeKey, booted: false }
+  const bootedRef = useRef({ iframeKey: '', booted: false, moduleLoaded: false })
+  if (bootedRef.current.iframeKey !== iframeKey) bootedRef.current = { iframeKey, booted: false, moduleLoaded: false }
 
   const report = (run: Run, outcome: 'ok' | PreviewFailure) => {
     track('bd_item_preview_processed', {
@@ -271,7 +274,8 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
 
   useEffect(() => {
     if (renderer !== 'bevy' && renderer !== 'unity') return
-    armWatchdog(bootedRef.current.booted ? RUN_BUDGET_MS : BOOT_BUDGET_MS)
+    const booting = renderer === 'bevy' && !bootedRef.current.moduleLoaded ? DOWNLOAD_BUDGET_MS : BOOT_BUDGET_MS
+    armWatchdog(bootedRef.current.booted ? RUN_BUDGET_MS : booting)
     return () => window.clearTimeout(watchdogRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKey, iframeKey, renderer])
@@ -295,6 +299,10 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
           disableAutoRotate
           projection={PreviewProjection.ORTHOGRAPHIC}
           {...(isEmote ? { profile: 'default', disableFace: true, disableDefaultWearables: true, skin: '000000' } : {})}
+          onModuleLoaded={() => {
+            bootedRef.current.moduleLoaded = true
+            if (!bootedRef.current.booted) armWatchdog(BOOT_BUDGET_MS)
+          }}
           onUpdate={() => {
             if (loadRef.current.phase === 'idle') loadRef.current.phase = 'update-sent'
           }}

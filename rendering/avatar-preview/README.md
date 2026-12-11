@@ -124,7 +124,9 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `background`, `disableBackground`, `disableDefaultEmotes`, `peerUrl`, `marketplaceServerUrl`,
 `env`, `type`, `mode`, `lockAlpha`, `lockBeta`, `lockRadius`, `disableSwitcher`, `disableFace`,
 `disableDefaultWearables`, `showSceneBoundaries`, `showAnimationReference`) and from
-`update` messages; `ready` at boot, `started` once per page when the engine is up (its render
+`update` messages; `ready` at boot, `module_loaded` once the engine's module is downloaded and
+compiled (a host may time the engine's start from there rather than through the download),
+`started` once per page when the engine is up (its render
 device exists and its frames run), `load {renderer: "bevy"}`, `error`, `emote_event`
 (`animation_play`, `animation_end`). A host sees `ready`, then `started`, then the first `load`;
 the content is resolved while the engine starts, and its errors wait for `started`. An `error`

@@ -96,7 +96,8 @@ suite drives these pages with every service faked; see its README.
 - **One hidden preview iframe per modal measures each file in turn.** It sits behind the dialog at opacity 0.01,
   never off-screen or at opacity 0, where Chrome throttles a cross-origin iframe (Unity took about ten times longer).
   A run gets 45s to see its model load on a fresh iframe (20s after) and 75s to read it; on overrun the iframe is
-  remounted, and a second overrun fails that file and moves on.
+  remounted, and a second overrun fails that file and moves on. A fresh Bevy iframe's 45s start when its engine module
+  has downloaded (`module_loaded`); the download before that gets 300s, longer than the frame's own allowance.
 - **Zip budgets:** at most 500 entries, about 259MB inflated in total, and per-type caps (wearable 3MB, skin 9MB,
   emote 3MB, thumbnail 1MB). One wrapping folder is stripped, never `male/` or `female/`.
 - **Social emotes (an `Armature_Other` armature) are rejected at import**: they are not supported on the platform yet.
@@ -122,9 +123,11 @@ suite drives these pages with every service faked; see its README.
 - **Renderer:** every preview (the editor, the live preview, the thumbnail editor, the hidden draft processor) draws
   with the Bevy avatar preview this site serves at `/avatar-preview/`, on every device, with no flag or link check. A
   Bevy frame that sends `error` before it comes up (`started`, the page's message that its engine is running, or its
-  first `load`), or does not come up within 45 seconds of visible time from its mount, failed to start: every preview on
-  the page mounts again under the fallback, decided once per page load. The clock stops at `started` or the first
-  `load`, not at `ready`, which the page posts before it downloads and starts its engine; hidden time does not count.
+  first `load`), or does not come up within 45 seconds of visible time from its `module_loaded` (the page's message that
+  its engine module has downloaded; up to 240 seconds of visible time are allowed for that download, so a slow link is
+  not taken for a device that cannot draw), failed to start: every preview on the page mounts again under the
+  fallback, decided once per page load. The clock stops at `started` or the first `load`, not at `ready`, which the
+  page posts before it downloads and starts its engine; hidden time does not count.
   The Unity fallback never sends `started`: for it the clock stops at its first `load` or `error`, and an `error` before
   its first `load` is a failed start. The fallback is wearable-preview's Unity renderer, only with the
   `unity-wearable-preview` flag on and on a capable device (no data saver, a measured link of at least 10 Mbps, 4GB of

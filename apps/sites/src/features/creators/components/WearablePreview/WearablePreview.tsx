@@ -12,16 +12,26 @@ const UPDATE_DEBOUNCE_MS = 500
 /**
  * How long a mounted preview may go, while the page is visible, without coming up before it counts as failed to start:
  * a renderer that cannot start does not always say so. The Bevy page comes up when it posts `started` (its engine is
- * running; `ready` comes before the engine download) or its first `load`; Unity, which never posts `started`, at its
- * first `load` or `error`.
+ * running) or its first `load`, and its clock starts when it posts `module_loaded` (the engine's module is in: `ready`
+ * comes before that download), so a slow link is not taken for a broken device. Unity, which never posts `started`,
+ * comes up at its first `load` or `error`, its clock starting at the mount.
  */
 export const START_TIMEOUT_MS = 45_000
+
+/**
+ * How long, in visible time, the Bevy page may take to download its engine module (`module_loaded`) before its start
+ * counts as failed: about 8 MB compressed, which this allows down to about 0.3 Mbps.
+ */
+export const DOWNLOAD_TIMEOUT_MS = 240_000
 
 // The option each prop travels as in the iframe's URL, where its name differs.
 const PARAM_NAMES: Record<string, string> = { urns: 'urn', unityMode: 'mode' }
 
 /** Posted by the Bevy page once its engine has started; not part of the `@dcl/schemas` message types. */
 const STARTED = 'started'
+
+/** Posted by the Bevy page once its engine module is downloaded; not part of the `@dcl/schemas` message types. */
+const MODULE_LOADED = 'module_loaded'
 
 /** The page each renderer is served from: the Bevy preview by this site, Unity by wearable-preview. */
 function baseUrlFor(renderer: WearablePreviewProps['renderer']): string {
@@ -70,13 +80,14 @@ export function WearablePreview({
   onError,
   onUpdate,
   onRendererFailed,
+  onModuleLoaded,
   ...options
 }: WearablePreviewProps) {
   const baseUrl = baseUrlFor(renderer)
   const origin = new URL(baseUrl).origin
   const frame = useRef<HTMLIFrameElement>(null)
-  const callbacks = useRef({ onLoad, onError, onUpdate, onRendererFailed })
-  callbacks.current = { onLoad, onError, onUpdate, onRendererFailed }
+  const callbacks = useRef({ onLoad, onError, onUpdate, onRendererFailed, onModuleLoaded })
+  callbacks.current = { onLoad, onError, onUpdate, onRendererFailed, onModuleLoaded }
 
   // A blob holds files, which JSON drops: it is told apart by identity.
   const serialized = JSON.stringify({ ...options, blob: options.blob ? blobId(options.blob) : undefined })
@@ -116,6 +127,9 @@ export function WearablePreview({
       if (type === PreviewMessageType.READY) {
         ready.current = true
         push.current()
+      } else if (type === MODULE_LOADED && renderer === 'bevy') {
+        restartClock.current(START_TIMEOUT_MS)
+        callbacks.current.onModuleLoaded?.()
       } else if (type === STARTED && renderer === 'bevy') {
         start.current.answered = true
         stopClock.current()
@@ -136,10 +150,12 @@ export function WearablePreview({
   }, [origin, renderer])
 
   const stopClock = useRef(() => undefined as void)
+  const restartClock = useRef((_ms: number) => undefined as void)
   useEffect(() => {
     // Only visible time counts: a hidden tab runs no animation frames, so the preview cannot draw there.
-    let left = START_TIMEOUT_MS
+    let left = renderer === 'bevy' ? DOWNLOAD_TIMEOUT_MS : START_TIMEOUT_MS
     let since = 0
+    let stopped = false
     let timer: number | undefined
     const run = () => {
       since = performance.now()
@@ -156,13 +172,24 @@ export function WearablePreview({
       } else if (timer === undefined) run()
     }
     const stop = () => {
+      stopped = true
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
     stopClock.current = stop
+    // The next stage of the start gets its own allowance, from now.
+    restartClock.current = (ms: number) => {
+      if (stopped) return
+      window.clearTimeout(timer)
+      timer = undefined
+      left = ms
+      if (!document.hidden) run()
+    }
     if (!document.hidden) run()
     document.addEventListener('visibilitychange', onVisibility)
     return stop
+    // The renderer is fixed for a mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {

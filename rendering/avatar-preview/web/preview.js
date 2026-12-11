@@ -1133,6 +1133,8 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
   send('ready', null);
   try {
     await loadModule();
+    // the engine's module is downloaded and compiled: a host may time the engine's start from here
+    send('module_loaded', null);
     start(canvas, baseDomain || baseDomainFor(options()), onEngineEvent, new URLSearchParams(location.search).get('flags'));
   } catch (e) {
     reportFatal(`renderer failed to start: ${e?.message ?? e}`);

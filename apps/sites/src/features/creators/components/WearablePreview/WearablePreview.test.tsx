@@ -12,6 +12,7 @@ vi.mock('@/data/lib/creators/builder', async importOriginal => ({
 }))
 
 const { EmoteControls, TranslationControls, WearablePreview, createWearablePreviewController } = await import('.')
+const { DOWNLOAD_TIMEOUT_MS, START_TIMEOUT_MS } = await import('./WearablePreview')
 
 // The Bevy preview is served by the page's own site.
 const ORIGIN = window.location.origin
@@ -217,13 +218,14 @@ describe('WearablePreview', () => {
     expect(onRendererFailed).not.toHaveBeenCalled()
   })
 
-  it('reports a Bevy renderer that has not started after 45 seconds of visible time, once', () => {
+  it('reports a Bevy renderer that has not started 45 seconds of visible time after its module came in, once', () => {
     vi.useFakeTimers()
     const onRendererFailed = vi.fn()
     render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
 
-    // `ready` comes before the engine download: it does not stop the clock.
+    // `ready` comes before the engine download, `module_loaded` after it: the 45 seconds start there.
     fromFrame(PreviewMessageType.READY)
+    fromFrame('module_loaded')
     act(() => vi.advanceTimersByTime(30_000))
     // A hidden tab runs no animation frames: the preview cannot draw there, so that time does not count.
     setHidden(true)
@@ -237,6 +239,37 @@ describe('WearablePreview', () => {
 
     fromFrame(PreviewMessageType.ERROR, { message: 'late' })
     act(() => vi.advanceTimersByTime(60_000))
+    expect(onRendererFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives a slow engine download its own allowance, and the 45 seconds only from the moment the module is in', () => {
+    vi.useFakeTimers()
+    const onModuleLoaded = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(
+      <WearablePreview id="preview" renderer="bevy" onModuleLoaded={onModuleLoaded} onRendererFailed={onRendererFailed} />
+    )
+
+    fromFrame(PreviewMessageType.READY)
+    // A slow link: the module takes two minutes to arrive, which alone is no failed start.
+    act(() => vi.advanceTimersByTime(120_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+    fromFrame('module_loaded')
+    expect(onModuleLoaded).toHaveBeenCalledTimes(1)
+    act(() => vi.advanceTimersByTime(START_TIMEOUT_MS - 1_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(onRendererFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails a Bevy start whose module does not arrive within the download allowance', () => {
+    vi.useFakeTimers()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
+
+    act(() => vi.advanceTimersByTime(DOWNLOAD_TIMEOUT_MS - 1_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1_000))
     expect(onRendererFailed).toHaveBeenCalledTimes(1)
   })
 

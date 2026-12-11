@@ -1195,10 +1195,18 @@ test('started comes once, after ready and before the first load, and never on an
   assert.equal(page.messages.find((message) => message.type === 'started').payload, null);
 });
 
+test('module_loaded comes once the engine module is downloaded, between ready and started', async () => {
+  const page = await hatPage('&type=wearable');
+  const order = page.messages.map((message) => message.type).filter((type) => ['ready', 'module_loaded', 'started'].includes(type));
+  assert.deepEqual(order, ['ready', 'module_loaded', 'started']);
+  assert.equal(page.messages.find((message) => message.type === 'module_loaded').payload, null);
+});
+
 test('a module that fails to load posts error and no started', async () => {
   const page = await preview('webgpu', false, null, async () => { throw new TypeError('WebAssembly compilation aborted'); });
   await assert.rejects(page.boot(), /WebAssembly compilation aborted/);
   assert.deepEqual(lifecycle(page), ['ready', 'error']);
+  assert.equal(page.messages.some((message) => message.type === 'module_loaded'), false);
 });
 
 test('a start() that throws posts error and no started', async () => {
