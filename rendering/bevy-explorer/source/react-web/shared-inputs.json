@@ -10113,6 +10113,10 @@
           "kind": "directory"
         },
         {
+          "name": "ItemCategoryTag",
+          "kind": "directory"
+        },
+        {
           "name": "ItemLabel",
           "kind": "directory"
         },
@@ -11412,6 +11416,27 @@
         },
         {
           "name": "InputWebCreatorTools.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/ItemCategoryTag",
+      "entries": [
+        {
+          "name": "ItemCategoryTag.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "ItemCategoryTag.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ItemCategoryTag.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "ItemCategoryTag.tsx",
           "kind": "regular"
         }
       ]
@@ -16729,11 +16754,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
-      "sha256": "43022627980ea3e743d90879012bcb43637f88fa5ccf5a9e589ba1f51eb7bc65"
+      "sha256": "a221a22556732eb89d19eb9bf70dc21e72d532b70d69d275cd64391638d49e1d"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "e1ee746b4a9cb06137acb60bb4a737ecc151404af66a55a998734210607bc944"
+      "sha256": "c3278cce9a5e366dd407218498b9fc1952f88555c96a83a116d0b6f70f0ebf37"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -21732,6 +21757,14 @@
       "sha256": "44964cfdd23f2e474cc0f2a4ce7efd24db520589984f02acd0921bf7bffd175a"
     },
     {
+      "path": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "sha256": "10d4129eb81d1fa482184d1d902aa9dab5fee647759988e941748677677cdf37"
+    },
+    {
+      "path": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "sha256": "e27ba7de11d59bddea5e6399e846291f739ec3a3d9f5be3aab6cfc520a8b8862"
+    },
+    {
       "path": "library/ui/components/ItemLabel/ItemLabel.module.css",
       "sha256": "30ae7b2cff97302047627d648d9e87c2eacb3dc60203d17e581b8d07f93afe0e"
     },
@@ -22429,7 +22462,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "7ff940c9002d186abe3d2f2eb9400d1ca35ae04310d93d95ebdb9cff0676816f"
+      "sha256": "fcf17cf8d6d29acaee543f88940414d3d62be6c6e2cf02f1feb577b998b785ae"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -82324,6 +82357,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ItemLabel/ItemLabel.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -86101,6 +86149,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
       "kind": "test:runtime"
     },
     {
@@ -93086,6 +93149,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/ItemCategoryTag/ItemCategoryTag.tsx",
       "kind": "type"
     },
     {
