@@ -1777,6 +1777,9 @@ export interface GetCommunityInvitesCountRequest {
 export interface CommunityInvitesCountMessage {
   kind: 'communityInvitesCount'
   count: number
+  /** The join requests each private community the user owns or moderates received, by community
+   *  id, for its My Communities row; a community whose read failed is left out. */
+  received?: Record<string, number>
 }
 /** The answer to GetCommunityInvitesRequest (scene → page). `failed` names the lists that could not
  *  be read; those are empty. */
