@@ -4,20 +4,25 @@
 //
 //   node tooling/camera-parity/bevy/run-suite.mjs --suite look|fov|<dir> --out <run dir>
 //        [--levels first,third,drone] [--fps 60] [--repeats 2] [--spawn 64,0,52,0] [--url <url>]
-//        [--headless] [--no-vsync] [--engine-sha <sha>] [--only <id>[,...]] [--preflight-only]
+//        [--web-app <dir> [--web-port 0]] [--headless] [--no-vsync] [--engine-sha <sha>]
+//        [--only <id>[,...]] [--preflight-only]
 //
-// Needs the dev server on the url (default: localhost:5173, a guest on the Locomotion Track) with
-// an engine built from this branch. Reference runs are headed with vsync, the window in front: a
-// hidden or covered window renders slower. --no-vsync lifts the display's frame cap, for 144 fps.
+// Opens the dev server's page (default: localhost:5173, a guest on the Locomotion Track) with an
+// engine built from this branch, or, with --web-app, serves a built web app folder (a CI run's
+// bevy-explorer-web-<sha> artifact, or `make web`'s dist/web) on loopback and opens that; its
+// build-info.json then gives --engine-sha unless one is passed. Reference runs are headed with
+// vsync, the window in front: a hidden or covered window renders slower. --no-vsync lifts the
+// display's frame cap, for a frame rate the display's refresh does not divide.
 //
 // Before any run it checks (written to <out>/bevy-preflight.json): the player is in the world on
-// the track; /movement_trace and /camera_state answer (an engine without the measurement build
-// has no recorder); with --engine-sha, /performance_state's version names that commit. Exit 0 when
-// every run was recorded, 1 on a failure, 2 on bad arguments.
+// the track; no text field holds the keyboard (the chat field the HUD focuses on arrival is
+// released with Escape); /movement_trace and /camera_state answer (an engine without the
+// measurement build has no recorder); with --engine-sha, /performance_state's version names that
+// commit. Exit 0 when every run was recorded, 1 on a failure, 2 on bad arguments.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { LEVELS, TRACK, levelsOf, loadSuite, log, parseArgs, sleep, waitFor } from '../common.mjs'
-import { DEFAULT_URL, con, json, start } from './lib.mjs'
+import { DEFAULT_URL, con, json, releaseKeyboard, serveWebApp, start } from './lib.mjs'
 
 /** One run: play, poll its status, fetch its trace. */
 async function runOnce(driver, scenario, { fps, repeat, spawn, base }) {
@@ -65,8 +70,19 @@ async function preflight(driver, engineSha) {
   }
   const world = await ask('/world_state')
   checks.push({ name: 'in the world', pass: world.ok && JSON.parse(world.out).inWorld === true, detail: world.out.slice(0, 200) })
+  let free
+  try {
+    free = (await releaseKeyboard(driver)).keyboardClaimed === false
+  } catch {
+    free = false
+  }
+  checks.push({ name: 'the keyboard is free', pass: free, detail: free ? 'keyboardClaimed false' : 'a text field holds the keyboard' })
   const scene = await ask('/current_scene_state')
   checks.push({ name: 'on the track', pass: scene.ok, detail: scene.out.slice(0, 200) })
+  // the movement scene, a portable the page loads, moves the player: the run's speed widens the view
+  const scenes = await ask('/live_scenes')
+  const movement = scenes.out.split('\n').find((l) => l.startsWith('Movement Controller ['))
+  checks.push({ name: 'the movement scene runs', pass: scenes.ok && !!movement && movement.includes(', portable') && !movement.includes(', broken'), detail: scenes.out.slice(0, 300) })
   const recorder = await ask('/movement_trace status')
   checks.push({ name: 'the recorder answers', pass: recorder.ok, detail: recorder.out.slice(0, 200) })
   const camera = await ask('/camera_state')
@@ -77,14 +93,15 @@ async function preflight(driver, engineSha) {
   return checks
 }
 
-const USAGE = 'usage: node run-suite.mjs --suite look|fov|<dir> --out <run dir> [--levels first,third,drone] [--fps 60] [--repeats 2] [--spawn x,y,z,yaw] [--url <url>] [--headless] [--no-vsync] [--engine-sha <sha>] [--only <ids>] [--preflight-only]'
+const USAGE = 'usage: node run-suite.mjs --suite look|fov|<dir> --out <run dir> [--levels first,third,drone] [--fps 60] [--repeats 2] [--spawn x,y,z,yaw] [--url <url> | --web-app <dir> [--web-port 0]] [--headless] [--no-vsync] [--engine-sha <sha>] [--only <ids>] [--preflight-only]'
 let a
 try {
   a = parseArgs(process.argv.slice(2), {
     suite: '', out: '', levels: 'first,third,drone', fps: '60', repeats: '2', spawn: TRACK.spawn, url: DEFAULT_URL,
-    headless: false, noVsync: false, engineSha: '', only: '', preflightOnly: false, base: TRACK.base.join(','),
+    webApp: '', webPort: '0', headless: false, noVsync: false, engineSha: '', only: '', preflightOnly: false, base: TRACK.base.join(','),
   })
   if (!a.suite || !a.out) throw new Error('--suite and --out are needed')
+  if (a.webApp && a.url !== DEFAULT_URL) throw new Error('--web-app serves the page itself: leave --url out')
 } catch (e) {
   console.error(`${e.message}\n${USAGE}`)
   process.exit(2)
@@ -98,11 +115,25 @@ const out = path.resolve(a.out)
 mkdirSync(out, { recursive: true })
 log({ suite: a.suite, scenarios: scenarios.map((s) => s.id), levels, fps: fpsList, repeats, out })
 
-const driver = await start({ url: a.url, headless: a.headless, vsync: !a.noVsync })
+let served = null
+if (a.webApp) {
+  served = await serveWebApp(a.webApp, Number(a.webPort))
+  a.url = served.url
+  a.engineSha ||= served.revision
+}
+let driver
+try {
+  driver = await start({ url: a.url, headless: a.headless, vsync: !a.noVsync })
+} catch (e) {
+  log({ error: String(e?.stack ?? e) })
+  await served?.server.close()
+  process.exit(1)
+}
 let code = 0
 try {
   const checks = await preflight(driver, a.engineSha)
-  writeFileSync(path.join(out, 'bevy-preflight.json'), JSON.stringify({ url: a.url, checks, at: new Date().toISOString() }, null, 1))
+  const setup = { url: a.url, webApp: a.webApp ? path.resolve(a.webApp) : null, engineSha: a.engineSha || null, vsync: !a.noVsync, headless: a.headless }
+  writeFileSync(path.join(out, 'bevy-preflight.json'), JSON.stringify({ ...setup, checks, at: new Date().toISOString() }, null, 1))
   for (const c of checks) log({ preflight: c.name, pass: c.pass, detail: c.detail })
   if (checks.some((c) => !c.pass)) throw new Error('preflight failed: no runs made')
   if (!a.preflightOnly) {
@@ -143,5 +174,6 @@ try {
   code = 1
 } finally {
   await driver.close()
+  await served?.server.close()
 }
 process.exit(code)

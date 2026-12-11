@@ -2,9 +2,10 @@
 // (rendering/bevy-explorer/source/local-harness/web-driver): Chrome over a DevTools pipe, console
 // commands in the app frame.
 import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { log, sleep, waitFor } from '../common.mjs'
+import { TRACK, log, sleep, waitFor } from '../common.mjs'
 
 /** The repository root: DCL_ONE_ROOT, else the checkout this file is in. */
 export function repoRoot() {
@@ -17,8 +18,46 @@ export function repoRoot() {
 const DRIVER = path.join(repoRoot(), 'rendering/bevy-explorer/source/local-harness/web-driver/driver.mjs')
 const { launch } = await import(pathToFileURL(DRIVER).href)
 
+/** The page's query for a run: the engine's plain guest (`guest=1`; the HUD's own guest sign-in
+ *  goes through a service that refuses origins it does not list), on the Locomotion Track. */
+export const TRACK_QUERY = `guest=1&baseDomain=decentraland.zone&realm=${TRACK.realm}&position=${TRACK.parcel}`
+
 /** The dev server's page as a guest on the Locomotion Track. */
-export const DEFAULT_URL = 'http://localhost:5173/?guest=1&baseDomain=decentraland.zone&realm=sdk7testscenes.dcl.eth&position=20,40'
+export const DEFAULT_URL = `http://localhost:5173/?${TRACK_QUERY}`
+
+/** Serve a built web app folder, the `bevy-explorer-web-<sha>` artifact of a CI run or
+ *  `make web`'s `dist/web`, on loopback (port 0 picks a free one) with the end-to-end suite's
+ *  server (apps/bevy-explorer/e2e/driver/serve.ts): the dev server's isolation headers per path,
+ *  and the bundled bridge scene's realm document with this origin's absolute content url. The
+ *  bundled movement scene is the page's default portable, so nothing else needs serving.
+ *  Returns the server, the page's url on the track, and the engine commit the folder's
+ *  build-info.json names. */
+export async function serveWebApp(dir, port = 0) {
+  const root = path.resolve(dir)
+  const info = path.join(root, 'build-info.json')
+  for (const f of [info, path.join(root, 'index.html'), path.join(root, 'engine', 'pkg', 'webgpu_build_bg.wasm')]) {
+    if (!existsSync(f)) throw new Error(`${root} is not a built web app: no ${path.relative(root, f)}`)
+  }
+  const build = JSON.parse(readFileSync(info, 'utf8'))
+  const serve = path.join(repoRoot(), 'apps/bevy-explorer/e2e/driver/serve.ts')
+  const { serveWebApp: listen } = await import(pathToFileURL(serve).href)
+  const server = await listen(root, port)
+  log({ serving: root, at: server.url, engine: build.engine?.revision ?? null })
+  return { server, url: `${server.url}?${TRACK_QUERY}`, revision: String(build.engine?.revision ?? build.revision ?? '') }
+}
+
+/** The HUD focuses the chat field on arrival, and a key sent while a text field holds the
+ *  keyboard resolves no action: release it with Escape, and only then, since Escape with nothing
+ *  focused opens a menu. Returns /world_state after. */
+export async function releaseKeyboard(driver) {
+  let s = await json(driver, '/world_state')
+  for (let i = 0; s.keyboardClaimed && i < 3; i++) {
+    await con(driver, '/press_key Escape')
+    await sleep(500)
+    s = await json(driver, '/world_state')
+  }
+  return s
+}
 
 /** Chrome flags on top of the web driver's own: muted, no prompts, the window kept rendering. */
 const FLAGS = [

@@ -70,15 +70,28 @@ node tooling/camera-parity/bevy/run-suite.mjs --suite look --out <run> --levels 
 node tooling/camera-parity/bevy/run-suite.mjs --suite fov --out <run> --levels first,third,drone --fps 60 --engine-sha <commit>
 ```
 
+Or record a built web app without a dev server: the `bevy-explorer-web-<sha>` artifact of a CI
+run of this branch (`gh run download <run id> -R decentraland/dcl-one -n bevy-explorer-web-<sha> -D <dir>`),
+or `make web`'s `dist/web`. `--web-app <dir>` serves the folder on loopback with the end-to-end
+suite's server (`apps/bevy-explorer/e2e/driver/serve.ts`, the dev server's headers; the movement
+scene is bundled) and opens it; the folder's `build-info.json` gives `--engine-sha` unless one is
+passed:
+
+```sh
+node tooling/camera-parity/bevy/run-suite.mjs --suite look --out <run> --web-app <dir> --fps 30,60
+```
+
 The driver opens a headed Chrome as a guest on the track (`--url` changes the page), checks that
-the recorder and the camera answer and that the engine is the given commit (`--preflight-only`
-stops there), then records every scenario at every level, frame rate and repeat. Keep the window
-in front: a covered window renders slower. The browser holds the display's refresh rate; for a
-frame rate above it add `--no-vsync`. `--headless` is for checking the setup only: a headless
-Chrome renders without the GPU.
+the player is on the track with the keyboard free (it releases the chat field the HUD focuses on
+arrival), that the movement scene runs, that the recorder and the camera answer and that the
+engine is the given commit (`--preflight-only` stops there), then records every scenario at every
+level, frame rate and repeat. Keep the window in front: a covered window renders slower. The
+browser holds the display's refresh rate, so a frame rate it does not divide (144 on a 240 Hz
+display) needs `--no-vsync`. `--headless` is for checking the setup only: a headless Chrome
+renders without the GPU.
 
 `bevy/session.mjs` keeps one client open with a loopback control port, for trying console
-commands (`/camera_state`, `/camera_mode`, `/movement_trace status`) between runs.
+commands (`/camera_state`, `/camera_mode`, `/movement_trace status`) between runs; it takes `--url` or `--web-app` as the driver does.
 
 ## 3. Compare
 

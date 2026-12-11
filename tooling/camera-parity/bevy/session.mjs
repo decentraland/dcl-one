@@ -1,7 +1,10 @@
 // A long-lived driven web client with a loopback control port, for probing between runs without
 // booting the client again.
 //
-//   node tooling/camera-parity/bevy/session.mjs [--url <url>] [--port 9333] [--headless] [--no-vsync]
+//   node tooling/camera-parity/bevy/session.mjs [--url <url> | --web-app <dir> [--web-port 0]] [--port 9333]
+//        [--headless] [--no-vsync]
+//
+// --web-app serves a built web app folder on loopback and opens it, as run-suite.mjs does.
 //
 // Control, on 127.0.0.1 only:
 //   curl -s localhost:9333/console --data-binary '/camera_state'
@@ -13,10 +16,16 @@
 import http from 'node:http'
 import { writeFileSync } from 'node:fs'
 import { log, parseArgs } from '../common.mjs'
-import { DEFAULT_URL, start } from './lib.mjs'
+import { DEFAULT_URL, serveWebApp, start } from './lib.mjs'
 
-const a = parseArgs(process.argv.slice(2), { url: DEFAULT_URL, port: '9333', headless: false, noVsync: false })
-const driver = await start({ url: a.url, headless: a.headless, vsync: !a.noVsync })
+const a = parseArgs(process.argv.slice(2), { url: DEFAULT_URL, webApp: '', webPort: '0', port: '9333', headless: false, noVsync: false })
+if (a.webApp && a.url !== DEFAULT_URL) throw new Error('--web-app serves the page itself: leave --url out')
+const served = a.webApp ? await serveWebApp(a.webApp, Number(a.webPort)) : null
+const driver = await start({ url: served?.url ?? a.url, headless: a.headless, vsync: !a.noVsync })
+const closeAll = async () => {
+  await driver.close()
+  await served?.server.close()
+}
 const body = (req) => new Promise((resolve) => {
   let b = ''
   req.on('data', (c) => (b += c))
@@ -44,7 +53,7 @@ const server = http.createServer(async (req, res) => {
         return reply(200, driver.consoleMessages().slice(-Number(u.searchParams.get('n') ?? 30)))
       case '/quit':
         reply(200, { ok: true })
-        await driver.close()
+        await closeAll()
         server.close()
         return process.exit(0)
       default:
@@ -56,6 +65,6 @@ const server = http.createServer(async (req, res) => {
 })
 server.listen(Number(a.port), '127.0.0.1', () => log({ listening: Number(a.port), pid: process.pid }))
 process.once('SIGINT', async () => {
-  await driver.close()
+  await closeAll()
   process.exit(130)
 })
