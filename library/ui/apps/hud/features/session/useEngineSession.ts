@@ -58,6 +58,7 @@ import { openProfileCard } from '../profileCard/ProfileCard'
 import { formatConsoleReply, parseChatCommand, resolveGoto, type GotoHere } from '@explorer-core/features/chat/chatCommands'
 import { applyLanguageSetting, clearAutoTranslate } from '@explorer-core/features/chat/translation'
 import { clearPingMode, sendSoundEnabled, shouldPing } from '../chat/ping'
+import { resetTrustedLinks } from '../chat/chatLinkPrompts'
 import { useAskBeforeLeaving } from '../settings/askBeforeLeaving'
 import { risingIds, rowKeys } from '@explorer-core/features/chat/lineIds'
 import { communityChannel, communityIdOf } from '@explorer-core/engine/communityChannel'
@@ -5231,6 +5232,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearNotificationToasts()
     clearRewardPopups()
     clearGiftPopups()
+    // the hosts the signed-out account chose to always allow
+    resetTrustedLinks()
     // the engine sends its state again after an account change
     setVoiceChatState(null)
     // the live streams are per account (`isMember`)

@@ -1,6 +1,6 @@
 /* The design system's Explorer modal (no title bar, two buttons), at the 1920x1080 reference size that PopupHost
-   scales with the HUD. Where the design draws no such part (the destination, the link, the trust box, the place's
-   picture), the part keeps unity-explorer's look. */
+   scales with the HUD. Where the design draws no such part (the destination, the link, the place's picture), the
+   part keeps unity-explorer's look; the trust box is the design system's small filled checkbox. */
 
 /* The overlay: black at 80 %, unblurred. */
 .backdrop {
@@ -10,7 +10,8 @@
 
 /* 600 to 800 wide, at least 346 tall, hugging its content: 48px above and below, 64px at the sides, 32px between
    the groups; Brand/Purple Dark under the Modal Glow, 24px corners, no close button. Content shorter than the
-   minimum is centred (the design draws no such case). */
+   minimum is centred (the design draws no such case). It is the shared ModalCard (its dialog role and click
+   containment) without that card's border, shadow and height cap. */
 .card {
   position: relative;
   box-sizing: border-box;
@@ -22,8 +23,11 @@
   width: 600px;
   min-height: 346px;
   padding: var(--dcl-space-48) var(--dcl-space-64);
+  max-height: none;
   overflow: hidden;
+  border: 0;
   border-radius: var(--dcl-radius-xl);
+  box-shadow: none;
   background:
     radial-gradient(62% 45% at 92% -12%, var(--shop-modal-glow-top) 0%, transparent 100%),
     radial-gradient(85% 30% at 50% 112%, var(--shop-modal-glow-bottom) 0%, transparent 100%),
@@ -75,28 +79,36 @@
   min-width: 0;
 }
 /* ---- unity-explorer's parts the design does not draw ---- */
-/* The realm and the host: SemiBold 18, light blue; a long realm shrinks to 10px, then is cut. */
+/* The realm and the host: SemiBold 18, light blue, 390 wide. A long realm shrinks to 10px, then is cut. */
 .realm,
 .host {
   width: 390px;
   max-width: 100%;
-  height: 30px;
-  overflow: hidden;
   font-size: var(--type-18);
   font-weight: var(--fw-semibold);
   color: var(--prompt-destination);
+  overflow-wrap: anywhere;
 }
 .realm {
+  --autosize-min: var(--type-10);
+  --autosize-max: var(--type-18);
   display: flex;
   align-items: center;
   justify-content: center;
+  height: 30px;
+  overflow: hidden;
   line-height: 1.21;
-  overflow-wrap: anywhere;
 }
+/* The host is never cut: a lookalike host's registrable domain is at its end, so it wraps whole. One line keeps the
+   realm's 30px row. */
 .host {
-  line-height: 30px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: auto;
+  min-height: 30px;
+  line-height: 1.21;
+  white-space: normal;
 }
 /* Not drawn by Unity either: a link that is not https says so. */
 .insecure {
@@ -106,6 +118,8 @@
 }
 /* The link: SemiBold 16 down to 14, light blue, two lines, then an ellipsis. */
 .url {
+  --autosize-min: var(--type-14);
+  --autosize-max: var(--type-16);
   width: 100%;
   max-height: 46px;
   overflow: hidden;
@@ -121,58 +135,6 @@
   -webkit-line-clamp: 2;
   max-height: 2.42em;
 }
-/* "Always allow links from this domain": a 16px snow box with the orange tick, its label Regular 14. */
-.trust {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  height: 29.4px;
-  cursor: pointer;
-}
-.trustInput {
-  position: absolute;
-  top: 6.7px;
-  left: 0;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.trustBox {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 4.8px;
-  background: var(--text);
-  pointer-events: none;
-  transition: background-color 100ms linear;
-}
-.trustBox img {
-  width: 12px;
-  height: 12px;
-  object-fit: contain;
-}
-.trust:hover .trustBox {
-  background: color-mix(in srgb, var(--text) 96.07843%, var(--black));
-}
-.trust:active .trustBox {
-  background: color-mix(in srgb, var(--text) 87.84314%, var(--black));
-}
-.trustInput:focus-visible + .trustBox {
-  outline: 2px solid var(--text);
-  outline-offset: 2px;
-}
-.trustLabel {
-  font-size: var(--type-14);
-  font-weight: var(--fw-regular);
-  line-height: 20px;
-  white-space: nowrap;
-}
-
 /* ---- the teleport prompt: the design has no picture header, so its width and picture are Unity's; the surface,
    type and buttons are the design's ---- */
 .teleportCard {
@@ -206,8 +168,8 @@
 }
 .teleportSpinner {
   position: absolute;
-  top: 113.5px;
-  left: 175px;
+  inset: 0;
+  margin: auto;
 }
 .teleportBody {
   box-sizing: border-box;

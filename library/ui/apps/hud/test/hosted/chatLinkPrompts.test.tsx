@@ -47,6 +47,7 @@ describe('teleport confirmation', () => {
     expect(screen.getByRole('dialog', { name: 'Jump to this location?' })).toBeTruthy()
     expect(screen.getByText('Loading...')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Jump in' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
     expect(await screen.findByText('Genesis Plaza')).toBeTruthy()
     expect(screen.getByText('Decentraland Foundation')).toBeTruthy()
     expect(screen.getByText(/created by/)).toBeTruthy()
@@ -74,12 +75,54 @@ describe('teleport confirmation', () => {
     await done
   })
 
-  it('without a named realm, shows an empty parcel without asking the places API', async () => {
-    const done = start(() => confirmTeleport(1, 1, null, vi.fn()))
+  it('a lookup that answers with no place there is an empty parcel too', async () => {
+    vi.mocked(fetchPlaceAt).mockResolvedValueOnce(null)
+    const done = start(() => confirmTeleport(1, 1, 'https://realm.example/main', vi.fn()))
     expect(await screen.findByText('Empty parcel')).toBeTruthy()
+    act(() => closeTopPopup())
+    await done
+  })
+
+  it('without a named realm, names the parcel by its coordinates without asking the places API', async () => {
+    const done = start(() => confirmTeleport(-9, 7, null, vi.fn()))
+    expect(await screen.findByRole('heading', { name: '-9,7' })).toBeTruthy()
+    expect(screen.getByText('Unknown')).toBeTruthy()
+    expect(screen.queryByText('Empty parcel')).toBeNull()
     expect(fetchPlaceAt).not.toHaveBeenCalled()
     act(() => closeTopPopup())
     await done
+  })
+
+  it('a lookup that fails or times out names the parcel by its coordinates, not as empty', async () => {
+    vi.mocked(fetchPlaceAt).mockRejectedValueOnce(new Error('The bridge did not answer'))
+    const done = start(() => confirmTeleport(52, 2, 'https://realm.example/main', vi.fn()))
+    expect(await screen.findByRole('heading', { name: '52,2' })).toBeTruthy()
+    expect(screen.getByText('Unknown')).toBeTruthy()
+    expect(screen.queryByText('Empty parcel')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Jump in' })).toBeTruthy()
+    act(() => closeTopPopup())
+    await done
+  })
+
+  it('a place without a title or creator shows the coordinates and an unknown creator, never an empty heading', async () => {
+    vi.mocked(fetchPlaceAt).mockResolvedValueOnce({ id: 'p2', title: '', contact_name: '', image: '' } as never)
+    const done = start(() => confirmTeleport(3, -4, 'https://realm.example/main', vi.fn()))
+    const heading = await screen.findByRole('heading', { name: '3,-4' })
+    expect(heading.textContent).toBe('3,-4')
+    expect(screen.getByText('Unknown')).toBeTruthy()
+    act(() => closeTopPopup())
+    await done
+  })
+
+  it('Cancel answers while the place still loads', async () => {
+    vi.mocked(fetchPlaceAt).mockReturnValueOnce(new Promise(() => {}))
+    const teleport = vi.fn()
+    const done = start(() => confirmTeleport(52, 2, 'https://realm.example/main', teleport))
+    expect(screen.getByText('Loading...')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await done
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(teleport).not.toHaveBeenCalled()
   })
 
   it('Cancel and dismissal leave the player in place', async () => {
@@ -156,6 +199,16 @@ describe('link confirmation', () => {
   ])('the host line shows %s', async (_, url, host) => {
     const done = start(() => confirmOpenLink(url, vi.fn(async () => true)))
     expect(await screen.findByText(host)).toBeTruthy()
+    act(() => closeTopPopup())
+    await done
+  })
+
+  it('shows a long lookalike host whole, with the domain it really belongs to', async () => {
+    const host = `decentraland.org.account-verify-session-${'x'.repeat(160)}.evil.example`
+    const done = start(() => confirmOpenLink(`https://${host}/login`, vi.fn(async () => true)))
+    const shown = await screen.findByText(host)
+    expect(shown.textContent).toBe(host)
+    expect(shown.textContent?.endsWith('.evil.example')).toBe(true)
     act(() => closeTopPopup())
     await done
   })

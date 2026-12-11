@@ -138,10 +138,10 @@
   /* The chat link prompts: the design system's Explorer modal overlay, and the parts it does not draw, in
      unity-explorer's look. The picture's shade and the loading text are the sRGB equivalents of Unity's 39.2 %
      black and 69.8 % white blended in linear light. */
-  --prompt-scrim: rgba(0, 0, 0, 0.8);
+  --prompt-scrim: var(--black-80);
   --prompt-destination: #32ceff; /* the realm, the host and the link */
-  --prompt-image-shade: rgba(0, 0, 0, 0.22);
-  --prompt-loading: rgba(255, 255, 255, 0.85);
+  --prompt-image-shade: var(--scrim-40);
+  --prompt-loading: var(--ink-85);
   /* The NAME upsell panel at the foot of the name editor. */
   --promo-bg: linear-gradient(105deg, #7b2ea8 0%, #a92e93 100%);
   /* ---- radii ---- */

@@ -124,6 +124,11 @@ Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.t
 lobby or world when the pre-boot probe sees an Intel adapter on Windows; `?mock=1&gpuGuide=1` forces
 it). Its contract is tier-1: `library/ui/apps/hud/test/integratedGpuGuide.test.tsx`, `library/explorer-core/lib/integratedGpu.test.ts`.
 
+Not yet baselined: the chat link prompts (`features/chat/chatLinkPrompts.tsx`: entering a World, following
+a web link and jumping to coordinates, opened from a link in a chat message; the teleport card's loading,
+loaded and coordinates-only states). Their contract is tier-1, in `library/ui/apps/hud/test/hosted`:
+`chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
+
 **Updating baselines** (only when the change is intentional):
 ```bash
 pnpm run test:visual:update      # regenerates the PNGs
@@ -858,6 +863,18 @@ translation set aside show only while the message is hovered or the icon is focu
 state but a waiting one on the local user's message and in a conversation that translates by itself.
 Tests: `library/ui/apps/hud/test/hosted/chatTranslation.test.tsx` ("message options"). The menu's
 placement needs a look in `?mock=1`.
+
+## Chat link prompts
+
+A link in a chat message asks before it acts (`features/chat/chatLinkPrompts.tsx`): a World name before
+the realm changes, coordinates before the teleport (the card names the parcel's place, or `x,y` when there
+is no realm to ask or the lookup fails; Cancel answers while it loads) and a web link before it opens. The
+link prompt shows the parsed host whole, never cut, and the parsed URL. Its "Always allow links from this
+domain" box trusts the link's scheme and host for the rest of the session: a later link with the same
+scheme and host opens without the prompt, after the same scheme checks (https only on the native HUD,
+http and https on the web). The trust lives in memory only, is never stored, and the session's sign-out
+forgets it, so the next account is asked again. Tests:
+`library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx` and `chatLinkTrust.session.test.tsx`.
 
 ## UI sounds
 
