@@ -69,9 +69,9 @@ Code that serves none of these deliverables is removed, not kept for reference:
   V8/Deno build, packaging or CI inputs, apply the
   [scene sandbox review checks](rendering/bevy-explorer/docs/guidelines/security.md#reviewing-the-scene-sandbox).
 - For a change to a worker service (a `catalyst` subcommand outside `serve` fed by a PostgreSQL job
-  table: its feed, claims, retries, external process, image or workflows, and the `serve` paths that
-  queue its work or answer for its output), except a mechanical edit (rename, formatting, lint fix)
-  that changes no behaviour, dependency or image content, apply the
+  table: its feed, claims, retries, external process, image, workflows or documentation, and the
+  `serve` paths that queue its work or answer for it), except a mechanical edit (rename, formatting,
+  lint fix) that changes no behaviour, dependency, image content or documented behaviour, apply the
   [worker service review](services/catalyst/docs/worker-services.md#worker-service-review); build one
   as [worker-service-implementer](services/catalyst/.claude/agents/worker-service-implementer.md).
 - Never reset an existing database to fit a changed schema.
@@ -122,6 +122,7 @@ Code that serves none of these deliverables is removed, not kept for reference:
   - Comms owns the durable LiveKit webhook tables (`social.livekit_webhook_*`): verified event receipts, room/session and ingress ordering, bounded effect/recovery progress and intake accounting. Its receipts retain the initially enabled badge/credit receiver set and each accepted owner independently of the recovering replica's write switches; a missing required owner stays pending. Its voice lifecycle adds `webhook_version` stamps to `social.community_voice_chat_users` and `social.private_voice_chat_participants`; every update changes the stamp, so delayed cleanup cannot erase replacement membership. It reads and conditionally writes `social.scene_stream_access` (`id`, `ingress_id`, `active`, `streaming`, `streaming_start_time`, `streaming_state_version`) for ingress observations. Every serve runs recovery independently of fleet jobs, through the shared pool. No SQL transaction spans a provider request. Changing these columns or contracts updates `DATABASE.md` “LiveKit webhook authority and recovery workload” and Comms ownership in the same change.
   - The gatekeeper consumes verified internal request nonces through `shared::signed_replay` on the existing serve pool, in one implicit SQL batch through `social.admit_internal_request_*`; the caller drains the final transaction acknowledgment before work. Comms owns `social.internal_request_authority` (`scope`, `clock_second`, `nonce_count`), `social.internal_request_nonce` (`scope`, `nonce`, `expires_second`) and `social.internal_request_shard` (`scope`, `shard`, `clock_second`, `nonce_count`). New admission maintains exact counts and monotonic clocks per fixed nonce partition; the original authority retains the nonce foreign key and inherited cutover floor, with parent creation only for an unused domain. Pulse room authority and message-router token issuance have separate fixed route domains shared across every replica, audience, identity and key rotation on the database; admission commits before downstream work and fails closed on unavailable or uncertain SQL. Changing those columns or policies updates `DATABASE.md` "Internal signed request replay workload" and the replay authority ADR in the same change.
   - The gatekeeper owns `social.world_admission_reservations` (`world_name`, `scenes`, `room`, `identity`, `grant_id`, `source_key`, `created_at`, `redeemed_at`, `expires_at`). Comms reads `worlds.worlds(name)` under `FOR KEY SHARE` during issuance. Lobby and aggregate scene reservations are independent for each World. Changing a column or its lifecycle updates this paragraph and `DATABASE.md` “World player token reservations”. See [World player admission](docs/adr/2026-12-03-world-player-capacity.md).
+  - Gatekeeper owns `social.pulse_world_password_admissions` (`world_name`, `wallet`, `session`, `authorized_at`, `expires_at`). It records a passed password check after the World mint and uses the same `world_access_rechecks` cutoff when Pulse later asks about that verified signing session. Worlds resolves the announced avatar realm from its catalogue. Pulse holds short admission leases in memory and owns both directions of avatar routing. Changing these responsibilities or columns updates this paragraph, `DATABASE.md` “Pulse World avatar admission” and the Comms ownership guide.
   - Only the gatekeeper holds the LiveKit key, mints/verifies the relay admission proof and applies live room policy; it owns cleanup receipts and acknowledges retained takeovers.
   - The community chat message router (`catalyst-message-router`, crate `services/catalyst/message-router`) runs as its own process, holds no LiveKit secret (its token comes from the gatekeeper's `/internal/message-router/token/v1`) and reaches social by shared SQL: it reads `social.community_members` (`community_id`, `member_address`) and `social.communities` (`id`, `active`, `suspended`) and never writes them. Changing a column it reads updates this paragraph and `DATABASE.md` "Message router workload" in the same change.
   - Pulse runs in its own process unless a load measurement shows the loop is unaffected in-process.
@@ -142,9 +143,14 @@ Code that serves none of these deliverables is removed, not kept for reference:
 - Prefer the smallest readable implementation: no forwarding layers, internal HTTP hops or per-service pools; direct SQL and a passed transaction for atomic writes.
 - A new crate needs an independent consumer or a concrete build requirement.
 - Preserve external API paths and room names when code moves.
-- Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists), shown
-  only to a web3 wallet session while the `dapps-shop-marketplace-features` rollout is on
-  (`library/shop/market/access-rule.ts`); web2 sessions never see them. Web3 means a web3 sign-in sites recorded
+- Shop absorbs every Marketplace feature (resales, bids, LAND, NAME resale, listing, owners and sales, lists) behind
+  the `dapps-shop-marketplace-features` rollout, each for its audience (`library/shop/market/access-rule.ts`):
+  `everyone` (rankings, accounts, favorites lists, LAND's page, an item's owners and sales, transferring what one
+  owns), `mana` (resales and bids on Polygon, an item page's Listings and Offers tabs included: a web3 session, or a
+  web2 account holding Polygon MANA it can spend through the relay) and `web3`
+  (anything on Ethereum, which needs gas, and selling, accepting a bid, managing LAND). `everyone` pages take
+  signed-out visitors too; the Shop's Marketplace tabs and the site's LAND link show only once signed in. A web2
+  account signs only relayed writes, with its in-app signer. Web3 means a web3 sign-in sites recorded
   (`apps/sites/src/data/lib/auth/signin-kind.ts`) with a wallet here to sign, never an installed extension alone. One
   exception: the in-world HUD outside the web shell (desktop, native) cannot buy or tell the wallet, so a signed-in
   player who is not a guest may browse resales there, and the web Shop decides again. New and migrated Shop code
@@ -154,7 +160,9 @@ Code that serves none of these deliverables is removed, not kept for reference:
   Polygon, where its in-app signer signs the relayed payment with no gas (`Session::pays_mana_on` in
   `services/catalyst/shop/src/policy.rs`'s rule, `offersMana` in `library/shop/model/settlement.ts` for what a buyer is
   shown, the same in the web Shop and the in-world Shop). Credits and MANA together stay a web3 wallet's.
-- LAND and every secondary sale are MANA-only.
+- LAND and every secondary sale are MANA-only. A web2 account may pay such a line too where it settles on Polygon
+  through the relay (a wearable or emote resale's trade, a bundle), as above. Where it settles on Ethereum (LAND, NAMEs),
+  or on Polygon outside the relay (a legacy order, a rental), it is asked for a web3 wallet.
 - Enforce eligibility in backend and settlement, including legacy routes; hiding a button is insufficient.
 
 ## Self-contained, public tree
