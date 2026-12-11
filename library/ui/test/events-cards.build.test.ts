@@ -682,6 +682,37 @@ describe('when Events cards reveal their controls', () => {
   })
 
   describe('and activating an event reminder', () => {
+    it('should use the active day card surface for new and saved small reminders and restore it on removal', async () => {
+      const saved = 'li:nth-child(2) ' + UPCOMING
+      const large = '[data-day] article'
+      const appearance = (selector: string) =>
+        evaluate<{ surface: string; control: string; icon: string }>(`(() => {
+          const card = document.querySelector(${JSON.stringify(selector)})
+          const button = card.querySelector('button[aria-pressed]')
+          return {
+            surface: getComputedStyle(card).background,
+            control: getComputedStyle(button).backgroundColor,
+            icon: getComputedStyle(button.querySelector('svg')).color
+          }
+        })()`)
+      const toggle = (selector: string) =>
+        evaluate(
+          `document.querySelector(${JSON.stringify(selector)}).querySelector('button[aria-pressed]').click()`
+        )
+
+      // `control` and `icon` read the same pressed or not; they check that both sizes match. `surface`
+      // is the field that shows the change.
+      const neutral = await appearance(UPCOMING)
+      await toggle(large)
+      const selected = await appearance(large)
+      expect(selected.surface).not.toBe(neutral.surface)
+      expect(await appearance(saved)).toEqual(selected)
+      await toggle(UPCOMING)
+      expect(await appearance(UPCOMING)).toEqual(selected)
+      await toggle(UPCOMING)
+      expect(await appearance(UPCOMING)).toEqual(neutral)
+    })
+
     it.each([
       ['no-preference', true],
       ['reduce', false]

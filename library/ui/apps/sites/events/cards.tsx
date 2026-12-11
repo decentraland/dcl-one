@@ -220,13 +220,15 @@ function UpcomingCard({
   live = false,
   users,
   usersLabel,
-  jumpIn
-}: DayListCardProps) {
+  jumpIn,
+  reminderSurface = false
+}: DayListCardProps & { reminderSurface?: boolean }) {
   const { text } = useEventsCopy()
   const copyFeedback = useCopyLink(href)
   return (
     <EventCard
       variant="small"
+      reminderSurface={reminderSurface}
       liveLabel={text('LIVE')}
       byLabel={text('by')}
       title={title}
