@@ -142,7 +142,7 @@ describe("a Marketplace page for each audience", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {}))));
   afterEach(() => vi.unstubAllGlobals());
 
-  function gated(audience: MarketplaceAudience, session: SessionKind, manaHeld: boolean | null = null) {
+  function gated(audience: MarketplaceAudience, session: SessionKind, manaHeld: boolean | null = null, drawn?: { page: boolean }) {
     primeRemoteFlags({ "dapps-shop-marketplace-features": true });
     const router = createMemoryRouter(
       [
@@ -159,6 +159,7 @@ describe("a Marketplace page for each audience", () => {
       </ShopWalletProvider>,
     );
     const shown = router.state.location.pathname === "/shop/page";
+    if (drawn) drawn.page = !!view.queryByText("PAGE");
     router.dispose();
     view.unmount();
     return shown;
@@ -176,7 +177,10 @@ describe("a Marketplace page for each audience", () => {
   });
 
   it("`mana` keeps a web2 account on the page while its MANA is still being read, never sending a holder away", () => {
-    expect(gated("mana", "web2", null)).toBe(true);
+    const drawn = { page: true };
+    expect(gated("mana", "web2", null, drawn)).toBe(true);
+    // Pending: the page waits, drawn neither as the page nor as a redirect.
+    expect(drawn.page).toBe(false);
   });
 
   it("`web3` (selling, accepting offers, LAND rentals) draws for web3 only, whatever a web2 account holds", () => {

@@ -15,6 +15,7 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { chainLabel, isPolygon } from "@shop/model/chain";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { marketplaceSession } from "@shop/market/access-rule";
 import { isWrongNetworkError } from "@shop/checkout/chain/wallet-network";
 import { dataUnavailable } from "@shop/market/lib/api";
 import { declined, isTxPending, isTxReverted } from "../lib/tx";
@@ -37,7 +38,9 @@ export function EnsureQueryClient({ children }: { children: ReactNode }) {
  */
 export function useShopProvider({ managed = false }: { managed?: boolean } = {}): Eip1193Provider | null {
   const wallet = useShopWallet();
-  const signs = wallet.session.kind === "web3" || (managed && wallet.session.kind === "web2");
+  // As the Marketplace decides (marketplaceSession): a web3 kind the host only guessed signs as web2 would.
+  const kind = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind;
+  const signs = kind === "web3" || (managed && kind === "web2");
   return useMemo(() => (signs ? (wallet.host?.provider?.() ?? null) : null), [signs, wallet.host]);
 }
 

@@ -86,6 +86,16 @@ export function jumpInHref(x: number, y: number): string {
 const DESCRIPTION_MAX = 148;
 const PARCELS_ONE_ROW = 11;
 
+/**
+ * Whether to offer LAND's actions. Anyone may browse a LAND; buying, renting, bidding on and managing it are Ethereum
+ * transactions, a web3 wallet's, so an email account (web2) sees none of them, nor does a web3 kind the host only
+ * guessed (marketplaceSession). A signed-out visitor keeps them: each starts with signing in.
+ */
+function useLandActions(): boolean {
+  const wallet = useShopWallet();
+  return marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind !== "web2";
+}
+
 export default function LandBranch({ contractAddress: rawContract, tokenId, viewer }: { contractAddress: string; tokenId: string; viewer?: string | null }) {
   const contractAddress = rawContract.toLowerCase();
   const wallet = useShopWallet();
@@ -387,7 +397,7 @@ function LandActivity({
 }) {
   const [tab, setTab] = useState<"offers" | "rentals">("offers");
   const params = { contractAddress, tokenId };
-  const invite = !partOfEstate && owner === "someone-else";
+  const invite = useLandActions() && !partOfEstate && owner === "someone-else";
   const offersLine = partOfEstate
     ? "This parcel is part of an Estate and can't receive offers on its own."
     : owner === "you"
@@ -596,11 +606,7 @@ function FiatPriceRead({ wei, suffix }: { wei: string; suffix?: string }) {
 type SaleRentBoxProps = { result: NftResult; land: LandNftData; account: string | null; onSignIn?: () => void; onChanged(): void };
 
 function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBoxProps) {
-  // Anyone may browse a LAND; buying, renting, bidding on and managing it are Ethereum transactions, a web3 wallet's,
-  // so an email account (web2) sees none of them, nor does a web3 kind the host only guessed (marketplaceSession). A
-  // signed-out visitor keeps them: each starts with signing in.
-  const wallet = useShopWallet();
-  const web3 = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind !== "web2";
+  const web3 = useLandActions();
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   const rentalOpen = isRentalOpen(rental);
@@ -1143,6 +1149,8 @@ function BidList({
   failed?: (retry: () => void) => ReactNode;
 }) {
   const bids = useShopQuery(["land-bids", contractAddress, tokenId], () => fetchBidsByAsset(shopClient(), { contractAddress, tokenId }, { status: "open" }));
+  // Updating, accepting and cancelling a LAND bid are Ethereum transactions (useLandActions).
+  const actions = useLandActions();
   const rows: Bid[] = bids.data?.results ?? [];
   if (!rows.length) {
     if (bids.error) return failed ? <>{failed(bids.refetch)}</> : null;
@@ -1157,8 +1165,8 @@ function BidList({
           const isBidder = !!account && sameAddress(account, bid.bidder);
           const isSeller = !!account && sameAddress(account, bid.seller);
           // While offers are locked a bidder can still withdraw, but nobody updates or accepts.
-          const canUpdate = isBidder && !bid.tradeId && !locked;
-          const answer = isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
+          const canUpdate = actions && isBidder && !bid.tradeId && !locked;
+          const answer = !actions ? null : isSeller && !locked ? "Accept" : isBidder ? "Cancel" : null;
           return (
             <div key={bid.id} className="shop-landtoken__bid-row">
               <div className="shop-landtoken__stat">

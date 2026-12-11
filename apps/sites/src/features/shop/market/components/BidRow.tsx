@@ -8,8 +8,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 
 import { Button } from "@dcl/one-ui";
-import { useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
-import { isPolygon } from "@shop/model/chain";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
+import { marketplaceSession, relayedBid } from "@shop/market/access-rule";
 import { sameAddress } from "@shop/model/address";
 import { shopPath } from "@shop/route-pages";
 import type { Bid } from "@shop/market/lib/api";
@@ -19,9 +19,11 @@ import { formatDate, ManaAmount, manaNetworkOf, shortAddr, useShopProvider, useW
 
 export default function BidRow({ bid, viewer, archived = false }: { bid: Bid; viewer: string; archived?: boolean }) {
   const qc = useQueryClient();
-  const web3 = useMarketplaceAccess("web3") === "on";
+  const wallet = useShopWallet();
+  // The session itself (marketplaceSession), not the rollout's answer: a web3 bidder still resolving keeps its wallet.
+  const web3 = marketplaceSession(wallet.session, wallet.host?.web3Usable !== false).kind === "web3";
   // A web2 bidder placed an off-chain Polygon bid with the in-app signer, and cancels it with it, through the relay only.
-  const relayed = !web3 && isPolygon(bid.chainId) && isBidTrade(bid);
+  const relayed = !web3 && relayedBid(bid) && isBidTrade(bid);
   const provider = useShopProvider({ managed: relayed });
   const write = useWrite();
   const mine = sameAddress(bid.bidder, viewer);

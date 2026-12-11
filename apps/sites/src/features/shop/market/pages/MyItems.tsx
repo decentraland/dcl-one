@@ -282,11 +282,11 @@ export function MyItemsView({
   storeOn?: boolean;
   bidId?: string | null;
 }) {
-  // LAND (anyone, with the rollout on) and Bids (who can make offers: the `mana` audience) are the Marketplace's
-  // (market/access-rule.ts): without it, they show the wearables instead. While the answer is pending a link to them
-  // waits, rather than mounting the wearables (and their reads) first.
+  // LAND and Bids are the Marketplace's (market/access-rule.ts), for anyone signed in to My items: a bidder's own bids
+  // stay reachable (to cancel them) whatever MANA it holds now. Without the rollout they show the wearables instead.
+  // While the answer is pending a link to them waits, rather than mounting the wearables (and their reads) first.
   const landAccess = useMarketplaceAccess("everyone");
-  const bidsAccess = useMarketplaceAccess("mana");
+  const bidsAccess = landAccess;
   const access = section === "land" ? landAccess : bidsAccess;
   const shown = (section === "creations" && storeOn) || (access !== "on" && section !== "creations" && MARKETPLACE_SECTIONS.has(section)) ? "wearables" : section;
   const [filtersOpen, setFiltersOpen] = useState(false);

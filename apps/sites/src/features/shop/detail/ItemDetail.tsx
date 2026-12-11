@@ -323,10 +323,9 @@ export default function ItemDetail() {
   const { session, account } = wallet;
   const launch = usePurchaseLauncher();
   const buysInPlace = useBuysInPlace();
-  // Resales, bids, owner actions, LAND, owners and sales are the Marketplace: on only for a web3 wallet session
-  // while the rollout is on (market/access.tsx). Off, the page is the old shop's: the item and its primary sale.
-  // The Marketplace by audience (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may
-  // see (owners, sales, LAND) is "everyone", and selling or anything on Ethereum is "web3".
+  // Resales, bids, owner actions, LAND, owners and sales are the Marketplace (market/access.tsx), by audience
+  // (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may see (owners, sales, LAND) is
+  // "everyone", and selling or anything on Ethereum is "web3". Off, the page is the old shop's: the item and its sale.
   const marketplaceAccess = useMarketplaceAccess("mana");
   const marketplace = marketplaceAccess === "on";
   const publicAccess = useMarketplaceAccess("everyone");
@@ -509,7 +508,9 @@ export default function ItemDetail() {
     [current.tradeId, current.acquisition, legacyOrder],
   );
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
-  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current)) && !unidentified;
+  // A resale is bought with Polygon MANA on Polygon ("mana"), and from a web3 wallet on Ethereum ("web3").
+  const resaleOpen = isPolygon(current.chainId) ? marketplace : marketplaceWeb3;
+  const forSale = (isTokenRoute ? resaleOpen && !!current.onSale : isListingForSale(current) && (!isResale(current) || resaleOpen)) && !unidentified;
   const queries: OfferQuery[] = useMemo(
     () => (asset && forSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
     [asset, forSale, listingRef],
@@ -774,7 +775,7 @@ export default function ItemDetail() {
   // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
   // editing and taking a listing down stay web3 until a web2 seller is told the sale pays MANA, not Credits.
   const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
-  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || marketplaceWeb3;
+  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
   const utility = shownMeta?.utility ?? null;
@@ -804,7 +805,7 @@ export default function ItemDetail() {
   const favItemId = detailItemId && current.name && !["parcel", "estate"].includes(current.category) ? detailItemId : null;
   const hasResales = resales.length > 0 || (classicQ.data?.length ?? 0) > 0;
   const isLand = current.category === "parcel" || current.category === "estate";
-  const canBuyResale = marketplace && !!pageItemId && !isLand;
+  const canBuyResale = resaleOpen && !!pageItemId && !isLand;
   const showResales = canBuyResale && ((hasResales && !isTokenRoute) || resaleListOpen);
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const offersResale = canBuyResale && hasResales;

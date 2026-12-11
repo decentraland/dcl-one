@@ -71,3 +71,9 @@ export function lineAudience(line: CartLine): MarketplaceAudience {
 export function relayedTransfer(token: { chainId: number; category: string }): boolean {
   return isPolygon(token.chainId) && (token.category === "wearable" || token.category === "emote");
 }
+
+/** Whether a bid on this asset is relayed, so a web2 account's in-app signer may place or cancel it: a Polygon bid, an
+ * off-chain trade whose MANA approval is a meta-transaction. An Ethereum bid needs a web3 wallet's gas. */
+export function relayedBid(asset: { chainId: number }): boolean {
+  return isPolygon(asset.chainId);
+}

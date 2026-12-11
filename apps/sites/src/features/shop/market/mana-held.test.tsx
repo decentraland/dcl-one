@@ -57,6 +57,36 @@ describe("whether a web2 account holds MANA it can spend (the Marketplace's `man
     expect(held("web2", 10n ** 18n, false)).toBe(false);
   });
 
+  it("is read for a web3 kind the host only guessed, which the Marketplace counts as web2, so its gates never wait for good", () => {
+    const host = { ...fixtureHost("web3"), web3Usable: false };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, enabled: false } } });
+    client.setQueryData(manaBalanceKey(host.identity?.signer ?? null, settlementChainId()), 0n);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <ShopWalletProvider host={host}>
+          <ShopServicesProvider value={{ gasless: true }}>{children}</ShopServicesProvider>
+        </ShopWalletProvider>
+      </QueryClientProvider>
+    );
+    expect(renderHook(() => useWeb2ManaHeld(), { wrapper }).result.current).toBe(false);
+  });
+
+  it("keeps the balance it read when a later re-read fails, rather than sending a holder away mid-flow", async () => {
+    const host = fixtureHost("web2");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false, staleTime: Infinity } } });
+    const key = manaBalanceKey(host.identity?.signer ?? null, settlementChainId());
+    client.setQueryData(key, 10n ** 18n);
+    await client.fetchQuery({ queryKey: key, queryFn: () => Promise.reject(new Error("rpc down")), staleTime: 0 }).catch(() => undefined);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <ShopWalletProvider host={host}>
+          <ShopServicesProvider value={{ gasless: true }}>{children}</ShopServicesProvider>
+        </ShopWalletProvider>
+      </QueryClientProvider>
+    );
+    expect(renderHook(() => useWeb2ManaHeld(), { wrapper }).result.current).toBe(true);
+  });
+
   it("is not asked of a web3 session or a signed-out visitor", () => {
     expect(held("web3", 10n ** 18n)).toBeNull();
     expect(held("signedOut", 10n ** 18n)).toBeNull();

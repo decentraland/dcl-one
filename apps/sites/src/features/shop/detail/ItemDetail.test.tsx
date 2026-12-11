@@ -16,6 +16,9 @@ import { createShopClient, type ShopClient } from "@play/shop/api";
 import { BOOK } from "@shop/payment/fixtures";
 import { fixtureOfferSource, type OfferScenario } from "./fixtures";
 import { ItemDetailRoute } from "./ItemDetail";
+import { serverOffer } from "@shop/payment/fixtures";
+import { tokenAsset } from "@shop/model/asset";
+import { ShopManaHeldContext } from "@dcl/one-ui/apps/shop/capabilities";
 import { bindBuyNowTopUp, stashBuyNowTopUp, takeBuyNowReturn } from "../credits/returns";
 import { Route, Routes, useNavigate } from "react-router";
 import { decodeFunctionData, type Hex } from "viem";
@@ -775,6 +778,34 @@ describe("the slots the item hides", () => {
 
 describe("the token route (one existing copy)", () => {
   beforeEach(() => marketplaceOn());
+  it("a web2 account holding Polygon MANA buys a Polygon resale, but is offered no Ethereum one: that needs a web3 wallet", async () => {
+    onTestFinished(marketplaceOn());
+    // The same resale's offer on Ethereum: what the server quotes for the Ethereum copy.
+    const ethereumResale: OfferSource = async (queries, session) => {
+      const offer = serverOffer({ asset: tokenAsset(CHAIN.ETHEREUM, BOOK.collection, TOKEN_ID), kind: "wearable", sale: "secondary", price: { usdWei: 10n ** 18n }, venues: { mana: BOOK.marketplace }, call: { kind: "accept" } }, session);
+      return Object.fromEntries(queries.map((q) => [q.key, offer]));
+    };
+    const page = (chain?: { chainId: number; network: string }) => {
+      const row = catalogFixtures.tokenNft();
+      const overrides: CatalogAnswers = chain ? { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") && !url.searchParams.get("owner") ? { data: [{ ...row, nft: { ...row.nft, ...chain } }], total: 1 } : { data: [], total: 0 }) } : {};
+      return render(
+        <ShopManaHeldContext.Provider value={true}>
+          <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${COLLECTION}/${TOKEN_ID}`} session="web2" overrides={overrides} offers={chain ? ethereumResale : fixtureOfferSource({ kind: "resale" })}>
+            <ItemDetailRoute />
+          </ShopHarness>
+        </ShopManaHeldContext.Provider>,
+      );
+    };
+    const polygon = page();
+    expect(await screen.findByTestId("payment-panel")).toBeTruthy();
+    polygon.unmount();
+    invalidateShopQueries();
+    page({ chainId: 1, network: "ETHEREUM" });
+    expect(await screen.findByRole("heading", { level: 1 })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByTestId("payment-panel")).toBeNull());
+    expect(screen.queryByTestId("cta-buy")).toBeNull();
+  });
+
   it("a web2 session sees the token but no resale to buy: resales are the Marketplace's", async () => {
     tokenPage({ session: "web2", offers: { kind: "resale" } });
     expect(await screen.findByRole("heading", { level: 1, name: "Nacho Hat #42" })).toBeTruthy();
@@ -1042,7 +1073,7 @@ describe("a LAND token", () => {
 
   it("a web2 session sees the LAND page, which anyone may browse, but nothing to buy or bid on: LAND is Ethereum, web3 only", async () => {
     const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL], total: 1 });
-    const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
+    const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 }, "/v1/bids": { results: [], total: 0 }, "/v1/rentals-listings": { data: [], total: 0 } });
     render(
       <ShopHarness path="/shop/token/:contractAddress/:tokenId" entry={`/shop/token/${BOOK.land}/${TOKEN_ID}`} session="web2" client={client} offers={fixtureOfferSource({ kind: "parcel" })}>
         <ItemDetailRoute />
@@ -1052,6 +1083,9 @@ describe("a LAND token", () => {
     expect(await screen.findByTestId("land-branch")).toBeInTheDocument();
     expect(screen.queryByTestId("payment-panel")).toBeNull();
     expect(screen.queryByTestId("make-offer")).toBeNull();
+    // Nor the offers tab's invitation to make one.
+    await waitFor(() => expect(screen.queryByTestId("land-activity")).toBeInTheDocument());
+    expect(screen.queryByRole("link", { name: "Make an offer" })).toBeNull();
   });
 });
 

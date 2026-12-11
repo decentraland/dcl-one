@@ -114,10 +114,10 @@ describe("My items", () => {
     await waitFor(() => expect(m.shop.requests.some((r) => r.url.searchParams.get("isOnSale") === "true")).toBe(true));
   });
 
-  it("LAND is anyone's section; Bids only for who can make offers (web3, or web2 holding MANA); none with the rollout off", async () => {
+  it("LAND and Bids are anyone's sections (a bidder always reaches its own bids); none with the rollout off", async () => {
     const web2 = mountShop({ path: "/shop/my-items?section=land", who: "web2", routes: [nfts(), importable(0)] });
     expect(await screen.findByRole("button", { name: "Lands" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByRole("button", { name: "Bids" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Bids" })).toBeInTheDocument();
     web2.unmount();
     const off = mountShop({ path: "/shop/my-items?section=land", who: "web3", marketplace: false, routes: [nfts(), importable(0)] });
     await screen.findAllByTestId("shop-asset-tile");
@@ -500,6 +500,29 @@ describe("Place a bid: MANA only", () => {
     });
     const rows = await screen.findAllByTestId("shop-bid-row");
     expect(within(rows[0]!).queryByRole("link", { name: "Review" })).toBeNull();
+  });
+
+  it("an item bid on an item the catalogue doesn't know is refused, never signed on whatever contract the link names", async () => {
+    mountShop({
+      path: `/shop/item/${BOOK.collection}/7/bid`,
+      who: "web2",
+      manaHeld: true,
+      routes: [{ method: "GET", path: /^\/v3\/catalog\/items$/, reply: () => ({ body: { data: [], total: 0 } }) }],
+    });
+    expect(await screen.findByTestId("shop-item-bid-unknown")).toHaveTextContent("isn't in the Shop's catalogue");
+    expect(screen.queryByRole("button", { name: "Bid" })).toBeNull();
+  });
+
+  it("a web2 bidder holding no MANA now still reaches its bids in My items, to cancel them", async () => {
+    const made = MADE_BIDS.map((b) => ({ ...b, bidder: BOOK.buyer }));
+    mountShop({
+      path: "/shop/my-items?section=bids",
+      who: "web2",
+      manaHeld: false,
+      routes: [importable(0), { method: "GET", path: /^\/v1\/bids$/, reply: ({ url }) => ({ body: { ok: true, data: { results: url.searchParams.get("bidder") ? made : [], total: 1, page: 0, pages: 1, limit: 1000 } } }) }],
+    });
+    fireEvent.click(await screen.findByRole("tab", { name: "Made" }));
+    expect(await screen.findByTestId("shop-bid-row")).toBeInTheDocument();
   });
 
   it("a web2 account holding no MANA never reaches the bid page", async () => {

@@ -10,7 +10,7 @@ import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 
 import type { EvmAddress } from "@shop/model/address";
-import { CHAIN, chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
+import { chainLabel, isPolygon, nativeGasRequired, type ChainId } from "@shop/model/chain";
 import type { CatalogItem } from "@catalyst-api/market/CatalogItem";
 import { formatMana, type ManaWei } from "@shop/model/money";
 import type { WalletGuidance } from "@shop/model/settlement";
@@ -273,12 +273,26 @@ function ItemBidRoute({ contractAddress, itemId }: { contractAddress: string; it
       </Frame>
     );
   const item = query.data;
+  // A bid names the collection and item it is for, and is signed (by an in-app signer, without a prompt): only on an
+  // item the catalogue knows, never on whatever contract a link names.
+  if (!item)
+    return query.isError ? (
+      <Frame>
+        <LoadFailure error={query.error} what="This item's details" onRetry={() => void query.refetch()} />
+      </Frame>
+    ) : (
+      <Frame>
+        <p role="status" data-testid="shop-item-bid-unknown">
+          This item isn&apos;t in the Shop&apos;s catalogue, so it can&apos;t take bids.
+        </p>
+      </Frame>
+    );
   const subject: BidSubject = {
-    target: { contractAddress, chainId: (item?.chainId ?? CHAIN.POLYGON) as ChainId, itemId },
-    name: item?.name ?? `Item ${itemId}`,
-    image: item?.thumbnail ?? "",
+    target: { contractAddress, chainId: item.chainId as ChainId, itemId },
+    name: item.name,
+    image: item.thumbnail ?? "",
     owner: null,
-    rarity: item?.rarity ?? null,
+    rarity: item.rarity ?? null,
     href: shopPath("itemDetail", { contractAddress, itemId }),
   };
   if (!isPolygon(subject.target.chainId))
@@ -289,12 +303,7 @@ function ItemBidRoute({ contractAddress, itemId }: { contractAddress: string; it
         </p>
       </Frame>
     );
-  return (
-    <>
-      {query.isError ? <LoadFailure error={query.error} what="This item's details" onRetry={() => void query.refetch()} /> : null}
-      <TokenBidView subject={subject} isOwner={false} />
-    </>
-  );
+  return <TokenBidView subject={subject} isOwner={false} />;
 }
 
 export default function TokenBid() {
