@@ -2,8 +2,8 @@
 //! services for it (`COMMS_WS_CONNECTOR_URL`/status, `COMMS_STATS_URL`/core-status),
 //! both archipelago; archipelago is a module of this process now, so the
 //! probe is a module call ([`CommsCore`]): the ws-connector answers because
-//! this process answers, and the core status is the clustering engine's last
-//! `engine.discovery` heartbeat (`catalyst pulse`, over NATS). The block is
+//! this process answers, and the core status is the population view's: the
+//! wallets with a native Pulse session (`catalyst pulse`, over NATS). The block is
 //! advertised when `COMMS_FIXED_ADAPTER` is set (the old deployment set it
 //! beside the two probe URLs on every node), in lamb2's archipelago form when
 //! that adapter is archipelago ([`build_comms_config`]).
@@ -40,15 +40,22 @@ pub struct AboutComms {
 /// `(userCount, peers per parcel)`.
 pub type RealmView = (u64, Vec<((i32, i32), u32)>);
 
-/// What the clustering engine last reported: archipelago's `/core-status`.
+/// What the population view reports for this node: archipelago's `/core-status` answer.
 pub trait CommsCore: Send + Sync {
-    /// `(healthy, userCount)`.
+    /// `(healthy, userCount)`: healthy while the view has been updated within 90 s;
+    /// `userCount` the wallets with a native Pulse session, 0 while the count is unknown.
     fn core_status(&self) -> (bool, u64);
+    /// `(healthy, userCount, count known)` from one read. Implementations whose count can
+    /// be unknown override it; the default knows its count.
+    fn core_probe(&self) -> (bool, u64, bool) {
+        let (healthy, user_count) = self.core_status();
+        (healthy, user_count, true)
+    }
     /// One coherent realm view. Implementations with asynchronous feeds override this read.
     fn realm_view(&self) -> RealmView {
         (self.core_status().1, self.parcel_counts())
     }
-    /// Peers per parcel, for `/lambdas/explore/realms`.
+    /// Members per Genesis parcel, for `/lambdas/explore/realms`.
     fn parcel_counts(&self) -> Vec<((i32, i32), u32)> {
         Vec::new()
     }
@@ -58,6 +65,9 @@ pub trait CommsCore: Send + Sync {
 pub struct CommsProbe {
     pub healthy: bool,
     pub user_count: u64,
+    /// `false` while the population is unavailable: `user_count` is then 0 for want of an
+    /// answer, and the capacity gate does not act on it.
+    pub count_known: bool,
 }
 
 /// The `COMMS_*` settings of the block.
@@ -149,15 +159,17 @@ impl AboutCommsState {
     pub fn probe(&self) -> CommsProbe {
         match self.core.get() {
             Some(core) => {
-                let (healthy, user_count) = core.core_status();
+                let (healthy, user_count, count_known) = core.core_probe();
                 CommsProbe {
                     healthy,
                     user_count,
+                    count_known,
                 }
             }
             None => CommsProbe {
                 healthy: false,
                 user_count: 0,
+                count_known: true,
             },
         }
     }
@@ -178,7 +190,8 @@ impl AboutCommsState {
 
     pub fn under_capacity(&self, probe: CommsProbe) -> bool {
         match self.settings.max_users {
-            Some(max) => probe.user_count < max,
+            // An unknown count is no reason to refuse.
+            Some(max) => !probe.count_known || probe.user_count < max,
             None => true,
         }
     }
@@ -543,6 +556,7 @@ mod tests {
                 CommsProbe {
                     healthy: true,
                     user_count: 0,
+                    count_known: true,
                 },
                 &settings(configured),
                 online,
@@ -574,6 +588,7 @@ mod tests {
         let probe = CommsProbe {
             healthy: true,
             user_count: 0,
+            count_known: true,
         };
         let online = serde_json::to_value(build_comms_config(probe, &s, true)).unwrap();
         assert_eq!(online["protocol"], "v3");
@@ -620,6 +635,7 @@ mod tests {
             CommsProbe {
                 healthy: true,
                 user_count: 17,
+                count_known: true,
             },
             &s,
             true,
@@ -647,6 +663,7 @@ mod tests {
             CommsProbe {
                 healthy: true,
                 user_count: 0,
+                count_known: true,
             },
             &settings("livekit:wss://realm.example?token=test"),
             true,
@@ -678,7 +695,8 @@ mod tests {
             state.probe(),
             CommsProbe {
                 healthy: false,
-                user_count: 0
+                user_count: 0,
+                count_known: true
             },
             "no core attached: unhealthy"
         );
@@ -689,17 +707,27 @@ mod tests {
             probe,
             CommsProbe {
                 healthy: true,
-                user_count: 10
+                user_count: 10,
+                count_known: true
             }
         );
         assert!(!state.under_capacity(probe));
         assert!(state.under_capacity(CommsProbe {
             healthy: true,
-            user_count: 9
+            user_count: 9,
+            count_known: true
         }));
         assert!(
             state.sfu.is_alive(),
             "an archipelago adapter has nothing to probe"
+        );
+        assert!(
+            state.under_capacity(CommsProbe {
+                healthy: true,
+                user_count: 0,
+                count_known: false
+            }),
+            "an unknown count does not refuse"
         );
     }
 

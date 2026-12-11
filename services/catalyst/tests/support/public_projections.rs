@@ -88,6 +88,10 @@ impl Projection {
             .gatekeeper
             .presence
             .attach_topology(state.feed.topology.clone());
+        state
+            .gatekeeper
+            .presence
+            .attach_population(state.statistics.population());
         social.start_topology(&jobs, state.feed.topology.clone());
         let files = std::env::temp_dir().join(format!(
             "catalyst-public-projections-{}",
@@ -199,6 +203,26 @@ impl Projection {
         response.json().await.unwrap()
     }
 
+    /// `/live-data` once the population view has an answer: it reads Pulse members only,
+    /// never the LiveKit rosters this fixture serves.
+    async fn live_data(&mut self) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                self.world.pass();
+                let response =
+                    reqwest::get(format!("http://127.0.0.1:{}/live-data", self.port)).await;
+                if let Ok(response) = response
+                    && response.status() == 200
+                {
+                    return response.json::<Value>().await.unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the population view answers")
+    }
+
     async fn advertised(&self, healthy: bool, count: u64, parcels: usize) {
         Self::advertised_at(self.public_port, healthy, count, parcels).await;
     }
@@ -307,7 +331,11 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
         .recover_complete(&fixture.state.gatekeeper)
         .await
         .unwrap();
-    assert_eq!(fixture.get("/live-data").await["data"]["totalUsers"], 1);
+    assert_eq!(
+        fixture.live_data().await["data"]["totalUsers"],
+        0,
+        "a World lobby roster in LiveKit does not count: only native Pulse members do"
+    );
     // The established hot-scenes endpoint counts positional connector peers,
     // independently of LiveKit world/scene occupancy and Pulse transport choice.
     sqlx::query("INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain) VALUES ('0x0000000000000000000000000000000000000001', 'v3', 'scene', 'projection-genesis', $1, timezone('UTC', now()), ARRAY['0,0'], timezone('UTC', now()), '[]'::json)")
@@ -419,10 +447,10 @@ async fn baseline_livekit_only_client_has_expected_online_projection() {
             .unwrap(),
         1
     );
-    let live = fixture.get("/live-data").await;
+    let live = fixture.live_data().await;
     assert_eq!(
-        live["data"]["totalUsers"], 1,
-        "shared scene does not widen lobby public occupancy"
+        live["data"]["totalUsers"], 0,
+        "a LiveKit roster is not a member: only native Pulse sessions count"
     );
     assert_eq!(
         fixture
@@ -430,9 +458,8 @@ async fn baseline_livekit_only_client_has_expected_online_projection() {
             .gatekeeper
             .presence
             .get_peer_world("0x00000000000000000000000000000000000000aa")
-            .unwrap()
-            .as_deref(),
-        Some("foo.dcl.eth")
+            .unwrap(),
+        None
     );
     drop(socket);
     fixture.finish().await;
@@ -548,9 +575,11 @@ async fn baseline_empty_topology_differs_from_feed_loss() {
         observed,
         "discovery/topology never renew LiveKit source age"
     );
-    let live = fixture.get("/live-data").await;
-    assert_eq!(live["data"]["totalUsers"], 1);
-    assert_eq!(live["lastUpdated"], observed);
+    let live = fixture.live_data().await;
+    assert_eq!(
+        live["data"]["totalUsers"], 0,
+        "the native member stands in a realm that is no World"
+    );
     fixture.finish().await;
 }
 

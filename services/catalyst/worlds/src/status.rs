@@ -115,10 +115,11 @@ fn freshness(row: &MirrorPassRow, now: NaiveDateTime) -> MirrorFreshness {
 }
 
 /// GET /worlds/status: the old `content.worldsCount` block, the comms block
-/// (upstream's LiveKit adapter status: the world rooms with players and their
-/// sum, from this node's presence registry instead of a LiveKit room listing;
-/// `offline` when no signaling host is configured), the personal-worlds
-/// policy (`null` when off) and the mirror freshness.
+/// (upstream's LiveKit adapter status: the Worlds with players and their sum,
+/// read from the population view, not from a LiveKit room listing; `offline`
+/// when no signaling host is configured), the personal-worlds policy (`null`
+/// when off) and the mirror freshness. While the view is unavailable the block
+/// reports no rooms and no users: its shape has no unknown.
 fn comms_status(livekit_client_url: &str, world_counts: &[(String, i64)]) -> CommsStatus {
     let timestamp = Utc::now().timestamp_millis();
     if livekit_client_url.is_empty() {
@@ -172,7 +173,10 @@ pub async fn get_status(State(state): State<SharedState>) -> AppResult<Json<Stat
                 dcl: worlds_count.dcl,
             },
         },
-        comms: comms_status(&settings.livekit_client_url, &state.presence.world_counts()),
+        comms: comms_status(
+            &settings.livekit_client_url,
+            &state.presence.world_realm_counts().unwrap_or_default(),
+        ),
         personal_worlds,
         mirror: MirrorStatus {
             enabled: state.mirror.as_ref().is_some_and(|m| m.scheduled),

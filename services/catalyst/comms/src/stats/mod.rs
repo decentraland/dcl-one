@@ -194,38 +194,50 @@ impl Reader {
     }
 }
 #[cfg(test)]
+mod about_tests;
+#[cfg(test)]
 mod tests;
 
+/// `/about` reports the comms block healthy while the view was updated this recently.
+pub const ABOUT_HEALTHY_WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The `/about`, `/realms` and `/lambdas/explore/realms` answers read one state of the
+/// population view and nothing else: the total is the view's total (every wallet with a
+/// native Pulse session, in any realm) and the parcels are the Genesis realm's. While the
+/// view is `Unavailable` the count is unknown: 0 and no parcels, and the block stays
+/// healthy until the view's age passes [`ABOUT_HEALTHY_WITHIN`] (never, if nothing
+/// has arrived yet: unhealthy).
 impl crate::content::about_comms::CommsCore for Reader {
     fn core_status(&self) -> (bool, u64) {
-        let snapshot = self.snapshot();
-        let core = render::core(&snapshot, chrono::Utc::now().timestamp_millis());
-        (core.healthy, core.user_count as u64)
+        let (healthy, users, _) = self.core_probe();
+        (healthy, users)
+    }
+    fn core_probe(&self) -> (bool, u64, bool) {
+        let population = self.population.read();
+        let healthy = population
+            .received_age()
+            .is_some_and(|age| age <= ABOUT_HEALTHY_WITHIN);
+        let known = population.state() != crate::population::State::Unavailable;
+        (
+            healthy,
+            if known { population.total() as u64 } else { 0 },
+            known,
+        )
     }
     fn parcel_counts(&self) -> Vec<((i32, i32), u32)> {
         self.realm_view().1
     }
     fn realm_view(&self) -> (u64, Vec<((i32, i32), u32)>) {
-        let snapshot = self.snapshot();
-        let core = render::core(&snapshot, chrono::Utc::now().timestamp_millis());
-        let mut counts = std::collections::BTreeMap::new();
-        for peer in &snapshot.peers {
-            let [x, y] = render::parcel(peer);
-            if x.is_finite()
-                && y.is_finite()
-                && x >= i32::MIN as f64
-                && x <= i32::MAX as f64
-                && y >= i32::MIN as f64
-                && y <= i32::MAX as f64
-            {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    reason = "x and y are finite and range-checked against i32 above"
-                )]
-                let parcel = (x as i32, y as i32);
-                *counts.entry(parcel).or_insert(0) += 1;
-            }
+        // One state for both answers, so the total and the parcels agree.
+        let population = self.population.read();
+        if population.state() == crate::population::State::Unavailable {
+            return (0, Vec::new());
         }
-        (core.user_count as u64, counts.into_iter().collect())
+        let counts = population
+            .parcel_counts(&crate::population::Realm::Genesis)
+            .into_iter()
+            .map(|(parcel, count)| (parcel, u32::try_from(count).unwrap_or(u32::MAX)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (population.total() as u64, counts.into_iter().collect())
     }
 }

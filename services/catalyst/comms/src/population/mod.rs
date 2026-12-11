@@ -249,6 +249,29 @@ impl Population {
     pub fn member(&self, wallet: &str) -> Option<&Member> {
         self.index.by_wallet.get(wallet)
     }
+    /// Members per World, by World key, each with at least one member; sorted by key.
+    pub fn world_counts(&self) -> Vec<(String, usize)> {
+        let mut worlds: Vec<_> = self
+            .index
+            .realms
+            .iter()
+            .filter_map(|(realm, entry)| match realm {
+                Realm::World(key) => Some((key.clone(), entry.count)),
+                Realm::Genesis => None,
+            })
+            .collect();
+        worlds.sort_unstable();
+        worlds
+    }
+    /// The World a wallet is in, by World key: `None` when it is not a member or is in
+    /// the Genesis realm or an "other" one.
+    pub fn world_of(&self, wallet: &str) -> Option<String> {
+        let realm = self.index.by_wallet.get(wallet)?.realm.as_deref()?;
+        match classify(realm, &self.genesis)? {
+            Realm::World(key) => Some(key),
+            Realm::Genesis => None,
+        }
+    }
     /// Pulse's wall clock, in milliseconds, when the members were taken.
     pub fn as_of(&self) -> i64 {
         self.taken_at_ms
@@ -375,6 +398,16 @@ impl View {
             clock: self.clock.clone(),
         };
         *self.current.write() = Arc::new(next);
+    }
+
+    /// Replaces the members as one complete snapshot would; for other crates' tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn replace_members_for_test(&self, members: Vec<Member>, taken_at_ms: i64) {
+        self.replace(&Snapshot {
+            members,
+            taken_at_ms,
+            ..Snapshot::default()
+        });
     }
 
     /// A member change: removals first, then upserts, as the reader applies them.

@@ -20,6 +20,8 @@ use uuid::Uuid;
 mod recovery;
 pub use recovery::RecoveryFailure;
 #[cfg(test)]
+mod population_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 pub(crate) const PUBLIC_TTL: Duration = Duration::from_secs(90);
@@ -359,6 +361,8 @@ pub struct Presence {
     dirty: tokio::sync::Notify,
     // Social's online view: World room events and every read's World participants.
     topology: std::sync::OnceLock<Arc<crate::topology::Topology>>,
+    // The population view: the one answer to who is in a World, for the public routes.
+    population: std::sync::OnceLock<Arc<crate::population::View>>,
     // The World participants the background read in flight has listed so far.
     partial: Mutex<Option<PartialRead>>,
     // Listed rooms the last background read found no node answering for.
@@ -377,6 +381,7 @@ impl Default for Presence {
             waiters: tokio::sync::Semaphore::new(64),
             dirty: tokio::sync::Notify::new(),
             topology: std::sync::OnceLock::new(),
+            population: std::sync::OnceLock::new(),
             partial: Mutex::new(None),
             unanswered: Mutex::new(Vec::new()),
         }
@@ -418,6 +423,22 @@ impl Presence {
                 self.observe_world(&complete.rooms, observed.mono, true);
             }
         }
+    }
+
+    /// Gives the public World routes (`/live-data`, `/wallet/{w}/connected-world`) and
+    /// the `/worlds/status` comms block the population view to read (once). Without one
+    /// they answer as unavailable.
+    pub fn attach_population(&self, population: Arc<crate::population::View>) -> bool {
+        self.population.set(population).is_ok()
+    }
+
+    /// The current population, unless the view is missing or `Unavailable`.
+    fn population(&self) -> Result<Arc<crate::population::Population>, PresenceUnavailable> {
+        let population = self.population.get().ok_or(PresenceUnavailable)?.read();
+        if population.state() == crate::population::State::Unavailable {
+            return Err(PresenceUnavailable);
+        }
+        Ok(population)
     }
 
     /// One verified World join or leave, from this replica's webhook or another's.
@@ -475,28 +496,24 @@ impl Presence {
             Err(PresenceUnavailable)
         }
     }
-    /// The world of the wallet's latest join. Equal join times, including
-    /// missing timestamps, select the first world in name order.
+    /// The World a wallet is in, from the population view: the wallet is a member (a
+    /// live native Pulse session, matched without case) whose realm is a World.
+    /// Cast, bots, the authoritative host and voice-only participants are not members.
     pub fn get_peer_world(&self, wallet: &str) -> Result<Option<String>, PresenceUnavailable> {
-        let view = self.visible()?;
-        if wallet.eq_ignore_ascii_case(AUTHORITATIVE_SERVER_IDENTITY) {
-            return Ok(None);
-        }
-        Ok(view
-            .rooms
-            .iter()
-            .filter(|room| room.is_world)
-            .flat_map(|room| {
-                room.participants
-                    .iter()
-                    .filter(|p| {
-                        counts_as_player(&p.identity) && p.identity.eq_ignore_ascii_case(wallet)
-                    })
-                    .map(|p| (p.joined_at_ms, std::cmp::Reverse(room.realm.as_str())))
-            })
-            .max()
-            .map(|(_, world)| world.0.to_owned()))
+        Ok(self.population()?.world_of(&wallet.to_lowercase()))
     }
+    /// Members per World from the population view, sorted by World name; only Worlds
+    /// with a member appear.
+    pub fn world_realm_counts(&self) -> Result<Vec<(String, i64)>, PresenceUnavailable> {
+        Ok(self
+            .population()?
+            .world_counts()
+            .into_iter()
+            .map(|(world, members)| (world, crate::casts::len_i64(members)))
+            .collect())
+    }
+    /// LiveKit lobby occupancy per World, read by the presence archive until it moves to
+    /// the population view; no public answer reads it.
     pub fn world_counts(&self) -> Vec<(String, i64)> {
         self.visible()
             .map_or_else(|_| Vec::new(), |view| Self::counts_of(&view))
@@ -800,14 +817,15 @@ pub struct LiveDataResponse {
 pub async fn live_data(
     State(presence): State<Arc<Presence>>,
 ) -> Result<Json<LiveDataResponse>, ApiError> {
-    // Capture membership and source clock from the same immutable generation.
-    let complete = presence.visible().map_err(unavailable)?;
-    let counts = Presence::counts_of(&complete);
-    let last_updated = complete
-        .observed
-        .as_ref()
-        .ok_or_else(|| unavailable(PresenceUnavailable))?
-        .utc
+    // Capture membership and source clock from the same immutable state.
+    let population = presence.population().map_err(unavailable)?;
+    let counts = population
+        .world_counts()
+        .into_iter()
+        .map(|(world, members)| (world, crate::casts::len_i64(members)))
+        .collect::<Vec<_>>();
+    let last_updated = chrono::DateTime::from_timestamp_millis(population.as_of())
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let total: i64 = counts.iter().map(|(_, c)| c).sum();
     let per_world = counts
