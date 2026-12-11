@@ -9,6 +9,7 @@
   inset: 0;
   z-index: 6;
   pointer-events: none;
+  container-type: size;
   color: var(--ui-designer-text);
   font-size: 13px;
 }
@@ -44,7 +45,15 @@
 .column {
   position: absolute;
   top: 12px;
+  bottom: 60px;
   left: 12px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.column > * {
+  pointer-events: auto;
 }
 
 .strip {
@@ -52,6 +61,10 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
   border-radius: var(--r-card);
   background: var(--glass);
   box-shadow: var(--float-shadow);
@@ -830,4 +843,98 @@
 
 .previewModel {
   object-fit: contain;
+}
+
+.biomes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.biomeTile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 4px 6px;
+  border: 2px solid transparent;
+  border-radius: var(--shape-borderRadiusLarge, 12px);
+  background: var(--ui-designer-control-bg);
+  color: var(--ui-designer-text, #fff);
+  font-size: 12px;
+}
+
+.biomeTile[aria-checked="true"] {
+  border-color: var(--ui-designer-text, #fff);
+  background: var(--selected-item);
+}
+
+.biomeTile:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.biomeArt {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  height: 52px;
+  overflow: hidden;
+  border-radius: var(--shape-borderRadiusMedium, 6px);
+  background-size: 64px;
+}
+
+.biomeArt img,
+.previewSwatch img {
+  width: 34px;
+  height: 34px;
+  margin: 0 -4px;
+  object-fit: contain;
+}
+
+.previewSwatch img {
+  width: 44px;
+  height: 44px;
+}
+
+.biomeMore {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.biomeList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+
+.biomeList li {
+  display: flex;
+  justify-content: space-between;
+}
+
+.biomeList li span:last-child {
+  color: var(--ui-muted);
+}
+
+/* A short viewport: a tighter toolbar keeps clear of the gauge. */
+@container (max-height: 640px) {
+  .strip {
+    gap: 2px;
+    padding: 6px;
+  }
+
+  .toolButton {
+    width: 40px;
+    height: 40px;
+  }
+
+  .side {
+    left: 80px;
+  }
 }

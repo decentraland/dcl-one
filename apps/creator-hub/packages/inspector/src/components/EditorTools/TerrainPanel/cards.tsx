@@ -86,7 +86,7 @@ const MiniSlider: React.FC<{
 );
 
 /** Brush size and, when the brush has one, strength. */
-const BrushSliders: React.FC<Props & { strength?: boolean; sizeLabel?: string }> = ({
+export const BrushSliders: React.FC<Props & { strength?: boolean; sizeLabel?: string }> = ({
   state,
   perform,
   strength = true,

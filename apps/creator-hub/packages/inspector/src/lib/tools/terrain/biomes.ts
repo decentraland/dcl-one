@@ -1,0 +1,86 @@
+/**
+ * Biomes the biome brush paints: one stroke lays the texture, grows grass where the biome has
+ * it and scatters the models, each picked by its weight. Textures are the editor's own
+ * (`layers.ts`); models are the asset packs' Nature items, by name.
+ */
+export type BiomeId = 'forest' | 'meadow' | 'beach' | 'snow' | 'swamp';
+
+export type Biome = {
+  id: BiomeId;
+  label: string;
+  /** A `BUILTIN_TEXTURES` id. */
+  texture: string;
+  /** Nature models by catalog name; a heavier one is picked more often. */
+  models: { name: string; weight: number }[];
+  grass: boolean;
+  /** What a stroke leaves, in a few words. */
+  line: string;
+};
+
+export const BIOMES: Biome[] = [
+  {
+    id: 'forest',
+    label: 'Forest',
+    texture: 'grass',
+    models: [
+      { name: 'Green Oak Tree', weight: 2 },
+      { name: 'Stylized Pine Tree', weight: 2 },
+      { name: 'Fern Plant', weight: 3 },
+      { name: 'Bush', weight: 2 },
+    ],
+    grass: true,
+    line: 'Grass, oaks, pines, ferns and bushes',
+  },
+  {
+    id: 'meadow',
+    label: 'Meadow',
+    texture: 'bermuda-grass',
+    models: [
+      { name: 'Yellow Wildflowers', weight: 3 },
+      { name: 'Blue Wildflowers', weight: 2 },
+      { name: 'Pink Wildflowers', weight: 2 },
+      { name: 'Dandelion', weight: 1 },
+    ],
+    grass: true,
+    line: 'Grass and wildflowers',
+  },
+  {
+    id: 'beach',
+    label: 'Beach',
+    texture: 'sand',
+    models: [
+      { name: 'Palm Tree', weight: 1 },
+      { name: 'Beachgrass', weight: 3 },
+      { name: 'Beach Rock', weight: 1 },
+    ],
+    grass: false,
+    line: 'Sand, palms, beach grass and rocks',
+  },
+  {
+    id: 'snow',
+    label: 'Snow',
+    texture: 'snow',
+    models: [
+      { name: 'Stylized Pine Tree', weight: 3 },
+      { name: 'Grey Boulder', weight: 1 },
+      { name: 'Moody Dead Tree', weight: 1 },
+    ],
+    grass: false,
+    line: 'Snow, pines, boulders and bare trees',
+  },
+  {
+    id: 'swamp',
+    label: 'Swamp',
+    texture: 'mud',
+    models: [
+      { name: 'Shore Grass', weight: 3 },
+      { name: 'Wild Mushroom', weight: 2 },
+      { name: 'Moody Dead Tree', weight: 1 },
+      { name: 'Big Mossy Rock', weight: 1 },
+    ],
+    grass: true,
+    line: 'Mud, reeds, mushrooms and dead trees',
+  },
+];
+
+export const biomeById = (id: BiomeId) => BIOMES.find(b => b.id === id) ?? BIOMES[0];

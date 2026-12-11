@@ -286,15 +286,23 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   tree reads the root's children from the editor's `Nodes` component; when the saved component
   has no entry for the root, the editor adds one on load, holding every entity no other entry
   lists, and saves it.
-- **Controls over the viewport:** a vertical toolbar of Sculpt, Paint, Scatter, Water and
-  Generate, then View, settings and close. Each tool shows a card of its main controls as
+- **Controls over the viewport:** a vertical toolbar of Sculpt, Paint, Scatter, Water, Biome
+  and Generate, then View, settings and close. Each tool shows a card of its main controls as
   pictures (brushes, texture swatches, model thumbnails, water spheres, preset pictures) with
   size and strength; one "⋯" per tool opens every other setting it has. The settings menu holds
   edge lock, mesh detail, grid size and removal. A small ring shows the terrain's triangles
   against 10,000 per parcel, and turns amber near the limit and red past it; it opens the full
   meter (ground and scatter apart, textures, materials, height). Nothing is blocked past the
   budget. A scene with no terrain shows a gallery of starting landscapes: picking one creates it.
-  Errors and notices show as small notes beside the toolbar.
+  Errors and notices show as small notes beside the toolbar; passing ones go by themselves.
+  Pointing at a brush, layer, model or preset shows a picture of what it does. Holding B over
+  the viewport sizes the brush by moving the pointer, Shift+B its strength (S and D fly the
+  camera); a label at the pointer shows the value, and holding `?` lists the shortcuts.
+- **Biome brush:** one stroke paints a biome's texture layer, grows grass where it has grass,
+  and scatters its asset-pack Nature models, each picked by the biome's weight; Shift clears
+  its grass and models. Forest, Meadow, Beach, Snow and Swamp. Picking a biome the first time
+  adds its layer and models to the terrain as one step; each stroke is then one undo step and
+  one bake.
 - **Out-of-scene check:** the Babylon editor measures a model's meshes in the entity's own
   space after computing each node's position, so parts nested under the nodes of a multi-node
   model are no longer measured at the scene's origin and reported outside the scene.

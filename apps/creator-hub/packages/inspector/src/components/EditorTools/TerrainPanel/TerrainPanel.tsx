@@ -4,6 +4,7 @@ import {
   TbDots,
   TbDroplet,
   TbEye,
+  TbLeaf,
   TbMountain,
   TbSettings,
   TbTrees,
@@ -26,6 +27,7 @@ import { ScatterMore } from './ScatterTab';
 import { SculptMore } from './SculptTab';
 import { CursorLabel, Shortcuts, ShortcutsChip, useHeldQuestionMark } from './onCanvas';
 import { PreviewSlot, usePreviewSlot } from './preview';
+import { BiomeCard, BiomeMore } from './biome';
 import { Settings } from './settings';
 import { WaterMore } from './WaterTab';
 
@@ -72,6 +74,14 @@ const TOOLS: ToolDef[] = [
     icon: <TbDroplet />,
     Card: WaterCard,
     More: WaterMore,
+  },
+  {
+    mode: 'biome',
+    label: 'Biome',
+    title: 'Biome: texture, grass and plants in one stroke',
+    icon: <TbLeaf />,
+    Card: BiomeCard,
+    More: BiomeMore,
   },
   {
     mode: 'generate',

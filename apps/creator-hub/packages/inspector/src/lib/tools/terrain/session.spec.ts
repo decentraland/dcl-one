@@ -11,6 +11,7 @@ import { notifyHistoryApplied } from '../history';
 import type { ToolDataLayer } from '../context';
 import { EDITOR_TOOL_API_VERSION } from '../manifest';
 import type { ToolManifest } from '../manifest';
+import type { ToolCatalog } from '../types';
 import {
   CHUNK_DIR,
   DEFAULT_LAYER_EDGE,
@@ -193,9 +194,12 @@ describe('the terrain session with model previews', () => {
     vi.unstubAllGlobals();
   });
 
-  const start = async (preset?: Preset) => {
+  const start = async (preset?: Preset, catalog?: ToolCatalog) => {
     const ctx = createToolContext({
-      manifest,
+      manifest: catalog
+        ? { ...manifest, permissions: { ...manifest.permissions, catalog: true } }
+        : manifest,
+      catalog,
       engine,
       operations: {
         addChild: addChild(engine),
@@ -600,6 +604,43 @@ describe('the terrain session with model previews', () => {
           material: { name: 'leaf', baseColor: [0.2, 0.6, 0.2, 1], roughness: 1, metallic: 0 },
         },
       ]);
+
+    it('should paint a biome with one stroke: its layer, its models, one undo step', async () => {
+      const names = ['Shore Grass', 'Wild Mushroom', 'Moody Dead Tree', 'Big Mossy Rock'];
+      const catalog: ToolCatalog = {
+        models: vi.fn(async () =>
+          names.map((name, i) => ({ id: `m${i}`, name, category: 'nature', thumbnail: '' })),
+        ),
+        importModel: vi.fn(async (id: string) => {
+          const path = `assets/asset-packs/${id}/model.glb`;
+          files.set(path, bush());
+          return path;
+        }),
+      };
+      const session = await start(undefined, catalog);
+      await session.perform({ type: 'setMode', mode: 'biome' });
+      const before = dataLayer.importAsset.mock.calls.length;
+      await session.perform({ type: 'prepareBiome', biome: 'swamp' });
+      await until(() => !session.getState().saving);
+      expect(dataLayer.importAsset.mock.calls.length).toBe(before + 1);
+      const mud = session.getState().layers.findIndex(l => l.name === 'Mud');
+      expect(mud).toBeGreaterThanOrEqual(0);
+      expect(session.getState().scatter.map(m => m.name)).toEqual(names);
+      // Picking it again brings in nothing more.
+      await session.perform({ type: 'prepareBiome', biome: 'swamp' });
+      expect(catalog.importModel).toHaveBeenCalledTimes(names.length);
+
+      const commits = dataLayer.importAsset.mock.calls.length;
+      await session.perform({ type: 'setBrush', brush: { radius: 4, strength: 1 } });
+      await stroke(session, 8, 8, 300);
+      await until(() => !session.getState().saving);
+      expect(dataLayer.importAsset.mock.calls.length).toBe(commits + 1);
+      expect(session.getState().scatter.reduce((n, m) => n + m.copies, 0)).toBeGreaterThan(0);
+      const field = new TerrainField({ base: { x: 0, y: 0 }, parcels: [{ x: 0, y: 0 }] });
+      decodeParcelInto(field, { x: 0, y: 0 }, files.get(sourcePath({ x: 0, y: 0 }))!);
+      expect(field.paint).toContain(mud);
+      session.dispose();
+    });
 
     it('should place copies as one model file per parcel that follows later sculpting', async () => {
       files.set('assets/models/bush.glb', bush());

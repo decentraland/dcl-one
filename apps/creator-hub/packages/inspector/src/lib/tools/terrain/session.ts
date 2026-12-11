@@ -113,6 +113,8 @@ import {
   scatterTarget,
 } from './scatter';
 import { BUILTIN_TEXTURES, COVER_PRESETS, STARTER_LAYERS, starterTextureBytes } from './layers';
+import { BIOMES, biomeById } from './biomes';
+import type { BiomeId } from './biomes';
 import { fitTexture, readImageInfo, textureProblem } from './image';
 import type { SpawnPointValue } from './spawn';
 import { liftBuriedSpawnPoints } from './spawn';
@@ -182,7 +184,7 @@ type GltfValue = {
 };
 
 /** What the panel's tabs switch between; each gives the pointer its own job. */
-export type TerrainMode = 'sculpt' | 'paint' | 'scatter' | 'water' | 'generate';
+export type TerrainMode = 'sculpt' | 'paint' | 'scatter' | 'biome' | 'water' | 'generate';
 export const TERRAIN_MODES: TerrainMode[] = ['sculpt', 'paint', 'scatter', 'water', 'generate'];
 
 export type SculptKind = 'raise' | 'lower' | 'smooth' | 'flatten' | 'ramp' | 'stamp' | 'holes';
@@ -251,6 +253,8 @@ export type TerrainBrushSettings = {
   lockPaint: boolean;
   /** The look of the water a Water click adds. */
   waterStyle: WaterStyle;
+  /** What the biome brush paints. */
+  biome: BiomeId;
 };
 
 /** A paint layer as the panel shows it. */
@@ -395,6 +399,7 @@ export type TerrainAction =
     }
   | { type: 'removeWater'; id: string }
   | { type: 'listModels' }
+  | { type: 'prepareBiome'; biome: BiomeId }
   | { type: 'addScatterModel'; source: { src: string } | { catalogId: string } }
   | {
       type: 'setScatterModel';
@@ -563,6 +568,7 @@ export async function startTerrainSession(
       axis: 'free',
       lockPaint: false,
       waterStyle: 'lake',
+      biome: 'forest',
     },
     flattenHeight: null,
     rampStart: null,
@@ -814,6 +820,12 @@ export async function startTerrainSession(
   let strokeMode: TerrainMode = 'sculpt';
   /** The stroke under way paints the locked area. */
   let strokeLocks = false;
+  /** What a biome stroke paints with, fixed when it starts. */
+  let strokeBiome: {
+    layer: number;
+    picks: { index: number; weight: number }[];
+    grass: boolean;
+  } | null = null;
   /** Where the stroke started, which an axis lock keeps it in line with. */
   let strokeStart: { x: number; y: number; z: number } | null = null;
   /** The masks of the stroke under way, worked out when it starts. */
@@ -2261,6 +2273,9 @@ export async function startTerrainSession(
           shapes.push(ring(hit, halfWeightRadius(falloff, radius), INNER_RING_COLOR));
         break;
       }
+      case 'biome':
+        shapes.push(ring(hit, radius, modifiers.shift ? [1, 0.4, 0.3] : CURSOR_COLOR));
+        break;
       case 'scatter': {
         const erasing = modifiers.shift || state.brush.erase;
         shapes.push(ring(hit, radius, erasing ? [1, 0.4, 0.3] : CURSOR_COLOR));
@@ -2296,6 +2311,99 @@ export async function startTerrainSession(
 
   /** Where the brush last went down this stroke, which the next frame continues from. */
   let lastApplied: { x: number; z: number } | null = null;
+
+  /** Scatter the models' copies under the brush for `dt` seconds; the parcels it changed. */
+  const placeCopies = (
+    at: { x: number; z: number },
+    dt: number,
+    models: { index: number; model: ScatterModel }[],
+    mask: StrokeMask,
+  ): Coords[] => {
+    if (!field) return [];
+    const { radius, strength } = state.brush;
+    const wet = strokeWater();
+    const mix: ScatterPick[] = models.map(({ index, model }) => ({
+      index,
+      model,
+      reach: reachOfModel(model),
+    }));
+    // A held brush fills its circle over SCATTER_FILL_SECONDS rather than in one frame.
+    const target = Math.max(1, scatterTarget(radius, strength, mix));
+    scatterCarry = Math.min(target, scatterCarry + (target / SCATTER_FILL_SECONDS) * dt);
+    const dab = scatterDab(
+      field,
+      scatterCopies,
+      at,
+      radius,
+      strength,
+      mix,
+      random,
+      (x, z, index) =>
+        mask.point(x, z) && fitsWater(wet, settings.scatter[index]?.water ?? 'anywhere', x, z),
+      Math.floor(scatterCarry),
+      index => {
+        const model = settings.scatter[index];
+        return model ? reachOfModel(model) : 0;
+      },
+    );
+    scatterCarry -= dab.placed ?? 0;
+    if (!dab.placed) {
+      const wide = mix.find(p => !fitsInScene(field!, at.x, at.z, p.reach * p.model.scaleMin));
+      if (wide) strokeTooWide = { name: wide.model.name, reach: wide.reach * wide.model.scaleMin };
+    }
+    return dab;
+  };
+
+  /** Note copies of these models changed on these parcels, for the live view and the save. */
+  const noteScatter = (changed: Coords[], indices: number[]) => {
+    for (const parcel of changed) {
+      scatterDirty.set(parcelKey(parcel), parcel);
+      for (const index of indices) {
+        const pair = { parcel, index };
+        strokeScatter.set(`${parcelKey(parcel)}|${index}`, pair);
+        frameScatter.set(`${parcelKey(parcel)}|${index}`, pair);
+      }
+    }
+  };
+
+  /**
+   * One dab of the biome brush: its layer, its grass and its models together; Shift takes
+   * the grass and the biome's copies away and leaves the paint.
+   */
+  const applyBiome = (
+    at: { x: number; z: number },
+    dt: number,
+    biome: NonNullable<typeof strokeBiome>,
+    mask: StrokeMask,
+  ): Coords[] => {
+    if (!field) return [];
+    const { radius, strength, falloff } = state.brush;
+    const changed = new Map<string, Coords>();
+    const add = (parcels: Coords[]) => {
+      for (const parcel of parcels) changed.set(parcelKey(parcel), parcel);
+    };
+    const indices = biome.picks.map(p => p.index);
+    if (modifiers.shift) {
+      const unlocked = (x: number, z: number) => !field!.hasFlagAt(x, z, CELL_LOCK);
+      const erased = eraseCopies(field, scatterCopies, at, radius, new Set(indices), unlocked);
+      noteScatter(erased, indices);
+      add(erased);
+      if (biome.grass)
+        add(applyGrass(field, at, { radius, strength, falloff }, false, dt, mask.cell));
+      return [...changed.values()];
+    }
+    add(applyPaint(field, at, radius, biome.layer, mask.cell));
+    if (biome.grass) add(applyGrass(field, at, { radius, strength, falloff }, true, dt, mask.cell));
+    const models = biome.picks
+      .filter(p => settings.scatter[p.index])
+      .map(p => ({ index: p.index, model: { ...settings.scatter[p.index], weight: p.weight } }));
+    if (models.length > 0) {
+      const placed = placeCopies(at, dt, models, mask);
+      noteScatter(placed, indices);
+      add(placed);
+    }
+    return [...changed.values()];
+  };
 
   /** Apply the stroke's brush once at a point, for `dt` seconds; the parcels it changed. */
   const applyAt = (at: { x: number; z: number }, dt: number): Coords[] => {
@@ -2333,46 +2441,16 @@ export async function startTerrainSession(
         const unlocked = (x: number, z: number) => !field!.hasFlagAt(x, z, CELL_LOCK);
         changed = eraseCopies(field, scatterCopies, at, radius, new Set(indices), unlocked);
       } else {
-        const wet = strokeWater();
-        const mix: ScatterPick[] = indices.map(index => {
-          const model = settings.scatter[index];
-          return { index, model, reach: reachOfModel(model) };
-        });
-        // A held brush fills its circle over SCATTER_FILL_SECONDS rather than in one frame.
-        const target = Math.max(1, scatterTarget(radius, strength, mix));
-        scatterCarry = Math.min(target, scatterCarry + (target / SCATTER_FILL_SECONDS) * dt);
-        const dab = scatterDab(
-          field,
-          scatterCopies,
+        changed = placeCopies(
           at,
-          radius,
-          strength,
-          mix,
-          random,
-          (x, z, index) =>
-            mask.point(x, z) && fitsWater(wet, settings.scatter[index]?.water ?? 'anywhere', x, z),
-          Math.floor(scatterCarry),
-          index => {
-            const model = settings.scatter[index];
-            return model ? reachOfModel(model) : 0;
-          },
+          dt,
+          indices.map(index => ({ index, model: settings.scatter[index] })),
+          mask,
         );
-        scatterCarry -= dab.placed ?? 0;
-        if (!dab.placed) {
-          const wide = mix.find(p => !fitsInScene(field!, at.x, at.z, p.reach * p.model.scaleMin));
-          if (wide)
-            strokeTooWide = { name: wide.model.name, reach: wide.reach * wide.model.scaleMin };
-        }
-        changed = dab;
       }
-      for (const parcel of changed) {
-        scatterDirty.set(parcelKey(parcel), parcel);
-        for (const index of indices) {
-          const pair = { parcel, index };
-          strokeScatter.set(`${parcelKey(parcel)}|${index}`, pair);
-          frameScatter.set(`${parcelKey(parcel)}|${index}`, pair);
-        }
-      }
+      noteScatter(changed, indices);
+    } else if (strokeMode === 'biome' && strokeBiome) {
+      changed = applyBiome(at, dt, strokeBiome, mask);
     } else if (sculptKind() === 'holes') {
       const cut = !modifiers.shift;
       changed = applyHoles(field, at, radius, cut, state.brush.holeFloor, mask.cell);
@@ -2406,7 +2484,7 @@ export async function startTerrainSession(
       const from = spreads && lastApplied ? lastApplied : hit;
       const spacing = Math.max(
         field.cellSize,
-        state.brush.radius * (strokeMode === 'scatter' ? 0.5 : 0.25),
+        state.brush.radius * (strokeMode === 'scatter' || strokeMode === 'biome' ? 0.5 : 0.25),
       );
       const steps = Math.min(
         MAX_SUBSTEPS,
@@ -2430,6 +2508,9 @@ export async function startTerrainSession(
       } else if (strokeMode !== 'scatter') {
         if (modelPreview()) queueModelPreview(list);
         else drawPreview(list);
+        if (strokeMode === 'biome' && strokeInstanced && frameScatter.size > 0) {
+          showLiveScatter(frameScatter.values());
+        }
       } else if (list.length > 0) {
         if (strokeInstanced && frameScatter.size > 0) showLiveScatter(frameScatter.values());
         showCountsSoon();
@@ -2457,7 +2538,7 @@ export async function startTerrainSession(
     const tooWide = strokeTooWide;
     strokeTooWide = null;
     if (parcels.length === 0) {
-      if (tooWide && strokeMode === 'scatter') {
+      if (tooWide && (strokeMode === 'scatter' || strokeMode === 'biome')) {
         setState({
           hint: `${tooWide.name} is too wide to stand here: a copy must stay inside the scene, and this one reaches ${tooWide.reach.toFixed(1)} m from its middle. Paint nearer the middle of the scene or lower its smallest size.`,
         });
@@ -2468,6 +2549,7 @@ export async function startTerrainSession(
     const keepsGround = strokeMode === 'scatter' || strokeLocks;
     const grass = strokeMode === 'scatter' && state.brush.scatterMode === 'grass';
     const releasedAt = perfNow();
+    const biome = strokeMode === 'biome';
     const scatterModels = new Map<string, Set<number>>();
     for (const { parcel, index } of pairs) {
       const key = parcelKey(parcel);
@@ -2498,6 +2580,7 @@ export async function startTerrainSession(
       if (keepsGround) showLists();
       else if (modelPreview()) await endModelPreview();
       else handOver(parcels);
+      if (biome) showLists();
       perfMeasure('save', releasedAt);
     });
   };
@@ -2712,7 +2795,24 @@ export async function startTerrainSession(
         setState({ hint: 'Add a model to scatter first.' });
         return;
       }
+      let biome: typeof strokeBiome = null;
+      if (!locks && state.mode === 'biome') {
+        biome = biomeSetup(state.brush.biome);
+        if (!biome) {
+          setState({ hint: 'Getting the biome ready…' });
+          void session.perform({ type: 'prepareBiome', biome: state.brush.biome });
+          return;
+        }
+      }
       strokeInstanced = false;
+      strokeBiome = biome;
+      if (biome && biome.picks.length > 0) {
+        const indices = biome.picks.map(p => p.index);
+        for (const index of indices) void scatterSource(settings.scatter[index]);
+        strokeInstanced = !!ctx.surface?.instancing && !!ctx.surface.setInstances;
+        if (strokeInstanced) warmScatterModels(indices);
+        scatterCarry = 1;
+      }
       if (!locks && !grass && state.mode === 'scatter') {
         for (const index of brushModels()) void scatterSource(settings.scatter[index]);
         strokeInstanced = !!ctx.surface?.instancing && !!ctx.surface.setInstances;
@@ -2773,7 +2873,11 @@ export async function startTerrainSession(
     const brushKey = event.key === 'b' || event.key === 'B';
     if (event.phase === 'up') return brushKey ? endAdjust() : false;
     if (brushKey && !event.modifiers.ctrl && !event.modifiers.alt) {
-      const brushes = state.mode === 'sculpt' || state.mode === 'paint' || state.mode === 'scatter';
+      const brushes =
+        state.mode === 'sculpt' ||
+        state.mode === 'paint' ||
+        state.mode === 'scatter' ||
+        state.mode === 'biome';
       if (!brushes || stroking || !hit || adjust) return false;
       const kind = event.modifiers.shift ? 'strength' : 'size';
       adjust = { kind, center: hit };
@@ -2840,6 +2944,8 @@ export async function startTerrainSession(
       setState({ brush: { ...brush, layer: digit - 1 } });
     } else if (state.mode === 'scatter' && digit <= settings.scatter.length) {
       setState({ brush: { ...brush, model: digit - 1 } });
+    } else if (state.mode === 'biome' && digit <= BIOMES.length) {
+      void session.perform({ type: 'prepareBiome', biome: BIOMES[digit - 1].id });
     } else {
       return false;
     }
@@ -2876,6 +2982,52 @@ export async function startTerrainSession(
       if (!unchanged) await enqueue(loadOrFail); // undo, redo, or an edit from elsewhere
     })();
   });
+
+  /** A scatter model read from its file, with the settings a new one starts with. */
+  const newScatterModel = async (
+    src: string,
+    name: string,
+    others: ScatterModel[] = settings.scatter,
+  ): Promise<ScatterModel> => {
+    scatterSources.delete(src);
+    const read = await scatterSource({ src } as ScatterModel);
+    return {
+      id: freshId(
+        name,
+        others.map(m => m.id),
+      ),
+      name,
+      src,
+      triangles: read.triangles,
+      density: 2,
+      scaleMin: 0.85,
+      scaleMax: 1.15,
+      turnMax: 360,
+      tiltMax: 0,
+      weight: 1,
+      lean: false,
+      water: 'dry',
+    };
+  };
+
+  /**
+   * What a biome stroke paints with, from the terrain as it is: the biome's layer, the
+   * models of it the terrain has with the biome's weights, and whether it grows grass.
+   * Null until its layer is there; `complete` once every model is too.
+   */
+  const biomeSetup = (id: BiomeId) => {
+    const biome = biomeById(id);
+    const texture = BUILTIN_TEXTURES.find(b => b.id === biome.texture);
+    const layer = settings.layers.findIndex(l => l.texture === texture?.texture);
+    if (layer < 0) return null;
+    const picks = biome.models
+      .map(({ name, weight }) => ({
+        index: settings.scatter.findIndex(m => m.name === name),
+        weight,
+      }))
+      .filter(p => p.index >= 0);
+    return { layer, picks, grass: biome.grass, complete: picks.length === biome.models.length };
+  };
 
   const actions = {
     async create(replaceGround: boolean, preset?: Preset) {
@@ -3351,29 +3503,81 @@ export async function startTerrainSession(
         setState({ brush: { ...state.brush, model: existing } });
         return;
       }
-      scatterSources.delete(src);
-      const read = await scatterSource({ src } as ScatterModel);
-      const model: ScatterModel = {
-        id: freshId(
-          name,
-          settings.scatter.map(m => m.id),
-        ),
-        name,
-        src,
-        triangles: read.triangles,
-        density: 2,
-        scaleMin: 0.85,
-        scaleMax: 1.15,
-        turnMax: 360,
-        tiltMax: 0,
-        weight: 1,
-        lean: false,
-        water: 'dry',
-      };
+      const model = await newScatterModel(src, name);
       settings = { ...settings, scatter: [...settings.scatter, model] };
       await commit({ files: { [SETTINGS_PATH]: encodeSettings(settings) } });
       setState({ brush: { ...state.brush, model: settings.scatter.length - 1 } });
       showLists();
+    },
+    /**
+     * Bring a biome's texture layer and models into the terrain, once, as one step; the
+     * biome brush's strokes then only paint with them.
+     */
+    async prepareBiome(id: BiomeId) {
+      const biome = biomeById(id);
+      setState({ brush: { ...state.brush, biome: id } });
+      if (biomeSetup(id)?.complete) return;
+      const texture = BUILTIN_TEXTURES.find(b => b.id === biome.texture)!;
+      let next = settings;
+      const notes: string[] = [];
+      if (!next.layers.some(l => l.texture === texture.texture)) {
+        if (!canAddLayer(next.layers)) {
+          throw new Error(
+            `This terrain has its most layers. Remove one to paint the ${biome.label.toLowerCase()} biome.`,
+          );
+        }
+        const layer: PaintLayer = {
+          id: newLayerId(next.layers),
+          name: texture.name,
+          texture: texture.texture,
+          edge: DEFAULT_LAYER_EDGE,
+        };
+        next = { ...next, layers: [...next.layers, layer] };
+      }
+      if (ctx.catalog && !state.catalogModels) {
+        try {
+          setState({ catalogModels: await ctx.catalog.models('nature') });
+        } catch {
+          setState({ catalogModels: [] });
+        }
+      }
+      const scatter = [...next.scatter];
+      for (const { name } of biome.models) {
+        if (scatter.some(m => m.name === name)) continue;
+        const item = state.catalogModels?.find(m => m.name === name);
+        if (!item || !ctx.catalog) {
+          notes.push(name);
+          continue;
+        }
+        if (scatter.length >= MAX_SCATTER_MODELS) {
+          notes.push(name);
+          continue;
+        }
+        const src = await ctx.catalog.importModel(item.id);
+        const existing = scatter.findIndex(m => m.src === src);
+        if (existing >= 0) continue;
+        scatter.push(await newScatterModel(src, name, scatter));
+      }
+      next = { ...next, scatter };
+      const layerId = next.layers.find(l => l.texture === texture.texture)!.id;
+      if (biome.grass && next.grass.layers.length > 0 && !next.grass.layers.includes(layerId)) {
+        next = { ...next, grass: { ...next.grass, layers: [...next.grass.layers, layerId] } };
+      }
+      settings = next;
+      await loadLayers();
+      await commit({
+        files: { ...takePendingTextures(), [SETTINGS_PATH]: encodeSettings(settings) },
+      });
+      showLists();
+      if (notes.length > 0) {
+        setState({
+          hint: `The ${biome.label.toLowerCase()} biome paints without ${notes.join(', ')}: ${
+            ctx.catalog
+              ? 'the terrain has its most models or the asset packs lack them'
+              : 'the asset packs are not available here'
+          }.`,
+        });
+      }
     },
     async setScatterModel(index: number, patch: Partial<Pick<ScatterModel, ScatterPatchKey>>) {
       const model = settings.scatter[index];
@@ -3722,6 +3926,8 @@ export async function startTerrainSession(
           return enqueue(actions.listModels);
         case 'addScatterModel':
           return enqueue(layerEdit(() => actions.addScatterModel(action.source)));
+        case 'prepareBiome':
+          return enqueue(layerEdit(() => actions.prepareBiome(action.biome)));
         case 'setScatterModel':
           return enqueue(layerEdit(() => actions.setScatterModel(action.index, action.patch)));
         case 'removeScatterModel':
