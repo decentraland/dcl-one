@@ -1,4 +1,4 @@
-//! The self replica: a ghost of this client's own player beside it, played from what this client
+//! The self replica: a ghost of this client's own player drawn on it, played from what this client
 //! sends the other players, sent back through a model of the network between two clients
 //! ([`loopback`], under the conditions `/net_impair` sets) into the receive path that plays remote
 //! avatars (`foreign_dynamics`, then `animate`). It shows, and records, what another player sees
@@ -372,9 +372,9 @@ const MAX_FIXED_DELAY_MS: f64 = 2000.0;
 /// The ghost's fixed playback delay until one is set, milliseconds: about what the smooth delay
 /// settles on in ordinary conditions ([`DelayMode::Smooth`]).
 const DEFAULT_FIXED_DELAY_MS: f64 = 180.0;
-/// How far east the ghost is drawn from where it plays by default, metres: beside the player,
-/// not inside it.
-const DEFAULT_OFFSET_EAST: f32 = 1.0;
+/// How far east the ghost is drawn from where it plays by default, metres: on the player, so the
+/// two are compared in place.
+const DEFAULT_OFFSET_EAST: f32 = 0.0;
 /// The furthest the ghost is drawn from where it plays, either way, metres.
 const MAX_OFFSET_M: f64 = 100.0;
 
@@ -1207,7 +1207,7 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
     }))
 }
 
-/// Show a ghost of the player beside it, played from what this client sends other players
+/// Show a ghost of the player drawn on it, played from what this client sends other players
 /// through the network conditions `/net_impair` sets and the receive path of remote avatars, and
 /// record both frame by frame on one clock. `start` replies once the ghost is spawned, and is
 /// refused while it runs; `drain` replies the oldest of the recording's lines not yet drained
@@ -1237,8 +1237,7 @@ struct SelfReplicaCommand {
     /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds, metres
     #[arg(allow_negative_numbers = true)]
     value: Option<String>,
-    /// start: metres east of where it plays the ghost is drawn (1 by default; 0 draws it where
-    /// it plays)
+    /// start: metres east of where it plays the ghost is drawn (0 by default, where it plays)
     #[arg(long, allow_hyphen_values = true)]
     offset: Option<f32>,
     /// start: the seed of the network model's draws (1 by default)
@@ -2564,7 +2563,7 @@ mod tests {
     #[test]
     fn the_status_has_every_field_the_panel_shows() {
         let (mut app, player) = app();
-        start_run(&mut app, Net::N3, 1.0);
+        start_run(&mut app, Net::N3, DEFAULT_OFFSET_EAST);
         walk(&mut app, player, 2.0);
         let running = status_now(&mut app);
         for (label, path) in panel_fields() {

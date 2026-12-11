@@ -422,10 +422,10 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   a scene holds the camera.
 - What other players see of the player: `/self_replica start [--offset <m>] [--seed <n>]
   [--delay-mode responsive|smooth] [--out <path>]` shows a ghost of the player, drawn `--offset`
-  metres east of where it plays (1 by default). It plays what this client sends other players,
-  sent back through a model of the network between two clients (the Pulse server's ticks and
-  teleports included) and the receive path of remote avatars, on a clock of its own; nothing of
-  it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
+  metres east of where it plays (0 by default: on the player). It plays what this client sends
+  other players, sent back through a model of the network between two clients (the Pulse
+  server's ticks and teleports included) and the receive path of remote avatars, on a clock of
+  its own; nothing of it goes out, and scenes do not see it. A second `start` while it runs is refused, naming
   `self_replica start` as the holder. It records the player and the ghost frame by frame on one
   clock: `/self_replica drain [--max-lines <n>]` replies the oldest JSON Lines not yet drained, at
   most 500 by default and 5000 at most, so drain until the reply is empty (a header first, one

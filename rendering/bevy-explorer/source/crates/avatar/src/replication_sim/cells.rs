@@ -499,7 +499,7 @@ cells! {
     walk_n1: Scenario::walk(), Net::N1 => [Latency(180.0), WeightsP95(0.340), ClipOffset(200.0)];
     walk_n2: Scenario::walk(), Net::N2 => [Latency(210.0), WeightsP95(0.417), ClipOffset(166.7)];
     walk_n3: Scenario::walk(), Net::N3 => [Latency(245.0), WeightsP95(0.458), ClipOffset(183.3), MissedChanges(1.0)];
-    walk_n4: Scenario::walk(), Net::N4 => [Latency(185.0), PosP95(30.5), WeightsP95(0.365), ClipOffset(201.4)];
+    walk_n4: Scenario::walk(), Net::N4 => [Latency(185.0), PosP95(36.8), WeightsP95(0.365), ClipOffset(201.4)];
     walk_n6: Scenario::walk(), Net::N6 => [Latency(215.0), WeightsP95(0.417), ClipOffset(216.7)];
 
     jog_clean: Scenario::jog_start_stop(false), Net::N0 => [Latency(175.0), WeightsP95(0.458), ClipOffset(300.0)];

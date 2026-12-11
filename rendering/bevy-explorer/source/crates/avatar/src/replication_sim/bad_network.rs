@@ -8,8 +8,7 @@
 //!   [`FRAME_JUMP_M`];
 //! - a bounded catch-up: the avatar never crosses the ground faster than [`catch_up_bound`]: the
 //!   source's top speed and a correction closing on top of it as fast as the playback lets one
-//!   close, 0.7 of that speed and no slower than 5 m/s (1.7 times the speed, or the speed and
-//!   5 m/s for a slow one);
+//!   close, 1.7 times the speed together, or 5 m/s for a source that stands;
 //! - no hang in the air: the avatar stays off the ground at a stretch no longer than the source
 //!   ever does, but for [`HANG_S`].
 //!
@@ -35,9 +34,11 @@ const HANG_S: f64 = 0.5;
 /// Above the ground by more than this, the avatar is off it, metres: past the ground clamp's
 /// pelvis drop.
 const OFF_THE_GROUND_M: f32 = 0.15;
-/// The share of the sender's speed a correction closes at, and the slowest it closes at, m/s:
-/// the playback's `CLOSING_SHARE` and `CLOSING_FLOOR`.
+/// The share of the sender's speed a correction closes at, the speed below which the sender
+/// stands, and how fast a correction closes for a sender that stands, m/s: the playback's
+/// `CLOSING_SHARE`, `REST_SPEED` and `CLOSING_FLOOR`.
 const CLOSING_SHARE: f32 = 0.7;
+const REST_SPEED: f32 = 0.05;
 const CLOSING_FLOOR: f32 = 5.0;
 /// How far past [`catch_up_bound`] a frame may read, as a share of it. The playback closes a
 /// correction at that bound exactly, and a frame's step is read from `f32` positions some 650 m
@@ -84,10 +85,14 @@ fn source_speeds(recording: &Recording) -> (f32, f32) {
         })
 }
 
-/// The fastest the avatar may move for a source whose top speed is `speed`: that speed, and a
-/// correction closing on top of it as fast as the playback lets one close.
+/// The fastest the avatar may move for a source whose top speed is `speed`: 1.7 times that
+/// speed, path and a closing correction together, or the closing speed for a source that stands.
 fn catch_up_bound(speed: f32) -> f32 {
-    speed + (CLOSING_SHARE * speed).max(CLOSING_FLOOR)
+    if speed < REST_SPEED {
+        CLOSING_FLOOR
+    } else {
+        (1.0 + CLOSING_SHARE) * speed
+    }
 }
 
 /// The longest stretch of `samples` (time, position) off the ground, seconds.
@@ -293,7 +298,8 @@ mod tests {
         );
         let d = degradation(&follows);
         assert!(verdict(&d, &[]).is_empty(), "{d:?}");
-        assert!(d.frame_jump_m == 0.0 && d.catch_up < 0.3, "{d:?}");
+        // as fast as the source, 1/1.7 of the bound
+        assert!(d.frame_jump_m == 0.0 && d.catch_up < 0.6, "{d:?}");
 
         let mut snapped = source();
         for s in &mut snapped[60..] {
@@ -302,7 +308,7 @@ mod tests {
         let d = degradation(&recording(snapped));
         assert!(d.frame_jump_m > FRAME_JUMP_M, "{d:?}");
 
-        // 8 m/s across the ground against a bound of 2 + 5
+        // 8 m/s across the ground against a bound of 1.7 × 2
         let fast: Vec<Sample> = (0..=60)
             .map(|i| {
                 let t = f64::from(i) / 60.0;
@@ -327,8 +333,9 @@ mod tests {
         );
         let met = degradation(&follows);
         assert_eq!(verdict(&met, &[(Known::Hang, 1.0)]).len(), 1);
-        // 1.7 times a fast sender's speed, a slow one's and 5 m/s
+        // 1.7 times a sender's speed, fast or slow; 5 m/s for one that stands
         assert!((catch_up_bound(10.0) - 17.0).abs() < 1e-4);
-        assert!((catch_up_bound(2.0) - 7.0).abs() < 1e-4);
+        assert!((catch_up_bound(2.0) - 3.4).abs() < 1e-4);
+        assert!((catch_up_bound(0.0) - 5.0).abs() < 1e-4);
     }
 }

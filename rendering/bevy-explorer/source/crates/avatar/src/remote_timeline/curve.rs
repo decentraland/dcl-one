@@ -47,15 +47,18 @@ const OFFSET_UNSEEN_SNAP: f64 = 4.0;
 /// (`RemotePlayersMovementSystem.cs`). A nearer one in view is run over.
 const OFFSET_SNAP: f64 = 100.0;
 /// An offset closes no faster than this many times the sender's recent speed (see
-/// [`closing_cap`]), and never slower than [`CLOSING_FLOOR`], m/s. At 0.7 the avatar catching its
-/// path is drawn at most 1.7 times the sender's speed: Unity Explorer's catch-up, which divides a
+/// [`closing_cap`]), so the avatar catching its path is drawn at most 1.7 times the sender's
+/// speed, path and offset together ([`drawn_cap`]): Unity Explorer's catch-up, which divides a
 /// queued segment's time by at most 1.7 (`MaxSpeedUpTimeDivider`), and what its players are used
 /// to. Valve's `cl_smoothtime` and Unreal's smoothing close in a fixed 0.1 s, unbounded in speed,
 /// and snap past a few metres instead. A start after a gap runs the path the gap hid within the
 /// same 1.7 times (`buffer::start_secs`).
 pub(super) const CLOSING_SHARE: f64 = 0.7;
-/// The slowest an offset is capped to close at, m/s, for a sender standing or walking: Unity
-/// Explorer's `MaxBlendSpeed`, a jog. Below 0.3 m a correction from rest never reaches it.
+/// How fast a correction closes, m/s, for a sender that stands: by its packets it moves slower
+/// than [`REST_SPEED`], the speed the buffer reads a sample at rest below, so 1.7 times its speed
+/// would never reach it. Unity Explorer's `MaxBlendSpeed`, a jog. A sender that moves, however
+/// slowly, is caught at 1.7 times its speed and no faster. Below 0.3 m a correction from rest
+/// never reaches it.
 const CLOSING_FLOOR: f64 = 5.0;
 /// While an offset may close at its cap, its spring is stepped at least this often a second.
 const CAPPED_STEPS_PER_SEC: f64 = 480.0;
@@ -1043,24 +1046,34 @@ fn grounded_at(points: &[Point], t: f64) -> bool {
     points.get(i).is_some_and(|p| p.grounded) && points.get(i + 1).is_none_or(|p| p.grounded)
 }
 
+/// `share` times the sender's `speed`, m/s, or [`CLOSING_FLOOR`] for a sender that stands.
+fn catch_up(speed: f32, share: f64) -> f64 {
+    if speed < REST_SPEED {
+        CLOSING_FLOOR
+    } else {
+        share * f64::from(speed)
+    }
+}
+
 /// The fastest a correction's offset closes at for a path through `points`, m/s:
-/// [`CLOSING_SHARE`] times the fastest the sender moved over them ([`sender_speed`]), no lower
-/// than [`CLOSING_FLOOR`]. The buffer keeps a handful of points, so this is a few lengths.
+/// [`CLOSING_SHARE`] times the fastest the sender moved over them ([`sender_speed`]), or
+/// [`CLOSING_FLOOR`] when it stood throughout. The buffer keeps a handful of points, so this is a
+/// few lengths.
 fn closing_cap(points: &[Point]) -> f64 {
     let speed = (0..points.len())
         .map(|i| sender_speed(points, i))
         .fold(0.0f32, f32::max);
-    (CLOSING_SHARE * f64::from(speed)).max(CLOSING_FLOOR)
+    catch_up(speed, CLOSING_SHARE)
 }
 
-/// The fastest the avatar is drawn across the ground on a path through `points`, m/s: the
-/// sender's speed across the ground and a correction closing on top of it at [`CLOSING_SHARE`]
-/// of that speed, [`CLOSING_FLOOR`] at least; 1.7 times the speed, as Unity Explorer plays a
-/// backlog (`MaxSpeedUpTimeDivider`). A point's speed is its sent velocity across the ground, or
-/// without one the chord [`sender_speed`] reads. Where a velocity was sent, a gap's chord is not
-/// taken: it reads the server's receive stamps, which carry the jitter of the sender's uplink, so
-/// a queue that fills and drains packs states 100 ms apart into a few milliseconds and stretches
-/// the gaps around them.
+/// The fastest the avatar is drawn across the ground on a path through `points`, m/s: 1.7 times
+/// the sender's speed across the ground, path and a correction closing on top of it together, as
+/// Unity Explorer plays a backlog (`MaxSpeedUpTimeDivider`); [`CLOSING_FLOOR`] when it stood
+/// throughout. A point's speed is its sent velocity across the ground, or without one the chord
+/// [`sender_speed`] reads. Where a velocity was sent, a gap's chord is not taken: it reads the
+/// server's receive stamps, which carry the jitter of the sender's uplink, so a queue that fills
+/// and drains packs states 100 ms apart into a few milliseconds and stretches the gaps around
+/// them.
 fn drawn_cap(points: &[Point]) -> f64 {
     let speed = (0..points.len())
         .map(|i| match points[i].velocity {
@@ -1068,8 +1081,7 @@ fn drawn_cap(points: &[Point]) -> f64 {
             None => sender_speed(points, i),
         })
         .fold(0.0f32, f32::max);
-    let speed = f64::from(speed);
-    speed + (CLOSING_SHARE * speed).max(CLOSING_FLOOR)
+    catch_up(speed, 1.0 + CLOSING_SHARE)
 }
 
 /// How fast the sender moved at point `i` of `points` by its packets, m/s: the larger of its sent
@@ -2443,12 +2455,10 @@ mod tests {
             after.velocity
         );
         assert!(after.yaw.is_finite());
-        let settled = frames
-            .iter()
-            .find(|(now, _)| *now >= 10.0 / 6.0 + 0.8)
-            .unwrap()
-            .1;
-        assert!(settled.offset.length() < 1e-3, "{}", settled.offset);
+        // The offset closes at 0.7 times the walker's speed, some 3 m/s: by the last frame before
+        // the hard reset, 0.82 s on, its spring's tail is under a centimetre.
+        let settled = frames.last().unwrap().1;
+        assert!(settled.offset.length() < 1e-2, "{}", settled.offset);
     }
 
     /// A spring holding a correction of `offset` moving at `velocity`.
@@ -3172,6 +3182,45 @@ mod tests {
         assert_eq!(asked, 1);
     }
 
+    /// The fastest `frames` draw the avatar, m/s, and its offset in the last frame, m.
+    fn fastest_and_left(frames: &[(f64, RenderedPose)]) -> (f32, f32) {
+        let dt = 1.0 / 60.0;
+        let fastest = frames
+            .windows(2)
+            .map(|w| (w[1].1.position - w[0].1.position).length() / dt)
+            .fold(0.0f32, f32::max);
+        (fastest, frames.last().unwrap().1.offset.length())
+    }
+
+    #[test]
+    fn a_walk_s_correction_is_run_over_no_faster_than_1_7_times_the_walk() {
+        // A walk at 2 m/s that jumps 5 m in view: path and offset together are drawn no faster
+        // than 1.7 × 2 = 3.4 m/s, with no floor raising it, and the avatar reaches the path.
+        let (frames, sampler, _) = play_jump(&run_with_jump(2.0, 5.0), in_view);
+        assert_eq!(sampler.snaps(), 0);
+        let (fastest, left) = fastest_and_left(&frames);
+        assert!(fastest <= 1.7 * 2.0 + 0.01, "drawn at {fastest} m/s");
+        assert!(left < 1e-3, "{left} m left");
+    }
+
+    #[test]
+    fn a_standing_target_is_run_to_at_the_floor_speed() {
+        // A sender standing still whose position jumps 5 m in view: 1.7 times no speed would
+        // never reach it, so it is run to at the floor speed, no faster.
+        let (frames, sampler, _) = play_jump(&run_with_jump(0.0, 5.0), in_view);
+        assert_eq!(sampler.snaps(), 0);
+        let (fastest, left) = fastest_and_left(&frames);
+        assert!(
+            fastest <= CLOSING_FLOOR as f32 + 0.01,
+            "drawn at {fastest} m/s"
+        );
+        assert!(
+            fastest > 0.9 * CLOSING_FLOOR as f32,
+            "drawn at {fastest} m/s"
+        );
+        assert!(left < 1e-3, "{left} m left");
+    }
+
     #[test]
     fn a_gap_s_chord_raises_the_closing_cap() {
         // A run at 4 m/s whose samples from 1.0 s to 3.0 s are lost, and which the sender left
@@ -3188,11 +3237,9 @@ mod tests {
         assert!(gap.snap && !gap.continuous, "{gap:?}");
         let cap = closing_cap(buffer.points());
         assert!((cap - 0.7 * 15.0).abs() < 1e-3, "{cap}");
-        // Without the gap, the sender's own 4 m/s: the floor.
-        assert_eq!(
-            closing_cap(buffer_of(run(0, 10, 0.0)).points()),
-            CLOSING_FLOOR
-        );
+        // Without the gap, the sender's own 4 m/s, with no floor raising it.
+        let cap = closing_cap(buffer_of(run(0, 10, 0.0)).points());
+        assert!((cap - 0.7 * 4.0).abs() < 1e-3, "{cap}");
     }
 
     #[test]
@@ -3435,7 +3482,7 @@ mod tests {
         // A jog at 6 m/s along x, each state stamped as the server received it: the uplink's queue
         // held the one sent at 0.5 s for 89 ms and let it go 11 ms before the next. The path
         // covers that pair's 0.6 m in 11 ms; the avatar is drawn across the ground no faster than
-        // 6 m/s and 5 m/s of a closing correction on top, and reaches the path again.
+        // 1.7 times 6 m/s, and reaches the path again.
         let speed = 6.0;
         let buffer = buffer_of((0..=20).map(|k| {
             let s = 0.1 * f64::from(k);
@@ -3455,7 +3502,7 @@ mod tests {
                 .unwrap();
             if let Some(previous) = previous {
                 let drawn = (pose.position - previous.position).length() / dt as f32;
-                assert!(drawn <= speed + 5.0 + 1e-3, "{t}: drawn at {drawn} m/s");
+                assert!(drawn <= 1.7 * speed + 1e-3, "{t}: drawn at {drawn} m/s");
             }
             previous = Some(pose);
         }
