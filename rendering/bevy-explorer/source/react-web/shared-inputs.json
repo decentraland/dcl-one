@@ -16795,7 +16795,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "9e66827e53fad623341b4b6a6e1f934d290554161bd3d5aa65e2bbd951bac800"
+      "sha256": "49ff4e760bd478d8b3a7449c96bb41ea03469b185d1979e07a818c826f35f03a"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -18479,7 +18479,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/backpackStates.test.tsx",
-      "sha256": "d61f355a091a7143435f875b4718c373057543b96fbc82f87cd808e288194445"
+      "sha256": "1ef39a3badd8e7bd8acfae8c803e7c9853327ff72fe68b00e018943aaf0ede0b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/bodyShape.test.tsx",
