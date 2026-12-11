@@ -349,9 +349,9 @@ impl Statistics {
         }
     }
 }
-/// Orders one pass's members by wallet and keeps one record per wallet.
+/// Orders one pass's members by wallet and keeps the first record of each wallet.
 fn sorted_members(mut members: Vec<Member>) -> Vec<Member> {
-    members.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
+    members.sort_by(|a, b| a.wallet.cmp(&b.wallet));
     members.dedup_by(|a, b| a.wallet == b.wallet);
     members
 }
@@ -1294,10 +1294,15 @@ mod tests {
     #[test]
     fn sorted_members_orders_by_wallet_and_keeps_one_record_each() {
         let sorted = sorted_members(vec![
-            member(3, None, None, 0.0, 1),
+            member(3, Some("first"), None, 0.0, 1),
             member(1, None, None, 0.0, 1),
-            member(3, None, None, 0.0, 1),
+            member(3, Some("second"), None, 0.0, 1),
         ]);
+        assert_eq!(
+            sorted[1].realm.as_deref(),
+            Some("first"),
+            "the first record of a wallet is kept"
+        );
         assert_eq!(
             sorted
                 .iter()
