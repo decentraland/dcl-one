@@ -383,6 +383,17 @@ describe('createToolContext', () => {
     expect(core.Name.getOrNull(mine)).toBeNull();
   });
 
+  it('removes its entity after the creator selected or hid it in the editor', async () => {
+    const ctx = build();
+    await ctx.commit({ ecs: [{ op: 'createEntity', ref: 'mine', name: 'Mine' }] });
+    const [[mine]] = Array.from(engine.getEntitiesWith(core.Name));
+    editor.TransformConfig.create(mine);
+    editor.Hide.create(mine, { value: true });
+
+    await ctx.commit({ ecs: [{ op: 'removeEntity', entity: mine }] });
+    expect(core.Name.getOrNull(mine)).toBeNull();
+  });
+
   it('tells a watcher about changes to the watched components only', async () => {
     const ctx = build();
     const cb = vi.fn();

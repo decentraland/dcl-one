@@ -93,12 +93,15 @@ export function createToolContext(options: {
   };
 
   const ownsEntity = (entity: Entity) => {
-    // What every entity the tool creates carries besides its own components.
+    // What every entity the tool creates carries besides its own components, and what the editor
+    // adds to one the creator selects (TransformConfig) or hides.
     const own = new Set([
       ...manifest.permissions.components.map(resolveComponentName),
       NameEngine.componentName,
       EditorComponentNames.Nodes,
       EditorComponentNames.Selection,
+      EditorComponentNames.TransformConfig,
+      EditorComponentNames.Hide,
     ]);
     for (const c of engine.componentsIter()) {
       if (c.has(entity) && !own.has(c.componentName)) return false;
