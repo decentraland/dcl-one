@@ -8,7 +8,8 @@
 import type { DiscoverPlace, PlacePhoto, SearchPlacesRequest, SignedPlace } from '@explorer-core/engine/protocol'
 import { BevyApi } from '../bevy-api'
 import type { Ctx } from '../bridge'
-import { serviceBase, signed, signedBody } from '../http'
+import type { PopulationState } from '../http'
+import { serviceBase, signed, signedBody, signedBodyWithState, signedWithState, withKnownCounts } from '../http'
 
 type PlaceRaw = Partial<Omit<DiscoverPlace, 'description' | 'image' | 'contact_name' | 'world_name'>> & {
   id: string
@@ -33,18 +34,25 @@ function mapPlace(p: PlaceRaw): DiscoverPlace {
   }
 }
 
-const places = (rows: PlaceRaw[] | undefined): DiscoverPlace[] => (Array.isArray(rows) ? rows.map(mapPlace) : [])
+const places = (rows: PlaceRaw[] | undefined, population: PopulationState | null = null): DiscoverPlace[] =>
+  Array.isArray(rows) ? withKnownCounts(rows.map(mapPlace), population) : []
+
+/** The places of a signed read; an unavailable population leaves their counts unknown. */
+async function readPlaces(url: string): Promise<DiscoverPlace[]> {
+  const { data, population } = await signedWithState<PlaceRaw[]>(url)
+  return places(data, population)
+}
 
 async function placesAt(positions: string[], world?: string): Promise<DiscoverPlace[]> {
   if (positions.length === 0) return []
   if (world != null && world !== '') {
     // `names` turns `positions` off on the service, so the scenes covering them are put first here
-    const scenes = places(await signed<PlaceRaw[]>(`${await serviceBase('places')}/api/places?names=${encodeURIComponent(world)}&with_realms_detail=true`))
+    const scenes = await readPlaces(`${await serviceBase('places')}/api/places?names=${encodeURIComponent(world)}&with_realms_detail=true`)
     const covers = (p: DiscoverPlace): boolean => p.positions.some((at) => positions.includes(at))
     return [...scenes.filter(covers), ...scenes.filter((p) => !covers(p))]
   }
   const query = positions.map((p) => `positions=${p}`).join('&')
-  return places(await signed<PlaceRaw[]>(`${await serviceBase('places')}/api/places?${query}&with_realms_detail=true`))
+  return readPlaces(`${await serviceBase('places')}/api/places?${query}&with_realms_detail=true`)
 }
 
 const queryValue = (value: string): string => encodeURIComponent(value).replace(/%20/g, '+')
@@ -63,8 +71,8 @@ function searchQuery(msg: SearchPlacesRequest): string {
 
 async function search(msg: SearchPlacesRequest): Promise<{ places: DiscoverPlace[]; total: number }> {
   // the whole body: the page needs `total` beside the places
-  const body = await signedBody<{ data?: PlaceRaw[]; total?: number }>(`${await serviceBase('places')}/api/destinations?${searchQuery(msg)}`)
-  const found = places(body?.data)
+  const { body, population } = await signedBodyWithState<{ data?: PlaceRaw[]; total?: number }>(`${await serviceBase('places')}/api/destinations?${searchQuery(msg)}`)
+  const found = places(body?.data, population)
   return { places: found, total: body?.total ?? found.length }
 }
 
@@ -82,8 +90,9 @@ export function registerPlaces(ctx: Ctx): void {
   ctx.on('getPlace', async (msg) => {
     try {
       const url = `${await serviceBase('places')}/api/destinations?ids=${encodeURIComponent(msg.id)}&with_connected_users=true`
-      const rows = await signed<SignedPlace[]>(url)
-      ctx.send({ kind: 'place', requestId: msg.requestId, place: Array.isArray(rows) ? (rows.find((p) => p.id === msg.id) ?? null) : null })
+      const { data: rows, population } = await signedWithState<SignedPlace[]>(url)
+      const place = Array.isArray(rows) ? (withKnownCounts(rows, population).find((p) => p.id === msg.id) ?? null) : null
+      ctx.send({ kind: 'place', requestId: msg.requestId, place })
     } catch (e) {
       console.error('[places] place read failed', e)
       ctx.send({ kind: 'place', requestId: msg.requestId, place: null })

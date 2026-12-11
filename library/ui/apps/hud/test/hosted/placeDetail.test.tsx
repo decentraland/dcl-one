@@ -76,7 +76,7 @@ describe('place detail', () => {
     expect(detail.getByText('1.5K')).toBeInTheDocument()
     expect(detail.getByText('07/03/2026')).toBeInTheDocument()
     expect(detail.getByText('3')).toBeInTheDocument()
-    // the list's count (4) is larger than the room read (3): players can be present with a shorter roster
+    // the number is the server's count (4), not the wallet list's length (3): the list only draws avatars
     expect(await detail.findByLabelText('4 online')).toBeInTheDocument()
     expect(detail.getByLabelText('1 friend here')).toBeInTheDocument()
     fireEvent.mouseEnter(detail.getByLabelText('Live: Sunset Set'))
@@ -84,6 +84,62 @@ describe('place detail', () => {
     expect(detail.getByText('SOCIAL')).toBeInTheDocument()
     expect(detail.getByText('MUSIC')).toBeInTheDocument()
     expect(detail.queryByText('POI')).toBeNull()
+  })
+
+  it('shows no number when the server could not count, even with a count on the list row', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', connected_addresses: null, user_count: 0 })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
+    await waitFor(() => expect(detail.queryByLabelText('4 online')).toBeNull())
+    expect(detail.queryByLabelText(/online$/)).toBeNull()
+  })
+
+  it('shows the count of a place whose wallet list is empty', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', connected_addresses: [], user_count: 6 })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('6 online')).toBeInTheDocument()
+  })
+
+  it('shows no number when the signed read fails and the list row could not count', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue(null)
+    show(session, { ...PLAZA, connected_addresses: null, user_count: 0 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
+    expect(detail.queryByLabelText(/online$/)).toBeNull()
+  })
+
+  it('keeps the list row\'s wallet list for the friends when the signed read omits it', async () => {
+    const session = fakeSession()
+    session.friends.list = [{ address: '0xAAA', name: 'Ana', status: 'online' }] as EngineSession['friends']['list']
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_count: 5 })
+    show(session, { ...PLAZA, connected_addresses: ['0xaaa'], user_count: 1 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('5 online')).toBeInTheDocument()
+    // the friend badge only the list's wallets can produce
+    expect(detail.getByLabelText('1 friend here')).toBeInTheDocument()
+  })
+
+  it('keeps the signed count when the list row could not count', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_count: 5 })
+    show(session, { ...PLAZA, connected_addresses: null, user_count: 0 })
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    expect(await detail.findByLabelText('5 online')).toBeInTheDocument()
+  })
+
+  it('shows no number when the signed read has a null count (the population was unavailable)', async () => {
+    const session = fakeSession()
+    vi.mocked(session.places.readSigned).mockResolvedValue({ id: 'plaza', user_count: null })
+    show(session, PLAZA)
+    const detail = within(screen.getByRole('dialog', { name: 'Genesis Plaza' }))
+    await waitFor(() => expect(session.places.readSigned).toHaveBeenCalled())
+    await waitFor(() => expect(detail.queryByLabelText('4 online')).toBeNull())
+    expect(detail.queryByLabelText(/online$/)).toBeNull()
   })
 
   it('lists the categories in the configured order, not the order the API returns them in', () => {

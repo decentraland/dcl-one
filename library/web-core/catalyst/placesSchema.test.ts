@@ -79,3 +79,28 @@ describe("fetchPlaces", () => {
     expect(out[1]?.players).toBe(9);
   });
 });
+
+describe("fetchPlaces and the population state", () => {
+  const read = (state: string | null) =>
+    vi.fn((_input: RequestInfo | URL) =>
+      Promise.resolve(
+        new Response(JSON.stringify({ ok: true, data: [{ ...summaryRow, user_count: 0 }], total: 1 }), {
+          status: 200,
+          headers: state ? { "x-population-state": state } : {},
+        }),
+      ),
+    ) as unknown as typeof fetch;
+
+  test("an unavailable population leaves the count unknown, not zero", async () => {
+    const [place] = await fetchPlaces({}, { fetchImpl: read("unavailable") });
+    expect(place?.players).toBeNull();
+    expect(place?.live).toBe(false);
+  });
+
+  test("a fresh or stale answer keeps a count of zero", async () => {
+    for (const state of ["fresh", "stale", null]) {
+      const [place] = await fetchPlaces({}, { fetchImpl: read(state) });
+      expect(place?.players).toBe(0);
+    }
+  });
+});

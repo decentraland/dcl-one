@@ -99,8 +99,8 @@ describe('placePlayers', () => {
   it('returns user_count', () => {
     expect(placePlayers(parcelPlace)).toBe(142)
   })
-  it('defaults to 0 when absent', () => {
-    expect(placePlayers(worldPlace)).toBe(0)
+  it('is unknown (null), not 0, when absent', () => {
+    expect(placePlayers(worldPlace)).toBeNull()
   })
 })
 

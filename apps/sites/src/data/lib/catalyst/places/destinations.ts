@@ -2,14 +2,14 @@ import { z } from "zod";
 import { isPlaceholderThumbnail } from "@web-core/place-view";
 import { readCopy, type CopyStamp } from "@web-core/freshness/copyAsOf";
 import type { AuthIdentity } from "../../auth/types";
-import { getJSON, signedGetJSON, type GetOptions } from "../client";
+import { countFrom, getJSON, getJSONWithState, signedGetJSONWithState, type GetOptions, type PopulationState } from "../client";
 import { ApiDataTotalSchema, DestinationSchema, WorldRowSchema } from "../generated-schemas/places";
 import type { Place } from "../schema";
 import { reportSchemaDrift } from "../schema-drift";
 
 export type DestinationParams = {
   limit?: number; offset?: number; categories?: string; search?: string; owner?: string;
-  only_favorites?: boolean; only_highlighted?: boolean; world_names?: string;
+  only_favorites?: boolean; only_highlighted?: boolean; world_names?: string; ids?: string;
   order_by?: "most_active";
 };
 /** A destinations row: the place, plus what only this feed carries (the running event, the creator, the member's save). */
@@ -21,12 +21,12 @@ export type Destination = Place & {
 };
 export type DestinationPage = { data: Destination[]; total: number; copy: CopyStamp | null; received?: number };
 
-function toPlace(row: z.infer<typeof DestinationSchema>): Destination {
+function toPlace(row: z.infer<typeof DestinationSchema>, population: PopulationState | null): Destination {
   return {
     id: row.id, title: row.title, description: row.description, image: row.image, owner: row.owner,
     positions: row.positions, base_position: row.base_position, updated_at: row.updated_at, created_at: row.created_at,
     contact_name: row.contact_name, categories: row.categories, highlighted: row.highlighted, highlighted_image: row.highlighted_image,
-    user_count: row.user_count, user_visits: row.user_visits, favorites: row.favorites, likes: row.likes, like_rate: row.like_rate,
+    user_count: countFrom(row.user_count, population), user_visits: row.user_visits, favorites: row.favorites, likes: row.likes, like_rate: row.like_rate,
     world: row.world, world_name: row.world_name,
     live: row.live === true, live_event_name: row.live_event_name?.trim() || null,
     creator_address: row.creator_address, user_favorite: row.user_favorite,
@@ -37,14 +37,14 @@ export async function fetchDestinations(params: DestinationParams = {}, options:
   if (params.only_favorites && !options.identity) throw new Error("Sign in to see your favourites.");
   const query = { order_by: "most_active", ...params, with_realms_detail: true, with_live_events: true };
   const path = "/places/api/destinations";
-  const raw = options.identity
-    ? await signedGetJSON(path, { identity: options.identity, base: options.base, signal: options.signal, query })
-    : await getJSON(path, { ...options, query });
+  const { body: raw, population } = options.identity
+    ? await signedGetJSONWithState(path, { identity: options.identity, base: options.base, signal: options.signal, query })
+    : await getJSONWithState(path, { ...options, query });
   const envelope = ApiDataTotalSchema(z.unknown()).parse(raw);
   const data: Destination[] = [];
   for (const row of envelope.data) {
     const parsed = DestinationSchema.safeParse(row);
-    if (parsed.success) data.push(toPlace(parsed.data));
+    if (parsed.success) data.push(toPlace(parsed.data, population));
     else reportSchemaDrift("Destination", parsed.error.issues);
   }
   return { data, total: envelope.total, copy: readCopy(raw), received: envelope.data.length };
@@ -81,7 +81,7 @@ export async function loadWorldPlace(name: string, options: GetOptions = {}): Pr
   const world = name.trim().toLowerCase();
   // 255 is the longest DNS name, and a World name is one; a comma would make `names` a list of two.
   if (!world || world.length > 255 || world.includes(",")) return null;
-  const raw = await getJSON("/places/api/worlds", { ...options, query: { names: world } });
+  const { body: raw, population } = await getJSONWithState("/places/api/worlds", { ...options, query: { names: world } });
   const row = ApiDataTotalSchema(z.unknown()).parse(raw).data[0];
   if (row === undefined) return null;
   const parsed = WorldRow.safeParse(row);
@@ -89,5 +89,5 @@ export async function loadWorldPlace(name: string, options: GetOptions = {}): Pr
     reportSchemaDrift("World", parsed.error.issues);
     return null;
   }
-  return { ...parsed.data, positions: [parsed.data.base_position], world: true };
+  return { ...parsed.data, user_count: countFrom(parsed.data.user_count, population), positions: [parsed.data.base_position], world: true };
 }

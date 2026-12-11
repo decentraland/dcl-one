@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("./destinations", () => ({ fetchDestinations: vi.fn() }));
 vi.mock("../client", async (original) => ({ ...await original<typeof import("../client")>(), getJSON: vi.fn() }));
 import { getJSON } from "../client";
+import { fetchDestinations } from "./destinations";
+import { destination } from "./destination.fixture";
 import type { Place } from "../schema";
 import { loadLivePlayers } from "./live-players.server";
 
@@ -21,14 +24,33 @@ describe("when counting the players in a world", () => {
 
 describe("when counting the players in a Genesis City place", () => {
   afterEach(() => vi.resetAllMocks());
-  const place = { world: false, positions: ["1,95", "1,96"], base_position: "1,95" } as Place;
-  it("should read the hot scenes at their one path, with no query, and count a scene that has no title", async () => {
-    vi.mocked(getJSON).mockResolvedValueOnce([{ baseCoords: ["1", "96"], usersTotalCount: 50 }, { id: "s", baseCoords: [1, 96], usersTotalCount: 7 }]);
+  const place = { id: "scene", world: false, positions: ["1,95", "1,96", "2,95"], base_position: "1,95" } as Place;
+  const page = (...data: ReturnType<typeof destination>[]) => ({ data, total: data.length, copy: null });
+  it("should read the place's own destinations row and count its user_count", async () => {
+    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: 7 })));
     await expect(loadLivePlayers(place)).resolves.toBe(7);
-    expect(getJSON).toHaveBeenCalledWith("/hot-scenes", { signal: undefined });
+    expect(fetchDestinations).toHaveBeenCalledWith({ ids: "scene", limit: 1 }, { signal: undefined });
+    expect(getJSON).not.toHaveBeenCalled();
   });
-  it("should count no players when no hot scene is on the place", async () => {
-    vi.mocked(getJSON).mockResolvedValueOnce([{ baseCoords: [9, 9], usersTotalCount: 7 }]);
+  it("should count a multi-parcel scene's whole crowd, wherever its people stand", async () => {
+    // the count is the server's for the whole place: no hot scene or base parcel is matched
+    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", positions: place.positions, base_position: "1,95", user_count: 12 })));
+    await expect(loadLivePlayers(place)).resolves.toBe(12);
+  });
+  it("should count zero players in a place the server knows to be empty", async () => {
+    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: 0 })));
     await expect(loadLivePlayers(place)).resolves.toBe(0);
+  });
+  it("should report no count when the row's count is unknown (null)", async () => {
+    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "scene", user_count: null })));
+    await expect(loadLivePlayers(place)).resolves.toBeNull();
+  });
+  it("should report no count when the feed does not return the place", async () => {
+    vi.mocked(fetchDestinations).mockResolvedValueOnce(page(destination({ id: "other", user_count: 5 })));
+    await expect(loadLivePlayers(place)).resolves.toBeNull();
+  });
+  it("should report no count when the destinations cannot be read", async () => {
+    vi.mocked(fetchDestinations).mockRejectedValueOnce(new Error("offline"));
+    await expect(loadLivePlayers(place)).resolves.toBeNull();
   });
 });

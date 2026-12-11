@@ -2,8 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
 import type { PageToScene, SceneToPage, SearchPlacesRequest } from '@explorer-core/engine/protocol'
 
-const { signed, signedBody } = vi.hoisted(() => ({ signed: vi.fn(), signedBody: vi.fn() }))
-vi.mock('../../bridge-scene/src/http', () => ({ serviceBase: async (name: string) => `https://${name}.example.org`, signed, signedBody }))
+const { signed, signedBody, answer } = vi.hoisted(() => ({ signed: vi.fn(), signedBody: vi.fn(), answer: { population: null as string | null } }))
+vi.mock('../../bridge-scene/src/http', () => ({
+  serviceBase: async (name: string) => `https://${name}.example.org`,
+  signed,
+  signedBody,
+  // the real helpers read the answer's headers; the tests set the state those would carry
+  signedWithState: async (...args: unknown[]) => ({ data: await signed(...args), population: answer.population }),
+  signedBodyWithState: async (...args: unknown[]) => ({ body: await signedBody(...args), population: answer.population }),
+  withKnownCounts: (rows: Array<{ user_count?: number | null }>, state: string | null) => (state === 'unavailable' ? rows.map((r) => ({ ...r, user_count: null })) : rows)
+}))
 
 const { registerPlaces } = await import('../../bridge-scene/src/domains/places')
 
@@ -39,6 +47,7 @@ const search = (over: Partial<SearchPlacesRequest> = {}): SearchPlacesRequest =>
 beforeEach(() => {
   signed.mockReset()
   signedBody.mockReset()
+  answer.population = null
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
@@ -55,6 +64,24 @@ describe('bridge places', () => {
         places: [{ id: 'a', title: 'Plaza', positions: ['0,0', '1,0'], base_position: '0,0', description: '', image: '', owner: null, user_like: true, contact_name: undefined, world_name: undefined }]
       }
     ])
+  })
+
+  it('leaves the counts unknown when the population is unavailable, and keeps them otherwise', async () => {
+    const h = fakeCtx()
+    const row = { id: 'a', title: 'Plaza', positions: ['0,0'], user_count: 0 }
+    answer.population = 'unavailable'
+    signed.mockResolvedValueOnce([row])
+    signedBody.mockResolvedValueOnce({ data: [row], total: 1 })
+    signed.mockResolvedValueOnce([{ ...row, connected_addresses: null }])
+    await h.req({ kind: 'getPlacesAt', request: 1, positions: ['0,0'] })
+    await h.req(search())
+    await h.req({ kind: 'getPlace', requestId: 3, id: 'a' })
+    expect(h.sent.map((m) => (m.kind === 'place' ? m.place?.user_count : (m as { places: Array<{ user_count?: number | null }> }).places[0]?.user_count))).toEqual([null, null, null])
+    h.sent.length = 0
+    answer.population = 'stale'
+    signed.mockResolvedValueOnce([row])
+    await h.req({ kind: 'getPlacesAt', request: 2, positions: ['0,0'] })
+    expect((h.sent[0] as { places: Array<{ user_count?: number | null }> }).places[0]?.user_count).toBe(0)
   })
 
   it('builds the destinations query the services expect, and keeps the total', async () => {

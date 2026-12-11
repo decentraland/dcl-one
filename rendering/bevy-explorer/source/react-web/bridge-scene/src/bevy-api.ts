@@ -133,7 +133,8 @@ export type KernelFetchRequest = {
   init: { headers?: Record<string, string>; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: string | Uint8Array }
   meta: string
 }
-export type KernelFetchResponse = { ok: boolean; status: number; statusText?: string; body: string }
+/** `headers` is the response's `Headers` on the native engine, or a plain object once serialized; older engines send none. */
+export type KernelFetchResponse = { ok: boolean; status: number; statusText?: string; body: string; headers?: unknown }
 
 // A scene's pending permission request (`type: 'request'`; `ty` is the serde enum name, e.g.
 // 'ChangeRealm'; `scene` is the scene HASH — resolve its title via liveSceneInfo()), or

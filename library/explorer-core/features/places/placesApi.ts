@@ -5,6 +5,7 @@
 import { gatewaySignedPath, serviceUrl } from '@hud-host'
 import { inShell, shellRequest } from '../../lib/shell'
 import type { StoredLogin } from '../auth/sso'
+import { populationState, withKnownCounts } from './population'
 
 const API_BASE = `${serviceUrl('places')}/api`
 
@@ -58,7 +59,8 @@ async function getPlaces(path: string, params: URLSearchParams, login?: StoredLo
   if (!res.ok) throw new Error(`places API ${path} failed: ${res.status}`)
   const json = (await res.json()) as Partial<PlacesResponse>
   if (json.ok !== true || !Array.isArray(json.data)) throw new Error(`places API ${path} returned not-ok`)
-  return { ok: true, total: json.total ?? json.data.length, data: json.data }
+  // an unavailable population leaves each row's live count unknown, never 0
+  return { ok: true, total: json.total ?? json.data.length, data: withKnownCounts(json.data, populationState(res.headers)) }
 }
 
 // ---- request cache ----
@@ -153,8 +155,9 @@ export function placeRating({ like_rate }: DiscoverPlace): number | undefined {
   return Number.isFinite(rate) && rate >= 0 && rate <= 1 ? Math.round(rate * 100) : undefined
 }
 
-export function placePlayers(p: DiscoverPlace): number {
-  return p.user_count ?? 0
+/** The live count of a place; `null` when the server could not count. */
+export function placePlayers(p: DiscoverPlace): number | null {
+  return p.user_count ?? null
 }
 
 export function placeCreator(p: DiscoverPlace): string {
@@ -187,9 +190,9 @@ export function isHiddenPlace(p: DiscoverPlace): boolean {
   const title = (p.title ?? '').trim().toLowerCase()
   if (title.includes('interactive-text') || title === 'empty') return true
   if (!p.world && (p.title?.startsWith('Road at ') ?? false) && (p.categories?.length ?? 0) === 0) return true
-  if (isPlaceholderImage(p.image) && !(p.world && placePlayers(p) > 0)) return true
+  if (isPlaceholderImage(p.image) && !(p.world && (placePlayers(p) ?? 0) > 0)) return true
   if (p.owner || !isJunkContactName(p.contact_name)) return false
-  return p.world ? placePlayers(p) === 0 : true
+  return p.world ? (placePlayers(p) ?? 0) === 0 : true
 }
 
 export type PlaceTeleport =

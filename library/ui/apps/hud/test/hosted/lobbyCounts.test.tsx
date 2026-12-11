@@ -15,19 +15,30 @@ const place = (over: Partial<LobbyPlace> = {}): LobbyPlace => ({ id: 'p1', title
 const wallets = (n: number): string[] => Array.from({ length: n }, (_, i) => `0x${i}`)
 
 describe('placeOnline', () => {
-  it('is the larger of the wallets in the room and the presence count', () => {
-    // players can be present with an empty room roster: an empty room beside a count of three is three
+  it('is the server count, whatever the wallet list holds', () => {
+    // the wallet list only draws avatars: a shorter or longer list never changes the number
     expect(placeOnline({ connected_addresses: [], user_count: 3 })).toBe(3)
     expect(placeOnline({ connected_addresses: wallets(3), user_count: 4 })).toBe(4)
-    expect(placeOnline({ connected_addresses: wallets(5), user_count: 3 })).toBe(5)
-    expect(placeOnline({ connected_addresses: wallets(2), user_count: 0 })).toBe(2)
+    expect(placeOnline({ connected_addresses: wallets(5), user_count: 3 })).toBe(3)
+    expect(placeOnline({ connected_addresses: wallets(2), user_count: 0 })).toBe(0)
+    expect(placeOnline({ user_count: 4 })).toBe(4)
   })
 
-  it('falls back to what is known when one side is missing', () => {
-    expect(placeOnline({ connected_addresses: null, user_count: 4 })).toBe(4)
-    expect(placeOnline({ user_count: 4 })).toBe(4)
-    expect(placeOnline({ connected_addresses: wallets(2) })).toBe(2)
+  it('is zero for a known empty place', () => {
+    expect(placeOnline({ connected_addresses: [], user_count: 0 })).toBe(0)
+    expect(placeOnline({ connected_addresses: wallets(2) })).toBe(0)
     expect(placeOnline({})).toBe(0)
+  })
+
+  it('is unknown, not zero, when the server could not count', () => {
+    expect(placeOnline({ connected_addresses: null, user_count: 0 })).toBeNull()
+    expect(placeOnline({ connected_addresses: null })).toBeNull()
+  })
+
+  it('is unknown when the count is null, whatever the wallet list holds', () => {
+    // fails under the old max(roster, count) rule, which answered 5
+    expect(placeOnline({ connected_addresses: wallets(5), user_count: null })).toBeNull()
+    expect(placeOnline({ user_count: null })).toBeNull()
   })
 })
 
@@ -48,13 +59,23 @@ describe('the lobby counts while it stays open', () => {
 
   const home = { realm: null, parcel: '0,0', pinned: false }
 
-  it('counts the landing place as the cards do, so an empty room roster does not hide the players the presence count has', async () => {
+  it('counts the landing place by the server count, so an empty wallet list does not hide the players it counts', async () => {
     vi.mocked(fetchConnected).mockResolvedValueOnce(place({ connected_addresses: [], user_count: 3 }))
     const { result } = renderHook(() => useLanding(home))
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(result.current.online).toBe(3)
+  })
+
+  it('shows no number for the landing place when the server could not count', async () => {
+    vi.mocked(fetchConnected).mockResolvedValueOnce(place({ connected_addresses: null, user_count: 0 }))
+    const { result } = renderHook(() => useLanding(home))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.online).toBeNull()
+    expect(result.current.connected).toEqual([])
   })
 
   it('reads the landing place again, so players who joined while the lobby was open are counted', async () => {
