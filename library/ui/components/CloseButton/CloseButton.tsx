@@ -1,18 +1,31 @@
 import type { ButtonHTMLAttributes } from 'react'
 import { GeneralClose, GeneralCloseThin } from '../../foundations/icons/general'
+import { GeneralCloseThick } from '../../foundations/icon-additions'
 import styles from './CloseButton.module.css'
 
 /**
  * `solid`: the 46px black button of the Explorer bar. `filled`: the 40px dark button that closes a
  * section or a whole view. `plain`: the 32px button without a background, for modals, panels and toasts.
+ * `thick`: the same 32px button with the 20px thick cross, the web modal's title bar `button-icon`; at `size="lg"`, the
+ * 48px button with a 36px thick cross that closes Figma's `shop-filters-sheet`.
  */
-export type CloseButtonVariant = 'solid' | 'filled' | 'plain'
+export type CloseButtonVariant = 'solid' | 'filled' | 'plain' | 'thick'
 
 export type CloseButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
-  variant?: CloseButtonVariant
   /** The button has no visible text. Its name defaults to "Close"; pass the localized word. */
   'aria-label'?: string
-}
+} & (
+    | {
+        variant: 'thick'
+        /** The `thick` look's size: `md` (32px, a 20px cross) or `lg` (48px, a 36px cross). */
+        size?: 'md' | 'lg'
+      }
+    | {
+        variant?: Exclude<CloseButtonVariant, 'thick'>
+        /** The other looks have one size. */
+        size?: never
+      }
+  )
 
 /** The thick cross of the Figma `CloseCTA`; the other variants use the foundations' close icons. */
 function SolidCross() {
@@ -40,6 +53,7 @@ function SolidCross() {
  */
 export function CloseButton({
   variant = 'solid',
+  size = 'md',
   className,
   type = 'button',
   'aria-label': ariaLabel = 'Close',
@@ -52,11 +66,14 @@ export function CloseButton({
       aria-label={ariaLabel}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-variant={variant}
+      data-size={variant === 'thick' && size === 'lg' ? 'lg' : undefined}
     >
       {variant === 'solid' ? (
         <SolidCross />
       ) : variant === 'filled' ? (
         <GeneralClose className={styles.icon} size={32} focusable="false" aria-hidden="true" />
+      ) : variant === 'thick' ? (
+        <GeneralCloseThick className={styles.icon} size={size === 'lg' ? 36 : 20} focusable="false" aria-hidden="true" />
       ) : (
         <GeneralCloseThin className={styles.icon} size={24} focusable="false" aria-hidden="true" />
       )}

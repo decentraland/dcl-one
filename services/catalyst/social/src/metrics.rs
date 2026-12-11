@@ -59,7 +59,7 @@ pub const FAMILIES: &[Descriptor] = &[
     ),
     Descriptor::gauge(
         "social_dapps_flags_last_refresh_timestamp_seconds",
-        "Unix timestamp of the last refresh of dApps feature flags.",
+        "Unix timestamp at which the stored dApps feature flags document was fetched.",
         Some(Unit::Seconds),
         &[],
     ),

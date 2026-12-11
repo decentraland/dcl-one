@@ -53,6 +53,9 @@ fn reconcile_bounds(now: NaiveDateTime) -> (NaiveDateTime, NaiveDateTime) {
 /// Each workflow has its own fleet lease and full execution budget. Slow owner
 /// preparation in enforcement cannot consume ingress cleanup's scheduling slot.
 pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
+    if !state.livekit.configured {
+        return;
+    }
     for (name, interval, workflow) in [
         ("comms-streaming-ttl", 60, Workflow::Streaming),
         ("comms-streaming-key-expiry", 600, Workflow::Keys),
@@ -67,9 +70,6 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
             move |ctx| {
                 let (state, cursor) = (state.clone(), cursor.clone());
                 async move {
-                    if !state.livekit.configured {
-                        return Ok(());
-                    }
                     run_budgeted(&ctx.cancel, async {
                         match workflow {
                             Workflow::Streaming => {
@@ -99,9 +99,6 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
     jobs.spawn_leased("comms-streaming-key-listener", move |ctx| {
         let state = state.clone();
         async move {
-            if !state.livekit.configured {
-                return Ok(());
-            }
             state.authority_hints.changed("");
             let work = async {
                 loop {

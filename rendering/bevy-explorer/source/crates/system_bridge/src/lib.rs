@@ -178,6 +178,9 @@ pub enum SystemApi {
     GetServiceUrls(RpcResultSender<Vec<(String, String)>>),
     /// The official wallets the nametags mark, lowercase `0x` addresses.
     GetOfficialWallets(RpcResultSender<Vec<String>>),
+    /// The named feature flags, in the order asked, as the session has them after the `ff`
+    /// overrides. Answered once the feature flags have been read.
+    GetFeatureFlags(Vec<String>, RpcResultSender<Vec<FeatureFlag>>),
     GetWelcome(RpcResultSender<WelcomeState>),
     AcceptTerms(RpcResultSender<()>),
     GetSatelliteView(RpcResultSender<Option<SatelliteView>>),

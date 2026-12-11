@@ -71,10 +71,54 @@ describe("the credits page", () => {
     ]);
   });
 
+  it("marks the pack the catalogue recommends with the featured tag", async () => {
+    renderCredits();
+    const packs = await screen.findAllByTestId("pack");
+    expect(packs.map((p) => within(p).queryByText("Recommended") !== null)).toEqual([false, true, false, false]);
+  });
+
+  it("marks the second pack Recommended when the catalogue flags none", async () => {
+    const packs = [
+      { id: "credits_usd_5", usd: 5, credits: 50, order: 1 },
+      { id: "credits_usd_15", usd: 15, credits: 150, order: 2 },
+      { id: "credits_usd_25", usd: 25, credits: 250, order: 3 },
+    ];
+    renderCredits({ handlers: { packs: () => ({ packs }) } });
+    const cards = await screen.findAllByTestId("pack");
+    expect(cards.map((p) => p.hasAttribute("data-best"))).toEqual([false, true, false]);
+    expect(within(cards[1]!).getByText("Recommended")).toBeInTheDocument();
+  });
+
   it("signed out: the packs are visible, choosing one asks to sign in", async () => {
     const { onSignIn } = renderCredits({ session: "signedOut" });
     fireEvent.click((await screen.findAllByTestId("pack"))[1]!);
     expect(onSignIn).toHaveBeenCalled();
+  });
+
+  it("the node's card switch off: a note says so in place of the packs, and nothing is ordered", async () => {
+    const { demo } = renderCredits({ cardPurchases: "paused" });
+    const note = await screen.findByTestId("credits-card-closed");
+    expect(note).toHaveAttribute("data-card", "paused");
+    expect(note).toHaveTextContent(/paused for now/);
+    expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+    expect(demo.shop.log.some((r) => r.name === "createPackOrder")).toBe(false);
+  });
+
+  it("the switch on, or a node without one: the packs, held as skeletons until the read lands", async () => {
+    for (const card of ["open", undefined] as const) {
+      const { unmount } = renderCredits(card ? { cardPurchases: card } : {});
+      expect(screen.queryAllByTestId("pack")).toHaveLength(0);
+      expect((await screen.findAllByTestId("pack")).length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("credits-card-closed")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("a pack order the switch refuses (closed since the page read it) names the switch, not a failure", async () => {
+    const refused = { status: 403, body: { ok: false, message: "card purchases are paused", code: "CARD_PURCHASES_PAUSED" } };
+    renderCredits({ handlers: { createPackOrder: () => refused } });
+    await act(async () => fireEvent.click((await screen.findAllByTestId("pack"))[1]!));
+    expect(await screen.findByText(/paused for now/)).toBeInTheDocument();
   });
 
   it("choosing a pack sends the buyer to the hosted checkout", async () => {

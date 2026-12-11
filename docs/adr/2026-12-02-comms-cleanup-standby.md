@@ -4,7 +4,7 @@ Status: Accepted
 
 Date: 2026-12-02
 
-A `catalyst serve` deployment assigns its Archipelago connector and Pulse takeover subscriber to one primary. An API replica can separately opt into the PostgreSQL leases for four Comms jobs by setting `COMMS_CLEANUP_STANDBY=true`. These jobs drain ban-removal intents, stream-key cleanup, place removals and expired voice participant or room records. The setting defaults to false.
+A `catalyst serve` deployment assigns its Archipelago connector and Pulse takeover subscriber to one primary. An API replica can separately opt into the PostgreSQL leases for four Comms jobs by setting `COMMS_CLEANUP_STANDBY=true`. These jobs drain ban-removal intents, stream-key cleanup, place removals and expired voice participant or room records. The setting defaults to false. All serving replicas are eligible for the separate SQL-only `comms-webhook-compaction` lease. It requires a session-affine PostgreSQL connection even on a plain API replica. With leases disabled, compaction runs locally on each replica.
 
 Social's separate `private-voice-chat-expiry` job stays on the primary. During a primary outage, an expired unanswered call no longer rings, but can keep either party busy until the call ends or the primary resumes its sweep.
 

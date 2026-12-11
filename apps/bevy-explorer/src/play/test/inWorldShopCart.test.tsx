@@ -75,14 +75,18 @@ const listing = (): Record<string, unknown> => ({
   chainId: row.chainId
 })
 
-/** The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. */
-function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row]): void {
+/**
+ * The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. `sale` lays a creator's sale on
+ * the listing, with creator sales on.
+ */
+function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row], sale?: Record<string, unknown>): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input), location.href)
+      if (url.pathname.endsWith('/dapps.json') && sale != null) return Response.json({ flags: { 'dapps-shop-creator-sales': true } })
       if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: items, total: items.length })
-      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [listing()], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [{ ...listing(), ...sale }], total: 1 })
       if (url.pathname.endsWith('/v1/outfits')) return Response.json({ outfits })
       return new Response('', { status: 404 })
     })
@@ -193,6 +197,19 @@ describe('the in-world Shop’s cart', () => {
       ['shop_cart_opened', 2, 'explorer'],
       ['Shop Removed From Cart', 0, 'explorer']
     ])
+  })
+
+  it.each([
+    ['has ended, at the price before it', -60, '500'],
+    ['still runs, at the sale\'s price', 3600, '400']
+  ])('adds an item whose creator\'s sale %s', async (_, endsIn, total) => {
+    serveCatalogue([], [row], { priceCredits: 400, compareAtCredits: 500, saleEndsAt: Math.floor(Date.now() / 1000) + endsIn })
+    answerShell()
+    renderShop()
+    await addFromPanel()
+    await userEvent.click(cartButton())
+    const cart = await screen.findByRole('region', { name: 'Your cart' })
+    expect(within(cart).getByText('Total').nextElementSibling).toHaveTextContent(total)
   })
 
   it('keeps a guest’s cart for the account that signs in', async () => {

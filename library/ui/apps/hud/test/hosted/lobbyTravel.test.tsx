@@ -3,7 +3,7 @@
 // lobby refuses (sign-in still running) leaves the page open and says why; a place's detail holds
 // its Jump In until the sign-in ends.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { PopupHost, ToastHost, resetPopups } from '../../design'
 import { useEventActions, type EventActions } from '../../features/events/useEventActions'
@@ -104,8 +104,9 @@ async function jumpInFromMap(): Promise<void> {
 
 async function placeJumpIn(): Promise<HTMLElement> {
   const results = screen.getByRole('region', { name: 'Places results' })
-  await userEvent.click(await within(results).findByRole('button', { name: /Plaza/ }))
-  return screen.findByRole('button', { name: 'Jump in to Plaza' })
+  await userEvent.click(await within(results).findByRole('button', { name: 'Plaza' }))
+  const detail = await screen.findByRole('dialog', { name: 'Plaza' })
+  return within(detail).findByRole('button', { name: 'Jump in to Plaza' })
 }
 
 const REFUSED = 'Still signing in. Try again in a moment.'
@@ -117,6 +118,8 @@ describe('travel from a page over the startup lobby', () => {
     fixMapPublicReads({ pois: [], peers: [] })
   })
   afterEach(() => {
+    // the tree comes down before the stores it reads are reset
+    cleanup()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     resetPopups()
