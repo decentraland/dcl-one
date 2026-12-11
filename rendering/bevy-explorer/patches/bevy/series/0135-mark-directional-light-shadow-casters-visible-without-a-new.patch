@@ -12,7 +12,7 @@ index 35988310b2cec8c4c4d344c320a3e9e275e5e851..5634e8df9baa04aca1b3dbafd090f3e0
      let mut defer_queue = core::mem::take(defer_visible_entities_queue.deref_mut());
      commands.queue(move |world: &mut World| {
 -        let mut query = world.query::<&mut ViewVisibility>();
-+        // a query made here would match every archetype again each frame
++        // look entities up directly: a query made here would be built again every frame
          for entities in defer_queue.iter_mut() {
 -            let mut iter = query.iter_many_mut(world, entities.iter());
 -            while let Some(mut view_visibility) = iter.fetch_next() {
