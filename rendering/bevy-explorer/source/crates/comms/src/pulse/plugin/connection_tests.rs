@@ -2487,10 +2487,9 @@ fn silence_probes_go_ten_a_second() {
     assert!(send_at(&mut harness, 10.0).is_empty());
 }
 
-/// The player's movement goes to the server in the frame it was taken in: the frame
-/// `broadcast_position` sends at the end of a frame is drained in that frame, not the next.
-#[test]
-fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
+/// An app that moves the player every frame, with an established Pulse player session whose
+/// outbox both drains take, as the plugin runs them, and the driver's end of its link.
+fn app_sending_the_player() -> (App, PulseDriverChannels) {
     let mut app = crate::broadcast_position::tests::app_moving_the_player();
     let (sink, _updates) = mpsc::channel(64);
     let (sender, outbox) = mpsc::channel(8);
@@ -2507,7 +2506,7 @@ fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
             PulseSink(sink.clone()),
         ))
         .id();
-    let (mut session, mut driver) = session_with_link(PulseRole::Player(PlayerRole {
+    let (mut session, driver) = session_with_link(PulseRole::Player(PlayerRole {
         context: Entity::PLACEHOLDER,
         sink,
         routing_transport: Some(routing),
@@ -2515,16 +2514,60 @@ fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
         replay_pending: false,
     }));
     session.state = Connection::Established;
-    app.insert_resource(session);
+    app.insert_resource(session)
+        .insert_resource(realm(HOME))
+        .add_event::<PlayerTeleported>();
     // The drain in `Update`, as the plugin runs it.
     app.add_systems(Update, drain_pulse_outbox);
-    drain_after_broadcast(&mut app);
+    send_at_end_of_frame(&mut app);
+    (app, driver)
+}
 
+/// The player's movement goes to the server in the frame it was taken in: the frame
+/// `broadcast_position` sends at the end of a frame is drained in that frame, not the next.
+#[test]
+fn a_movement_goes_to_the_server_in_the_frame_it_was_taken_in() {
+    let (mut app, mut driver) = app_sending_the_player();
     for frame in 1..=5 {
         app.update();
         let inputs = std::iter::from_fn(|| driver.outbound.try_recv().ok())
             .filter(|sent| sent.kind == FrameKind::Input)
             .count();
         assert_eq!(inputs, 1, "frame {frame}");
+    }
+}
+
+/// A teleport made in `Update`, even after the drain there, goes to the server in its own frame and
+/// ahead of that frame's movement, which already stands at the new position: peers snap to it
+/// rather than glide.
+#[test]
+fn a_teleport_goes_ahead_of_the_movement_from_its_new_position() {
+    let (mut app, mut driver) = app_sending_the_player();
+    app.add_systems(
+        Update,
+        (|mut teleports: EventWriter<PlayerTeleported>, mut frame: Local<u32>| {
+            *frame += 1;
+            if *frame == 3 {
+                teleports.write(PlayerTeleported {
+                    position: standing_in(3),
+                });
+            }
+        })
+        .after(drain_pulse_outbox),
+    );
+    for frame in 1..=5 {
+        app.update();
+        let kinds: Vec<_> = std::iter::from_fn(|| driver.outbound.try_recv().ok())
+            .map(|sent| sent.kind)
+            .collect();
+        if frame == 3 {
+            assert_eq!(
+                kinds,
+                [FrameKind::Teleport, FrameKind::Input],
+                "frame {frame}"
+            );
+        } else {
+            assert_eq!(kinds, [FrameKind::Input], "frame {frame}");
+        }
     }
 }

@@ -195,6 +195,20 @@ Outside the chain, `report_finished_clips` (`update_world/animation.rs`) runs af
 animation systems (`.after(anim_last_system!())`), where a clip's end is known in the frame it
 happens. It tells the scene, and reads no transform.
 
+Also outside the chain, the player's frame goes out at the end of `PostUpdate`, so that its
+pose, velocity and time stamp are of one frame:
+
+- `broadcast_position` (`comms/broadcast_position.rs`) runs after `TransformPropagate`. It reads
+  the pose that `PlayerUpdate`, `CameraUpdate` and the head sync wrote this frame, never the
+  frame before's.
+- The Pulse plugin drains its outbox a second time after `broadcast_position`, so the movement
+  goes to the server in the frame it was taken in. The player's teleports are read in
+  `PostUpdate` before `broadcast_position`, and the drain lets out what its pacer allows before
+  the movement. A teleport made anywhere in `Update` then goes ahead of the first movement from
+  its new position, and peers snap to it instead of gliding.
+- The debug self replica's `send_to_loopback` (`avatar/self_replica`) runs after
+  `broadcast_position` and records the frames it sent, as the transports take them.
+
 One known gap: bevy's `UiSystem::Layout` also runs in `PostUpdate` before `TransformPropagate`
 and is unordered against this chain. A system that writes UI `Node` fields from world-space data
 (a projected marker, a world-to-screen overlay) needs an explicit `.before(UiSystem::Layout)` as

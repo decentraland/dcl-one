@@ -677,7 +677,7 @@ impl Plugin for PulsePlugin {
                 // the new realm is never the one that sweep despawns.
                 .after(crate::process_realm_change),
         );
-        drain_after_broadcast(app);
+        send_at_end_of_frame(app);
         // After the pump, so a probe sees what came in this frame. The playback that raises the
         // probes runs before it.
         app.add_systems(
@@ -698,13 +698,6 @@ impl Plugin for PulsePlugin {
                     .before(resolve_lsd_realm),
             );
         }
-        app.add_systems(
-            Update,
-            (
-                pulse_teleport_on_local_move,
-                pulse_teleport_on_grid_reentry.after(pulse_teleport_on_local_move),
-            ),
-        );
     }
 }
 
@@ -970,8 +963,21 @@ fn follow_realm(
 /// Drains the outbox again after [`broadcast_position`], which sends the player's frame at the end
 /// of the frame, once its pose is final: the movement goes to the server in the frame it was taken
 /// in. The drain in `Update` takes what the rest of the engine sends.
-fn drain_after_broadcast(app: &mut App) {
-    app.add_systems(PostUpdate, drain_pulse_outbox.after(broadcast_position));
+///
+/// The player's teleports are offered before that frame, so a teleport made anywhere in `Update`
+/// goes ahead of the first movement from its new position: peers snap to it rather than glide.
+fn send_at_end_of_frame(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        (
+            (
+                pulse_teleport_on_local_move,
+                pulse_teleport_on_grid_reentry.after(pulse_teleport_on_local_move),
+            )
+                .before(broadcast_position),
+            drain_pulse_outbox.after(broadcast_position),
+        ),
+    );
 }
 
 /// Drain the Pulse routing entity's channel each frame and convert each queued message to a Pulse
@@ -981,8 +987,9 @@ fn drain_after_broadcast(app: &mut App) {
 /// happened onto this transport) yield `None` and are dropped. The conversion happens whatever the
 /// state of the connection, because it keeps the session's caches current; only an `Established`
 /// session sends, an emote made while the handshake is in flight waits for its acceptance, and one
-/// made before signing starts is dropped ([`PulseSession::offers_paced`]). Last of all, what the
-/// pacer allows now goes out.
+/// made before signing starts is dropped ([`PulseSession::offers_paced`]). First of all, what the
+/// pacer allows now goes out: a teleport offered since the last drain goes ahead of the movement
+/// queued with it, which already stands at the new position.
 fn drain_pulse_outbox(
     session: Option<ResMut<PulseSession>>,
     time: Res<Time>,
@@ -998,6 +1005,7 @@ fn drain_pulse_outbox(
     // drained — a transport that silently backs up is worse than one that visibly discards.
     let player = matches!(session.role, PulseRole::Player(_));
     let grid = session.grid;
+    release_paced(session, now);
     for mut outbox in outboxes.iter_mut() {
         while let Ok(message) = outbox.0.try_recv() {
             if !player {
@@ -1030,7 +1038,6 @@ fn drain_pulse_outbox(
             }
         }
     }
-    release_paced(session, now);
 }
 
 /// Send the teleports and emotes the pacer allows at `now`. Only an `Established` connection sends;
