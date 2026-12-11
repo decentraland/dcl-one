@@ -3854,14 +3854,6 @@
         {
           "name": "CatalystImg.tsx",
           "kind": "regular"
-        },
-        {
-          "name": "WorldVisitModal.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "WorldVisitModal.tsx",
-          "kind": "regular"
         }
       ]
     },
@@ -14936,7 +14928,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "d5fb7076d64427b915be85e6098ffb5ef8868043808d67efdd0e8c90b58a26bc"
+      "sha256": "85ae0b7abe5bd26da5b9f039ca3cc3061a4f33cac69ac64f354fe8d3b9f10c3c"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -16535,14 +16527,6 @@
       "sha256": "e957ca236eb5eb86863cbb6da81e87f1943c1ee9c4b8578775912797e062ab42"
     },
     {
-      "path": "library/ui/apps/hud/components/WorldVisitModal.module.css",
-      "sha256": "2075bb4260f2ad89b9400c3550176336626217c49908406408b5893d580e722e"
-    },
-    {
-      "path": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "sha256": "3ca6133265b6c75afbf14881ddeedff2ba6e044fbd13645e79f95f86483e9188"
-    },
-    {
       "path": "library/ui/apps/hud/design/AnchoredMenu.tsx",
       "sha256": "122896435dfd6896015e5e4efe5795145c0e3a82ce9c6a1a2d499996529af72c"
     },
@@ -16796,11 +16780,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatLinkPrompts.module.css",
-      "sha256": "8cef6c46ce44cd86d0580e9088c936063fc3ef1a93cdbdd87655745d44742b04"
+      "sha256": "ce0e8f01d5e4a18ef48be865398b82a426c985f3e68466de2caf63cde39cb6e1"
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
-      "sha256": "df81758006cbf6716a3acb0f13b90fb2d80ee98781c15467d2279764052cbaff"
+      "sha256": "8711a25f334d697c2967edca98c3d3b51cf435ec3e93538974f730a45f7ed93f"
     },
     {
       "path": "library/ui/apps/hud/features/chat/chatText.tsx",
@@ -16860,7 +16844,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityCreateModal.tsx",
-      "sha256": "fb2dfe560e04894cb7497f2c84eca98d2da7edf36e67aa29c487ba914f5385cc"
+      "sha256": "4b8b35c3c242cdbd87a96931df6e65cecc6e7db0dd4e689d833620096ff10801"
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.module.css",
@@ -18140,7 +18124,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "f7640a1ccc52cbc69fa817a414b79eac9957b78a55124d62b6a5f721d59aceb3"
+      "sha256": "537e4cc73a9be037337095ed7a4f56ccbdd154d7d6fc1932258618d425a84f53"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -18404,7 +18388,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatLinkPrompts.test.tsx",
-      "sha256": "c3c3c2996587f9a125a58fce83af95022729aca12e1cc7ec4ed1cb12ee97f109"
+      "sha256": "9889ebc5f84497b88d6d1ad39bcb6d4384cf6259debc73986c0bb6a16079e823"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/chatReactionLane.test.tsx",
@@ -22392,7 +22376,7 @@
     },
     {
       "path": "library/web-core/flow-map/explorer.ts",
-      "sha256": "c2031652ec439f82fe43460fcc219c6c1a820348fce3cbf69d85c1da82c2a8b9"
+      "sha256": "efe68b94d381d9581ddd52a90c983de449590442d00906245914d7dec745cce2"
     },
     {
       "path": "library/web-core/flow-map/index.ts",
@@ -26191,21 +26175,6 @@
     },
     {
       "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
-      "to": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/design/Showcase.tsx",
       "kind": "native:dynamic"
     },
@@ -27225,51 +27194,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/components/WorldVisitModal.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/components/WorldVisitModal.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/components/WorldVisitModal.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/design/Glyphs.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/design/Glyphs.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/design/Glyphs.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/components/WorldVisitModal.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/hud/design/AnchoredMenu.tsx",
       "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "native:runtime"
@@ -32371,6 +32295,36 @@
     },
     {
       "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/default-place.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/default-place.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/apps/hud/assets/map/panel/default-place.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/apps/hud/assets/startup/check-orange.png",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/apps/hud/assets/startup/check-orange.png",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/apps/hud/assets/startup/check-orange.png",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -32397,6 +32351,21 @@
     {
       "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
       "to": "library/ui/apps/hud/features/chat/chatLinkPrompts.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/chat/chatLinkPrompts.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -89087,11 +89056,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/components/CatalystImg.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/hud/components/WorldVisitModal.tsx",
       "kind": "type"
     },
     {
