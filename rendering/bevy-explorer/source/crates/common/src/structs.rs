@@ -2976,7 +2976,7 @@ impl AudioEmitter {
 /// How a positioned sound's gain falls with its distance (metres) to the listener.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Rolloff {
-    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds, voices and streams.
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds and streams.
     #[default]
     Quadratic,
     /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
