@@ -2500,10 +2500,7 @@ fn baseline_input_boundaries_realms_count_utf16() {
             ),
             accepted
         );
-        assert_eq!(
-            validate::realm_length(&realm, 255) && !realm.is_empty(),
-            accepted
-        );
+        assert_eq!(realm_length(&realm, 255) && !realm.is_empty(), accepted);
     }
 }
 
