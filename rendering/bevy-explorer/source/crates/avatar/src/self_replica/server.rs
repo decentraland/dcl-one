@@ -9,6 +9,8 @@
 //! full deltas.
 
 use alloy_core::primitives::Address;
+#[cfg(test)]
+use bevy::math::Vec3;
 use dcl_component::proto_components::pulse;
 
 /// The subject's id on the observer's connection.
@@ -19,6 +21,9 @@ pub(crate) const CLOCK_START_MS: f64 = 1_000_000.0;
 const REALM: &str = "rig";
 /// The server's tick for the near tier, seconds.
 pub(crate) const TICK_SECS: f64 = 0.05;
+/// A subject slower than this, m/s, stands.
+#[cfg(test)]
+const STANDING_SPEED: f32 = 0.05;
 
 /// What the server sends the observer on one tick, and whether it goes reliable.
 pub type Outgoing = (pulse::ServerMessage, bool);
@@ -103,6 +108,28 @@ impl Server {
             teleport,
         });
         f64::from(tick) / 1000.0
+    }
+
+    /// Whether the next tick sends the observer the delta that stops the subject: from a moving
+    /// state last sent to a standing one.
+    #[cfg(test)]
+    pub fn stops(&self) -> bool {
+        let (Some(latest), Some((seq, from))) = (&self.latest, &self.sent) else {
+            return false;
+        };
+        let speed = |s: &pulse::PlayerState| {
+            Vec3::new(
+                s.velocity_x_dequantized(),
+                s.velocity_y_dequantized(),
+                s.velocity_z_dequantized(),
+            )
+            .length()
+        };
+        *seq != latest.seq
+            && !self.teleported
+            && !self.resync_requested
+            && speed(from) > STANDING_SPEED
+            && speed(&latest.state) <= STANDING_SPEED
     }
 
     /// A resync request from the observer.

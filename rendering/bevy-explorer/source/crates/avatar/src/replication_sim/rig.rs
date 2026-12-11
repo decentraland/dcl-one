@@ -79,6 +79,14 @@ pub struct Recording {
     pub path_delay: f64,
 }
 
+/// What the receiver asked for after silences in a run, and the stops it was not told of.
+pub struct Probes {
+    /// The deltas that stopped the source and were lost on the observer's hop.
+    pub stops_lost: u64,
+    /// When the receiver asked for the source's state, on the run's clock, seconds.
+    pub at: Vec<f64>,
+}
+
 /// Play `scenario` under `net` into `receiver`, with the observer's frames at `frames` and the
 /// network's draws from `seed`.
 pub fn run(
@@ -88,9 +96,36 @@ pub fn run(
     seed: u64,
     receiver: &mut impl Receiver,
 ) -> Recording {
+    play(scenario, net, frames, seed, receiver, false).0
+}
+
+/// [`run`], with every delta that stops the source lost on the observer's hop besides the
+/// network's own losses: the server sends nothing more while the source stands.
+pub fn run_losing_stops(
+    scenario: &Scenario,
+    net: &Net,
+    frames: Frames,
+    seed: u64,
+    receiver: &mut impl Receiver,
+) -> (Recording, Probes) {
+    play(scenario, net, frames, seed, receiver, true)
+}
+
+fn play(
+    scenario: &Scenario,
+    net: &Net,
+    frames: Frames,
+    seed: u64,
+    receiver: &mut impl Receiver,
+    lose_stops: bool,
+) -> (Recording, Probes) {
     let mut tick_t = first_tick(seed);
     let mut sender = Sender::new(SOURCE_WALLET, PulseParcelGrid::default());
     let mut loopback = Loopback::new(net, seed, SOURCE_WALLET, Instant::now());
+    if lose_stops {
+        loopback.lose_stops();
+    }
+    let mut probes = Vec::new();
 
     let mut source = Vec::with_capacity(scenario.frames.len());
     let mut observer = Vec::new();
@@ -142,6 +177,11 @@ pub fn run(
                     playback: pose.playback,
                 });
             }
+            for probe in receiver.probes() {
+                if probe.address == SOURCE_WALLET && loopback.probe(now_ms, probe.seq) {
+                    probes.push(now);
+                }
+            }
             frame_t = match frames.hiccup {
                 Some((every, long))
                     if ((frame_t + 1.0 / frames.fps) / every).floor()
@@ -153,11 +193,17 @@ pub fn run(
             };
         }
     }
-    Recording {
-        source,
-        observer,
-        path_delay: net.pulse_delay(),
-    }
+    (
+        Recording {
+            source,
+            observer,
+            path_delay: net.pulse_delay(),
+        },
+        Probes {
+            stops_lost: loopback.stops_lost(),
+            at: probes,
+        },
+    )
 }
 
 #[cfg(test)]

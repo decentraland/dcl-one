@@ -2,15 +2,20 @@
 //! `global_crdt` makes of what arrives, the snapshot-interpolation playback of `foreign_dynamics`
 //! (ingest, scene animation, playhead, sample, write) and the clip selection of `animate`, in a
 //! Bevy app of their own, one update a frame. Its real clock is the rig's virtual clock, and each
-//! Pulse state's receipt is read at its arrival on that clock.
+//! Pulse state's receipt is read at its arrival on that clock. The silence probes the playback
+//! asks for go back to the rig, which sends them up to the Pulse server.
 
 use std::time::Duration;
 
 use alloy_core::primitives::Address;
 use bevy::{platform::time::Instant, prelude::*, time::TimeUpdateStrategy};
-use common::structs::{EmoteLifecycleEvent, ForeignAvatar, PrimaryUser};
-use comms::global_crdt::{
-    position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent, RemoteAnimState,
+use common::structs::{EmoteLifecycleEvent, ForeignAvatar, PlayerAddress, PrimaryUser};
+use comms::{
+    global_crdt::{
+        position_event, scene_anim_event, PlayerPositionEvent, PlayerSceneAnimEvent,
+        RemoteAnimState,
+    },
+    pulse::plugin::SilenceProbe,
 };
 use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
 
@@ -132,6 +137,7 @@ impl CurrentReceiver {
             .world_mut()
             .spawn((
                 ForeignAvatar,
+                PlayerAddress(sender),
                 Transform::default(),
                 GlobalTransform::default(),
             ))
@@ -188,6 +194,14 @@ impl Receiver for CurrentReceiver {
                 .get::<RemoteTimeline>(self.avatar)
                 .map(RemoteTimeline::probe),
         })
+    }
+
+    fn probes(&mut self) -> Vec<SilenceProbe> {
+        self.app
+            .world_mut()
+            .resource_mut::<Events<SilenceProbe>>()
+            .drain()
+            .collect()
     }
 }
 
@@ -248,6 +262,10 @@ mod tests {
 
         fn frame(&mut self, now: f64) -> Option<RemotePose> {
             self.receiver.frame(now)
+        }
+
+        fn probes(&mut self) -> Vec<SilenceProbe> {
+            self.receiver.probes()
         }
     }
 

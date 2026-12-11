@@ -9,6 +9,8 @@
 //!    (grounded, the announced jump, air jump or glide, the take-off) to the points it passed.
 //! 4. [`write_remote_poses`] writes the pose to the transform, and the path's own velocity and the
 //!    movement state to the animation state.
+//! 5. [`silence_probe::probe_silent_avatars`] asks Pulse for the state of an avatar whose newest
+//!    state moves and that has heard nothing since: the delta that stopped it may be lost.
 //!
 //! The gait is the sender's gait blend at the playhead ([`RemoteGait`]), held while airborne. On
 //! the far tier, which sends no blend, it comes from that velocity: the path's derivative at the
@@ -42,7 +44,10 @@ use comms::{
     global_crdt::{
         process_transport_updates, ForeignPlayer, PlayerPositionEvent, PlayerSceneAnimEvent,
     },
-    pulse::PulseSampleKind,
+    pulse::{
+        plugin::{SendSilenceProbes, SilenceProbe},
+        PulseSampleKind,
+    },
 };
 use dcl_component::{transform_and_parent::DclTransformAndParent, SceneEntityId};
 
@@ -85,6 +90,7 @@ const TILT_BLEND_SECS: f32 = 0.1;
 
 pub(crate) mod playback_probe;
 pub(crate) use playback_probe::{DelayModeOverride, PlaybackProbe};
+pub(crate) mod silence_probe;
 
 pub struct PlayerMovementPlugin;
 
@@ -140,6 +146,7 @@ impl Plugin for PlayerMovementPlugin {
 }
 
 pub(crate) fn add_playback_systems(app: &mut App) {
+    app.add_event::<SilenceProbe>();
     app.init_resource::<PulseClock>().add_systems(
         Update,
         (
@@ -148,6 +155,8 @@ pub(crate) fn add_playback_systems(app: &mut App) {
             advance_remote_playheads,
             sample_remote_poses,
             write_remote_poses,
+            // in the frame the probes go out
+            silence_probe::probe_silent_avatars.before(SendSilenceProbes),
         )
             .chain()
             // Apply the rejoin pose before PostLoop visibility can reveal the avatar.
@@ -528,6 +537,8 @@ struct Received {
     /// As received, before the far tier's is dropped from the sample.
     velocity: Vec3,
     teleport: bool,
+    /// The Pulse sequence of the state; 0 for a state without a receipt.
+    seq: u32,
 }
 
 impl Received {
@@ -543,16 +554,18 @@ impl Received {
             parent: SceneEntityId::WORLD_ORIGIN,
         }
         .to_bevy_transform();
-        let (kind, received_secs, clock_epoch) = match ev.receipt {
+        let (kind, received_secs, clock_epoch, seq) = match ev.receipt {
             Some(receipt) => (
                 sample_kind(receipt.kind),
                 receipt.received_secs(real),
                 receipt.clock_epoch,
+                receipt.seq,
             ),
             None => (
                 SampleKind::Delta,
                 real.elapsed_secs_f64(),
                 SENDER_CLOCK_EPOCH,
+                0,
             ),
         };
         let yaw = transform
@@ -588,6 +601,7 @@ impl Received {
             },
             velocity: ev.velocity,
             teleport: ev.teleport,
+            seq,
         }
     }
 }
@@ -1435,6 +1449,7 @@ mod tests {
             },
             velocity,
             teleport: false,
+            seq: 0,
         }
     }
 

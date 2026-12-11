@@ -330,9 +330,15 @@ struct Subject {
     /// A displaced update can still be newer than the state we recover. Remember its destination
     /// so recovery requests it after the nearest missing link has been supplied.
     latest_pending_seq: u32,
-    /// When a [`PulseDecoder::probe`] went out, while no state has come in since: the next delta
+    /// When a [`PulseDecoder::probe_at`] request went out, while no state has come in since: the next delta
     /// within [`PROBE_REPLY_WINDOW`] is its reply. A full state answers it too, newer or not.
     probed_at: Option<Instant>,
+    /// When the last probe for the subject went ([`PulseDecoder::probe_sent`]), and the sequence
+    /// it asked from: a silence is probed once, and probes of one subject go
+    /// [`PROBE_MIN_GAP`] apart.
+    last_probe: Option<(Instant, u32)>,
+    /// When the transport read the message that carried the subject's newest state.
+    heard_at: Instant,
 }
 
 const RESYNC_RETRY_INITIAL: Duration = Duration::from_secs(1);
@@ -340,6 +346,14 @@ const RESYNC_RETRY_MAX: Duration = Duration::from_secs(5);
 /// How long after a probe a delta is still taken as its reply: as long as a gap's request waits
 /// at most before it is asked again. A later delta is the regular stream resuming.
 const PROBE_REPLY_WINDOW: Duration = RESYNC_RETRY_MAX;
+/// The shortest time between two probes of one subject.
+const PROBE_MIN_GAP: Duration = Duration::from_secs(1);
+/// How long a silence of the whole connection holds a probe back. While nothing has come from
+/// anyone since a subject's newest state, its silence may be the connection stalling rather than
+/// a lost delta: its deltas then arrive late, and a probe answered after them asks again from the
+/// sequence they reached. A connection that stays silent this long has nothing more on its way,
+/// and the probe goes: with one subject in view, that is the only silence there is.
+const LINK_SILENCE_HOLD: Duration = Duration::from_secs(1);
 
 struct ResyncRetry {
     retry_at: Instant,
@@ -720,6 +734,8 @@ impl PulseDecoder {
                 pending_delta: None,
                 latest_pending_seq: full.sequence,
                 probed_at: None,
+                last_probe: None,
+                heard_at: self.received_at,
             },
         );
         self.pending_resync.remove(&full.subject_id);
@@ -813,6 +829,7 @@ impl PulseDecoder {
         subject.baseline = SubjectState::from_player_state(&state);
         subject.last_seq = sequence;
         subject.last_tick = server_tick;
+        subject.heard_at = self.received_at;
         let teleport = matches!(kind, FullKind::Teleport(_));
         // Only a teleport carries one, and only then can it differ.
         let changed_realm = match kind {
@@ -954,6 +971,7 @@ impl PulseDecoder {
             .is_some_and(|at| now.saturating_duration_since(at) <= PROBE_REPLY_WINDOW);
         let answers_resync = self.pending_resync.remove(&delta.subject_id).is_some() || probed;
         subject.apply_delta(&delta);
+        subject.heard_at = self.received_at;
         let sample_kind = if subject.replay_pending_delta() {
             PulseSampleKind::Replay
         } else if answers_resync {
@@ -1060,24 +1078,51 @@ impl PulseDecoder {
     /// has a newer state the unreliable stream lost: the server answers with a delta when it has
     /// one, and that delta, if within [`PROBE_REPLY_WINDOW`], comes out as a
     /// [`PulseSampleKind::ResyncReply`]; otherwise with its current full state. No retry is
-    /// scheduled: unlike a gap, nothing is known to be missing, and the caller paces its probes.
-    /// `None` when the wallet is not held or a recovery request is already out for it.
-    pub fn probe(&mut self, wallet: Address) -> Option<pulse::ResyncRequest> {
-        self.probe_at(wallet, Instant::now())
-    }
-
-    /// [`Self::probe`], sent at `now` on the clock `handle_at` is given.
-    fn probe_at(&mut self, wallet: Address, now: Instant) -> Option<pulse::ResyncRequest> {
+    /// scheduled: unlike a gap, nothing is known to be missing.
+    ///
+    /// `seq` is the sequence of the newest state the caller holds. `None` when:
+    /// - the wallet is not held, or a recovery request is already out for it;
+    /// - a newer state came in after `seq`, which ends the silence;
+    /// - the silence at this sequence was probed already, or the subject's last probe went less
+    ///   than [`PROBE_MIN_GAP`] ago;
+    /// - nothing has come from anyone since the subject's newest state, for less than
+    ///   [`LINK_SILENCE_HOLD`].
+    ///
+    /// `now` reads the clock `handle_at` is given. Nothing is recorded until the caller sent the
+    /// request ([`Self::probe_sent`]).
+    pub fn probe_at(
+        &self,
+        wallet: Address,
+        seq: u32,
+        now: Instant,
+    ) -> Option<pulse::ResyncRequest> {
         let subject_id = *self.wallets.get(&wallet)?;
-        if self.pending_resync.contains_key(&subject_id) {
+        let subject = self.subjects.get(&subject_id)?;
+        let asked = subject.last_probe.is_some_and(|(at, asked_seq)| {
+            asked_seq == subject.last_seq || now.saturating_duration_since(at) < PROBE_MIN_GAP
+        });
+        let link_silent = self.received_at <= subject.heard_at
+            && now.saturating_duration_since(subject.heard_at) < LINK_SILENCE_HOLD;
+        if subject.last_seq != seq
+            || asked
+            || link_silent
+            || self.pending_resync.contains_key(&subject_id)
+        {
             return None;
         }
-        let subject = self.subjects.get_mut(&subject_id)?;
-        subject.probed_at = Some(now);
         Some(pulse::ResyncRequest {
             subject_id,
             known_seq: subject.last_seq,
         })
+    }
+
+    /// A [`Self::probe_at`] request went out at `now`: its reply is awaited, and the silence it asked
+    /// about is not asked about again.
+    pub fn probe_sent(&mut self, subject_id: u32, now: Instant) {
+        if let Some(subject) = self.subjects.get_mut(&subject_id) {
+            subject.probed_at = Some(now);
+            subject.last_probe = Some((now, subject.last_seq));
+        }
     }
 
     /// The receipt of a state of `kind` at `seq`, read by the transport at `received_at`.

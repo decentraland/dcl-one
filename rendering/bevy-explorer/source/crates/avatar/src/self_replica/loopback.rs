@@ -89,11 +89,23 @@ pub struct Loopback {
     livekit_up: Link<rfc4::SceneDrivenAnimation>,
     livekit_down: Link<rfc4::SceneDrivenAnimation>,
     server: Server,
+    /// The subject's wallet.
+    wallet: Address,
     decoder: PulseDecoder,
     clock: Instant,
     /// The server time of each state the server took (seconds) and when the sender sent it
     /// (milliseconds), oldest first.
     published: VecDeque<(f64, f64)>,
+    /// Whether the delta that stops the subject is lost on the observer's hop, whatever the
+    /// link's own losses ([`Self::lose_stops`]).
+    #[cfg(test)]
+    lose_stops: bool,
+    /// The deltas lost so.
+    #[cfg(test)]
+    stops_lost: u64,
+    /// The probes sent up the observer's hop ([`Self::probe`]).
+    #[cfg(test)]
+    probes_sent: u64,
 }
 
 impl Loopback {
@@ -108,10 +120,55 @@ impl Loopback {
             livekit_up: Link::new(net.livekit, draws + 5),
             livekit_down: Link::new(observer_hop(net, net.livekit), (draws + 5) ^ 0x5555),
             server: Server::new(wallet),
+            wallet,
             decoder: PulseDecoder::new(PulseParcelGrid::default()),
             clock,
             published: VecDeque::new(),
+            #[cfg(test)]
+            lose_stops: false,
+            #[cfg(test)]
+            stops_lost: 0,
+            #[cfg(test)]
+            probes_sent: 0,
         }
+    }
+
+    /// From now on, lose every delta that stops the subject on its way down to the observer, as
+    /// an unreliable send the path lost: the server sends nothing after it while the subject
+    /// stands.
+    #[cfg(test)]
+    pub fn lose_stops(&mut self) {
+        self.lose_stops = true;
+    }
+
+    /// The deltas that stopped the subject and were lost ([`Self::lose_stops`]).
+    #[cfg(test)]
+    pub fn stops_lost(&self) -> u64 {
+        self.stops_lost
+    }
+
+    /// The probes sent so far ([`Self::probe`]).
+    #[cfg(test)]
+    pub fn probes_sent(&self) -> u64 {
+        self.probes_sent
+    }
+
+    /// The observer's playback finds the subject silent in motion at `now_ms`, its newest state
+    /// at `seq`: one resync request up its hop when the decoder lets the probe go
+    /// ([`PulseDecoder::probe_at`]). Whether one went.
+    pub fn probe(&mut self, now_ms: f64, seq: u32) -> bool {
+        let now = self.instant(now_ms);
+        let Some(request) = self.decoder.probe_at(self.wallet, seq, now) else {
+            return false;
+        };
+        self.decoder.probe_sent(request.subject_id, now);
+        #[cfg(test)]
+        {
+            self.probes_sent += 1;
+        }
+        self.resyncs
+            .send(now_ms, Delivery::ReliableOrdered, request);
+        true
     }
 
     /// Change the network from the next transmission on; sends on their way keep their arrival.
@@ -171,7 +228,14 @@ impl Loopback {
         for (_, request) in self.resyncs.deliver(now_ms) {
             self.server.resync(request);
         }
+        #[cfg(test)]
+        let stop = self.lose_stops && self.server.stops();
         if let Some((message, reliable)) = self.server.tick() {
+            #[cfg(test)]
+            if stop && !reliable {
+                self.stops_lost += 1;
+                return;
+            }
             let delivery = if reliable {
                 Delivery::ReliableOrdered
             } else {

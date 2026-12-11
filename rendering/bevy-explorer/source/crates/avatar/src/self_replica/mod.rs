@@ -152,7 +152,7 @@ fn add_replica_systems(app: &mut App) {
         .init_resource::<Impairment>()
         .add_event::<PlayerTeleported>()
         .add_systems(PreUpdate, deliver_to_ghost)
-        .add_systems(PostUpdate, send_to_loopback)
+        .add_systems(PostUpdate, (probe_from_ghost, send_to_loopback))
         .add_systems(Last, record_frame);
 }
 
@@ -815,6 +815,26 @@ fn deliver_to_ghost(
     }
 }
 
+/// Ask the server model for the subject's state when the ghost is silent in motion, as the
+/// playback asks Pulse for a remote player's (`foreign_dynamics::silence_probe`).
+fn probe_from_ghost(
+    mut replica: ResMut<SelfReplica>,
+    timelines: Query<&RemoteTimeline>,
+    real: Res<Time<Real>>,
+) {
+    let Some(run) = replica.run.as_mut() else {
+        return;
+    };
+    let silent = timelines
+        .get(run.ghost)
+        .ok()
+        .and_then(|timeline| timeline.silent_after_motion(real.elapsed_secs_f64()));
+    if let Some(seq) = silent {
+        let now_ms = run.now_ms(&real);
+        run.loopback.probe(now_ms, seq);
+    }
+}
+
 /// Put what this client sent this frame into the loopback, as the Pulse and LiveKit transports
 /// take it: the teleport its player made, marked in the recording, then the frames
 /// `broadcast_position` sent.
@@ -1205,6 +1225,42 @@ mod tests {
             "the ghost is {behind} s behind the player, playing {probe:?}"
         );
         assert!(probe.rate.is_some() && !probe.hard_reset, "{probe:?}");
+    }
+
+    /// the delta that stops the player is lost on its way to the ghost: the ghost asks once for the
+    /// subject's state after the silence and stands where the player stopped
+    #[test]
+    fn the_ghost_asks_for_a_lost_stop_and_stands_where_the_player_stopped() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N0, 1.0);
+        app.world_mut()
+            .resource_mut::<SelfReplica>()
+            .run
+            .as_mut()
+            .unwrap()
+            .loopback
+            .lose_stops();
+        walk(&mut app, player, 2.0);
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(player)
+            .unwrap()
+            .velocity = Vec3::ZERO;
+        for _ in 0..(2.5 / FRAME.as_secs_f64()) as usize {
+            app.update();
+        }
+
+        let replica = app.world().resource::<SelfReplica>();
+        let loopback = &replica.run.as_ref().unwrap().loopback;
+        assert_eq!(loopback.stops_lost(), 1);
+        assert_eq!(loopback.probes_sent(), 1);
+        let ghost = ghost(&mut app);
+        let world = app.world();
+        let player_x = world.get::<Transform>(player).unwrap().translation.x;
+        let ghost_x = world.get::<Transform>(ghost).unwrap().translation.x - 1.0;
+        assert!(
+            (player_x - ghost_x).abs() < 0.05,
+            "the ghost stands at {ghost_x}, the player at {player_x}"
+        );
     }
 
     /// the ghost is a remote avatar to the playback and nobody to comms and scenes: no entity

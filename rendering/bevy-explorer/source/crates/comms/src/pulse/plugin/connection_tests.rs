@@ -2336,3 +2336,153 @@ fn a_granted_l_shaped_world_scene_is_announced_exactly() {
 fn granted_at_dial(harness: &Harness) -> pulse::SceneListenerGrant {
     harness.session().grant_carried.clone().unwrap().1
 }
+
+/// Raise `probes` at the sequence each wallet joined at and run [`send_silence_probes`] once.
+fn raise_probes(harness: &mut Harness, probes: &[&str]) {
+    harness.world.init_resource::<Events<SilenceProbe>>();
+    harness.world.init_resource::<SilenceProbeBudget>();
+    for wallet in probes {
+        harness.world.send_event(SilenceProbe {
+            address: address(wallet),
+            seq: 0,
+        });
+    }
+    harness.world.run_system_once(send_silence_probes).unwrap();
+}
+
+/// `wallet` joined as `subject_id`, read at `at`.
+fn join_at(harness: &mut Harness, subject_id: u32, wallet: &str, at: Instant) {
+    harness.session_mut().decoder.handle_at(
+        pulse::ServerMessage {
+            message: Some(joined(subject_id, wallet)),
+        },
+        at,
+    );
+}
+
+/// The `n`th of the wallets [`many_joined`] joins.
+fn nth_wallet(n: usize) -> String {
+    format!("0x{:040x}", n + 1)
+}
+
+/// The probe of each wallet at the sequence it joined at.
+fn probes_of(wallets: &[String]) -> Vec<SilenceProbe> {
+    wallets
+        .iter()
+        .map(|wallet| SilenceProbe {
+            address: address(wallet),
+            seq: 0,
+        })
+        .collect()
+}
+
+/// The subjects the resync requests among `sent` ask for.
+fn resynced(sent: &[Sent]) -> Vec<u32> {
+    sent.iter()
+        .map(|(kind, message)| match message {
+            pulse::client_message::Message::Resync(request) if *kind == FrameKind::Control => {
+                request.subject_id
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A silence probe goes out as one `Resync` from the sequence held, for a held wallet only, and
+/// only on an established connection.
+#[test]
+fn a_silence_probe_sends_one_resync_from_the_sequence_held() {
+    let mut harness = Harness::player(Connection::Established);
+    join_at(
+        &mut harness,
+        42,
+        W1,
+        Instant::now() - Duration::from_secs(2),
+    );
+    raise_probes(&mut harness, &[W1, W2]);
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::Resync(request))] = sent.as_slice()
+    else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(
+        *request,
+        pulse::ResyncRequest {
+            subject_id: 42,
+            known_seq: 0,
+        }
+    );
+    // nothing is scheduled to ask again
+    assert!(harness.session().decoder.pending_resync.is_empty());
+
+    let mut harness = Harness::player(Connection::Down { respawn_at: 100.0 });
+    join_at(
+        &mut harness,
+        42,
+        W1,
+        Instant::now() - Duration::from_secs(2),
+    );
+    raise_probes(&mut harness, &[W1]);
+    assert!(harness.sent().is_empty());
+}
+
+/// A probe the link refuses leaves no trace: the decoder and the budget count it only once sent,
+/// so the same silence goes on the next try.
+#[test]
+fn a_probe_the_link_refuses_goes_on_the_next_try() {
+    let mut harness = Harness::player(Connection::Established);
+    let (link, driver) = transport::pulse_channels(1);
+    harness.session_mut().link = Some(link);
+    harness.driver = driver;
+    let start = Instant::now();
+    join_at(&mut harness, 42, W1, start);
+    assert!(harness
+        .session_mut()
+        .link
+        .as_mut()
+        .unwrap()
+        .send(PulseFrame {
+            bytes: Vec::new(),
+            reliability: PulseReliability::Reliable,
+            kind: FrameKind::Control,
+        }));
+    let now = start + Duration::from_secs(2);
+    let mut budget = SilenceProbeBudget::default();
+    let probes = probes_of(&[W1.to_owned()]);
+    send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+    assert!(budget.0.is_empty());
+    harness.driver.outbound.try_recv().unwrap();
+
+    send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+    assert_eq!(resynced(&harness.sent()), [42]);
+    assert_eq!(budget.0.len(), 1);
+}
+
+/// Fifteen avatars go silent at once: ten probes go at once, the other five a second later, and
+/// none twice.
+#[test]
+fn silence_probes_go_ten_a_second() {
+    let mut harness = Harness::player(Connection::Established);
+    let start = Instant::now();
+    let wallets: Vec<String> = (0..15).map(nth_wallet).collect();
+    for (n, wallet) in wallets.iter().enumerate() {
+        join_at(&mut harness, 100 + n as u32, wallet, start);
+    }
+    let probes = probes_of(&wallets);
+    let mut budget = SilenceProbeBudget::default();
+    let mut send_at = |harness: &mut Harness, secs: f64| {
+        let now = start + Duration::from_secs_f64(secs);
+        send_probes(&mut harness.session_mut(), &probes, &mut budget, now, 0.0);
+        resynced(&harness.sent())
+    };
+    let first = send_at(&mut harness, 2.0);
+    assert_eq!(first.len(), SILENCE_PROBES_PER_SECOND, "{first:?}");
+    assert!(send_at(&mut harness, 2.9).is_empty());
+    let second = send_at(&mut harness, 3.0);
+    assert_eq!(second.len(), 5, "{second:?}");
+    let mut all: Vec<u32> = first.into_iter().chain(second).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 15);
+    assert!(send_at(&mut harness, 10.0).is_empty());
+}

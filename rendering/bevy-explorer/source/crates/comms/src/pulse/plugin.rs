@@ -22,8 +22,9 @@
 //! from `Down` when the [`ReconnectPolicy`] says, or parks in `Dead` for a terminal reason. Initial
 //! connect is just the first such build.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use alloy_core::primitives::Address;
 use bevy::platform::time::Instant;
@@ -603,12 +604,58 @@ impl PulseSession {
 #[derive(Component)]
 struct PulseOutbox(mpsc::Receiver<NetworkMessage>);
 
+/// A remote player's playback asks Pulse for the player's state: its newest state moves and
+/// nothing has come since. Pulse drops inputs that change nothing, so a still player sends nothing,
+/// and a lost delta that stopped the player looks the same. The playback raises one every frame
+/// while the silence lasts; [`send_silence_probes`] sends one `Resync` for a silence when the
+/// decoder lets it ([`PulseDecoder::probe_at`]), within [`SilenceProbeBudget`].
+#[derive(Event, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SilenceProbe {
+    pub address: Address,
+    /// The sequence of the newest state the playback holds: a newer one ends the silence.
+    pub seq: u32,
+}
+
+/// Where [`SilenceProbe`]s are sent: a system that raises them runs before it, so they go in the
+/// frame they are raised.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SendSilenceProbes;
+
+/// Silence probes the client sends at most within any second: the server does not limit resync
+/// requests, so the client does. A probe over the limit is dropped, and the playback raises it
+/// again the next frame while its silence lasts.
+pub const SILENCE_PROBES_PER_SECOND: usize = 10;
+
+/// When the client's silence probes of the last second went.
+#[derive(Resource, Default)]
+pub struct SilenceProbeBudget(VecDeque<Instant>);
+
+impl SilenceProbeBudget {
+    /// Whether a probe can go at `now`.
+    fn free(&mut self, now: Instant) -> bool {
+        while self
+            .0
+            .front()
+            .is_some_and(|sent| now.saturating_duration_since(*sent) >= Duration::from_secs(1))
+        {
+            self.0.pop_front();
+        }
+        self.0.len() < SILENCE_PROBES_PER_SECOND
+    }
+
+    fn take(&mut self, now: Instant) {
+        self.0.push_back(now);
+    }
+}
+
 pub struct PulsePlugin;
 
 impl Plugin for PulsePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(debug::PulseDebugPlugin);
         app.add_event::<PlayerTeleported>();
+        app.add_event::<SilenceProbe>();
+        app.init_resource::<SilenceProbeBudget>();
         app.init_resource::<PulseListenerGrants>();
         app.add_systems(Startup, configure_pulse);
         app.add_systems(
@@ -628,6 +675,14 @@ impl Plugin for PulsePlugin {
                 // After the realm-change sweep, so the routing entity `follow_realm` spawns for
                 // the new realm is never the one that sweep despawns.
                 .after(crate::process_realm_change),
+        );
+        // After the pump, so a probe sees what came in this frame. The playback that raises the
+        // probes runs before it.
+        app.add_systems(
+            Update,
+            send_silence_probes
+                .in_set(SendSilenceProbes)
+                .after(pump_pulse),
         );
         // Only a server listens, so only a server pays for keeping the listener's routing in step
         // with its scenes — a client has no server contexts to route to and would sweep every
@@ -1133,6 +1188,61 @@ fn retry_resyncs(session: &mut PulseSession, now: Instant, stats_now: f64) {
                     stats_now,
                 );
             }
+        }
+    }
+}
+
+/// Send the frame's [`SilenceProbe`]s ([`send_probes`]). Only an established connection sends:
+/// a probe made without one is dropped, as the next connection announces every player with its
+/// state anyway.
+fn send_silence_probes(
+    session: Option<ResMut<PulseSession>>,
+    mut probes: EventReader<SilenceProbe>,
+    mut budget: ResMut<SilenceProbeBudget>,
+    time: Res<Time>,
+) {
+    let session = session
+        .map(ResMut::into_inner)
+        .filter(|session| matches!(session.state, Connection::Established));
+    if let Some(session) = session {
+        send_probes(
+            session,
+            probes.read(),
+            &mut budget,
+            Instant::now(),
+            time.elapsed_secs_f64(),
+        );
+    }
+    probes.clear();
+}
+
+/// Send each probe the decoder lets go as one `Resync` from the sequence held, while
+/// [`SilenceProbeBudget`] has room at `now`. The decoder and the budget count a probe only once
+/// the link took it: one the link refused is raised again the next frame.
+fn send_probes<'a>(
+    session: &mut PulseSession,
+    probes: impl IntoIterator<Item = &'a SilenceProbe>,
+    budget: &mut SilenceProbeBudget,
+    now: Instant,
+    stats_now: f64,
+) {
+    for probe in probes {
+        if !budget.free(now) {
+            return;
+        }
+        let Some(request) = session.decoder.probe_at(probe.address, probe.seq, now) else {
+            continue;
+        };
+        let subject_id = request.subject_id;
+        if send_resync(
+            session.link.as_mut(),
+            &mut session.resyncs,
+            &mut session.decoder,
+            request,
+            stats_now,
+        ) {
+            session.decoder.probe_sent(subject_id, now);
+            budget.take(now);
         }
     }
 }

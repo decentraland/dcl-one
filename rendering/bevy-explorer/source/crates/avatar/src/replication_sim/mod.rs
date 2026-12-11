@@ -28,6 +28,7 @@ mod current;
 mod metrics;
 mod rig;
 mod sender;
+mod silence;
 mod source;
 
 use std::collections::BTreeMap;
@@ -132,6 +133,11 @@ pub trait Receiver {
     fn receive(&mut self, at: f64, arrival: Arrival);
     /// Render the frame at `now`. `None` while the avatar is not placed yet.
     fn frame(&mut self, now: f64) -> Option<RemotePose>;
+    /// The silence probes the receiver raised in the frame just rendered
+    /// ([`comms::pulse::plugin::SilenceProbe`]).
+    fn probes(&mut self) -> Vec<comms::pulse::plugin::SilenceProbe> {
+        Vec::new()
+    }
 }
 
 /// The clip player stand-in: each clip's share of the pose. Playing a clip hands the pose to it
