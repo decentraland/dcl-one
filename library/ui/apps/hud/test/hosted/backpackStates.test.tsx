@@ -85,7 +85,9 @@ describe('backpack tabs', () => {
   it('switching tab clears the selected item', () => {
     const s = fakeSession()
     const backpack = { ...s.backpack, open: true, list: [{ urn: 'urn:t', name: 'Blue Shirt', rarity: 'base', category: 'upper_body', equipped: false }], total: 1 }
-    render(<BackpackPage backpack={backpack} emotes={s.emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
+    // an emote to list: beside an empty emote grid there is no detail panel
+    const emotes = { ...s.emotes, list: [{ urn: 'urn:e', name: 'Wave', rarity: 'base' }] }
+    render(<BackpackPage backpack={backpack} emotes={emotes} profile={fakeProfileState()} onNavigate={vi.fn()} setEngineViewport={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Blue Shirt' }))
     expect(screen.queryByText('No item selected')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))

@@ -1093,17 +1093,6 @@
   object-fit: contain;
 }
 
-.empty {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 40px;
-  text-align: center;
-  font-size: 14px;
-  color: var(--ink-45);
-}
 
 /* ---- Filter & Sort menu: 55px below the button top, 50px left of it ---- */
 .filterMenu {
@@ -1119,18 +1108,12 @@
   left: 0;
   top: 265px;
   width: 1008px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  --es-pad: 0;
 }
-.emptyText {
-  width: 644px;
-  margin: 30px 0 0;
-  color: var(--text);
-  font-size: var(--type-18);
-  font-weight: var(--fw-semibold);
-  line-height: 21px;
-  text-align: center;
+/* 30px between the art and the text, as the design spaces them */
+.emptyArt {
+  display: block;
+  margin-bottom: 14px;
 }
 /* The modal's card has no detail column: it ends 628px past the grid's left edge. */
 .inModal .emptyState {

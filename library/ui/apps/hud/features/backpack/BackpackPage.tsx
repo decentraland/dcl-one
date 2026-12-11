@@ -206,17 +206,22 @@ function CategoryTile({
   )
 }
 
-function EmptyResults({ search }: { search: boolean }): React.JSX.Element {
+// The grid's empty state: the search art when a search or a filter finds nothing, the category's otherwise, and the
+// Marketplace to find one.
+function EmptyResults({ kind, search }: { kind: 'wearable' | 'emote'; search: boolean }): React.JSX.Element {
   return (
-    <div className={styles.emptyState}>
-      <img src={search ? emptySearchArt : emptyCategoryArt} alt="" width={100} height={100} />
-      <p className={styles.emptyText}>
-        {search ? 'You do not have any wearable that meets this category or search criteria.' : 'There are no items in this category.'}
-        <br />
-        If you want you can find the ideal one for you in the{' '}
-        <a className={styles.emptyLink} href={MARKETPLACE_URL} target="_blank" rel="noopener noreferrer">Marketplace</a>.
-      </p>
-    </div>
+    <EmptyState
+      className={styles.emptyState}
+      icon={<img className={styles.emptyArt} src={search ? emptySearchArt : emptyCategoryArt} alt="" width={100} height={100} />}
+      title={(
+        <>
+          {search ? `You do not have any ${kind} that meets this category or search criteria.` : 'There are no items in this category.'}
+          <br />
+          If you want you can find the ideal one for you in the{' '}
+          <a className={styles.emptyLink} href={MARKETPLACE_URL} target="_blank" rel="noopener noreferrer">Marketplace</a>.
+        </>
+      )}
+    />
   )
 }
 
@@ -761,7 +766,7 @@ export function BackpackPage({
                   })}
                 </div>
                 <div className={styles.gridArea} role="region" aria-label="Catalog" aria-busy={catalogBusy}>
-                  {(backpack.loading || pageItems.length > 0) && <div className={styles.breadcrumb}>
+                  {!backpack.failed && <div className={styles.breadcrumb}>
                     <Chip label="All" icon={<MaskIcon src={allIcon} size={32} />} selected={cat === 'all' && query === ''} onClick={() => { pick('all'); setQuery('') }} />
                     {cat !== 'all' && (
                       <>
@@ -798,7 +803,7 @@ export function BackpackPage({
                       actions={[{ label: 'Retry', onClick: backpack.retry }]}
                     />
                   ) : pageItems.length === 0 ? (
-                    <EmptyResults search={searchDebounced !== ''} />
+                    <EmptyResults kind="wearable" search={searchDebounced !== ''} />
                   ) : (
                     <div className={styles.grid}>
                       {pageItems.map((w) => (
@@ -873,7 +878,7 @@ export function BackpackPage({
                     />
                   </div>
                   {emoteItems.length === 0 ? (
-                    <div className={styles.empty}>{emotes.list.length === 0 ? 'No emotes.' : 'No matches.'}</div>
+                    <EmptyResults kind="emote" search={emotes.list.length > 0} />
                   ) : (
                     <div className={styles.grid}>
                       {emoteItems.slice(safeEmotePage * PAGE_SIZE, (safeEmotePage + 1) * PAGE_SIZE).map((e) => (
@@ -903,8 +908,8 @@ export function BackpackPage({
               </div>
             )}
 
-          {/* Right: the selected wearable/emote. Not in the lobby's modal, which has no room for it, nor in Saved Outfits, nor beside an empty wearables grid. */}
-          {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && pageItems.length === 0) && <DetailPanel item={selected} />}
+          {/* Right: the selected wearable/emote. Not in the lobby's modal, which has no room for it, nor in Saved Outfits, nor beside an empty grid. */}
+          {!modal && !inOutfits && !(tab === 'wearables' && !backpack.loading && pageItems.length === 0) && !(tab === 'emotes' && emoteItems.length === 0) && <DetailPanel item={selected} />}
           </section>
           </div>
         </div>
