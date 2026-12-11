@@ -3,7 +3,19 @@
 // (light Select / ruby Switch / arrow Slider). Data + actions via the bridge relay
 // of BevyApi.getSettings / setSetting.
 
-import { Button, GeneralAudio, GeneralChat, GeneralControls, GeneralGraphics, GeneralLobby, Slider, Switch, Tooltip } from '@dcl/one-ui'
+import {
+  Button,
+  GeneralAudio,
+  GeneralChat,
+  GeneralControls,
+  GeneralFilters,
+  GeneralGraphics,
+  GeneralLobby,
+  GeneralOptimize,
+  Slider,
+  Switch,
+  Tooltip
+} from '@dcl/one-ui'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { Select, Tabs, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
@@ -49,25 +61,19 @@ function tabRank(category: string): number {
   return i < 0 ? TAB_ORDER.length : i
 }
 
-// The shared icons for the reference client's tabs, plus Lobby, at 24px; any other category (the
-// engine's General, Performance, Gameplay) keeps the HUD's own glyph.
+// Each tab's shared icon at 24px. A category without one (the engine's General, Gameplay) shows the
+// shared sliders icon.
 const TAB_ICON: Record<string, typeof GeneralChat> = {
   graphics: GeneralGraphics,
   audio: GeneralAudio,
   controls: GeneralControls,
   chat: GeneralChat,
+  performance: GeneralOptimize,
   lobby: GeneralLobby
 }
 function TabGlyph({ category }: { category: string }): React.JSX.Element {
-  const Icon = TAB_ICON[category.toLowerCase()]
-  if (Icon != null) return <Icon size={24} aria-hidden="true" />
-  return (
-    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 6h9M15.5 6H17M3 14h1.5M8 14h9" />
-      <circle cx="13.7" cy="6" r="1.8" />
-      <circle cx="6.3" cy="14" r="1.8" />
-    </svg>
-  )
+  const Icon = TAB_ICON[category.toLowerCase()] ?? GeneralFilters
+  return <Icon size={24} aria-hidden="true" />
 }
 
 // The reference client groups a tab's rows under headings. The engine sends a category and no
