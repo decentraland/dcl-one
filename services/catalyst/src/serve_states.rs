@@ -565,6 +565,10 @@ pub(super) async fn comms_states(
         .statistics
         .population()
         .set_genesis_realm(&worlds::node_realm_name(config));
+    // The public World routes and the Worlds status read the same view.
+    gatekeeper
+        .presence
+        .attach_population(archipelago.statistics.population());
     // Social reads the union of Pulse islands and World presence from events and recovery.
     gatekeeper
         .presence
