@@ -73,10 +73,11 @@ type HudPagination = {
 /**
  * Figma's `pagination-carrousel`: `dots` draws PaginationDots under the cards and a NavArrow over each edge of
  * the cards from 768px up, each hidden at its end; `controls` draws the NavArrows beside the dots in one pill
- * under the cards, each disabled at its end.
+ * under the cards, each disabled at its end. `reveal` draws the dots alone (type dots) and turns them into the
+ * controls (type controls) while the row is hovered or holds focus, and on a screen with no hover.
  */
 type FigmaPagination = {
-  pagination: 'dots' | 'controls'
+  pagination: 'dots' | 'controls' | 'reveal'
   variant?: never
   dots?: never
   previousIcon?: never
@@ -198,6 +199,7 @@ export function CarrouselControls({
       <NavArrow
         ref={previousRef}
         direction="left"
+        className={styles.pillArrow}
         aria-label={previousLabel}
         disabled={previousDisabled}
         onClick={onPrevious}
@@ -212,7 +214,7 @@ export function CarrouselControls({
           pageLabel={pageLabel}
         />
       </div>
-      <NavArrow ref={nextRef} direction="right" aria-label={nextLabel} disabled={nextDisabled} onClick={onNext} />
+      <NavArrow ref={nextRef} direction="right" className={styles.pillArrow} aria-label={nextLabel} disabled={nextDisabled} onClick={onNext} />
     </div>
   )
 }
@@ -376,7 +378,10 @@ export function PagedRail({
       )
     }
     return (
-      <div className={[styles.rail, styles.carrousel, className].filter(Boolean).join(' ')} onFocus={keyboardFocus}>
+      <div
+        className={[styles.rail, styles.carrousel, pagination === 'reveal' && styles.reveal, className].filter(Boolean).join(' ')}
+        onFocus={keyboardFocus}
+      >
         {/* The cards stay in one place in both modes, so a switch keeps the viewport, its scroll and its listeners. */}
         <div className={styles.stage}>
           {rowOfCards}

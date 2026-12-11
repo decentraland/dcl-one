@@ -150,6 +150,9 @@ type ManaFollower = { orderId: string; tab: string; by: ManaFollowerKind | null;
 /** The surfaces that follow an order: the Buy MANA dialog, and the page's notice once the dialog closed. */
 type ManaFollowerKind = "dialog" | "notice";
 
+/** How often the notice reads an order on its way: a third of the dialog's pace, since nobody is watching a spinner. */
+export const PENDING_POLL_MS = 15_000;
+
 /** This page, as the lease names it. */
 const THIS_TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
@@ -160,7 +163,7 @@ const THIS_TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(
  * leaves room for a clock set back a little. Leases are set before a read or after it, never stretched across one, so a
  * read's own length adds nothing.
  */
-export const MANA_FOLLOWER_MAX_HOLD_MS = (TRANSAK_MAX_BACKOFF_POLLS + 2) * 15_000;
+export const MANA_FOLLOWER_MAX_HOLD_MS = (TRANSAK_MAX_BACKOFF_POLLS + 2) * PENDING_POLL_MS;
 
 /**
  * Whether a lease still binds: it hasn't lapsed, and it doesn't reach further than any follower's can. One that does
