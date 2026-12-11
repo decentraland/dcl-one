@@ -92,6 +92,7 @@ fn registry() -> anyhow::Result<dcl_metrics::Registry> {
         crate::jobs::FAMILIES,
         crate::chain_index::portal::FAMILIES,
         crate::chain_index::graph::FAMILIES,
+        crate::shop::market::CHAIN_WALK_METRICS,
         crate::shop::market::SALES_REPAIR_METRICS,
         crate::shop::market::TRADE_LISTING_METRICS,
         crate::shop::market::land_listing::FAMILIES,

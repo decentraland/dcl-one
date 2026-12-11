@@ -294,7 +294,7 @@ describe('community chat domain', () => {
     act(() => h.session().communities.fetch('c1'))
     expect(h.driver.last('getCommunity')).toEqual({ kind: 'getCommunity', id: 'c1' })
     act(() => h.driver.emit({ kind: 'communityActionFailed', id: 'c1', action: 'fetch', message: 'HTTP 502' }))
-    expect(h.session().communities.error).toEqual({ id: 'c1', message: 'There was an error loading the community. Please try again.' })
+    expect(h.session().communities.error).toEqual({ id: 'c1', action: 'fetch', message: 'There was an error loading the community. Please try again.' })
     expect(h.session().communities.cards).toEqual({})
     // asking again clears the failure, so a success after it is not shown with the old message
     act(() => h.session().communities.fetch('c1'))
