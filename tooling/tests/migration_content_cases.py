@@ -21,15 +21,17 @@ MODEL = harness.blobs.hash_bytes_v1(MODEL_BYTES)
 
 
 class ContentMigrationCases:
-    def content_load(self, db, source, step_name, rows):
+    def content_load(self, db, source, step_name, rows, keep=False):
         """Stages `rows` (SQL value tuples, in manifest column order) and runs the step's load as a
-        step's first batch does."""
+        step's first batch does; `keep` as a run with --keep-node-rows."""
         step = next(s for s in harness.migrate.load_source(harness.migrate.SOURCES / source).steps
                     if s.name == step_name)
         defs = ', '.join(f'"{n}" {t}' for n, t in step.columns)
         values = ', '.join(f'({row})' for row in rows)
         variables = {'camera-reel-service': "\\set camera_api_url 'https://camera.example.test'\n",
-                     'builder-server': "\\set forum_url 'https://forum.example.test'\n"}.get(source, '')
+                     'builder-server': "\\set forum_url 'https://forum.example.test'\n"
+                                       f"SELECT set_config('dcl_migration.keep_node_rows', '{'on' if keep else 'off'}', false) \\g /dev/null\n",
+                     }.get(source, '')
         checks = ''.join(line + '\n' for line in harness.migrate.builder_checks(step, True))
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -1575,6 +1577,241 @@ class ContentMigrationCases:
                                  f"BEGIN;\nCREATE TEMP TABLE stage ({defs}) ON COMMIT DROP;\nINSERT INTO stage VALUES ({row});\n"
                                  f"{later_batch}{step.load.read_text()}\nCOMMIT;\n")
                 self.assertEqual(self.sql(db, kept).strip(), expected)
+
+    def adopted_rows(self, db):
+        return self.sql(db, "SELECT step || ' ' || id FROM dcl_migration.builder_imported WHERE adopted "
+                            "ORDER BY step, id;\n").split('\n')[:-1]
+
+    def keep_untouched(self, db):
+        """A run with --keep-node-rows of a step whose upstream row the node already holds as imported."""
+        return self.content_load(db, 'builder-server', 'collection', [self.builder_rows('Curated', '2026-02-01Z')[0]],
+                                 keep=True)
+
+    def test_when_keeping_node_rows_the_first_batch_should_record_the_nodes_rows_as_its_own_and_forget_deleted_ones(self):
+        db = self.imported_world('content_builder_keep_adopt')
+        mine = '9e000000-0000-4000-8000-0000000000aa'
+        self.sql(db, f"""INSERT INTO builder.collections (id, name, eth_address, salt) VALUES ('{mine}', 'Node', '{self.STRANGER}', '');
+                         UPDATE builder.virtual_third_parties SET managers = ARRAY['{self.STRANGER}'];
+                         DELETE FROM builder.collection_events;\n""")
+        said = self.keep_untouched(db)
+        self.assertIn("kept the node's own rows of builder.collections: 1 created there and 0 changed there recorded as "
+                      "its own, 0 deleted there forgotten", said)
+        self.assertIn("kept the node's own rows of builder.virtual_third_parties: 0 created there and 1 changed there", said)
+        self.assertIn("kept the node's own rows of builder.collection_events: 0 created there and 0 changed there "
+                      "recorded as its own, 1 deleted there forgotten", said)
+        self.assertEqual(self.adopted_rows(db), [f'collection {mine}', f'virtual_third_party {self.PROVIDER}'])
+        self.assertEqual(self.sql(db, "SELECT count(*) FROM dcl_migration.builder_imported WHERE step = 'collection_event';\n").strip(), '0')
+        self.assertNotIn("kept the node's own rows", self.keep_untouched(db))
+        before = self.builder_digest(db)
+        with self.assertRaisesRegex(harness.migrate.MigrationError,
+                                    '2 builder rows of its own that a run with --keep-node-rows kept'):
+            self.content_load(db, 'builder-server', 'collection', [self.builder_rows('Curated', '2026-02-01Z')[0]])
+        self.assertEqual(self.builder_digest(db), before)
+
+    def test_when_the_node_took_builder_writes_the_refusal_should_name_the_keep_node_rows_switch(self):
+        db = self.imported_world('content_builder_keep_hint')
+        self.sql(db, f"UPDATE builder.items SET name = 'Node' WHERE id = '{self.TP_ITEM}';\n")
+        with self.assertRaisesRegex(harness.migrate.MigrationError, 'import no longer applies to it; to import into it '
+                                                                    'anyway.*run with --keep-node-rows'):
+            self.content_load(db, 'builder-server', 'collection', [self.builder_rows('Curated', '2026-02-01Z')[0]])
+
+    def test_when_keeping_node_rows_a_row_upstream_also_holds_should_take_upstreams_values_and_become_the_imports(self):
+        db = self.imported_world('content_builder_keep_same_id')
+        self.sql(db, f"""UPDATE builder.collections SET name = 'Node' WHERE id = '{COLLECTION}';
+                         DELETE FROM builder.items WHERE id = '{self.TP_ITEM}';\n""")
+        self.keep_untouched(db)
+        self.content_load(db, 'builder-server', 'item', [self.linked_rows(self.TP_ITEM, 'hats')[1]], keep=True)
+        self.assertEqual(self.sql(db, f"""SELECT (SELECT name FROM builder.collections WHERE id = '{COLLECTION}'),
+                                                 (SELECT name FROM builder.items WHERE id = '{self.TP_ITEM}');\n""").strip(),
+                         'Curated\tLinked hat')
+        self.assertEqual(self.adopted_rows(db), [])
+
+    def node_collection(self, db, collection, urn_part=None, contract='NULL', linked='NULL, NULL', item=None):
+        """A collection (third-party when `urn_part`) and optionally an item with a cheque, made on the node."""
+        tp = f"'{self.PROVIDER}:{urn_part}', '{self.PROVIDER}'" if urn_part else 'NULL, NULL'
+        script = (f"INSERT INTO builder.collections (id, name, eth_address, salt, urn_suffix, third_party_id, contract_address, "
+                  f"linked_contract_address, linked_contract_network) VALUES ('{collection}', 'Node', '{self.STRANGER}', '', "
+                  f"{tp}, {contract}, {linked});\n")
+        if item:
+            script += (f"INSERT INTO builder.items (id, collection_id, eth_address, name, type, urn_suffix) VALUES "
+                       f"('{item}', '{collection}', '{self.STRANGER}', 'Node hat', 'wearable', '{self.PROVIDER}:{urn_part}:nodehat');\n"
+                       f"INSERT INTO builder.item_curations (id, item_id, status, content_hash) "
+                       f"VALUES (gen_random_uuid(), '{item}', 'pending', '{self.HASH}');\n"
+                       f"INSERT INTO builder.slot_usage_cheques (id, collection_id, third_party_id, signature, salt, qty) "
+                       f"VALUES ('f0000000-0000-4000-8000-0000000000c1', '{collection}', '{self.PROVIDER}', '{self.SIGNATURE}', "
+                       f"'0x{'78' * 32}', 1);\n")
+        self.sql(db, script)
+
+    def test_when_keeping_node_rows_a_node_collection_holding_an_upstream_urn_should_give_way_with_what_it_holds(self):
+        world = self.imported_world('content_builder_keep_urn_world')
+        mine, item, theirs = ('9e000000-0000-4000-8000-0000000000c0', '9e000000-0000-4000-8000-0000000000c2',
+                              '9b000000-0000-4000-8000-0000000000c3')
+        self.node_collection(world, mine, 'caps', item=item)
+        self.keep_untouched(world)
+        upstream = self.linked_rows(ITEM, 'caps')[0].replace(self.LINKED, theirs)
+        with self.subTest(case='displaced'):
+            db = self.clone(world, 'content_builder_keep_urn')
+            said = self.content_load(db, 'builder-server', 'collection', [upstream], keep=True)
+            self.assertIn(f'displaced builder.collections {mine} (the node\'s own), which held the URN {self.PROVIDER}:caps '
+                          f'of upstream collection {theirs}', said)
+            self.assertEqual(self.sql(db, f"""SELECT string_agg(id || ' ' || urn_suffix, ',') FROM builder.collections
+                                               WHERE third_party_id IS NOT NULL AND id <> '{self.LINKED}';
+                                             SELECT count(*) FROM builder.items WHERE id = '{item}';
+                                             SELECT count(*) FROM dcl_migration.builder_imported
+                                              WHERE id LIKE '{mine}%' OR id LIKE '{item}%'
+                                                 OR (step = 'item_curation' AND adopted);
+                                             SELECT collection_id IS NULL FROM builder.slot_usage_cheques
+                                              WHERE id = 'f0000000-0000-4000-8000-0000000000c1';\n""").split(),
+                             [theirs, f'{self.PROVIDER}:caps', '0', '0', 't'])
+            self.assertNotIn('slot_usage_cheques', self.keep_untouched(db))
+        with self.subTest(case='publication'):
+            db = self.clone(world, 'content_builder_keep_urn_validation')
+            self.sql(db, f"INSERT INTO builder.validation_requests (id, collection_id, trigger, item_ids, created_at) "
+                         f"VALUES (gen_random_uuid(), '{mine}', 'changes', ARRAY['{item}'::uuid], '2026-03-01');\n")
+            before = self.builder_digest(db)
+            with self.assertRaisesRegex(harness.migrate.MigrationError,
+                                        f"the node's own collection {mine} holds the URN {self.PROVIDER}:caps of upstream "
+                                        f"collection {theirs}, and it has a publication or a validation request"):
+                self.content_load(db, 'builder-server', 'collection', [upstream], keep=True)
+            self.assertEqual(self.builder_digest(db), before)
+        with self.subTest(case='holder in the batch'):
+            db = self.clone(world, 'content_builder_keep_urn_batch')
+            said = self.content_load(db, 'builder-server', 'collection', [
+                upstream, self.linked_rows(ITEM, 'boots', '2026-03-01Z')[0].replace(self.LINKED, mine)], keep=True)
+            self.assertNotIn('displaced', said)
+            self.assertIn(f'1 third-party collections whose URN another collection holds are left out, first: {theirs}', said)
+            self.assertEqual(self.sql(db, f"SELECT id || ' ' || urn_suffix FROM builder.collections "
+                                          f"WHERE id IN ('{mine}', '{theirs}');\n").strip(), f'{mine} {self.PROVIDER}:boots')
+        with self.subTest(case='refreshed upstream row'):
+            db = self.clone(world, 'content_builder_keep_urn_refresh')
+            said = self.content_load(db, 'builder-server', 'collection',
+                                     [self.linked_rows(ITEM, 'caps', '2026-03-01Z')[0]], keep=True)
+            self.assertIn(f"displaced builder.collections {mine} (the node's own), which held the URN {self.PROVIDER}:caps "
+                          f"of upstream collection {self.LINKED}", said)
+            self.assertEqual(self.linked_unit(db).split('\t')[0], f'{self.PROVIDER}:caps')
+            self.assertEqual(self.sql(db, f"SELECT count(*) FROM builder.collections WHERE id = '{mine}';\n").strip(), '0')
+        with self.subTest(case='imported holder'):
+            db = self.clone(world, 'content_builder_keep_urn_imported')
+            other = '9b000000-0000-4000-8000-0000000000c4'
+            said = self.content_load(db, 'builder-server', 'collection',
+                                     [self.linked_rows(ITEM, 'hats')[0].replace(self.LINKED, other)], keep=True)
+            self.assertIn(f'1 third-party collections whose URN another collection holds are left out, first: {other}', said)
+            self.assertEqual(self.sql(db, f"SELECT count(*) FROM builder.collections WHERE id = '{other}';\n").strip(), '0')
+
+    def test_when_keeping_node_rows_a_node_collection_holding_an_upstream_contract_should_give_way(self):
+        contract, linked = "'0x" + 'c' * 40 + "'", "'0x" + 'd' * 40 + "', 'matic'"
+        mine, theirs = '9e000000-0000-4000-8000-0000000000d0', '9b000000-0000-4000-8000-0000000000d1'
+        standard = self.builder_rows('Theirs', '2026-03-01Z', contract=contract)[0].replace(COLLECTION, theirs)
+        third_party = (f"'{theirs}', 'Linked', '', NULL, NULL, '{self.PROVIDER}:boots', '{self.PROVIDER}', "
+                       f"'2026-01-01Z', '2026-03-01Z', {linked}, NULL, NULL, NULL")
+        for case, node, row, held in (('contract', dict(contract=contract), standard, f'contract {contract[1:-1]}'),
+                                      ('linked contract', dict(urn_part='caps', linked=linked), third_party,
+                                       f"linked contract matic:0x{'d' * 40}")):
+            with self.subTest(case=case):
+                db = self.imported_world(f"content_builder_keep_{case.replace(' ', '_')}")
+                self.node_collection(db, mine, **node)
+                said = self.content_load(db, 'builder-server', 'collection', [row], keep=True)
+                self.assertIn(f"displaced builder.collections {mine} (the node's own), which held the {held} of upstream "
+                              f"collection {theirs}", said)
+                self.assertEqual(self.sql(db, f"SELECT string_agg(id::text, ',') FROM builder.collections "
+                                              f"WHERE id IN ('{mine}', '{theirs}');\n").strip(), theirs)
+
+    def test_when_keeping_node_rows_an_imported_collection_holding_an_upstream_contract_should_stop_the_batch(self):
+        db = self.content_db('content_builder_keep_contract_imported')
+        contract = "'0x" + 'c' * 40 + "'"
+        self.import_builder(db, 'Upstream', '2026-02-01Z', contract=contract)
+        theirs = '9b000000-0000-4000-8000-0000000000d2'
+        with self.assertRaisesRegex(harness.migrate.MigrationError, 'collections_contract_address_key'):
+            self.content_load(db, 'builder-server', 'collection', [
+                self.builder_rows('Theirs', '2026-03-01Z', contract=contract)[0].replace(COLLECTION, theirs)], keep=True)
+
+    def test_when_keeping_node_rows_a_node_item_holding_an_upstream_item_part_should_give_way(self):
+        world = self.imported_world('content_builder_keep_part_world')
+        mine, theirs = '9e000000-0000-4000-8000-0000000000e0', '9b000000-0000-4000-8000-0000000000e1'
+        self.sql(world, f"INSERT INTO builder.items (id, collection_id, eth_address, name, type, urn_suffix) VALUES "
+                        f"('{mine}', '{self.LINKED}', '{self.STRANGER}', 'Node hat', 'wearable', '{self.PROVIDER}:hats:boot');\n")
+        self.keep_untouched(world)
+        upstream = self.linked_rows(theirs, 'hats')[1].replace(f':hats:{theirs[:8]}', ':hats:BOOT')
+        with self.subTest(case='displaced'):
+            db = self.clone(world, 'content_builder_keep_part')
+            said = self.content_load(db, 'builder-server', 'item', [upstream], keep=True)
+            self.assertIn(f"displaced builder.items {mine} (the node's own), which held the item part boot of upstream "
+                          f"item {theirs}", said)
+            self.assertEqual(self.sql(db, f"SELECT string_agg(id::text, ',') FROM builder.items "
+                                          f"WHERE id IN ('{mine}', '{theirs}');\n").strip(), theirs)
+            self.assertEqual(self.sql(db, f"SELECT count(*) FROM dcl_migration.builder_imported WHERE id = '{mine}';\n").strip(), '0')
+        with self.subTest(case='validation request'):
+            db = self.clone(world, 'content_builder_keep_part_validation')
+            self.sql(db, f"INSERT INTO builder.validation_requests (id, collection_id, trigger, item_ids, created_at) "
+                         f"VALUES (gen_random_uuid(), '{self.LINKED}', 'changes', ARRAY['{mine}'::uuid], '2026-03-01');\n")
+            with self.assertRaisesRegex(harness.migrate.MigrationError,
+                                        f"the node's own item {mine} holds the URN item part of upstream item {theirs}"):
+                self.content_load(db, 'builder-server', 'item', [upstream], keep=True)
+
+    def test_when_keeping_node_rows_a_node_linked_contract_and_forum_claim_should_meet_upstreams_save(self):
+        db = self.imported_world('content_builder_keep_linked_forum')
+        self.sql(db, f"""UPDATE builder.collections SET linked_contract_address = '0x{'d' * 40}', linked_contract_network = 'matic'
+                          WHERE id = '{self.LINKED}';
+                         UPDATE builder.collections SET forum_claimed_at = '2026-03-01' WHERE id = '{COLLECTION}';\n""")
+        posted = self.builder_rows('Curated', '2026-03-01Z')[0].rsplit('NULL, NULL', 1)[0] + "'https://forum.example.test/t/hat/9', 9"
+        self.content_load(db, 'builder-server', 'collection', [self.linked_rows(ITEM, 'hats', '2026-03-01Z')[0], posted],
+                          keep=True)
+        self.assertEqual(self.sql(db, f"""SELECT linked_contract_address, linked_contract_network, updated_at
+                                            FROM builder.collections WHERE id = '{self.LINKED}';
+                                          SELECT forum_link, forum_claimed_at IS NULL FROM builder.collections
+                                           WHERE id = '{COLLECTION}';\n""").split(),
+                         [f"0x{'d' * 40}", 'matic', '2026-03-01', '00:00:00', 'https://forum.example.test/t/hat/9', 't'])
+
+    def test_when_a_node_kept_its_own_rows_a_start_over_should_refuse_and_point_to_a_restart(self):
+        db = self.imported_world('content_builder_keep_start_over')
+        self.sql(db, f"INSERT INTO builder.collections (id, name, eth_address, salt) "
+                     f"VALUES ('9e000000-0000-4000-8000-0000000000f0', 'Node', '{self.STRANGER}', '');\n")
+        self.keep_untouched(db)
+        before = self.builder_digest(db)
+        with self.assertRaisesRegex(harness.migrate.MigrationError, 'cannot start over: run `migrate.py run builder-server '
+                                                                    '--keep-node-rows --restart`'):
+            self.start_over(db)
+        self.assertEqual(self.builder_digest(db), before)
+
+    def test_when_a_run_keeps_node_rows_its_file_checks_should_judge_only_the_files_of_imported_rows(self):
+        src, tgt = self.builder_source('builder_keep_files_src'), self.content_db('builder_keep_files_tgt')
+        node = self.builder_volume(tgt, 'builder_keep_files_node')
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node))
+        self.assertEqual(code, 0, out)
+        mine, uploaded = '9e000000-0000-4000-8000-0000000000f1', harness.blobs.hash_bytes_v1(b'uploaded on the node')
+        self.sql(tgt, f"""INSERT INTO builder.items (id, eth_address, name, type, video, video_named_by)
+                               VALUES ('{mine}', '{self.STRANGER}', 'Node hat', 'wearable', '{uploaded}', '{self.STRANGER}');
+                          INSERT INTO builder.item_contents (item_id, file, hash, named_by)
+                               VALUES ('{mine}', 'model.glb', '{uploaded}', '{self.STRANGER}');\n""")
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node))
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('--keep-node-rows', out)
+        code, out = self.run_builder_on(src, tgt, '--keep-node-rows', '--dry-run')
+        self.assertEqual(code, 0, out)
+        self.assertIn("kept the node's own rows of builder.items: 1 created there", out)
+        code, out = self.run_builder_on(src, tgt, '--storage-root', str(node), '--keep-node-rows')
+        self.assertEqual(code, 0, out)
+        self.assertIn('builder-server: 1 blobs checked', out)
+        err = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, {'TARGET_DATABASE_URL': self.url(tgt)}), contextlib.redirect_stderr(err):
+            code, out = self.migrate('blobs', 'builder-server', '--verify', '--to', str(node),
+                                     sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 0, out + err.getvalue())
+        self.assertIn('0 rows with missing or corrupt blobs', out)
+        # A node whose import kept no ledger: every row is checked, as the import wrote them all.
+        self.sql(tgt, 'DELETE FROM dcl_migration.builder_imported;\n')
+        with unittest.mock.patch.dict(os.environ, {'TARGET_DATABASE_URL': self.url(tgt)}), contextlib.redirect_stderr(err):
+            code, out = self.migrate('blobs', 'builder-server', '--verify', '--to', str(node),
+                                     sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{mine}/model.glb: 1 missing or corrupt: {uploaded}', out)
+
+    def test_when_a_run_keeps_node_rows_without_builder_server_it_should_refuse(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.migrate('run', 'events', '--keep-node-rows', sources_dir=harness.migrate.SOURCES)
+        self.assertEqual(code, 1)
+        self.assertIn('--keep-node-rows applies only to a run of builder-server', err.getvalue())
 
     def test_event_notice_import_bounds_locks_in_batches_and_dry_runs(self):
         src, tgt = self.notifications_dbs()

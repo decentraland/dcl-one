@@ -33,7 +33,9 @@ a builder row the import didn't record or a recorded row that was changed
 or deleted. Run it with creator writes closed (CREATE_WRITES_ENABLED=false),
 as often as needed, then open them; once writes are open, upstream is
 frozen for the node and the import refuses. See MAPPING.md "Before the
-first run".
+first run". `run --keep-node-rows` imports into such a node anyway: it keeps
+the node's own rows (recorded as adopted in the ledger) and lets upstream win
+on a shared id or key. See MAPPING.md "Keeping the node's rows".
 """
 
 [[step]]

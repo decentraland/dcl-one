@@ -83,14 +83,15 @@ Pinned at `98897af692f26063a088aebb2ea5bb3f683168a2` (migrations through
 
 ## Before the first run
 
-The import writes only into a node whose builder rows are exactly what the
-import left there. Run it while the node keeps creator writes closed
-(`CREATE_WRITES_ENABLED=false`): every builder write answers 503 then, and
-no builder job, operator console route or validator route writes either.
-Repeat it as often as you need while writes stay closed, for rehearsals and
-a final sync: each run refreshes the node from upstream. Then open writes.
-From that point upstream is frozen for the node: the import refuses to run,
-and edits made upstream later are not carried over.
+By default the import writes only into a node whose builder rows are
+exactly what the import left there. Run it while the node keeps creator
+writes closed (`CREATE_WRITES_ENABLED=false`): every builder write answers
+503 then, and no builder job, operator console route or validator route
+writes either. Repeat it as often as you need while writes stay closed, for
+rehearsals and a final sync: each run refreshes the node from upstream. Then
+open writes. From that point upstream is frozen for the node: the import
+refuses to run, and edits made upstream later are not carried over, unless
+it runs with `--keep-node-rows` (see "Keeping the node's rows").
 
 Each step checks the node first, in the transaction of its first batch (and
 before each step of a dry run). Every row of `builder.collections`,
@@ -102,8 +103,11 @@ before each step of a dry run). Every row of `builder.collections`,
 with the fingerprint the import recorded. Otherwise the step writes nothing
 and stops with a message that names each table, its count of rows created,
 changed or deleted on the node, and the first ids: the node has taken
-builder writes and the import no longer applies to it. There is no
-override. A node with no builder rows passes, as on a first run.
+builder writes and the import no longer applies to it. The message names
+the one override, `run builder-server --keep-node-rows`. A node with no
+builder rows passes, as on a first run. A node holding rows that a run with
+`--keep-node-rows` kept as its own is refused too: once a node keeps its
+rows, every later run passes the switch.
 
 Run a release script or a schema step that rewrites builder rows before the
 first import, not between runs: rows it changes stop matching their
@@ -128,6 +132,79 @@ Each step reports in its log what it left out, by count and first ids:
 - A new item whose URN doesn't start with its collection's URN, or a changed
   one left as the node holds it: upstream holds an inconsistent item; fix it
   upstream or accept it.
+
+## Keeping the node's rows
+
+`migrate.py run builder-server --keep-node-rows` imports into a node that
+took builder writes. The node keeps its own rows; where an upstream row and
+a node row share an id or a key, upstream wins. Without the switch nothing
+in this section applies. The switch is refused on a run that does not
+include `builder-server`.
+
+Instead of refusing, the first batch of each step records the node's rows as
+its own in `dcl_migration.builder_imported`, with `adopted = true` and the
+fingerprint they have now: every row the ledger does not record, and every
+recorded row whose fingerprint changed. It forgets the ledger rows of rows
+deleted on the node, and reports per table how many rows it recorded and
+forgot. A row the import writes later is the import's again (`adopted =
+false`); a row it doesn't write stays the node's. The URNs of a node item
+that `collection` moves with its third-party collection stay the node's.
+
+- **Same id.** A node row whose id upstream holds takes upstream's values
+  when they differ, as an imported row does on a re-run: collections,
+  items, virtual third parties and curations. Only the import's columns
+  change: a collection keeps the node's `publication_pending`, an item its
+  `in_catalyst` and `catalyst_content_hash`, a curation its collection or
+  item and its creation time. A collection keeps a contract the node linked
+  while upstream links none (the node never unlinks one), and upstream's
+  forum link replaces a forum post the node has in flight
+  (`forum_claimed_at`). `item_content` writes upstream's names and upload
+  records of an item over the node's, by key; a file the node added to an
+  item that upstream also holds stays, as a file upstream removed does.
+  Events and cheques are only inserted, never updated, so a node event or
+  cheque under an upstream id stays as the node holds it. A row deleted on
+  the node whose id upstream holds is inserted again.
+- **Same key, another id.** A row of the node's own that holds a key needed
+  by an upstream row the step writes gives way: the step deletes it, imports
+  the upstream row, and reports each deleted row (table, id, the key and the
+  upstream id). This applies to a holder the ledger records as the node's own
+  (`adopted`) and that is not itself in the step's batch; a holder that is the
+  import's, or that the batch also holds, is handled as without the switch.
+  Deleting a collection deletes its items, their contents and curations, and
+  its curations and events (the foreign keys cascade); its cheques stay,
+  with no collection. The ledger rows of everything deleted are forgotten.
+  The step refuses, naming the collection, to delete a collection that has a
+  `builder.collection_publications` or `builder.validation_requests` row, and,
+  naming the item, an item a validation request names: resolve those on the
+  node, then run again.
+
+How each unique key of the builder tables (`schemas/50_create.sql`) meets an
+upstream row in this mode:
+
+| Key | Held by a node row of its own | Held by an imported row |
+| --- | --- | --- |
+| Primary keys | Upstream's values (above); events and cheques keep the node's | Upstream's values, as without the switch |
+| Third-party collection URN (the import's rule, no database key) | Deleted; upstream's imported | Upstream's left out and reported |
+| Third-party item part per provider (the import's rule, no database key) | Deleted; upstream's imported | Upstream's left out and reported |
+| `collections_contract_address_key` | Deleted; upstream's imported | The batch stops on the key |
+| `collections_linked_contract_key` | Deleted; upstream's imported | The batch stops on the key |
+| `collection_curations_collection_created_key`, `item_curations_item_created_key` | Upstream's skipped, as without the switch | Upstream's skipped |
+| `slot_usage_cheques_third_party_salt_key` | Upstream's skipped, as without the switch | Upstream's skipped |
+| `uploaded_contents_pkey`, `item_contents_pkey` | Upstream's written over the node's | Upstream's written |
+
+The other builder tables (`collection_publications`, `validation_requests`,
+`terms_acceptances`, `newsletter_subscriptions`,
+`validator_seen_signatures`) are the node's alone; the import reads the first
+two only to refuse a deletion.
+
+A displaced collection that upstream also holds, in another batch of the
+step, comes back on the next run that reads it, its items with it (see
+"Re-runs"). The node's own rows can't be told from rows an earlier import
+wrote and the node then changed: both are its own.
+
+A node that keeps its own rows cannot start over (see "Start over"). Its full
+pass is a run with `--keep-node-rows`, which carries neither upstream
+deletions nor URN swaps.
 
 ## Virtual third parties
 
@@ -215,7 +292,10 @@ where the node keeps item files apart from the content tree. Every item's files 
 too: the builder reads item files from that tree only, and a published item's
 deployment brings its own copy into the content tree. `blobs builder-server --verify` lists the imported items
 whose files the tree lacks or holds with bytes that don't hash to their name, hashing
-each file once; `run builder-server` ends with the same check for presence only.
+each file once; `run builder-server` ends with the same check for presence only. On a
+node that keeps its own rows (see "Keeping the node's rows"), both check only the names
+and videos the ledger records as the import's: the node's own rows name files uploaded
+on the node, which neither checks.
 `blobs builder-server --repair` also hashes the files already copied and copies again
 those whose bytes don't match. A damaged file upstream no longer holds intact is named
 and the copy fails; it stays recorded as copied, never as missing, so `--verify` keeps
@@ -371,6 +451,10 @@ psql "$TARGET_DATABASE_URL" -X -f tooling/migration/sources/builder-server/start
    `builder.collection_publications` and `builder.validation_requests`.
 5. It deletes every row of `dcl_migration.builder_imported` and the
    `builder-server` rows of `dcl_migration.checkpoint`.
+
+Before the check it refuses a node that holds rows of its own that a run with
+`--keep-node-rows` kept: emptying the tables would delete them, and the check
+alone would not stop it, since their fingerprints match.
 
 A node that ran an import that kept no ledger holds builder rows with no
 `dcl_migration.builder_imported` row, so the check refuses every one of

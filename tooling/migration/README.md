@@ -228,7 +228,12 @@ carry upstream deletions or URN swaps: make the final sync a start-over
 (`sources/builder-server/start_over.sql`, which refuses a node that took
 builder writes and empties the builder tables, the import's ledger and its
 checkpoints in one transaction) followed by a run, with no storage GC in
-between; see MAPPING.md "Start over".
+between; see MAPPING.md "Start over". `run builder-server --keep-node-rows`
+imports into a node that took builder writes: the node keeps its own rows,
+upstream wins where an upstream row shares an id or a key with one (the
+node's row is deleted, refused when it has a publication or a validation
+request), and such a node can no longer start over; see MAPPING.md "Keeping
+the node's rows".
 
 A configured `worlds-content-server` import also requires
 `--worlds-blocked-names blocked-names.json`: export its effective
@@ -335,6 +340,7 @@ Options of `run`:
 | `--since last` | `--since` the last completed walk of each step, minus `--overlap` (what a plain `run` does too). An interrupted walk is resumed instead. |
 | `--overlap DURATION` | How far back a catch-up re-reads (default `10m`). Set it above the longest source transaction plus the worst clock lag of any app that stamps a watermark. |
 | `--restart` | Ignores the stored checkpoint and starts the step over. |
+| `--keep-node-rows` | `builder-server` only: imports into a node that took builder writes, keeping the node's own rows and letting upstream win on a shared id or key (`sources/builder-server/MAPPING.md`, "Keeping the node's rows"). Refused on a run without `builder-server`. |
 | `--allow-empty SOURCE/STEP` | Lets that step apply an empty upstream set (repeatable). A step that deletes the rows upstream no longer holds refuses an empty set while it has imported rows, since a wrong source database looks the same; pass this only after confirming upstream really holds none. |
 | `--batch-size N` | Rows per batch (default 5000). |
 | `--lock-timeout DURATION` | Gives up waiting for a lock after this long, on the source and the target (default `1m`, `0s` never). |

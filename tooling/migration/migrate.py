@@ -94,12 +94,21 @@ CREATE TABLE IF NOT EXISTS dcl_migration.blob_missing (
     reason text NOT NULL,
     PRIMARY KEY (source, object_key)
 );
+-- `adopted`: a row of the node's own that a `run builder-server --keep-node-rows` recorded, not one
+-- the import wrote.
 CREATE TABLE IF NOT EXISTS dcl_migration.builder_imported (
     step text NOT NULL,
     id text NOT NULL,
     fingerprint text,
+    adopted boolean NOT NULL DEFAULT false,
     PRIMARY KEY (step, id)
 );
+DO $ddl$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dcl_migration'
+                 AND table_name = 'builder_imported' AND column_name = 'adopted') THEN
+    ALTER TABLE dcl_migration.builder_imported ADD COLUMN adopted boolean NOT NULL DEFAULT false;
+  END IF;
+END $ddl$;
 -- The worlds.world_limit_overrides values `worlds-limits` last wrote; a row that no longer
 -- matches them was changed on the node and is left alone.
 CREATE TABLE IF NOT EXISTS dcl_migration.world_limit_seeded (
@@ -307,6 +316,7 @@ class Step:
     requires: str | None = None
     preserve_worlds: tuple[str, ...] = ()
     community_ids: tuple[str, ...] = ()
+    keep_node_rows: bool = False
 
     @property
     def cursor(self):
@@ -1158,6 +1168,12 @@ def step_vars(step, dry_run):
         variables.append(f'\\set camera_api_url {literal(camera_api_url())}')
     if step.source == 'builder-server' and step.name == 'collection':
         variables.append(f'\\set forum_url {literal(forum_url())}')
+    if step.source == 'builder-server':
+        variables.append(f"SELECT set_config('dcl_migration.keep_node_rows', '{'on' if step.keep_node_rows else 'off'}',"
+                         " false) \\g /dev/null")
+        if step.keep_node_rows:
+            # A dry run's DDL raises the level to warning; a rehearsal shows what it would keep and delete.
+            variables.append('SET client_min_messages = notice;')
     if (step.source, step.name) == ('worlds-content-server', 'world_permission'):
         value = literal(json.dumps(step.preserve_worlds))
         variables.append(f"SELECT set_config('dcl_migration.preserve_worlds', {value}, false) \\g /dev/null")
@@ -1549,6 +1565,8 @@ def cmd_run(args, sources):
         if social is None or any(step.name not in SCOPED_COMMUNITY_COLUMNS for step in social.steps):
             raise MigrationError('--community-ids requires explicit community steps from social-service-ea')
         community_ids = read_community_ids(args.community_ids)
+    if args.keep_node_rows and not any(source.name == 'builder-server' for source in selected):
+        raise MigrationError('--keep-node-rows applies only to a run of builder-server')
     timeouts = Timeouts(int(args.lock_timeout.total_seconds() * 1000),
                         int(args.statement_timeout.total_seconds() * 1000))
     for source in selected:
@@ -1590,6 +1608,8 @@ def cmd_run(args, sources):
                 step = dataclasses.replace(step, preserve_worlds=preserve_worlds)
             if community_ids and source.name == 'social-service-ea':
                 step = dataclasses.replace(step, community_ids=community_ids)
+            if args.keep_node_rows and source.name == 'builder-server':
+                step = dataclasses.replace(step, keep_node_rows=True)
             walk = plan_walk(step, checkpoints.get((source.name, step.checkpoint_name)), since=since,
                              since_last=args.since == 'last', overlap=args.overlap, restart=args.restart)
             plans.append((step, source_url, walk))
@@ -1734,11 +1754,18 @@ SELECT encode(convert_to(k, 'UTF8'), 'hex') FROM (
         SELECT NULLIF(video, 'video.mp4') FROM items
     ) x WHERE coalesce(k, '') <> ''
 ) y ORDER BY k""",
+        # A node that keeps its own rows (`run --keep-node-rows`) names files uploaded on it too: only
+        # the rows the ledger records as the import's are checked there.
         'target': """
+WITH node AS (SELECT EXISTS (SELECT 1 FROM dcl_migration.builder_imported WHERE adopted) AS kept)
 SELECT encode(convert_to(o, 'UTF8'), 'hex'), encode(convert_to(k, 'UTF8'), 'hex') FROM (
-    SELECT item_id || '/' || file AS o, hash AS k FROM builder.item_contents
+    SELECT c.item_id || '/' || c.file AS o, c.hash AS k FROM builder.item_contents c
+    WHERE NOT (SELECT kept FROM node) OR EXISTS (SELECT 1 FROM dcl_migration.builder_imported m
+        WHERE m.step = 'item_content' AND m.id = c.item_id || ':' || c.file AND NOT m.adopted)
     UNION ALL
-    SELECT id || ' (video)', video FROM builder.items WHERE coalesce(video, '') <> ''
+    SELECT i.id || ' (video)', i.video FROM builder.items i
+    WHERE coalesce(i.video, '') <> '' AND (NOT (SELECT kept FROM node) OR EXISTS (
+        SELECT 1 FROM dcl_migration.builder_imported m WHERE m.step = 'item' AND m.id = i.id::text AND NOT m.adopted))
 ) x ORDER BY o, k""",
         'steps': {'item_content'},
         'tree': 'item-files',
@@ -2250,6 +2277,8 @@ def cmd_blobs(args, sources):
     target_url = database_url(args.target_env)
     log = lambda line: print(line, flush=True)  # noqa: E731
     if args.verify:
+        if args.source == 'builder-server':
+            ensure_checkpoint_table(target_url)  # the ledger, which names the rows the import wrote
         return verify_blobs(args.source, store, target_url, log,
                             rehash=BLOB_SETS[args.source].get('verify_bytes', False))
     if bool(args.from_dir) == bool(args.from_s3):
@@ -2691,6 +2720,9 @@ def parser():
     run.add_argument('--overlap', type=parse_duration, default=datetime.timedelta(minutes=10),
                      help="margin subtracted for --since last (default 10m)")
     run.add_argument('--restart', action='store_true', help='ignore stored checkpoints')
+    run.add_argument('--keep-node-rows', action='store_true',
+                     help='builder-server: import into a node that took builder writes, keeping its own rows;'
+                          ' upstream wins on a shared id or key (MAPPING.md, "Keeping the node\'s rows")')
     run.add_argument('--allow-empty', action='append', metavar='SOURCE/STEP',
                      help='let this step apply an empty upstream set, deleting every row it imported'
                           ' (repeatable; only when upstream really is empty)')
