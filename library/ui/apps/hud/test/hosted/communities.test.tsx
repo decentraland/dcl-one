@@ -50,7 +50,6 @@ describe('communities domain', () => {
       id: 'c1',
       members: [{ address: '0x1', name: 'A', role: 'owner' }],
       places: [],
-      events: [],
       photos: []
     })
     expect(h.session().communities.detail?.id).toBe('c1')
@@ -80,7 +79,7 @@ describe('communities domain', () => {
   it('keeps only the detail of the card asked for last', async () => {
     const h = renderSession()
     await enterAsGuest(h)
-    const detail = (id: string) => ({ kind: 'communityDetail' as const, id, members: [], places: [], events: [], photos: [] })
+    const detail = (id: string) => ({ kind: 'communityDetail' as const, id, members: [], places: [], photos: [] })
     act(() => h.session().communities.loadDetail('cB'))
     act(() => h.driver.emit(detail('cA')))
     expect(h.session().communities.detail).toBeNull()
@@ -162,7 +161,6 @@ describe('communities domain', () => {
         kind: 'communityDetail',
         id: 'c1',
         places: [],
-        events: [],
         photos: [],
         members: [
           { address: '0xclaimed', name: 'Named', role: 'member', hasClaimedName: true, picture: 'n.png' },

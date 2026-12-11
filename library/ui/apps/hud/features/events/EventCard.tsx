@@ -65,7 +65,8 @@ export function EventImage({ src, className = '' }: { src: string | null; classN
   )
 }
 
-function OnlineCounter({ event }: { event: EventData }): React.JSX.Element | null {
+/** How many are at a live event now; nothing while it is not live or nobody is there. */
+export function OnlineCounter({ event }: { event: EventData }): React.JSX.Element | null {
   const online = event.connected_addresses.length
   if (!event.live || online === 0) return null
   return (
@@ -73,6 +74,15 @@ function OnlineCounter({ event }: { event: EventData }): React.JSX.Element | nul
       <span className={styles.onlineDot} />
       <MaskIcon src={playersIcon} size={16} />
       {online}
+    </span>
+  )
+}
+
+export function LiveBadge(): React.JSX.Element {
+  return (
+    <span className={styles.liveBadge}>
+      <MaskIcon src={liveIcon} size={18} />
+      LIVE
     </span>
   )
 }
@@ -98,12 +108,7 @@ function FriendsHere({ event, friends }: { event: EventData; friends: Friend[] }
 function SocialInfo({ event, friends }: { event: EventData; friends: Friend[] }): React.JSX.Element {
   return (
     <span className={styles.social}>
-      {event.live && (
-        <span className={styles.liveBadge}>
-          <MaskIcon src={liveIcon} size={18} />
-          LIVE
-        </span>
-      )}
+      {event.live && <LiveBadge />}
       <OnlineCounter event={event} />
       <FriendsHere event={event} friends={friends} />
     </span>
