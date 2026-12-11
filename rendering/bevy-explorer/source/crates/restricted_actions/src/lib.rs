@@ -508,13 +508,16 @@ fn apply_player_move(
                     dynamics.velocity =
                         rotation * player_transform.rotation.inverse() * dynamics.velocity;
                     player_transform.rotation = rotation;
-                    // Hold this imposed facing against the scene-driven orientation pipeline:
-                    // ignore any AvatarMovement initiated up to now, giving the controller
-                    // scene time to read the new transform and echo the facing back. Without
-                    // this, the next apply_movement re-applies the scene's stale orientation
-                    // and the avatar snaps back (e.g. a keeper placed facing the kicker).
-                    movement_control.accept_movement_after = now;
                 }
+                // Hold the placement against the scene-driven movement pipeline: ignore any
+                // AvatarMovement initiated up to now, giving the controller scene time to read
+                // the new transform. Its velocity was for where the player was, and the
+                // updates that leave the requested velocity out tell it the engine moved the
+                // player, so it drops what it assumed of where the player was. An imposed
+                // facing is held until the scene echoes it back. Without this, the next
+                // apply_movement re-applies the scene's stale orientation and the avatar
+                // snaps back (e.g. a keeper placed facing the kicker).
+                movement_control.accept_movement_after = now;
             }
 
             if let Some(camera_rotation) = camera_rotation {
