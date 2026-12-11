@@ -179,13 +179,9 @@ impl IpfsType {
                     .and_then(|collection| collection.hash(file_path))
                     .map(|hash| format!("{base_url}{hash}"))
                     .or_else(|| {
-                        // On an authoritative server a content-map miss must NOT fall through to
-                        // fetching the file_path as a raw URL: that turns any asset load of a
-                        // missing entry into a scene-controlled outbound request (SSRF). Clients
-                        // keep the URL fallthrough.
-                        // TODO: check scene.json for allowed domains (include these in context like
-                        // baseUrls)
-                        if common::structs::server_mode() {
+                        // A server or an offline capture must never fetch a scene-supplied
+                        // URL on a miss. Ordinary clients use this for remote LOD meshes.
+                        if context.require_content_map || common::structs::server_mode() {
                             None
                         } else {
                             is_url(file_path).then_some(file_path.to_owned())
@@ -238,7 +234,8 @@ impl IpfsType {
                 .or_else(|| {
                     // not in the content map, or no content map registered: only a url can still
                     // be fetched (see `url_target`)
-                    is_url(file_path).then(|| Cow::Owned(digest_name(file_path)))
+                    (!context.require_content_map && is_url(file_path))
+                        .then(|| Cow::Owned(digest_name(file_path)))
                 }),
             IpfsType::UrlCached { hash, .. } => Some(Cow::Borrowed(hash)),
             IpfsType::Entity { hash, .. } => Some(Cow::Borrowed(hash)),
@@ -445,6 +442,11 @@ pub enum IpfsKey {
     /// resolves, downloads and caches as without it; only the asset path differs, so the part
     /// loads with its own settings beside the whole file's asset.
     Part,
+    /// How many of a file's first bytes the load takes, in decimal, when it needs no more: an NFT
+    /// telling its media from the bytes it starts with. A cached whole file answers it; otherwise
+    /// only those bytes are fetched, asked for as a range, and never cached or shared with a
+    /// download of the whole file.
+    Prefix,
 }
 
 /// The [`IpfsKey::Variant`] of an image loaded with `settings`: its wrap along u and v, its
@@ -544,6 +546,7 @@ impl AsRef<Path> for IpfsKey {
             IpfsKey::BaseUrl => Path::new("&baseUrl"),
             IpfsKey::Variant => Path::new("&variant"),
             IpfsKey::Part => Path::new("&part"),
+            IpfsKey::Prefix => Path::new("&prefix"),
         }
     }
 }
@@ -556,6 +559,7 @@ impl TryFrom<&str> for IpfsKey {
             "&baseUrl" => Ok(Self::BaseUrl),
             "&variant" => Ok(Self::Variant),
             "&part" => Ok(Self::Part),
+            "&prefix" => Ok(Self::Prefix),
             other => anyhow::bail!("unrecognised ipfs key `{other}`"),
         }
     }
@@ -792,6 +796,14 @@ impl IpfsPath {
 
     pub fn get(&self, key: &IpfsKey) -> Option<&str> {
         self.key_values.get(key).map(Deref::deref)
+    }
+
+    /// The number of first bytes an [`IpfsKey::Prefix`] load takes.
+    pub fn prefix_len(&self) -> Option<usize> {
+        self.get(&IpfsKey::Prefix)?
+            .parse()
+            .ok()
+            .filter(|len| *len > 0)
     }
 
     /// An image a colliders-part glTF references: answered with [`COLLIDER_TEXTURE_PNG`], never
@@ -1424,6 +1436,32 @@ mod tests {
         assert_eq!(hash("otherhash", "models/emotes/foo.glb"), None);
         // a url under a scene with no registered content map (a far LOD's mesh) still resolves
         assert!(hash("otherhash", "https://example.com/foo.glb").is_some());
+    }
+
+    #[test]
+    fn pinned_scene_files_cannot_fall_back_to_a_url_or_its_cached_bytes() {
+        let mut context = crate::IpfsContext::default();
+        context.entities.insert(
+            "scene".to_owned(),
+            crate::IpfsEntity {
+                collection: crate::ContentMap::new_single("ok.glb".to_owned(), "bafyok".to_owned()),
+                metadata: None,
+            },
+        );
+        let base = "https://peer/contents/";
+        let url = "https://unlisted.example/probe.glb";
+        let file = |scene: &str, path: &str| IpfsType::new_content_file(scene.into(), path.into());
+        assert_eq!(file("scene", url).url_target(&context, base).unwrap(), url);
+        context.require_content_map = true;
+        for owner in ["scene", "unregistered"] {
+            let item = file(owner, url);
+            assert!(item.url_target(&context, base).is_err());
+            assert!(item.hash(&context).is_none());
+        }
+        assert_eq!(
+            file("scene", "ok.glb").url_target(&context, base).unwrap(),
+            "https://peer/contents/bafyok"
+        );
     }
 
     #[test]

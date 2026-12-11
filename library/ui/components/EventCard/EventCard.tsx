@@ -11,7 +11,9 @@ import {
   GeneralReminderOn,
   GeneralTime
 } from '../../foundations/icons/general'
+import { CardActionButton, CardActionLink } from '../CardActionButton/CardActionButton'
 import { CardImage } from '../CardImage/CardImage'
+import { ProfilePic } from '../ProfilePic/ProfilePic'
 import styles from './EventCard.module.css'
 
 /** The router's link, passed in so the card opens its event under any router. */
@@ -38,7 +40,27 @@ type EventCardPresentation =
       live?: false
     }
 
-export type EventCardProps = EventCardPresentation & {
+/** Someone going to the event, shown as a face beside the count. */
+export type EventCardAttendee = { id: string; name: string; avatarUrl: string }
+
+/**
+ * The design's `size=web`: a recurring event's artwork alone (its text is part of the picture), 16:9
+ * inside an 8px frame that takes a Cerise ring on hover. The whole card is the link.
+ */
+export type EventCardWebProps = {
+  variant: 'web'
+  /** Names the link and the artwork for assistive technology. */
+  title: string
+  href: string
+  image: string
+  onOpen?: (event: MouseEvent<HTMLAnchorElement>) => void
+  priority?: boolean
+  linkComponent?: EventCardLinkComponent
+}
+
+export type EventCardProps = EventCardWebProps | EventCardDetailProps
+
+export type EventCardDetailProps = EventCardPresentation & {
   title: string
   /** The event's page. The whole card is the title link's target. */
   href: string
@@ -68,6 +90,11 @@ export type EventCardProps = EventCardPresentation & {
   /** Names the count for assistive technology, e.g. "12 online". */
   playersLabel?: string
   /**
+   * Faces of people going, beside the count: the first three, then "+N" for the rest. `label` names the
+   * group for assistive technology.
+   */
+  attendees?: { label: string; people: readonly EventCardAttendee[] }
+  /**
    * The caller's actions, usually `EventCardAction` and `EventCardActionLink`; a live small card takes
    * the public `JumpInCTA` (size `sm`) and a share action.
    */
@@ -82,6 +109,11 @@ export type EventCardProps = EventCardPresentation & {
   headingLevel?: 2 | 3 | 4 | 5 | 6
   /** Fades the cover alone (an event still in review); the text keeps its contrast. */
   dimmed?: boolean
+  /**
+   * A small card turns to the Remind Me surface, as the day card does, while its pressed reminder action
+   * is inside it. Sites Events sets it; other hosts of the small card keep the plain one.
+   */
+  reminderSurface?: boolean
 }
 
 function Anchor(props: EventCardLinkProps) {
@@ -98,7 +130,28 @@ function Anchor(props: EventCardLinkProps) {
  * The title is the card's link (its hit area covers the card); the host link and the actions stay
  * separate controls above it.
  */
-export function EventCard({
+export function EventCard(props: EventCardProps) {
+  return props.variant === 'web' ? <WebCard {...props} /> : <DetailCard {...props} />
+}
+
+function WebCard({
+  title,
+  href,
+  image,
+  onOpen,
+  priority = false,
+  linkComponent: Link = Anchor
+}: EventCardWebProps) {
+  return (
+    <article className={[styles.card, styles.web].join(' ')}>
+      <Link className={styles.link} href={href} onClick={onOpen} draggable={false}>
+        <CardImage className={styles.webImage} src={image} alt={title} priority={priority} />
+      </Link>
+    </article>
+  )
+}
+
+function DetailCard({
   variant = 'small',
   appearance,
   title,
@@ -113,16 +166,19 @@ export function EventCard({
   liveLabel = 'LIVE',
   players,
   playersLabel,
+  attendees,
   actions,
   announcement,
   showAnnouncement = false,
   linkComponent: Link = Anchor,
   headingLevel = 3,
-  dimmed = false
-}: EventCardProps) {
+  dimmed = false,
+  reminderSurface = false
+}: EventCardDetailProps) {
   const Heading = `h${headingLevel}` as const
   const hasActions = actions !== undefined && actions !== null && actions !== false
-  const hasBadges = live || players !== undefined
+  const faces = attendees?.people.length ? attendees : undefined
+  const hasBadges = live || players !== undefined || faces !== undefined
   const heading = (
     <Heading className={variant === 'small' ? styles.smallTitle : styles.title}>
       <Link className={styles.link} href={href} onClick={onOpen}>
@@ -131,7 +187,13 @@ export function EventCard({
     </Heading>
   )
   const badges = hasBadges ? (
-    <Badges live={live} liveLabel={liveLabel} players={players} playersLabel={playersLabel} />
+    <Badges
+      live={live}
+      liveLabel={liveLabel}
+      players={players}
+      playersLabel={playersLabel}
+      attendees={faces}
+    />
   ) : null
   const status =
     announcement !== undefined ? (
@@ -149,6 +211,7 @@ export function EventCard({
           styles.card,
           styles.small,
           live ? styles.isLive : undefined,
+          reminderSurface ? styles.reminderSurface : undefined,
           hasActions ? styles.hasActions : undefined
         ]
           .filter(Boolean)
@@ -257,10 +320,16 @@ export function EventCard({
   )
 }
 
-type BadgesProps = Pick<EventCardProps, 'live' | 'liveLabel' | 'players' | 'playersLabel'>
+type BadgesProps = Pick<
+  EventCardDetailProps,
+  'live' | 'liveLabel' | 'players' | 'playersLabel' | 'attendees'
+>
+
+const SHOWN_FACES = 3
 
 /** LIVE and the count of people over the cover. A small card shows LIVE as its glyph only. */
-function Badges({ live, liveLabel, players, playersLabel }: BadgesProps) {
+function Badges({ live, liveLabel, players, playersLabel, attendees }: BadgesProps) {
+  const more = attendees ? attendees.people.length - SHOWN_FACES : 0
   return (
     <div className={styles.badges}>
       {live ? (
@@ -275,6 +344,14 @@ function Badges({ live, liveLabel, players, playersLabel }: BadgesProps) {
           <GeneralPlayers size={14} aria-hidden="true" />
           <span aria-hidden={playersLabel ? true : undefined}>{players}</span>
           {playersLabel ? <span className={styles.visuallyHidden}>{playersLabel}</span> : null}
+        </span>
+      ) : null}
+      {attendees ? (
+        <span className={styles.attendees} role="group" aria-label={attendees.label}>
+          {attendees.people.slice(0, SHOWN_FACES).map((attendee) => (
+            <ProfilePic key={attendee.id} name={attendee.name} src={attendee.avatarUrl} size={24} />
+          ))}
+          {more > 0 ? <span className={styles.moreFaces}>+{more}</span> : null}
         </span>
       ) : null}
     </div>
@@ -331,6 +408,11 @@ export function EventCardAction({
   type = 'button',
   ...rest
 }: EventCardActionProps) {
+  if (!label) {
+    return (
+      <CardActionButton {...rest} type={type} className={[styles.action, className].filter(Boolean).join(' ')} icon={icon} />
+    )
+  }
   return (
     <button
       {...rest}
@@ -354,8 +436,6 @@ export type EventCardActionLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorEleme
 /** An icon-only action of an EventCard that goes somewhere, e.g. Add to calendar. */
 export function EventCardActionLink({ icon, className, ...rest }: EventCardActionLinkProps) {
   return (
-    <a {...rest} className={[styles.action, className].filter(Boolean).join(' ')}>
-      {icon}
-    </a>
+    <CardActionLink {...rest} className={[styles.action, className].filter(Boolean).join(' ')} icon={icon} />
   )
 }

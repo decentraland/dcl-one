@@ -38,7 +38,9 @@ import { reloadingForAccount } from "@/features/components/chrome/explorer-host"
 import { sessionChangePending, useSessionChangeRevalidation } from "@/data/lib/auth/session-change";
 import NotFoundPage from "@/features/not-found/NotFoundPage";
 import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
+import { RemoteFlagsProvider } from "@dcl/one-ui/apps/shop/remote-flags";
 import { isShopPath } from "./shop/native-contract";
+import { readDappsFlags } from "@/data/lib/feature-flags.browser";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
 import { isPublicResponsePath, pageSid, parseCookies, publicResponseContext, readVerifiedWallet, sessionMiddleware } from "@/core/lib/telemetry/session";
 import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page-view";
@@ -213,7 +215,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
-  const locale = selectedLocale ?? homeData?.locale ?? data?.locale ?? "en";
+  const downloadSuccess = useRouteLoaderData("routes/download_success") as { locale?: SitesLocale } | undefined;
+  const locale = downloadSuccess?.locale ?? selectedLocale ?? homeData?.locale ?? data?.locale ?? "en";
   const localized = useMatches().some(({ handle }) => (handle as SitesLocaleHandle | undefined)?.sitesLocalized === true);
   const publicEnv = JSON.stringify({
     thirdwebClientId: data?.thirdwebClientId ?? "",
@@ -407,13 +410,15 @@ export default function App() {
   }, []);
   return (
     <QueryClientProvider client={queryClient}>
-      <ChromeAuthBridge>
-        <ChromeNavBridge>
-          <RoutePending />
-          <Outlet />
-          <EmbedBridge />
-        </ChromeNavBridge>
-      </ChromeAuthBridge>
+      <RemoteFlagsProvider reader={readDappsFlags}>
+        <ChromeAuthBridge>
+          <ChromeNavBridge>
+            <RoutePending />
+            <Outlet />
+            <EmbedBridge />
+          </ChromeNavBridge>
+        </ChromeAuthBridge>
+      </RemoteFlagsProvider>
     </QueryClientProvider>
   );
 }

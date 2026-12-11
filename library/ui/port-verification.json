@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "portInputHash": "28ec055c54530fd081b915fd33a4759e84384887f91f3dbf8a19f3b431cb1d87",
+  "portInputHash": "fd2a6a718e7260c77597e1139ed5eb2bfa93c8ad4514d37e5a51fb6686162626",
   "fdsRevision": "9c6dfbe61b2c218ff0b820841aac722df4ebd8aa",
   "snapshotRevision": "9c6dfbe61b2c218ff0b820841aac722df4ebd8aa",
   "checks": {
@@ -18,7 +18,7 @@
     },
     "check-mappings": {
       "result": "pass",
-      "detail": "Fresh check passes with 54 public mappings and no errors"
+      "detail": "Fresh check passes with 75 public mappings and no errors"
     },
     "review-manifest": {
       "result": "pass",
