@@ -140,11 +140,25 @@ impl Reader {
                     replica.gap = true;
                     return;
                 }
+                // The view is updated before taking the lock that `snapshot()` callers wait
+                // on, so its index copy and swap never run under it.
+                match &change {
+                    Change::Members {
+                        taken_at_ms,
+                        upserts,
+                        removes,
+                    } => reader
+                        .population
+                        .apply_members(*taken_at_ms, upserts, removes),
+                    Change::Peer(_)
+                    | Change::Remove(_)
+                    | Change::Islands(_)
+                    | Change::Discovery(_) => reader.population.touch(),
+                }
                 let mut visible = reader.visible.write();
                 let state = Arc::make_mut(&mut visible);
                 match change {
                     Change::Peer(peer) => {
-                        reader.population.touch();
                         if let Some(&index) = replica.peer_indexes.get(&peer.address) {
                             state.peers[index] = peer;
                         } else {
@@ -155,7 +169,6 @@ impl Reader {
                         }
                     }
                     Change::Remove(address) => {
-                        reader.population.touch();
                         state.peers.retain(|p| p.address != address);
                         replica.peer_indexes.remove(&address);
                         for (index, peer) in state.peers.iter().enumerate() {
@@ -167,20 +180,15 @@ impl Reader {
                     }
                     Change::Islands(bytes) => {
                         state.islands = bytes;
-                        reader.population.touch();
                     }
                     Change::Discovery(bytes) => {
                         state.discovery = bytes;
-                        reader.population.touch();
                     }
                     Change::Members {
                         taken_at_ms,
                         upserts,
                         removes,
                     } => {
-                        reader
-                            .population
-                            .apply_members(taken_at_ms, &upserts, &removes);
                         replica.apply_members(state, upserts, &removes);
                         state.taken_at_ms = taken_at_ms;
                     }
