@@ -295,7 +295,11 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   a wearable's `springBones` metadata (a bone takes its own entry, else that of the nearest joint
   of the item's skin above it, else the default; values out of range are clamped), on every
   subject that wears the item, now and after a reload. It resolves once the engine holds them,
-  whether or not the item is loaded yet; a bone the item does not have is ignored. With `?debug=1`,
+  whether or not the item is loaded yet; a bone the item does not have is ignored. An id is
+  matched by the urn the page makes of it, where every character other than a letter, a digit, `_`
+  or `-` becomes `-` and case is ignored, so `item.1` and `Item-1` name the same item (the
+  creators pages' ids are UUIDs). Each call that changes a value restarts the swing from the pose
+  the bones hold at that moment. With `?debug=1`,
   `window.__preview.springBonePoses()` reads where each chain ends against the bone it hangs off,
   which `tools/scenarios/spring-bones.json` measures during a turn.
 
