@@ -13649,7 +13649,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "sha256": "84ee83258e1c125a8a5b7d54b93b54210b2b99f45f0099ccbb716d22a4f5d866"
+      "sha256": "52aaf20ae8649075dbac32eca6f6441d4beba132c41baa8bd1a67744edbbb268"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/vite.config.ts",
