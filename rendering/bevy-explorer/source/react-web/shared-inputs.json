@@ -21712,7 +21712,7 @@
     },
     {
       "path": "library/ui/components/DateRangePicker/DateRangePicker.tsx",
-      "sha256": "9412b1e8a1ccb510d3ddcad3b2d72b7aa5f142b85c1fef221e44e57445af9817"
+      "sha256": "97b99a189df6d2ac549072e4af0dc1e2f8b8ef21c933d438228e74df0d33c930"
     },
     {
       "path": "library/ui/components/DclLogo/DclLogo.tsx",
@@ -22548,7 +22548,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "fadceac45ad4592f87d445c925ce3b60cc6c5b27e4e0cca1e1b58938e60f9903"
+      "sha256": "12eec38098fcefd7b9611fe0cc49972c50aaa284bf54eb73b7674c8b2e6637b5"
     },
     {
       "path": "library/ui/link.helpers.ts",
