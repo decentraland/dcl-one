@@ -294,6 +294,43 @@ fn a_realm_of_one_opted_out_scene_has_no_landscape() {
     assert!(enabled(["scene", "other"], false, opted_out()));
 }
 
+/// The opt-out of a realm's one scene holds when the last of the realm's parcels resolves after
+/// that scene's definition has loaded.
+#[test]
+fn an_opt_out_holds_once_the_realm_parcels_resolve() {
+    let mut realm = CurrentRealm::default();
+    realm.config.local_scene_parcels = Some(vec!["0,0".to_owned(), "1,0".to_owned()]);
+    let mut pointers = ScenePointers::default();
+    pointers.set_realm(IVec2::ZERO, IVec2::X);
+    pointers.insert(
+        IVec2::ZERO,
+        PointerResult::Exists {
+            hash: "scene".to_owned(),
+            urn: None,
+        },
+    );
+    let mut definitions = Assets::<EntityDefinition>::default();
+    definitions.add(EntityDefinition {
+        id: "scene".to_owned(),
+        metadata: Some(serde_json::json!({ "landscapeTerrain": false })),
+        ..Default::default()
+    });
+    let mut app = App::new();
+    app.insert_resource(realm)
+        .insert_resource(pointers)
+        .insert_resource(definitions);
+    add_surface_systems(&mut app);
+    app.update();
+    // a parcel is unresolved: it may hold a second scene
+    assert!(app.world().resource::<TerrainSurface>().enabled);
+
+    app.world_mut()
+        .resource_mut::<ScenePointers>()
+        .insert(IVec2::X, PointerResult::Nothing);
+    app.update();
+    assert!(!app.world().resource::<TerrainSurface>().enabled);
+}
+
 /// The ground is gone while the landscape is off, and back once when it returns.
 #[test]
 fn the_ground_exists_only_while_the_landscape_is_shown() {

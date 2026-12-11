@@ -593,7 +593,9 @@ fn sync(
         *enabled = None;
     }
     if enabled.is_none()
-        && (realm_changed || definitions.as_ref().is_some_and(|defs| defs.is_changed()))
+        && (realm_changed
+            || pointers.is_changed()
+            || definitions.as_ref().is_some_and(|defs| defs.is_changed()))
     {
         if let (Some(realm), Some(definitions)) = (realm, definitions) {
             *enabled = terrain_enabled(&realm, &pointers, &definitions);
