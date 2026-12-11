@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
-import { createRoutesStub, useLocation, Outlet, RouterContextProvider } from "react-router";
+import { createRoutesStub, useLocation, useNavigate, Outlet, RouterContextProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
+import { loadPlaceRating, loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
-import { fetchDestinations, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
+import { placesKeys } from "@/data/lib/catalyst/places/discover";
+import { fetchDestinations, type DestinationPage, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
 import { pageSid } from "@/core/lib/telemetry/session";
 import { usePrivateQueryLifecycle } from "@/features/components/chrome/usePrivateQueryLifecycle";
 import { openSignIn } from "@/features/components/auth/signin-store";
@@ -27,7 +28,7 @@ vi.hoisted(() =>
 );
 const auth = vi.hoisted(() => ({ current: { isConnected: false, identity: null as null | { signer: string } } }));
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => auth.current }));
-vi.mock("@/data/lib/catalyst/places/interactions", () => ({ loadPlaceViewer: vi.fn(), savePlaceFavorite: vi.fn(), savePlaceLike: vi.fn() }));
+vi.mock("@/data/lib/catalyst/places/interactions", () => ({ loadPlaceRating: vi.fn(), loadPlaceViewer: vi.fn(), savePlaceFavorite: vi.fn(), savePlaceLike: vi.fn() }));
 vi.mock("@/features/components/auth/signin-store", () => ({ openSignIn: vi.fn() }));
 vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn(), page: vi.fn() }));
 vi.mock("@/features/components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
@@ -61,6 +62,11 @@ function SessionFrame() {
   return <Outlet />;
 }
 
+function DestinationPage() {
+  const navigate = useNavigate();
+  return <><p>Place page</p><Location /><button onClick={() => navigate(-1)}>Back to Places</button></>;
+}
+
 function renderPage(url = "/places", platform: object = DESKTOP, unavailable = false, loaderSid: string | null = "sid", liveMinUsers?: number) {
   const Stub = createRoutesStub([
     {
@@ -83,7 +89,8 @@ function renderPage(url = "/places", platform: object = DESKTOP, unavailable = f
         },
       ],
     },
-    { path: "/places/:id", Component: () => <p>Place page</p> },
+    { path: "/places/:id", Component: DestinationPage },
+    { path: "/places/world/:name", Component: DestinationPage },
   ]);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
@@ -154,8 +161,9 @@ describe("Places page", () => {
     async function openGrid(signedIn: boolean) {
       if (signedIn) auth.current = { isConnected: true, identity: { signer: MEMBER } };
       serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.91 })] });
-      renderPage();
+      const { client } = renderPage();
       await screen.findByRole("link", { name: "Gallery" });
+      return client;
     }
 
     it("leaves existing likes and favourites intact when tapped before the signed viewer is known", async () => {
@@ -165,25 +173,72 @@ describe("Places page", () => {
       serve({ member: [destination({ id: "gallery", title: "Gallery" })] });
       renderPage("/places?tab=favourites");
       const link = await screen.findByRole("link", { name: "Gallery" });
-      fireEvent.touchStart(link);
+      fireEvent.pointerEnter(link);
+      await waitFor(() => expect(loadPlaceViewer).toHaveBeenCalledTimes(1));
       const like = action("Like");
       const favorite = action("Favorite");
       expect(like.getAttribute("aria-pressed")).toBeNull();
       expect(favorite.getAttribute("aria-pressed")).toBe("true");
       expect(like.getAttribute("aria-disabled")).toBe("true");
+      expect(like.getAttribute("aria-busy")).toBeNull();
+      expect(favorite.getAttribute("aria-busy")).toBeNull();
       fireEvent.click(like);
       fireEvent.click(favorite);
+      expect(like.getAttribute("aria-busy")).toBe("true");
+      expect(favorite.getAttribute("aria-busy")).toBeNull();
+      expect(screen.getByText("Loading your saved place actions. Try again in a moment.")).toBeTruthy();
+      expect(loadPlaceViewer).toHaveBeenCalledTimes(1);
       await act(() => read.resolve({ liked: true, favorite: true }));
       await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+      expect(like.getAttribute("aria-busy")).toBeNull();
       expect(savePlaceLike).not.toHaveBeenCalled();
       expect(savePlaceFavorite).not.toHaveBeenCalled();
+    });
+
+    it("seeds only the saved grid when Live Now is visible on Favourites", async () => {
+      auth.current = { isConnected: true, identity: { signer: MEMBER } };
+      serve({
+        member: [destination({ id: "saved", title: "Saved place" })],
+        live: [destination({ id: "busy", title: "Busy place", user_count: 5 })],
+      });
+      renderPage("/places?tab=favourites");
+      const saved = await screen.findByRole("button", { name: "Favorite Saved place" });
+      const live = await screen.findByRole("button", { name: "Favorite Busy place" });
+      expect(saved.getAttribute("aria-pressed")).toBe("true");
+      expect(live.getAttribute("aria-pressed")).toBeNull();
+      expect(loadPlaceViewer).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("loads viewport-visible actions only on touch (hover none: %s)", async (touch) => {
+      let observer: IntersectionObserverCallback | undefined;
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: touch && query === "(hover: none)", addEventListener() {}, removeEventListener() {} }));
+      vi.stubGlobal("IntersectionObserver", class {
+        constructor(private notify: IntersectionObserverCallback) {}
+        observe(target: Element) { if (target.tagName === "LI") observer = this.notify; }
+        disconnect() {}
+        unobserve() {}
+      });
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: false, favorite: true });
+      await openGrid(true);
+      if (observer) act(() => observer!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+      if (!touch) {
+        expect(loadPlaceViewer).not.toHaveBeenCalled();
+        fireEvent.pointerEnter(action("Favorite"));
+      }
+      await waitFor(() => expect(action("Favorite").getAttribute("aria-pressed")).toBe("true"));
+      expect(loadPlaceViewer).toHaveBeenCalledTimes(1);
     });
 
     it("keeps focus during a vote, ignores repeat presses, and refreshes the displayed approval", async () => {
       const write = deferred<void>();
       vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
       vi.mocked(savePlaceLike).mockReturnValue(write.promise);
-      await openGrid(true);
+      const client = await openGrid(true);
+      const key = placesKeys.browse({ category: "all", search: "" });
+      const secondPage = { data: [destination({ id: "neighbor", title: "Neighbor" })], total: 2, copy: null };
+      act(() => client.setQueryData<InfiniteData<DestinationPage>>(key, (feed) =>
+        feed && { ...feed, pages: [...feed.pages, secondPage], pageParams: [0, 48] }));
+
       const like = action("Like");
       act(() => like.focus());
       await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
@@ -192,10 +247,66 @@ describe("Places page", () => {
       expect(document.activeElement).toBe(like);
       fireEvent.click(like);
       expect(savePlaceLike).toHaveBeenCalledTimes(1);
-      serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.92 })] });
+      vi.mocked(fetchDestinations).mockClear();
+      await client.invalidateQueries({ queryKey: key, refetchType: "none" });
+      vi.mocked(loadPlaceRating).mockResolvedValue(0.92);
       await act(() => write.resolve());
       expect(await screen.findByText("92%")).toBeTruthy();
+      const feed = client.getQueryData<InfiniteData<DestinationPage>>(key);
+      expect(feed?.pageParams).toEqual([0, 48]);
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(feed?.pages.map((page) => page.data.map((row) => row.id))).toEqual([["gallery"], ["neighbor"]]);
+      expect(fetchDestinations).not.toHaveBeenCalled();
+      expect(loadPlaceRating).toHaveBeenCalledTimes(1);
       expect(document.activeElement).toBe(like);
+    });
+
+    describe("when a second vote supersedes the first rating read", () => {
+      beforeEach(() => {
+        vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
+        vi.mocked(savePlaceLike).mockResolvedValue({});
+        vi.mocked(loadPlaceRating)
+          .mockImplementationOnce(() => new Promise(() => {}))
+          .mockResolvedValueOnce(0.87);
+      });
+
+      it("should keep the browse feed cached after window focus", async () => {
+        const client = await openGrid(true);
+        const key = placesKeys.browse({ category: "all", search: "" });
+        const like = action("Like");
+        fireEvent.focus(like);
+        await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
+        fireEvent.click(like);
+        await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+        expect(loadPlaceRating).toHaveBeenCalledTimes(1);
+        fireEvent.click(action("Dislike"));
+        expect(await screen.findByText("87%")).toBeTruthy();
+        expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+        vi.mocked(fetchDestinations).mockClear();
+        await act(async () => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          focusManager.setFocused(undefined);
+        });
+        expect(fetchDestinations).not.toHaveBeenCalled();
+      });
+    });
+
+    it("preserves a successful vote and the last known rating when the public rating cannot load", async () => {
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
+      vi.mocked(savePlaceLike).mockResolvedValue({});
+      vi.mocked(loadPlaceRating).mockRejectedValue(new Error("offline"));
+      await openGrid(true);
+      const like = action("Like");
+      fireEvent.focus(like);
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
+      vi.mocked(fetchDestinations).mockClear();
+      fireEvent.click(like);
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+      expect(screen.getByText("91%")).toBeTruthy();
+      expect(fetchDestinations).not.toHaveBeenCalled();
+      expect(loadPlaceRating).toHaveBeenCalledTimes(1);
     });
 
     it("asks a guest to sign in and leaves their vote and save untouched", async () => {
@@ -231,7 +342,7 @@ describe("Places page", () => {
       fireEvent.focus(favorite);
       await waitFor(() => expect(favorite.getAttribute("aria-pressed")).toBe("false"));
       fireEvent.click(favorite);
-      expect((await screen.findByRole("alert")).textContent).toContain("Could not update");
+      await waitFor(() => expect(screen.getByRole("alert", { name: "Place action error" }).textContent).toContain("Could not update"));
       expect(favorite.getAttribute("aria-pressed")).toBe("false");
     });
 
@@ -239,36 +350,99 @@ describe("Places page", () => {
       vi.mocked(loadPlaceViewer).mockRejectedValue(new Error("unavailable"));
       await openGrid(true);
       fireEvent.click(action("Like"));
-      expect((await screen.findByRole("alert")).textContent).toContain("Could not load");
+      await waitFor(() => expect(screen.getByRole("alert", { name: "Place action error" }).textContent).toContain("Could not load"));
       expect(savePlaceLike).not.toHaveBeenCalled();
     });
 
-    it("copies the detail URL on a browser without native sharing", async () => {
-      await openGrid(false);
+    const withClipboard = async (writeText: ReturnType<typeof vi.fn>, run: () => Promise<void>) => {
       const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-      const writeText = vi.fn().mockResolvedValue(undefined);
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
       try {
-        fireEvent.click(action("Share"));
-        expect(await screen.findByText("Place link copied.")).toBeTruthy();
-        expect(writeText).toHaveBeenCalledWith(new URL("/places/gallery", window.location.origin).href);
+        await run();
       } finally {
         if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
         else Reflect.deleteProperty(navigator, "clipboard");
       }
+    };
+    const chooseShare = (entry: string) => {
+      fireEvent.click(action("Share"));
+      fireEvent.click(screen.getByRole("menuitem", { name: entry }));
+    };
+
+    it("opens the Share menu without copying or signing in", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        fireEvent.click(action("Share"));
+        expect(action("Share").getAttribute("aria-haspopup")).toBe("menu");
+        expect(action("Share").getAttribute("aria-expanded")).toBe("true");
+        expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Share on X", "Copy link"]);
+        expect(writeText).not.toHaveBeenCalled();
+        expect(openSignIn).not.toHaveBeenCalled();
+      });
     });
 
-    it("shares the detail link without signing in", async () => {
-      const share = vi.fn().mockResolvedValue(undefined);
-      Object.defineProperty(navigator, "share", { configurable: true, value: share });
-      try {
-        await openGrid(false);
+    it("copies the detail URL from Copy link, every time", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        chooseShare("Copy link");
+        expect(screen.queryByRole("menu")).toBeNull();
+        const region = screen.getByRole("status", { name: "Place action confirmation" });
+        const first = await within(region).findByText("Place link copied.");
+        chooseShare("Copy link");
+        await waitFor(() => expect(within(region).getByText("Place link copied.")).not.toBe(first));
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(writeText).toHaveBeenCalledWith(new URL("/places/gallery", window.location.origin).href);
+      });
+    });
+
+    it("reports a refused copy", async () => {
+      await openGrid(false);
+      await withClipboard(vi.fn().mockRejectedValue(new Error("denied")), async () => {
+        chooseShare("Copy link");
+        await waitFor(() => expect(screen.getByRole("alert", { name: "Place action error" }).textContent).toContain("Could not copy the place link."));
+      });
+    });
+
+    it("posts the detail link on X in a new tab", async () => {
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      const writeText = vi.fn();
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        chooseShare("Share on X");
+        const url = new URL("/places/gallery", window.location.origin).href;
+        expect(open).toHaveBeenCalledWith(`https://x.com/intent/post?text=Gallery&url=${encodeURIComponent(url)}`, "_blank", "noopener");
+        expect(writeText).not.toHaveBeenCalled();
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+    });
+
+    it("opens the Share menu from the keyboard on its first entry and gives the focus back on Escape, without sharing", async () => {
+      const user = userEvent.setup();
+      const writeText = vi.fn();
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
+        action("Share").focus();
+        await user.keyboard("{Enter}");
+        expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Share on X" }));
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(action("Share").getAttribute("aria-expanded")).toBe("false");
+        expect(document.activeElement).toBe(action("Share"));
+        expect(writeText).not.toHaveBeenCalled();
+      });
+    });
+
+    it("closes the Share menu on a press outside it, without sharing", async () => {
+      const writeText = vi.fn();
+      await openGrid(false);
+      await withClipboard(writeText, async () => {
         fireEvent.click(action("Share"));
-        expect(share).toHaveBeenCalledWith({ title: "Gallery", url: new URL("/places/gallery", window.location.origin).href });
-        expect(openSignIn).not.toHaveBeenCalled();
-      } finally {
-        Reflect.deleteProperty(navigator, "share");
-      }
+        fireEvent.mouseDown(document.body);
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(writeText).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -336,12 +510,12 @@ describe("Places page", () => {
       });
 
       it("should show the error", async () => {
-        expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+        expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
       });
 
       describe("and the feed answers again on Retry", () => {
         beforeEach(async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           serve({ browse: [destination({ title: "Back" })] });
           await user.click(screen.getByRole("button", { name: "Retry" }));
         });
@@ -359,18 +533,18 @@ describe("Places page", () => {
       });
 
       it("should show the error", async () => {
-        expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+        expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
       });
 
       it("should not read again until Retry", async () => {
-        await screen.findByRole("alert");
+        await screen.findByRole("alert", { name: "" });
         expect(fetchDestinations).not.toHaveBeenCalledWith(expect.objectContaining({ limit: 48 }), expect.anything());
         expect(screen.queryByText("Loading places…")).toBeNull();
       });
 
       describe("and the visitor clicks Retry", () => {
         beforeEach(async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           await user.click(screen.getByRole("button", { name: "Retry" }));
         });
 
@@ -386,14 +560,14 @@ describe("Places page", () => {
       beforeEach(async () => {
         serve({ browse: [destination({ title: "Music place" })] });
         ({ user } = renderPage("/places", DESKTOP, true));
-        await screen.findByRole("alert");
+        await screen.findByRole("alert", { name: "" });
         [select] = screen.getAllByRole("combobox", { name: "Category" });
         await pickCategory(user, select!, "Music");
       });
 
       it("should read normally", async () => {
         expect(await screen.findByRole("link", { name: "Music place" })).toBeTruthy();
-        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByRole("alert", { name: "" })).toBeNull();
       });
 
       describe("and the view changes back to all", () => {
@@ -405,7 +579,7 @@ describe("Places page", () => {
         it("should still read normally", async () => {
           await waitFor(() => expect(location()).toBe("/places"));
           expect(await screen.findByRole("link", { name: "Music place" })).toBeTruthy();
-          expect(screen.queryByRole("alert")).toBeNull();
+          expect(screen.queryByRole("alert", { name: "" })).toBeNull();
         });
       });
     });
@@ -464,17 +638,17 @@ describe("Places page", () => {
         });
 
         it("should show the error", async () => {
-          expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+          expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
         });
 
         it("should keep the loaded cards", async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           expect(screen.getByRole("link", { name: "Place 0" })).toBeTruthy();
         });
 
         describe("and the next page answers on Retry", () => {
           beforeEach(async () => {
-            await screen.findByRole("alert");
+            await screen.findByRole("alert", { name: "" });
             serve({ browse: [destination({ id: "next", title: "Next page" })], total: 100 });
             await user.click(screen.getByRole("button", { name: "Retry" }));
           });
@@ -548,8 +722,8 @@ describe("Places page", () => {
         await pickCategory(user, select!, "Music");
       });
 
-      it("should put the category in ?category", () => {
-        expect(location()).toBe("/places?category=music");
+      it("should put the category in ?category", async () => {
+        await waitFor(() => expect(location()).toBe("/places?category=music"));
       });
 
       it("should filter the feed", async () => {
@@ -560,11 +734,11 @@ describe("Places page", () => {
 
       describe("and then removes it from the chip", () => {
         beforeEach(async () => {
-          await user.click(screen.getByRole("button", { name: "Remove filter: Music" }));
+          await user.click(await screen.findByRole("button", { name: "Remove filter: Music" }));
         });
 
-        it("should clear ?category", () => {
-          expect(location()).toBe("/places");
+        it("should clear ?category", async () => {
+          await waitFor(() => expect(location()).toBe("/places"));
         });
       });
     });
@@ -580,19 +754,128 @@ describe("Places page", () => {
       });
 
       describe("and typing pauses", () => {
+        const plazaOption = () => screen.findByRole("option", { name: /Plaza/ }, { timeout: 5_000 });
+
         beforeEach(async () => {
           await screen.findByRole("heading", { name: "Live Now" });
-          await user.type(screen.getByRole("searchbox", { name: "Search places" }), "plaza");
+          await user.type(screen.getByRole("combobox", { name: "Search places" }), "plaza");
         });
 
         it("should put the search in ?search", async () => {
           await waitFor(() => expect(location()).toBe("/places?search=plaza"));
         });
 
+        it("should open a keyboard-selected suggestion and restore the filtered list on Back", async () => {
+          const option = await plazaOption();
+          expect(option.getAttribute("href")).toBe("/places/plaza");
+          await user.keyboard("{ArrowDown}");
+          expect(screen.getByRole("combobox", { name: "Search places" }).getAttribute("aria-activedescendant")).toBe(option.id);
+          await user.keyboard("{Enter}");
+          expect((await screen.findByText("Place page")).textContent).toBe("Place page");
+          expect(location()).toBe("/places/plaza");
+          await user.click(screen.getByRole("button", { name: "Back to Places" }));
+          await waitFor(() => expect(location()).toBe("/places?search=plaza"));
+          expect(screen.getByRole("combobox", { name: "Search places" })).toHaveProperty("value", "plaza");
+        });
+
+        it("should dismiss suggestions with Escape and keep the filtered grid", async () => {
+          await plazaOption();
+          await user.keyboard("{Escape}");
+          expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+          expect(location()).toBe("/places?search=plaza");
+          expect(screen.getByRole("list", { name: "Explore all" })).toBeTruthy();
+        });
+
+        describe("and the visitor clicks the focused field after Escape", () => {
+          beforeEach(async () => {
+            await plazaOption();
+            await user.keyboard("{Escape}");
+            await user.click(screen.getByRole("combobox", { name: "Search places" }));
+          });
+
+          it("should reopen suggestions for the current query", () => {
+            expect(screen.getByRole("option", { name: /Plaza/ })).toBeTruthy();
+          });
+        });
+
+        describe("and the visitor tabs from a highlighted suggestion to Clear search", () => {
+          beforeEach(async () => {
+            await plazaOption();
+            await user.keyboard("{ArrowDown}");
+            await user.tab();
+          });
+
+          it("should dismiss the suggestions as focus leaves the field", () => {
+            expect(document.activeElement).toBe(screen.getByRole("button", { name: "Clear search" }));
+            expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+          });
+        });
+
+        it("should keep a modified suggestion click in the browser's hands", async () => {
+          const option = await plazaOption();
+          const event = new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true });
+          fireEvent(option, event);
+          expect(event.defaultPrevented).toBe(false);
+          expect(option.getAttribute("href")).toBe("/places/plaza");
+          expect(location()).toBe("/places?search=plaza");
+        });
+
+        it("should remove stale options immediately while the next search is waiting", async () => {
+          await waitFor(() => expect(location()).toBe("/places?search=plaza"));
+          await plazaOption();
+          fireEvent.change(screen.getByRole("combobox", { name: "Search places" }), { target: { value: "plazas" } });
+          expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+        });
+
         it("should search the feed and collapse Live Now", async () => {
           await waitFor(() => expect(fetchDestinations).toHaveBeenCalledWith(expect.objectContaining({ search: "plaza" }), expect.anything()));
           expect(screen.queryByRole("heading", { name: "Live Now" })).toBeNull();
         });
+      });
+    });
+
+    describe("and a later page of search results fails", () => {
+      beforeEach(async () => {
+        serve({ browse: pageOf("p"), total: 100 });
+        ({ user } = renderPage("/places?search=place"));
+        const more = await screen.findByRole("button", { name: "Load more places" });
+        serve({ browse: new Error("timeout") });
+        await user.click(more);
+        await screen.findByRole("alert", { name: "" });
+        await user.click(screen.getByRole("combobox", { name: "Search places" }));
+      });
+
+      it("should offer suggestions from the loaded page", () => {
+        expect(screen.getByRole("option", { name: /Place 0/ })).toBeTruthy();
+      });
+    });
+
+    describe("and the search has no matches", () => {
+      beforeEach(async () => {
+        serve({ browse: [] });
+        ({ user } = renderPage("/places?search=missing"));
+        await screen.findByText("No places match your filters.");
+        await user.click(await screen.findByRole("combobox", { name: "Search places" }));
+        await user.keyboard("{ArrowDown}{Enter}");
+      });
+
+      it("should keep the search in place without offering a destination", () => {
+        expect(screen.queryByRole("listbox", { name: "Search places" })).toBeNull();
+        expect(location()).toBe("/places?search=missing");
+      });
+    });
+
+    describe("and a matching World is selected", () => {
+      beforeEach(async () => {
+        serve({ browse: [destination({ id: "not-the-world-name", title: "Studio", world: true, world_name: "studio.dcl.eth" })] });
+        ({ user } = renderPage("/places?search=studio", { kind: "mobile" }));
+        await user.click(await screen.findByRole("combobox", { name: "Search places" }));
+      });
+
+      it("should open the canonical World detail from the suggestion", async () => {
+        await user.click(await screen.findByRole("option", { name: /Studio/ }));
+        await screen.findByText("Place page");
+        expect(location()).toBe("/places/world/studio.dcl.eth");
       });
     });
 
@@ -604,7 +887,7 @@ describe("Places page", () => {
       });
 
       it("should keep it in the search box", () => {
-        expect(screen.getByRole("searchbox", { name: "Search places" })).toHaveProperty("value", "ab");
+        expect(screen.getByRole("combobox", { name: "Search places" })).toHaveProperty("value", "ab");
       });
 
       it("should not send it", () => {
@@ -780,11 +1063,11 @@ describe("Places page", () => {
         });
 
         it("should show the error", async () => {
-          expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+          expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
         });
 
         it("should offer Retry", async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
         });
       });

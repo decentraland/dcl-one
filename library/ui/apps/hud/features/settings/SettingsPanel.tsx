@@ -3,21 +3,23 @@
 // (light Select / ruby Switch / arrow Slider). Data + actions via the bridge relay
 // of BevyApi.getSettings / setSetting.
 
-import { Slider, Switch, Tooltip } from '@dcl/one-ui'
+import { Button, Slider, Switch, Tooltip } from '@dcl/one-ui'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { Select, Tabs, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
+import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { BindingsState, EngineSession, ProfileState, SettingsState } from '../session/useEngineSession'
 import { KeyBindingsTab } from './KeyBindingsTab'
 import { LobbyStageTab } from './LobbyStageTab'
-import { LOBBY_STAGE_PRESETS } from '@explorer-core/engine/lobbyStage'
 import { clearAutoTranslate, setAutoTranslateDefault } from '@explorer-core/features/chat/translation'
 import { useTranslationPrefs } from '../chat/useTranslation'
 import { PING_MODES, clearPingMode, setPingDefault, usePingPrefs, type PingMode } from '../chat/ping'
 import { Mark } from '../../design/Glyphs'
 import { CAN_ASK_BEFORE_LEAVING } from '@hud-host'
 import { setAskBeforeLeaving, useAskBeforeLeaving } from './askBeforeLeaving'
+import { useAllowedLaunchValues } from './allowedLaunchValues'
+import { forgetLaunchValues } from '@explorer-core/lib/launchAllowed'
 import styles from './SettingsPanel.module.css'
 
 // The Controls tab holds the engine's Controls rows and, in a card of its own under them, the key
@@ -312,8 +314,39 @@ function AskBeforeLeavingField(): React.JSX.Element {
   )
 }
 
+/** The launch values the gate no longer asks about (features/gate/UntrustedLaunchGate.tsx), in the
+ *  Gameplay tab while there are any: what they are, and forgetting them so each asks again. */
+function AllowedLaunchValuesField(): React.JSX.Element | null {
+  const allowed = useAllowedLaunchValues()
+  if (allowed.length === 0) return null
+  return (
+      <div className={styles.field}>
+        <div className={styles.fieldHead}>
+          <span className={styles.label}>Launch Values You Always Allow</span>
+        </div>
+        <ul className={styles.allowed} aria-label="Launch values you always allow">
+          {allowed.map(([name, value]) => (
+            <li key={`${name}=${value}`}>
+              {name} = <span className={styles.allowedValue}>{value}</span>
+            </li>
+          ))}
+        </ul>
+        <div className={styles.control}>
+          <Button appearance="hud" variant="secondary" onClick={forgetLaunchValues}>
+            Forget All
+          </Button>
+        </div>
+      </div>
+  )
+}
+
 // The full page and the lobby's compact Settings open on the tab last picked in either.
 let lastTab: string | null = null
+
+/** Open the page, the next time it shows, on `tab` (the System panel's Mouse / Key Controls row). */
+export function openSettingsTab(tab: string): void {
+  lastTab = tab
+}
 
 /** Forget the last tab: for tests. */
 export function resetSettingsTab(): void {
@@ -354,11 +387,13 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
 
   // Opens on Graphics, as the reference does; without it, on the engine's first category.
   const firstTab = categories.find((c) => tabRank(c) === 0) ?? settings.list[0]?.category ?? categories[0]
-  const activeTab = lastTab && categories.includes(lastTab) ? lastTab : firstTab
+  // the engine may spell a tab otherwise than the HUD asked for it
+  const activeTab = (lastTab != null ? categories.find((c) => c.toLowerCase() === lastTab?.toLowerCase()) : undefined) ?? firstTab
   const items = settings.list.filter((s) => s.category === activeTab)
   const isControls = activeTab.toLowerCase() === CONTROLS_TAB.toLowerCase()
   const isChat = activeTab.toLowerCase() === CHAT_TAB.toLowerCase()
-  const asksHere = CAN_ASK_BEFORE_LEAVING && activeTab.toLowerCase() === 'gameplay'
+  const isGameplay = activeTab.toLowerCase() === 'gameplay'
+  const asksHere = CAN_ASK_BEFORE_LEAVING && isGameplay
   const resetAll = (): void => {
     items.forEach((s) => settings.set(s.name, s.default))
     if (isControls) {
@@ -368,8 +403,10 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
         confirmLabel: 'Reset'
       }).then((ok) => ok && bindings.reset())
     }
-    if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: LOBBY_STAGE_PRESETS[0].id })
+    if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: NO_STAGE_CHOICE })
     if (asksHere) setAskBeforeLeaving(false)
+    // asking every time is the default
+    if (isGameplay) forgetLaunchValues()
     if (isChat) {
       setAutoTranslateDefault(false)
       clearAutoTranslate()
@@ -398,7 +435,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
     <div className={styles.scroll}>
       {activeTab === LOBBY_TAB ? (
         <div className={styles.card} role="group" aria-label="Lobby settings">
-          <LobbyStageTab preset={lobbyStage.preset} onPick={(preset) => lobbyStage.set({ preset })} />
+          <LobbyStageTab preset={lobbyStage.preset} offered={lobbyStage.offered} onPick={(preset) => lobbyStage.set({ preset })} />
         </div>
       ) : (
         (items.length > 0 || !isControls) && (
@@ -416,6 +453,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
                     ))}
                     {isChat && i === all.length - 1 && <AutoTranslateField />}
                     {asksHere && i === all.length - 1 && <AskBeforeLeavingField />}
+                    {isGameplay && i === all.length - 1 && <AllowedLaunchValuesField />}
                   </div>
                 </section>
               ))

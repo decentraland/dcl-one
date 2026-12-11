@@ -792,7 +792,7 @@ fn floor_player(
     control: Res<EngineMovementControl>,
     mut player: Query<&mut Transform, With<PrimaryUser>>,
 ) {
-    if !control.suppress_avatar_physics.is_empty() || !control.suppress_clipping.is_empty() {
+    if control.avatar_physics_suppressed() || !control.suppress_clipping.is_empty() {
         return;
     }
     let Ok(mut transform) = player.single_mut() else {

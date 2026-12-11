@@ -8,7 +8,13 @@ function PlaceCardSlot(props: PlaceCardSlotProps) {
   const [reached, setReached] = useState(false)
   const hasActions = !props.skeleton && Boolean(props.renderActions)
   useEffect(() => {
-    if (reached || !hasActions || !item.current || typeof IntersectionObserver === 'undefined')
+    if (
+      reached ||
+      !hasActions ||
+      !item.current ||
+      typeof IntersectionObserver === 'undefined' ||
+      !window.matchMedia?.('(hover: none)').matches
+    )
       return
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) setReached(true)

@@ -25,7 +25,6 @@ type PlaceCardData = {
   /** The parcel ("-3,-2") or, for a World, its name. */
   coords?: string
   rating?: number
-  world?: boolean
   /** Curated by the team (places-api `highlighted`). */
   featured?: boolean
   /** An event is running there now; `liveEventName` titles the LIVE badge. */

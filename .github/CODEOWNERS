@@ -24,6 +24,8 @@
 
 # social
 /services/catalyst/social/ @decentraland/apis
+/.github/workflows/profile-images-benchmark.yml @decentraland/apis
+/.github/workflows/profile-images-images.yml @decentraland/apis
 /tooling/social-*.cjs @decentraland/apis
 /tooling/social-captures.json @decentraland/apis
 /tooling/tests/social-*.test.cjs @decentraland/apis
@@ -57,6 +59,9 @@
 /.github/workflows/protocol.yml @decentraland/client @decentraland/apis
 /.github/workflows/protocol-release.yml @decentraland/client @decentraland/apis
 
+# satellite-tiles
+/library/dcl-satellite-tiles/ @decentraland/client @decentraland/apis
+
 # sdk
 # UNASSIGNED /library/js-sdk-toolchain/
 # UNASSIGNED /library/hashing/
@@ -81,6 +86,11 @@
 # comms
 /services/catalyst/comms/ @decentraland/apis
 /services/catalyst/message-router/ @decentraland/apis
+/services/catalyst/multiplayer/ @decentraland/apis
+/services/catalyst/scene-supervisor/ @decentraland/apis
+/.github/workflows/scene-supervisor-images.yml @decentraland/apis
+/services/catalyst/scene-insights/ @decentraland/apis
+/.github/workflows/scene-insights-images.yml @decentraland/apis
 /services/catalyst/cast-bot/ @decentraland/apis
 /.github/workflows/cast-presenter.yml @decentraland/apis
 /library/vendor/rusty_enet/ @decentraland/apis
@@ -116,6 +126,8 @@
 /apps/creator-hub/ @decentraland/web-applications
 /.github/workflows/creator-hub-*.yml @decentraland/web-applications
 /.github/actions/creator-hub-*/ @decentraland/web-applications
+/tooling/creator-hub-ci.py @decentraland/web-applications
+/tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
 
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client
@@ -146,7 +158,7 @@
 /rendering/bevy-explorer/source/.cargo/config.toml @robtfm
 /rendering/bevy-explorer/source/local-harness/benchmark/ @robtfm
 /rendering/bevy-explorer/source/local-harness/presence/harness-util/ @robtfm
-/rendering/bevy-explorer/source/vendor/ @robtfm
+/library/vendor/basisu/ @robtfm
 /rendering/bevy-explorer/vendor/ @robtfm
 /rendering/bevy-explorer/patches/ @robtfm
 

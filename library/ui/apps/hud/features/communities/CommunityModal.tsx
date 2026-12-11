@@ -4,11 +4,23 @@
 // (members/places/events) arrives via the bridge `communityDetail` relay; the announcements are
 // read a page at a time (Announcements.tsx).
 
-import { useEffect, useState } from 'react'
-import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, Pencil, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, type TabItem } from '../../design'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Avatar, BanIcon, ControlButton, DemoteModeratorIcon, Kebab, KebabMenu, Plus, PromoteModeratorIcon, RemoveMemberIcon, Tabs, TransferIcon, Trash, openPopup, showConfirm, showToast, type ContextMenuItem, type TabItem } from '../../design'
 import joinStreamIcon from '../../assets/voice/join-stream.png'
 import streamIcon from '../../assets/voice/stream-small.png'
 import endStreamIcon from '../../assets/voice/end-stream.png'
+import listeningIcon from '../../assets/voice/stream-listening.png'
+import chatIcon from '../../assets/communities/chat-icn.png'
+import menuIcon from '../../assets/communities/menu-vertical-icn.png'
+import leaveIcon from '../../assets/communities/leave-icon.png'
+import notificationIcon from '../../assets/communities/notification-icn.png'
+import deleteIcon from '../../assets/communities/delete-icn.png'
+import linkIcon from '../../assets/events/link-icn.png'
+import editIcon from '../../assets/lobby/edit-icn.png'
+import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
+import publicIcon from '../../assets/lobby/public-icn.png'
+import privateIcon from '../../assets/lobby/private-icn.png'
+import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { relationshipOf, type Relationship } from '@explorer-core/lib/relationship'
 import { knownUserColor } from '../session/profileStore'
@@ -38,12 +50,12 @@ import type {
 } from '@explorer-core/engine/protocol'
 import type { CommunityPosts } from '../session/useEngineSession'
 import { Announcements } from './Announcements'
-import { inCommunityStream, startCallWith, streamAct, streamLive, streamPending } from '../voiceChat/callGate'
+import { inCommunityStream, startCallWith, streamAct, streamGate, streamLive, streamPending } from '../voiceChat/callGate'
 import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
-import { Mark } from '../../design/Glyphs'
-import { Button, EmptyState, MaskIcon, SwapLabel } from '@dcl/one-ui'
+import { utmSource } from '@explorer-core/lib/utm'
+import { Button, EmptyState, MaskIcon } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -66,29 +78,25 @@ function eventDate(ts: number): string {
   return `${wd}, ${md} @ ${t}`
 }
 
-function GlobeIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.7" />
-      <path d="M3 12h18M12 3c2.5 2.5 2.5 15 0 18M12 3c-2.5 2.5-2.5 15 0 18" stroke="currentColor" strokeWidth="1.7" />
-    </svg>
-  )
+/** The description at its full size when it fits its box, and smaller, down to `DESC_MIN` px, when
+ *  it does not; what still does not fit is cut at the box, and the whole text is the tooltip. */
+const DESC_MAX = 16
+const DESC_MIN = 12
+function Description({ text }: { text: string }): React.JSX.Element {
+  const ref = useRef<HTMLParagraphElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el == null) return
+    let size = DESC_MAX
+    el.style.fontSize = `${size}px`
+    while (size > DESC_MIN && el.scrollHeight > el.clientHeight) {
+      size -= 1
+      el.style.fontSize = `${size}px`
+    }
+  }, [text])
+  return <p ref={ref} className={styles.desc} title={text}>{text}</p>
 }
-function LockIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" aria-hidden="true">
-      <rect x="5" y="11" width="14" height="9" rx="2" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  )
-}
-function ChatIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
-      <path d="M20 2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h4l4 4 4-4h4c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-    </svg>
-  )
-}
+
 function AddFriendIcon(): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true">
@@ -350,6 +358,24 @@ export const SECTION_LOAD_ERROR = 'There was an error loading this list. Please 
 // one object, so a card without sections keeps the same props between renders
 const NO_SECTIONS: Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>> = {}
 
+export const LINK_COPIED = 'Link successfully copied!'
+
+/** The community's page on the site, with the utm fields that tell this client's shared links
+ *  apart. */
+export function communityLink(id: string): string {
+  return `${siteUrl(`/social/communities/${encodeURIComponent(id)}`)}?utm_org=dcl&utm_source=${utmSource()}&utm_medium=organic&utm_campaign=communities`
+}
+
+/** The question before leaving, from the card's Joined button and its menu. */
+export function confirmLeave(community: Community): Promise<boolean> {
+  return showConfirm({
+    title: `Are you sure you want to leave '${community.name}'?`,
+    body: community.thumbnail != null && community.thumbnail !== '' ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
+    confirmLabel: 'YES',
+    cancelLabel: 'NO'
+  })
+}
+
 /** The question before rejecting an invite, on the card and on a browse card. */
 export function confirmRejectInvite(community: Community): Promise<boolean> {
   return showConfirm({
@@ -364,6 +390,10 @@ export function CommunityModal({
   community,
   detail,
   error = null,
+  failure = null,
+  inWorld = true,
+  notifications = null,
+  onNotifications,
   me = null,
   relationship = () => 'none',
   onJoin,
@@ -394,8 +424,18 @@ export function CommunityModal({
 }: {
   community: Community
   detail: CommunityDetailMessage | null
-  /** Why the last join/request/leave for this community failed. */
+  /** Why the community could not be read, said on the card. */
   error?: string | null
+  /** The last action on this community that failed (it was toasted): a new one releases the
+   *  buttons that waited on it. */
+  failure?: unknown
+  /** The user is in the world: the chat and the voice stream are there, so the card offers them
+   *  only then. */
+  inWorld?: boolean
+  /** Whether the user receives this community's notifications (`subscribed` null until read), for
+   *  the menu's toggle; the toggle is held while `busy`. */
+  notifications?: { subscribed: boolean | null; busy: boolean } | null
+  onNotifications?: (subscribed: boolean) => void
   onJoin: (id: string) => void
   onRequestToJoin: (id: string) => void
   onCancelRequest: (id: string, requestId: string) => void
@@ -415,8 +455,8 @@ export function CommunityModal({
   onMemberAction?: (id: string, address: string, action: CommunityMemberAction) => void
   onOpenChat: () => void
   /** The community's voice stream: live, whether the local user is in it, and whether they may
-   *  open one (owner or moderator). */
-  stream?: { live: boolean; inStream: boolean; canStart: boolean; pending: boolean; participants: number; onStart: () => void; onJoin: () => void; onLeave: () => void }
+   *  open one (owner or moderator). `onListening` is the press on the stream the user is in. */
+  stream?: { live: boolean; inStream: boolean; canStart: boolean; pending: boolean; participants: number; onStart: () => void; onJoin: () => void; onListening: () => void; onLeave: () => void }
   /** Open the Edit Community form (owners and moderators). */
   onEdit?: () => void
   /** Delete the community (owner only; asked first). */
@@ -443,7 +483,6 @@ export function CommunityModal({
 }): React.JSX.Element {
   const [tab, setTab] = useState<Tab>('announcements')
   const [coverFailed, setCoverFailed] = useState(false)
-  const [menuOpen, setMenuOpen] = useState(false)
   // the places being deleted: their delete waits for the card's places (or an error) to come back
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set())
   // the members acted on: their menu waits for the card's members (or an error) to come back
@@ -455,10 +494,10 @@ export function CommunityModal({
     setActing(new Set())
   }, [detail, sections])
   useEffect(() => {
-    if (error == null) return
+    if (error == null && failure == null) return
     setRemoving(new Set())
     setActing(new Set())
-  }, [error])
+  }, [error, failure])
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const member = isMemberRole(community.role)
   const isPrivate = community.privacy === 'private'
@@ -490,7 +529,7 @@ export function CommunityModal({
       onUnban={() => runRowAction(row, () => onUnban?.(row))}
     />
   )
-  const showCover = community.thumbnail != null && !coverFailed
+  const showCover = community.thumbnail != null && community.thumbnail !== '' && !coverFailed
   const loading = detail == null
 
   // until the user's own profile is known, no row offers controls: any of them could be theirs
@@ -544,7 +583,6 @@ export function CommunityModal({
   }
   // unity-explorer's confirmation, with the community's picture
   const confirmDelete = (): void => {
-    setMenuOpen(false)
     void showConfirm({
       title: `Are you sure you want to delete [${community.name}] Community?`,
       body: showCover ? <img className={styles.confirmThumb} src={community.thumbnail} alt="" /> : undefined,
@@ -569,9 +607,46 @@ export function CommunityModal({
     })
   }
   const copyLink = (): void => {
-    void navigator.clipboard?.writeText(siteUrl(`/social/communities/${encodeURIComponent(community.id)}`)).catch(() => undefined)
-    setMenuOpen(false)
+    void navigator.clipboard?.writeText(communityLink(community.id)).then(
+      () => showToast(LINK_COPIED),
+      () => undefined
+    )
   }
+  // leaving is asked first, from the Joined button and from the menu; the card stays
+  const askLeave = (): void => {
+    void confirmLeave(community).then((yes) => {
+      if (yes) onLeave(community.id)
+    })
+  }
+  // The menu: the Notifications toggle for a member, Copy Link for everyone, Leave Community for a
+  // moderator (a member leaves from Joined) and Delete Community for the owner, who cannot leave.
+  const menuItems = (close: () => void): ContextMenuItem[] => {
+    const then = (run: () => void) => (): void => {
+      close()
+      run()
+    }
+    const items: ContextMenuItem[] = []
+    if (member && onNotifications != null) {
+      items.push(
+        {
+          kind: 'toggle',
+          label: 'Notifications',
+          icon: <MaskIcon src={notificationIcon} size={18} />,
+          checked: notifications?.subscribed !== false,
+          disabled: notifications == null || notifications.subscribed == null || notifications.busy,
+          onChange: onNotifications
+        },
+        { kind: 'separator' }
+      )
+    }
+    items.push({ label: 'Copy Link', icon: <MaskIcon src={linkIcon} size={18} />, onClick: then(copyLink) })
+    if (community.role === 'moderator') items.push({ kind: 'separator' }, { label: 'Leave Community', icon: <MaskIcon src={leaveIcon} size={18} />, onClick: then(askLeave) })
+    if (community.role === 'owner' && onDelete != null) items.push({ kind: 'separator' }, { label: 'Delete Community', icon: <MaskIcon src={deleteIcon} size={18} />, danger: true, onClick: then(confirmDelete) })
+    return items
+  }
+  // a private community shows its profile to members only
+  const allowed = !isPrivate || member
+  const showStream = inWorld && allowed && stream != null && (stream.live || stream.inStream || stream.canStart)
 
   return (
     // Just the card: the popup layer (PopupHost's ModalBackdrop) draws the scrim, DPI-scales it and animates
@@ -579,75 +654,83 @@ export function CommunityModal({
     <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
       <div className={styles.main}>
         <header className={styles.header}>
-          <div className={styles.thumb} style={{ background: showCover ? undefined : nameColor(community.id) }}>
-            {showCover ? (
-              <img src={community.thumbnail} alt="" onError={() => setCoverFailed(true)} />
-            ) : (
-              <span>{community.name.charAt(0).toUpperCase()}</span>
-            )}
+          <div className={styles.thumb}>
+            {/* a community with no picture, or one that does not load, shows the default one */}
+            {showCover ? <img src={community.thumbnail} alt="" onError={() => setCoverFailed(true)} /> : <img src={defaultThumbnail} alt="" />}
           </div>
           <div className={styles.headInfo}>
             <h2 className={styles.name} title={community.name}>{community.name}</h2>
             <div className={styles.meta}>
-              <span className={styles.privacy}>{isPrivate ? <><LockIcon /> Private</> : <><GlobeIcon /> Public</>}</span>
-              <span className={styles.bar}>|</span>
-              <span><b>{compact(community.membersCount)}</b> Members</span>
+              {isPrivate ? <MaskIcon src={privateIcon} width={10.54} height={13.84} /> : <MaskIcon src={publicIcon} size={13.18} />}
+              <span>{isPrivate ? 'Private' : 'Public'}</span>
+              <span className={styles.bar} />
+              {community.visibility === 'unlisted' && (
+                <>
+                  <span>Unlisted</span>
+                  <span className={styles.bar} />
+                </>
+              )}
+              <Button variant="inline" className={styles.membersCount} onClick={() => setTab('members')}><b>{compact(community.membersCount)}</b> Members</Button>
             </div>
-            {community.description && <p className={styles.desc}>{community.description}</p>}
+            {community.description && <Description text={community.description} />}
             {error && <p className={styles.error} role="alert">{error}</p>}
           </div>
           <div className={styles.headActions}>
-            {stream != null && stream.inStream ? (
-              <Button appearance="hud" size="sm" variant="secondary" onClick={stream.onLeave}><MaskIcon src={endStreamIcon} size={14} /> Leave stream</Button>
-            ) : stream != null && stream.live ? (
-              <Button appearance="hud" size="sm" variant="accent" aria-label="Join stream" disabled={stream.pending} onClick={stream.onJoin}><MaskIcon src={joinStreamIcon} size={14} /> Live · Join stream</Button>
-            ) : stream != null && stream.canStart ? (
-              <Button appearance="hud" size="sm" variant="secondary" disabled={stream.pending} onClick={stream.onStart}><MaskIcon src={streamIcon} size={14} /> Start stream</Button>
-            ) : null}
-            {inviteId != null && (
-              <>
-                <Button appearance="hud" size="sm" onClick={() => onAcceptInvite?.(community.id, inviteId)}>ACCEPT INVITE</Button>
-                <Button appearance="hud" size="sm" variant="secondary" onClick={() => void confirmRejectInvite(community).then((yes) => yes && onRejectInvite?.(community.id, inviteId))}>
-                  REJECT INVITE
-                </Button>
-              </>
+            {/* chat, edit, the membership button, the invite's answers, the menu */}
+            {member && inWorld && (
+              <Button appearance="hud" size="bare" variant="clear" className={styles.squareBtn} aria-label="Open chat" onClick={onOpenChat}>
+                <MaskIcon src={chatIcon} size={24} />
+              </Button>
             )}
             {(community.role === 'owner' || community.role === 'moderator') && onEdit != null && (
-              <button type="button" className={styles.iconBtn} aria-label="Edit Community" onClick={onEdit}><Pencil size={16} /></button>
+              <Button appearance="hud" size="bare" variant="clear" className={styles.squareBtn} aria-label="Edit Community" onClick={onEdit}>
+                <MaskIcon src={editIcon} size={18} />
+              </Button>
             )}
-            {member && (
-              <button type="button" className={styles.iconBtn} aria-label="Open chat" onClick={onOpenChat}><ChatIcon /></button>
-            )}
-            {inviteId != null ? null : member ? (
-              <Button appearance="hud" size="sm" variant="ghost" disabled><Mark name="check" /> Joined</Button>
-            ) : isPrivate && community.pendingRequestId != null ? (
-              <Button appearance="hud" size="sm" variant="ghost" aria-label="Cancel join request" onClick={() => onCancelRequest(community.id, community.pendingRequestId!)}>
-                <SwapLabel idle="Request Sent" hover="Cancel Request" />
+            {inviteId != null ? null : community.role === 'member' ? (
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.joined}`} aria-label="Joined, Leave" onClick={askLeave}>
+                <span className={styles.joinedIdle}><MaskIcon src={checkIcon} size={20} /> Joined</span>
+                <span className={styles.joinedHover}><MaskIcon src={leaveIcon} size={24} /> Leave</span>
+              </Button>
+            ) : member ? null : isPrivate && community.pendingRequestId != null ? (
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.requestBtn} ${styles.faintBtn}`} aria-label="Cancel join request" onClick={() => onCancelRequest(community.id, community.pendingRequestId!)}>
+                Cancel Request
               </Button>
             ) : isPrivate ? (
-              <Button appearance="hud" size="sm" onClick={() => onRequestToJoin(community.id)}>Request to Join</Button>
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.requestBtn} ${styles.outlinedBtn}`} onClick={() => onRequestToJoin(community.id)}>Request to Join</Button>
             ) : (
-              <Button appearance="hud" size="sm" onClick={() => onJoin(community.id)}>Join</Button>
+              <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.outlinedBtn} ${styles.joinBtn}`} onClick={() => onJoin(community.id)}>Join</Button>
             )}
-            <div className={styles.kebabWrap}>
-              <button type="button" className={styles.kebab} aria-label="More" onClick={() => setMenuOpen((o) => !o)}><Mark name="kebab" /></button>
-              {menuOpen && (
-                <div className={styles.menu}>
-                  <button type="button" className={styles.menuItem} onClick={copyLink}>Copy link</button>
-                  {/* an owner cannot leave their community, only delete it (unity-explorer) */}
-                  {member && community.role !== 'owner' && (
-                    <button type="button" className={`${styles.menuItem} ${styles.menuDanger}`} onClick={() => { setMenuOpen(false); onLeave(community.id); onClose() }}>
-                      Leave community
-                    </button>
-                  )}
-                  {community.role === 'owner' && onDelete != null && (
-                    <button type="button" className={`${styles.menuItem} ${styles.menuDanger}`} onClick={confirmDelete}>
-                      Delete Community
-                    </button>
-                  )}
-                </div>
+            {inviteId != null && (
+              <>
+                <Button
+                  appearance="hud"
+                  size="bare"
+                  variant="clear"
+                  className={`${styles.wideBtn} ${styles.faintBtn}`}
+                  onClick={() =>
+                    void confirmRejectInvite(community).then((yes) => {
+                      if (!yes) return
+                      onRejectInvite?.(community.id, inviteId)
+                      // the card goes with the invite
+                      onClose()
+                    })
+                  }
+                >
+                  REJECT INVITE
+                </Button>
+                <Button appearance="hud" size="bare" variant="clear" className={`${styles.wideBtn} ${styles.acceptBtn}`} onClick={() => onAcceptInvite?.(community.id, inviteId)}>ACCEPT INVITE</Button>
+              </>
+            )}
+            <KebabMenu
+              label="More"
+              items={menuItems}
+              trigger={(props) => (
+                <Button {...props} appearance="hud" size="bare" variant="clear" className={styles.squareBtn} data-ui-sound="menu">
+                  <MaskIcon src={menuIcon} width={6} height={24} />
+                </Button>
               )}
-            </div>
+            />
           </div>
         </header>
 
@@ -754,6 +837,28 @@ export function CommunityModal({
       </div>
 
       <aside className={styles.events}>
+        {showStream && stream != null && (
+          <section className={styles.stream} aria-label="Voice Stream">
+            <div className={styles.eventsHead}>Voice Stream</div>
+            {stream.live || stream.inStream ? (
+              <div className={styles.streamLive}>
+                <span className={styles.streamCount}><b>{stream.participants}</b> Listening</span>
+                {stream.inStream ? (
+                  <>
+                    <Button appearance="hud" size="sm" variant="secondary" onClick={stream.onListening}><MaskIcon src={listeningIcon} size={14} /> LISTENING</Button>
+                    <Button appearance="hud" size="sm" variant="secondary" onClick={stream.onLeave}><MaskIcon src={endStreamIcon} size={14} /> Leave stream</Button>
+                  </>
+                ) : (
+                  <Button appearance="hud" size="sm" variant="accent" aria-label="Join stream" disabled={stream.pending} onClick={stream.onJoin}><MaskIcon src={joinStreamIcon} size={14} /> JOIN STREAM</Button>
+                )}
+              </div>
+            ) : (
+              <Button appearance="hud" size="sm" variant="accent" className={styles.streamStart} aria-label="Start stream" disabled={stream.pending} onClick={stream.onStart}>
+                <MaskIcon src={streamIcon} size={14} /> START VOICE STREAM
+              </Button>
+            )}
+          </section>
+        )}
         <div className={styles.eventsHead}>Upcoming Events</div>
         <div className={styles.eventsList}>
           {loading ? (
@@ -807,7 +912,15 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
     if (readsPosts) loadPosts(communityId)
   }, [loadPosts, communityId, readsPosts])
 
-  const error = communities.error?.id === communityId ? communities.error.message : null
+  // only a failed read of the community is said on the card; any other failure was toasted
+  const failure = communities.error?.id === communityId ? communities.error : null
+  const error = failure?.action === 'fetch' ? failure.message : null
+  // a member's card reads whether they receive the community's notifications, for the menu's toggle
+  const { loadNotifications } = communities
+  const isMember = community != null && isMemberRole(community.role)
+  useEffect(() => {
+    if (isMember) loadNotifications(communityId)
+  }, [loadNotifications, communityId, isMember])
   // deleted: the card goes with it
   const gone = communities.deleted === communityId
   useEffect(() => {
@@ -826,14 +939,20 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
 
   const detail = communities.detail != null && communities.detail.id === communityId ? communities.detail : null
   const live = voiceChat.active.find((c) => c.communityId === communityId)
+  // starting or joining the stream closes the card: the stream's own panel takes over
+  const openStream = (action: Parameters<typeof streamAct>[1]): void => {
+    streamAct(voiceChat, action)
+    if (streamGate(voiceChat.state, voiceChat.guest).allowed) onClose()
+  }
   const stream = {
     live: streamLive(voiceChat, communityId, community.voiceChatStatus?.isActive),
     inStream: inCommunityStream(voiceChat.state, communityId),
     canStart: community.role === 'owner' || community.role === 'moderator',
     pending: streamPending(voiceChat.state),
     participants: live?.participantCount ?? community.voiceChatStatus?.participantCount ?? 0,
-    onStart: () => streamAct(voiceChat, { op: 'startCommunityCall', communityId }),
-    onJoin: () => streamAct(voiceChat, { op: 'joinCommunityCall', communityId }),
+    onStart: () => openStream({ op: 'startCommunityCall', communityId }),
+    onJoin: () => openStream({ op: 'joinCommunityCall', communityId }),
+    onListening: onClose,
     onLeave: () => voiceChat.act({ op: 'leaveCall' })
   }
 
@@ -843,6 +962,10 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       community={community}
       detail={detail}
       error={error}
+      failure={failure}
+      inWorld={session.phase === 'world'}
+      notifications={communities.notifications?.id === communityId ? communities.notifications : null}
+      onNotifications={(subscribed) => communities.setNotifications(communityId, subscribed)}
       onJoin={communities.join}
       onRequestToJoin={communities.requestToJoin}
       onCancelRequest={communities.cancelRequest}

@@ -138,7 +138,8 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
           jumpHref={jumpHref}
           chat={chatView}
           viewer={viewer.data ?? null}
-          onViewerRetry={viewer.isError ? () => void viewer.refetch() : undefined}
+          viewerLoading={viewer.isFetching}
+          onViewerRetry={viewer.isError && !viewer.isFetching ? () => void viewer.refetch() : undefined}
           account={signer?.signer ?? null}
           onLike={(_, liked) => (signer ? write({ liked }) : signInFirst())}
           onFavorite={(_, favorite) => (signer ? write({ favorite }) : signInFirst())}

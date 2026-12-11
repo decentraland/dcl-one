@@ -178,9 +178,10 @@ module.exports.getNativeInput = async function() {
     return await Deno.core.ops.op_native_input()
 }
 
-// get current key bindings
+// get current key bindings, and the engine's default ones
 // -> {
-//   bindings: (string, string[])[]
+//   bindings: (string, string[])[],
+//   defaults: (string, string[])[]
 // }
 module.exports.getInputBindings = async function() {
     return await Deno.core.ops.op_get_bindings()
@@ -302,6 +303,14 @@ module.exports.getServiceUrls = async function() {
 // string[]: the official wallets the nametags mark, lowercase 0x addresses
 module.exports.getOfficialWallets = async function() {
     return await Deno.core.ops.op_get_official_wallets()
+}
+
+// [{ name: string, on: boolean, variant: { name: string, enabled: boolean,
+//    payload: { type: string, value: string } | null } | null }]: the named feature flags, in
+// the order asked, after the `ff` overrides. A name the client doesn't read is off with no
+// variant. Resolves once the engine has read its feature flags.
+module.exports.getFeatureFlags = async function(names) {
+    return await Deno.core.ops.op_get_feature_flags(names)
 }
 
 // {
@@ -582,7 +591,7 @@ module.exports.getPermanentPermissions = async function(body) {
 }
 
 module.exports.getPermissionTypes = function() {
-    return Deno.core.ops.getPermissionTypes();
+    return Deno.core.ops.op_get_permission_types();
 }
 
 module.exports.setInteractableArea = function(body) {

@@ -41,7 +41,7 @@ import {
 } from '@/data/lib/creators/sales'
 import { createTrade, fetchSignatureIndexes, fetchTrade, tradeSigner } from '@/data/lib/creators/trades'
 
-// Collections whose sales this tab enabled: builder-server reports minters from the subgraph, which
+// Collections whose sales this tab enabled: the builder reports minters from its chain copy, which
 // lags the transaction by a while, so a refetch in between must not bring the Enable Sales step back.
 // Never evicted: this app cannot remove the minter, so only a full reload picks up an external removal.
 const enabledInSession = new Set<string>()
@@ -249,8 +249,8 @@ export type SendItemsVariables = {
 }
 
 /**
- * Mints the transfers straight to their recipients and waits until mined. builder-server reads
- * `total_supply` from the subgraph, which lags the transaction, so the items are patched in the cache
+ * Mints the transfers straight to their recipients and waits until mined. The builder reads
+ * `total_supply` from its chain copy, which lags the transaction, so the items are patched in the cache
  * rather than refetched.
  */
 export function useSendItems(session: Session | null) {

@@ -7,7 +7,6 @@ import {
 } from '../../../components/EventCard/EventCard'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
-import { PlaceCard } from '../../../components/PlaceCard/PlaceCard'
 import {
   GeneralAddToCalendar,
   GeneralReminderOff,
@@ -22,7 +21,6 @@ import type {
   EventCardCreator,
   ExperienceCardProps,
   JumpIn,
-  LiveEventCardProps,
   MyEventCardProps,
   RemindControl
 } from './types'
@@ -37,43 +35,6 @@ export function hostOf(creator: EventCardCreator): PublicCreator {
 }
 
 const creatorOf = (creator: EventCardCreator | undefined) => (creator ? hostOf(creator) : undefined)
-
-/** Live Now: a live event or a busy place, as the public PlaceCard's Live Now variant. */
-function LiveNowCard({
-  title,
-  image,
-  href,
-  onOpen,
-  users,
-  usersLabel,
-  creator,
-  live,
-  jumpIn,
-  priority = false
-}: LiveEventCardProps & { priority?: boolean }) {
-  const { text } = useEventsCopy()
-  return (
-    <PlaceCard
-      variant="live"
-      title={title}
-      href={href}
-      onOpen={onOpen}
-      image={image ?? undefined}
-      priority={priority}
-      // A missing count is unknown and shows none; a known zero shows 0.
-      players={users ?? 0}
-      showPlayers={users !== undefined}
-      playersLabel={usersLabel}
-      live={live}
-      creator={creatorOf(creator)}
-      jumpHref={jumpIn?.href}
-      jumpLabel={text('Jump In')}
-      liveLabel={text('LIVE')}
-      byLabel={text('By')}
-      onJumpIn={jumpIn?.onJumpIn}
-    />
-  )
-}
 
 type ActionProps = { title: string; remind?: RemindControl; calendarHref?: string }
 
@@ -141,6 +102,7 @@ function EventActions({
   const share = (
     <Tooltip
       anchor={copyAnchor}
+      surface="dark-bold"
       label={copyFeedback.status}
       open={Boolean(copyFeedback.status)}
       trigger="manual"
@@ -262,7 +224,7 @@ function UpcomingCard({
   )
 }
 
-/** A card in an All Events day column, with actions matched to the event state. */
+/** A large event card for Live Now or an All Events day column. */
 function DayCard({
   title,
   image,
@@ -275,8 +237,14 @@ function DayCard({
   time,
   remind,
   calendarHref,
-  jumpIn
-}: ExperienceCardProps) {
+  jumpIn,
+  priority = false,
+  placeFallback = false
+}: Omit<ExperienceCardProps, 'time'> & {
+  time?: ExperienceCardProps['time']
+  priority?: boolean
+  placeFallback?: boolean
+}) {
   const { text } = useEventsCopy()
   const copyFeedback = useCopyLink(href)
   return (
@@ -286,10 +254,11 @@ function DayCard({
       href={href}
       onOpen={onOpen}
       image={image}
+      priority={priority}
       creator={creatorOf(creator)}
       byLabel={text('By')}
       liveLabel={text('LIVE')}
-      live={live}
+      {...(placeFallback ? { appearance: 'live' } : { live })}
       players={live ? users : undefined}
       playersLabel={live ? usersLabel : undefined}
       time={time}
@@ -297,7 +266,7 @@ function DayCard({
         <EventActions
           size="day"
           title={title}
-          live={live}
+          live={live || placeFallback}
           jumpIn={jumpIn}
           remind={remind}
           calendarHref={calendarHref}
@@ -334,4 +303,4 @@ function MyEventCard({ title, image, href, creator, time, status }: MyEventCardP
   )
 }
 
-export { DayCard, LiveNowCard, MyEventCard, UpcomingCard }
+export { DayCard, MyEventCard, UpcomingCard }
