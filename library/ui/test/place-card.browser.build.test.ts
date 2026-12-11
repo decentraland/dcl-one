@@ -74,6 +74,61 @@ async function moveToCard(id: string) {
   await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
 }
 
+describe('when a Sites grid PlaceCard shows a LIVE badge', () => {
+  let badgePoint: { x: number; y: number }
+
+  beforeEach(async () => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 850,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+    await browser.session.navigate(browser.origin)
+    badgePoint = await browser.evaluate(`(async () => {
+      let badge
+      for (let attempt = 0; attempt < 100; attempt++) {
+        badge = document.querySelector('#web [title="Live event"]')
+        if (badge) break
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      if (!badge) throw new Error('Missing LIVE badge')
+      const { x, y, width, height } = badge.getBoundingClientRect()
+      return { x: x + width / 2, y: y + height / 2 }
+    })()`)
+  })
+
+  describe('and the browser has touch input', () => {
+    beforeEach(async () => {
+      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    })
+
+    it('should open the place on the first tap over the LIVE badge', async () => {
+      await browser.session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [badgePoint]
+      })
+      await browser.session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+
+      expect(await browser.evaluate('location.hash')).toBe('#details')
+    })
+  })
+
+  describe('and the browser has a mouse', () => {
+    beforeEach(async () => {
+      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
+    })
+
+    it('should keep the event name available under the mouse', async () => {
+      expect(
+        await browser.evaluate(
+          `document.elementFromPoint(${badgePoint.x}, ${badgePoint.y}).closest('[title]')?.title`
+        )
+      ).toBe('Live event')
+    })
+  })
+})
+
 describe('when PlaceCard renders the desktop below layout', () => {
   beforeEach(async () => {
     await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: false })
