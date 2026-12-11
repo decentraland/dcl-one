@@ -73,6 +73,7 @@ describe('when Events cards reveal their controls', () => {
       configuration: 'desktop'
     })
     await session.navigate(server.resolvedUrls!.local[0]!)
+    await session.send('Page.bringToFront')
     await evaluate(
       `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==16||document.querySelectorAll(${JSON.stringify(LIVE_NOW_CARD)}).length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
     )
@@ -542,6 +543,88 @@ describe('when Events cards reveal their controls', () => {
           .toBe('Copied')
       }
     }
+  })
+
+  describe.each([
+    ['day', '[data-live-day] article'],
+    ['small', UPCOMING]
+  ])('and the %s card opens its Share menu', (_variant, selector) => {
+    const share = `${selector} button[aria-haspopup="menu"]`
+    const revealed = () =>
+      evaluate<{ opacity: string; coverHeight: number }>(`(() => {
+        const card = document.querySelector(${JSON.stringify(share)}).closest('article')
+        return {
+          opacity: getComputedStyle(card.querySelector('[class*="showOnHover"]')).opacity,
+          coverHeight: card.querySelector('[class*="_cover_"]').getBoundingClientRect().height
+        }
+      })()`)
+
+    it.each(['pointer', 'keyboard'])(
+      'should keep the action row and cover in place with the %s outside the card',
+      async (input) => {
+        if (input === 'pointer') {
+          await hover(selector)
+        } else {
+          await evaluate(`document.querySelector(${JSON.stringify(share)}).focus()`)
+          await evaluate('new Promise(resolve => setTimeout(resolve, 350))')
+        }
+        const before = await revealed()
+        expect(before.opacity).toBe('1')
+        expect(before.coverHeight).toBeGreaterThan(0)
+
+        if (input === 'pointer') {
+          const button = await rect(share)
+          for (const type of ['mousePressed', 'mouseReleased']) {
+            await session.send('Input.dispatchMouseEvent', {
+              type,
+              x: button.x + button.width / 2,
+              y: button.y + button.height / 2,
+              button: 'left',
+              clickCount: 1
+            })
+          }
+        } else {
+          await session.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Enter',
+            code: 'Enter',
+            windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 13,
+            text: '\r'
+          })
+          await session.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Enter',
+            code: 'Enter'
+          })
+        }
+
+        const item = '[role="menu"] [role="menuitem"]'
+        await expect.poll(() => evaluate(`Boolean(document.querySelector('${item}'))`)).toBe(true)
+        if (input === 'pointer') {
+          const menu = await rect(item)
+          await session.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: menu.x + menu.width / 2,
+            y: menu.y + menu.height / 2
+          })
+        }
+        await evaluate('new Promise(resolve => setTimeout(resolve, 350))')
+
+        expect(
+          await evaluate(`(() => {
+            const trigger = document.querySelector(${JSON.stringify(share)})
+            const card = trigger.closest('article')
+            return {
+              expanded: trigger.getAttribute('aria-expanded'),
+              hoveringCard: card.matches(':hover'),
+              focusInMenu: !!document.activeElement.closest('[role="menu"]')
+            }
+          })()`)
+        ).toEqual({ expanded: 'true', hoveringCard: false, focusInMenu: true })
+        expect(await revealed()).toEqual(before)
+      }
+    )
   })
 
   describe('and the card link is copied', () => {
