@@ -40,8 +40,7 @@
   backdrop-filter: saturate(1.8) blur(20px);
   pointer-events: none;
 }
-/* Under a section sub nav (the Shop's, Create's) the bar keeps its light scrim at every width so the violet field shows
-   through, and deepens once the page scrolls, as decentraland.org's Shop and Create bars do. */
+/* The top bar over a page or section backdrop keeps its light scrim at rest and deepens once the page scrolls. */
 .root[data-shade-on-scroll],
 :global([data-site-layout]:has([data-section-subnav])) .root {
   --sites-top-bar-bg: var(--dcl-bg-navbar);
@@ -96,4 +95,14 @@
     flex-wrap: wrap;
     row-gap: var(--dcl-space-8);
   }
+}
+
+.portraitViewer {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
+.portraitViewer[data-ready] {
+  visibility: visible;
 }

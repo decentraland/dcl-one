@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   SitesFooter,
   SitesLocaleContext,
+  sitesFooterCopy,
   type FooterCopy,
   SitesSectionNavigation,
   type SitesSectionItem,
@@ -52,7 +53,7 @@ function SitesCreditsChip({ account }: { account: string }) {
   });
   if (isLoading || isError) return null;
   const shown = formatCreditsBalance(data?.credits ?? 0);
-  return <NavCreditsBalance as={Link} to="/shop/credits" label={shown} tooltip={currency} aria-label={`${shown} ${currency}`} />;
+  return <NavCreditsBalance as={Link} to="/shop/credits" label={shown} tooltip={currency} data-testid="navbar-credits" />;
 }
 
 export default function SitesLayout({
@@ -101,7 +102,7 @@ export default function SitesLayout({
       <div className={styles.body}>
         <a className={styles.skip} href={`#${pageId}`}>{sitesNavigationLabel(locale, "Skip to content")}</a>
         <div className={styles.page} id={pageId} tabIndex={-1}>{children}</div>
-        <SitesFooter footerCopy={footerCopy} docsUrl={docsUrl} onSubscribe={subscribeSiteNewsletter} />
+        <SitesFooter footerCopy={footerCopy ?? sitesFooterCopy[locale]} docsUrl={docsUrl} onSubscribe={subscribeSiteNewsletter} />
       </div>
     </SiteLayout>
   );

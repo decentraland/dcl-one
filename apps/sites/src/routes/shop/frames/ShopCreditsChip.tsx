@@ -17,7 +17,6 @@ import { cardPurchasesOf } from "@shop/credits/credits";
 import { useContext, type ReactNode } from "react";
 import { navProfileCopy } from "@/features/components/chrome/nav-profile-copy";
 
-
 function Chip() {
   const locale = useContext(SitesLocaleContext)?.locale ?? "en";
   const currency = navProfileCopy[locale].labels.credits;
@@ -25,9 +24,9 @@ function Chip() {
   const { data, isLoading, isError } = useBalance(account);
   if (!account || isLoading || isError) return null;
   const shown = formatCreditsBalance(data?.credits ?? 0);
-  const props = { label: shown, tooltip: currency, "aria-label": `${shown} shop credits`, "data-testid": "navbar-credits" };
+  const props = { label: shown, tooltip: currency, "data-testid": "navbar-credits" };
   return isIapMode() ? (
-    <NavCreditsBalance {...props} as="span" tabIndex={0} />
+    <NavCreditsBalance {...props} as="span" role="img" aria-label={shown} tabIndex={0} />
   ) : (
     <NavCreditsBalance {...props} as={Link} to={`${SHOP_BASE}/credits`} />
   );

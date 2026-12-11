@@ -159,7 +159,6 @@ export default function Home({ loaderData }: Route.ComponentProps) {
             title: copy.rituals[ritual.id],
             href: homeEventHref(ritual.eventId),
             image: ritual.image,
-            mobileImage: ritual.mobileImage,
           }))}
         />
         <ComeHangOut

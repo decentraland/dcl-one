@@ -15,6 +15,13 @@ export type {
   NavBarSection,
   NavBarSignIn
 } from './components/NavBar/NavBar'
+export { DECENTRALAND_SOCIALS, Footer, FooterChevron } from './components/Footer/Footer'
+export type {
+  FooterColumn,
+  FooterLink,
+  FooterProps,
+  FooterSocial
+} from './components/Footer/Footer'
 export {
   decentralandNavigation,
   decentralandNavigationSection,
@@ -32,11 +39,7 @@ export * from './components/AppChrome/chrome-nav'
 export * from './components/AppChrome/thumbnail-public-base'
 export { default as ChromeBody } from './components/AppChrome/ChromeBody'
 export { default as ChromeLink } from './components/AppChrome/ChromeLink'
-export {
-  default as SectionSubnav,
-  sectionField,
-  useScrolledMark
-} from './components/AppChrome/SectionSubnav'
+export { default as SectionSubnav, sectionField } from './components/AppChrome/SectionSubnav'
 export type { SectionSubnavProps } from './components/AppChrome/SectionSubnav'
 export { default as SiteLayout, useSiteLayout } from './components/AppChrome/SiteLayout'
 export type { SiteLayoutProps } from './components/AppChrome/SiteLayout'
@@ -306,6 +309,11 @@ export type {
 } from './components/PaymentOption/PaymentOption'
 
 export { Dropdown } from './components/Dropdown/Dropdown'
+export { LanguageDropdown } from './components/LanguageDropdown/LanguageDropdown'
+export type {
+  LanguageDropdownProps,
+  LanguageOption
+} from './components/LanguageDropdown/LanguageDropdown'
 export type {
   HudDropdownOption,
   HudDropdownProps,
@@ -337,6 +345,7 @@ export {
 export type { MapLayer, MapViewport } from './components/ParcelAtlas/mapView'
 export type { MapImage } from './components/ParcelAtlas/MapImagery'
 export { useMediaQuery } from './hooks/useMediaQuery'
+export { useScrolledMark } from './hooks/useScrolledMark'
 
 export { NotificationsPanel } from './components/NotificationsPanel/NotificationsPanel'
 export type { NotificationsPanelProps } from './components/NotificationsPanel/NotificationsPanel'
