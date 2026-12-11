@@ -595,6 +595,9 @@ function FiatPriceRead({ wei, suffix }: { wei: string; suffix?: string }) {
 type SaleRentBoxProps = { result: NftResult; land: LandNftData; account: string | null; onSignIn?: () => void; onChanged(): void };
 
 function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBoxProps) {
+  // Anyone may browse a LAND; buying, renting, bidding on and managing it are Ethereum transactions, a web3 wallet's,
+  // so an email account (web2) sees none of them. A signed-out visitor keeps them: each starts with signing in.
+  const web3 = useShopWallet().session.kind !== "web2";
   const { nft, order, rental } = result;
   const asset = { chainId: nft.chainId, contractAddress: nft.contractAddress, tokenId: nft.tokenId, owner: nft.owner };
   const rentalOpen = isRentalOpen(rental);
@@ -657,7 +660,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
               </div>
             </div>
             {rental ? <PeriodPicker periods={rental.periods} value={period} onChange={setPeriod} /> : null}
-            {!isOwner ? (
+            {!isOwner && web3 ? (
               <Link
                 className="shop-landtoken__primary"
                 to={`${shopPath("tokenRent", params)}${period !== null ? `?period=${period}` : ""}`}
@@ -709,13 +712,13 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
                   </a>
                 ) : null}
                 <div className="shop-landtoken__sale-buttons">
-                  {buyable ? (
+                  {buyable && web3 ? (
                     <button type="button" className="shop-landtoken__primary" onClick={() => (account ? setBuyingFor(orderReviewKey) : onSignIn?.())} data-testid="land-buy">
                       <ShopManaMark size={16} network="ethereum" />
                       <span>Buy with MANA</span>
                     </button>
                   ) : null}
-                  {offersLocked ? (
+                  {!web3 ? null : offersLocked ? (
                     // A button that does nothing, so no menu or new tab reaches the bid page, yet it takes the focus and
                     // its reason is read with it.
                     <>
@@ -739,7 +742,7 @@ function SaleRentBox({ result, land, account, onSignIn, onChanged }: SaleRentBox
             ) : null}
           </>
         )}
-        {isOwner ? (
+        {isOwner && web3 ? (
           <Link className="shop-landtoken__manage" to={shopPath("tokenManage", params)} data-testid="land-manage">
             Manage
           </Link>

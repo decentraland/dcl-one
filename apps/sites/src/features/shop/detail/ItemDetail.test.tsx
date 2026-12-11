@@ -1033,7 +1033,7 @@ describe("a LAND token", () => {
     expect(await screen.findByTestId("land-preview-skeleton")).toBeInTheDocument();
   });
 
-  it("a web2 session sees the LAND token but none of the Marketplace: no LAND sections, nothing for sale", async () => {
+  it("a web2 session sees the LAND page, which anyone may browse, but nothing to buy or bid on: LAND is Ethereum, web3 only", async () => {
     const nfts = (url: URL) => (url.searchParams.get("owner") && url.searchParams.get("owner") !== RESELLER ? { data: [], total: 0 } : { data: [PARCEL], total: 1 });
     const client = catalogClient("ok", { "/v1/nfts": nfts, "/v1/items": { data: [], total: 0 }, "/v3/catalog/unified": { data: [], total: 0 } });
     render(
@@ -1042,8 +1042,9 @@ describe("a LAND token", () => {
       </ShopHarness>,
     );
     expect(await screen.findByRole("heading", { level: 1, name: "Parcel 12,-4" })).toBeTruthy();
-    expect(screen.queryByTestId("land-branch")).toBeNull();
+    expect(await screen.findByTestId("land-branch")).toBeInTheDocument();
     expect(screen.queryByTestId("payment-panel")).toBeNull();
+    expect(screen.queryByTestId("make-offer")).toBeNull();
   });
 });
 
