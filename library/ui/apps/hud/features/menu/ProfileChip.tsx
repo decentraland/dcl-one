@@ -2,7 +2,8 @@
 // Profile, Sign Out, Exit). Matches the Explorer 2.0 menu profile popover.
 
 import { useEffect, useRef, useState } from 'react'
-import { Avatar, HeaderButton, VerifiedBadge } from '../../design'
+import { GeneralLeave, GeneralVerified } from '@dcl/one-ui'
+import { Avatar, HeaderButton } from '../../design'
 import { shortAddr } from '@explorer-core/lib/identity'
 import { knownUserColor } from '../session/profileStore'
 import styles from './ProfileChip.module.css'
@@ -13,15 +14,6 @@ function PowerIcon(): React.JSX.Element {
     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
       <path d="M12 3v8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
       <path d="M6.6 6.8a7 7 0 1 0 10.8 0" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  )
-}
-
-function ExitIcon(): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
-      <path d="M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      <path d="M10 12h11m0 0-3.5-3.5M21 12l-3.5 3.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -102,7 +94,7 @@ export function ProfileChip({
             <Avatar src={picture} name={name} color={color} size={72} />
             <div className={styles.name} style={{ color }}>
               {name}
-              {claimed && <VerifiedBadge size={18} />}
+              {claimed && <GeneralVerified size={18} aria-label="verified" className={styles.verified} />}
             </div>
             {address && (
               <>
@@ -135,7 +127,7 @@ export function ProfileChip({
             )}
             {onExit && (
               <button type="button" className={`${styles.action} ${styles.exit}`} onClick={onExit}>
-                <ExitIcon />
+                <GeneralLeave size={20} aria-hidden="true" />
                 EXIT
               </button>
             )}
