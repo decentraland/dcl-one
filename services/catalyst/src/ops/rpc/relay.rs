@@ -74,14 +74,38 @@ enum Plan {
     Forward(Forward),
 }
 
-fn memo_key(req: &Value, network: &str, method: &str) -> Option<(String, Duration)> {
+/// The memo key of `req`, bound to the upstream the request is forwarded
+/// to: an answer is only ever reused for the same network on the same
+/// upstream, so replacing or recreating a network's upstream never serves
+/// the previous one's answers, and a request still in flight to the old
+/// upstream stores its answer under the old key. The key stays in process
+/// memory; it is never logged.
+fn memo_key(
+    req: &Value,
+    network: &str,
+    upstream: &str,
+    method: &str,
+) -> Option<(String, Duration)> {
+    let network = format!("{}\u{0}{upstream}", network.to_ascii_lowercase());
+    if method == "eth_getBlockByNumber" {
+        // Exactly `[tag, false]`: the header and transaction hashes of a
+        // moving tag, the shape clients poll.
+        let Some(Value::Array(params)) = req.get("params") else {
+            return None;
+        };
+        let [Value::String(tag), Value::Bool(false)] = params.as_slice() else {
+            return None;
+        };
+        let ttl = RpcMemo::block_tag_ttl(tag)?;
+        return Some((format!("{network}:{method}:{tag}"), ttl));
+    }
     let ttl = RpcMemo::ttl_for(method)?;
     let no_params = match req.get("params") {
         None | Some(Value::Null) => true,
         Some(Value::Array(params)) => params.is_empty(),
         Some(_) => false,
     };
-    no_params.then(|| (format!("{}:{method}", network.to_ascii_lowercase()), ttl))
+    no_params.then(|| (format!("{network}:{method}"), ttl))
 }
 
 fn plan(state: &State, network: &str, upstream: Option<&str>, req: Value) -> Plan {
@@ -103,7 +127,7 @@ fn plan(state: &State, network: &str, upstream: Option<&str>, req: Value) -> Pla
             &format!("Unsupported network: {network}"),
         ));
     }
-    let memo = memo_key(&req, network, method);
+    let memo = upstream.and_then(|upstream| memo_key(&req, network, upstream, method));
     if let Some((key, _)) = &memo
         && let Some(body) = state.memo.get(key)
     {
@@ -820,6 +844,125 @@ pub(super) mod tests {
         )
         .await;
         assert_eq!(upstream.posts.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn chain_id_gas_price_and_moving_block_tags_are_memoized_briefly() {
+        let (url, upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url), ("amoy", &url)]);
+        // Neither is in the seed; an operator admits them (`/admin/rpc/methods`).
+        state.allowed_methods.write().unwrap().extend([
+            "eth_chainId".to_string(),
+            "eth_maxPriorityFeePerGas".to_string(),
+        ]);
+        let repeated = [
+            json!({ "method": "eth_chainId", "params": [] }),
+            json!({ "method": "eth_chainId" }),
+            json!({ "method": "eth_gasPrice", "params": [] }),
+            json!({ "method": "eth_maxPriorityFeePerGas", "params": [] }),
+            json!({ "method": "eth_getBlockByNumber", "params": ["latest", false] }),
+            json!({ "method": "eth_getBlockByNumber", "params": ["finalized", false] }),
+            json!({ "method": "eth_getBlockByNumber", "params": ["safe", false] }),
+        ];
+        // eth_chainId is one key with or without an empty params array.
+        let distinct = repeated.len() - 1;
+        for (round, network) in [(0, "polygon"), (1, "POLYGON")] {
+            for (i, req) in repeated.iter().enumerate() {
+                let mut req = req.clone();
+                req["id"] = json!(format!("{round}-{i}"));
+                let out = handle_single(&state, network, req).await;
+                assert_eq!(out["id"], json!(format!("{round}-{i}")));
+                assert!(out.get("result").is_some(), "{out}");
+            }
+        }
+        assert_eq!(upstream.posts.load(Ordering::SeqCst), distinct);
+        // Another network is another key.
+        handle_single(&state, "amoy", json!({ "id": 1, "method": "eth_chainId" })).await;
+        assert_eq!(upstream.posts.load(Ordering::SeqCst), distinct + 1);
+    }
+
+    #[tokio::test]
+    async fn numbered_blocks_full_blocks_and_odd_params_are_not_memoized() {
+        let (url, upstream) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &url)]);
+        let never = [
+            json!({ "method": "eth_getBlockByNumber", "params": ["0x10", false] }),
+            json!({ "method": "eth_getBlockByNumber", "params": ["latest", true] }),
+            json!({ "method": "eth_getBlockByNumber", "params": ["latest"] }),
+            json!({ "method": "eth_getBlockByNumber", "params": ["pending", false] }),
+            json!({ "method": "eth_getBlockByNumber", "params": ["latest", false, 1] }),
+            json!({ "method": "eth_gasPrice", "params": ["latest"] }),
+            json!({ "method": "eth_call", "params": [{ "to": "0x1", "data": "0x" }, "latest"] }),
+        ];
+        for round in 0..2 {
+            for (i, req) in never.iter().enumerate() {
+                let mut req = req.clone();
+                req["id"] = json!(format!("{round}-{i}"));
+                handle_single(&state, "polygon", req).await;
+            }
+        }
+        assert_eq!(upstream.posts.load(Ordering::SeqCst), 2 * never.len());
+    }
+
+    #[tokio::test]
+    async fn replacing_an_upstream_never_serves_the_previous_ones_answers() {
+        let (first_url, first) = mock_upstream(true).await;
+        let (second_url, second) = mock_upstream(true).await;
+        let state = test_state(&[("polygon", &first_url)]);
+        state
+            .allowed_methods
+            .write()
+            .unwrap()
+            .insert("eth_chainId".to_string());
+        let ask = |id: u64| json!({ "id": id, "method": "eth_chainId", "params": [] });
+        handle_single(&state, "polygon", ask(1)).await;
+        handle_single(&state, "polygon", ask(2)).await;
+        assert_eq!(first.posts.load(Ordering::SeqCst), 1);
+        // Replaced: the new upstream is asked at once.
+        state
+            .upstreams
+            .write()
+            .unwrap()
+            .insert("polygon".into(), second_url.clone());
+        handle_single(&state, "polygon", ask(3)).await;
+        assert_eq!(second.posts.load(Ordering::SeqCst), 1);
+        handle_single(&state, "polygon", ask(4)).await;
+        assert_eq!(second.posts.load(Ordering::SeqCst), 1);
+        // Removed, then recreated on the first upstream: its own answers only.
+        state.upstreams.write().unwrap().remove("polygon");
+        let gone = handle_single(&state, "polygon", ask(5)).await;
+        assert_eq!(gone["error"]["code"], json!(-32602));
+        state
+            .upstreams
+            .write()
+            .unwrap()
+            .insert("polygon".into(), first_url.clone());
+        handle_single(&state, "polygon", ask(6)).await;
+        assert_eq!(second.posts.load(Ordering::SeqCst), 1);
+        assert_eq!(first.posts.load(Ordering::SeqCst), 1);
+        // An answer from the old upstream, stored late, is never read for the new one.
+        let req = ask(7);
+        let (old_key, _) = memo_key(&req, "polygon", &first_url, "eth_chainId").unwrap();
+        let (new_key, _) = memo_key(&req, "polygon", &second_url, "eth_chainId").unwrap();
+        assert_ne!(old_key, new_key);
+    }
+
+    #[test]
+    fn a_memo_entry_expires() {
+        let memo = RpcMemo::default();
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "result": "0x89" });
+        memo.put("polygon:eth_chainId".into(), Duration::ZERO, &body);
+        assert_eq!(memo.get("polygon:eth_chainId"), None);
+        memo.put("polygon:eth_chainId".into(), Duration::from_secs(60), &body);
+        assert_eq!(memo.get("polygon:eth_chainId"), Some(body));
+        // An error is never remembered.
+        let error = json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -1, "message": "x" } });
+        memo.put(
+            "polygon:eth_gasPrice".into(),
+            Duration::from_secs(60),
+            &error,
+        );
+        assert_eq!(memo.get("polygon:eth_gasPrice"), None);
     }
 
     /// The guarded path (no private opt-in): the test client admits the
