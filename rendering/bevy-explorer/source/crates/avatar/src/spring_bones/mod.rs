@@ -10,13 +10,14 @@ use bevy::{
     ecs::system::ParamSet,
     platform::collections::{HashMap, HashSet},
     prelude::*,
-    transform::helper::TransformHelper,
+    transform::{helper::TransformHelper, TransformSystem},
 };
 use collectibles::{
     spring_bones::{SpringBoneModel, SpringBoneParams},
     wearables::WearableUrn,
 };
 use common::{
+    anim_last_system,
     sets::PostUpdateSets,
     structs::{AppConfig, PlayerTeleported, PrimaryCamera, PrimaryUser},
 };
@@ -41,6 +42,15 @@ impl Plugin for SpringBonesPlugin {
             .init_resource::<SpringStepper>()
             // comms registers it in the Explorer; an app without comms still runs the system
             .add_event::<PlayerTeleported>()
+            // the swing is solved from the bones this frame's animation posed, and written before
+            // the transforms propagate. The Explorer's set chain (scene_runner's
+            // `TransformAndParentPlugin`) says the same; an app without it still gets the order
+            .configure_sets(
+                PostUpdate,
+                PostUpdateSets::SpringBones
+                    .after(anim_last_system!())
+                    .before(TransformSystem::TransformPropagate),
+            )
             .add_systems(
                 PostUpdate,
                 simulate_spring_bones.in_set(PostUpdateSets::SpringBones),
@@ -743,6 +753,64 @@ mod tests {
         world.run_system_once(plan).unwrap();
 
         assert!(world.resource::<Planned>().0.is_empty());
+    }
+
+    mod ordering {
+        use bevy::ecs::schedule::{NodeId, ScheduleGraph};
+
+        use super::*;
+
+        /// the node of the set whose debug name `matches` accepts
+        fn set_node(graph: &ScheduleGraph, matches: impl Fn(&str) -> bool) -> Option<NodeId> {
+            graph
+                .system_sets()
+                .find(|(_, set, _)| matches(&format!("{set:?}")))
+                .map(|(id, _, _)| id)
+        }
+
+        /// whether `app`'s PostUpdate runs the spring-bone set after the last animation system
+        /// and before the transforms propagate, once its schedule is built
+        fn spring_bones_ordered(app: &mut App) -> (bool, bool) {
+            let world = app.world_mut();
+            let mut schedule = world
+                .resource_mut::<Schedules>()
+                .remove(PostUpdate)
+                .unwrap();
+            // a cycle or a conflicting order fails here
+            schedule.initialize(world).unwrap();
+            let graph = schedule.graph();
+            let spring = set_node(graph, |name| name == "SpringBones").unwrap();
+            let edge = |from: Option<NodeId>, to: Option<NodeId>| {
+                from.zip(to)
+                    .is_some_and(|(from, to)| graph.dependency().graph().contains_edge(from, to))
+            };
+            let animation = set_node(graph, |name| name.contains("expire_completed_transitions"));
+            let propagate = set_node(graph, |name| name == "TransformPropagate");
+            (edge(animation, Some(spring)), edge(Some(spring), propagate))
+        }
+
+        #[test]
+        fn the_plugin_orders_the_set_after_the_animation_and_before_propagation() {
+            // an app with the avatar renderer and none of the scene runner
+            let mut app = App::new();
+            app.add_plugins(SpringBonesPlugin);
+            assert_eq!(spring_bones_ordered(&mut app), (true, true));
+        }
+
+        // the scene runner comes with the Explorer's part of the crate
+        #[cfg(feature = "explorer")]
+        #[test]
+        fn the_scene_runners_ordering_of_the_same_set_builds_with_it() {
+            let mut app = App::new();
+            app.init_resource::<scene_runner::SceneLoopSchedule>()
+                .init_resource::<scene_runner::update_world::CrdtExtractors>()
+                .add_plugins((
+                    SpringBonesPlugin,
+                    scene_runner::update_world::transform_and_parent::TransformAndParentPlugin,
+                ));
+            // no cycle, and the same two constraints
+            assert_eq!(spring_bones_ordered(&mut app), (true, true));
+        }
     }
 
     mod simulation {

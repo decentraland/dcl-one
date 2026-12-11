@@ -218,7 +218,8 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   bones in view have come to rest, so hair switched into view is captured where it settles, not
   as it falls. A view change during that capture, and an update during any sized capture (the
   latest one), reach the engine when the last capture ends, its wait included; a sized capture
-  asked while an update is being applied starts once that update's commands are sent. Without a size,
+  asked while an update is being applied starts once that update's whole run has ended (its
+  profile, item and emote lookups included), or after 15 s if a lookup hangs. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the
