@@ -272,6 +272,16 @@ export async function initEngine() {
   window.__openExternalUrl = (url) => {
     if (!window.open(url, "_blank")) console.warn("[Main JS] window.open blocked:", url);
   };
+  // A text file the engine saves (the self replica's recordings): downloaded into the browser's
+  // downloads under `name`.
+  window.__saveTextFile = (name, text) => {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
 
   // The content cache's upkeep (content_cache.js): the engine's workers ask, the service worker trims.
   installContentCachePageFunctions(window);

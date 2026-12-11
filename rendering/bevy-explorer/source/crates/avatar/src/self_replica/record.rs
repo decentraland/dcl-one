@@ -16,6 +16,15 @@
 //!   and `sent` (whether the teleport went to the server model: false off the Pulse grid).
 //! - `footer`, last, on stop: `frames`, `dropped` (lines dropped undrained, oldest first; never the
 //!   header) and `links` (what each hop of the loopback did with its sends).
+//!
+//! A part of a run recorded from `record` to `save` ([`Capture`]) is saved as a file of its own in
+//! the same format, on the run's clock: its header is the run's as it stood at the window's start
+//! (the conditions and tuning changed before it folded in) with `window` (`from` and `to`, the
+//! seconds it keeps, and the `trimStart` and `trimEnd` cut off its ends); then the lines whose `t`
+//! is in the window; then its footer: `frames` and `dropped` (of the window) and `links` (the run's
+//! so far).
+
+use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use common::structs::MoveKind;
@@ -24,7 +33,7 @@ use serde_json::{json, Value};
 use crate::foreign_dynamics::{PlaybackProbe, RemoteGait};
 use crate::remote_timeline::{buffer::Point, delay::DelayMode, state::Announced};
 
-use super::{loopback::LoopbackStats, move_kind_name, server::CLOCK_START_MS};
+use super::{loopback::LoopbackStats, move_kind_name, server::CLOCK_START_MS, MAX_WAITING_LINES};
 
 pub(super) const FORMAT: &str = "dcl-self-replica/2";
 
@@ -84,7 +93,7 @@ pub(super) struct FrameIo {
     pub(super) anims: u32,
 }
 
-fn round(v: f64, places: i32) -> Value {
+pub(super) fn round(v: f64, places: i32) -> Value {
     if !v.is_finite() {
         return Value::Null;
     }
@@ -276,6 +285,125 @@ pub(super) fn src_stem(src: &str) -> String {
     file[..stem.unwrap_or(file.len())].to_owned()
 }
 
+/// Seconds cut off the start and the end of a part recorded with `record` and `save`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Trim {
+    pub(super) start: f64,
+    pub(super) end: f64,
+}
+
+impl Default for Trim {
+    fn default() -> Self {
+        Self {
+            start: 1.0,
+            end: 1.0,
+        }
+    }
+}
+
+/// The lines of a run from `record` on, until `save`; past [`MAX_WAITING_LINES`] the oldest go.
+pub(super) struct Capture {
+    /// When `record` came, seconds on the recording's clock.
+    pub(super) from: f64,
+    /// The run's header as it stood then.
+    header: Value,
+    lines: VecDeque<String>,
+    dropped: u64,
+}
+
+/// A part saved: the file's text and what it holds.
+#[derive(Debug)]
+pub(super) struct Saved {
+    pub(super) text: String,
+    /// Its lines, header and footer among them.
+    pub(super) lines: usize,
+    pub(super) frames: usize,
+    /// The seconds it keeps, on the recording's clock.
+    pub(super) window: (f64, f64),
+}
+
+impl Capture {
+    pub(super) fn new(from: f64, header: Value) -> Self {
+        Self {
+            from,
+            header,
+            lines: VecDeque::new(),
+            dropped: 0,
+        }
+    }
+
+    pub(super) fn push(&mut self, line: &str) {
+        if self.lines.len() >= MAX_WAITING_LINES {
+            self.lines.pop_front();
+            self.dropped += 1;
+        }
+        self.lines.push_back(line.to_owned());
+    }
+
+    pub(super) fn lines(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The part ended at `to` (seconds on the recording's clock), its ends trimmed, as its file
+    /// holds it: header, the lines in the window, footer.
+    pub(super) fn finish(&self, to: f64, trim: Trim, links: Value) -> Saved {
+        let window = (self.from + trim.start, to - trim.end);
+        let mut header = self.header.clone();
+        let mut kept = Vec::new();
+        let mut frames = 0;
+        for line in &self.lines {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let Some(t) = value["t"].as_f64() else {
+                continue;
+            };
+            if t < window.0 {
+                // what changed before the window is how it starts
+                match value["type"].as_str() {
+                    Some("tuning") => {
+                        header["delayMode"] = value["tuning"]["delayMode"].clone();
+                        header["tuning"] = value["tuning"].clone();
+                    }
+                    Some("net") => header["net"] = value["net"].clone(),
+                    _ => {}
+                }
+            } else if t <= window.1 {
+                frames += usize::from(value["type"] == "frame");
+                kept.push(line.as_str());
+            }
+        }
+        header["window"] = json!({
+            "from": round(window.0, 5),
+            "to": round(window.1, 5),
+            "trimStart": trim.start,
+            "trimEnd": trim.end,
+        });
+        let footer = json!({
+            "type": "footer",
+            "frames": frames,
+            "dropped": self.dropped,
+            "links": links,
+        });
+        let (header, footer) = (header.to_string(), footer.to_string());
+        let lines = kept.len() + 2;
+        let text = std::iter::once(header.as_str())
+            .chain(kept)
+            .chain(std::iter::once(footer.as_str()))
+            .fold(String::new(), |mut text, line| {
+                text.push_str(line);
+                text.push('\n');
+                text
+            });
+        Saved {
+            text,
+            lines,
+            frames,
+            window,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,5 +494,60 @@ mod tests {
         assert_eq!(src_stem("assets/animations/Jump_Start.glb"), "Jump_Start");
         assert_eq!(src_stem(r"assets\Run.GLB"), "Run");
         assert_eq!(src_stem("Idle"), "Idle");
+    }
+
+    /// a part saved keeps the lines of its window alone, its ends trimmed, between a header that
+    /// starts it as the window starts and a footer that counts its frames
+    #[test]
+    fn a_saved_part_keeps_its_trimmed_window_from_header_to_footer() {
+        let header =
+            json!({"type": "header", "delayMode": "smooth", "tuning": {"delayMode": "smooth"}});
+        let mut capture = Capture::new(10.0, header);
+        let frame = |t: f64| json!({"type": "frame", "t": t}).to_string();
+        for i in 0..=50 {
+            capture.push(&frame(10.0 + f64::from(i) * 0.1));
+        }
+        // changed in the trimmed start: the header takes it
+        capture.push(
+            &json!({"type": "tuning", "t": 10.5, "tuning": {"delayMode": "responsive"}})
+                .to_string(),
+        );
+        // changed inside the window: kept as a line
+        capture.push(&json!({"type": "net", "t": 12.0, "net": {"name": "n1"}}).to_string());
+        let saved = capture.finish(15.0, Trim::default(), json!({"pulseUp": {}}));
+        let lines: Vec<Value> = saved
+            .text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(saved.lines, lines.len());
+        let header = &lines[0];
+        assert_eq!(header["type"], "header");
+        assert_eq!(header["delayMode"], "responsive");
+        assert_eq!(
+            header["window"],
+            json!({"from": 11.0, "to": 14.0, "trimStart": 1.0, "trimEnd": 1.0})
+        );
+        let footer = lines.last().unwrap();
+        assert_eq!(footer["type"], "footer");
+        let body = &lines[1..lines.len() - 1];
+        assert!(
+            body.iter()
+                .all(|line| (11.0..=14.0).contains(&line["t"].as_f64().unwrap())),
+            "{body:?}"
+        );
+        let frames = body.iter().filter(|line| line["type"] == "frame").count();
+        // 11.0 to 14.0 every 0.1 s, give or take the float sums at the ends
+        assert!((29..=31).contains(&frames), "{frames}");
+        assert_eq!(footer["frames"], frames);
+        assert_eq!(saved.frames, frames);
+        assert!(body.iter().any(|line| line["type"] == "net"));
+        assert!(saved.text.ends_with('\n'));
+
+        // trimmed past its length, a part keeps its header and footer
+        let empty =
+            Capture::new(0.0, json!({"type": "header"})).finish(1.5, Trim::default(), json!({}));
+        assert_eq!(empty.lines, 2);
+        assert_eq!(empty.frames, 0);
     }
 }

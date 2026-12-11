@@ -24,20 +24,25 @@ pub(crate) mod server;
 
 mod impair;
 mod record;
+mod view;
 
 use std::{collections::VecDeque, time::Duration};
 
 use alloy_core::primitives::Address;
 use bevy::{
-    animation::graph::AnimationNodeType, app::Propagate, platform::collections::HashMap,
-    prelude::*, render::view::RenderLayers,
+    animation::graph::AnimationNodeType,
+    app::Propagate,
+    platform::collections::HashMap,
+    prelude::*,
+    render::view::{RenderLayers, VisibilitySystems},
 };
 use bevy_console::ConsoleCommand;
 use common::{
     dynamics::landed,
+    sets::PostUpdateSets,
     structs::{
         AvatarDynamicState, Clips, ForeignAvatar, HeadSync, MoveKind, PlayerTeleported,
-        PointAtSync, PrimaryUser, SceneDrivenAnim,
+        PointAtSync, PrimaryCamera, PrimaryUser, SceneDrivenAnim,
     },
 };
 use comms::{
@@ -66,7 +71,7 @@ use crate::{
 };
 use impair::{from_now, impairment_json, Changes, Impairment};
 use loopback::{Arrival, Loopback};
-use record::{FrameIo, PlayingClip, Selection, Side};
+use record::{Capture, FrameIo, PlayingClip, Selection, Side, Trim};
 use server::TICK_SECS;
 
 /// Lines kept for `drain` at most, about ten minutes of frames at 60 per second; past it the
@@ -111,6 +116,8 @@ const STATUS_FIELDS: &[(&str, &str)] = &[
     ("Sends lost while Shift was held", "shiftLoss.lost"),
     ("Frames recorded", "recording.frames"),
     ("Lines waiting to be drained", "recording.waiting"),
+    ("Lines recorded since Record", "capture.lines"),
+    ("Last recording saved", "capture.saved"),
     ("Pulse inputs lost on the way up", "links.pulseUp.lost"),
     (
         "Pulse messages lost on the way down",
@@ -128,6 +135,47 @@ const INPUTS: &[DebugInput<'static>] = &[
         kind: DebugInputKind::ActionButton {
             enable: ("Start", "start"),
             disable: ("Stop", "stop"),
+        },
+    },
+    DebugInput {
+        label: "Freeze the camera here",
+        field: "view.freezeCamera",
+        command: "/self_replica freeze-camera {value}",
+        kind: DebugInputKind::Toggle,
+    },
+    DebugInput {
+        label: "Hide my avatar",
+        field: "view.hideAvatar",
+        command: "/self_replica hide-avatar {value}",
+        kind: DebugInputKind::Toggle,
+    },
+    DebugInput {
+        label: "Recording",
+        field: "capture.recording",
+        command: "/self_replica {value}",
+        kind: DebugInputKind::ActionButton {
+            enable: ("Record", "record"),
+            disable: ("Stop & save", "save"),
+        },
+    },
+    DebugInput {
+        label: "Trim the recording's start (s)",
+        field: "capture.trimStart",
+        command: "/self_replica trim-start {value}",
+        kind: DebugInputKind::Number {
+            min: 0.0,
+            max: MAX_TRIM_SECS,
+            step: 0.1,
+        },
+    },
+    DebugInput {
+        label: "Trim the recording's end (s)",
+        field: "capture.trimEnd",
+        command: "/self_replica trim-end {value}",
+        kind: DebugInputKind::Number {
+            min: 0.0,
+            max: MAX_TRIM_SECS,
+            step: 0.1,
         },
     },
     DebugInput {
@@ -277,6 +325,8 @@ const INPUTS: &[DebugInput<'static>] = &[
         },
     },
 ];
+/// The most seconds `trim-start` and `trim-end` cut.
+const MAX_TRIM_SECS: f64 = 60.0;
 /// The longest fixed playback delay the ghost takes, milliseconds.
 const MAX_FIXED_DELAY_MS: f64 = 2000.0;
 /// The ghost's fixed playback delay until one is set, milliseconds: about what the smooth delay
@@ -311,6 +361,12 @@ fn add_replica_systems(app: &mut App) {
         .add_systems(
             PostUpdate,
             (probe_from_ghost, send_to_loopback.after(broadcast_position)),
+        )
+        .add_systems(
+            PostUpdate,
+            view::hold_view
+                .before(PostUpdateSets::CameraUpdate)
+                .before(VisibilitySystems::VisibilityPropagate),
         )
         .add_systems(Last, record_frame);
 }
@@ -410,18 +466,23 @@ impl GhostSettings {
             "shift-loss" => &mut self.shift_loss,
             other => {
                 return Err(format!(
-                    "action `{other}`: use start, stop, status, drain, delay-mode, \
+                    "action `{other}`: use start, stop, status, drain, record, save, delay-mode, \
                      adaptive-delay, fixed-delay-ms, dilation, spring, extrapolation, linear, \
-                     silence-probe or shift-loss"
+                     silence-probe, shift-loss, freeze-camera, hide-avatar, trim-start or trim-end"
                 ))
             }
         };
-        *flag = match value.to_ascii_lowercase().as_str() {
-            "true" | "on" | "1" => true,
-            "false" | "off" | "0" => false,
-            other => return Err(format!("{action} `{other}`: use on or off")),
-        };
+        *flag = switch(action, value)?;
         Ok(())
+    }
+}
+
+/// `on` or `off`, as a setting's value.
+fn switch(action: &str, value: &str) -> Result<bool, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "on" | "1" => Ok(true),
+        "false" | "off" | "0" => Ok(false),
+        other => Err(format!("{action} `{other}`: use on or off")),
     }
 }
 
@@ -453,6 +514,8 @@ struct Recording {
     dropped: u64,
     /// The file `--out` names, kept after the stop closes it.
     out: Option<String>,
+    /// The part `record` started and `save` saves: the lines from then on, besides these.
+    capture: Option<Capture>,
     #[cfg(not(target_arch = "wasm32"))]
     file: Option<std::io::BufWriter<std::fs::File>>,
     write_error: Option<String>,
@@ -470,6 +533,9 @@ impl Recording {
     }
 
     fn push(&mut self, line: String) {
+        if let Some(capture) = self.capture.as_mut() {
+            capture.push(&line);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(file) = self.file.as_mut() {
             use std::io::Write as _;
@@ -557,6 +623,10 @@ pub(crate) struct SelfReplica {
     /// The running recording, or the last one, until the next start.
     recording: Recording,
     settings: GhostSettings,
+    view: view::View,
+    trim: Trim,
+    /// The file the last part recorded was saved to.
+    saved: Option<String>,
 }
 
 /// How a run starts.
@@ -576,6 +646,175 @@ fn delay_mode(name: &str) -> Result<DelayMode, String> {
         "smooth" => Ok(DelayMode::Smooth),
         other => Err(format!("delay mode `{other}`: use responsive or smooth")),
     }
+}
+
+// On the web the engine runs on a worker, which cannot download: the page saves the file
+// (deploy/web/engine/engine.js), through the relay the engine worker installs under that name.
+#[cfg(target_arch = "wasm32")]
+#[bevy::web_worker::page_functions]
+#[wasm_bindgen::prelude::wasm_bindgen(js_namespace = self)]
+extern "C" {
+    #[wasm_bindgen::prelude::wasm_bindgen(js_name = "__saveTextFile")]
+    fn page_save_text_file(name: &str, text: &str);
+}
+
+/// A saved part's file name when none is given: `self-replica-<local time>.jsonl`.
+fn part_file_name() -> String {
+    format!(
+        "self-replica-{}.jsonl",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    )
+}
+
+/// Save `text` as a file, and name it: natively at `out`, else under [`part_file_name`] in the
+/// working directory; on the web, downloaded by the browser under [`part_file_name`].
+fn save_text_file(out: Option<String>, text: &str) -> Result<String, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = out.unwrap_or_else(part_file_name);
+        std::fs::write(&path, text)
+            .map_err(|e| format!("cannot write the recording to `{path}`: {e}"))?;
+        Ok(path)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(path) = out {
+            return Err(format!(
+                "cannot write `{path}` from the web client: leave out --out to download it"
+            ));
+        }
+        let name = part_file_name();
+        page_save_text_file(&name, text);
+        Ok(name)
+    }
+}
+
+/// Start recording a part of the running ghost's run, to save with [`save`].
+fn record(
+    replica: &mut SelfReplica,
+    impairment: &Impairment,
+    real: &Time<Real>,
+) -> Result<Value, String> {
+    let SelfReplica {
+        run,
+        recording,
+        settings,
+        trim,
+        ..
+    } = replica;
+    let Some(run) = run else {
+        return Err("the ghost is not running: /self_replica start first".to_owned());
+    };
+    if recording.capture.is_some() {
+        return Err("a part is being recorded: /self_replica save first".to_owned());
+    }
+    let from = run.now_ms(real) / 1000.0;
+    let header = header_json(run.seed, run.offset_east, settings, impairment);
+    recording.capture = Some(Capture::new(from, header));
+    Ok(json!({
+        "recording": true,
+        "from": record::round(from, 3),
+        "trimStart": trim.start,
+        "trimEnd": trim.end,
+    }))
+}
+
+/// End the part being recorded, trim its ends and save it as a file (`out`, natively); reply its
+/// name and how many lines it has, never the lines.
+fn save(
+    replica: &mut SelfReplica,
+    real: &Time<Real>,
+    out: Option<String>,
+) -> Result<Value, String> {
+    let SelfReplica {
+        run,
+        recording,
+        trim,
+        saved,
+        ..
+    } = replica;
+    let (Some(run), Some(capture)) = (run.as_ref(), recording.capture.take()) else {
+        return Err("no part is being recorded: /self_replica record first".to_owned());
+    };
+    let part = capture.finish(
+        run.now_ms(real) / 1000.0,
+        *trim,
+        record::links_json(&run.loopback.stats()),
+    );
+    match save_text_file(out, &part.text) {
+        Ok(name) => {
+            *saved = Some(name.clone());
+            Ok(json!({
+                "saved": name,
+                "lines": part.lines,
+                "frames": part.frames,
+                "window": [record::round(part.window.0, 3), record::round(part.window.1, 3)],
+            }))
+        }
+        Err(e) => {
+            // still recording: it can be saved elsewhere
+            recording.capture = Some(capture);
+            Err(e)
+        }
+    }
+}
+
+/// Set the seconds `trim-start` or `trim-end` cuts off a saved part.
+fn set_trim(trim: &mut Trim, action: &str, value: Option<&str>) -> Result<Value, String> {
+    let value = value.ok_or_else(|| format!("{action}: give seconds, /self_replica {action} 1"))?;
+    let secs: f64 = value
+        .parse()
+        .map_err(|_| format!("{action} `{value}`: give seconds"))?;
+    if !(0.0..=MAX_TRIM_SECS).contains(&secs) {
+        return Err(format!(
+            "{action} {secs} is not between 0 and {MAX_TRIM_SECS}"
+        ));
+    }
+    match action {
+        "trim-start" => trim.start = secs,
+        _ => trim.end = secs,
+    }
+    Ok(json!({ "trimStart": trim.start, "trimEnd": trim.end }))
+}
+
+/// Hold the camera where it is (`freeze-camera`) or hide the player's avatar (`hide-avatar`), or
+/// stop.
+fn set_view(
+    commands: &mut Commands,
+    replica: &mut SelfReplica,
+    camera: Option<(&GlobalTransform, &Projection, Mut<PrimaryCamera>)>,
+    action: &str,
+    value: Option<&str>,
+) -> Result<Value, String> {
+    let value =
+        value.ok_or_else(|| format!("{action}: give its value, /self_replica {action} on"))?;
+    let on = switch(action, value)?;
+    let view = &mut replica.view;
+    match action {
+        "freeze-camera" => view::freeze_camera(commands, view, camera, on)?,
+        _ => view.hide_avatar = on,
+    }
+    Ok(view.json())
+}
+
+/// The recording's first line, or a part's: the run and the conditions as they stand.
+fn header_json(
+    seed: u64,
+    offset_east: f32,
+    settings: &GhostSettings,
+    impairment: &Impairment,
+) -> Value {
+    json!({
+        "type": "header",
+        "format": record::FORMAT,
+        "clock": "real seconds since the start",
+        "tickMs": TICK_SECS * 1000.0,
+        "seed": seed,
+        "offsetEast": offset_east,
+        "delayMode": record::delay_mode_name(settings.delay_mode),
+        "tuning": settings.json(),
+        "net": impairment_json(impairment),
+    })
 }
 
 fn open_out(path: Option<String>) -> Result<Recording, String> {
@@ -655,17 +894,7 @@ fn start(
     let clock = real.first_update().unwrap_or(real.startup())
         + Duration::from_secs_f64(start_real.max(0.0));
     let wallet = wallet.unwrap_or(Address::ZERO);
-    let header = json!({
-        "type": "header",
-        "format": record::FORMAT,
-        "clock": "real seconds since the start",
-        "tickMs": TICK_SECS * 1000.0,
-        "seed": options.seed,
-        "offsetEast": options.offset_east,
-        "delayMode": record::delay_mode_name(settings.delay_mode),
-        "tuning": settings.json(),
-        "net": impairment_json(impairment),
-    });
+    let header = header_json(options.seed, options.offset_east, &settings, impairment);
     recording.begin(header.to_string());
     let reply = json!({
         "started": true,
@@ -710,6 +939,7 @@ fn tune(
         run,
         recording,
         settings,
+        ..
     } = replica;
     if let Some(run) = run {
         commands.entity(run.ghost).try_insert(settings.playback());
@@ -726,13 +956,15 @@ fn tune(
 }
 
 /// Despawn the ghost and end the recording with its footer, closing its file. What is left of it
-/// stays for `drain` until the next start.
+/// stays for `drain` until the next start. A part being recorded ends unsaved: `/self_replica
+/// stop` saves it first.
 fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
     let run = replica.run.take()?;
     commands.entity(run.ghost).try_despawn();
     commands.remove_resource::<SentFrames>();
     let links = record::links_json(&run.loopback.stats());
     let recording = &mut replica.recording;
+    recording.capture = None;
     let footer = json!({
         "type": "footer",
         "frames": recording.frames,
@@ -760,13 +992,18 @@ fn stop(commands: &mut Commands, replica: &mut SelfReplica) -> Option<Value> {
 /// rate 1), `spring` (off: corrections snap), `extrapolation` (off: the ghost holds its newest
 /// state), `linear` (on: straight lines between states), `silence-probe` (off: no resync request
 /// when silent in motion) and `shift-loss` (on: the player's unreliable sends are lost while Shift
-/// is held). Each replies the settings
+/// is held). Each replies the settings. `record` starts recording a part of the running ghost's run
+/// and `save` (or `stop`) ends it and saves it as a file, `trim-start` and `trim-end` seconds cut
+/// off its ends (1 each by default): natively to `--out` or `self-replica-<time>.jsonl` in the
+/// working directory, on the web downloaded by the browser; `save` replies the file's name and its
+/// line count, never the lines. `freeze-camera` holds the camera where it is, over any scene's
+/// camera, and `hide-avatar` stops drawing the player's avatar; neither changes input or movement
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/self_replica")]
 struct SelfReplicaCommand {
-    /// `start`, `stop`, `status`, `drain`, or a setting of the ghost
+    /// `start`, `stop`, `status`, `drain`, `record`, `save`, or a setting
     action: String,
-    /// The setting's value: `on` or `off`, a delay mode, milliseconds
+    /// The setting's value: `on` or `off`, a delay mode, milliseconds, seconds
     value: Option<String>,
     /// start: metres east of where it plays the ghost is drawn (1 by default; 0 draws it where
     /// it plays)
@@ -779,8 +1016,8 @@ struct SelfReplicaCommand {
     /// `responsive`, as `delay-mode` sets it
     #[arg(long)]
     delay_mode: Option<String>,
-    /// start: write the recording to this file as it goes instead of keeping it for `drain`
-    /// (native client only)
+    /// start: write the recording to this file as it goes instead of keeping it for `drain`;
+    /// save: the file the part is saved to (native client only)
     #[arg(long)]
     out: Option<String>,
     /// drain: the most lines one reply carries (500 by default, 5000 at most)
@@ -799,6 +1036,9 @@ fn self_replica_command(
     real: Res<Time<Real>>,
     wallet: Res<Wallet>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut cameras: Query<(&GlobalTransform, &Projection, &mut PrimaryCamera)>,
+    // `save` asks the page to download the part
+    _js: common::util::JsThread,
 ) {
     let Some(Ok(command)) = input.take() else {
         return;
@@ -836,10 +1076,49 @@ fn self_replica_command(
                 Err(e) => input.reply_failed(e),
             }
         }
-        "stop" => match stop(&mut commands, &mut replica) {
-            Some(reply) => input.reply_ok(reply.to_string()),
-            None => input.reply_ok(json!({"stopped": false}).to_string()),
+        "stop" => {
+            // a part being recorded is saved before the run ends
+            let saved = replica
+                .recording
+                .capture
+                .is_some()
+                .then(|| save(&mut replica, &real, None));
+            match stop(&mut commands, &mut replica) {
+                Some(mut reply) => {
+                    if let Some(saved) = saved {
+                        reply["saved"] = saved.unwrap_or_else(|e| json!({ "error": e }));
+                    }
+                    input.reply_ok(reply.to_string())
+                }
+                None => input.reply_ok(json!({"stopped": false}).to_string()),
+            }
+        }
+        "record" => match record(&mut replica, &impairment, &real) {
+            Ok(reply) => input.reply_ok(reply.to_string()),
+            Err(e) => input.reply_failed(e),
         },
+        "save" => match save(&mut replica, &real, command.out.clone()) {
+            Ok(reply) => input.reply_ok(reply.to_string()),
+            Err(e) => input.reply_failed(e),
+        },
+        action @ ("trim-start" | "trim-end") => {
+            match set_trim(&mut replica.trim, action, command.value.as_deref()) {
+                Ok(reply) => input.reply_ok(reply.to_string()),
+                Err(e) => input.reply_failed(e),
+            }
+        }
+        action @ ("freeze-camera" | "hide-avatar") => {
+            match set_view(
+                &mut commands,
+                &mut replica,
+                cameras.single_mut().ok(),
+                action,
+                command.value.as_deref(),
+            ) {
+                Ok(reply) => input.reply_ok(reply.to_string()),
+                Err(e) => input.reply_failed(e),
+            }
+        }
         "status" => {
             let shift = shift_held(keys.as_deref());
             input.reply_ok(status(&replica, &impairment, &ghosts, shift).to_string())
@@ -871,10 +1150,20 @@ fn status(
     shift_held: bool,
 ) -> Value {
     const STOPPED: &str = "The self replica is not running";
+    const NOTHING_SAVED: &str = "No recording saved yet";
+    let capture = replica.recording.capture.as_ref();
     let mut report = json!({
         "running": replica.run.is_some(),
         "net": impairment_json(impairment),
         "recording": replica.recording.json(),
+        "capture": {
+            "recording": capture.is_some(),
+            "lines": capture.map_or(0, Capture::lines),
+            "trimStart": replica.trim.start,
+            "trimEnd": replica.trim.end,
+            "saved": replica.saved,
+        },
+        "view": replica.view.json(),
         "delayMode": record::delay_mode_name(replica.settings.delay_mode),
         "tuning": replica.settings.json(),
         "shiftLoss": { "held": shift_held },
@@ -883,6 +1172,7 @@ fn status(
             "links": STOPPED,
             "counts": STOPPED,
             "shiftLoss.lost": STOPPED,
+            "capture.saved": NOTHING_SAVED,
         },
     });
     let Some(run) = &replica.run else {
@@ -926,6 +1216,7 @@ fn status(
             NOTHING_YET
         },
         "counts.snaps": NOTHING_YET,
+        "capture.saved": NOTHING_SAVED,
     });
     for (side, point) in [("past", past), ("next", next)] {
         if point.is_some() {
@@ -1266,6 +1557,7 @@ fn send_to_loopback(
         run,
         recording,
         settings,
+        ..
     } = &mut *replica;
     let (Some(run), Some(mut tap)) = (run.as_mut(), tap) else {
         return;
@@ -2001,8 +2293,11 @@ mod tests {
         walk(&mut app, player, 2.0);
         let running = status_now(&mut app);
         for (label, path) in panel_fields() {
+            let (value, reason) = field(&running, path);
+            // nothing is saved until a part is recorded, and the status says so
+            let saved_later = path == "capture.saved" && reason.is_some();
             assert!(
-                field(&running, path).0.is_some(),
+                value.is_some() || saved_later,
                 "{label} ({path}): {running}"
             );
         }
@@ -2671,5 +2966,268 @@ mod tests {
             ),
             "n1 --delay 60 --path pulse"
         );
+    }
+
+    /// Hold the camera or hide the avatar as `/self_replica <action> <value>` does.
+    fn view(app: &mut App, action: &'static str, value: &'static str) -> Result<Value, String> {
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut replica: ResMut<SelfReplica>,
+                      mut cameras: Query<(&GlobalTransform, &Projection, &mut PrimaryCamera)>| {
+                    set_view(
+                        &mut commands,
+                        &mut replica,
+                        cameras.single_mut().ok(),
+                        action,
+                        Some(value),
+                    )
+                },
+            )
+            .unwrap()
+    }
+
+    fn scene_override(app: &mut App) -> Option<common::structs::CameraOverride> {
+        app.world_mut()
+            .query::<&PrimaryCamera>()
+            .single(app.world())
+            .unwrap()
+            .scene_override
+            .clone()
+    }
+
+    /// the held camera stays at the pose it had when it was held, over a scene's camera that is
+    /// set every frame, and cannot be turned; let go, the scene's camera has the view again
+    #[test]
+    fn a_held_camera_stays_where_it_was_over_the_scenes_camera_until_let_go() {
+        use common::structs::{CameraOverride, CameraZoomLevel};
+        let (mut app, _) = app();
+        // a scene's camera, written every frame as the camera mode areas write it
+        app.add_systems(Update, |mut cameras: Query<&mut PrimaryCamera>| {
+            for mut camera in &mut cameras {
+                camera.scene_override = Some(CameraOverride::Level(CameraZoomLevel::FirstPerson));
+            }
+        });
+        let pose = Transform::from_xyz(3.0, 2.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y);
+        let camera = app
+            .world_mut()
+            .spawn((
+                PrimaryCamera::default(),
+                pose,
+                Projection::Perspective(PerspectiveProjection {
+                    fov: 1.0,
+                    ..default()
+                }),
+            ))
+            .id();
+        app.update();
+        // not held: the scene's camera as it set it
+        assert!(matches!(
+            scene_override(&mut app),
+            Some(CameraOverride::Level(CameraZoomLevel::FirstPerson))
+        ));
+
+        assert_eq!(
+            view(&mut app, "freeze-camera", "on").unwrap()["freezeCamera"],
+            true
+        );
+        // the camera moves on; what it is held at does not
+        app.world_mut()
+            .get_mut::<Transform>(camera)
+            .unwrap()
+            .translation = Vec3::splat(9.0);
+        app.update();
+        app.update();
+        let Some(CameraOverride::Cinematic(held)) = scene_override(&mut app) else {
+            panic!("not held: {:?}", scene_override(&mut app));
+        };
+        assert!(!held.allow_manual_rotation);
+        assert_eq!(held.fov, 1.0);
+        let anchor = app
+            .world()
+            .get::<GlobalTransform>(held.origin)
+            .unwrap()
+            .compute_transform();
+        assert!(
+            anchor.translation.distance(pose.translation) < 1e-5,
+            "{anchor:?}"
+        );
+        assert!(
+            anchor.rotation.angle_between(pose.rotation) < 1e-5,
+            "{anchor:?}"
+        );
+        assert_eq!(status_now(&mut app)["view"]["freezeCamera"], true);
+
+        assert_eq!(
+            view(&mut app, "freeze-camera", "off").unwrap()["freezeCamera"],
+            false
+        );
+        app.update();
+        assert!(matches!(
+            scene_override(&mut app),
+            Some(CameraOverride::Level(CameraZoomLevel::FirstPerson))
+        ));
+        assert!(app.world().get_entity(held.origin).is_err());
+        assert!(view(&mut app, "freeze-camera", "maybe")
+            .unwrap_err()
+            .contains("on or off"));
+    }
+
+    /// hiding the player's avatar stops drawing it and nothing else: the player moves and sends
+    /// as before, and the ghost, which plays what it sends, is drawn
+    #[test]
+    fn a_hidden_avatar_is_not_drawn_and_its_ghost_is() {
+        let (mut app, player) = app();
+        app.world_mut()
+            .entity_mut(player)
+            .insert(Visibility::Inherited);
+        // the player's own visibility, set every frame as `user_input` sets it
+        app.add_systems(
+            Update,
+            |mut players: Query<&mut Visibility, With<PrimaryUser>>| {
+                for mut visibility in &mut players {
+                    visibility.set_if_neq(Visibility::Inherited);
+                }
+            },
+        );
+        start_run(&mut app, Net::N0, 1.0);
+        assert_eq!(
+            view(&mut app, "hide-avatar", "on").unwrap()["hideAvatar"],
+            true
+        );
+        walk(&mut app, player, 2.0);
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Hidden)
+        );
+        let ghost = ghost(&mut app);
+        assert_ne!(
+            app.world().get::<Visibility>(ghost),
+            Some(&Visibility::Hidden)
+        );
+        // the ghost played the walk the player sent while hidden
+        let ghost_x = app
+            .world()
+            .get::<GlobalTransform>(ghost)
+            .unwrap()
+            .translation()
+            .x;
+        assert!(ghost_x > 1.0 + SPEED, "{ghost_x}");
+
+        view(&mut app, "hide-avatar", "off").unwrap();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Inherited)
+        );
+    }
+
+    fn record_now(app: &mut App) -> Result<Value, String> {
+        app.world_mut()
+            .run_system_once(
+                |mut replica: ResMut<SelfReplica>,
+                 impairment: Res<Impairment>,
+                 real: Res<Time<Real>>| record(&mut replica, &impairment, &real),
+            )
+            .unwrap()
+    }
+
+    fn save_now(app: &mut App, out: Option<String>) -> Result<Value, String> {
+        app.world_mut()
+            .run_system_once(
+                move |mut replica: ResMut<SelfReplica>, real: Res<Time<Real>>| {
+                    save(&mut replica, &real, out.clone())
+                },
+            )
+            .unwrap()
+    }
+
+    /// a part recorded from `record` to `save` is saved as a file of its own, header to footer,
+    /// its first and last second cut; the reply names it and counts its lines, and the run's own
+    /// recording still drains whole
+    #[test]
+    fn a_recorded_part_is_saved_trimmed_and_the_run_still_drains() {
+        let (mut app, player) = app();
+        start_run(&mut app, Net::N0, 1.0);
+        assert!(save_now(&mut app, None)
+            .unwrap_err()
+            .contains("record first"));
+        walk(&mut app, player, 0.5);
+        let from = record_now(&mut app).unwrap()["from"].as_f64().unwrap();
+        assert!(record_now(&mut app).unwrap_err().contains("save first"));
+        assert_eq!(status_now(&mut app)["capture"]["recording"], true);
+        walk(&mut app, player, 3.0);
+
+        let path = std::env::temp_dir().join(format!(
+            "self-replica-part-{}-{:?}.jsonl",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let out = path.to_string_lossy().into_owned();
+        let reply = save_now(&mut app, Some(out.clone())).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // the reply names the file and counts it, without a line of it
+        assert_eq!(reply["saved"], out);
+        assert!(!reply.to_string().contains("\"frame\""), "{reply}");
+        let lines: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(reply["lines"], lines.len());
+
+        let header = &lines[0];
+        assert_eq!(header["type"], "header");
+        assert_eq!(header["format"], record::FORMAT);
+        assert_eq!(header["net"]["name"], Net::N0.name);
+        let (start, end) = (
+            header["window"]["from"].as_f64().unwrap(),
+            header["window"]["to"].as_f64().unwrap(),
+        );
+        assert!((start - (from + 1.0)).abs() < 1e-3, "{start} {from}");
+        let footer = lines.last().unwrap();
+        assert_eq!(footer["type"], "footer");
+        let part = frames(&lines);
+        assert!(part
+            .iter()
+            .all(|f| (start..=end).contains(&f["t"].as_f64().unwrap())));
+        // 3 s recorded, 2 s trimmed off, at 60 frames a second
+        assert!((55..=65).contains(&part.len()), "{} frames", part.len());
+        assert_eq!(footer["frames"], part.len());
+        assert_eq!(reply["frames"], part.len());
+
+        let status = status_now(&mut app);
+        assert_eq!(status["capture"]["recording"], false);
+        assert_eq!(status["capture"]["saved"], out);
+        // the run's recording, from its header, is still there to drain
+        let run = drain_all(&mut app);
+        assert_eq!(run[0]["type"], "header");
+        assert!(frames(&run).len() > 200, "{} frames", frames(&run).len());
+    }
+
+    /// the trim takes seconds from 0 to a minute
+    #[test]
+    fn the_trim_takes_seconds() {
+        let mut trim = Trim::default();
+        assert_eq!(
+            trim,
+            Trim {
+                start: 1.0,
+                end: 1.0
+            }
+        );
+        set_trim(&mut trim, "trim-start", Some("0.5")).unwrap();
+        set_trim(&mut trim, "trim-end", Some("2")).unwrap();
+        assert_eq!(
+            trim,
+            Trim {
+                start: 0.5,
+                end: 2.0
+            }
+        );
+        assert!(set_trim(&mut trim, "trim-end", Some("-1"))
+            .unwrap_err()
+            .contains("between"));
+        assert!(set_trim(&mut trim, "trim-end", None).is_err());
     }
 }

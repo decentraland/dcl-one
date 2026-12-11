@@ -435,7 +435,14 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   change; a `teleport` line when the player is moved at once; a `footer` on stop), or `--out`
   writes them to a file instead (native only), which the stop closes. `/self_replica status`
   replies JSON (`running`, `net`, `ghost`, `recording`, `links`), and `/self_replica stop`
-  removes the ghost. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
+  removes the ghost. `/self_replica record` starts recording a part of the run and
+  `/self_replica save [--out <path>]` (or `stop`) saves it as a file of its own, with
+  `trim-start` and `trim-end` seconds (1 each by default) cut off its ends: natively to `--out`,
+  else `self-replica-<time>.jsonl` in the working directory; on the web the browser downloads it.
+  The reply names the file and counts its lines, and `drain` still has the whole run.
+  `/self_replica freeze-camera on|off` holds the camera where it is, over any scene's camera, and
+  `/self_replica hide-avatar on|off` stops drawing the player's avatar; neither changes input or
+  movement. `/net_impair [profile] [--delay ms] [--jitter ms] [--jitter-shape
   uniform|nr] [--tail share] [--tail-mean ms] [--tail-max ms] [--loss share] [--burst sends]
   [--reorder share] [--reorder-ms ms] [--path both|pulse|livekit]` sets that model's conditions,
   and only those, from the next send on: `clean`, the replication rig's `n0` to `n6`
