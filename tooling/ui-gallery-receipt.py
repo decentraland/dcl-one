@@ -15,9 +15,11 @@ Before an image is published, this script requires, for a commit whose gallery b
 - that artifact holding exactly the bytes of the image's `build/client/ui-gallery`.
 
 The commits tried are the head, then, newest first, the head's ancestors that last changed a gallery input (GALLERY
-INPUTS): the gallery bytes only change with them, so the newest such commit built the bytes the head ships. A missing,
-stale, foreign or failed scan, a missing artifact, a digest mismatch or any GitHub answer that fails, is empty or is
-not JSON fails: nothing is published unscanned.
+INPUTS): the gallery bytes only change with them, so the newest such commit built the bytes the head ships. The first
+commit tried with a completed trusted scan decides, whatever its outcome. An ancestor whose library run failed has no
+scanned gallery and is passed over; a failed library run of the head fails. A missing, stale, foreign or failed scan, a
+missing artifact, a digest mismatch or any GitHub answer that fails, is empty or is not JSON fails: nothing is
+published unscanned.
 """
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -42,7 +44,7 @@ PREFIX = 'ui-gallery/'
 # flake lock that pins its Node and pnpm. The Shared UI library scope (both workflows' pathspecs) holds all of them.
 GALLERY_INPUTS = ('library/ui', 'library/explorer-core', 'library/web-core/pageWindow.ts', 'library/shop/land/atlas.ts', 'library/shop/land/tiles.ts', 'library/shop/model/address.ts', 'infra/packages/ui-gallery.nix', 'flake.lock')
 # The newest commits, per input, that changed it. The newest one overall built the bytes the head ships; older ones
-# only matter when that one has no usable receipt, so one page per input reaches far past the 90 days a main
+# only matter when that one has no scanned gallery, so one page per input reaches far past the 90 days a main
 # artifact is kept.
 CANDIDATES_PER_INPUT = 100
 PAGE = 100
@@ -60,6 +62,14 @@ RECONCILE = ('The hosted gallery the Shared UI library run scanned and the one N
 
 
 class ReceiptError(Exception):
+    pass
+
+
+class LibraryRunFailed(ReceiptError):
+    pass
+
+
+class Mismatch(ReceiptError):
     pass
 
 
@@ -242,7 +252,9 @@ def built_gallery(gh, run):
     if run.get('status') != 'completed':
         return None
     if run.get('conclusion') != 'success':
-        raise ReceiptError(f'the Shared UI library run {run["id"]} concluded {run.get("conclusion")}')
+        raise LibraryRunFailed(
+            f'the Shared UI library run {run["id"]} of {run["head_sha"]} concluded {run.get("conclusion")}, so its '
+            f'gallery was never scanned: rerun it or land a fix')
     jobs = gh.pages(f'actions/runs/{run["id"]}/jobs?per_page={PAGE}', 'jobs')
     return any(job.get('name') == 'library' and job.get('conclusion') == 'success' for job in jobs)
 
@@ -297,8 +309,9 @@ def scanned_digest(gh, sha, artifact_id, run):
 
 
 def receipt_for(gh, sha, digest, default_branch, now):
-    """'ok' when a trusted scan of `sha` read `digest`; 'none' when `sha` has no scanned gallery; 'wait' while its run
-    or scan is unfinished; raises when the scan failed or read other bytes."""
+    """'ok' when a trusted scan of `sha` read `digest`; 'none' when `sha` built no gallery; 'unscanned' when no trusted
+    scan read the gallery it built; 'wait' while its run or scan is unfinished; raises when its library run or scan
+    failed or the scan read other bytes."""
     run = library_run(gh, sha)
     if run is None:
         return 'none'
@@ -309,15 +322,16 @@ def receipt_for(gh, sha, digest, default_branch, now):
         return 'none'
     scan = trusted_scan(gh, sha, run, default_branch)
     if scan is None:
-        return 'wait' if now() <= _time(run['updated_at']) + SCAN_MARGIN else 'none'
+        return 'wait' if now() <= _time(run['updated_at']) + SCAN_MARGIN else 'unscanned'
     if scan[0] == 'in_progress':
         return 'wait'
     conclusion, artifact_id = scan
     if conclusion != 'success':
-        raise ReceiptError(f'the trusted key scan of {sha} concluded {conclusion}')
+        raise ReceiptError(f'the trusted key scan of {sha} concluded {conclusion}: rerun that scan within 30 days of '
+                           f'its run, or land a fix')
     scanned = scanned_digest(gh, sha, artifact_id, run)
     if scanned != digest:
-        raise ReceiptError(f'the key scan of {sha} read {scanned}, but the image ships {digest}. {RECONCILE}')
+        raise Mismatch(f'the key scan of {sha} read {scanned}, but the image ships {digest}')
     return 'ok'
 
 
@@ -340,23 +354,32 @@ def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
     tried = candidates(gh, head)
     deadline = time.monotonic() + wait
     while True:
+        failed, unscanned = [], []
         for sha in tried:
             try:
                 state = receipt_for(gh, sha, digest, default_branch, now)
-            except ReceiptError:
+            except LibraryRunFailed as error:
                 if sha == head:
                     raise
+                failed.append(str(error))
                 continue
+            except Mismatch as error:
+                passed = failed + [f'{commit} has no scanned gallery' for commit in unscanned]
+                if passed:
+                    raise ReceiptError(f'{error}. Passed over before it: {"; ".join(passed)}. If none of them '
+                                       f'changed the gallery: {RECONCILE}') from None
+                raise ReceiptError(f'{error}. {RECONCILE}') from None
             if state == 'ok':
                 return sha
             if state == 'wait':
                 break
+            if state == 'unscanned' or sha != head:
+                unscanned.append(sha)
         else:
-            raise ReceiptError(
-                f'no trusted key scan of {head} or of the {len(tried) - 1} ancestors that last changed '
-                f'{", ".join(GALLERY_INPUTS)} read the bytes {digest}: the receipt expired (main artifacts are kept '
-                f'90 days) or was never made. A main commit that changes one of them makes a new one. If the bytes '
-                f'still differ from every scan, {RECONCILE}')
+            raise ReceiptError('; '.join([
+                f'neither {head} nor the {len(tried) - 1} ancestors that last changed {", ".join(GALLERY_INPUTS)} '
+                f'have a trusted key scan of their gallery: a main commit that changes one of them makes one',
+                *failed]))
         if time.monotonic() >= deadline:
             raise ReceiptError(f'the trusted key scan of {sha} did not finish within {wait}s')
         sleep(poll)

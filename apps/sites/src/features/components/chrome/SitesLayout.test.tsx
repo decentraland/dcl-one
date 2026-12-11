@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ChromeAuthContext } from "@dcl/one-ui";
+import { ChromeAuthContext, SitesLocaleContext } from "@dcl/one-ui";
 import { createShopClient } from "@shop/api/shop";
 import { CREDITS_BALANCE_QUERY_KEY } from "@shop/credits/balance-query";
 import { sitesShopClient } from "@/data/lib/auth/shop-client";
@@ -68,6 +68,23 @@ describe.each([
       method: "POST",
       body: JSON.stringify({ email, source }),
     }));
+  });
+});
+
+describe("when a page leaves footer copy to SitesLayout", () => {
+  it("should render the regular footer in the selected language", () => {
+    render(
+      <MemoryRouter initialEntries={["/blog"]}>
+        <QueryClientProvider client={new QueryClient()}>
+          <SitesLocaleContext.Provider value={{ locale: "es", onSelect: vi.fn() }}>
+            <SitesLayout>Blog</SitesLayout>
+          </SitesLocaleContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const footer = within(screen.getByRole("contentinfo"));
+    expect(footer.getByRole("button", { name: "Suscribirse" })).toBeTruthy();
+    expect(footer.getByRole("link", { name: "Política de privacidad" }).getAttribute("href")).toBe("/privacy");
   });
 });
 
