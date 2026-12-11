@@ -271,6 +271,17 @@ export function Trash({ size = 18, className }: GlyphProps): React.JSX.Element {
   )
 }
 
+/** A megaphone with three sound lines: the mark of an empty announcements list. */
+export function Megaphone({ size = 18, className, strokeWidth = 1.5 }: StrokeGlyphProps): React.JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d="M3 9.5h3.5L15 5v14l-8.5-4.5H3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" />
+      <path d="M6.5 9.5v5M6.5 14.5v4.2a1.3 1.3 0 0 0 1.3 1.3h.9a1.3 1.3 0 0 0 1.3-1.3v-2.4" />
+      <path d="M18.5 12H22M18 8.2l2.8-1.9M18 15.8l2.8 1.9" />
+    </svg>
+  )
+}
+
 export function Pencil({ size = 18, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true" className={className}>

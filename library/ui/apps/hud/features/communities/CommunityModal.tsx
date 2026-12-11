@@ -21,6 +21,7 @@ import checkIcon from '../../assets/lobby/checkmark-icn-thin.png'
 import publicIcon from '../../assets/lobby/public-icn.png'
 import privateIcon from '../../assets/lobby/private-icn.png'
 import defaultThumbnail from '../../assets/lobby/thumbnail-default.png'
+import likeOutline from '../../assets/map/panel/like-outline.png'
 import { nameColor, splitName } from '@explorer-core/lib/identity'
 import { relationshipOf, type Relationship } from '@explorer-core/lib/relationship'
 import { knownUserColor } from '../session/profileStore'
@@ -55,7 +56,7 @@ import styles from './CommunityModal.module.css'
 import { getHudScale } from '@explorer-core/lib/hudScale'
 import { siteUrl } from '@hud-host'
 import { utmSource } from '@explorer-core/lib/utm'
-import { Button, EmptyState, MaskIcon } from '@dcl/one-ui'
+import { Button, EmptyState, MaskIcon, Skeleton } from '@dcl/one-ui'
 
 type Tab = 'announcements' | 'members' | 'places' | 'photos'
 const TABS: TabItem<Tab>[] = [
@@ -70,12 +71,25 @@ function compact(n: number): string {
   if (n >= 1000) return `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k`
   return String(n)
 }
-function eventDate(ts: number): string {
+const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+/** An event's start in the user's time zone, as "FRI, DEC 11 @ 12:00AM". */
+export function eventDate(ts: number): string {
   const d = new Date(ts)
-  const wd = d.toLocaleDateString([], { weekday: 'short' }).toUpperCase()
-  const md = d.toLocaleDateString([], { month: 'short', day: 'numeric' }).toUpperCase()
-  const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-  return `${wd}, ${md} @ ${t}`
+  const h = d.getHours()
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return `${WEEKDAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${two(d.getDate())} @ ${h % 12 === 0 ? 12 : h % 12}:${two(d.getMinutes())}${h < 12 ? 'AM' : 'PM'}`
+}
+
+/** Placeholders while a list loads, each sized by its class. */
+function Loading({ count, className, list = styles.loadingList }: { count: number; className: string; list?: string }): React.JSX.Element {
+  return (
+    <div className={list} role="status" aria-label="Loading" aria-busy="true">
+      {Array.from({ length: count }, (_, i) => (
+        <Skeleton key={i} tone="overlay" className={className} />
+      ))}
+    </div>
+  )
 }
 
 /** The description at its full size when it fits its box, and smaller, down to `DESC_MIN` px, when
@@ -192,7 +206,7 @@ export function MemberRow({
   return (
     <div className={`${styles.member} ${menuOpen ? styles.memberActive : ''}`.trim()}>
       <button type="button" className={styles.memberMain} aria-label={`View ${base}'s profile`} onClick={onView}>
-        <Avatar src={member.picture} name={base} color={color} size={40} />
+        <Avatar src={member.picture} name={base} color={color} size={60} />
         <span className={styles.memberInfo}>
           <span className={styles.memberName} style={{ color }}>
             {base}
@@ -254,7 +268,7 @@ function PlaceCardFace({ place, onDelete, deleting, actions, onOpen, likeRate = 
       </div>
       <span className={styles.placeName} title={place.title}>{place.title}</span>
       <div className={styles.placeMeta}>
-        {likeRate != null && <span className={styles.placeLike}>👍 {Math.round(likeRate * 100)}%</span>}
+        {likeRate != null && <span className={styles.placeLike}><MaskIcon src={likeOutline} size={14} /> {Math.round(likeRate * 100)}%</span>}
         {place.positions && <span className={styles.placePos}><PinIcon /> {place.positions}</span>}
       </div>
       {actions}
@@ -749,13 +763,19 @@ export function CommunityModal({
               onLike={(postId, like) => onLikePost?.(postId, like)}
             />
           ) : loading ? (
-            <div className={styles.empty}>Loading…</div>
+            tab === 'members' ? (
+              <Loading count={6} className={styles.loadingMember} list={styles.memberGrid} />
+            ) : tab === 'places' ? (
+              <Loading count={3} className={styles.loadingPlace} list={styles.placeGrid} />
+            ) : (
+              <Loading count={12} className={styles.loadingPhoto} list={styles.photoGrid} />
+            )
           ) : tab === 'members' && memberTabs.length > 1 && shownTab !== 'members' ? (
             <>
               <MemberTabs tabs={memberTabs} value={shownTab} requests={requestsCount} onChange={openMemberTab} />
               {(() => {
                 const read = sections[shownTab]
-                if (read == null) return <div className={styles.empty}>Loading…</div>
+                if (read == null) return <Loading count={3} className={styles.loadingRow} />
                 // a list that could not be read says so, rather than claiming there is nothing in it
                 if (read.failed === true) {
                   return (
@@ -862,7 +882,7 @@ export function CommunityModal({
         <div className={styles.eventsHead}>Upcoming Events</div>
         <div className={styles.eventsList}>
           {loading ? (
-            <div className={styles.empty}>Loading…</div>
+            <Loading count={3} className={styles.loadingEvent} />
           ) : detail.events.length > 0 ? (
             detail.events.map((e) => <EventRow key={e.id} event={e} />)
           ) : (

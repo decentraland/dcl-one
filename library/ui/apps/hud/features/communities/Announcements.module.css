@@ -1,15 +1,22 @@
 /* The Announcements tab: the composer for owners and moderators, a separator, then one card per
-   announcement, newest first. */
+   announcement, newest first. The column is narrower than the tab and centred in it. */
 .list {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
+  max-width: 1000px;
+  margin: 0 auto;
 }
-.empty {
-  margin: 40px auto;
-  color: var(--ink-45);
-  font-size: var(--type-14);
-  text-align: center;
+/* the megaphone over "No Announcements here yet!" */
+.emptyIcon {
+  color: var(--text);
+}
+/* a placeholder announcement while the first page loads, indented as the cards are */
+.loadingCard {
+  height: 84px;
+  margin-left: 52px;
+  border-radius: var(--r-card);
 }
 .separator {
   width: 100%;
@@ -23,23 +30,36 @@
   padding: 0 0 12px;
 }
 
+/* The author's picture stands left of the card, which is indented by it. */
 .card,
 .composer {
   display: flex;
+  align-items: flex-start;
   gap: 12px;
-  padding: 14px;
-  border-radius: var(--r-card);
-  background: var(--white-10);
 }
-.body {
+.body,
+.compose {
   flex: 1;
   min-width: 0;
+  padding: 14px;
+  border-radius: var(--r-card);
+  background: var(--black-30);
+}
+.compose {
+  background: var(--scrim-40);
 }
 .head {
   display: flex;
   align-items: center;
   gap: 5px;
   font-size: var(--type-13);
+}
+/* like and delete, at the header row's right end */
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
 }
 .author {
   font-weight: var(--fw-bold);
@@ -60,42 +80,9 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.foot {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
-}
-.like,
-.delete {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--ink-65);
-  font-family: inherit;
-  font-size: var(--type-13);
-  cursor: pointer;
-}
-.like:hover,
-.delete:hover {
-  color: var(--text);
-}
-.like:disabled,
-.delete:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
+/* the heart of an announcement the user liked */
 .liked {
   color: var(--brand);
-}
-.liked:hover {
-  color: var(--brand-hover);
-}
-.delete {
-  margin-left: auto;
 }
 /* The like's heart: the favourite outline, and the solid one tinted in the brand red once liked
    (MaskIcon takes the button's colour). */
@@ -130,8 +117,6 @@
 
 .compose {
   position: relative;
-  flex: 1;
-  min-width: 0;
 }
 .field {
   width: 100%;

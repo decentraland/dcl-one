@@ -110,6 +110,8 @@
 
   /* ---- modal (the shared violet design-system dialog: permissions, communities, etc.) ---- */
   --modal-bg: linear-gradient(160deg, #3a1660 0%, #25103f 55%, #1a0c2e 100%);
+  /* the community card: lightest at its top left corner, deepest at its bottom right */
+  --community-card-bg: linear-gradient(160deg, #5d2b8f 0%, #3e0c65 30%, #4b087d 65%, #2f043f 100%);
   /* a soft round glow, as an alpha mask (an ellipse in a non-square box) */
   --glow-mask: radial-gradient(
     closest-side,
