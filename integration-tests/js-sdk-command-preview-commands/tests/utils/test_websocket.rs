@@ -35,7 +35,6 @@ impl TestWebsocket {
     pub async fn next_message(&mut self) -> Option<Result<PreviewMessage, anyhow::Error>> {
         loop {
             let next = self.0.next().await?;
-            log::debug!("websocket message");
 
             match next {
                 Ok(message) => {
