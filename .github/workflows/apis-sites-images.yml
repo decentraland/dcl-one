@@ -284,6 +284,7 @@ jobs:
       - name: Require a key scan of the UI gallery the Sites image ships
         # Every build that can publish: main pushes (through Bevy CI), tags, and manual runs on main asked to publish.
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
+        timeout-minutes: 65
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

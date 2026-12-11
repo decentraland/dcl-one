@@ -96,7 +96,8 @@ class FakeGitHub:
         if path.startswith('actions/workflows/ui-library-key-scan.yml/runs?'):
             self.scan_pages.append(path)
             return [{'id': scan['id'], 'path': scan['path'], 'event': scan['event'], 'head_branch': scan['branch'],
-                     'created_at': scan['created']} for scan in self.scans]
+                     'created_at': scan['created'], 'status': scan.get('status', 'completed'), 'run_attempt': 1}
+                    for scan in self.scans]
         if match := re.fullmatch(r'actions/runs/(1\d\d)/jobs\?per_page=100', path):
             scan = self.scans[int(match[1]) - 100]
             return [{'id': scan['id'], 'name': 'key-scan', 'status': 'completed', 'conclusion': scan['conclusion']}]
@@ -123,7 +124,9 @@ class ReceiptTest(unittest.TestCase):
         self.gh.artifacts[sha] = archive(files)
 
     def require(self, now=NOW):
-        return receipt.require_receipt(self.gh, HEAD, self.digest, wait=0, sleep=lambda _: None, now=lambda: now)
+        self.printed = io.StringIO()
+        with contextlib.redirect_stdout(self.printed):
+            return receipt.require_receipt(self.gh, HEAD, self.digest, wait=0, sleep=lambda _: None, now=lambda: now)
 
     def test_the_trusted_head_scan_of_the_same_bytes_is_the_receipt(self):
         self.built(HEAD)
@@ -184,6 +187,25 @@ class ReceiptTest(unittest.TestCase):
                 self.gh.scan(HEAD, **fields)
                 with self.assertRaisesRegex(receipt.ReceiptError, 'did not finish|have a trusted key scan'):
                     self.require()
+
+    def test_a_finished_run_or_log_is_read_once_across_polls(self):
+        self.built(HEAD)
+        self.gh.scan(HEAD, status='in_progress')
+        self.gh.scan(PARENT)
+        read, pages, text = [], self.gh.pages, self.gh.text
+        self.gh.pages = lambda path, key: read.append(path) or pages(path, key)
+        self.gh.text = lambda path: read.append(path) or text(path)
+
+        def poll(_):
+            self.gh.scans[0]['status'] = 'completed'
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(receipt.require_receipt(self.gh, HEAD, self.digest, wait=60, sleep=poll,
+                                                     now=lambda: NOW), HEAD)
+        self.assertEqual(len(self.gh.scan_pages), 2)
+        for path in ('actions/runs/3/jobs?per_page=100', 'actions/runs/101/jobs?per_page=100',
+                     'actions/jobs/101/logs', 'actions/runs/100/jobs?per_page=100'):
+            self.assertEqual(read.count(path), 1, path)
 
     def test_a_stale_scan_of_an_earlier_attempt_fails_closed(self):
         self.built(HEAD)
@@ -256,6 +278,8 @@ class ReceiptTest(unittest.TestCase):
                 self.built(GRANDPARENT)
                 self.gh.scan(GRANDPARENT)
                 self.assertEqual(self.require(), GRANDPARENT)
+                self.assertEqual(self.printed.getvalue().splitlines(), [
+                    f'{HEAD}: none', f'{PARENT}: library run failed, passed over', f'{GRANDPARENT}: ok'])
 
     def test_a_failed_library_run_is_named_when_an_older_scan_read_other_bytes(self):
         self.gh.library[HEAD] = 'skipped'
@@ -492,6 +516,15 @@ class GitHubFetchTest(unittest.TestCase):
             with self.assertRaisesRegex(receipt.FetchError, "rerun once the repository's API budget resets"):
                 self.gh.api('actions/artifacts/1')
         self.assertEqual((self.opened.call_count, self.slept), (1, []))
+
+    def test_every_attempt_counts_toward_the_request_cap(self):
+        with unittest.mock.patch.object(receipt, 'MAX_REQUESTS', 3), contextlib.redirect_stdout(io.StringIO()):
+            with self.answer(b'{"id": 1}', http_error(503, 'Service Unavailable'), b'{"id": 2}'):
+                self.gh.api('actions/artifacts/1')
+                self.gh.api('actions/artifacts/2')
+                with self.assertRaisesRegex(receipt.FetchError, 'GET actions/artifacts/3 not sent: 3 requests'):
+                    self.gh.api('actions/artifacts/3')
+        self.assertEqual(self.opened.call_count, 3)
 
     def test_a_failure_with_an_unreadable_body_and_no_headers_is_still_named(self):
         error = urllib.error.HTTPError('https://api.github.com/x', 502, 'Bad Gateway', None, _Unreadable())
