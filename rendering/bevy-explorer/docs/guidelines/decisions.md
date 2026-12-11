@@ -1492,6 +1492,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   needs one request, and a badge of any other category is listed under its own heading after
   them, and a badge that comes with no category among ones that do under Other, last. A source
   that sends no category at all gets one grid with no pills.
+- **The passport's item cards lift into a panel, and BUY opens the Shop.** As in unity-explorer
+  an equipped item or a creation is a 150x214 card that grows by a tenth under the pointer, over
+  its neighbours, into a framed panel: while the item is on primary sale it wears the ON SALE
+  ribbon and the panel holds its Credits price, BUY and a square link to its page, else VIEW. The
+  equipped items ask the catalogue once which of them are on sale, and stay on VIEW when it does
+  not answer; a card with no listing does not lift. These differ. BUY opens the item in the
+  in-world Shop, where the purchase is made, on a host that has it, and VIEW does too;
+  unity-explorer opens a purchase dialog from BUY and the web page from VIEW. On a host without
+  the in-world Shop both are the web link. Keyboard focus lifts a card as the pointer does. The
+  rarity colours are the design tokens, and the ribbon is the darker Primary Dark 2, on which its
+  white words read at 5.3:1 (3.6:1 on the ruby). Creations keep the catalogue's order, which
+  unity-explorer shows reversed. Equipped Items still lists a wearable that another equipped item
+  hides, and shows no placeholder cards while a profile loads.
 - **A profile field holding one of its list's values opens as that list.** unity-explorer shows
   every stored value as typed text and offers the list only for an empty field. Here the list
   stays a list showing the value, so a choice is changed with one pick, and only a value the list

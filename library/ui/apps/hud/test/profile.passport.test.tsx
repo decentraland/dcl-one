@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProfilePassport, type PassportAvatarSlot } from '../features/profile/ProfilePassport'
@@ -8,6 +8,18 @@ import type { PassportPhotoActions } from '../features/gallery/PassportPhotos'
 import { PopupHost } from '../design'
 
 afterEach(() => setPublicReelFetcher(null))
+
+/** The catalogue's answer to the equipped items' sale lookup: these rows, or a failure. */
+function stubSales(rows: Record<string, unknown>[] | 'fail' = []): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL) => (rows === 'fail' ? new Response('down', { status: 503 }) : Response.json({ data: rows })))
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+// Nothing is on sale unless a test says so, and no test reaches the network.
+beforeEach(() => {
+  stubSales()
+})
+afterEach(() => vi.unstubAllGlobals())
 
 const profile: Profile = {
   address: '0xkurd000000000000000000000000000000006b635',
@@ -580,7 +592,7 @@ describe('profile passport', () => {
 })
 
 // Equipped Wearables / Equipped Emotes — the passport's read-only item grid (unity-explorer's
-// EquippedItems module). The rules pinned here: what earns a tile, what earns a SHOP link, and the
+// EquippedItems module). The rules pinned here: what earns a tile, what earns VIEW or BUY, and the
 // section order the Overview tab is supposed to follow.
 const SHOP_TIARA = 'https://decentraland.org/shop/item/0xc0ffee/3'
 const SHOP_DISCO = 'https://decentraland.org/shop/item/0xdecade/1'
@@ -616,10 +628,10 @@ describe('passport equipped items', () => {
     }
   })
 
-  it('shows a SHOP link only for on-chain collectibles', () => {
+  it('shows a VIEW link only for on-chain collectibles', () => {
     render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
     // One per collectible (the tiara + the Disco emote); the base hair and base emote get none.
-    const shop = screen.getAllByRole('link', { name: 'Shop' })
+    const shop = screen.getAllByRole('link', { name: 'View' })
     expect(shop.map((a) => a.getAttribute('href')).sort()).toEqual([SHOP_TIARA, SHOP_DISCO].sort())
     for (const a of shop) {
       expect(a).toHaveAttribute('target', '_blank')
@@ -639,12 +651,100 @@ describe('passport equipped items', () => {
     const onShopItem = vi.fn()
     render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [tiara, BASE_HAIR, L1_HAT, ODD], equippedEmotes: [disco, WAVE] }} onShopItem={onShopItem} onClose={vi.fn()} />)
     // the tiara and the Disco emote: buttons into the in-world Shop; the Ethereum hat and the odd cape: their pages
-    const buttons = screen.getAllByRole('button', { name: 'Shop' })
+    const buttons = screen.getAllByRole('button', { name: 'View' })
     expect(buttons).toHaveLength(2)
-    expect(screen.getAllByRole('link', { name: 'Shop' }).map((a) => a.getAttribute('href'))).toEqual([SHOP_L1, SHOP_ODD])
+    expect(screen.getAllByRole('link', { name: 'View' }).map((a) => a.getAttribute('href'))).toEqual([SHOP_L1, SHOP_ODD])
     await userEvent.click(buttons[0]!)
     await userEvent.click(buttons[1]!)
     expect(onShopItem.mock.calls).toEqual([[tiara.urn], [disco.urn]])
+  })
+
+  it('gives an item with no listing no action', () => {
+    render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    const hair = screen.getByText('Casual Hair').closest('article') as HTMLElement
+    expect(within(hair).queryByRole('link')).toBeNull()
+    expect(within(hair).queryByRole('button')).toBeNull()
+  })
+
+  it('asks the catalogue once which listed items are on sale, and not about base items', async () => {
+    const fetchMock = stubSales()
+    render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const url = new URL(String(fetchMock.mock.calls[0]![0]))
+    expect(url.pathname.endsWith('/v3/catalog/items')).toBe(true)
+    expect(url.searchParams.getAll('urn').sort()).toEqual([TIARA.urn, DISCO.urn].sort())
+    expect(url.searchParams.get('first')).toBe('2')
+  })
+
+  it('asks nothing when no equipped item has a listing', () => {
+    const fetchMock = stubSales()
+    render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [BASE_HAIR], equippedEmotes: [WAVE] }} onClose={vi.fn()} />)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('offers BUY, the price, the ribbon and a link to its page on an item on sale, and VIEW on the rest', async () => {
+    // the catalogue answers in its own case
+    stubSales([
+      { urn: TIARA.urn.replace('0xc0ffee', '0xC0FFEE'), isOnSale: true, priceCredits: 13 },
+      { urn: DISCO.urn, isOnSale: false, priceCredits: 0 }
+    ])
+    render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    const tiara = screen.getByText('Neon Tiara').closest('article') as HTMLElement
+    expect((await within(tiara).findByRole('link', { name: 'Buy' })).getAttribute('href')).toBe(SHOP_TIARA)
+    expect(within(tiara).getByRole('link', { name: 'Open Neon Tiara on the web' }).getAttribute('href')).toBe(SHOP_TIARA)
+    expect(within(tiara).getByText('On sale')).toBeInTheDocument()
+    expect(within(tiara).getByText('13')).toBeInTheDocument()
+    expect(within(tiara).getByText(/credits/)).toBeInTheDocument()
+    expect(within(tiara).queryByRole('link', { name: 'View' })).toBeNull()
+
+    const disco = screen.getByText('Disco').closest('article') as HTMLElement
+    expect(within(disco).getByRole('link', { name: 'View' })).toBeInTheDocument()
+    expect(within(disco).queryByText('On sale')).toBeNull()
+    expect(within(disco).queryByText(/credits/)).toBeNull()
+  })
+
+  it('offers BUY without a price line when the sale has no Credits price', async () => {
+    stubSales([{ urn: TIARA.urn, isOnSale: true, priceCredits: 0 }])
+    render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    const tiara = screen.getByText('Neon Tiara').closest('article') as HTMLElement
+    expect(await within(tiara).findByRole('link', { name: 'Buy' })).toBeInTheDocument()
+    expect(within(tiara).queryByText(/credits/)).toBeNull()
+  })
+
+  it('opens an item on sale in the in-world Shop from BUY, and keeps the link to its page', async () => {
+    const C = '0xc0ffee0000000000000000000000000000000000'
+    const tiara: Wearable = { ...TIARA, urn: `urn:decentraland:matic:collections-v2:${C}:3` }
+    stubSales([{ urn: tiara.urn, isOnSale: true, priceCredits: 13 }])
+    const onShopItem = vi.fn()
+    render(<ProfilePassport profile={{ ...equippedProfile, equippedWearables: [tiara], equippedEmotes: [] }} onShopItem={onShopItem} onClose={vi.fn()} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Buy' }))
+    expect(onShopItem).toHaveBeenCalledWith(tiara.urn)
+    expect(screen.getByRole('link', { name: 'Open Neon Tiara on the web' }).getAttribute('href')).toBe(SHOP_TIARA)
+  })
+
+  it('leaves every card on VIEW when the sale lookup fails', async () => {
+    const fetchMock = stubSales('fail')
+    render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.getAllByRole('link', { name: 'View' })).toHaveLength(2)
+    expect(screen.queryByText('On sale')).toBeNull()
+  })
+
+  it('drops a sale answer that lands after the equipped items changed', async () => {
+    let answer: (response: Response) => void = () => {}
+    const fetchMock = vi.fn((_input: RequestInfo | URL) => new Promise<Response>((resolve) => (answer = resolve)))
+    vi.stubGlobal('fetch', fetchMock)
+    const { rerender } = render(<ProfilePassport profile={equippedProfile} onClose={vi.fn()} />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const first = answer
+    // the emote goes, so the set asked about is another one
+    rerender(<ProfilePassport profile={{ ...equippedProfile, equippedEmotes: [WAVE] }} onClose={vi.fn()} />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    await act(async () => first(Response.json({ data: [{ urn: TIARA.urn, isOnSale: true, priceCredits: 13 }] })))
+    expect(screen.queryByText('On sale')).toBeNull()
+    await act(async () => answer(Response.json({ data: [] })))
+    expect(screen.getByRole('link', { name: 'View' })).toBeInTheDocument()
   })
 
   it('drops the body shape (Unity skips BODY_SHAPE before filling the grid)', () => {
@@ -812,10 +912,10 @@ describe('when the passport can play an equipped emote on its avatar', () => {
     expect(onPlayEmote).toHaveBeenLastCalledWith(WAVE.urn)
   })
 
-  it('should leave the tile\'s shop link to open the shop alone', async () => {
+  it('should leave the tile\'s VIEW link to open the shop alone', async () => {
     const onPlayEmote = vi.fn()
     show(onPlayEmote)
-    const shop = screen.getAllByRole('link', { name: /shop/i }).find((link) => link.getAttribute('href') === SHOP_DISCO)!
+    const shop = screen.getAllByRole('link', { name: 'View' }).find((link) => link.getAttribute('href') === SHOP_DISCO)!
     shop.addEventListener('click', (e) => e.preventDefault())
     await userEvent.click(shop)
     expect(onPlayEmote).not.toHaveBeenCalled()

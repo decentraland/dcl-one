@@ -13412,7 +13412,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/wearables.ts",
-      "sha256": "de7beeeeed8b7f368e34b92a5eb9d0cf7f2bf3ccc5846f70c30b7a3aecc350b3"
+      "sha256": "a077c4a8641f410abb4f93763e92121b9fe298be3909d1d483039e674b46dd38"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/welcome.ts",
@@ -14456,7 +14456,7 @@
     },
     {
       "path": "library/explorer-core/features/shop/shopApi.ts",
-      "sha256": "19581042fbab6aa5807a5fe4ba768120825f01f3ca3976615abe88f87629f726"
+      "sha256": "e4a6f27ccc32bcdcdf02bc9f79d5610e98710a4c3607995fc2bd620fce797a19"
     },
     {
       "path": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
@@ -16628,11 +16628,11 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "288db8ec98d21dbb3863740f736d31bb5c3b3d4f2c5eaf8fc462dd9021f36d11"
+      "sha256": "14def272c0929e729a68cac681d9eb04135319503ea3aac9aab9f6c0d1e1b1da"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
-      "sha256": "657e8e2c851da4509b0e11ba90070cc3e53ceb7a99768c1df5b4770f69c80448"
+      "sha256": "4876b384f4e75d80c2569c63c354e169646688397321f123b860cdf254ad1a66"
     },
     {
       "path": "library/ui/apps/hud/design/Submenu.tsx",
@@ -17776,11 +17776,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.module.css",
-      "sha256": "23da15c9d21f5c4e349ff8f01639318803c6fbf6b3f330c8e31f7d89018bde0d"
+      "sha256": "b271d7ad61d00a8c9b146108bc048a03dfd18015e02733f9b8de192d97011ba8"
     },
     {
       "path": "library/ui/apps/hud/features/profile/ProfilePassport.tsx",
-      "sha256": "7da37f2f9801083621d7b53134ef365bcae35acbe35cef019a99f23e5b8ed6e8"
+      "sha256": "d91e7e5056dad4d575dbac7b133950bf0da57877b1a5f7a1129224a097811e4d"
     },
     {
       "path": "library/ui/apps/hud/features/profile/profileFieldIcons.ts",
@@ -18712,7 +18712,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
-      "sha256": "31dd04098c5bba8ad43f3c46283f5aefe16a98485946bdb798bde8c90d63ccbd"
+      "sha256": "7780234d3ab2af57e2c3c7ac7a2a4ed8f28dbd859fc5cd031157e216afb46fbd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passportAvatar.test.tsx",
@@ -18936,11 +18936,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "500ae47bd38b8b7bc0a8cce792f9dcc6d26ed8a6fdc4ce6e74bd31c14a0037bd"
+      "sha256": "b05dee19edab3016944f8886e69a5a95d793f5ec5b2b1d813a09e3a1a635931e"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
-      "sha256": "c330bea9b1f8cc23f5776d849b684055f45e999cc4904d213776d63e9ccde87c"
+      "sha256": "721b8ccff2da090750efce4f318fddec876a4217bc165677c5d336b51bd267f5"
     },
     {
       "path": "library/ui/apps/hud/test/profileCard.test.tsx",
@@ -21344,7 +21344,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "d2e0d21c63e89c9930cbf0c4cb12287c698c4787b6c523bb0d68248b377f4a90"
+      "sha256": "60b4d61f4a9acfa0eb22aaad4c07c6d95a6c32f6920cd6b14a54a4de256e94d7"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -21352,7 +21352,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "0dcff1d659ea841c949a2a82f225d63f327b3e1b7e71bca681c03faa1b626dfe"
+      "sha256": "e01a5c69900926e2168cba51b88c0fac597e49319714cfa449cc151845a1d08a"
     },
     {
       "path": "library/ui/components/Button/buttonSize.module.css",
@@ -22056,11 +22056,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "1f989cdfedad06db991a58a805b2e8adc5a411c25dff4d5fc6bc2d8a5de9a663"
+      "sha256": "c633e4f2ce1e28b6e90fdef8a248b3aa43ca9daf6e1fc7a08a90f38085c5c2da"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "a15ec8fcc300f9efc532f55b32afce839e75ab3b4148f0173372fab1b71047ec"
+      "sha256": "63e358bf24dfc74eab7d7615bf916dddde1adb6b14e48dea31bc67cc900d22f2"
     },
     {
       "path": "library/ui/components/ShopFilters/ShopFilters.module.css",
@@ -83967,6 +83967,21 @@
     {
       "from": "library/ui/components/ShopCard/ShopCard.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/foundations/icons/navbar.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/foundations/icons/navbar.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ShopCard/ShopCard.tsx",
+      "to": "library/ui/foundations/icons/navbar.tsx",
       "kind": "test:runtime"
     },
     {
