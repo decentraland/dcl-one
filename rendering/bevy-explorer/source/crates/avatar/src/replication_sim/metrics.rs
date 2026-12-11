@@ -11,8 +11,9 @@
 //! The position and facing errors compare each frame with the source at its playhead, so a lag
 //! that eases is no error of shape; the position error at the one shift `L` is kept beside them,
 //! and the lag itself is measured second by second. The velocity jumps compare each frame's change
-//! of velocity with the source's own at its playhead. The jerk, jump-peak and clip measures
-//! compare the observer at `t` with the source at `t - L`.
+//! of velocity with the source's own at its playhead, and the jump peaks with the source's over
+//! the same stretch of playheads. The jerk and clip measures compare the observer at `t` with the
+//! source at `t - L`.
 //!
 //! The clip measures compare the observer's clips with a reference: the shifted source's clip
 //! selections played on the observer's own frames by the same clip player stand-in ([`Crossfade`]),
@@ -89,9 +90,9 @@ pub struct Metrics {
     pub pos_p95_at_latency_cm: f32,
     /// Difference of facing from the source's at the playhead, degrees.
     pub yaw_p95_deg: f32,
-    /// Difference of the highest point reached, cm, from the shifted source's at the observer's
-    /// frames: the worst of the source's rises, each from its start to the next one's, so an air
-    /// jump's first apex counts as well as its second.
+    /// Difference of the highest point reached, cm, from the source's at the observer's frames'
+    /// playheads: the worst of the source's rises, each from its start to the next one's, so an
+    /// air jump's first apex counts as well as its second.
     pub peak_cm: f32,
     /// Frames whose step, velocity change or turn no smooth motion makes.
     pub jerks: usize,
@@ -429,7 +430,8 @@ pub fn measure(recording: &Recording) -> Metrics {
     };
 
     // each rise of the source, from its take-off to the next one's, and the observer's frames over
-    // the same stretch, shifted: the highest points of the two compared, worst first
+    // the same stretch at their playheads: the highest points of the two compared, worst first.
+    // The frames before the first take-off hold no rise; they count only in a run without one.
     let climb = |a: &Sample, b: &Sample| (b.pos.y - a.pos.y) / (b.t - a.t) as f32;
     let rises: Vec<f64> = source
         .windows(3)
@@ -439,14 +441,18 @@ pub fn measure(recording: &Recording) -> Metrics {
         })
         .map(|w| w[1].t)
         .collect();
-    let stretch = |o: &Sample| rises.partition_point(|start| *start <= o.t - latency);
+    let first_rise = usize::from(!rises.is_empty());
     let mut peaks: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
     for o in observer {
+        let stretch = rises.partition_point(|start| *start <= at(o));
+        if stretch < first_rise {
+            continue;
+        }
         let (observed, own) = peaks
-            .entry(stretch(o))
+            .entry(stretch)
             .or_insert((f32::NEG_INFINITY, f32::NEG_INFINITY));
         *observed = observed.max(o.pos.y);
-        *own = own.max(shifted(o.t).y);
+        *own = own.max(source_pos(source, at(o)).y);
     }
     let peak_cm = peaks
         .values()
@@ -718,6 +724,56 @@ mod tests {
         let m = measure(&recording);
         assert!((m.latency_ms - 120.0).abs() <= 5.0, "{m:?}");
         assert!((m.peak_cm - 20.0).abs() <= 2.0, "{m:?}");
+    }
+
+    /// A jog north at 6 m/s from 1 s to 4.5 s with a jump at 3 s: 80 cm up, landing at 3.8 s.
+    fn jog_jump_at(t: f64) -> Sample {
+        let mut s = jog_at(t);
+        let up = (t - 3.0).max(0.0) as f32;
+        s.pos.y = (4.0 * up - 5.0 * up * up).max(0.0);
+        s
+    }
+
+    /// an observer that plays the source exactly at its playhead, 300 ms late but 260 ms over the
+    /// jump, reaches the source's apex: its take-off, 40 ms earlier than the one shift over the
+    /// run, is not a rise before the source's
+    #[test]
+    fn a_shorter_lag_over_a_jump_is_no_error_of_its_peak() {
+        let lag = |t: f64| if (2.9..4.0).contains(&t) { 0.26 } else { 0.30 };
+        let recording = Recording {
+            source: samples(60.0, 0.0, 5.0, jog_jump_at),
+            observer: samples(60.0, 0.2, 5.0, |t| Sample {
+                t,
+                t_play: Some(t - lag(t)),
+                ..jog_jump_at(t - lag(t))
+            }),
+            path_delay: 0.0,
+        };
+        let m = measure(&recording);
+        assert!((m.latency_ms - 300.0).abs() <= 5.0, "{m:?}");
+        assert!(m.peak_cm < 1.0, "{m:?}");
+    }
+
+    /// an observer that leaves the ground 50 ms before the source at its playhead and reaches the
+    /// same apex has no error of its peak: the rise before the take-off is an error of position
+    #[test]
+    fn an_early_take_off_to_the_same_apex_is_no_error_of_its_peak() {
+        let recording = Recording {
+            source: samples(60.0, 0.0, 5.0, jog_jump_at),
+            observer: samples(60.0, 0.2, 5.0, |t| {
+                let t_play = t - 0.3;
+                Sample {
+                    t,
+                    t_play: Some(t_play),
+                    pos: jog_at(t_play).pos.with_y(jog_jump_at(t_play + 0.05).pos.y),
+                    ..jog_at(t_play)
+                }
+            }),
+            path_delay: 0.0,
+        };
+        let m = measure(&recording);
+        assert!(m.pos_max_cm > 15.0, "{m:?}");
+        assert!(m.peak_cm < 1.0, "{m:?}");
     }
 
     /// an observer that stops 0.5 m short and plays the clip late shows both
