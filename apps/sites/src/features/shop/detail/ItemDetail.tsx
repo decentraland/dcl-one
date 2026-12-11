@@ -68,8 +68,8 @@ import ItemPreview from "./components/ItemPreview";
 import NotifyMe from "./components/NotifyMe";
 import { pdpText } from "@shop/detail/lib/copy";
 import PaymentPanel from "./components/PaymentPanel";
-import ResaleOffers from "./components/ResaleOffers";
-import { ItemOwners, LatestSales } from "./components/TradeHistory";
+import ItemActivity, { type ActivityTab } from "./components/ItemActivity";
+import { LatestSales } from "./components/TradeHistory";
 import { itemIdFromTokenId } from "@shop/detail/lib/token-id";
 import { railIdentity } from "./lib/railIdentity";
 import { DialogBoundary, preloadable } from "./lib/preloadable";
@@ -82,7 +82,7 @@ import { manaRelayed, shownManaBalance, useManaBalance } from "../credits/hooks"
 import { decodeCardPurchases } from "@shop/credits/credits";
 import { useBuysInPlace, usePurchaseLauncher } from "./purchase";
 import { takeBuyNowReturn, type BuyNowReturn } from "../credits/returns";
-import { isResale, listingTypeFor } from "@shop/market/access-rule";
+import { isResale, listingTypeFor, relayedTransfer } from "@shop/market/access-rule";
 import { landCategoryOf } from "@shop/land/contracts";
 import { serviceBase } from "@web-core/catalyst/client";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -323,10 +323,14 @@ export default function ItemDetail() {
   const { session, account } = wallet;
   const launch = usePurchaseLauncher();
   const buysInPlace = useBuysInPlace();
-  // Resales, bids, owner actions, LAND, owners and sales are the Marketplace: on only for a web3 wallet session
-  // while the rollout is on (market/access.tsx). Off, the page is the old shop's: the item and its primary sale.
-  const marketplaceAccess = useMarketplaceAccess();
+  // Resales, bids, owner actions, LAND, owners and sales are the Marketplace (market/access.tsx), by audience
+  // (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may see (owners, sales, LAND) is
+  // "everyone", and selling or anything on Ethereum is "web3". Off, the page is the old shop's: the item and its sale.
+  const marketplaceAccess = useMarketplaceAccess("mana");
   const marketplace = marketplaceAccess === "on";
+  const publicAccess = useMarketplaceAccess("everyone");
+  const marketplacePublic = publicAccess === "on";
+  const marketplaceWeb3 = useMarketplaceAccess("web3") === "on";
 
   const contractAddress = (routeSegment(params.contractAddress) ?? "").toLowerCase();
   const routeItemId = routeSegment(params.itemId) ?? null;
@@ -504,7 +508,9 @@ export default function ItemDetail() {
     [current.tradeId, current.acquisition, legacyOrder],
   );
   // A token's sale is always a resale (or a LAND order): the Marketplace's, so without it the token is not for sale here.
-  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current)) && !unidentified;
+  // An Ethereum resale stays on sale for whoever sees resales: an email account that can't pay it there is shown the
+  // price, and Buy says what it takes (PaymentPanel's buy guide).
+  const forSale = (isTokenRoute ? marketplace && !!current.onSale : isListingForSale(current) && (!isResale(current) || marketplace)) && !unidentified;
   const queries: OfferQuery[] = useMemo(
     () => (asset && forSale ? [{ key: offerQueryKey(asset, listingRef), asset, listing: listingRef }] : []),
     [asset, forSale, listingRef],
@@ -587,7 +593,7 @@ export default function ItemDetail() {
   // Figma pdp-buy-section, type=secondary: with no creator's sale left (the item page's listing prefers one), its offer is
   // the cheapest resale, MANA only; it reaches a session the Marketplace serves (its switch on, a web3 session).
   const openResales = () => {
-    setResaleListOpen(true);
+    setActivityTab("listings");
     requestAnimationFrame(() => {
       const list = document.getElementById("shop-resales");
       if (!list) return;
@@ -632,7 +638,8 @@ export default function ItemDetail() {
   const saleActive = useSaleActive({ priceCredits: current.priceCredits, compareAtCredits: current.compareAtCredits, saleEndsAt: current.saleEndsAt });
   const [rarityAnchor, setRarityAnchor] = useState<HTMLElement | null>(null);
   const [availabilityAnchor, setAvailabilityAnchor] = useState<HTMLSpanElement | null>(null);
-  const [resaleListOpen, setResaleListOpen] = useState(false);
+  // The activity's tab (Figma pdp-activity): Listings unless the visitor picks another; the page's resale links open it.
+  const [activityTab, setActivityTab] = useState<ActivityTab>("listings");
   // Each purchase dialog keeps what it opened on (`reviewed`, the page's `reviewKey` then): see `reviewKey`.
   const [buyingOrder, setBuyingOrder] = useState<{ order: LegacyOrderRef; quoted: ManaWei | null; reviewed: string | null } | null>(null);
   // An order that went out (confirmed, or still confirming) has the page read again once its dialog closes, or the page
@@ -766,6 +773,10 @@ export default function ItemDetail() {
   const owns = isTokenRoute && !!ownedQ.data;
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
+  // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
+  // editing and taking a listing down stay web3 until a web2 seller is told the sale pays MANA, not Credits.
+  const canTransfer = marketplaceWeb3 || (marketplacePublic && relayedTransfer({ chainId: current.chainId, category: current.category }));
+  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
   const utility = shownMeta?.utility ?? null;
@@ -796,7 +807,26 @@ export default function ItemDetail() {
   const hasResales = resales.length > 0 || (classicQ.data?.length ?? 0) > 0;
   const isLand = current.category === "parcel" || current.category === "estate";
   const canBuyResale = marketplace && !!pageItemId && !isLand;
-  const showResales = canBuyResale && ((hasResales && !isTokenRoute) || resaleListOpen);
+  // The activity reads the item its listings are read under (saleItemId): on a token page that is the token row's item,
+  // never the token ID's collections-v2 decoding, which names another item for an Ethereum collections-v1 token. A token
+  // page whose item can't be named (no item on its row, or a token read that failed) has no item activity to read.
+  const activityItemId = saleItemId;
+  // The activity is anyone's (its Owners tab); its Listings and Offers only for who can trade (`marketplace`).
+  const showActivity = marketplacePublic && validContract && !isLand && !!activityItemId;
+  // Listings has answered once both of its reads have. A retry re-reads only what failed: the buy panel reads the
+  // resales too.
+  const listingsRead = {
+    loaded: !!resalesQ.data && !!classicQ.data,
+    failed:
+      resalesQ.error || classicQ.error
+        ? {
+            onRetry: () => {
+              if (resalesQ.error) resalesQ.refetch();
+              if (classicQ.error) classicQ.refetch();
+            },
+          }
+        : null,
+  };
   // "Buy resale" under "Not for Sale" leads to the resellers' list, so it shows only while that list has a copy to buy.
   const offersResale = canBuyResale && hasResales;
   const bidHref = isTokenRoute ? shopPath("tokenBid", params2) : shopPath("itemBid", { contractAddress, itemId: pageItemId ?? "" });
@@ -993,7 +1023,7 @@ export default function ItemDetail() {
                 // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
                 // its price, edit it or take it off sale). Its bids and the token's own page stay as links under them.
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
-                  {marketplace ? (
+                  {ownerActions ? (
                     ownedQ.data?.isOnSale ? (
                       <>
                         {ownListingMana ? (
@@ -1006,27 +1036,35 @@ export default function ItemDetail() {
                             </div>
                           </div>
                         ) : null}
-                        <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
-                          {pdpText("itemDetail.editPrice")}
-                        </LinkButton>
-                        <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
-                          {t("itemDetail.manageCancel")}
-                        </LinkButton>
+                        {marketplaceWeb3 ? (
+                          <>
+                            <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
+                              {pdpText("itemDetail.editPrice")}
+                            </LinkButton>
+                            <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
+                              {t("itemDetail.manageCancel")}
+                            </LinkButton>
+                          </>
+                        ) : null}
                       </>
                     ) : (
                       <>
-                        <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
-                          {t("itemDetail.manageTransfer")}
-                        </LinkButton>
-                        <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
-                          {pdpText("itemDetail.resell")}
-                        </LinkButton>
+                        {canTransfer ? (
+                          <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
+                            {t("itemDetail.manageTransfer")}
+                          </LinkButton>
+                        ) : null}
+                        {marketplaceWeb3 ? (
+                          <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
+                            {pdpText("itemDetail.resell")}
+                          </LinkButton>
+                        ) : null}
                       </>
                     )
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {marketplace ? (
+                  {marketplaceWeb3 ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
                       <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
@@ -1142,7 +1180,7 @@ export default function ItemDetail() {
                 </section>
               )}
 
-              {!owns && isLand && marketplace ? (
+              {!owns && isLand && marketplaceWeb3 ? (
                 <p className="shop-detail__offer">
                   <Link className="shop-pdp__textlink" to={bidHref} data-testid="make-offer">
                     {t("itemDetail.placeBid")}
@@ -1162,8 +1200,8 @@ export default function ItemDetail() {
 
       {/* A LAND or Estate registry token is a LAND page from the start: its skeleton, in the LAND page's layout, stands
           in while the Marketplace switch is read and the page's code loads, never the item page's. */}
-      {isTokenRoute && (landToken || current.category === "parcel" || current.category === "estate") && marketplaceAccess !== "off" ? (
-        marketplace ? (
+      {isTokenRoute && (landToken || current.category === "parcel" || current.category === "estate") && publicAccess !== "off" ? (
+        marketplacePublic ? (
           <Suspense fallback={<LandTokenSkeleton />}>
             <LandBranch contractAddress={contractAddress} tokenId={routeTokenId!} viewer={account} />
           </Suspense>
@@ -1172,14 +1210,27 @@ export default function ItemDetail() {
         ) : null
       ) : null}
 
-      {showResales ? (
-        <ResaleOffers contractAddress={contractAddress} resales={resales} classic={classicQ.data ?? []} network={network} currentTokenId={routeTokenId ?? undefined} viewer={account} />
+      {/* Figma pdp-activity: the item's listings, owners and offers, with the Marketplace (LAND has its own). */}
+      {showActivity ? (
+        <ItemActivity
+          contractAddress={contractAddress}
+          itemId={activityItemId!}
+          tokenId={isTokenRoute ? routeTokenId : null}
+          resales={resales}
+          classic={classicQ.data ?? []}
+          listingsRead={listingsRead}
+          network={network}
+          viewer={account}
+          bidHref={bidHref}
+          tab={activityTab}
+          onTab={setActivityTab}
+          trades={marketplace}
+        />
       ) : null}
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}
-      {marketplace && validContract && !isTokenRoute && !isLand && pageItemId ? <ItemOwners contractAddress={contractAddress} itemId={pageItemId} /> : null}
-      {marketplace && validContract && !isLand && (isTokenRoute ? routeTokenId && token : pageItemId) ? (
+      {marketplacePublic && validContract && !isLand && (isTokenRoute ? routeTokenId && token : pageItemId) ? (
         <LatestSales contractAddress={contractAddress} tokenId={isTokenRoute ? routeTokenId! : undefined} itemId={isTokenRoute ? undefined : pageItemId!} />
       ) : null}
 

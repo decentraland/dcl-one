@@ -40,6 +40,7 @@ type EventDetailModalProps = {
   remind?: RemindControl
   calendarHref?: string
   shareUrl?: string
+  mobileNavigation?: boolean
   actions?: ReactNode
   feedback?: ReactNode
   onClose: () => void
@@ -209,6 +210,8 @@ function EventDetailModal(props: EventDetailModalProps) {
       layout="detail"
       title={props.title}
       closeLabel={text('Close')}
+      mobileBackLabel={props.mobileNavigation ? text('Back to Events') : undefined}
+      className={props.mobileNavigation ? styles.page : undefined}
       onClose={props.onClose}
       image={
         <Hero
@@ -301,6 +304,8 @@ function PlaceDetailModal(props: PlaceDetailModalProps) {
       layout="detail"
       title={props.title}
       closeLabel={text('Close')}
+      mobileBackLabel={text('Back to Events')}
+      className={styles.page}
       onClose={props.onClose}
       image={
         <Hero title={props.title} image={props.image}>
