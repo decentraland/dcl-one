@@ -9,11 +9,12 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { ItemPurchaseItem, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type PreviewStageTheme, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
+import { inWorldShopLine } from '@explorer-core/features/shop/shopApi'
 import { useStoredProfile } from '../login/useStoredProfile'
 import { walletLoginFailure } from './walletLoginError'
 import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
@@ -273,6 +274,8 @@ export interface BackpackState {
   equipped: Wearable[]
   open: boolean
   toggle: () => void
+  /** Opens the Backpack, never a toggle (a purchase's Go to backpack). */
+  show: () => void
   /** Put a full equipped set on the Backpack's look (the explicit Equip action); deployed on close. */
   equip: (urns: string[]) => void
   /** The avatar's current body shape urn (items without a representation for it can't render). */
@@ -678,13 +681,25 @@ export interface ShopState {
   /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
    *  is up; null once it closes. Absent where no scene request reaches the Shop. */
   request?: ShopRequestMessage | null
-  /** The item another HUD surface asked to open the Shop on (the passport's SHOP), while the Shop it
+  /** The item another HUD surface asked to open the Shop on (a passport card), while the Shop it
    *  opened is up; null once it closes. A new object per ask, so the same item asked again is a new ask. */
-  item?: { urn: string } | null
-  /** Opens the Shop on an item (a collections-v2 item urn): its panel beside the Shop's home, the item
-   *  tried on. Absent where this host has no in-world Shop. */
-  openItem?: (urn: string) => void
+  item?: { urn: string; kind: ShopItemKind } | null
+  /** Opens the Shop on an item (a collections-v2 item urn) of `kind`: its panel beside Wearables or Emotes, the
+   *  item tried on. Absent where this host has no in-world Shop. */
+  openItem?: (urn: string, kind: ShopItemKind) => void
+  /** Opens the host's purchase confirmation for one unit of an item (a collections-v2 item urn) over the HUD, no
+   *  Shop opening, and resolves with how the opening went; `unavailable` for any other urn. `input` is how BUY was
+   *  pressed; `onBackpack` runs on the purchase's Go to backpack. Absent where this host cannot buy there. */
+  buyItem?: (urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void) => Promise<ItemPurchaseOpening>
 }
+
+/** Which of the Shop's catalogues an item is in. */
+export type ShopItemKind = 'wearable' | 'emote'
+/** How opening a purchase over the HUD went: open (`opened`), another purchase holds the dialog (`busy`), or the host
+ *  would not open it (`unavailable`). */
+export type ItemPurchaseOpening = 'opened' | 'busy' | 'unavailable'
+/** Opens the host's purchase confirmation for one collection item over the HUD; `onBackpack` runs on its Go to backpack. */
+export type OpenItemPurchase = (item: ItemPurchaseItem, input?: 'pointer' | 'keyboard', onBackpack?: () => void) => Promise<ItemPurchaseOpening>
 
 // Unity's minimap Night/Day footer: time of day, driven through the engine's `/time <hours> 0` and
 // `/time --day-cycle`.
@@ -928,6 +943,9 @@ export interface SessionHost {
   /** Opens the host's purchase confirmation for an item a scene asked to sell. Absent where the
    *  host cannot buy: such a request is answered `unavailable`. */
   purchaseSceneItem?: PurchaseSceneItem
+  /** Opens the same confirmation for an item a HUD surface sells (the passport's BUY). Absent where the host cannot
+   *  buy there. */
+  openItemPurchase?: OpenItemPurchase
 }
 
 export interface PortablesState {
@@ -2007,7 +2025,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const [shopAsk, setShopAsk] = useState<ShopRequestMessage | null>(null)
   const [shopRequest, setShopRequest] = useState<ShopRequestMessage | null>(null)
   // an item another HUD surface asked the Shop to open on, while the Shop it opened is up
-  const [shopItem, setShopItem] = useState<{ urn: string } | null>(null)
+  const [shopItem, setShopItem] = useState<{ urn: string; kind: ShopItemKind } | null>(null)
   const lastShopRequest = useRef<number | null>(null)
   const bridgeRequestRef = useRef(0)
   const bridgePendingRef = useRef(new Map<number, (msg: BridgeReply) => void>())
@@ -3850,18 +3868,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
   const toggleNotifications = useCallback(() => exclusive(setNotificationsOpen, () => send('getNotifications')), [exclusive, send])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
-  const toggleBackpack = useCallback(
-    () => {
-      if (!playerReadyRef.current) return
-      exclusive(setBackpackOpen, () => {
-        ensure('getWearables')
-        ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
-        ensure('getOutfits') // Backpack's Outfits tab.
-        driverRef.current?.send({ kind: 'getOwnedNames' })
-      })
-    },
-    [exclusive, ensure]
-  )
+  const loadBackpack = useCallback(() => {
+    ensure('getWearables')
+    ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
+    ensure('getOutfits') // Backpack's Outfits tab.
+    driverRef.current?.send({ kind: 'getOwnedNames' })
+  }, [ensure])
+  const toggleBackpack = useCallback(() => {
+    if (playerReadyRef.current) exclusive(setBackpackOpen, loadBackpack)
+  }, [exclusive, loadBackpack])
+  const showBackpack = useCallback(() => {
+    if (playerReadyRef.current) showOnly(setBackpackOpen, loadBackpack)
+  }, [showOnly, loadBackpack])
   const toggleCommunities = useCallback(() => exclusive(setCommunitiesOpen, () => ensure('getCommunities')), [exclusive, ensure])
   const communitiesVisitReported = useRef(false)
   useEffect(() => {
@@ -3943,15 +3961,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       }),
     [showOnly, ensure]
   )
-  // Opens the Shop on an item another HUD surface picked (the passport's SHOP). Never a toggle, as a
+  // Opens the Shop on an item another HUD surface picked (a passport card). Never a toggle, as a
   // scene's request.
   const openShopItem = useCallback(
-    (urn: string) => {
-      setShopItem({ urn })
+    (urn: string, kind: ShopItemKind) => {
+      setShopItem({ urn, kind })
       showShop()
     },
     [showShop]
   )
+  // Buys an item another HUD surface sells where the player is (the passport's BUY): the host's purchase
+  // confirmation over the HUD, no Shop opening. The host is fixed for the page.
+  const buyShopItem = useCallback((urn: string, input?: 'pointer' | 'keyboard', onBackpack?: () => void): Promise<ItemPurchaseOpening> => {
+    const line = inWorldShopLine(urn)
+    const open = hostRef.current.openItemPurchase
+    if (line == null || open == null) return Promise.resolve('unavailable')
+    return new Promise<ItemPurchaseOpening>((resolve) => resolve(open(line, input, onBackpack))).catch((e: unknown) => {
+      console.warn('[shop] the purchase could not open', e)
+      return 'unavailable'
+    })
+  }, [])
   // the section a scene asked for, and the item a surface asked for, last as long as the Shop they opened
   useEffect(() => {
     const source = shopOpenSource.current
@@ -6194,6 +6223,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     }),
     [satelliteView, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
   )
+  // Where this host has an in-world Shop the HUD may open: not while the scene editor holds the Shop's surface.
+  const shopActsHere = IN_WORLD_SHOP && !(EDITOR_BUILD && !hudActsOn(editorMode, 'Shop'))
 
   return {
     phase,
@@ -6325,7 +6356,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     queryGifting,
     backpack: {
       list: catalogItems, total: catalogTotal, loading: catalogLoading, failed: catalogFailed, query: queryCatalog, retry: retryCatalog,
-      equipped: equippedWearables, open: backpackOpen, toggle: toggleBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      equipped: equippedWearables, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
@@ -6335,7 +6366,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
     events: { open: eventsOpen, toggle: toggleEvents, close: closeEvents, data: eventsData, memberOf: eventCommunities },
-    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, item: shopItem, openItem: IN_WORLD_SHOP && !(EDITOR_BUILD && !hudActsOn(editorMode, 'Shop')) ? openShopItem : undefined },
+    shop: { open: shopOpen, toggle: toggleShop, request: shopRequest, item: shopItem, openItem: shopActsHere ? openShopItem : undefined, buyItem: shopActsHere && host.openItemPurchase != null ? buyShopItem : undefined },
     create: { open: createOpen, toggle: toggleCreate, show: showCreate },
     photoMode: {
       snapshot: photoMode,
