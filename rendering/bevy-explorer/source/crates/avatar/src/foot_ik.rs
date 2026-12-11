@@ -77,6 +77,9 @@ pub struct FootIkConfig {
     pub target_velocity_limit: f32,
 }
 
+/// How far the hips drop by default to plant a foot below the avatar, m.
+pub const MAX_PELVIS_DROP: f32 = 0.4;
+
 impl Default for FootIkConfig {
     fn default() -> Self {
         Self {
@@ -85,7 +88,7 @@ impl Default for FootIkConfig {
             raycast_up: 0.3,
             raycast_down: 0.6,
             max_step_up: 0.4,
-            max_pelvis_drop: 0.4,
+            max_pelvis_drop: MAX_PELVIS_DROP,
             min_transition_seconds: 0.05,
             max_foot_tilt_deg: 30.0,
             engage_transition_seconds: 0.5,

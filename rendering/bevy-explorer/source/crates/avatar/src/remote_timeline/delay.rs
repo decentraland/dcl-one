@@ -56,12 +56,12 @@ pub(crate) enum DelayMode {
     /// jitter and a 60 Hz receiver. Lower latency; the rest of the segments end in a short
     /// extrapolation (up to 100 ms), so sharp turns and stops lose their shape and are
     /// corrected afterwards.
-    #[default]
     Responsive,
     /// The 95th percentile plus 10 ms, about 180 ms in the same conditions. Nearly every
     /// segment is interpolated between two received states, so turns and stops keep their
     /// shape, for about 35 ms more latency. Remote avatars play the default; the self replica
     /// can play its ghost in either mode to compare them.
+    #[default]
     Smooth,
 }
 
@@ -477,8 +477,8 @@ mod tests {
     }
 
     #[test]
-    fn responsive_is_the_default_and_the_modes_settle_on_their_delays() {
-        assert_eq!(DelayMode::default(), DelayMode::Responsive);
+    fn smooth_is_the_default_and_the_modes_settle_on_their_delays() {
+        assert_eq!(DelayMode::default(), DelayMode::Smooth);
         for mode in [DelayMode::Responsive, DelayMode::Smooth] {
             let expected = need_quantile(mode.quantile()) + mode.margin();
             let mut stream = Stream::new(5);

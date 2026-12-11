@@ -1,7 +1,7 @@
 use bevy::math::{DVec3, Vec3};
 
 use super::{
-    buffer::{Point, SampleBuffer},
+    buffer::{Point, SampleBuffer, REST_SPEED},
     delay::PlayheadStep,
     wrap_angle,
 };
@@ -20,11 +20,15 @@ const HOLE_MISMATCH_SHARE: f32 = 0.25;
 /// the same time constant: it never goes further than `v·(LINEAR + FADE)`, 200 ms of travel.
 const EXTRAPOLATE_LINEAR_SECS: f64 = 0.1;
 const EXTRAPOLATE_FADE_SECS: f64 = 0.1;
-/// Time constants of the correction offset's decay: slower for small offsets, which are common
-/// and should not be seen to move, faster for large ones.
-const OFFSET_SLOW_TAU_SECS: f64 = 0.1;
-const OFFSET_FAST_TAU_SECS: f64 = 0.06;
-const OFFSET_FAST_ABOVE: f64 = 0.5;
+/// Rate of the critically damped spring a correction offset settles on, 1/s. From rest an offset
+/// falls to 53% of itself in 0.1 s and to 5% in 0.3 s, and moves at most 5.8 times its size a
+/// second, 63 ms after the correction. Doubled while the path is at rest, and for a height above
+/// the ground under an avatar whose path is on the ground: 5% in 0.15 s, at most 11.6 times its
+/// size a second.
+const OFFSET_RATE: f64 = 15.8;
+/// While the path stands on the ground the avatar is drawn at most this far above the ground under
+/// it, m: as far as the hips drop by default to plant the feet.
+const GROUND_HEIGHT_MAX: f64 = crate::foot_ik::MAX_PELVIS_DROP as f64;
 /// A correction larger than this is not smoothed: the avatar snaps.
 const OFFSET_SNAP: f64 = 4.0;
 /// An offset below this is dropped, m.
@@ -157,7 +161,6 @@ fn segment_position(points: &[Point], i: usize, u: f64, edge: EdgeMode) -> (Vec3
         match edge {
             #[cfg(test)]
             EdgeMode::Linear => {
-                use super::buffer::REST_SPEED;
                 let idle = |p: &Point| p.velocity.is_some_and(|v| v.length() < REST_SPEED);
                 if edge_pair || idle(a) || idle(b) {
                     m0 = chord;
@@ -343,18 +346,31 @@ pub(crate) struct RenderedPose {
 /// A path changes under the drawn avatar when a sample arrives for a segment already being shown
 /// (the end of an extrapolation, a late sample) or when the playhead jumps (a hard reset). The
 /// sampler then takes the offset `o` between where the old path and playhead would have drawn
-/// the avatar now and where the new ones do, and draws `new + o` while `o` decays: with time
-/// constant 0.1 s up to 0.5 m and 0.06 s beyond. The heading gets an offset of its own, the
-/// short way round, that decays by the same law. A correction over 4 m, passing a snap point of
-/// the path and a snap point arriving behind the playhead snap instead. The decay is solved in
-/// closed form, so how much of a correction is left depends on the time since it, not on the
-/// frames drawn in between.
+/// the avatar now and where the new ones do, and the difference of their velocities as the
+/// offset's velocity, and draws `new + o` while `o` settles on a critically damped spring (see
+/// [`Settling`]). The avatar keeps its position through the correction, and its speed but for the
+/// part a clamp drops: a velocity away from the path. The offset across the ground and its height
+/// settle apart, so the ground can hold the height. The heading gets an offset of its own, the
+/// short way round, on the same spring; a correction gives it no rate of turn. While the path is
+/// at rest the position's offset settles twice as fast: an avatar sliding without steps shows
+/// most.
+///
+/// While the path stands on the ground the avatar is kept between the ground under it and
+/// [`GROUND_HEIGHT_MAX`] above it, and a height above it settles twice as fast. On level ground the
+/// ground under it is the path's height. On a slope an avatar drawn ahead of the path or behind it
+/// may also stand on the line the path's velocity climbs, so it follows the slope instead of
+/// rising off it. A correction over 4 m, passing a snap point of the path and a snap point arriving
+/// behind the playhead snap instead. The springs are solved in closed form, so how much of a
+/// correction is left depends on the time since it, not on the frames drawn in between.
 pub(crate) struct PoseSampler {
     edge: EdgeMode,
     yaw: YawMode,
-    offset: DVec3,
-    /// Radians, in `[−π, π)`.
-    yaw_offset: f64,
+    /// The position's offset across the ground, x and z.
+    across: Settling,
+    /// The position's offset in height, y.
+    height: Settling,
+    /// The heading's offset as x, radians in `[−π, π)`.
+    heading: Settling,
     /// Playhead and buffer revision of the last frame drawn.
     last: Option<(f64, u64)>,
     /// The points the last frame was drawn from.
@@ -366,8 +382,9 @@ impl PoseSampler {
         Self {
             edge,
             yaw,
-            offset: DVec3::ZERO,
-            yaw_offset: 0.0,
+            across: Settling::default(),
+            height: Settling::default(),
+            heading: Settling::default(),
             last: None,
             path: Vec::new(),
         }
@@ -384,14 +401,11 @@ impl PoseSampler {
         let points = buffer.points();
         let now = evaluate(points, step.t_play, self.edge, self.yaw)?;
         let revision = buffer.revision();
+        let grounded = grounded_at(points, step.t_play);
         match self.last {
-            None => {
-                self.offset = DVec3::ZERO;
-                self.yaw_offset = 0.0;
-            }
+            None => self.clear(),
             Some((t_last, seen)) => {
-                self.offset = decay_offset(self.offset, dt_real);
-                self.yaw_offset *= decay_scale(self.yaw_offset.abs(), dt_real);
+                self.settle(now.velocity, grounded, dt_real);
                 if seen != revision || step.hard_reset {
                     // Where the old path would have been drawn this frame.
                     let t_old = if step.hard_reset {
@@ -400,17 +414,34 @@ impl PoseSampler {
                         step.t_play
                     };
                     if let Some(old) = evaluate(&self.path, t_old, self.edge, self.yaw) {
-                        self.offset += (old.position - now.position).as_dvec3();
+                        let jump = (old.position - now.position).as_dvec3();
+                        let change = (old.velocity - now.velocity).as_dvec3();
+                        let level = DVec3::new(1.0, 0.0, 1.0);
+                        self.across.correct(jump * level, change * level);
+                        self.height.correct(jump * DVec3::Y, change * DVec3::Y);
                         let turn = f64::from(wrap_angle(old.yaw - now.yaw));
-                        self.yaw_offset = wrap_angle_f64(self.yaw_offset + turn);
+                        let heading = self.heading.offset.x;
+                        let turn = wrap_angle_f64(heading + turn) - heading;
+                        self.heading.correct(DVec3::X * turn, DVec3::ZERO);
                     }
                 }
-                if self.offset.length() > OFFSET_SNAP
+                if (self.across.offset + self.height.offset).length() > OFFSET_SNAP
                     || crosses_snap(points, t_last, step.t_play)
                     || (seen != revision && snap_arrived_behind(&self.path, points, step.t_play))
                 {
-                    self.offset = DVec3::ZERO;
-                    self.yaw_offset = 0.0;
+                    self.clear();
+                }
+                if grounded {
+                    let (low, high) = ground_under(now.velocity, self.across.offset);
+                    let height = &mut self.height;
+                    if height.offset.y < low {
+                        *height = Settling {
+                            offset: DVec3::Y * low,
+                            ..Settling::default()
+                        };
+                    } else if height.offset.y > high + GROUND_HEIGHT_MAX {
+                        height.offset.y = high + GROUND_HEIGHT_MAX;
+                    }
                 }
             }
         }
@@ -419,8 +450,8 @@ impl PoseSampler {
             self.path.extend_from_slice(points);
         }
         self.last = Some((step.t_play, revision));
-        let offset = self.offset.as_vec3();
-        let yaw_offset = self.yaw_offset as f32;
+        let offset = (self.across.offset + self.height.offset).as_vec3();
+        let yaw_offset = self.heading.offset.x as f32;
         Some(RenderedPose {
             position: now.position + offset,
             velocity: now.velocity,
@@ -430,6 +461,112 @@ impl PoseSampler {
             extrapolating: now.extrapolating,
         })
     }
+
+    fn clear(&mut self) {
+        self.across = Settling::default();
+        self.height = Settling::default();
+        self.heading = Settling::default();
+    }
+
+    /// Moves the offsets `dt` seconds along their springs, for a path moving at `path_velocity`
+    /// that stands on the ground or not.
+    fn settle(&mut self, path_velocity: Vec3, grounded: bool, dt: f64) {
+        let rate = if path_velocity.length() < REST_SPEED {
+            2.0 * OFFSET_RATE
+        } else {
+            OFFSET_RATE
+        };
+        let above_ground = grounded && {
+            let (_, high) = ground_under(path_velocity, self.across.offset);
+            self.height.offset.y > high + OFFSET_NEGLIGIBLE
+        };
+        self.across.settle(rate, dt);
+        let height_rate = if above_ground {
+            2.0 * OFFSET_RATE
+        } else {
+            rate
+        };
+        self.height.settle(height_rate, dt);
+        self.heading.settle(OFFSET_RATE, dt);
+    }
+}
+
+/// An offset settling onto its path on a critically damped spring (Holden, "Spring-It-On"), with
+/// its velocity. Its law is the same in every direction, so it does not depend on how the world's
+/// axes lie.
+#[derive(Clone, Copy, Debug, Default)]
+struct Settling {
+    offset: DVec3,
+    velocity: DVec3,
+    /// The lowest rate the spring runs at until the next correction, 1/s: high enough to keep the
+    /// speed the offset closes on the path at.
+    floor: f64,
+}
+
+impl Settling {
+    /// Adds a correction of `offset` moving at `velocity`. Two clamps (Bollo, "Inertialization",
+    /// GDC 2018) on the velocity's part along the offset keep the avatar from passing its path: a
+    /// part away from the path is dropped, and a part toward it faster than the spring returns
+    /// raises the rate to `closing speed / |o|`, an exponential that keeps that speed and never
+    /// reaches the path. The part across the offset is kept: it carries the avatar beside the
+    /// path, not through it.
+    fn correct(&mut self, offset: DVec3, velocity: DVec3) {
+        self.offset += offset;
+        self.velocity += velocity;
+        self.floor = 0.0;
+        let length_sq = self.offset.length_squared();
+        if length_sq < OFFSET_NEGLIGIBLE * OFFSET_NEGLIGIBLE {
+            *self = Self::default();
+            return;
+        }
+        let away = self.velocity.dot(self.offset);
+        if away > 0.0 {
+            self.velocity -= self.offset * (away / length_sq);
+        }
+        self.floor = -self.velocity.dot(self.offset) / length_sq;
+    }
+
+    /// Moves the offset `dt` seconds along a spring of `rate`, or of the floor if that is higher:
+    /// `o(t) = e^(−r·t)·(o + (v + r·o)·t)`. At a constant rate the offset never closes faster
+    /// than the spring returns it, so the floor stays and a frame of `a + b` seconds moves it
+    /// exactly as a frame of `a` and one of `b`. A rate lower than the last frame's raises the
+    /// floor to the speed the offset closes at.
+    fn settle(&mut self, rate: f64, dt: f64) {
+        let length_sq = self.offset.length_squared();
+        if length_sq < OFFSET_NEGLIGIBLE * OFFSET_NEGLIGIBLE {
+            *self = Self::default();
+            return;
+        }
+        self.floor = self.floor.max(-self.velocity.dot(self.offset) / length_sq);
+        let rate = rate.max(self.floor);
+        let j = self.velocity + self.offset * rate;
+        let dt = dt.max(0.0);
+        let decay = (-rate * dt).exp();
+        self.offset = (self.offset + j * dt) * decay;
+        self.velocity = (self.velocity - j * (rate * dt)) * decay;
+    }
+}
+
+/// Where the ground under an avatar drawn `across` off a path on the ground, moving at `velocity`,
+/// lies relative to the path's height: between that height and the line the path climbs along,
+/// `velocity.y / |velocity across|` times the part of `across` along the path, as the low and the
+/// high of the two. A path that barely moves across the ground climbs along no line.
+fn ground_under(velocity: Vec3, across: DVec3) -> (f64, f64) {
+    let velocity = velocity.as_dvec3();
+    let level = DVec3::new(velocity.x, 0.0, velocity.z);
+    if level.length() < f64::from(REST_SPEED) {
+        return (0.0, 0.0);
+    }
+    let slope = velocity.y * across.dot(level) / level.length_squared();
+    (slope.min(0.0), slope.max(0.0))
+}
+
+/// Whether the path stands on the ground at `t`: the point at or before it is grounded, and so
+/// is the next one if there is one. A take-off segment is in the air from its start, a landing
+/// segment until its end.
+fn grounded_at(points: &[Point], t: f64) -> bool {
+    let i = points.partition_point(|p| p.s <= t).saturating_sub(1);
+    points.get(i).is_some_and(|p| p.grounded) && points.get(i + 1).is_none_or(|p| p.grounded)
 }
 
 /// Whether the playhead passed a snap point moving from `from` to `to`, in either direction.
@@ -445,33 +582,6 @@ fn snap_arrived_behind(old: &[Point], points: &[Point], t: f64) -> bool {
         .iter()
         .take_while(|p| p.s <= t)
         .any(|p| p.snap && !old.iter().any(|q| q.snap && q.s == p.s))
-}
-
-/// `offset` decayed over `dt` seconds, by [`decay_scale`].
-fn decay_offset(offset: DVec3, dt: f64) -> DVec3 {
-    offset * decay_scale(offset.length(), dt)
-}
-
-/// The share of an offset of `length` left after `dt` seconds: it decays exponentially with
-/// [`OFFSET_FAST_TAU_SECS`] while longer than [`OFFSET_FAST_ABOVE`], then with
-/// [`OFFSET_SLOW_TAU_SECS`]. Solved in closed form, so a frame of `a + b` seconds decays exactly
-/// as a frame of `a` and one of `b`. The heading's offset decays by the same law, its radians
-/// read as metres: above 0.5 rad (29°) at the faster rate.
-fn decay_scale(length: f64, dt: f64) -> f64 {
-    if length < OFFSET_NEGLIGIBLE {
-        return 0.0;
-    }
-    let mut remaining = dt.max(0.0);
-    let mut scale = 1.0;
-    if length > OFFSET_FAST_ABOVE {
-        let fast = OFFSET_FAST_TAU_SECS * (length / OFFSET_FAST_ABOVE).ln();
-        if remaining <= fast {
-            return (-remaining / OFFSET_FAST_TAU_SECS).exp();
-        }
-        remaining -= fast;
-        scale = OFFSET_FAST_ABOVE / length;
-    }
-    scale * (-remaining / OFFSET_SLOW_TAU_SECS).exp()
 }
 
 /// `angle` brought into `[−π, π)`, radians.
@@ -1111,21 +1221,390 @@ mod tests {
         assert!(settled.offset.length() < 1e-3, "{}", settled.offset);
     }
 
+    /// A spring holding a correction of `offset` moving at `velocity`.
+    fn settling(offset: DVec3, velocity: DVec3) -> Settling {
+        let mut spring = Settling::default();
+        spring.correct(offset, velocity);
+        spring
+    }
+
     #[test]
-    fn the_decay_constants_and_their_split_invariance() {
-        let small = DVec3::new(0.3, 0.0, 0.0);
-        let decayed = decay_offset(small, 0.1);
-        assert!((decayed.x - 0.3 / std::f64::consts::E).abs() < 1e-12);
-        let large = DVec3::new(0.0, 0.0, 2.0);
-        let to_knee = 0.06 * 4.0f64.ln();
-        assert!((decay_offset(large, to_knee).z - 0.5).abs() < 1e-12);
-        for offset in [small, large, DVec3::new(1.0, 2.0, -0.5)] {
+    fn the_spring_settles_in_0_3_s_and_splits_exactly() {
+        // From rest: 53% left after 0.1 s, 5% after 0.3 s, and at its fastest, 63 ms in, it moves
+        // 5.8 times its size a second.
+        let after = |t: f64| {
+            let mut spring = settling(DVec3::X, DVec3::ZERO);
+            spring.settle(OFFSET_RATE, t);
+            spring
+        };
+        assert!((after(0.1).offset.x - 0.531).abs() < 1e-3);
+        assert!((after(0.3).offset.x - 0.050).abs() < 1e-3);
+        assert!((after(1.0 / OFFSET_RATE).velocity.x + 5.81).abs() < 0.01);
+        // At rest, toward the path, closing faster than the spring returns, away from it, across
+        // it, and closing fast with a fast drift across it.
+        for (x, v) in [
+            (DVec3::X * 0.3, DVec3::ZERO),
+            (DVec3::X, DVec3::X * -2.0),
+            (DVec3::X * 0.1, DVec3::X * -8.0),
+            (DVec3::X * -0.5, DVec3::X * -3.0),
+            (DVec3::X * 0.5, DVec3::Z * 3.0),
+            (DVec3::X * 0.3, DVec3::new(-6.0, 0.0, 4.0)),
+        ] {
             for split in [0.001, 0.01, 0.05, 0.083, 0.2] {
-                let whole = decay_offset(offset, 0.3);
-                let parts = decay_offset(decay_offset(offset, split), 0.3 - split);
-                assert!((whole - parts).length() < 1e-12, "{offset} split {split}");
+                let mut whole = settling(x, v);
+                whole.settle(OFFSET_RATE, 0.3);
+                let mut parts = settling(x, v);
+                parts.settle(OFFSET_RATE, split);
+                parts.settle(OFFSET_RATE, 0.3 - split);
+                assert!(
+                    (whole.offset - parts.offset).length() < 1e-9
+                        && (whole.velocity - parts.velocity).length() < 1e-9,
+                    "{x} at {v} split {split}: {whole:?} vs {parts:?}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn the_offset_does_not_pass_the_path() {
+        // Closing faster than the spring returns, drifting away from the path, closing slowly,
+        // and closing with a drift across the path.
+        for (x0, v0) in [
+            (DVec3::X * 0.1, DVec3::X * -8.0),
+            (DVec3::X * 0.1, DVec3::X * 3.0),
+            (DVec3::X * -0.5, DVec3::X * 0.2),
+            (DVec3::X * 0.3, DVec3::new(-6.0, 0.0, 4.0)),
+            (DVec3::new(0.2, 0.0, -0.2), DVec3::new(-9.0, 0.0, -1.0)),
+        ] {
+            let mut spring = settling(x0, v0);
+            for _ in 0..120 {
+                let previous = spring.offset;
+                spring.settle(OFFSET_RATE, 1.0 / 120.0);
+                assert!(
+                    spring.offset.dot(x0) >= 0.0,
+                    "{x0} at {v0}: {previous} to {}",
+                    spring.offset
+                );
+                if v0.cross(x0) == DVec3::ZERO {
+                    assert!(spring.offset.length() <= previous.length());
+                }
+            }
+        }
+        // Started at twice the rate, as on a path at rest, and going on at the rate once the path
+        // moves: the offset now closes faster than the slower spring returns.
+        let mut spring = settling(DVec3::X, DVec3::ZERO);
+        for frame in 0..120 {
+            let rate = if frame < 6 { 2.0 } else { 1.0 } * OFFSET_RATE;
+            spring.settle(rate, 1.0 / 120.0);
+            assert!(spring.offset.x >= 0.0, "{frame}: {}", spring.offset);
+        }
+        // Closing fast keeps its speed at the start.
+        let mut spring = settling(DVec3::X * 0.1, DVec3::X * -8.0);
+        spring.settle(OFFSET_RATE, 1e-6);
+        assert!(
+            (spring.velocity.x + 8.0).abs() < 1e-3,
+            "{}",
+            spring.velocity
+        );
+    }
+
+    #[test]
+    fn the_spring_does_not_depend_on_how_the_axes_lie() {
+        // An offset along x moving along z keeps the motion across it, and the same correction
+        // turned about the vertical moves the same way, turned.
+        let (x, v) = (DVec3::X * 0.5, DVec3::new(-2.0, 0.0, 3.0));
+        let mut plain = settling(x, v);
+        assert_eq!(plain.velocity, v);
+        let turn = bevy::math::DQuat::from_rotation_y(0.7);
+        let mut turned = settling(turn * x, turn * v);
+        for frame in 0..30 {
+            plain.settle(OFFSET_RATE, 1.0 / 60.0);
+            turned.settle(OFFSET_RATE, 1.0 / 60.0);
+            assert!(
+                (turn * plain.offset - turned.offset).length() < 1e-12,
+                "{frame}: {} vs {}",
+                turn * plain.offset,
+                turned.offset
+            );
+        }
+    }
+
+    #[test]
+    fn the_offset_starts_without_a_jump_in_speed() {
+        // A 4 m/s run whose playhead jumps 100 ms back: a 0.4 m offset over a path of the same
+        // speed. The avatar goes on at the run's speed and slows down over several frames.
+        let buffer = run_at(4.0);
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 60.0;
+        let mut t = 0.3;
+        let mut drawn = Vec::new();
+        for k in 0..30 {
+            let reset = k == 10;
+            if reset {
+                t -= 0.1;
+            }
+            let pose = sampler.sample(&buffer, &step(t, reset), dt).unwrap();
+            if reset {
+                assert!((pose.offset.x - 0.4).abs() < 1e-4, "{}", pose.offset);
+            }
+            drawn.push(pose.position.x);
+            t += dt;
+        }
+        let speeds: Vec<f32> = drawn
+            .windows(2)
+            .map(|w| (w[1] - w[0]) / dt as f32)
+            .collect();
+        let worst = speeds
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            worst < 1.5,
+            "{worst} m/s from one frame to the next: {speeds:?}"
+        );
+    }
+
+    /// A jump from a floor at 0 that lands at 0.8 s on `landing` and runs on there, sampled at
+    /// 10 Hz and received 20 ms later, except that from the landing on the samples are held up
+    /// and arrive at `held_until`.
+    fn jump_onto(landing: f32, held_until: f64) -> Vec<Arrival> {
+        let launch = Vec3::new(4.0, JUMP_SPEED, 0.0);
+        (0..=14)
+            .map(|k| {
+                let s = 0.1 * k as f64;
+                let pose = match k {
+                    0 => moving(Vec3::ZERO, Vec3::X * 4.0, true),
+                    1..=7 => {
+                        let (position, velocity) = ballistic(s, Vec3::ZERO, launch);
+                        airborne(position, velocity, 1)
+                    }
+                    _ => Pose {
+                        jump_count: 1,
+                        ..moving(Vec3::new(4.0 * s as f32, landing, 0.0), Vec3::X * 4.0, true)
+                    },
+                };
+                Arrival {
+                    r: if k >= 8 { held_until } else { s + 0.02 },
+                    sample: sample(s, SampleKind::Delta, pose),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_late_landing_on_a_ledge_is_not_drawn_inside_it() {
+        // Landing a metre up, the landing 350 ms late: the fall extrapolates down to the floor it
+        // left, 60 cm inside the ledge, by the time the landing arrives.
+        let held_until = 1.15;
+        let frames = play(60, &jump_onto(1.0, held_until), 1.6);
+        let arrival = frames
+            .iter()
+            .position(|(now, _)| *now >= held_until - 1e-9)
+            .unwrap();
+        assert!(frames[arrival - 1].1.position.y < 0.5);
+        for (now, pose) in &frames[arrival..] {
+            assert!(
+                pose.offset.y >= 0.0,
+                "{now}: {} m below the path",
+                -pose.offset.y
+            );
+            assert!(
+                pose.position.y >= 1.0 - 1e-4,
+                "{now}: at {} m",
+                pose.position.y
+            );
+        }
+    }
+
+    #[test]
+    fn a_late_landing_is_drawn_within_the_feet_reach_of_the_ground() {
+        // Jumping a metre down off a ledge, the landing 400 ms late: the fall extrapolates only
+        // down to the ledge and hangs there, and the landing arrives with the path on the floor.
+        // The avatar comes down to 40 cm above the floor and settles from there.
+        let ledge = Vec3::Y;
+        let arrivals: Vec<Arrival> = jump_onto(-1.0, 1.3)
+            .into_iter()
+            .map(|a| {
+                let mut sample = a.sample;
+                sample.pose.position += ledge;
+                Arrival { r: a.r, sample }
+            })
+            .collect();
+        let frames = play(60, &arrivals, 1.6);
+        let arrival = frames
+            .iter()
+            .position(|(now, _)| *now >= 1.3 - 1e-9)
+            .unwrap();
+        assert!(frames[arrival - 1].1.position.y > 1.0);
+        let landed = frames[arrival].1;
+        assert!(
+            (landed.position.y - 0.4).abs() < 1e-4,
+            "{}",
+            landed.position
+        );
+        for w in frames[arrival..].windows(2) {
+            let (now, height) = (w[1].0, w[1].1.offset.y);
+            assert!((0.0..=w[0].1.offset.y).contains(&height), "{now}: {height}");
+        }
+    }
+
+    /// Offsets on `buffer` from a hard reset of `back` seconds at `t`, for `frames` frames at
+    /// 60 fps after it.
+    fn after_reset(buffer: &SampleBuffer, t: f64, back: f64, frames: usize) -> Vec<Vec3> {
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 60.0;
+        sampler.sample(buffer, &step(t, false), dt);
+        let mut t = t + dt - back;
+        let mut offsets = Vec::new();
+        for k in 0..=frames {
+            offsets.push(sampler.sample(buffer, &step(t, k == 0), dt).unwrap().offset);
+            t += dt;
+        }
+        offsets
+    }
+
+    /// What a spring left of an offset `x0` that started at rest, after `t` seconds.
+    fn settled(x0: f32, rate: f64, t: f64) -> f32 {
+        x0 * ((-rate * t).exp() * (1.0 + rate * t)) as f32
+    }
+
+    /// A run at 4 m/s along x on a floor at `y`, sampled at 10 Hz for a second.
+    fn run_on(y: f32) -> impl Iterator<Item = (f64, Pose)> {
+        (0..=10).map(move |k| {
+            let s = 0.1 * k as f64;
+            let position = Vec3::new(4.0 * s as f32, y, 0.0);
+            (s, moving(position, Vec3::X * 4.0, true))
+        })
+    }
+
+    #[test]
+    fn height_above_the_ground_settles_twice_as_fast() {
+        // A run on a floor 10 cm up turns out, with the playhead at 0.5 s, to be on the floor at
+        // 0: the avatar is 10 cm above the ground and comes down twice as fast as the spring.
+        let mut buffer = buffer_of(run_on(0.1));
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 60.0;
+        sampler.sample(&buffer, &step(0.5, false), dt);
+        for (s, pose) in run_on(0.0) {
+            assert_eq!(
+                buffer.insert(sample(s, SampleKind::Delta, pose)),
+                Inserted::Duplicate
+            );
+        }
+        for k in 0..=12 {
+            let offset = sampler
+                .sample(&buffer, &step(0.5 + dt * f64::from(k + 1), false), dt)
+                .unwrap()
+                .offset;
+            let up = settled(0.1, 2.0 * OFFSET_RATE, dt * f64::from(k));
+            assert!(offset.x.abs() < 1e-6, "{k}: {offset}");
+            assert!((offset.y - up).abs() < 1e-5, "{k}: {offset} vs {up}");
+        }
+    }
+
+    #[test]
+    fn a_hard_reset_on_a_slope_keeps_the_avatar_on_it() {
+        // Running up and down a 1:3 slope at 6 m/s along and 2 m/s up or down, the playhead
+        // jumping 300 ms back: the avatar, 1.8 m along the path from it, stays on the slope.
+        for climb in [2.0f32, -2.0] {
+            let velocity = Vec3::new(6.0, climb, 0.0);
+            let buffer = buffer_of((0..=10).map(|k| {
+                let s = 0.1 * k as f64;
+                (s, moving(velocity * s as f32, velocity, true))
+            }));
+            let offsets = after_reset(&buffer, 0.6, 0.3, 30);
+            assert!(offsets[0].x > 1.7, "{}", offsets[0]);
+            for (k, offset) in offsets.iter().enumerate() {
+                let above_slope = offset.y - offset.x * climb / 6.0;
+                assert!(
+                    above_slope.abs() < 0.05,
+                    "{climb} m/s up, frame {k}: {above_slope} m off the slope"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_offset_at_rest_settles_twice_as_fast() {
+        // Standing still; the sample of 1.0 s, 30 cm aside, arrives with the playhead at 1.2 s.
+        let mut buffer =
+            buffer_of((0..10).map(|k| (0.1 * k as f64, moving(Vec3::ZERO, Vec3::ZERO, true))));
+        let mut sampler = PoseSampler::new(EdgeMode::default(), YawMode::default());
+        let dt = 1.0 / 60.0;
+        sampler.sample(&buffer, &step(1.2, false), dt);
+        buffer.insert(sample(
+            1.0,
+            SampleKind::Delta,
+            moving(Vec3::X * 0.3, Vec3::ZERO, true),
+        ));
+        for k in 0..=12 {
+            let offset = sampler
+                .sample(&buffer, &step(1.2 + dt * f64::from(k + 1), false), dt)
+                .unwrap()
+                .offset;
+            let left = settled(-0.3, 2.0 * OFFSET_RATE, dt * f64::from(k));
+            assert!((offset.x - left).abs() < 1e-5, "{k}: {offset} vs {left}");
+        }
+    }
+
+    #[test]
+    fn a_late_step_up_on_the_ground_is_not_drawn_inside_it() {
+        // Running onto a step 30 cm up at 0.8 s, the samples from there on held up until 1.15 s:
+        // the run extrapolates along the floor, under the step, and the path stays on the ground
+        // throughout.
+        let arrivals: Vec<Arrival> = (0..=14)
+            .map(|k| {
+                let s = 0.1 * k as f64;
+                let up = if k >= 8 { 0.3 } else { 0.0 };
+                let position = Vec3::new(4.0 * s as f32, up, 0.0);
+                Arrival {
+                    r: if k >= 8 { 1.15 } else { s + 0.02 },
+                    sample: sample(s, SampleKind::Delta, moving(position, Vec3::X * 4.0, true)),
+                }
+            })
+            .collect();
+        let frames = play(60, &arrivals, 1.6);
+        let arrival = frames
+            .iter()
+            .position(|(now, _)| *now >= 1.15 - 1e-9)
+            .unwrap();
+        assert!(frames[arrival - 1].1.position.y < 0.1);
+        for (now, pose) in &frames[arrival..] {
+            assert!(pose.offset.y >= 0.0, "{now}: {}", pose.offset);
+            assert!(pose.position.y >= 0.3 - 1e-4, "{now}: {}", pose.position);
+        }
+    }
+
+    #[test]
+    fn a_late_take_off_rises_from_where_the_avatar_is_drawn() {
+        // A run that jumps at 0.8 s, its flight held up until 1 s: the run extrapolates along the
+        // floor, and the flight arrives with the playhead 50 ms into the take-off. The path there
+        // is in the air, so the avatar rises from the floor instead of jumping up to the path.
+        let launch = Vec3::new(4.0, JUMP_SPEED, 0.0);
+        let arrivals: Vec<Arrival> = (0..=14)
+            .map(|k| {
+                let s = 0.1 * k as f64;
+                let pose = if k <= 8 {
+                    moving(Vec3::X * 4.0 * s as f32, Vec3::X * 4.0, true)
+                } else {
+                    let (position, velocity) = ballistic(s - 0.8, Vec3::X * 3.2, launch);
+                    airborne(position, velocity, 1)
+                };
+                Arrival {
+                    r: if k >= 9 { 1.0 } else { s + 0.02 },
+                    sample: sample(s, SampleKind::Delta, pose),
+                }
+            })
+            .collect();
+        let frames = play(60, &arrivals, 1.3);
+        let arrival = frames
+            .iter()
+            .position(|(now, _)| *now >= 1.0 - 1e-9)
+            .unwrap();
+        assert!(frames[arrival - 1].1.position.y.abs() < 1e-4);
+        let pose = frames[arrival].1;
+        assert!(pose.position.y - pose.offset.y > 0.1, "{pose:?}");
+        assert!(pose.position.y.abs() < 1e-3, "{}", pose.position);
     }
 
     /// A buffer of a straight run at `speed` along x for a second, sampled at 10 Hz.

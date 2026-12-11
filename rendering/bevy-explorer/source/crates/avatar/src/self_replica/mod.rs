@@ -444,7 +444,7 @@ struct SelfReplicaCommand {
     /// start: the seed of the network model's draws (1 by default)
     #[arg(long)]
     seed: Option<u64>,
-    /// start: the ghost's delay mode, `responsive` (remote avatars' own, the default) or `smooth`
+    /// start: the ghost's delay mode, `smooth` (remote avatars' own, the default) or `responsive`
     #[arg(long)]
     delay_mode: Option<String>,
     /// start: write the recording to this file as it goes instead of keeping it for `drain`
@@ -1095,7 +1095,7 @@ mod tests {
         StartOptions {
             offset_east,
             seed: 1,
-            delay_mode: DelayMode::Responsive,
+            delay_mode: DelayMode::default(),
             out: None,
         }
     }
@@ -1298,8 +1298,8 @@ mod tests {
         );
     }
 
-    /// `--delay-mode smooth` plays the ghost in that mode from its first state on, not from the
-    /// frame after
+    /// `--delay-mode responsive` plays the ghost in that mode from its first state on, not from
+    /// the frame after
     #[test]
     fn the_ghost_plays_in_its_delay_mode_from_its_first_state() {
         let (mut app, player) = app();
@@ -1307,7 +1307,7 @@ mod tests {
             &mut app,
             Net::N1,
             StartOptions {
-                delay_mode: DelayMode::Smooth,
+                delay_mode: DelayMode::Responsive,
                 ..options(1.0)
             },
         )
@@ -1320,7 +1320,7 @@ mod tests {
             .map(|frame| &frame["ghost"]["play"]["mode"])
             .collect();
         assert!(modes.len() > 30, "{} frames with the ghost", modes.len());
-        assert!(modes.iter().all(|mode| *mode == "smooth"), "{modes:?}");
+        assert!(modes.iter().all(|mode| *mode == "responsive"), "{modes:?}");
     }
 
     /// a scene animation reaches the ghost from the wallet that sent it, which the packet names,
@@ -1641,7 +1641,7 @@ mod tests {
         assert!(delay_mode("fast")
             .unwrap_err()
             .contains("responsive or smooth"));
-        assert_eq!(DelayMode::default(), DelayMode::Responsive);
+        assert_eq!(DelayMode::default(), DelayMode::Smooth);
         assert!(impair::profiles().any(|(name, _)| name == "n4"));
         assert_eq!(
             label(

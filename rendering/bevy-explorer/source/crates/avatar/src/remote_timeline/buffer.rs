@@ -12,14 +12,17 @@ pub(crate) const REST_SPEED: f32 = 0.05;
 /// Bounds of the acceleration a start from rest is given, seconds.
 const START_MIN_SECS: f64 = 1.0 / 60.0;
 const START_MAX_SECS: f64 = 0.1;
-/// A pair further apart than this is a discontinuity: it is not interpolated, the pose snaps at
-/// its end. Above any locomotion between two deltas.
-pub(crate) const SNAP_DISTANCE: f32 = 30.0;
-/// A pair faster than this is a discontinuity, m/s: above any locomotion, and above the 50 m/s
-/// speed limit Pulse enforces. Only over [`SNAP_SPEED_MIN_DISTANCE`]: two samples a millisecond
-/// apart are fast by a grid step alone.
-pub(crate) const SNAP_SPEED: f32 = 60.0;
-const SNAP_SPEED_MIN_DISTANCE: f32 = 1.0;
+/// A pair is a discontinuity, not interpolated, with the pose snapping at its end, when it is
+/// longer than this and lands further than this from where its own velocities carry its start,
+/// `Δs·(v0 + v1)/2`, m. Motion as fast as its velocities say is not cut, across lost deltas too;
+/// a jump they do not explain is, and so is a long pair with no velocities to explain it. A pair
+/// of exactly this much is still motion, so one that only rounding puts on the bound (50 m/s over
+/// a 200 ms far-tier interval) can fall either side of it. A teleport is cut at any distance: it
+/// carries its own flag.
+pub(crate) const SNAP_DISTANCE: f32 = 10.0;
+/// Pulse sends each axis of a velocity within ±50 m/s. A sent value at or above this may have
+/// been cut to that bound, so on that axis the pair's length alone is checked, m/s.
+const WIRE_SPEED_TRUSTED: f32 = 49.0;
 /// Samples kept before the newest one the playhead has passed: the start of the segment it
 /// plays has a neighbour behind it for its tangent, and one more for a playhead that steps back.
 const KEPT_BEHIND: usize = 2;
@@ -39,8 +42,8 @@ pub(crate) struct Point {
     pub(crate) jump_count: u32,
     pub(crate) announced: Announced,
     pub(crate) movement_blend: Option<f32>,
-    /// The pair ending here is a discontinuity (a teleport, or too far or too fast to be
-    /// locomotion): the pose holds the previous point and snaps here.
+    /// The pair ending here is a discontinuity (a teleport, or a long jump its velocities do
+    /// not explain): the pose holds the previous point and snaps here.
     pub(crate) snap: bool,
     /// The pair ending here belongs to the regular stream, so its chord is a velocity.
     pub(crate) continuous: bool,
@@ -254,9 +257,9 @@ impl SampleBuffer {
                 let jump = resolved - previous.position;
                 point.yaw = previous.yaw + wrap_angle(sample.pose.yaw - previous.yaw);
                 point.snap = sample.kind == SampleKind::Teleport
-                    || jump.length() > SNAP_DISTANCE
-                    || (jump.length() > SNAP_SPEED * gap as f32
-                        && jump.length() > SNAP_SPEED_MIN_DISTANCE);
+                    || (jump.length() > SNAP_DISTANCE
+                        && unexplained(jump, previous.velocity, point.velocity, gap).length()
+                            > SNAP_DISTANCE);
                 point.continuous = gap <= interval_cap;
                 if !point.snap && !point.continuous && self.rests_before_pause(k - 1) {
                     self.points.push(Point {
@@ -274,6 +277,21 @@ impl SampleBuffer {
         }
         self.revision += 1;
     }
+}
+
+/// The part of `jump`, made over `gap` seconds, that the velocities at its ends do not explain:
+/// `jump − gap·(v0 + v1)/2`, per axis, except on an axis where a velocity is missing or may have
+/// been cut on the wire, which keeps its whole length.
+fn unexplained(jump: Vec3, v0: Option<Vec3>, v1: Option<Vec3>, gap: f64) -> Vec3 {
+    let (Some(v0), Some(v1)) = (v0, v1) else {
+        return jump;
+    };
+    let predicted = (v0 + v1) * (0.5 * gap as f32);
+    let trusted = v0
+        .abs()
+        .max(v1.abs())
+        .cmplt(Vec3::splat(WIRE_SPEED_TRUSTED));
+    Vec3::select(trusted, jump - predicted, jump)
 }
 
 /// How long before the first moving sample after a rest the avatar starts: the time to cover
@@ -550,23 +568,90 @@ pub(super) mod tests {
         assert_ne!(buffer.revision(), revision);
     }
 
+    fn snaps(buffer: &SampleBuffer) -> Vec<bool> {
+        buffer.points().iter().map(|p| p.snap).collect()
+    }
+
     #[test]
-    fn flags_teleports_and_discontinuities() {
+    fn a_jump_the_velocities_do_not_explain_snaps() {
+        // Walking at 4 m/s, a pair 100 ms long should cover 40 cm: 9.4 m is 9 m off and still
+        // drawn, 11.4 m is 11 m off and cut.
+        let walk = Vec3::X * 4.0;
+        for (off, cut) in [(9.0, false), (11.0, true)] {
+            let mut buffer = SampleBuffer::new(Tier::Near);
+            buffer.insert(sample(
+                0.0,
+                SampleKind::Delta,
+                moving(Vec3::ZERO, walk, true),
+            ));
+            let end = Vec3::X * (0.4 + off);
+            buffer.insert(sample(0.1, SampleKind::Delta, moving(end, walk, true)));
+            assert_eq!(snaps(&buffer), [false, cut], "{off} m off");
+        }
+
+        // A teleport is cut at any distance, 11 m or 1 m.
         let mut buffer = SampleBuffer::new(Tier::Near);
-        let at_x = |x: f32| moving(Vec3::new(x, 0.0, 0.0), Vec3::X, true);
+        let at_x = |x: f32| moving(Vec3::new(x, 0.0, 0.0), walk, true);
         buffer.insert(sample(0.0, SampleKind::Delta, at_x(0.0)));
-        // 29 m in a second: far, but not a snap.
-        buffer.insert(sample(1.0, SampleKind::Delta, at_x(29.0)));
-        // 31 m.
-        buffer.insert(sample(3.0, SampleKind::Delta, at_x(60.0)));
-        // 7 m in 100 ms: 70 m/s.
-        buffer.insert(sample(3.1, SampleKind::Delta, at_x(67.0)));
-        // A teleport of a metre.
-        buffer.insert(sample(3.2, SampleKind::Teleport, at_x(68.0)));
-        // 9 cm in a millisecond: 90 m/s, but a grid step, not a jump.
-        buffer.insert(sample(3.201, SampleKind::Delta, at_x(68.09)));
-        let snaps: Vec<bool> = buffer.points().iter().map(|p| p.snap).collect();
-        assert_eq!(snaps, [false, false, true, true, true, false]);
+        buffer.insert(sample(0.1, SampleKind::Teleport, at_x(11.0)));
+        buffer.insert(sample(0.2, SampleKind::Teleport, at_x(12.0)));
+        assert_eq!(snaps(&buffer), [false, true, true]);
+
+        // Without velocities, the far tier's, the length decides.
+        let mut far = SampleBuffer::new(Tier::Far);
+        let still = |x: f32| Pose {
+            position: Vec3::new(x, 0.0, 0.0),
+            ..Pose::default()
+        };
+        for (k, x) in [0.0, 9.0, 20.0].into_iter().enumerate() {
+            far.insert(sample(0.2 * k as f64, SampleKind::Delta, still(x)));
+        }
+        assert_eq!(snaps(&far), [false, false, true]);
+    }
+
+    #[test]
+    fn fast_motion_its_velocities_explain_does_not_snap() {
+        // 80 m/s along x, sent as the wire's 50 m/s: 8 m a pair, and the length decides.
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for k in 0..10 {
+            let s = 0.1 * k as f64;
+            let pose = moving(Vec3::X * 80.0 * s as f32, Vec3::X * 50.0, true);
+            buffer.insert(sample(s, SampleKind::Delta, pose));
+        }
+        assert!(snaps(&buffer).iter().all(|snap| !snap));
+
+        // 80 m/s within the wire's bound on each axis, a delta lost in between: 16 m pairs.
+        let velocity = Vec3::new(46.0, -46.0, 46.0);
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        for k in 0..5 {
+            let s = 0.2 * k as f64;
+            let pose = moving(velocity * s as f32, velocity, false);
+            buffer.insert(sample(s, SampleKind::Delta, pose));
+        }
+        assert!(snaps(&buffer).iter().all(|snap| !snap));
+
+        // A velocity the wire may have cut explains nothing on its axis: 14 m in 100 ms at a sent
+        // 50 m/s is cut, although 5 m of it would be explained.
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        let run = |x: f32| moving(Vec3::new(x, 0.0, 0.0), Vec3::X * 50.0, true);
+        buffer.insert(sample(0.0, SampleKind::Delta, run(0.0)));
+        buffer.insert(sample(0.1, SampleKind::Delta, run(14.0)));
+        assert_eq!(snaps(&buffer), [false, true]);
+
+        // A start after twenty seconds at rest: the velocities would carry the start 40 m, and
+        // the metre walked is drawn.
+        let mut buffer = SampleBuffer::new(Tier::Near);
+        buffer.insert(sample(
+            0.0,
+            SampleKind::Delta,
+            moving(Vec3::ZERO, Vec3::ZERO, true),
+        ));
+        buffer.insert(sample(
+            20.0,
+            SampleKind::Delta,
+            moving(Vec3::X, Vec3::X * 4.0, true),
+        ));
+        assert!(snaps(&buffer).iter().all(|snap| !snap));
     }
 
     #[test]
