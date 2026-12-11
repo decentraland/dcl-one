@@ -88,21 +88,21 @@ const tier = (badge: string, name: string, steps: string, unlockedAt?: number): 
   image: badgeImg(`${badge}-${name}`),
   unlockedAt
 })
-// The reference client's badge list, in its order: grouped by category, the unlocked one first.
-// `category` is mock-only: the passport groups by it when a badge carries one.
-type MockBadge = Badge & { category: string }
-const lockedBadge = (category: string, id: string, name: string, description: string): MockBadge => ({ id, name, description, image: badgeImg(id), locked: true, category })
-function mockBadges(): MockBadge[] {
+// The reference client's badge list, in its order: grouped by category, the unlocked ones first.
+const lockedBadge = (category: string, id: string, name: string, description: string): Badge => ({ id, name, description, image: badgeImg(id), locked: true, category })
+function mockBadges(): Badge[] {
   return [
     { id: 'dclcitizen', name: 'Decentraland Citizen', description: 'Landed in Decentraland', image: badgeImg('citizen'), unlockedAt: Date.UTC(2026, 9, 4, 14, 16), category: 'Explorer' },
     {
       id: 'traveler',
       name: 'Traveler',
       description: 'Genesis City scenes explored',
-      image: badgeImg('traveler-Starter'),
-      locked: true,
-      progress: { done: 0, target: 1 },
-      tiers: [tier('traveler', 'Starter', '1'), tier('traveler', 'Bronze', '50'), tier('traveler', 'Silver', '250'), tier('traveler', 'Gold', '1,000'), tier('traveler', 'Platinum', '2,500'), tier('traveler', 'Diamond', '10,000')],
+      image: badgeImg('traveler-Bronze'),
+      // two tiers reached and on the way to the third: the card is named with its tier and shows NEXT TIER
+      tier: 'Bronze',
+      unlockedAt: Date.UTC(2026, 10, 2, 9, 30),
+      progress: { done: 96, target: 250 },
+      tiers: [tier('traveler', 'Starter', '1', Date.UTC(2026, 9, 5, 18, 0)), tier('traveler', 'Bronze', '50', Date.UTC(2026, 10, 2, 9, 30)), tier('traveler', 'Silver', '250'), tier('traveler', 'Gold', '1,000'), tier('traveler', 'Platinum', '2,500'), tier('traveler', 'Diamond', '10,000')],
       category: 'Explorer'
     },
     { id: 'moves_master', name: 'Moves Master', description: 'Emotes played', image: badgeImg('moves-Starter'), locked: true, progress: { done: 0, target: 100 }, tiers: [tier('moves', 'Starter', '100'), tier('moves', 'Bronze', '500'), tier('moves', 'Silver', '1,000')], category: 'Explorer' },
@@ -223,6 +223,8 @@ const mockSections: Record<CommunityMemberSection, Map<string, CommunityRequestM
 }
 const mockSection = (section: CommunityMemberSection, id: string): CommunityRequestMember[] => mockSections[section].get(id) ?? []
 
+// The communities whose notifications the mock user turned off.
+const mockOptedOut = new Set<string>()
 const mockCommunities: Community[] = [
   { id: 'c1', name: 'Decentraland Foundation', description: 'The official Decentraland Foundation community. Stay up to date with events, releases and everything happening across the metaverse.', thumbnail: 'https://picsum.photos/seed/dcl/540/360', membersCount: 1242, role: 'member', ownerName: 'DCLOfficial', privacy: 'public' },
   { id: 'c2', name: 'Chiri Storytelling', description: "This space brings to life Chiri's adventures. Gathering cozy Social Gamers, Creators, Digi Fashion lovers, Virtual Citizens & more!", thumbnail: '', membersCount: 374, role: 'none', ownerName: 'Chiri', privacy: 'private' },
@@ -1899,6 +1901,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         post.likes = Math.max(0, post.likes + (msg.like ? 1 : -1))
       }
       setTimeout(() => reply({ kind: 'communityPostLiked', id: msg.id, postId: msg.postId, liked: msg.like, ok: post != null }), 200)
+      return
+    }
+    if (msg.kind === 'getCommunityNotifications') {
+      reply({ kind: 'communityNotifications', id: msg.id, subscribed: !mockOptedOut.has(msg.id) })
+      return
+    }
+    if (msg.kind === 'setCommunityNotifications') {
+      if (msg.subscribed) mockOptedOut.delete(msg.id)
+      else mockOptedOut.add(msg.id)
+      setTimeout(() => reply({ kind: 'communityNotifications', id: msg.id, subscribed: msg.subscribed }), 200)
       return
     }
     if (msg.kind === 'getCommunityDetail') {

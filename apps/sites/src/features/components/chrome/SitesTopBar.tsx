@@ -1,5 +1,6 @@
 import {
   type CSSProperties,
+  type ReactNode,
   useContext,
   useEffect,
   useMemo,
@@ -28,6 +29,8 @@ import {
   type NavBarLinkProps,
   WebSelect,
 } from "@dcl/one-ui";
+import type { AvatarStatus } from "../../wearable-preview/avatar";
+import WearablePreview from "../../wearable-preview/WearablePreview";
 import { chainLabel } from "@shop/model/chain";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
 import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
@@ -52,6 +55,24 @@ import { sitesNavigationLabel } from "./sites-navigation-copy";
 import { navProfileCopy } from "./nav-profile-copy";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
+
+function AccountPortrait({ address, snapshot }: { address: string; snapshot: ReactNode }) {
+  const [status, setStatus] = useState<AvatarStatus>("loading");
+  if (status === "error" || status === "empty") return snapshot;
+  const ready = status === "ready";
+  return (
+    <>
+      {ready ? null : snapshot}
+      <div className={styles.portraitViewer} aria-hidden="true" data-ready={ready || undefined}>
+        <WearablePreview
+          profile={address}
+          spin={false}
+          onStatus={setStatus}
+        />
+      </div>
+    </>
+  );
+}
 
 /** decentraland.org's marks in the NavBar's slots. */
 const SITE_ICONS = {
@@ -177,7 +198,8 @@ export default function SitesTopBar({
   const provider = profileWalletAvailable ? browserProvider() : null;
   const walletAccount = useWalletAccount(provider);
   const matchingWallet = provider !== null && identity !== null && walletAccount === identity;
-  const marketplaceEligible = marketplaceAvailable && matchingWallet;
+  // LAND, the nav's Marketplace link, is for anyone signed in (market/access-rule.ts `everyone`), whatever wallet.
+  const marketplaceEligible = marketplaceAvailable;
   const notificationsOpen =
     identity !== null &&
     notificationOwner?.account === identity &&
@@ -362,6 +384,9 @@ export default function SitesTopBar({
                 account: {
                   address,
                   ...(profileMatches && auth.bodyUrl ? { bodyUrl: auth.bodyUrl } : {}),
+                  renderPortrait: (snapshot: ReactNode) => (
+                    <AccountPortrait key={identity} address={identity} snapshot={snapshot} />
+                  ),
                   ...(profileMatches && auth.name ? { name: auth.name } : {}),
                   ...(profileMatches && auth.avatarUrl
                     ? { avatarUrl: auth.avatarUrl }

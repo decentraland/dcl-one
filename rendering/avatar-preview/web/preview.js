@@ -136,6 +136,8 @@ const state = {
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
   // earlier options, so a metrics read would count the earlier item
   applyRuns: 0,
+  // sized screenshots in flight that hold the item view for their capture
+  itemShots: 0,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -242,28 +244,61 @@ function onEngineEvent(json) {
 // --- resolving options into commands ---
 const hex = (c) => '#' + [c.r, c.g, c.b].map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
 
+class NotFound extends Error {}
+
 const getJson = async (url) => {
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  if (!response.ok) {
+    // the body is not read: let the browser drop it
+    response.body?.cancel().catch(() => {});
+    if (response.status === 404) throw new NotFound(`${url}: 404`);
+    throw new Error(`${url}: ${response.status}`);
+  }
   return response.json();
 };
 
-// `default` picks one of the stock profiles, as wearable-preview does; a content hash is a profile
-// entity; anything else is an address the lambdas resolve
-async function fetchProfile(peer, profile) {
-  if (profile === 'default') profile = `default${Math.floor(Math.random() * 159) + 1}`;
-  const json = /^(bafy|Qm)/.test(profile)
-    ? (await getJson(`${peer}/content/contents/${profile}`)).metadata
-    : await getJson(`${peer}/lambdas/profiles/${profile}`);
-  const avatar = json?.avatars?.[0]?.avatar;
-  if (!avatar) throw new Error(`profile ${profile}: no avatar`);
-  return avatar;
+const STOCK_PROFILES = 159; // default1 .. default159
+
+// `default` or one of the stock profiles' own ids
+const isStock = (id) => id === 'default' || (/^default[1-9]\d*$/.test(id) && Number(id.slice(7)) <= STOCK_PROFILES);
+
+// a stable pick of a stock profile for a profile that does not exist: the same id always gets the
+// same avatar (FNV-1a over the lower-cased id)
+function stockFor(id) {
+  let h = 0x811c9dc5;
+  for (const ch of id.toLowerCase()) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+  return `default${(h % STOCK_PROFILES) + 1}`;
 }
 
-// a profile's body shape urn, or null when the profile does not resolve or names another shape
+// `default` picks one of the stock profiles at random; a content hash is a profile entity; anything
+// else is an address the lambdas resolve. A profile that does not exist (a 404, or an answer with
+// no avatar), an address or a hash alike, draws the stock profile `stockFor` picks for it: a host
+// showing a person's avatar still has one to show, and always the same one. A lookup that fails any
+// other way is an error. With `fallback: false` a missing profile gives null instead.
+async function fetchProfile(peer, profile, { fallback = true } = {}) {
+  // only `default` and the stock ids end the fallback; any other id the catalyst does not know falls back
+  const stock = isStock(profile);
+  if (profile === 'default') profile = `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
+  let avatar;
+  try {
+    const json = /^(bafy|Qm)/.test(profile)
+      ? (await getJson(`${peer}/content/contents/${profile}`)).metadata
+      : await getJson(`${peer}/lambdas/profiles/${profile}`);
+    avatar = json?.avatars?.[0]?.avatar;
+  } catch (error) {
+    if (!(error instanceof NotFound)) throw error;
+  }
+  if (avatar) return avatar;
+  if (stock) throw new Error(`profile ${profile}: no avatar`);
+  if (!fallback) return null;
+  return fetchProfile(peer, stockFor(profile));
+}
+
+// a profile's body shape urn, or null when the profile does not exist, does not resolve or names
+// another shape (the builder then keeps its male body, not a stock avatar's)
 async function profileBodyShape(peer, profile) {
   try {
-    const shape = String((await fetchProfile(peer, profile)).bodyShape || '').toLowerCase();
+    const shape = String((await fetchProfile(peer, profile, { fallback: false }))?.bodyShape || '').toLowerCase();
     return Object.values(BODY).find((urn) => urn.toLowerCase() === shape) ?? null;
   } catch {
     return null;
@@ -390,8 +425,8 @@ const BUILDER_SKIN = '#cc9b76';
 // page's win a category), dressed with base wearables where nothing covers it (and the face's
 // unless `disableFace`), a male body unless one is asked for, the builder's skin and black hair
 // and eyes. Only an emote of the page's own plays; a urn emote is not worn. A profile gives only
-// its body shape, when the page names none, as wearable-preview hands the renderer the profile's
-// body shape (`options.bodyShape || profile.avatar.bodyShape`); its wearables and colours stay out.
+// its body shape, when the page names none (`options.bodyShape || profile.avatar.bodyShape`); its
+// wearables and colours stay out.
 async function resolveBuilder(o, peer) {
   const bodyShape = o.bodyShape || (o.profile ? await profileBodyShape(peer, o.profile) : null) || BODY.male;
   const male = bodyShape === BODY.male;
@@ -573,7 +608,8 @@ function cameraFrom(o) {
     op: 'camera',
     alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target,
     orthographic: o.projection === 'orthographic',
-    autoRotate: autoRotateFor(o),
+    // no turn while a sized capture holds the item view; its end turns it back on
+    autoRotate: state.itemShots === 0 && autoRotateFor(o),
     autoRotateSpeed: o.autoRotateSpeed ?? 0.2,
     interactive,
     dragSpeed: ((mode === 'builder' ? 2 : 0.5) * Math.PI) / 180,
@@ -612,8 +648,11 @@ const saveAvatarShown = (shown) => { try { localStorage.setItem(AVATAR_SHOWN, sh
 
 function showView(o, item) {
   state.view = item ? 'item' : 'avatar';
-  command({ op: 'view', item });
-  command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  // a sized capture holds the item view still: the capture's end sends this view and turn
+  if (state.itemShots === 0) {
+    command({ op: 'view', item });
+    command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  }
   ui.switcher(o);
 }
 
@@ -628,6 +667,8 @@ const PROFILE_PITCH = Math.asin(0.1436);
 // the wrapper hid the Unity renderer's controls whenever the host frames the canvas itself
 const hidesControls = (o) => !!o.hideControls || o.zoom != null || o.wheelZoom != null
   || !!o.showThumbnailBoundaries || o.camera === 'static';
+// whether a visitor can pick the view: the switcher shows with the page's controls
+const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
 
 function sendCamera() {
   const c = state.camera;
@@ -648,9 +689,13 @@ async function apply() {
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
     // the view picked on the switcher for this item while the page still asks for the same `type`, else the view the
-    // page asks for (`type`), else the one last picked, else the item, as Unity opens
+    // page asks for (`type`), else the one last picked (stored), else the item, as Unity opens. A page with neither
+    // `mode` nor `type` that offers no switcher (the creators' thumbnail editor frames the item under its own
+    // controls) opens on the item instead of the stored view; it has a pick only if an earlier update showed the
+    // switcher for the same item and `type`
     const picked = state.picked && solo && state.picked.urn === solo.urn && state.picked.type === o.type ? state.picked.item : null;
-    const itemView = !!solo && (locked || (picked ?? (o.type === 'wearable' ? true : o.type === 'avatar' ? false : !savedAvatarShown())));
+    const itemView = !!solo && (locked || (picked ?? (o.type === 'wearable' ? true : o.type === 'avatar' ? false
+      : !o.mode && !switcherAvailable(o) ? true : !savedAvatarShown())));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -699,8 +744,32 @@ const controller = {
     // is, as the Unity renderer's wrapper asks for them
     getScreenshot: async (width, height) => {
       const sized = Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0;
-      const reply = await request('screenshot', sized ? { width, height } : {});
-      return `data:image/png;base64,${reply.png}`;
+      // a page that names neither `mode` nor `type` (the creators pages, which keep a sized
+      // screenshot of each new item as its thumbnail) captures the item on its own, whichever view
+      // the visitor last picked: the view switches at once for the capture and back after it, the
+      // visitor's turn, zoom and pan put back. Overlapping captures share one switch: the view goes
+      // back when the last of them has answered
+      const o = options();
+      const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
+        && (state.view !== 'item' || state.itemShots > 0);
+      let held = false;
+      try {
+        if (itemShot) {
+          held = true;
+          if (state.itemShots++ === 0) {
+            command({ op: 'camera', autoRotate: false });
+            command({ op: 'view', item: true, instant: true });
+          }
+        }
+        const reply = await request('screenshot', sized ? { width, height } : {});
+        return `data:image/png;base64,${reply.png}`;
+      } finally {
+        // back to the page's view, as an update or a click meanwhile may have set it
+        if (held && --state.itemShots === 0) {
+          command({ op: 'view', item: state.view === 'item', instant: true });
+          command({ op: 'camera', autoRotate: autoRotateFor(options()) });
+        }
+      }
     },
     getMetrics: async () => { const m = await request('metrics'); return { triangles: m.triangles, materials: m.materials, textures: m.textures, meshes: m.meshes, bodies: m.bodies, entities: m.entities }; },
     // Babylon's zoom buttons: the delta feeds an inertial offset that decays by 0.9 a frame, so the
@@ -791,7 +860,10 @@ const ui = (() => {
   const showItem = $('show-item');
   const showAvatar = $('show-avatar');
   // the view picked here holds for this item until the page asks for another (`type`): a later update that leaves
-  // `type` as it was (a new profile, say) applies again without turning the view back
+  // `type` as it was (a new profile, say) applies again without turning the view back. During a sized capture the
+  // pick and the stored view are set at the click and the switcher shows it, but the engine keeps the capture's
+  // item view: `showView` sends nothing then, and the last capture's end sends this view, refused or not. The
+  // capture's own switch never comes through here, so it neither picks nor stores a view
   const pick = (item) => {
     state.picked = { urn: state.solo?.urn ?? null, type: options().type, item };
     saveAvatarShown(!item);
