@@ -29,19 +29,25 @@ enum FileModifications {
 /// Adding a txt file should send UpdateScene
 #[tokio::test]
 async fn adding_new_txt_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -59,19 +65,25 @@ async fn adding_new_txt_file() {
 /// Adding a png file should send UpdateScene
 #[tokio::test]
 async fn adding_new_png_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -89,24 +101,32 @@ async fn adding_new_png_file() {
 /// Adding a glb file should send UpdateModel with type UmtChange
 #[tokio::test]
 async fn adding_new_glb_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
         let PreviewMessage::UpdateModel(update_model) = first_message else {
-            log::error!("First message was not a `UpdateModel`.");
-            return false;
+            return Err(anyhow::Error::msg("First message was not a `UpdateModel`."));
         };
 
-        let first_message_res = update_model.r#type() == UpdateModelType::UmtChange
-            && update_model.src == "assets/a.glb";
-        let empty = websocket_is_empty(test_websocket).await;
+        if update_model.r#type() != UpdateModelType::UmtChange {
+            return Err(anyhow::Error::msg(
+                "First update model was not of type Change.",
+            ));
+        }
+        if update_model.src != "assets/a.glb" {
+            return Err(anyhow::Error::msg(
+                "Wrong src on first update model message.",
+            ));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -124,19 +144,25 @@ async fn adding_new_glb_file() {
 /// Adding a txt file should send UpdateScene
 #[tokio::test]
 async fn updating_txt_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -154,19 +180,25 @@ async fn updating_txt_file() {
 /// Adding a png file should send UpdateScene
 #[tokio::test]
 async fn updating_png_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -184,24 +216,32 @@ async fn updating_png_file() {
 /// Adding a glb file should send UpdateModel with type UmtChange
 #[tokio::test]
 async fn updating_glb_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
         let PreviewMessage::UpdateModel(update_model) = first_message else {
-            log::error!("First message was not a `UpdateModel`.");
-            return false;
+            return Err(anyhow::Error::msg("First message was not a `UpdateModel`."));
         };
 
-        let first_message_res = update_model.r#type() == UpdateModelType::UmtChange
-            && update_model.src == "assets/a.glb";
-        let empty = websocket_is_empty(test_websocket).await;
+        if update_model.r#type() != UpdateModelType::UmtChange {
+            return Err(anyhow::Error::msg(
+                "First update model was not of type Change.",
+            ));
+        }
+        if update_model.src != "assets/a.glb" {
+            return Err(anyhow::Error::msg(
+                "Wrong src on first update model message.",
+            ));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -219,19 +259,25 @@ async fn updating_glb_file() {
 /// Removing a txt file should send UpdateScene
 #[tokio::test]
 async fn removing_txt_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -249,19 +295,25 @@ async fn removing_txt_file() {
 /// Removing a png file should send UpdateScene
 #[tokio::test]
 async fn removing_png_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -279,24 +331,32 @@ async fn removing_png_file() {
 /// Adding a glb file should send UpdateModel with type UmtRemove
 #[tokio::test]
 async fn removing_glb_file() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
         let PreviewMessage::UpdateModel(update_model) = first_message else {
-            log::error!("First message was not a `UpdateModel`.");
-            return false;
+            return Err(anyhow::Error::msg("First message was not a `UpdateModel`."));
         };
 
-        let first_message_res = update_model.r#type() == UpdateModelType::UmtRemove
-            && update_model.src == "assets/a.glb";
-        let empty = websocket_is_empty(test_websocket).await;
+        if update_model.r#type() != UpdateModelType::UmtRemove {
+            return Err(anyhow::Error::msg(
+                "First update model was not of type Remove.",
+            ));
+        }
+        if update_model.src != "assets/a.glb" {
+            return Err(anyhow::Error::msg(
+                "Wrong src on first update model message.",
+            ));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -314,19 +374,25 @@ async fn removing_glb_file() {
 /// Removing multiple txt files should return a single UpdateScene
 #[tokio::test]
 async fn removing_multiple_txt() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -349,19 +415,25 @@ async fn removing_multiple_txt() {
 /// should return a single UpdateScene
 #[tokio::test]
 async fn removing_multiple_files_no_glb() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
-        };
+        let first_message = first_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if !matches!(first_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "First message mismatched. Got {:?}",
+                first_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -381,22 +453,45 @@ async fn removing_multiple_files_no_glb() {
 }
 
 /// Removing multiple files of varied extensions (glb included)
-/// should return a single UpdateScene
+/// should return a UpdateModel followed by a UpdateScene
 #[tokio::test]
 async fn removing_multiple_files_with_glb() {
-    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
         let Some(first_message) = test_websocket.next_message().await else {
-            log::error!("No websocket messages.");
-            return false;
+            return Err(anyhow::Error::msg("No websocket messages."));
         };
-        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
-            return false;
+        let first_message = first_message?;
+        let PreviewMessage::UpdateModel(first_update_model) = first_message else {
+            return Err(anyhow::Error::msg("First message was not a `UpdateModel`."));
         };
+        let Some(second_message) = test_websocket.next_message().await else {
+            return Err(anyhow::Error::msg("No websocket messages."));
+        };
+        let second_message = second_message?;
 
-        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
-        let empty = websocket_is_empty(test_websocket).await;
+        if first_update_model.r#type() != UpdateModelType::UmtRemove {
+            return Err(anyhow::Error::msg(
+                "First update model was not of type Remove.",
+            ));
+        }
+        if first_update_model.src != "assets/a.glb" {
+            return Err(anyhow::Error::msg(
+                "Wrong src on first update model message.",
+            ));
+        }
+        if !matches!(second_message, PreviewMessage::UpdateScene(_)) {
+            return Err(anyhow::Error::msg(format!(
+                "Second message mismatched. Got {:?}",
+                second_message
+            )));
+        }
+        if !websocket_is_empty(test_websocket).await {
+            return Err(anyhow::Error::msg(
+                "Websocket was not empty at the end of the test",
+            ));
+        }
 
-        first_message_res && empty
+        Ok(())
     }
 
     tokio::select! {
@@ -421,7 +516,7 @@ async fn runner<F>(
     file_modifications: &[FileModifications],
     mut matcher: F,
 ) where
-    F: for<'a> AsyncFnMut(&'a mut TestWebsocket) -> bool,
+    F: for<'a> AsyncFnMut(&'a mut TestWebsocket) -> Result<(), anyhow::Error>,
 {
     init_logger();
 
@@ -502,7 +597,8 @@ async fn runner<F>(
     test_server.kill().await;
     drop(test_folder);
 
-    if !matches {
+    if let Err(err) = matches {
+        log::error!("{err}");
         panic!("Preview messages did not match");
     }
 }
