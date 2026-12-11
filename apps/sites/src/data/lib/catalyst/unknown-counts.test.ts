@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { EventRecordSchema, V1EventRecordSchema } from "./events";
-import { DestinationSchema, PlaceRowSchema, WorldRowSchema } from "./places";
+import { EventRecordSchema, V1EventRecordSchema } from "./generated-schemas/events";
+import { DestinationSchema, PlaceRowSchema, WorldRowSchema } from "./generated-schemas/places";
 
 // While the population is unknown the server answers `null`, never 0, for a
 // count it cannot tell: a row that carries it must still parse, or the page
