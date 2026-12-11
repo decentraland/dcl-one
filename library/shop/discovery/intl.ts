@@ -347,6 +347,8 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "nav.myFavorites": "My Favorites",
   "nav.activity": "Activity",
   "nav.cart": "Cart",
+  "nav.holidayDecorationsOff": "Turn off holiday decorations",
+  "nav.holidayDecorationsOn": "Turn on holiday decorations",
   "nav.cartCount": "Cart, {count, plural, one {# item} other {# items}}",
 
   "outfit.title": "Outfit",

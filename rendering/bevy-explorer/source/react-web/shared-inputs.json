@@ -7808,6 +7808,10 @@
           "kind": "regular"
         },
         {
+          "name": "HolidaySnowflake.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "Snowfall.module.css",
           "kind": "regular"
         },
@@ -14864,7 +14868,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "ebbbcc8084e8e5a9c93b6621e3513af7713627c2a4c8abe5bc55d22ed0b382f7"
+      "sha256": "1c7d5a38cda6540af2dc5d4317fed03d8fbf95986d351facfd216c608a2a7a39"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
@@ -19575,6 +19579,10 @@
       "sha256": "777cb4f8edcf28c1de6d16badcb1762112b1f2c5f2b26117173c2324945231b6"
     },
     {
+      "path": "library/ui/apps/shop/holiday/HolidaySnowflake.tsx",
+      "sha256": "6cc720863398665a294554ae14bc22496005cbdba052168d901f193fabe0702d"
+    },
+    {
       "path": "library/ui/apps/shop/holiday/Snowfall.module.css",
       "sha256": "d8026666c4efa31362be0222503513ed8ca55ff8030978ac7e5952342e4576cf"
     },
@@ -19584,7 +19592,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "5e908ec1ca5a8354b2aa2d929335e00083d22b57c5181700f1285d47101a6cdc"
+      "sha256": "356e0b93a1b5faaa76517255dd8aab79c9c15198a7722f77d1f07d290f230fa9"
     },
     {
       "path": "library/ui/apps/shop/names/ShopNameCardArt.module.css",
@@ -69226,6 +69234,21 @@
     },
     {
       "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidaySnowflake.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidaySnowflake.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/holiday/HolidaySnowflake.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/holiday/Snowfall.tsx",
       "kind": "native:runtime"
     },
@@ -91897,6 +91920,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/holiday/HolidayLights.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/holiday/HolidaySnowflake.tsx",
       "kind": "type"
     },
     {
