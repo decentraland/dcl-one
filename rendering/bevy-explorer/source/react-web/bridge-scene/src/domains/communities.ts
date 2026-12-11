@@ -1066,6 +1066,41 @@ export function registerCommunities(ctx: Ctx): void {
     })
     ctx.send(options)
   })
+  // The card's Notifications toggle: the user's opt-out for one community, on the notifications
+  // service. A read that fails counts as receiving them, and says so.
+  const optOuts = async (): Promise<string> => `${await serviceBase('notifications')}/subscription/opt-outs`
+  ctx.on('getCommunityNotifications', async (msg) => {
+    const subscribed = await optOuts()
+      .then((b) => signed<{ optedOut?: boolean }>(`${b}/community/${encodeURIComponent(msg.id)}`))
+      .then(
+        (res) => res?.optedOut !== true,
+        (e: unknown) => {
+          console.error('[communities] notifications check failed', e)
+          ctx.send({ kind: 'communityActionFailed', id: msg.id, action: 'checkNotifications', message: e instanceof Error ? e.message : String(e) })
+          return true
+        }
+      )
+    ctx.send({ kind: 'communityNotifications', id: msg.id, subscribed })
+  })
+  ctx.on('setCommunityNotifications', async (msg) => {
+    const action = msg.subscribed ? 'subscribeNotifications' : 'unsubscribeNotifications'
+    const done = await optOuts()
+      .then((b) =>
+        msg.subscribed
+          ? signed(`${b}/community/${encodeURIComponent(msg.id)}`, 'DELETE')
+          : signed(b, 'POST', { scope: 'community', scopeId: msg.id })
+      )
+      .then(
+        () => true,
+        (e: unknown) => {
+          console.error(`[communities] ${action} failed`, e)
+          ctx.send({ kind: 'communityActionFailed', id: msg.id, action, message: e instanceof Error ? e.message : String(e) })
+          return false
+        }
+      )
+    // a switch that failed keeps the value the toggle had
+    ctx.send({ kind: 'communityNotifications', id: msg.id, subscribed: done ? msg.subscribed : !msg.subscribed })
+  })
   ctx.on('getCommunityDetail', async (msg) => {
     const { members, places, events, photos } = await detail(msg.id).catch(() => ({ members: [], places: [], events: [], photos: [] }))
     ctx.send({ kind: 'communityDetail', id: msg.id, members, places, events, photos })

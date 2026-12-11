@@ -313,7 +313,8 @@
   border-radius: 20px;
   padding: 30px 40px;
 }
-.cardBadges {
+/* Shared by the Overview's badges card and the one card of the Badges, Photos and Creations tabs. */
+.cardLight {
   background: var(--passport-card-light);
 }
 /* An empty tab's card takes the whole section area. */
@@ -357,54 +358,53 @@
   flex-wrap: wrap;
   gap: 30px;
 }
+/* A Creations heading stands 26px over its items. */
+.creationsTitle {
+  margin-bottom: 26px;
+}
 /* --- Badges tab: the category pills, then a heading over each category's cards --- */
+/* The tab's one card reaches the end of the panel, however few badges it holds. */
+.cardGrow {
+  flex: 1 0 auto;
+}
 .badgePills {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin: -1px 0 38px;
-}
-.badgePill {
-  height: 40px;
-  padding: 0 14px;
-  border: none;
-  border-radius: 20px;
-  background: rgba(255, 255, 255, 0.15);
-  color: var(--text);
-  font: inherit;
-  font-size: 18px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.badgePill[aria-pressed='true'] {
-  background: #ff7439;
+  margin: 0 0 40px;
 }
 .badgeGroup + .badgeGroup {
-  margin-top: 35px;
+  margin-top: 36px;
 }
 .badgeGroupTitle {
   margin: 0 0 16px;
-  padding-bottom: 5px;
-  border-bottom: 2px solid rgba(255, 255, 255, 0.3);
-  font-size: 16px;
-  font-weight: 700;
+  padding-bottom: 4px;
+  border-bottom: 1.5px solid var(--passport-rule);
+  font-size: var(--type-16);
+  font-weight: var(--fw-semibold);
   line-height: 20px;
   text-transform: uppercase;
 }
-/* --- 150x213 cards, 6 per row (minmax(0, 1fr): see .equippedRow) --- */
+/* "No badges achieved.", in the middle of the card. */
+.badgesNone {
+  margin: 0;
+  font-size: var(--type-20);
+  color: var(--ink-7);
+}
+/* --- 150x214 cards, 6 per row (minmax(0, 1fr): see .equippedRow) --- */
 .badgeGrid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 28px 24px;
 }
 .badgeCard {
-  height: 213px;
+  height: 214px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 23px 8px 0;
+  padding: 21px 12px 0;
   min-width: 0;
-  background: rgba(20, 2, 34, 0.38);
+  background: var(--passport-card-light);
   border: none;
   border-radius: 12px;
   color: var(--text);
@@ -413,12 +413,12 @@
   cursor: pointer;
 }
 .badgeCard:hover {
-  background: rgba(20, 2, 34, 0.55);
+  background: var(--passport-film);
 }
 .badgeCard .badge {
   flex: none;
-  width: 80px;
-  height: 80px;
+  width: 86px;
+  height: 86px;
   border-radius: 0;
   background: none;
 }
@@ -426,118 +426,140 @@
   object-fit: contain;
 }
 .badgeName {
-  margin-top: 16px;
-  font-size: 14px;
-  font-weight: 700;
+  margin-top: 14px;
+  font-size: var(--type-14);
+  font-weight: var(--fw-semibold);
   line-height: 17px;
   min-height: 34px;
   display: flex;
   align-items: flex-start;
 }
+/* The card's last 50px: the unlock month, or on your own passport the bar toward the next tier. */
 .badgeFoot {
   width: 100%;
   margin-top: auto;
-  height: 48px;
+  height: 50px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.9);
+  gap: 4px;
+  font-size: var(--type-13);
+  color: var(--ink-7);
 }
-.badgeFoot .badgeProgress {
-  width: 80px;
+.badgeNextTier {
+  font-size: var(--type-12);
+  line-height: 15px;
 }
-.badgeLabel {
-  font-weight: 700;
-  letter-spacing: 0.06em;
+/* The green mark on your own badge whose every tier is reached: small on the card, larger under the tiers. */
+.badgeAchieved,
+.badgeTopTier {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  background: var(--passport-achieved);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+  text-transform: uppercase;
+}
+.badgeAchieved {
+  gap: 3px;
+  height: 14px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: var(--type-9);
+}
+.badgeTopTier {
+  align-self: flex-start;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--type-14);
 }
 .badgeLocked img,
 .badgeLocked .badgePlaceholder {
   filter: grayscale(1) brightness(0.35);
   opacity: 0.5;
 }
-
-.badgeProgress {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
+/* The shared progress bar, sized: 80px on a card, a 340px track before its count in the detail. */
+.badgeBarCard {
+  width: 80px;
 }
-.badgeBar {
-  flex: 1;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.4);
-  overflow: hidden;
+.badgeBarDetail {
+  max-width: 380px;
 }
-.badgeBarFill {
-  height: 100%;
-  background: var(--brand);
-}
-.badgeBarValue {
-  white-space: nowrap;
-}
-
 /* --- the selected badge, in the avatar column: the picture over its name, date and requirement --- */
 .badgeDetail {
   position: absolute;
-  inset: 138px 40px 30px;
+  /* 40px from the column's sides: 6px of it inside the scroller, so a picked tier's ring is not cut. */
+  inset: 153px 34px 30px;
+  padding: 0 6px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
 }
 .badgeDetailName {
-  margin: 49px 0 0;
-  font-size: 24px;
-  font-weight: 600;
+  margin: 30px 0 0;
+  font-size: var(--type-24);
+  font-weight: var(--fw-semibold);
   line-height: 30px;
 }
 .badgeDetailDate {
-  font-size: 16px;
+  font-size: var(--type-16);
   line-height: 20px;
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--ink-7);
 }
 .badgeDetailDesc {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--type-18);
   line-height: 24px;
 }
 .tierRow {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-top: 0.4rem;
+  gap: 14px;
+  margin: 26px 0;
 }
 .tierBtn {
-  padding: 2px;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  background: none;
+  width: 50px;
+  height: 50px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--passport-card-light);
   cursor: pointer;
   display: flex;
+  align-items: center;
+  justify-content: center;
 }
-/* The selected card or tier; after both, since .tierBtn's border shorthand would reset it. */
-.picked {
-  border-color: var(--accent);
+.tierBtn:hover {
+  background: var(--passport-film);
 }
+/* The selected card or tier: an orange ring standing off the plate. */
 .badgeCard.picked {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+.tierBtn.picked {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 .badgeNext {
-  margin-top: 0.75rem;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  font-size: var(--fs-xs);
-  color: var(--ink-6);
+  gap: 8px;
+  font-size: var(--type-16);
+}
+.badgeNextLabel {
+  color: var(--ink-7);
+}
+.badgeNextLabel span {
+  color: var(--white);
 }
 .badgeNextDesc {
-  font-size: var(--fs-xs);
-  color: var(--ink-85);
+  color: var(--text);
 }
 .badge {
   width: 56px;
@@ -566,15 +588,20 @@
   height: 86px;
 }
 .badgeSm {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
+  border-radius: 0;
+  background: none;
+}
+.badgeSm img {
+  object-fit: contain;
 }
 .badgeHero {
   flex: none;
   align-self: center;
-  width: 303px;
+  width: 400px;
   max-width: 100%;
-  height: 388px;
+  height: 400px;
   border-radius: 0;
   background: none;
 }
@@ -603,14 +630,7 @@
 .aboutNone {
   color: var(--ink-7);
 }
-/* The edit form's grid of inputs (ProfileEditForm composes this class). */
-.fields {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px 24px;
-  margin-top: 24px;
-}
-/* The read-only grid is its own class: its fixed columns would squeeze the edit form's inputs, which need flexible ones. */
+/* Four fixed columns, which the editor's grid of inputs keeps. */
 .infoGrid {
   display: grid;
   grid-template-columns: repeat(4, 240px);
@@ -655,7 +675,7 @@
   padding: 0 10px 0 8px;
   border-radius: var(--r-md);
   background: var(--passport-link-bg);
-  color: var(--white);
+  color: var(--passport-link);
   font-size: var(--type-18);
   font-weight: var(--fw-semibold);
   text-decoration: none;
@@ -665,55 +685,25 @@
 }
 .linkIcon {
   flex: none;
-  color: var(--passport-link-icon);
+  color: var(--passport-link);
 }
 
-.empty {
-  padding: 32px;
-  text-align: center;
-  color: rgba(255, 255, 255, 0.7);
-}
-/* An empty tab: an outlined glyph tile over one or two centred lines. */
-.emptyState {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
+/* An empty tab's mark, passed to the shared empty state: an outlined 70px tile around its glyph. */
 .emptyIcon {
-  width: 60px;
-  height: 60px;
-  margin-top: 34px;
+  width: 70px;
+  height: 70px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 3px solid #fff;
+  border: 3px solid var(--white);
   border-radius: 14px;
-  color: #fff;
+  color: var(--white);
 }
-.emptyTitle {
-  margin: 44px 0 0;
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 26px;
-}
-.emptySub {
-  margin: 12px 0 0;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 24px;
-}
-/* The one-line empty tab (Creations) carries a larger tile and sits a little above the middle. */
-.emptyIcon:has(+ .emptyText) {
-  width: 70px;
-  height: 70px;
-  margin-top: 0;
-}
-.emptyText {
-  margin: 22px 0 40px;
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 26px;
+/* The Photos tab's is 90px. */
+.emptyIconLg {
+  width: 90px;
+  height: 90px;
+  border-radius: 18px;
 }
 /* The header's options menu (⋯): Block and Report, dropped below the button. */
 .menuWrap {
