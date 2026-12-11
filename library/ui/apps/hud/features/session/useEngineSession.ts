@@ -1063,6 +1063,7 @@ export interface ChatState {
 const MAX_CHAT_LINES = 200
 /** What a /goto is told when another travel took its place. */
 const GOTO_CANCELED = '🔴 Error: The operation was canceled!'
+const gotoError = (reason: string): string => `🔴 Error: ${reason}`
 /** The notifications list keeps at most this many, the size of the bridge's full fetch. */
 export const NOTIFICATIONS_KEPT = 50
 // The least time between two plays of one repeating sound, an incoming line's, the chat input's, a
@@ -1267,6 +1268,13 @@ function emitVoiceChatEvent(event: CommunityVoiceUpdateMessage): void {
   for (const listener of voiceChatListeners) listener(event)
 }
 
+interface WorldLinkTravel {
+  world: string
+  entry?: number
+  fallback?: number
+  reported?: boolean
+}
+
 export interface EngineSession {
   phase: SessionPhase
   /** Plays a UI sound through the engine, at its volume settings. */
@@ -1312,6 +1320,7 @@ export interface EngineSession {
   loadingAdvances: number
   /** Why the last in-world travel failed (the engine kept the player where they were), shown as a notice. */
   travelError: string | null
+  worldLinkRecovery: { error: string | null; jumpToGenesis: () => void }
   dismissTravelError: () => void
   /** The signed-in wallet's known platform ban (null when not banned, unknown or failed), and
    *  whether the last travel was refused for it. `recheck` (a click on a ban notification) has the
@@ -1662,6 +1671,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const gotoSeq = useRef(0)
   const pushSystemMessageRef = useRef<(message: string) => void>(() => undefined)
   const [travelError, setTravelError] = useState<string | null>(null)
+  const [worldLinkError, setWorldLinkError] = useState<string | null>(null)
+  const worldLink = useRef<WorldLinkTravel | null>(null)
+  // The realm reply and the access event can arrive in either order.
+  const worldLinkFailure = useFallbackTimer(250)
   const [platformBan, setPlatformBan] = useState<PlatformBanNotice | null>(null)
   const [sceneBan, setSceneBan] = useState<SceneBanScope | null>(null)
   const [banRefusedTravel, setBanRefusedTravel] = useState(false)
@@ -2879,10 +2892,25 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           }
           if (msg.travelId !== travelSeq.current) break
           setTravellingTo(null)
-          if (!msg.ok) {
-            if (banned) setBanRefusedTravel(true)
-            else if (reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
-          }
+          const link = worldLink.current
+          if (banned) setBanRefusedTravel(true)
+          if (msg.ok) {
+            worldLink.current = null
+            worldLinkFailure.clear()
+            setWorldLinkError(null)
+            if (link?.fallback === msg.travelId) setWorldPassword(null)
+          } else if (link?.fallback === msg.travelId) {
+            link.fallback = undefined
+            setWorldLinkError(msg.message ?? 'Unknown error')
+          } else if (!banned && link?.entry === msg.travelId) {
+            if (!link.reported) {
+              worldLinkFailure.start(() => {
+                if (worldLink.current !== link || travelSeq.current !== msg.travelId) return
+                setWorldPassword(null)
+                setWorldLinkError(msg.message ?? 'Unknown error')
+              })
+            }
+          } else if (!banned && reply == null) setTravelError(`Couldn't travel to "${msg.realm}": ${msg.message ?? 'unknown error'}`)
           if (lobbyRef.current) {
             if (msg.ok) setLobby(false)
             else setDestinationPicked(false)
@@ -3110,8 +3138,27 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         }
         case 'worldPasswordRequest':
+          if (!submittedRef.current) break
+          worldLinkFailure.clear()
+          setWorldLinkError(null)
           setWorldPassword(msg)
           break
+        case 'worldAccessDenied': {
+          if (!submittedRef.current) break
+          const link: WorldLinkTravel | null = worldLink.current ?? (msg.link ? { world: msg.world } : null)
+          if (link == null || link.world !== msg.world || link.reported) break
+          worldLink.current = link
+          link.reported = true
+          worldLinkFailure.clear()
+          setWorldPassword(null)
+          if (msg.inviteOnly) {
+            pushSystemMessageRef.current(gotoError(msg.reason))
+            jumpToGenesis()
+          } else {
+            setWorldLinkError(msg.reason)
+          }
+          break
+        }
         case 'worldPasswordWithdrawn':
           setWorldPassword(null)
           break
@@ -3338,6 +3385,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     driverRef.current?.send({ ...msg, travelId })
     return travelId
   }, [])
+  const jumpToGenesis = useCallback(() => {
+    const link = worldLink.current
+    if (link == null || link.fallback != null) return
+    setWorldLinkError(null)
+    link.fallback = travelSeq.current + 1
+    travel({ kind: 'teleport', realm: DEFAULT_REALM, x: 0, y: 0 })
+  }, [travel])
   const changeRealm = useCallback((realm: string) => void travel({ kind: 'changeRealm', realm }), [travel])
   const dismissTravelError = useCallback(() => setTravelError(null), [])
   const dismissBanRefusedTravel = useCallback(() => setBanRefusedTravel(false), [])
@@ -3402,7 +3456,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       if (plan.kind === 'teleport') {
         const travelId = --gotoTeleportSeq.current
         for (const id of gotoReplies.current.keys()) if (id < 0) gotoReplies.current.delete(id)
-        gotoReplies.current.set(travelId, { ok: plan.reply, failed: (reason) => `🔴 Error: ${reason}` })
+        gotoReplies.current.set(travelId, { ok: plan.reply, failed: gotoError })
         driverRef.current?.send({ kind: 'teleport', x: plan.x, y: plan.y, spawnPoint, travelId })
         return
       }
@@ -3415,7 +3469,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (reason.startsWith('superseded')) return GOTO_CANCELED
           // the worlds server has no such world; any other refusal is told in the engine's words
           if (world != null && /\b404\b/.test(reason)) return `🔴 Error: The world ${world} doesn't exist or not reachable!`
-          return `🔴 Error: ${reason}`
+          return gotoError(reason)
         }
       })
     },
@@ -4407,7 +4461,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     const dest = heldDest.current
     heldDest.current = undefined
     welcomeLink.current = null
-    if (dest !== undefined && !lobbyRef.current) travelFromLobby(dest)
+    if (dest !== undefined && !lobbyRef.current) {
+      if (dest?.kind === 'world') {
+        worldLink.current = { world: worldOfRealm(dest.realm) ?? dest.realm, entry: travelSeq.current + 1 }
+      }
+      travelFromLobby(dest)
+    }
   }, [travelFromLobby])
   const releaseLinkRef = useRef(releaseLink)
   releaseLinkRef.current = releaseLink
@@ -5055,6 +5114,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   // out); without it (Cancel on Verifying, a sign-in that failed) the next visit still finds it.
   const signOut = useCallback((forget: boolean) => {
     signOuts.current += 1
+    worldLink.current = null
+    worldLinkFailure.clear()
+    setWorldLinkError(null)
+    setWorldPassword(null)
     // a /goto still waiting for its answer has no chat of this session to post it in
     gotoReplies.current.clear()
     // the next sign-in starts with the whole UI shown; sent before the logout, while the engine listens
@@ -5170,7 +5233,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setBanConfirmed(false)
     travelSeq.current++
     setTravellingTo(null)
-  }, [closeAllPanels, resetEvents, setUiHidden])
+  }, [closeAllPanels, resetEvents, setUiHidden, worldLinkFailure])
   const logout = useCallback(() => signOut(true), [signOut])
   // Cancel on Verifying, or a sign-in that took too long (`error`): the first screen, the stored
   // sign-in kept, and the error shown there.
@@ -6107,6 +6170,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     loadingProgress,
     loadingAdvances,
     travelError,
+    worldLinkRecovery: { error: worldLinkError, jumpToGenesis },
     dismissTravelError,
     platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel, confirmed: banConfirmed, recheck: recheckPlatformBan },
     travellingTo,

@@ -14932,7 +14932,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "d5fb7076d64427b915be85e6098ffb5ef8868043808d67efdd0e8c90b58a26bc"
+      "sha256": "d2677524b06643ea8b34546b39ec3c5c4bd7c83f24ccf4e8a9f57dad82e74cb0"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -17812,7 +17812,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/TravelError.tsx",
-      "sha256": "d8b29cf754f28eb84e30b8c7e94a08a61ee5d36914d7ed41927275afefcc531f"
+      "sha256": "7da1fb242933aa1a1d0a810807ae78d4ca65728615043da4888e2862eb092f37"
     },
     {
       "path": "library/ui/apps/hud/features/session/loadingTips.ts",
@@ -17828,7 +17828,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "5e3715eaebe93055fc15d907ece57523e7771e4cb9618214358029286e9d0368"
+      "sha256": "e2848cb2b1175a06f8fc6ee8cc071459e2122e8e9bce7aa7a0fcc0e617e3b275"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18284,7 +18284,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "dd2963e8a9960f1b83f991da41c3bc583ffd316f66f7b73a9b04e0e6ad73f366"
+      "sha256": "02e1ffede64bf98efc08c597af806be89f17f5843b3cae6c8570db4657292997"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -18852,7 +18852,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
-      "sha256": "d7d2bf14dd637f65732684d88d34f61503cfa4dc56c5f431fdf05a6b8d7f2931"
+      "sha256": "894b8eef468a333698ba7ec760ec6d89ed12d7c3f958c2527b1a8a0743895c6f"
     },
     {
       "path": "library/ui/apps/hud/test/hudInset.test.tsx",
@@ -63293,6 +63293,21 @@
     {
       "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/ui/apps/hud/features/session/TravelError.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/ui/apps/hud/features/session/TravelError.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/worldAccess.test.tsx",
+      "to": "library/ui/apps/hud/features/session/TravelError.tsx",
       "kind": "test:runtime"
     },
     {

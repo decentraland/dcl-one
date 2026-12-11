@@ -379,6 +379,11 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-open only when the prompt changes
   }, [worldPasswordPrompt])
 
+  const { error: worldLinkError, jumpToGenesis } = session.worldLinkRecovery
+  useEffect(() => {
+    if (worldLinkError != null) return openTravelError(worldLinkError, jumpToGenesis, { recoverWorldLink: true })
+  }, [worldLinkError, jumpToGenesis])
+
   // A refused in-world travel (destination missing/unreachable): the player stays put and is told why.
   const travelError = session.travelError
   useEffect(() => {

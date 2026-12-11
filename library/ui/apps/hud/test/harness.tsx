@@ -226,6 +226,7 @@ export function fakeSession(): EngineSession {
     loadingProgress: 0,
     loadingAdvances: 0,
     travelError: null,
+    worldLinkRecovery: { error: null, jumpToGenesis: vi.fn() },
     dismissTravelError: vi.fn(),
     platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn(), confirmed: false, recheck: vi.fn(async () => undefined) },
     travellingTo: null,
