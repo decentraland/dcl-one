@@ -44,8 +44,9 @@ WebTransport) whose placement is admitted: a public realm, or a realm for which 
 holds a valid avatar admission lease. A session that a World refused, or that is
 still waiting for its first lease, is not a member, and a session that loses its
 lease or is denied leaves the member table. The identity is the lower-cased wallet,
-and a wallet is one member however many sessions it holds; Pulse already evicts the older session, also
-between a scene listener and a player session of one wallet. Scene listeners and
+and a wallet is one member however many sessions it holds; Pulse already evicts the
+older session, also between a scene listener and a player session of one wallet.
+Scene listeners and
 the authoritative host do hold native sessions and can state a realm; they are
 excluded by their markers (`PeerState.scene_listener` and the authoritative-server
 address). Cast streamers and watchers, voice-only participants and bots never
@@ -245,9 +246,13 @@ throughout, except the `Unavailable` answers listed above.
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
   producer feeds. From then on the atomic rule applies again, and no pair of old
   and new forms remains.
-- **Rollout.** The series ships as a whole; a mixed deployment may show stale or
-  missing counts until every process runs it. An absent member table reads as no
-  members, because Pulse always publishes it once this lands.
+- **Rollout.** The pull requests merge in order, but the series is deployed as a
+  whole, and this stage accepts what a mixed deployment shows: while some process
+  still runs the old code, counts may be stale, missing or zero, and social may mark
+  players offline for a moment. Players dropping during a deploy is accepted. No
+  gate, deploy order or optional member table is added to avoid that. An absent
+  member table reads as no members, because Pulse always publishes it once this
+  lands.
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients
