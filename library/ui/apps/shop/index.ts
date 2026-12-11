@@ -122,4 +122,27 @@ export {
 // The full-colour Credits coin (library/ui/assets), for an app's own Credits price.
 export { default as shopCreditsCoinUrl } from '../../assets/credits-coin.svg'
 export { HolidayLights } from './holiday/HolidayLights'
-export { Snowfall, type SnowDepth } from './holiday/Snowfall'
+export { Snowfall, type SnowArea, type SnowDepth } from './holiday/Snowfall'
+export {
+  SHOP_ACTIVITY_PAGE,
+  SHOP_LISTING_SORTS,
+  SHOP_OWNER_SORTS,
+  SHOP_OFFER_SORTS,
+  ShopActivityFooter,
+  ShopActivityListings,
+  ShopActivityOwners,
+  ShopActivityOffers,
+  ShopItemActivity,
+  ShopLatestSales,
+  type ShopActivityTab,
+  type ShopListingSort,
+  type ShopOwnerSort,
+  type ShopOfferSort,
+  type ShopActivityNetwork,
+  type ShopActivityListingRow,
+  type ShopActivityOwnerRow,
+  type ShopActivityOfferRow,
+  type ShopSaleRow,
+  type ShopActivityProfile
+} from './ShopItemActivity'
+export { ShopSuggestedReason, type ShopSuggestedReasonCategory } from './ShopSuggestedReason'

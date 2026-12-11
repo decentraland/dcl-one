@@ -177,7 +177,8 @@ export default function SitesTopBar({
   const provider = profileWalletAvailable ? browserProvider() : null;
   const walletAccount = useWalletAccount(provider);
   const matchingWallet = provider !== null && identity !== null && walletAccount === identity;
-  const marketplaceEligible = marketplaceAvailable && matchingWallet;
+  // LAND, the nav's Marketplace link, is for anyone signed in (market/access-rule.ts `everyone`), whatever wallet.
+  const marketplaceEligible = marketplaceAvailable;
   const notificationsOpen =
     identity !== null &&
     notificationOwner?.account === identity &&

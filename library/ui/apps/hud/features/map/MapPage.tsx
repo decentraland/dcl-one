@@ -68,7 +68,6 @@ export function MapPage({
   const session = useOptionalSession()
   const playSound = session?.playSound
   const camera = useMapCamera((zoomIn) => playSound?.(zoomIn ? 'mapZoomIn' : 'mapZoomOut'))
-  const fetchSatelliteTile = session?.fetchSatelliteTile
   const layers = useSyncExternalStore(mapLayers.subscribe, mapLayers.getSnapshot)
   const nav = useMemo(() => new Navmap(), [])
   const snap = useSyncExternalStore(nav.subscribe, nav.getSnapshot)
@@ -246,7 +245,6 @@ export function MapPage({
           onEvent={onEvent}
           onPlace={onPlace}
           onHome={showHome}
-          fetchSatelliteTile={fetchSatelliteTile}
           satelliteDetail={open && genesis}
         >
           <RouteLayer destination={destination} pose={pose} active={open} />
