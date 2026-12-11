@@ -1,6 +1,7 @@
 # Engineering references
 
 - [Development](development.md)
+- [Website pull-request previews](website-previews.md)
 - [PR merge verification](pr-merge-verification.md)
 - [UI standards](ui-standards.md)
 - [UI component adoption](ui-components.md)
@@ -59,3 +60,4 @@
 Verify compatibility, readiness and performance claims against evidence at the
 target revision. Return findings and measurements in the task report; follow the
 [reporting workflow](../services/catalyst/docs/comms/README.md).
+- [One website and backend preview per pull request](adr/2026-12-11-website-pr-previews.md)

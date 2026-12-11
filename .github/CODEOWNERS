@@ -8,6 +8,8 @@
 # infrastructure
 /infra/ @decentraland/infra
 /.github/ @decentraland/infra
+/tooling/sites-preview*.py @decentraland/infra
+/tooling/tests/test_sites_preview.py @decentraland/infra
 /ownership.json @decentraland/infra
 
 # catalyst-runtime

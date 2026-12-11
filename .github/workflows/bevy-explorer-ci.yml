@@ -200,6 +200,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SITES_PREVIEW_ENABLED: ${{ vars.SITES_PREVIEW_ENABLED }}
         run: python3 tooling/bevy-ci.py consumer-plan
     timeout-minutes: 10
   scene-runtime:

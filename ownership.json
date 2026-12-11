@@ -19,6 +19,8 @@
       "paths": [
         "/infra/",
         "/.github/",
+        "/tooling/sites-preview*.py",
+        "/tooling/tests/test_sites_preview.py",
         "/ownership.json"
       ]
     },

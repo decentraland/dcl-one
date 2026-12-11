@@ -87,6 +87,7 @@ docker run --rm --network dcl-one --read-only --cap-drop ALL --security-opt no-n
 | `GATEWAY_SCENE_INSIGHTS_UPSTREAMS` | empty | Scene insights API destinations (its port 5000); empty leaves `/multiplayer-scenes-insights-service/` and its host unrouted |
 | `GATEWAY_ADMIN_CIDRS` | empty | Operator networks; empty denies all |
 | `GATEWAY_TRUSTED_PROXY_CIDRS` | empty | Proxies trusted for client IP and scheme |
+| `GATEWAY_PUBLIC_SCHEME` | empty | Set to `https` only behind an HTTPS-only public entry whose internal HTTP hop replaces the original scheme. Forces HTTPS forwarding to Sites and APIs; other values are refused. |
 | `GATEWAY_READ_RATE` | `100` | Requests per second per client outside the content, storage, worlds and deploy zones |
 | `GATEWAY_READ_BURST` | `300` | Burst allowed above `GATEWAY_READ_RATE` (a web explorer boot is ~150 requests in its first second) |
 | `GATEWAY_TRUSTED_SYNC_PEER_IPS` | empty | Sync peers exempt from the `read` and `content` request limits; list the API's `TRUSTED_SYNC_PEER_IPS` |

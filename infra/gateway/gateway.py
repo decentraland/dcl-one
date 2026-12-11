@@ -193,7 +193,11 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
     mode = env.get("GATEWAY_MODE", "").strip()
     if mode not in ("", SCENE_STORAGE_MODE):
         raise ValueError(f"GATEWAY_MODE must be unset or {SCENE_STORAGE_MODE}")
+    public_scheme = env.get("GATEWAY_PUBLIC_SCHEME", "")
+    if public_scheme not in ("", "https"):
+        raise ValueError("GATEWAY_PUBLIC_SCHEME must be unset or https")
     return {
+        "public_scheme": public_scheme,
         "mode": mode,
         "domain": domain, "hosts": aliases, "resolvers": " ".join(resolvers),
         "read_rate": read_rate, "read_burst": read_burst,
@@ -598,9 +602,9 @@ http {{
     real_ip_recursive on;
     geo $realip_remote_addr $trusted_peer {{ default 0; {trusted_geo} }}
     map "$trusted_peer:$http_x_forwarded_proto" $forwarded_scheme {{
-        default $scheme;
+        default {cfg['public_scheme'] or '$scheme'};
         "1:https" https;
-        "1:http" http;
+        "1:http" {cfg['public_scheme'] or 'http'};
     }}
     geo $admin_gate {{ default ""; {admin_geo} }}
     map $http_upgrade $connection_keepalive {{ default upgrade; "" ""; }}
