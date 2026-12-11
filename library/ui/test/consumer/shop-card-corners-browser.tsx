@@ -14,19 +14,28 @@ export type Corners = {
   pill: { height: number; radius: string; padding: string; gap: string; background: string }
   count: { fontSize: string; fontWeight: string; color: string }
   badge: { height: number; radius: string }
+  /** The heart's colour, which its outline draws in. */
+  heart: string
+  /** Whether a press lands on the heart 8px left of the pill, 8px below it, and 14px left of it. */
+  reach: { left: boolean; below: boolean; beyond: boolean }
   /** The favorite's middle, to hover it. */
   favoriteX: number
   favoriteY: number
 }
 
+function hits(card: Element, x: number, y: number) {
+  return document.elementFromPoint(x, y) === card.querySelector('button[aria-pressed]')
+}
+
 function corners(id: string): Corners {
   const card = document.getElementById(id)!
   const thumb = card.querySelector('[data-testid$="-media"]')!.getBoundingClientRect()
-  const pill = card.querySelector('button[aria-pressed]') as HTMLElement
+  // The pill is FavoriteCounter's: the heart button inside it, then the count.
+  const pill = card.querySelector('button[aria-pressed]')!.parentElement as HTMLElement
   const badge = [...card.querySelectorAll<HTMLElement>('[data-size]')].find((e) =>
     e.textContent?.includes('%')
   )!
-  const count = pill.querySelector('span') as HTMLElement | null
+  const count = pill.querySelector(':scope > span') as HTMLElement | null
   const p = pill.getBoundingClientRect()
   const b = badge.getBoundingClientRect()
   const ps = getComputedStyle(pill)
@@ -47,6 +56,12 @@ function corners(id: string): Corners {
       color: cs?.color ?? ''
     },
     badge: { height: b.height, radius: getComputedStyle(badge).borderTopLeftRadius },
+    heart: getComputedStyle(card.querySelector('button[aria-pressed]')!).color,
+    reach: {
+      left: hits(card, p.left - 8, p.top + p.height / 2),
+      below: hits(card, p.left + p.width / 2, p.bottom + 8),
+      beyond: hits(card, p.left - 14, p.top + p.height / 2)
+    },
     favoriteX: p.x + p.width / 2,
     favoriteY: p.y + p.height / 2
   }

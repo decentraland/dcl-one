@@ -113,8 +113,9 @@ served at `/badges/assets`, must neither contain nor lie in a blob tree:
 
 The blob copy of `tooling/migration` writes into the directory
 `--content-dir` or `STORAGE_CONTENT_DIR` names, which must already exist, and
-otherwise below `<root>/contents` (`--to <root>` or `STORAGE_ROOT_FOLDER`). It
-reads no item-files or scratch override
+otherwise below `<root>/contents` (`--to <root>` or `STORAGE_ROOT_FOLDER`). The
+builder's item files go, the same way, to `--item-files-dir` or
+`STORAGE_ITEM_FILES_DIR`, else `<root>/item-files`. It reads no scratch override
 ([importer](../../../tooling/migration/README.md)).
 
 ## Operational requirements
@@ -152,7 +153,7 @@ every bound CID tree.
 The staging sweep removes only an abandoned staging file it can attribute: a
 `.tmp` whose name carries a writer's 32-hex token beside that writer's `.own`
 owner file. It counts and keeps every other `.tmp`, such as a crash leftover
-from before owner files or the importer's `<cid>.<pid>.<seq>.tmp`
+from before owner files or the importer's `<name>.import-<token>.<seq>.tmp`
 (`tooling/migration/blobs.py`). An operator removes those with no writer
 running on the tree: list the `.tmp` files under the tree's shard directories
 that are older than a day and delete them; a blob is never stored under a
