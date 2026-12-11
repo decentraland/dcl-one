@@ -394,6 +394,10 @@ const RENDER: Record<ShowcaseName, () => React.JSX.Element> = {
         <Chip variant="dark" label="All" selected onClick={() => undefined} />
         <Chip variant="dark" label="Head" onClick={() => undefined} />
       </div>
+      <div style={{ ...row, gap: 10, marginTop: 12 }}>
+        <Chip variant="dark" labelStyle="plain" label="All" selected onClick={() => undefined} />
+        <Chip variant="dark" labelStyle="plain" label="Explorer" onClick={() => undefined} />
+      </div>
     </>
   ),
 

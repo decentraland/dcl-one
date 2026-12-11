@@ -552,8 +552,7 @@
   --passport-card-light: rgba(20, 2, 34, 0.22); /* the lighter cards (badges, photos, creations), a badge's card, a tier button: black at 40% */
   --passport-link-bg: rgba(0, 0, 0, 0.1); /* a passport link: black at 20% */
   --passport-link-hover: rgba(87, 194, 255, 0.16); /* ...under the pointer: its mark's blue at 5%, worked out over the card */
-  --passport-film: rgba(255, 255, 255, 0.15); /* a badge filter, a badge card or tier under the pointer: white at 3% */
-  --passport-film-hover: rgba(255, 255, 255, 0.26); /* a badge filter under the pointer: white at 10% */
+  --passport-film: rgba(255, 255, 255, 0.15); /* a badge card or tier under the pointer: white at 3% */
   --passport-rule: rgba(255, 255, 255, 0.4); /* the line under a badge category: white at 20% */
   --passport-link: #57c2ff; /* a passport link, its mark and its title: 8.5:1 on its chip where the Overview draws it, 4.7:1 at the panel's foot, where the gradient is lightest */
   --passport-divider: rgba(255, 255, 255, 0.26); /* the line over an editor's CANCEL and SAVE: white at 10%, worked out over the card */

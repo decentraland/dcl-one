@@ -88,21 +88,21 @@ const tier = (badge: string, name: string, steps: string, unlockedAt?: number): 
   image: badgeImg(`${badge}-${name}`),
   unlockedAt
 })
-// The reference client's badge list, in its order: grouped by category, the unlocked one first.
-// `category` is mock-only: the passport groups by it when a badge carries one.
-type MockBadge = Badge & { category: string }
-const lockedBadge = (category: string, id: string, name: string, description: string): MockBadge => ({ id, name, description, image: badgeImg(id), locked: true, category })
-function mockBadges(): MockBadge[] {
+// The reference client's badge list, in its order: grouped by category, the unlocked ones first.
+const lockedBadge = (category: string, id: string, name: string, description: string): Badge => ({ id, name, description, image: badgeImg(id), locked: true, category })
+function mockBadges(): Badge[] {
   return [
     { id: 'dclcitizen', name: 'Decentraland Citizen', description: 'Landed in Decentraland', image: badgeImg('citizen'), unlockedAt: Date.UTC(2026, 9, 4, 14, 16), category: 'Explorer' },
     {
       id: 'traveler',
       name: 'Traveler',
       description: 'Genesis City scenes explored',
-      image: badgeImg('traveler-Starter'),
-      locked: true,
-      progress: { done: 0, target: 1 },
-      tiers: [tier('traveler', 'Starter', '1'), tier('traveler', 'Bronze', '50'), tier('traveler', 'Silver', '250'), tier('traveler', 'Gold', '1,000'), tier('traveler', 'Platinum', '2,500'), tier('traveler', 'Diamond', '10,000')],
+      image: badgeImg('traveler-Bronze'),
+      // two tiers reached and on the way to the third: the card is named with its tier and shows NEXT TIER
+      tier: 'Bronze',
+      unlockedAt: Date.UTC(2026, 10, 2, 9, 30),
+      progress: { done: 96, target: 250 },
+      tiers: [tier('traveler', 'Starter', '1', Date.UTC(2026, 9, 5, 18, 0)), tier('traveler', 'Bronze', '50', Date.UTC(2026, 10, 2, 9, 30)), tier('traveler', 'Silver', '250'), tier('traveler', 'Gold', '1,000'), tier('traveler', 'Platinum', '2,500'), tier('traveler', 'Diamond', '10,000')],
       category: 'Explorer'
     },
     { id: 'moves_master', name: 'Moves Master', description: 'Emotes played', image: badgeImg('moves-Starter'), locked: true, progress: { done: 0, target: 100 }, tiers: [tier('moves', 'Starter', '100'), tier('moves', 'Bronze', '500'), tier('moves', 'Silver', '1,000')], category: 'Explorer' },
