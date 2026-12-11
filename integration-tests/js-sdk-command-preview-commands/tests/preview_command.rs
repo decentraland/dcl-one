@@ -203,7 +203,7 @@ async fn updating_glb_file() {
 
     tokio::select! {
         _ = runner(
-            &["assets/a.gbl"],
+            &["assets/a.glb"],
             &[FileModifications::Update("assets/a.glb")],
             matcher
         ) => {},
