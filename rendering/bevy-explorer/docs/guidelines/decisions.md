@@ -1483,6 +1483,32 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   shared menu header, the picture beside the name and wallet, and the passport header copies both.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
+- **A profile field holding one of its list's values opens as that list.** unity-explorer shows
+  every stored value as typed text and offers the list only for an empty field. Here the list
+  stays a list showing the value, so a choice is changed with one pick, and only a value the list
+  does not have (another client's, or what follows picking Other) is typed.
+- **A refused profile save keeps its section open.** unity-explorer closes the editor whatever the
+  deploy answered. Here the section stays with its message and the edits, since a refused deploy
+  is common enough (a catalyst that is down) that losing what was typed would be the usual result.
+- **Unsaved profile edits are asked about before they are dropped.** CANCEL, another tab, the close
+  button and Escape ask first, the same question the popup layer asks before closing a passport
+  with work in progress, where unity-explorer's editor does not ask. With nothing changed none of
+  them asks.
+- **A birth date that is not a date holds SAVE back.** The field is marked once focus leaves it,
+  and SAVE waits for a real date or an empty field, which unity-explorer's editor does not do: the
+  profile then never takes text the read view cannot write as a date.
+- **SAVE with nothing changed deploys no profile.** It closes the section, as CANCEL would. The
+  engine deploys a new profile version per save, and a version that changes nothing costs a deploy
+  and a wait for no result.
+- **The profile editor's fields are 40px tall, not unity-explorer's 36px.** They are the shared
+  Dropdown control and the shared field in its size, so a field and a list in one row match and
+  neither is restyled for this form.
+- **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
+  passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
+  the focus trap from the popup layer rather than from code of its own.
+- **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
+  mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
+  user: a typed field's border turns ruby, and a list and a button draw a ring.
 - **A guest's Call from the passport is refused by a notice.** unity-explorer asks a guest to
   upgrade the account for Call and for a new direct message; here Call says voice chat is not
   available to guests, and Chat opens the conversation.
