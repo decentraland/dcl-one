@@ -134,7 +134,7 @@ describe("EventsView", () => {
   describe("when nothing is live", () => {
     it("should show Genesis Plaza alone in Live Now even with the minimum set to zero", async () => {
       setup("/events?minUsers=0");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getAllByRole("article")).toHaveLength(1);
       expect(within(section).getByRole("link", { name: "Genesis Plaza" }).getAttribute("href")).toBe("/events?minUsers=0&position=0%2C0");
       expect(within(section).getByText(/Decentraland Foundation/)).toBeTruthy();
@@ -142,7 +142,7 @@ describe("EventsView", () => {
 
     it("should show the fallback without the LIVE badge or a player count", async () => {
       setup("/events");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
       expect(within(section).queryByText("LIVE")).toBeNull();
       expect(within(section).queryByText(/online$/)).toBeNull();
@@ -150,7 +150,7 @@ describe("EventsView", () => {
 
     it("should let the visitor jump in to Genesis Plaza at 0,0", async () => {
       setup("/events");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getByRole("link", { name: "Jump in: Genesis Plaza" }).getAttribute("href")).toMatch(/\/play\/\?position=0%2C0$/);
     });
 
@@ -185,7 +185,7 @@ describe("EventsView", () => {
 
     it("should keep All Events and show Genesis Plaza in Live Now once the read has failed", async () => {
       setup("/events");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getAllByRole("article")).toHaveLength(1);
       expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
       expect(within(section).getByRole("link", { name: "Jump in: Genesis Plaza" }).getAttribute("href")).toMatch(/\/play\/\?position=0%2C0$/);
@@ -201,18 +201,28 @@ describe("EventsView", () => {
   });
 
   describe("when the live read has not settled", () => {
+    let answerLive: (result: { data: Event[]; total: number }) => void;
     beforeEach(() => {
       vi.mocked(fetchEvents).mockImplementation(async (params) => {
-        if (params?.list === "live") return new Promise<never>(() => {});
+        if (params?.list === "live") {
+          return new Promise<Awaited<ReturnType<typeof fetchEvents>>>((resolve) => {
+            answerLive = resolve;
+          });
+        }
         return { data: calendar, total: calendar.length };
       });
     });
 
-    it("should not show Genesis Plaza before the read answers", async () => {
+    it("should reserve the Live Now section until the empty response selects Genesis Plaza", async () => {
       setup("/events");
       await screen.findByRole("heading", { name: "All Events" });
       await waitFor(() => expect(fetchEvents).toHaveBeenCalledWith(expect.objectContaining({ list: "live" }), expect.anything()));
-      expect(screen.queryByRole("region", { name: "Live Now" })).toBeNull();
+      const section = screen.getByRole("region", { name: "Live Now", busy: true });
+      expect(within(section).queryByRole("link")).toBeNull();
+      expect(within(section).queryByRole("button")).toBeNull();
+      await act(async () => answerLive({ data: [], total: 0 }));
+      expect(await within(section).findByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
+      expect(section.getAttribute("aria-busy")).toBe("false");
     });
   });
 
@@ -223,14 +233,14 @@ describe("EventsView", () => {
 
     it("should show Genesis Plaza instead of the event at the default minimum", async () => {
       setup("/events");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
       expect(within(section).queryByRole("link", { name: "Quiet Concert" })).toBeNull();
     });
 
     it("should show just the live event and its zero count with a zero minimum", async () => {
       setup("/events?minUsers=0");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getAllByRole("article")).toHaveLength(1);
       expect(within(section).getByRole("link", { name: "Quiet Concert" }).getAttribute("href")).toContain("id=quiet");
       expect(within(section).getByText("0 online")).toBeTruthy();
@@ -239,13 +249,13 @@ describe("EventsView", () => {
 
     it("should keep the event's launch destination on Android", async () => {
       setup("/events?minUsers=0", { kind: "mobile", os: "android" });
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getByRole("link", { name: "Jump in: Quiet Concert" }).getAttribute("href")).toMatch(/^intent:\/\/open\?position=1%2C95#Intent;/);
     });
 
     it("should tell how long ago the event started", async () => {
       setup("/events?minUsers=0");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getByText("Started 1 hr. ago")).toBeTruthy();
     });
   });
@@ -260,7 +270,7 @@ describe("EventsView", () => {
 
     it("should show Genesis Plaza alone at minUsers=10", async () => {
       setup("/events?minUsers=10");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getByRole("link", { name: "Genesis Plaza" })).toBeTruthy();
       expect(within(section).getAllByRole("article")).toHaveLength(1);
       expect(within(section).queryByRole("link", { name: "Busy Party" })).toBeNull();
@@ -271,7 +281,7 @@ describe("EventsView", () => {
 
     it("should show only the qualifying event, live, without Genesis Plaza at the default minimum", async () => {
       setup("/events");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       expect(within(section).getAllByRole("article")).toHaveLength(1);
       expect(within(section).getByRole("link", { name: "Busy Party" })).toBeTruthy();
       expect(within(section).getByText("LIVE")).toBeTruthy();
@@ -293,7 +303,7 @@ describe("EventsView", () => {
 
     it("should count a long run in days and show no start time for a future or missing start", async () => {
       setup("/events?minUsers=0");
-      const section = await screen.findByRole("region", { name: "Live Now" });
+      const section = await screen.findByRole("region", { name: "Live Now", busy: false });
       const card = (title: string) => within(section).getByRole("link", { name: title }).closest("article")!;
       expect(within(card("Marathon")).getByText("Started 3 days ago")).toBeTruthy();
       expect(within(card("Clock Ahead")).queryByText(/^Started|^Just started/)).toBeNull();
@@ -483,11 +493,21 @@ describe("EventsView", () => {
       fireEvent.keyDown(dialog, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(router.state.location.search).toBe("");
+      expect(router.state.historyAction).toBe("POP");
     });
   });
 
   describe("when the URL deep-links an event", () => {
     describe("and the service knows it", () => {
+      it("should return to the same calendar day when the back control has no list entry", async () => {
+        const { router, user } = setup("/events?id=cal&day=4");
+        const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
+        await user.click(within(dialog).getByRole("button", { name: "Back to Events" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(router.state.location.search).toBe("?day=4");
+        expect(router.state.historyAction).toBe("REPLACE");
+      });
+
       it("should open it in the shared modal dialog, which keeps focus inside natively", async () => {
         setup("/events?id=cal");
         const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
@@ -533,6 +553,18 @@ describe("EventsView", () => {
         world: false,
         world_name: null,
       });
+    });
+
+    it("should let a visitor return from the Live Now place to the Events list", async () => {
+      vi.mocked(fetchEvents).mockResolvedValue({ data: [], total: 0 });
+      const { router, user } = setup("/events?day=2");
+      await user.click(await screen.findByRole("link", { name: "Genesis Plaza" }));
+      const dialog = await screen.findByRole("dialog", { name: "Genesis Plaza" });
+      expect(router.state.location.search).toContain("position=0%2C0");
+      await user.click(within(dialog).getByRole("button", { name: "Back to Events" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(router.state.location.search).toBe("?day=2");
+      expect(router.state.historyAction).toBe("POP");
     });
 
     it("should open it at the parcel it names", async () => {

@@ -33,7 +33,7 @@ use comms::{
     CommsPlugin,
 };
 use console::ConsolePlugin;
-use input_manager::{CumulativeAxisData, InputPriorities};
+use input_manager::{CumulativeAxisData, InputPriorities, WalkToggle};
 use ipfs::{map_realm_name, IpfsIoPlugin};
 use nft::asset_source::Nft;
 use restricted_actions::RestrictedActionsPlugin;
@@ -100,6 +100,8 @@ pub fn scene_runtime_resources(app: &mut App) {
         .init_resource::<PermissionManager>()
         .init_resource::<InputMap>()
         .init_resource::<InputPriorities>()
+        // the offline apps render, so the pointer results send scene roots the walk toggle's edges
+        .init_resource::<WalkToggle>()
         .init_resource::<CumulativeAxisData>()
         .init_resource::<ToolTips>()
         .init_resource::<SceneGlobalLight>()
@@ -137,12 +139,11 @@ pub fn assemble(
     ));
 
     // ---- render-free plugin set ----
+    // only the client's debug panel reads memory status: a server skips its sampling thread
+    app.init_resource::<common::memory::MemoryStatus>();
     app.add_plugins(FrameCountPlugin)
         .add_plugins(TimePlugin)
-        .add_plugins((
-            crate::memory::MemoryStatusPlugin,
-            crate::gpu_memory::GpuMemoryPlugin,
-        ))
+        .add_plugins(crate::gpu_memory::GpuMemoryPlugin)
         .add_plugins(TransformPlugin)
         .add_plugins(DiagnosticsPlugin)
         .add_plugins(IpfsIoPlugin {

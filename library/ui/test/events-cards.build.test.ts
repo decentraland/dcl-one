@@ -501,6 +501,16 @@ describe('when Events cards reveal their controls', () => {
     })
   })
 
+  it('should open the event detail from the cover of a small card under a desktop pointer', async () => {
+    await hover(UPCOMING)
+    const media = await rect(UPCOMING + ' [class*="_media_"]')
+    expect(
+      await evaluate(
+        `document.elementFromPoint(${media.x + media.width / 2}, ${media.y + media.height / 2})?.closest('a')?.getAttribute('href')`
+      )
+    ).toBe('/events?id=event')
+  })
+
   it('should open the event detail from the visible image of a large card', async () => {
     const card = '[data-live-day] article'
     await hover(card)
@@ -958,6 +968,70 @@ describe('when Events cards reveal their controls', () => {
       await evaluate('new Promise(r=>setTimeout(r,280))')
       expect(await read()).toMatchObject({ moving: false })
     }
+  })
+
+  describe('and the viewport is a touch screen', () => {
+    // Records the link each tap activates, without leaving the page.
+    const tapTargets = async (card: string, points: ReadonlyArray<'cover' | 'title' | 'body'>) => {
+      await evaluate(
+        `(()=>{window.__taps=[];document.addEventListener('click',e=>{const a=e.target.closest('a');window.__taps.push(a?a.getAttribute('href'):null);e.preventDefault()},{capture:true})})()`
+      )
+      const hits: (string | null)[] = []
+      for (const point of points) {
+        const at = await evaluate<{ x: number; y: number }>(`(()=>{
+          const card=document.querySelector(${JSON.stringify(card)});card.scrollIntoView({block:'center'})
+          const part=${JSON.stringify(point)}==='cover'?card.querySelector('[class*="_media_"]'):${JSON.stringify(point)}==='title'?card.querySelector('h3 a, h2 a, p a'):card.querySelector('[class*="_body_"]')
+          const box=part.getBoundingClientRect()
+          const bounds=card.getBoundingClientRect(),left=Math.max(box.left,bounds.left),right=Math.min(box.right,bounds.right)
+          return ${JSON.stringify(point)}==='body'?{x:right-4,y:box.top+4}:{x:(left+right)/2,y:box.y+box.height/2}
+        })()`)
+        const before = await evaluate<number>('window.__taps.length')
+        await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] })
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        await evaluate('new Promise(r=>setTimeout(r,500))')
+        const taps = await evaluate<(string | null)[]>('window.__taps')
+        hits.push(taps.length === before + 1 ? taps[before]! : `${taps.length - before} clicks`)
+      }
+      return hits
+    }
+
+    beforeEach(async () => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await session.navigate(server.resolvedUrls!.local[0]!)
+      await evaluate(
+        `(async()=>{for(let n=0;n<100 && document.querySelectorAll('article').length!==16;n++)await new Promise(r=>setTimeout(r,100))})()`
+      )
+    })
+
+    it('should open an Upcoming event with one tap on its cover, title or text', async () => {
+      expect(await evaluate<boolean>("matchMedia('(hover: none)').matches")).toBe(true)
+      const href = await evaluate<string>(
+        `document.querySelector(${JSON.stringify(UPCOMING)}).querySelector('h3 a').getAttribute('href')`
+      )
+      expect(await tapTargets(UPCOMING, ['cover', 'title', 'body', 'cover'])).toEqual([
+        href,
+        href,
+        href,
+        href
+      ])
+    })
+
+    it('should open a Live Now event with one tap on its cover or title', async () => {
+      const href = await evaluate<string>(
+        `document.querySelector(${JSON.stringify(LIVE_NOW_CARD)}).querySelector('a[href^="/events"]').getAttribute('href')`
+      )
+      expect(await tapTargets(LIVE_NOW_CARD, ['cover', 'title', 'cover'])).toEqual([
+        href,
+        href,
+        href
+      ])
+    })
   })
 })
 
