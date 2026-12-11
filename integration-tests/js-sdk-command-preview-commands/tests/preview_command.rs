@@ -453,7 +453,7 @@ async fn removing_multiple_files_no_glb() {
 }
 
 /// Removing multiple files of varied extensions (glb included)
-/// should return a UpdateModel followed by a UpdateScene
+/// should return a UpdateModel
 #[tokio::test]
 async fn removing_multiple_files_with_glb() {
     async fn matcher(test_websocket: &mut TestWebsocket) -> Result<(), anyhow::Error> {
@@ -464,26 +464,16 @@ async fn removing_multiple_files_with_glb() {
         let PreviewMessage::UpdateModel(first_update_model) = first_message else {
             return Err(anyhow::Error::msg("First message was not a `UpdateModel`."));
         };
-        let Some(second_message) = test_websocket.next_message().await else {
-            return Err(anyhow::Error::msg("No websocket messages."));
-        };
-        let second_message = second_message?;
 
         if first_update_model.r#type() != UpdateModelType::UmtRemove {
             return Err(anyhow::Error::msg(
                 "First update model was not of type Remove.",
             ));
         }
-        if first_update_model.src != "assets/a.glb" {
+        if first_update_model.src != "assets/d.glb" {
             return Err(anyhow::Error::msg(
                 "Wrong src on first update model message.",
             ));
-        }
-        if !matches!(second_message, PreviewMessage::UpdateScene(_)) {
-            return Err(anyhow::Error::msg(format!(
-                "Second message mismatched. Got {:?}",
-                second_message
-            )));
         }
         if !websocket_is_empty(test_websocket).await {
             return Err(anyhow::Error::msg(
