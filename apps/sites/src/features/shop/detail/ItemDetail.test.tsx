@@ -943,6 +943,39 @@ describe("the token route (one existing copy)", () => {
     expect(within(manage).getByTestId("owner-resell").textContent).toBe("Resell item");
     expect(within(manage).queryByTestId("owner-remove")).toBeNull();
   });
+
+  describe("a web2 owner (an email account), holding no MANA", () => {
+    const owned = (onSale: boolean, chain: { chainId: number; network: string } = { chainId: 137, network: "MATIC" }) => {
+      const nfts = catalogFixtures.defaultAnswers()["/v1/nfts"]!;
+      const row = catalogFixtures.tokenNft(RESELLER, onSale);
+      return { "/v1/nfts": (url: URL) => (url.searchParams.get("tokenId") ? { data: [{ ...row, nft: { ...row.nft, ...chain } }], total: 1 } : nfts(url)) };
+    };
+
+    it("transfers a Polygon copy through the relay, but neither resells it nor manages its bids: selling stays web3", async () => {
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(within(manage).getByTestId("owner-transfer")).toHaveAttribute("href", `/shop/token/${COLLECTION}/${TOKEN_ID}/transfer`);
+      expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+      expect(within(manage).queryByText("Bids")).toBeNull();
+      expect(screen.queryByTestId("payment-panel")).toBeNull();
+    });
+
+    it("sees a listed copy's price, without editing it or taking it off sale", async () => {
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(true) });
+      const manage = await screen.findByTestId("manage-actions");
+      expect(within(manage).getByTestId("owner-price").textContent).toMatch(/\d/);
+      expect(within(manage).queryByTestId("owner-edit-price")).toBeNull();
+      expect(within(manage).queryByTestId("owner-remove")).toBeNull();
+    });
+
+    it("an Ethereum copy needs a web3 wallet to move, so the page only says it is theirs", async () => {
+      tokenPage({ session: "web2", host: fixtureHost("web2", RESELLER), overrides: owned(false, { chainId: 1, network: "ETHEREUM" }) });
+      const manage = await screen.findByTestId("manage-actions");
+      await waitFor(() => expect(within(manage).queryByTestId("owner-transfer")).toBeNull());
+      expect(within(manage).queryByTestId("owner-resell")).toBeNull();
+      expect(manage.textContent).toContain("You own this");
+    });
+  });
 });
 
 describe("a LAND token", () => {
@@ -1202,6 +1235,13 @@ describe("latest sales and owners", () => {
     expect(within(rows[1]!).getAllByRole("link")[1]!.getAttribute("href")).toBe(`/shop/accounts/${BUYER}`);
     expect(seen.sales[0]!.searchParams.get("itemId")).toBe(ITEM_ID);
     expect(seen.sales[0]!.searchParams.get("tokenId")).toBeNull();
+  });
+
+  it("a web2 account holding no MANA still sees the owners and the sales: they are public, not the Marketplace's purchases", async () => {
+    const seen = { sales: [] as URL[], owners: [] as URL[] };
+    itemPage({ session: "web2", overrides: answers(seen) });
+    expect(within(await screen.findByTestId("item-owners")).getAllByTestId("owner-row")).toHaveLength(2);
+    expect(within(await screen.findByTestId("latest-sales")).getAllByTestId("sale-row")).toHaveLength(2);
   });
 
   it("the token route lists that token's sales only, and no owners table", async () => {

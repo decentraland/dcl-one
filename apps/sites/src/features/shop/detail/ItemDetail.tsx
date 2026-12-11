@@ -325,8 +325,13 @@ export default function ItemDetail() {
   const buysInPlace = useBuysInPlace();
   // Resales, bids, owner actions, LAND, owners and sales are the Marketplace: on only for a web3 wallet session
   // while the rollout is on (market/access.tsx). Off, the page is the old shop's: the item and its primary sale.
+  // The Marketplace by audience (access-rule.ts): spending Polygon MANA (resales, offers) is "mana", what anyone may
+  // see (owners, sales, LAND) is "everyone", and selling or anything on Ethereum is "web3".
   const marketplaceAccess = useMarketplaceAccess();
   const marketplace = marketplaceAccess === "on";
+  const publicAccess = useMarketplaceAccess("everyone");
+  const marketplacePublic = publicAccess === "on";
+  const marketplaceWeb3 = useMarketplaceAccess("web3") === "on";
 
   const contractAddress = (routeSegment(params.contractAddress) ?? "").toLowerCase();
   const routeItemId = routeSegment(params.itemId) ?? null;
@@ -766,6 +771,10 @@ export default function ItemDetail() {
   const owns = isTokenRoute && !!ownedQ.data;
   // The owner's own listing price (Figma owner-remove), read from the listing whatever the owner may pay with.
   const ownListingMana = owns && ownedQ.data?.isOnSale ? parseManaWei(current.manaWei ?? null) : null;
+  // An owner transfers on Polygon through the relay whatever the account, on Ethereum only from a web3 wallet; selling,
+  // editing and taking a listing down stay web3 until a web2 seller is told the sale pays MANA, not Credits.
+  const canTransfer = marketplaceWeb3 || (marketplacePublic && isPolygon(current.chainId));
+  const ownerActions = ownedQ.data?.isOnSale ? marketplacePublic : canTransfer || marketplaceWeb3;
   const ownedCount = ownedCountQ.data ?? 0;
   const description = shownMeta?.description ?? "";
   const utility = shownMeta?.utility ?? null;
@@ -993,7 +1002,7 @@ export default function ItemDetail() {
                 // Figma pdp-buy-section, types owner-sale (not listed: transfer it or resell it) and owner-remove (listed:
                 // its price, edit it or take it off sale). Its bids and the token's own page stay as links under them.
                 <section className="shop-detail__manage" data-testid="manage-actions" aria-label={t("itemDetail.ownToken")}>
-                  {marketplace ? (
+                  {ownerActions ? (
                     ownedQ.data?.isOnSale ? (
                       <>
                         {ownListingMana ? (
@@ -1006,27 +1015,35 @@ export default function ItemDetail() {
                             </div>
                           </div>
                         ) : null}
-                        <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
-                          {pdpText("itemDetail.editPrice")}
-                        </LinkButton>
-                        <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
-                          {t("itemDetail.manageCancel")}
-                        </LinkButton>
+                        {marketplaceWeb3 ? (
+                          <>
+                            <LinkButton to={shopPath("tokenSell", params2)} variant="secondary" icon={<GeneralEdit size={24} />} testId="owner-edit-price">
+                              {pdpText("itemDetail.editPrice")}
+                            </LinkButton>
+                            <LinkButton to={shopPath("tokenCancel", params2)} variant="dark" testId="owner-remove">
+                              {t("itemDetail.manageCancel")}
+                            </LinkButton>
+                          </>
+                        ) : null}
                       </>
                     ) : (
                       <>
-                        <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
-                          {t("itemDetail.manageTransfer")}
-                        </LinkButton>
-                        <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
-                          {pdpText("itemDetail.resell")}
-                        </LinkButton>
+                        {canTransfer ? (
+                          <LinkButton to={shopPath("tokenTransfer", params2)} variant="dark" icon={<GeneralTransfer size={24} />} testId="owner-transfer">
+                            {t("itemDetail.manageTransfer")}
+                          </LinkButton>
+                        ) : null}
+                        {marketplaceWeb3 ? (
+                          <LinkButton to={shopPath("tokenSell", params2)} variant="text" testId="owner-resell">
+                            {pdpText("itemDetail.resell")}
+                          </LinkButton>
+                        ) : null}
                       </>
                     )
                   ) : (
                     <p>{t("itemDetail.ownToken")}</p>
                   )}
-                  {marketplace ? (
+                  {marketplaceWeb3 ? (
                     <div className="shop-detail__manage-more">
                       <Link to={shopPath("tokenBids", params2)}>{t("itemDetail.bids")}</Link>
                       <Link to={shopPath("tokenManage", params2)}>{t("itemDetail.manage")}</Link>
@@ -1142,7 +1159,7 @@ export default function ItemDetail() {
                 </section>
               )}
 
-              {!owns && isLand && marketplace ? (
+              {!owns && isLand && marketplaceWeb3 ? (
                 <p className="shop-detail__offer">
                   <Link className="shop-pdp__textlink" to={bidHref} data-testid="make-offer">
                     {t("itemDetail.placeBid")}
@@ -1162,8 +1179,8 @@ export default function ItemDetail() {
 
       {/* A LAND or Estate registry token is a LAND page from the start: its skeleton, in the LAND page's layout, stands
           in while the Marketplace switch is read and the page's code loads, never the item page's. */}
-      {isTokenRoute && (landToken || current.category === "parcel" || current.category === "estate") && marketplaceAccess !== "off" ? (
-        marketplace ? (
+      {isTokenRoute && (landToken || current.category === "parcel" || current.category === "estate") && publicAccess !== "off" ? (
+        marketplacePublic ? (
           <Suspense fallback={<LandTokenSkeleton />}>
             <LandBranch contractAddress={contractAddress} tokenId={routeTokenId!} viewer={account} />
           </Suspense>
@@ -1178,8 +1195,8 @@ export default function ItemDetail() {
 
       {/* A token route waits for its token: until then the category is the placeholder's, and LAND has its
           own sales table. */}
-      {marketplace && validContract && !isTokenRoute && !isLand && pageItemId ? <ItemOwners contractAddress={contractAddress} itemId={pageItemId} /> : null}
-      {marketplace && validContract && !isLand && (isTokenRoute ? routeTokenId && token : pageItemId) ? (
+      {marketplacePublic && validContract && !isTokenRoute && !isLand && pageItemId ? <ItemOwners contractAddress={contractAddress} itemId={pageItemId} /> : null}
+      {marketplacePublic && validContract && !isLand && (isTokenRoute ? routeTokenId && token : pageItemId) ? (
         <LatestSales contractAddress={contractAddress} tokenId={isTokenRoute ? routeTokenId! : undefined} itemId={isTokenRoute ? undefined : pageItemId!} />
       ) : null}
 
