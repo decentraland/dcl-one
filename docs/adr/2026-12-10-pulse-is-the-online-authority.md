@@ -43,8 +43,8 @@ Pulse is the only source of online, presence and player-count information.
 WebTransport) whose placement is admitted: a public realm, or a realm for which it
 holds a valid avatar admission lease. A session that a World refused, or that is
 still waiting for its first lease, is not a member, and a session that loses its
-lease or is denied leaves the member table. The identity is the lower-cased wallet, and a wallet is one member
-however many sessions it holds; Pulse already evicts the older session, also
+lease or is denied leaves the member table. The identity is the lower-cased wallet,
+and a wallet is one member however many sessions it holds; Pulse already evicts the older session, also
 between a scene listener and a player session of one wallet. Scene listeners and
 the authoritative host do hold native sessions and can state a realm; they are
 excluded by their markers (`PeerState.scene_listener` and the authoritative-server
@@ -56,23 +56,33 @@ position.
 **Which realm is which.** Admission decides, once, and Pulse stamps the result on
 the member record it publishes, so no `serve` resolves a World again and a
 catalogue outage on a reader cannot move World members out of World totals. The
-mapping is the existing one (`SceneIdentity::avatar_world`, shared by admission
-and counts): the realm string a session states is trimmed and lower-cased, and a
-World with an override is matched by that string; this ADR adds no new suffix
-stripping. An override that equals Genesis is read as Genesis. A legacy duplicate
-override goes to the oldest World and a canonical World name beats any override, as
-admission already decides; a member counts on the World admission gave it, and the
-collision is logged. Pulse refuses a session that states no realm, so there is no
-default to read. Genesis is this node's `REALM_NAME`, defaulting to `main` as the
-gatekeeper does. Admission also treats `main`, the configured `REALM_NAME` and every
-`lsd:*` realm as public: `main` and `REALM_NAME` are Genesis, and a member in any
-other public realm (`lsd:*`) counts in the node total, on no place and no World.
-Place counts
-key on the pair (realm, parcel), so a member in a World realm never counts on a
-Genesis place even when its parcel coordinates coincide, and a World place is the
-members of that World's realm (a World scene place, the members on its parcels in
-that realm). A session whose realm matches neither Genesis nor a known World, such as
-another catalyst's realm, is refused by admission and is not a member.
+mapping is the existing one (`SceneIdentity::avatar_world`, shared by admission and
+counts): the realm string a session states is trimmed and lower-cased, and a World
+with an override is matched by that string; this ADR adds no new suffix stripping.
+An override that equals Genesis is read as Genesis. A legacy duplicate override goes
+to the oldest World and a canonical World name beats any override, as admission
+already decides; a member counts on the World admission gave it, and the collision
+is logged. Pulse refuses a session that states no realm, so there is no default to
+read. Genesis is this node's `REALM_NAME`, defaulting to `main` as the gatekeeper
+does. Admission also treats `main`, the configured `REALM_NAME` and every `lsd:*`
+realm as public: `main` and `REALM_NAME` are Genesis, and a member in any other
+public realm (`lsd:*`) counts in the node total, on no place and no World. Place
+counts key on the pair (resolved realm, parcel), so a member in a World realm never
+counts on a Genesis place even when its parcel coordinates coincide, and a World
+place is the members of that World's realm (a World scene place, the members on its
+parcels in that realm). A session whose realm matches neither Genesis nor a known
+World, such as another catalyst's realm, is refused by admission and is not a
+member.
+
+Implementation notes for the pull requests:
+
+- The admission answer is only a lease today, and public realms never reach it, so
+  the lease answer gains the resolved realm (Genesis or a World id) and Pulse
+  classifies the public realms itself.
+- The resolved realm, not the stated string, is the key: with `REALM_NAME=foo`,
+  `main` and `foo` are both Genesis and must not split one place into two counts.
+- Admission is optional. Without `PULSE_AVATAR_ADMISSION_URL` every placement is
+  admitted, so every session counts, on the realm it stated.
 
 **The carrier.** The statistics stream of
 [Pulse owns Archipelago statistics](2026-11-10-pulse-archipelago-statistics.md)
@@ -103,9 +113,9 @@ population in the statistics snapshot and its changes, and the
 `archipelago.statistics.observations.v2` and `archipelago.statistics.producer.v2`
 feeds, are deleted. The LiveKit occupancy check that serves admission and the
 rehoming of orphaned rooms
-([Recover LiveKit rooms left behind by a killed LiveKit server](2026-12-09-rehome-orphaned-livekit-rooms.md), proposed) stays; it
-is not a count of who is online and is not retired with the World leg of social
-presence.
+([Recover LiveKit rooms left behind by a killed LiveKit server](2026-12-09-rehome-orphaned-livekit-rooms.md),
+proposed) stays; it is not a count of who is online and is not retired with the
+World leg of social presence.
 
 **One view, honest states.** Every `serve` process turns its statistics reader into
 one in-process view of the population, and every surface answers from that view and
@@ -130,9 +140,8 @@ An unknown count is never reported as a count where the shape can say unknown; o
 a pinned integer field it reads 0 and the row names the signal that marks it
 unknown. What an `Unavailable` view answers depends on who owns the shape:
 
-- Shapes this repository owns (`/v1` and everything under the OpenAPI contract in
-  `library/catalyst-api`) answer `user_count`, or their own count field, as `null`,
-  and their clients show no number.
+- `/v1` shapes answer `user_count`, or their own count field, as `null`, and their
+  clients show no number.
 - Shapes pinned for external clients keep their types and mark unknown with the
   signal they already carry. External clients parse the count fields below as
   integers, so a `null` would break their whole page.
@@ -140,14 +149,28 @@ unknown. What an `Unavailable` view answers depends on who owns the shape:
 | Surface | Answer |
 |---|---|
 | Places `/v1` (`connected_addresses`, `user_count`) | `connected_addresses: null`, `user_count: null` |
-| Events `/v1` | `connected_addresses: null`; the shape's own count field, if it has one, is `null` |
-| Explore parity `/api/*` routes (places, events) | the integer `user_count` stays and reads 0, together with `connected_addresses: null`, which is what marks it unknown (events `connected_addresses` is `null` here too, not `[]`). The events `connected_addresses` field is declared as an array in the OpenAPI contract and in the generated Sites schema, which drops a row that fails it, so the implementing change makes the field nullable in the contract, the regenerated schema and the HUD type together, before any surface answers `null` there. Unity's place card reads `connected_addresses?.Length ?? user_count`, so on that route unknown still renders as 0 online |
-| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (legacy comms statistics, pinned) | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires; they carry no field that can say unknown. `/core-status` is the realm provider's health probe, so a main realm reads unhealthy at 30 s rather than 90 s. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
-| `/about`, `/realms`, `/main/about`, `bff.userCount` (pinned) | `usersCount` stays an integer and reads 0; `comms.healthy` turns false after 90 s, measured on the view's last update instead of the discovery beacon, and `/core-status` `healthy` follows the same rule. `acceptingUsers` is false while the view is `Unavailable`, so a realm never advertises capacity it cannot count |
+| Explore parity `/api/places`, `/api/events`, destinations | the integer `user_count` stays and reads 0, together with `connected_addresses: null`, which is what marks it unknown. `most_active` orders on the same numbers, so an unknown count counts as 0 and the order still works |
+| Explore parity `/api/map` | `MapEntry.user_count` is an integer with no `connected_addresses`, so it reads 0 with no signal that marks it unknown. This is the one known gap, because the shape has no field for it |
+| Events `connected_addresses` (parity) | `null`. The field is an array in the OpenAPI contract and in the generated Sites schema, which drops a row that fails it, so the contract, the regenerated schema and the HUD type become nullable together, before any surface answers `null` there. Unity's place card reads `connected_addresses?.Length ?? user_count`, so on that route unknown still renders as 0 online |
+| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (legacy comms statistics, pinned) | HTTP 503 once the view is `Unavailable` (30 s), a client-facing status change that the rule requires: these shapes carry no field that can say unknown. The external realm provider probes `/core-status` over HTTP, so a main realm it watches reads unhealthy at 30 s. The discovery service keeps its last hot-scenes snapshot on a non-OK answer and so serves its last counts rather than none; that is its behaviour, not this ADR's |
+| `/about`, `/realms`, `/main/about`, `bff.userCount` (pinned) | `usersCount` stays an integer (0 while unknown). `comms.healthy` stays true until the view's last update is older than 90 s and is false after that. `acceptingUsers` follows `healthy`, and the capacity gate does not refuse while the count is unknown |
 | `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (pinned shape, no health field) |
+| `/live-data`, `/wallet/{w}/connected-world` | HTTP 503 with `Retry-After`; their upstream shapes carry no unknown |
+| Worlds `/status` comms block | `rooms` and `users` are `null` |
+| Connector `/status` `userCount` | unchanged: it counts authenticated `/ws` connections, a transport metric and not an online count |
 | Social online status | the last known state stands through `Stale` and `Unavailable`: nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. The hold ends after 5 minutes of `Unavailable`, when the state is too old to call anyone online and social marks everyone offline. When the view recovers, ordinary transitions follow. After a producer replacement (a Pulse restart) the new snapshot is near-empty but `Fresh`, so social holds its transitions for a 30 s grace window, which lets reconnecting clients appear before anyone is flipped to offline |
 | Presence archive sampler | skips the sample, so history has a gap, never a zero row |
 | HUD, lobby, Sites and ui3 | show no number for `null`; they do not take `max` of two sources. The bridge that maps `null` to `[]` for the HUD, and the unguarded `.length` calls behind it, change so that unknown is not read as 0 |
+
+`/about` and `/core-status` differ on purpose. The pinned statistics shapes cannot
+say unknown, so their only honest signal is a failure status, from 30 s. `/about`
+carries a health flag, so it keeps its integer and turns the flag false at 90 s.
+
+Implementation note for social: today it expires island wallets after a 5 s receipt
+TTL and sees only a wallet set, with no view state or producer identity. The hold,
+the 5-minute cut-off and the 30 s grace therefore mean replacing that expiry and
+exposing the view state and the producer change to social. That is real work, not a
+reader swap.
 
 **Public shapes stay.** HTTP shapes, the `/ws` protocol and the Pulse client
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
@@ -181,8 +204,9 @@ exceptions to the rule, because none of them answers who is online:
   total, like `/about`.
 - Worlds `/status` and Places `user_visits` read World members and parcel occupancy
   from the view (through the archive sampler for visits), not LiveKit `world_counts`
-  and `scene_occupancy`; Events `connected_addresses` (`fill_connected`) reads the
-  view too; `/core-status` `userCount` reads the view's total.
+  and `scene_occupancy`; parity Events `connected_addresses` (`fill_connected`) reads
+  the view too, while `/v1` events carry no `connected_addresses` and do not start
+  filling it; `/core-status` `userCount` reads the view's total.
 - The `dcl_connector_peers` gauge reads the view's total (or is retired) in the pull
   request that deletes `Snapshot.peers`, which it reads today.
 - `userParcels` in `/lambdas/explore/realms` reads the parcel counts of the view
@@ -197,7 +221,8 @@ plus the unexpired grants in PostgreSQL, as in
 [Reserve World capacity when issuing player tokens](2026-12-03-world-player-capacity.md).
 Pulse cannot see Cast participants or grants that have not been redeemed, and the
 realm and position it holds are claimed by the client, so a limit keyed on them
-could be forged. That ADR is unchanged: capacity is resource accounting, not online status.
+could be forged. That ADR is unchanged: capacity is resource accounting, not online
+status.
 
 **Documented limits.**
 
@@ -218,26 +243,11 @@ throughout, except the `Unavailable` answers listed above.
 
 - **Exit condition.** The exception ends with the pull request that deletes
   `Snapshot.peers`, `Change::Peer` and `Change::Remove` and the observation and
-  producer feeds, and that removes `PULSE_PUBLISH_MEMBERS` or defaults it to on. From then on the atomic rule applies again, and no pair of old and
-  new forms remains.
-- **Deploy order and gate.** The snapshot reader has no version check: it checks the
-  frame magic and decodes. An old reader that meets an unknown change type drops the
-  frame, sees a revision gap and waits for the next checkpoint, and it ignores an
-  unknown snapshot field. The new fields therefore carry `serde(default)`, so new
-  readers still accept an old Pulse's snapshots. A missing member table must not
-  read as an empty one: `Snapshot.members` is optional (`Option<Vec<Member>>`), and
-  a snapshot that carries none, whether from an old Pulse or from one with the
-  setting below off, leaves the view `Unavailable` for member reads, never a `Fresh`
-  zero. Pulse and `serve` ship as one binary and image, so the setting
-  `PULSE_PUBLISH_MEMBERS`, off by default, holds Pulse back from publishing members
-  until every `serve` replica runs a reader that decodes them. The gate is turned on
-  in every environment before the first reader moves, and from then on it only goes
-  one way: a rollback is a rollback of the image, which takes the readers back with
-  it. Turning the setting off after readers have moved would make the table
-  absent and leave every moved surface in its `Unavailable` form, `acceptingUsers`
-  included, so it is not a rollback path. The gate is deleted, or its default
-  becomes on, in the exit pull request above, so a node that never sets it does not
-  advertise itself as closed.
+  producer feeds. From then on the atomic rule applies again, and no pair of old
+  and new forms remains.
+- **Rollout.** The series ships as a whole; a mixed deployment may show stale or
+  missing counts until every process runs it. An absent member table reads as no
+  members, because Pulse always publishes it once this lands.
 - **Restart and lease.** A restarted Pulse publishes under a new producer. Readers
   keep serving the old producer's last state as `Stale` until 15 s of silence and a
   complete snapshot from the new one, then switch to a view that is low until clients
@@ -256,7 +266,8 @@ throughout, except the `Unavailable` answers listed above.
 - [World presence counts as online](2026-11-21-world-presence-counts-as-online.md):
   routing social through the view replaces that ADR's whole topology union, its
   Genesis island leg as well as its World LiveKit leg, so a wallet is online because
-  it is in the view. Its rule that prefixed identities do not count no longer applies, since the leg it governed is gone; Pulse identities are wallets only.
+  it is in the view. Its rule that prefixed identities do not count no longer
+  applies, since the leg it governed is gone; Pulse identities are wallets only.
   `comms.room_events.v1` stays for its other consumers.
 - [Reserve World capacity when issuing player tokens](2026-12-03-world-player-capacity.md)
   is unchanged, as above.
@@ -265,7 +276,8 @@ throughout, except the `Unavailable` answers listed above.
 
 - One writer, one identity and one observation answer every online question, so
   two surfaces no longer disagree on the same clock once the exit pull request has
-  landed; until then the old sources still answer where their readers have not moved.
+  landed; until then the old sources still answer where their readers have not
+  moved.
 - Pulse is a single process per deployment. When it is down the counts age to
   `Stale` and then `null` instead of silently reading 0; a restart repopulates the
   view as clients reconnect, and the count is low, not frozen, until then.
@@ -278,9 +290,9 @@ throughout, except the `Unavailable` answers listed above.
   (`pulse/transport/host.rs`) and the QUIC idle timeout is 30 s with keepalive
   (`pulse/transport/webtransport/quic.rs`); each raises a disconnect that removes
   the member. No separate idle expiry exists.
-- Documents that describe the old sources change with the code: `pulse-rust-migration.md`,
-  `comms-crate.md`, `worlds-compatibility.md` and `docs/places.md`. The capacity ADR
-  is itself still proposed and is not changed here.
+- Documents that describe the old sources change with the code:
+  `pulse-rust-migration.md`, `comms-crate.md`, `worlds-compatibility.md` and
+  `docs/places.md`. The capacity ADR is itself still proposed and is not changed here.
 - LiveKit rosters (`/scene-participants`, scene-room routes) remain facts about
   media rooms, not online status.
 - Code and agent documentation change with the code, not with this ADR: the module
