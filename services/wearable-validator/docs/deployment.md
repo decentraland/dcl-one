@@ -47,14 +47,14 @@ any other user, the job starts the renderer as itself, without that isolation, a
 
 ```sh
 /bin/wearable-validator-self-test            # render and model
-/bin/wearable-validator-self-test claim      # only when named: it may claim a real request
+/bin/wearable-validator-self-test claim      # only when named: it may take a real request's claim
 ```
 
 One JSON line per part, each falsifiable:
 
 - `claim`: a signed claim answered 200 or 204, which proves the secret, the route, the flag and the clocks agree. It
-  runs only when named: a request it claims is not worked on, and the builder offers it again only once its lease
-  lapses.
+  runs only when named: a request it claims is not worked on, uses one of that request's three claims, and is offered
+  again only once its lease lapses. Run it on a node with no pending request, or a test node.
 - `render`: the image's fixture hat drawn for both body shapes, with `render-valid` passing.
 - `model`: one `thumbnail-honesty` call on the fixture's pictures, answered.
 
