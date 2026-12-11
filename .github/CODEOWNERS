@@ -130,9 +130,9 @@
 /tooling/tests/test_creator_hub_ci.py @decentraland/web-applications
 
 # wearable-validator
-# UNASSIGNED /library/wearable-validator/
-# UNASSIGNED /services/wearable-validator/
-# UNASSIGNED /.github/workflows/wearable-validator.yml
+/library/wearable-validator/ @RocioCM
+/services/wearable-validator/ @RocioCM
+/.github/workflows/wearable-validator.yml @RocioCM
 
 # explorer-client
 /rendering/bevy-explorer/ @decentraland/client
