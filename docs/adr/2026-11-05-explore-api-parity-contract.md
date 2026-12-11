@@ -44,8 +44,8 @@ gaps; a failure there is a regression. The fixtures README documents the grammar
   value is `like_score`. `most_active` reads 100 places, those with players first and the
   rest best liked first, sorts them by headcount and pages that set; `total` is its size, at
   most 100. `order=asc` lists the least liked and the emptiest first. An `offset` past the
-  places with players answers an empty list, `total` 0. Without a presence snapshot the
-  mirrored headcount stands in for the live one.
+  places with players answers an empty list, `total` 0. The headcount is the one this
+  deployment's population gives; the mirrored headcount is never shown or ordered on.
 - `owner` matches the row's own owner, lowercased, the creator address where the row has
   no owner, or a parcel the owner holds or operates. The creator fallback is dcl-one's
   (recorded below). `sdk` matches the major or a `major.` prefix as given.
@@ -122,6 +122,13 @@ pinned callers build. Each is a known difference, not an approval.
 - dcl-one's own extras live under `/v1`: `POST /v1/destinations` takes an object body and
   answers `kind`, `live_event` and `next_event`. `/api/destinations` keeps the old places
   service's contract.
+- dcl-one's one addition on the pinned `/api` answers is a response header,
+  `X-Population-State: fresh|stale|unavailable`, on every answer that carries a live count
+  and listed in `Access-Control-Expose-Headers`; no body changes with it.
+- While the population is unknown, `connected_addresses` is `null` on `/api/events`,
+  `/api/destinations` and `/api/places` with `with_connected_users`, where the old events
+  service always sent an array (`[]` for an unknown room). unity-explorer's `EventDTO` reads the field as nullable; a known empty
+  place still sends `[]`, and `user_count` stays the integer `0` on every `/api` route.
 - `GET /api/map` and `GET /api/map/places` with `order_by=most_active` answer the full
   headcount-ordered set with its real `total`, where the old places service pages twice
   and reports the page length as `total` (`getMapPlacesMostActive.ts:60-98`,

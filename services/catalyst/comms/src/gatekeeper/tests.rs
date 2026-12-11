@@ -4623,21 +4623,11 @@ async fn participant_consumers_share_room_spelling_addresses_and_livekit_failure
         scene: Ok(None),
     });
     assert_eq!(
-        state.live_participants(false, "0,0").await,
-        Some(expected.clone())
-    );
-    assert_eq!(
-        state.live_participants(true, "Foo.eth").await,
-        Some(expected)
-    );
-    assert_eq!(
         *observed.lock(),
         vec![
             "w1:7:foo.ethSignedScene",
             "scene:LocalPreview:SignedScene",
             "world-foo.eth",
-            "scene:main:SignedScene",
-            "world-foo.eth"
         ]
     );
     server.abort();

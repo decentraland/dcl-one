@@ -228,6 +228,19 @@
                   "$ref": "#/components/schemas/ApiOk_EventListData"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -2685,6 +2698,19 @@
                   "$ref": "#/components/schemas/ApiOk_EventListData"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -2743,6 +2769,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiOk_V1EventRecord"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -4350,11 +4389,14 @@
             ]
           },
           "connected_addresses": {
-            "type": "array",
+            "type": [
+              "array",
+              "null"
+            ],
             "items": {
               "type": "string"
             },
-            "description": "Present on every item when `with_connected_users` is set; an empty array when the room is unknown."
+            "description": "Present on every item when `with_connected_users` is set: the wallets at the event, an empty array for a place known to be empty, null while the population is unavailable."
           },
           "coordinates": {
             "type": "array",

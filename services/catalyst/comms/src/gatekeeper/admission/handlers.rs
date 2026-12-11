@@ -411,30 +411,6 @@ pub async fn participants(
     Ok(addresses)
 }
 
-impl CommsState {
-    /// The destinations feed's connected wallets (`serve` hands them to
-    /// Explore's live counts): the same room resolution as
-    /// `/scene-participants` (a Genesis scene by its pointer in realm `main`,
-    /// a world by its room), `None` without LiveKit or when no scene stands at
-    /// the pointer (the old route's 400/404, which the places client read as
-    /// unknown).
-    pub async fn live_participants(&self, world: bool, key: &str) -> Option<Vec<String>> {
-        if !self.livekit.configured {
-            return None;
-        }
-        participants(
-            self,
-            ParticipantsQuery {
-                pointer: (!world).then(|| key.to_string()),
-                realm_name: Some(if world { key } else { "main" }.to_string()),
-                room: None,
-            },
-        )
-        .await
-        .ok()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
