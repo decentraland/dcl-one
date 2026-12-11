@@ -54,6 +54,7 @@ impl TestWebsocket {
                     let Some(message) = ws_message.message else {
                         break Some(Err(anyhow::Error::msg("Failed to decode preview message")));
                     };
+                    log::debug!("Protobuf message {:?}", message);
                     break Some(Ok(message));
                 }
                 Err(err) => break Some(Err(err)),
