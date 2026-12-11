@@ -110,14 +110,13 @@ struct Args {
     )]
     scene_threads: Option<usize>,
 
-    /// Scene tick rate
+    /// Scene tick rate; absent = 60 for a server, 30 otherwise
     #[arg(
         long,
         value_name = "hz",
-        default_value_t = 30,
         value_parser = clap::value_parser!(u32).range(1..), help_heading = HEADLESS
     )]
-    tick_hz: u32,
+    tick_hz: Option<u32>,
 
     /// base64 world-storage delegation (hammurabi envelope), or the PROCESS_STORAGE_DELEGATION
     /// env var; single-scene runs only — orchestrated scenes receive theirs via the control
@@ -452,6 +451,12 @@ fn scene_threads(args: &Args) -> usize {
         .unwrap_or(if args.orchestrated { 16 } else { 4 })
 }
 
+/// Ticks per second: `--tick-hz`, else 60 for a server and 30 otherwise.
+fn tick_hz(args: &Args) -> u32 {
+    args.tick_hz
+        .unwrap_or(if args.server_mode { 60 } else { 30 })
+}
+
 fn main() -> AppExit {
     #[cfg(target_os = "linux")]
     disable_transparent_huge_pages();
@@ -498,13 +503,17 @@ fn main() -> AppExit {
 
     println!(
         "[headless] realm={} location={} preview={} server_mode={} tick_hz={}",
-        args.realm, args.location, args.launch.preview, args.server_mode, args.tick_hz
+        args.realm,
+        args.location,
+        args.launch.preview,
+        args.server_mode,
+        tick_hz(&args)
     );
 
     let config = webgpu_build::headless::config(
         &args.realm,
         args.location,
-        args.tick_hz,
+        tick_hz(&args),
         scene_threads(&args),
         // orchestrated: scene console output is creator-only, served via @scene-log frames
         !args.orchestrated,
