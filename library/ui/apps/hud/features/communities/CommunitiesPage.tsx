@@ -121,12 +121,15 @@ function BrowseCommunityCard({ c, live, onOpen, ...actions }: CardActions & { c:
   )
 }
 
-/** The ⋮ menu on a request's row: the member menu without owner actions (View Profile, Chat,
- *  Call, Block, Report, Invite to Community). */
+/** The ⋮ menu on a request's card: the member menu without owner actions, its header offering every
+ *  friendship step (the card has no friendship button) and Invite to Community right after Call (View
+ *  Profile, Chat, Call, Invite to Community, Gift, Block, Report). */
 function openRequestMenu(member: CommunityRequestMember, anchor: HTMLElement, session: EngineSession | null, onClose: () => void): void {
   openMemberMenu(member, anchor, getHudScale() || 1, {
     communityActions: [],
     inWorld: session?.phase === 'world',
+    friendshipSteps: true,
+    inviteAfterCall: true,
     onMessage: (address) => session?.chat.openConversation(address),
     onCall: (address) => {
       if (session != null) startCallWith(session, address)
