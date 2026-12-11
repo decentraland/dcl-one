@@ -184,13 +184,29 @@ const COMMUNITY_ERROR: Record<CommunityAction, string> = {
   fetchPosts: 'There was an error fetching the community announcements. Please try again.',
   createPost: 'There was an error creating the community announcement. Please try again.',
   deletePost: 'There was an error deleting the community announcement. Please try again.',
-  likePost: 'There was an error sending the like status to the community announcement. Please try again.'
+  likePost: 'There was an error sending the like status to the community announcement. Please try again.',
+  // the card's Notifications toggle
+  checkNotifications: 'There was an error checking the notifications opt-out status. Please try again.',
+  subscribeNotifications: 'There was an error subscribing notifications for this community. Please try again.',
+  unsubscribeNotifications: 'There was an error unsubscribing notifications for this community. Please try again.'
 }
 
-// Answers to invites and requests, and an unban, are toasted rather than shown on a card: the
-// Invites & Requests section has none.
-// The Announcements tab's failures are toasts too.
-const TOASTED_COMMUNITY_ACTIONS: ReadonlySet<CommunityAction> = new Set(['acceptInvite', 'rejectInvite', 'manageRequest', 'unban', 'fetchPosts', 'createPost', 'deletePost', 'likePost'])
+// Every failure is toasted. The read of one community is the exception:
+// its card says so in place, where the community would have been. These leave `error` alone too:
+// no card waits on them.
+const UNRECORDED_COMMUNITY_ACTIONS: ReadonlySet<CommunityAction> = new Set([
+  'acceptInvite',
+  'rejectInvite',
+  'manageRequest',
+  'unban',
+  'fetchPosts',
+  'createPost',
+  'deletePost',
+  'likePost',
+  'checkNotifications',
+  'subscribeNotifications',
+  'unsubscribeNotifications'
+])
 
 // The texts for the Invites & Requests section's reads and the Invite to Community submenu.
 export const INVITES_LOAD_ERROR: Record<CommunityInvitesMessage['failed'][number], string> = {
@@ -448,8 +464,17 @@ export interface CommunitiesState {
   requestToJoin: (id: string) => void
   cancelRequest: (id: string, requestId: string) => void
   leave: (id: string) => void
-  /** The last community action the social-api rejected, for that community's modal. */
-  error: { id: string; message: string } | null
+  /** The last community action the social-api rejected, for that community's modal: a failed
+   *  read of the community is shown there, any other was toasted and only releases its buttons. */
+  error: { id: string; message: string; action: CommunityAction } | null
+  /** Whether the user receives the open card's community's notifications: null until asked for,
+   *  `subscribed` null until answered, `busy` while a switch runs. */
+  notifications: { id: string; subscribed: boolean | null; busy: boolean } | null
+  /** Read it (a member's card opening). */
+  loadNotifications: (id: string) => void
+  /** Receive a community's notifications or stop. The value shows at once; a failure is toasted
+   *  and puts the old one back. */
+  setNotifications: (id: string, subscribed: boolean) => void
   /** Per-community detail (members/posts/places/events) for the open modal. */
   detail: CommunityDetailMessage | null
   /** Request a community's detail (call when its modal opens). */
@@ -1851,7 +1876,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const communitiesOpenRef = useRef(false)
   communitiesOpenRef.current = communitiesOpen
   const [communityDetail, setCommunityDetail] = useState<CommunityDetailMessage | null>(null)
-  const [communityError, setCommunityError] = useState<{ id: string; message: string } | null>(null)
+  const [communityError, setCommunityError] = useState<CommunitiesState['error']>(null)
+  const [communityNotifications, setCommunityNotifications] = useState<CommunitiesState['notifications']>(null)
   const [communitySave, setCommunitySave] = useState<CommunitySave | null>(null)
   const [deletedCommunity, setDeletedCommunity] = useState<string | null>(null)
   const [communityPlaceOptions, setCommunityPlaceOptions] = useState<CommunityPlaceOptionsMessage | null>(null)
@@ -2649,14 +2675,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           // a failed delete releases that announcement only; the others still being deleted stay so
           if (msg.action === 'deletePost')
             updateCommunityPosts((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, deleting: msg.postId == null ? [] : prev.deleting.filter((p) => p !== msg.postId) }))
-          if (TOASTED_COMMUNITY_ACTIONS.has(msg.action)) showToast(COMMUNITY_ERROR[msg.action], { tone: 'error' })
-          else {
-            setCommunityError({ id: msg.id, message: COMMUNITY_ERROR[msg.action] })
-            // a join or request from a grid card: no card is open to show it, so it is toasted
-            if (msg.id !== openCard.current && (msg.action === 'join' || msg.action === 'requestToJoin' || msg.action === 'cancelJoinRequest')) {
-              showToast(COMMUNITY_ERROR[msg.action], { tone: 'error' })
-            }
-          }
+          if (msg.action !== 'fetch') showToast(COMMUNITY_ERROR[msg.action], { tone: 'error' })
+          // the card releases the buttons that waited on the action, and shows a failed read
+          if (!UNRECORDED_COMMUNITY_ACTIONS.has(msg.action)) setCommunityError({ id: msg.id, message: COMMUNITY_ERROR[msg.action], action: msg.action })
+          break
+        case 'communityNotifications':
+          setCommunityNotifications((prev) => (prev?.id === msg.id ? { id: msg.id, subscribed: msg.subscribed, busy: false } : prev))
           break
         case 'communityRequestSettled':
           answering.current.delete(msg.requestId)
@@ -4788,6 +4812,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCommunityError(null)
     driverRef.current?.send({ kind: 'leaveCommunity', id })
   }, [])
+  const loadCommunityNotifications = useCallback((id: string) => {
+    setCommunityNotifications({ id, subscribed: null, busy: false })
+    driverRef.current?.send({ kind: 'getCommunityNotifications', id })
+  }, [])
+  const setCommunityNotificationsFor = useCallback((id: string, subscribed: boolean) => {
+    // shown at once: the answer carries the value that holds, the old one when the switch failed
+    setCommunityNotifications({ id, subscribed, busy: true })
+    driverRef.current?.send({ kind: 'setCommunityNotifications', id, subscribed })
+  }, [])
   const loadCommunityInvites = useCallback(() => {
     driverRef.current?.send({ kind: 'getCommunityInvites' })
   }, [])
@@ -5113,6 +5146,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearCommunitySave()
     clearCommunityPlaceOptions()
     setDeletedCommunity(null)
+    setCommunityNotifications(null)
     savedCommunityPictures.current = {}
     setFriendPending(new Set())
     trackedFriendActions.current.clear()
@@ -6178,7 +6212,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },
