@@ -66,6 +66,30 @@ describe('bridge profile reads', () => {
     ])
   })
 
+  it("lists the badges with their category in the service's order, the earned ones before the locked", async () => {
+    api.getJson.mockResolvedValueOnce({
+      data: {
+        achieved: [
+          { id: 'old', name: 'Old', category: 'Collector', completedAt: '1000' },
+          { id: 'new', name: 'New', category: 'Explorer', completedAt: '9000' }
+        ],
+        notAchieved: [{ id: 'locked', name: 'Locked', category: 'Builder' }, { id: 'bare', name: 'Bare' }]
+      }
+    })
+    const [reply] = await read({ kind: 'getUserProfile', address: '0xabc', requestId: 23, extras: true })
+    expect(reply).toMatchObject({
+      profile: {
+        badges: [
+          { id: 'old', category: 'Collector', unlockedAt: 1000 },
+          { id: 'new', category: 'Explorer', unlockedAt: 9000 },
+          { id: 'locked', category: 'Builder', locked: true },
+          { id: 'bare', locked: true }
+        ]
+      }
+    })
+    expect((reply as { profile: { badges: Array<{ category?: string }> } }).profile.badges[3]!.category).toBeUndefined()
+  })
+
   it("marks an official wallet on the passport's profile, and none on an engine without the read", async () => {
     const passport = async (): Promise<unknown> =>
       (await read({ kind: 'getUserProfile', address: '0xABC', requestId: 5, extras: true }))[0]

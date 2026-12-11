@@ -373,24 +373,6 @@
   gap: 10px;
   margin: 0 0 40px;
 }
-.badgePill {
-  height: 40px;
-  padding: 0 14px;
-  border: none;
-  border-radius: 20px;
-  background: var(--passport-film);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--type-18);
-  font-weight: var(--fw-semibold);
-  cursor: pointer;
-}
-.badgePill:hover {
-  background: var(--passport-film-hover);
-}
-.badgePill[aria-pressed='true'] {
-  background: var(--accent);
-}
 .badgeGroup + .badgeGroup {
   margin-top: 36px;
 }

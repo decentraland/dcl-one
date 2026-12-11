@@ -168,6 +168,17 @@
     white-space: nowrap;
   }
 
+  /* A category named in its own case, on a pill with no icon: body/lg, and 14px a side selected or not. */
+  .plain .label {
+    font-size: var(--dcl-font-size-body-lg);
+    text-transform: none;
+  }
+
+  .dark.plain,
+  .dark.plain.selected {
+    padding: 0 14px;
+  }
+
   /* The keyboard's focus: a ring in the chip's own text colour, so it shows on the light, the dark and the
      selected chip. */
   .clearOnly {

@@ -221,6 +221,7 @@ type ApiBadge = {
   id: string
   name: string
   description?: string
+  category?: string
   isTier?: boolean
   assets?: BadgeAssets
   /** Unix millis as a string; null until complete (the top tier, for tiered badges). */
@@ -274,6 +275,7 @@ function toBadge(b: ApiBadge, locked: boolean): Badge {
     id: b.id,
     name: b.name,
     description: b.description,
+    category: b.category || undefined,
     tier: p?.lastCompletedTierName ?? undefined,
     image: httpOrUndef(p?.lastCompletedTierImage) ?? httpOrUndef(b.assets?.['2d']?.normal),
     // Unity shows the latest tier's date where there is one, else the badge's own.
@@ -315,10 +317,9 @@ async function fetchBadges(address: string, includeLocked: boolean): Promise<Bad
     .catch(() => undefined)
   const achieved = r?.data?.achieved
   if (achieved == null) return undefined
-  // Newest first: the service's order is its badge catalogue, which means nothing to a reader.
-  // Locked badges follow in catalogue order, as in unity-explorer.
+  // The service's order, its badge catalogue, is the order of a category's cards: the earned ones, then
+  // the locked. A reader that wants the latest ones sorts them itself.
   const unlocked = achieved.map((b): [Badge, ApiBadge] => [toBadge(b, false), b])
-  unlocked.sort(([a], [b]) => (b.unlockedAt ?? 0) - (a.unlockedAt ?? 0))
   const all = [...unlocked, ...(r?.data?.notAchieved ?? []).map((b): [Badge, ApiBadge] => [toBadge(b, true), b])]
   return {
     badges: all.map(([badge]) => badge),

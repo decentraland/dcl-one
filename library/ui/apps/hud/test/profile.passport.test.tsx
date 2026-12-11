@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProfilePassport, type PassportAvatarSlot } from '../features/profile/ProfilePassport'
-import type { Emote, GalleryPhoto, Profile, Wearable } from '@explorer-core/engine/protocol'
+import type { Badge, Emote, GalleryPhoto, Profile, Wearable } from '@explorer-core/engine/protocol'
 import { setPublicReelFetcher } from '../features/gallery/publicReels'
 import type { PassportPhotoActions } from '../features/gallery/PassportPhotos'
 import { PopupHost } from '../design'
@@ -318,6 +318,17 @@ describe('profile passport', () => {
     expect(screen.queryByAltText('Vertical Voyager')).not.toBeInTheDocument()
   })
 
+  it('the Overview row shows the latest badges first, whatever the order of the list', () => {
+    const listed = [
+      { id: 'old', name: 'Old', description: '', image: 'https://x/old.png', unlockedAt: Date.UTC(2023, 0, 1) },
+      { id: 'new', name: 'New', description: '', image: 'https://x/new.png', unlockedAt: Date.UTC(2026, 0, 1) },
+      { id: 'mid', name: 'Mid', description: '', image: 'https://x/mid.png', unlockedAt: Date.UTC(2025, 0, 1) }
+    ]
+    render(<ProfilePassport profile={{ ...profile, badges: listed }} onClose={vi.fn()} />)
+    const row = screen.getByAltText('Old').closest('[class*="badgeRow"]')!
+    expect(Array.from(row.querySelectorAll('img')).map((img) => img.alt)).toEqual(['New', 'Mid', 'Old'])
+  })
+
   it('the Overview row stops at nine badges', () => {
     const many = Array.from({ length: 11 }, (_, i) => ({ id: `b${i}`, name: `Badge ${i}`, description: '', image: `https://x/b${i}.png`, unlockedAt: 1 }))
     render(<ProfilePassport profile={{ ...profile, badges: many }} onClose={vi.fn()} />)
@@ -347,7 +358,8 @@ describe('profile passport', () => {
     it('lists every badge as a card with its unlock month, a dash while locked', async () => {
       await open()
       const cards = screen.getAllByRole('button').filter((b) => b.hasAttribute('aria-pressed'))
-      expect(cards.map((c) => c.textContent)).toEqual(['Festive TrailDec. 2024', 'TravelerNov. 2024', 'Vertical Voyager—'])
+      // a tiered badge is named with the tier reached
+      expect(cards.map((c) => c.textContent)).toEqual(['Festive TrailDec. 2024', 'Traveler StarterNov. 2024', 'Vertical Voyager—'])
       expect(screen.getByText('Dec. 2024')).toHaveAttribute('dateTime', '2024-12-04T14:16:34.000Z')
     })
 
@@ -385,6 +397,90 @@ describe('profile passport', () => {
       // The card carries the bar alone; the detail adds the count.
       expect(screen.getAllByText('5/50')).toHaveLength(1)
       expect(screen.getAllByRole('progressbar')).toHaveLength(2)
+    })
+  })
+
+  describe('Badges tab, by category', () => {
+    const badge = (id: string, name: string, category: string | undefined, more: Partial<Badge> = {}): Badge => ({ id, name, description: `${name} described`, image: `https://x/${id}.png`, category, ...more })
+    // The service's order: the earned ones, then the locked, categories interleaved.
+    const listed: Badge[] = [
+      badge('epic', 'Epic Ensemble', 'Collector', { unlockedAt: Date.UTC(2023, 3, 2) }),
+      badge('citizen', 'Decentraland Citizen', 'Explorer', { unlockedAt: Date.UTC(2024, 8, 4) }),
+      badge('regal', 'Regally Rare', 'Collector', { unlockedAt: Date.UTC(2022, 0, 9) }),
+      badge('voyager', 'Vertical Voyager', 'Explorer', { locked: true }),
+      badge('pro', 'Profile Pro', 'Socializer', { locked: true })
+    ]
+    const open = async (badges: Badge[] = listed) => {
+      render(<ProfilePassport profile={{ ...profile, badges }} isSelf onClose={vi.fn()} />)
+      await userEvent.click(screen.getByRole('tab', { name: 'BADGES' }))
+    }
+    const pills = (): HTMLElement[] => within(screen.getByRole('group', { name: 'Badge categories' })).getAllByRole('button')
+    const cardNames = (): string[] =>
+      screen
+        .getAllByRole('button')
+        .filter((b) => b.className.includes('badgeCard'))
+        .map((c) => c.querySelector('[class*="badgeName"]')!.textContent ?? '')
+
+    it('should head each category in use, in the known order, with its cards in the order listed', async () => {
+      await open()
+      expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Explorer', 'Collector', 'Socializer'])
+      expect(cardNames()).toEqual(['Decentraland Citizen', 'Vertical Voyager', 'Epic Ensemble', 'Regally Rare', 'Profile Pro'])
+    })
+
+    it('should offer All and a pill for each category in use, All pressed', async () => {
+      await open()
+      expect(pills().map((p) => p.textContent)).toEqual(['All', 'Explorer', 'Collector', 'Socializer'])
+      expect(pills().map((p) => p.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false'])
+    })
+
+    it('should open on the first card on screen, not the first of the list', async () => {
+      await open()
+      expect(screen.getByRole('heading', { name: 'Decentraland Citizen' })).toBeInTheDocument()
+    })
+
+    it('should show one category alone, without its heading, on its first card', async () => {
+      await open()
+      await userEvent.click(screen.getByRole('button', { name: /^Vertical Voyager/ }))
+      await userEvent.click(screen.getByRole('button', { name: 'Collector' }))
+      expect(screen.getByRole('button', { name: 'Collector' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument()
+      expect(cardNames()).toEqual(['Epic Ensemble', 'Regally Rare'])
+      expect(screen.getByRole('heading', { name: 'Epic Ensemble' })).toBeInTheDocument()
+    })
+
+    it('should go back to the first card of all when All is pressed again', async () => {
+      await open()
+      await userEvent.click(screen.getByRole('button', { name: 'Socializer' }))
+      expect(screen.getByRole('heading', { name: 'Profile Pro' })).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'All' }))
+      expect(screen.getByRole('heading', { name: 'Decentraland Citizen' })).toBeInTheDocument()
+      expect(screen.getAllByRole('heading', { level: 3 })).toHaveLength(3)
+    })
+
+    it('should keep the picked card when the pressed pill is pressed again', async () => {
+      await open()
+      await userEvent.click(screen.getByRole('button', { name: /^Regally Rare/ }))
+      await userEvent.click(screen.getByRole('button', { name: 'All' }))
+      expect(screen.getByRole('heading', { name: 'Regally Rare' })).toBeInTheDocument()
+    })
+
+    it('should draw no pills for a single category, and still head it', async () => {
+      await open(listed.filter((b) => b.category === 'Collector'))
+      expect(screen.queryByRole('group', { name: 'Badge categories' })).not.toBeInTheDocument()
+      expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Collector'])
+    })
+
+    it('should match a known category whatever its case, and list an unknown one after the known', async () => {
+      await open([badge('fest', 'Festival', 'Seasonal'), badge('land', 'LAND Architect', 'builder'), badge('citizen', 'Decentraland Citizen', 'EXPLORER')])
+      expect(pills().map((p) => p.textContent)).toEqual(['All', 'Explorer', 'Builder', 'Seasonal'])
+      expect(cardNames()).toEqual(['Decentraland Citizen', 'LAND Architect', 'Festival'])
+    })
+
+    it('should list every badge in one grid, without pills or headings, when none has a category', async () => {
+      await open(listed.map((b) => ({ ...b, category: undefined })))
+      expect(screen.queryByRole('group', { name: 'Badge categories' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { level: 3 })).not.toBeInTheDocument()
+      expect(cardNames()).toEqual(['Epic Ensemble', 'Decentraland Citizen', 'Regally Rare', 'Vertical Voyager', 'Profile Pro'])
     })
   })
 
