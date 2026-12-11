@@ -3965,6 +3965,14 @@
           "kind": "regular"
         },
         {
+          "name": "Slot.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Slot.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "Submenu.tsx",
           "kind": "regular"
         },
@@ -6166,6 +6174,10 @@
         },
         {
           "name": "sliderKeys.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "slot.test.tsx",
           "kind": "regular"
         },
         {
@@ -10313,10 +10325,6 @@
           "kind": "directory"
         },
         {
-          "name": "Slot",
-          "kind": "directory"
-        },
-        {
           "name": "SpecialNotification",
           "kind": "directory"
         },
@@ -12414,23 +12422,6 @@
         },
         {
           "name": "Slider.tsx",
-          "kind": "regular"
-        }
-      ]
-    },
-    {
-      "path": "library/ui/components/Slot",
-      "entries": [
-        {
-          "name": "Slot.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "Slot.test.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "Slot.tsx",
           "kind": "regular"
         }
       ]
@@ -16734,6 +16725,14 @@
       "sha256": "4876b384f4e75d80c2569c63c354e169646688397321f123b860cdf254ad1a66"
     },
     {
+      "path": "library/ui/apps/hud/design/Slot.module.css",
+      "sha256": "5cb6f57e3197f8147bdf5f41a0168179d7437aeb5b28e6878f20965846f8dc66"
+    },
+    {
+      "path": "library/ui/apps/hud/design/Slot.tsx",
+      "sha256": "9e321448b26efdf65aebdcd01dd4fd0f397d107cd38637d1c3d9c3d049d63517"
+    },
+    {
       "path": "library/ui/apps/hud/design/Submenu.tsx",
       "sha256": "40f1560e0e74e09bf1b223b642979524ca8149dd8a44e2eccb78f2ba0326909b"
     },
@@ -16771,7 +16770,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/index.ts",
-      "sha256": "035df0ba46b3b8e1aacfb2e35b92f07717a4fcd71e0a9bc4d68ace88de64adfc"
+      "sha256": "bda7773b047ff690e2f286e1842909d4f6474318792b9dd183dbaa14b9590e02"
     },
     {
       "path": "library/ui/apps/hud/design/popups.tsx",
@@ -16795,7 +16794,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "51ef03661397fafb65438a7a47583eca87255bcfbc11ee0cf0e190ebc1b28f9c"
+      "sha256": "7a6a91b851965b0e27068b9ea4a8f667cc46bd43081372fefcb22c5f97837d0f"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",
@@ -19116,6 +19115,10 @@
     {
       "path": "library/ui/apps/hud/test/sliderKeys.ts",
       "sha256": "6c8b3628f87727b845f62d4353a68aca0701b3baa4fd58b910c888c9d4cbcdf4"
+    },
+    {
+      "path": "library/ui/apps/hud/test/slot.test.tsx",
+      "sha256": "64092250b7c090f60e768b4993fd3aa02ed4f0a5ca0e98b6f385951024ce94d7"
     },
     {
       "path": "library/ui/apps/hud/test/startupScreen.test.ts",
@@ -22210,14 +22213,6 @@
       "sha256": "a52efb5c9fb904688f3fe74aec3a4440fb859ea751b0e35dd6905a1905c428d8"
     },
     {
-      "path": "library/ui/components/Slot/Slot.module.css",
-      "sha256": "5cb6f57e3197f8147bdf5f41a0168179d7437aeb5b28e6878f20965846f8dc66"
-    },
-    {
-      "path": "library/ui/components/Slot/Slot.tsx",
-      "sha256": "8126cab065f0108e9a99ca146927ad22d4382df2ab5b8ac845cd8ed6583a7f69"
-    },
-    {
       "path": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
       "sha256": "4e5d97347266fa4c9ad76a419117c574b4703121a2f1b8407ce2f76ed205f5ea"
     },
@@ -22511,7 +22506,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "c6d4c677468b6c8b37633131d10ccaf69953f3b6ed3fbe50e2a464a67487e7c3"
+      "sha256": "df4e36659e97a62bd3dfcff80436bff3c6ab2d7a0087aa23d7ed48a925c24bba"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -28196,6 +28191,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/apps/hud/design/Slot.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/apps/hud/design/Slot.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/apps/hud/design/Slot.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/Slot.tsx",
+      "to": "library/ui/components/WearableCard/rarity.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/design/Submenu.tsx",
       "to": "library/explorer-core/lib/cancelLayers.ts",
       "kind": "native:runtime"
@@ -29063,6 +29088,21 @@
     {
       "from": "library/ui/apps/hud/design/index.ts",
       "to": "library/ui/apps/hud/design/Select.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -64976,6 +65016,21 @@
       "kind": "test:dynamic"
     },
     {
+      "from": "library/ui/apps/hud/test/slot.test.tsx",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/slot.test.tsx",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/slot.test.tsx",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/startupScreen.test.ts",
       "to": "library/ui/apps/hud/features/startup/startupScreen.ts",
       "kind": "native:runtime"
@@ -84866,36 +84921,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/components/Slot/Slot.tsx",
-      "to": "library/ui/components/Slot/Slot.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/Slot/Slot.tsx",
-      "to": "library/ui/components/Slot/Slot.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/Slot/Slot.tsx",
-      "to": "library/ui/components/Slot/Slot.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/components/Slot/Slot.tsx",
-      "to": "library/ui/components/WearableCard/rarity.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/components/Slot/Slot.tsx",
-      "to": "library/ui/components/WearableCard/rarity.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/components/Slot/Slot.tsx",
-      "to": "library/ui/components/WearableCard/rarity.module.css",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/components/SpecialNotification/SpecialNotification.tsx",
       "to": "library/ui/components/SpecialNotification/SpecialNotification.module.css",
       "kind": "native:runtime"
@@ -87428,21 +87453,6 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Slider/Slider.tsx",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/Slot/Slot.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/Slot/Slot.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/index.ts",
-      "to": "library/ui/components/Slot/Slot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -90032,6 +90042,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/design/Slot.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/design/Submenu.tsx",
       "kind": "type"
     },
@@ -92427,6 +92442,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/slot.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/startupScreen.test.ts",
       "kind": "type"
     },
@@ -93983,11 +94003,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Slider/Slider.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/components/Slot/Slot.tsx",
       "kind": "type"
     },
     {
