@@ -983,11 +983,9 @@
   margin-bottom: 14px;
 }
 /* The modal's card has no detail column: it ends 628px past the grid's left edge. */
+/* the modal's card is 984px wide: the empty state fits beside the column, 20px clear of the card's edge */
 .inModal .emptyState {
-  width: 628px;
-}
-.inModal .emptyText {
-  width: 580px;
+  width: 600px;
   text-wrap: balance;
 }
 .emptyLink {

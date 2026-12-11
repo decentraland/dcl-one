@@ -849,12 +849,47 @@ export const cardEntries: GalleryEntry[] = [
         render: () => (
           <div className={layout.tiles}>
             <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} />
-            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="epic" onUnequip={() => {}} />
-            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="legendary" selected onUnequip={() => {}} />
-            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="rare" hidden hiddenIcon={<BackpackHat size={20} aria-hidden="true" />} onToggleHidden={() => {}} />
-            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} thumbnail={covers.wearable} rarity="rare" hidden forced shownIcon={<BackpackHat size={20} aria-hidden="true" />} onToggleHidden={() => {}} />
+            <Slot
+              label="Hat"
+              icon={<BackpackHat size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="epic"
+              onUnequip={() => {}}
+            />
+            <Slot
+              label="Hat"
+              icon={<BackpackHat size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="legendary"
+              selected
+              onUnequip={() => {}}
+            />
+            <Slot
+              label="Hat"
+              icon={<BackpackHat size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="rare"
+              hidden
+              hiddenIcon={<BackpackHat size={20} aria-hidden="true" />}
+              onToggleHidden={() => {}}
+            />
+            <Slot
+              label="Hat"
+              icon={<BackpackHat size={40} aria-hidden="true" />}
+              thumbnail={covers.wearable}
+              rarity="rare"
+              hidden
+              forced
+              shownIcon={<BackpackHat size={20} aria-hidden="true" />}
+              onToggleHidden={() => {}}
+            />
             <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} loading />
-            <Slot label="Hat" icon={<BackpackHat size={40} aria-hidden="true" />} blocked lockIcon={<GeneralLock size={32} aria-hidden="true" />} />
+            <Slot
+              label="Hat"
+              icon={<BackpackHat size={40} aria-hidden="true" />}
+              blocked
+              lockIcon={<GeneralLock size={32} aria-hidden="true" />}
+            />
           </div>
         )
       }

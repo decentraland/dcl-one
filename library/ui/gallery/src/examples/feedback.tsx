@@ -1316,7 +1316,8 @@ export const feedbackEntries: GalleryEntry[] = [
   {
     name: 'ItemCategoryTag',
     group: 'Feedback',
-    summary: 'A wearable category in a dark pill, as the Explorer Backpack lists what an item hides.',
+    summary:
+      'A wearable category in a dark pill, as the Explorer Backpack lists what an item hides.',
     components: ['ItemCategoryTag'],
     examples: [
       {
