@@ -123,23 +123,32 @@ falls inside `Stale` when the successor publishes within about 25 s of the
 predecessor's last update; that is a target, not a guarantee, because a held lease
 fails the successor's startup and upgrades stop the whole process.
 
-What an `Unavailable` view answers. Where a shape has no way to say unknown, the
-row says so; those are the only places a zero or an empty list stands for unknown:
+An unknown count is never reported as a count. What an `Unavailable` view answers
+depends on who owns the shape:
+
+- Shapes this repository owns (`/v1` and everything under the OpenAPI contract in
+  `library/catalyst-api`) answer `user_count`, or their own count field, as `null`,
+  and their clients show no number.
+- Shapes pinned for external clients keep their types and mark unknown with the
+  signal they already carry. External clients parse the count fields below as
+  integers, so a `null` would break their whole page.
 
 | Surface | Answer |
 |---|---|
-| Places `connected_addresses` and `user_count` | `connected_addresses: null`, `user_count: null` where the shape allows it |
-| Events `connected_addresses` | `[]`, as today (the shape is always an array) |
-| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (pinned shapes, no `null`) | status 200 with the shape's empty form, as they answer before the first snapshot today. This is the exception: the pinned shapes cannot carry unknown, and a status-code change on them would break pinned clients. `/core-status` `healthy` follows the same 90 s rule, measured on the same view update, so the two cannot split |
-| `/about`, `/realms`, `/main/about`, `bff.userCount` | `usersCount` 0 (a required integer, the other exception). `comms.healthy` keeps the 90 s rule, now measured on the view's last update instead of the discovery beacon. `acceptingUsers` is false while the view is `Unavailable`, so a realm never advertises capacity it cannot count |
-| `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (the shape has no health field; the exception) |
+| Places `/v1` (`connected_addresses`, `user_count`) | `connected_addresses: null`, `user_count: null` |
+| Events `/v1` | `connected_addresses: null`; the shape's own count field, if it has one, is `null` |
+| Explore parity `/api/*` routes (places, events) | the integer `user_count` stays and reads 0, together with `connected_addresses: null`, which is what marks it unknown (events `connected_addresses` is `null` here too, not `[]`) |
+| `/comms/peers`, `/hot-scenes`, `/islands`, `/parcels`, `/core-status` (legacy comms statistics, pinned) | HTTP 503, a client-facing status change on these routes that the rule requires; they carry no field that can say unknown |
+| `/about`, `/realms`, `/main/about`, `bff.userCount` (pinned) | `usersCount` stays an integer and reads 0; `comms.healthy` turns false after 90 s, measured on the view's last update instead of the discovery beacon, and `/core-status` `healthy` follows the same rule. `acceptingUsers` is false while the view is `Unavailable`, so a realm never advertises capacity it cannot count |
+| `/lambdas/explore/realms` `userParcels` | empty, with `usersCount` 0 from the same view (pinned shape, no health field) |
 | Social online status | the last known state stands through `Stale` and `Unavailable`: nobody is flipped to offline and no event is emitted, because `ConnectivityStatus` is `ONLINE`, `OFFLINE` or `AWAY` with no unknown value and this decision adds none. The same holds for `onlyOnline=true` member lists. When the view recovers, ordinary transitions follow. After a producer replacement (a Pulse restart) the new snapshot is near-empty but `Fresh`, so social holds its transitions for a 30 s grace window, which lets reconnecting clients appear before anyone is flipped to offline |
 | Presence archive sampler | skips the sample, so history has a gap, never a zero row |
-| HUD and Sites | show no number for `null`; they do not take `max` of two sources |
+| HUD, lobby, Sites and ui3 | show no number for `null`; they do not take `max` of two sources |
 
 **Public shapes stay.** HTTP shapes, the `/ws` protocol and the Pulse client
 protocol are unchanged, and the pinned Archipelago statistics shapes stay byte for
-byte. What changes is what the numbers mean: the legacy statistics routes list
+byte, except the `Unavailable` answer of the legacy statistics routes above (HTTP 503).
+What changes is what the numbers mean: the legacy statistics routes list
 native Pulse members instead of heartbeat peers, with lower-cased ids (the
 2026-11-10 ADR keeps exact peer identifiers) and in no guaranteed order (it keeps
 insertion order), with positions up to five seconds old,
