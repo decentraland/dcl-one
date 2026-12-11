@@ -51,7 +51,7 @@ function ActionButton({ label, on, icon, iconOn, disabled, size, flipped, onClic
   )
 }
 
-function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; placeUsers: number; referrer: string | undefined; onOpen: () => void }): React.JSX.Element {
+function EventRow({ event, placeUsers, referrer, onOpen, onJumpIn }: { event: EventData; placeUsers: number; referrer: string | undefined; onOpen: () => void; onJumpIn: () => void }): React.JSX.Element {
   const [attending, setAttending] = useState(event.attending === true)
   const share = useShareMenu()
   const reminds = useRef(0)
@@ -85,10 +85,17 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
           {event.total_attendees ?? 0}
         </span>
         <span className={styles.eventButtons}>
-          <button type="button" className={styles.remind} aria-pressed={attending} onClick={remind}>
-            <MaskIcon src={attending ? PANEL_ART.reminderOn : PANEL_ART.reminderOff} size={24} />
-            remind me
-          </button>
+          {event.live === true ? (
+            <button type="button" className={`${styles.remind} ${styles.eventJumpIn}`} onClick={onJumpIn}>
+              jump in
+              <MaskIcon src={PANEL_ART.jumpIn} size={20} />
+            </button>
+          ) : (
+            <button type="button" className={styles.remind} aria-pressed={attending} onClick={remind}>
+              <MaskIcon src={attending ? PANEL_ART.reminderOn : PANEL_ART.reminderOff} size={24} />
+              remind me
+            </button>
+          )}
           <span className={styles.shareAnchor}>
             <CardActionButton className={styles.eventShare} aria-label="Share" aria-haspopup="menu" aria-expanded={share.openedWith != null} onClick={share.press} icon={<MaskIcon src={PANEL_ART.share} size={22} />} />
             {share.openedWith != null && <ShareMenu links={eventShareLinks(event, referrer)} openedWith={share.openedWith} onClose={share.close} />}
@@ -100,7 +107,7 @@ function EventRow({ event, placeUsers, referrer, onOpen }: { event: EventData; p
   )
 }
 
-function EventsTab({ place, referrer, onOpenEvent }: { place: DiscoverPlace; referrer: string | undefined; onOpenEvent: (event: EventData) => void }): React.JSX.Element {
+function EventsTab({ place, referrer, onOpenEvent, onJumpInEvent }: { place: DiscoverPlace; referrer: string | undefined; onOpenEvent: (event: EventData) => void; onJumpInEvent: (event: EventData) => void }): React.JSX.Element {
   const [events, setEvents] = useState<EventData[] | null>(null)
   useEffect(() => {
     let live = true
@@ -132,7 +139,7 @@ function EventsTab({ place, referrer, onOpenEvent }: { place: DiscoverPlace; ref
   return (
     <ul className={styles.eventList}>
       {events.map((e) => (
-        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? 0} referrer={referrer} onOpen={() => onOpenEvent(e)} />
+        <EventRow key={e.id} event={e} placeUsers={place.user_count ?? 0} referrer={referrer} onOpen={() => onOpenEvent(e)} onJumpIn={() => onJumpInEvent(e)} />
       ))}
     </ul>
   )
@@ -207,10 +214,12 @@ export interface PlaceInfoProps {
   onStopNavigation: () => void
   onJumpIn: () => void
   onOpenEvent: (event: EventData) => void
+  /** Travel to a live event listed on the events tab. */
+  onJumpInEvent: (event: EventData) => void
   onOpenPhoto: (photos: PlacePhoto[], index: number) => void
 }
 
-export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, onHome, onStartNavigation, onStopNavigation, onJumpIn, onOpenEvent, onOpenPhoto }: PlaceInfoProps): React.JSX.Element {
+export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, onHome, onStartNavigation, onStopNavigation, onJumpIn, onOpenEvent, onJumpInEvent, onOpenPhoto }: PlaceInfoProps): React.JSX.Element {
   const { place, origin, liveEvent } = view
   const [tab, setTab] = useState<Tab>('overview')
   const [photoCount, setPhotoCount] = useState<number | null>(null)
@@ -383,7 +392,7 @@ export function PlaceInfo({ view, referrer, isHome, navigating, onPlaceChange, o
           </div>
         )}
         {tab === 'photos' && <PhotosTab placeId={place.id} onCount={setPhotoCount} onOpen={onOpenPhoto} />}
-        {tab === 'events' && <EventsTab place={place} referrer={referrer} onOpenEvent={onOpenEvent} />}
+        {tab === 'events' && <EventsTab place={place} referrer={referrer} onOpenEvent={onOpenEvent} onJumpInEvent={onJumpInEvent} />}
       </div>
     </div>
   )

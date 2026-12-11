@@ -543,6 +543,11 @@
   left: 0;
   font-weight: var(--fw-semibold);
   text-transform: uppercase;
+  /* The design's buttons change colour only: no size change and no press bounce. */
+  transition:
+    background-color var(--dur-tap) linear,
+    border-color var(--dur-tap) linear,
+    color var(--dur-tap) linear;
 }
 .startNavigation {
   font-size: var(--type-15);
@@ -559,7 +564,10 @@
   font-family: inherit;
   text-transform: uppercase;
   cursor: pointer;
-  transition: background-color var(--dur-tap) linear;
+  transition:
+    background-color var(--dur-tap) linear,
+    border-color var(--dur-tap) linear,
+    color var(--dur-tap) linear;
 }
 .jumpIn {
   left: 220px;
@@ -595,7 +603,10 @@
   background: var(--map-action);
   color: var(--map-ink);
   cursor: pointer;
-  transition: background-color var(--dur-tap) linear;
+  transition:
+    background-color var(--dur-tap) linear,
+    border-color var(--dur-tap) linear,
+    color var(--dur-tap) linear;
 }
 .action:hover {
   background: var(--text);
@@ -881,6 +892,23 @@
   font-weight: var(--fw-semibold);
   text-transform: uppercase;
   cursor: pointer;
+  transition:
+    background-color var(--dur-tap) linear,
+    box-shadow var(--dur-tap) linear,
+    color var(--dur-tap) linear;
+}
+/* A live event's card: JUMP IN in REMIND ME's place, the place's JUMP IN fill. */
+.eventJumpIn {
+  background: var(--brand);
+  box-shadow: none;
+  color: var(--text);
+  font-weight: var(--fw-bold);
+}
+.eventJumpIn:hover {
+  background: var(--map-jump-hover);
+}
+.eventJumpIn:active {
+  background: var(--map-jump-press);
 }
 .remind[aria-pressed='true'],
 .remindLarge[aria-pressed='true'] {
@@ -905,6 +933,10 @@
   box-shadow: 0 0 0 1.5px var(--map-rule);
   color: var(--map-ink);
   cursor: pointer;
+  transition:
+    background-color var(--dur-tap) linear,
+    box-shadow var(--dur-tap) linear,
+    color var(--dur-tap) linear;
 }
 .eventArrow {
   position: absolute;
@@ -1012,6 +1044,7 @@
 .remindLarge:focus-visible,
 .tab:focus-visible,
 .remind:focus-visible,
+.eventJumpIn:focus-visible,
 .eventShare:focus-visible,
 .eventOpen:focus-visible,
 .photo:focus-visible,
@@ -1026,7 +1059,10 @@
   .result,
   .jumpIn,
   .remindLarge,
+  .navigation,
   .action,
+  .remind,
+  .eventShare,
   .eventRow {
     transition: none;
   }
