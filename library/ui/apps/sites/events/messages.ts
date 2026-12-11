@@ -686,12 +686,12 @@ const messages = {
     '추천 웨어러블, 이모트 또는 컬렉션',
     '注目のウェアラブル、エモート、コレクション'
   ],
-  'Selected: {asset}': [
-    'Seleccionado: {asset}',
-    'Sélection : {asset}',
-    '已选择：{asset}',
-    '선택됨: {asset}',
-    '選択済み：{asset}'
+  'Selected asset': [
+    'Elemento seleccionado',
+    'Élément sélectionné',
+    '已选道具',
+    '선택한 아이템',
+    '選択済みのアイテム'
   ],
   'Remove featured asset': [
     'Quitar elemento destacado',
@@ -751,6 +751,15 @@ const messages = {
   ],
   Collection: ['Colección', 'Collection', '系列', '컬렉션', 'コレクション'],
   Item: ['Elemento', 'Objet', '道具', '아이템', 'アイテム'],
+  Collections: ['Colecciones', 'Collections', '系列', '컬렉션', 'コレクション'],
+  Items: ['Elementos', 'Objets', '道具', '아이템', 'アイテム'],
+  'By {creator}': [
+    'Por {creator}',
+    'Par {creator}',
+    '作者：{creator}',
+    '{creator} 제작',
+    '作者：{creator}'
+  ],
   Community: ['Comunidad', 'Communauté', '社区', '커뮤니티', 'コミュニティ'],
   'Untitled community': [
     'Comunidad sin nombre',
