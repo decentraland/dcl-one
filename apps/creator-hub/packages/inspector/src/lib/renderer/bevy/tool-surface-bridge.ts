@@ -389,6 +389,11 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     const msg = env.msg;
     if (msg.kind !== 'tool-ray') return;
     ray = { origin: { ...msg.origin }, direction: { ...msg.direction } };
+    if (waitingDown !== null) {
+      const button = waitingDown;
+      waitingDown = null;
+      emit({ phase: 'down', ray, button, modifiers: modifiersNow() });
+    }
     emit({ phase: 'move', ray, button: -1, modifiers: modifiersNow() });
   };
 
@@ -410,26 +415,38 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
     origin: { x: 0, y: 0, z: 0 },
     direction: { x: 0, y: -1, z: 0 },
   };
+  // A press that comes as the pointer enters the viewport, before the agent's first ray,
+  // waits for that ray rather than being lost with its whole stroke.
+  let waitingDown: number | null = null;
   const onDown = (event: Event) => {
     const { button } = event as MouseEvent;
     noteHeld(event);
     if (button === CAMERA_BUTTON) setCameraHeld(true);
-    if (listeners.size === 0 || !ray) return;
+    if (listeners.size === 0) return;
     pressed.add(button);
+    if (!ray) {
+      waitingDown = button;
+      return;
+    }
     emit({ phase: 'down', ray, button, modifiers: modifiersNow() });
   };
   const onUp = (event: Event) => {
     const { button } = event as MouseEvent;
     if (button === CAMERA_BUTTON) setCameraHeld(false);
     if (!pressed.delete(button)) return;
+    if (waitingDown === button) {
+      waitingDown = null;
+      return;
+    }
     emit({ phase: 'up', ray: ray ?? NO_RAY, button, modifiers: modifiersNow() });
   };
   const onCancel = () => {
-    setCameraHeld(false);
+    if (!pressed.has(CAMERA_BUTTON)) setCameraHeld(false);
     for (const button of [...pressed]) onUp({ button } as unknown as Event);
   };
   const onLeave = () => {
     setCameraHeld(false);
+    waitingDown = null;
     ray = null;
     emit({ phase: 'leave', ray: NO_RAY, button: -1, modifiers: modifiersNow() });
   };
@@ -548,6 +565,7 @@ export function createBevyToolSurface(options: BevyToolSurfaceOptions): BevyTool
       engineWindow = next;
       listenEngine(true);
       pressed.clear();
+      waitingDown = null;
       cameraHeld = false;
       ray = null;
       held = null;

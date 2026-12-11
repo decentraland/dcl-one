@@ -184,9 +184,21 @@ describe('createBevyToolSurface', () => {
       ]);
     });
 
-    it('should ignore a press before any ray arrived', () => {
+    it('should hold a press made before any ray arrived until the first ray', () => {
       press(engineWindow, 'pointerdown');
       expect(events).toEqual([]);
+      sendRay();
+      expect(events.map(e => [e.phase, e.button, e.ray])).toEqual([
+        ['down', 0, ray],
+        ['move', -1, ray],
+      ]);
+    });
+
+    it('should drop a press released before any ray arrived', () => {
+      press(engineWindow, 'pointerdown');
+      press(engineWindow, 'pointerup');
+      sendRay();
+      expect(events.map(e => e.phase)).toEqual(['move']);
     });
 
     it('should end a stroke released outside the viewport', () => {
