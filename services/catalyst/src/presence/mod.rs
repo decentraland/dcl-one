@@ -1,17 +1,19 @@
 //! Presence archive: the user-count history (one snapshot per collector
-//! pass of archipelago peers, islands and hot scenes, per-scene occupancy and
-//! per-world membership; `schemas/34_presence.sql`). Distinct from live
-//! presence (comms' voice presence, the worlds presence map), which follows
-//! the transport and is never persisted.
+//! pass of the Genesis members, islands and hot scenes, per-scene occupancy
+//! and per-world membership; `schemas/34_presence.sql`). It samples the
+//! population view, the one in-process answer to who is online and where
+//! (`comms::population`); it counts nothing itself and reads no LiveKit
+//! roster. Distinct from live presence (comms' voice presence, the worlds
+//! presence map), which follows the transport and is never persisted.
 //!
 //! Where each route reads: every route is
 //! **local**, `presence.*`, filled by the `presence-collector` job
-//! (`jobs::spawn_periodic`, [`Settings::snapshot_interval`], 300 s) over
-//! module calls ([`sources::ModuleSources`]: archipelago's peer directory,
-//! island feed and scene resolver, comms' `list_participants`, the worlds
-//! presence map) where the old service polled `ARCHIPELAGO_URL`,
-//! `COMMS_URL` and `WORLDS_SERVER_URL` over HTTP. A pass is one transaction
-//! ([`collector::store_snapshot`]) and is local authority, so the job runs
+//! (`jobs::spawn_periodic`, [`Settings::snapshot_interval`], 60 s) over
+//! the population view ([`sources::ModuleSources`]) and the content lookup of
+//! the busiest scenes. A World's `count` and `live_users` are one number: its
+//! members in the view. A pass that finds the view unavailable records
+//! nothing (never a row of zeros) and leaves the next sample on schedule. A
+//! pass is one transaction ([`collector::store_snapshot`]) and is local authority, so the job runs
 //! only with `DATA_WRITES_ENABLED=true` (`crate::shared::writes::DataWrites`,
 //! the social switch's twin) unless `PRESENCE_COLLECTOR_ENABLED` decides it
 //! ([`Settings::switch`] names the deciding key); the old service had no HTTP write, so nothing
@@ -27,7 +29,9 @@
 //! carried: the per-service `/health` (like every other old service's).
 //! Retention is new and off by default ([`Settings::retention_days`],
 //! `PRESENCE_RETENTION_DAYS`): the old archive grew without bound; set, the
-//! pass deletes at most [`RETENTION_SWEEP_LIMIT`] expired snapshots.
+//! pass deletes at most [`RETENTION_SWEEP_LIMIT`] expired snapshots. At 60 s
+//! the archive adds 1,440 snapshots a day, each with one row per Genesis
+//! member, island, hot scene (at most 100) and World with members.
 
 pub mod collector;
 pub mod model;
@@ -54,14 +58,12 @@ use crate::jobs::{Jobs, PeriodicCfg};
 use crate::shared::{cors, nul_guard};
 
 pub const SCHEMA: &str = "presence";
-pub const DEFAULT_SNAPSHOT_INTERVAL_SECS: u64 = 300;
+pub const DEFAULT_SNAPSHOT_INTERVAL_SECS: u64 = 60;
 pub const DEFAULT_GENESIS_REALM: &str = "main";
 pub const HISTORY_DEFAULT_LIMIT: i64 = 200;
 pub const HISTORY_MAX_LIMIT: i64 = 5000;
-/// Rosters read at a time during a pass (the old `PARTICIPANT_FANOUT`).
-pub const PARTICIPANT_FANOUT: usize = 8;
 /// Expired snapshots one pass deletes at most: a day of passes at the default interval.
-pub const RETENTION_SWEEP_LIMIT: i64 = 288;
+pub const RETENTION_SWEEP_LIMIT: i64 = 1440;
 
 /// What [`unavailable`] names: the job, and the switch that turns it on
 /// (unless `PRESENCE_COLLECTOR_ENABLED` overrides it, [`COLLECTOR_SWITCH`]).
@@ -76,7 +78,7 @@ pub struct Settings {
     /// The key that decided `writes_enabled`, which every refusal names:
     /// `PRESENCE_COLLECTOR_ENABLED` when set, else `DATA_WRITES_ENABLED`.
     pub switch: &'static str,
-    /// `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300).
+    /// `PRESENCE_SNAPSHOT_INTERVAL_SECS` (60).
     pub snapshot_interval: Duration,
     /// `PRESENCE_GENESIS_REALM` (`main`): the realm the Genesis rosters are asked for.
     pub genesis_realm: String,

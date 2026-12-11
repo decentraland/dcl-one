@@ -1470,8 +1470,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     social
         .communities
         .set_world_access_revocation(Arc::new(WorldsCommunityAccess(stage5.core.clone())));
-    // The presence archive reads archipelago, comms and the worlds core as
-    // module calls (the old ARCHIPELAGO_URL / COMMS_URL / WORLDS_SERVER_URL hops).
+    // The presence archive samples the population view in process.
     let presence = Arc::new(presence::PresenceState::new(
         pool.clone(),
         presence::Settings::from_switches(
@@ -1490,8 +1489,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 denylist: content.denylist.clone(),
             }),
             statistics_settings.content_url.clone(),
-            comms_stage.gatekeeper.clone(),
-            stage5.core.clone(),
         ),
     ));
     presence.spawn_jobs(&jobs);

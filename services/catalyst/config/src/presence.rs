@@ -6,11 +6,11 @@ use clap::Args;
 #[derive(Args, Clone, Debug)]
 pub struct PresenceConfig {
     // presence (src/presence, the old catalyrst-presence): the headcount archive.
-    /// Seconds between presence collector passes (0 = 300).
-    #[arg(long, env = "PRESENCE_SNAPSHOT_INTERVAL_SECS", default_value_t = 300)]
+    /// Seconds between presence collector passes (0 = 60).
+    #[arg(long, env = "PRESENCE_SNAPSHOT_INTERVAL_SECS", default_value_t = 60)]
     pub presence_snapshot_interval_secs: u64,
 
-    /// The Genesis realm the presence collector asks comms for.
+    /// The Genesis realm name the collector records on its scene occupancy rows.
     #[arg(long, env = "PRESENCE_GENESIS_REALM", default_value = "main")]
     pub presence_genesis_realm: String,
 

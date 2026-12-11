@@ -9,7 +9,6 @@
 //! fact), uuid-scope their keys and delete their snapshots; without the
 //! variable they skip.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -23,7 +22,7 @@ use uuid::Uuid;
 
 use super::collector::{self, SnapshotData, pass_clock, store_snapshot};
 use super::model::{HotScene, Island, Peer};
-use super::sources::{LiveData, Sources};
+use super::sources::{Observation, Sources};
 use super::*;
 use crate::db::SCHEMA_SQL;
 
@@ -39,33 +38,25 @@ struct FakeSources {
     peers: Vec<Peer>,
     islands: Vec<Island>,
     hot_scenes: Vec<HotScene>,
-    scenes: HashMap<String, Option<Vec<String>>>,
-    worlds: HashMap<String, Option<Vec<String>>>,
-    live: Option<LiveData>,
+    occupancy: Vec<(String, Option<String>, Vec<String>)>,
+    worlds: Vec<(String, Vec<String>)>,
+    /// The view is [`State::Unavailable`](crate::comms::population::State).
+    unavailable: bool,
 }
 
 #[async_trait]
 impl Sources for FakeSources {
-    async fn statistics(&self) -> anyhow::Result<super::sources::Statistics> {
-        Ok(super::sources::Statistics {
+    async fn observe(&self) -> anyhow::Result<Option<Observation>> {
+        if self.unavailable {
+            return Ok(None);
+        }
+        Ok(Some(Observation {
             peers: self.peers.clone(),
             islands: self.islands.clone(),
             hot_scenes: self.hot_scenes.clone(),
-        })
-    }
-    async fn scene_participants(
-        &self,
-        realm: &str,
-        pointer: &str,
-    ) -> anyhow::Result<Option<Vec<String>>> {
-        assert_eq!(realm, "main");
-        Ok(self.scenes.get(pointer).cloned().flatten())
-    }
-    async fn world_participants(&self, world: &str) -> anyhow::Result<Option<Vec<String>>> {
-        Ok(self.worlds.get(world).cloned().flatten())
-    }
-    async fn worlds_live_data(&self) -> anyhow::Result<Option<LiveData>> {
-        Ok(self.live.clone())
+            occupancy: self.occupancy.clone(),
+            worlds: self.worlds.clone(),
+        }))
     }
 }
 
@@ -133,8 +124,8 @@ fn sample(taken_at: DateTime<Utc>) -> SnapshotData {
             ("7,7".into(), None, vec![]),
         ],
         world_rows: vec![
-            ("alice.eth".into(), vec!["0xcc".into()], 1),
-            ("empty.eth".into(), vec![], 3),
+            ("alice.eth".into(), vec!["0xcc".into()]),
+            ("empty.eth".into(), vec![]),
         ],
         worlds_live_total: Some(4),
     }
@@ -280,7 +271,7 @@ async fn store_snapshot_writes_every_table_and_memo_serves_latest() {
             .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!((w_count, live), (0, Some(3)));
+    assert_eq!((w_count, live), (0, Some(0)), "one number for both columns");
 
     let snap: (i32, i32, i32, i32, i32, Option<i32>) = sqlx::query_as(
         "SELECT peers_count, scenes_polled, scene_users_total, worlds_polled, active_worlds, worlds_live_total \
@@ -331,11 +322,7 @@ async fn snapshot_batches_preserve_duplicates_nulls_and_atomicity() {
         })
         .collect();
     peers.push(peer(&format!("peer-{tag}-0"), Some((99, 99))));
-    let roster = vec![
-        "0xAbC".to_string(),
-        "0xabc".to_string(),
-        "0xDef".to_string(),
-    ];
+    let roster = vec!["0xabc".to_string(), "0xdef".to_string()];
     let sources = FakeSources {
         peers,
         islands: vec![Island {
@@ -348,12 +335,9 @@ async fn snapshot_batches_preserve_duplicates_nulls_and_atomicity() {
             radius: None,
         }],
         hot_scenes: vec![hot_scene("scene-1", Some("tour"), Some((0, 0)), Some(2), 1)],
-        scenes: HashMap::from([("0,0".to_string(), Some(roster.clone()))]),
-        worlds: HashMap::from([("test.eth".to_string(), Some(roster))]),
-        live: Some(LiveData {
-            total_users: 2,
-            per_world: vec![("test.eth".into(), 2)],
-        }),
+        occupancy: vec![("0,0".to_string(), Some("tour".to_string()), roster.clone())],
+        worlds: vec![("test.eth".to_string(), roster)],
+        ..FakeSources::default()
     };
     let Some(state) = state(sources, true).await else {
         return;
@@ -386,7 +370,10 @@ async fn snapshot_batches_preserve_duplicates_nulls_and_atomicity() {
         .unwrap();
     }
 
-    let summary = collector::run_pass(&state, now()).await.unwrap();
+    let summary = collector::run_pass(&state, now())
+        .await
+        .unwrap()
+        .expect("the view is available");
     assert_eq!(
         (
             summary.peers,
@@ -480,15 +467,12 @@ async fn routes_answer_the_envelope_while_the_archive_is_empty_and_the_archive_a
             hot_scene("s1", Some("Plaza"), Some((1, -2)), Some(1), 1),
             hot_scene("s2", Some("Fair"), None, None, 0),
         ],
-        scenes: HashMap::from([("1,-2".to_string(), Some(vec!["0xAA".to_string()]))]),
-        worlds: HashMap::from([(
-            world.clone(),
-            Some(vec!["0xcc".to_string(), "0xdd".to_string()]),
-        )]),
-        live: Some(LiveData {
-            total_users: 2,
-            per_world: vec![(world.clone(), 2), ("quiet.eth".into(), 0)],
-        }),
+        occupancy: vec![(
+            "1,-2".to_string(),
+            Some("Plaza".to_string()),
+            vec!["0xaa".to_string()],
+        )],
+        worlds: vec![(world.clone(), vec!["0xcc".to_string(), "0xdd".to_string()])],
         ..FakeSources::default()
     };
     let Some(state) = state(sources, true).await else {
@@ -533,10 +517,14 @@ async fn routes_answer_the_envelope_while_the_archive_is_empty_and_the_archive_a
     let first_at = now() - Duration::minutes(5);
     let mut first = sample(first_at);
     first.occupancy = vec![(pointer.clone(), Some("Old".into()), vec!["0x11".into()])];
-    first.world_rows = vec![(world.clone(), vec!["0x11".into()], 1)];
+    first.world_rows = vec![(world.clone(), vec!["0x11".into()])];
     let first_id = store_snapshot(&pool, &first).await.unwrap();
     let pass_at = now();
-    let summary = collector::run_pass(&state, pass_at).await.unwrap();
+    let summary = collector::run_pass(&state, pass_at)
+        .await
+        .unwrap()
+        .expect("the view is available");
+    let summary = &summary;
     assert_eq!(
         (
             summary.scenes_polled,
@@ -697,6 +685,73 @@ async fn the_collector_override_is_the_switch_a_refusal_names() {
     );
 }
 
+/// A pass while the view is unavailable records nothing: no snapshot row, not
+/// a row of zeros, and no error that would back the job off for an hour.
+#[tokio::test]
+async fn a_pass_while_the_view_is_unavailable_records_nothing() {
+    let _lock = DB_LOCK.lock().await;
+    let sources = FakeSources {
+        peers: vec![peer("0xaa", Some((1, -2)))],
+        unavailable: true,
+        ..Default::default()
+    };
+    let Some(state) = state(sources, true).await else {
+        return;
+    };
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM presence.snapshots")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let at = now() + Duration::days(4002);
+    let outcome = collector::run_pass(&state, at).await.unwrap();
+    assert!(outcome.is_none(), "nothing is recorded: {outcome:?}");
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM presence.snapshots")
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    assert_eq!(snapshots_at(&state.pool, at).await, 0);
+}
+
+/// `count` and `live_users` of a World are the one number the view holds, and
+/// the pass records exactly what the observation says.
+#[tokio::test]
+async fn world_count_and_live_users_are_one_number() {
+    let _lock = DB_LOCK.lock().await;
+    let tag = Uuid::new_v4().simple().to_string();
+    let world = format!("{tag}.dcl.eth");
+    let sources = FakeSources {
+        worlds: vec![(
+            world.clone(),
+            vec!["0xaa".into(), "0xbb".into(), "0xcc".into()],
+        )],
+        ..Default::default()
+    };
+    let Some(state) = state(sources, true).await else {
+        return;
+    };
+    let summary = collector::run_pass(&state, now() + Duration::days(4003))
+        .await
+        .unwrap()
+        .expect("the view is available");
+    let (count, live): (i32, Option<i32>) = sqlx::query_as(
+        "SELECT count, live_users FROM presence.world_membership WHERE snapshot_id = $1",
+    )
+    .bind(summary.snapshot_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!((count, live), (3, Some(3)));
+    let total: Option<i32> =
+        sqlx::query_scalar("SELECT worlds_live_total FROM presence.snapshots WHERE id = $1")
+            .bind(summary.snapshot_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(total, Some(3));
+    delete_snapshots(&state.pool, &[summary.snapshot_id]).await;
+}
+
 async fn snapshots_at(pool: &sqlx::PgPool, at: DateTime<Utc>) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM presence.snapshots WHERE taken_at = $1")
         .bind(at.naive_utc())
@@ -752,7 +807,8 @@ async fn a_pass_that_lost_its_lease_records_no_snapshot() {
 
     let current = collector::run_leased_pass(&state, at, &cancel, Some(&fence))
         .await
-        .unwrap();
+        .unwrap()
+        .expect("the view is available");
     assert_eq!(snapshots_at(pool, at).await, 1, "the holder records");
 
     sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
@@ -1082,12 +1138,31 @@ mod module_sources {
     use crate::comms::{
         gatekeeper::bus::InProcessBus,
         protocol::bus::statistics::{
-            Change, Frames, Peer, SNAPSHOTS_SUBJECT, Snapshot, Update, frames,
+            Change, Frames, Member, Peer, SNAPSHOTS_SUBJECT, Snapshot, Update, frames,
         },
         stats,
     };
+    /// A member of `realm` standing on `parcel`.
+    fn member(n: u32, realm: &str, parcel: Option<(i32, i32)>, position: [f64; 3]) -> Member {
+        Member {
+            wallet: format!("0x{n:040x}"),
+            realm: Some(realm.to_string()),
+            position,
+            parcel,
+            updated_ms: 1_700_000_000_123,
+        }
+    }
+    fn genesis_member(n: u32, parcel: (i32, i32)) -> Member {
+        member(
+            n,
+            "main",
+            Some(parcel),
+            [f64::from(parcel.0) * 16., 0., f64::from(parcel.1) * 16.],
+        )
+    }
     use async_trait::async_trait;
     use std::sync::Arc;
+    use serde_json::{Value, json};
     struct NoContent;
     #[async_trait]
     impl stats::content::Source for NoContent {
@@ -1180,13 +1255,16 @@ mod module_sources {
                 position: [368., 0., 384.],
                 time: 1,
             }],
+            members: vec![genesis_member(1, (23, 24))],
+            taken_at_ms: 1,
             ..Default::default()
         };
         for frame in frames(&snapshot, uuid::Uuid::nil(), 1, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        let archive = super::super::sources::statistics(&reader, source.as_ref(), "")
+        let archive = super::super::sources::observe(&reader, source.as_ref(), "")
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(archive.hot_scenes.len(), 1);
         assert_eq!(archive.hot_scenes[0].scene_id, id);
@@ -1196,6 +1274,11 @@ mod module_sources {
             Some("archive text")
         );
         assert_eq!(archive.hot_scenes[0].creator.as_deref(), Some("creator"));
+        assert_eq!(
+            archive.occupancy,
+            vec![("23,24".to_string(), None, vec![format!("0x{:040x}", 1)])],
+            "occupancy is the view's wallets on the scene's parcels"
+        );
         struct Hooks;
         #[async_trait]
         impl stats::http::Hooks for Hooks {
@@ -1286,20 +1369,18 @@ mod module_sources {
         let bus = InProcessBus::new();
         let _sub = reader.subscribe(&bus);
         let snapshot = Snapshot {
-            peers: (0..2)
-                .map(|i| Peer {
-                    address: format!("peer-{i}"),
-                    position: [f64::from(coordinate + i) * 16., 0., 0.],
-                    time: 1,
-                })
+            members: (0..2)
+                .map(|i| genesis_member(u32::try_from(i).unwrap() + 1, (coordinate + i, 0)))
                 .collect(),
+            taken_at_ms: 1,
             ..Default::default()
         };
         for frame in frames(&snapshot, uuid::Uuid::nil(), 1, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        let result = super::super::sources::statistics(&reader, &source, "")
+        let result = super::super::sources::observe(&reader, &source, "")
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(
             result.peers.len(),
@@ -1314,14 +1395,15 @@ mod module_sources {
         assert_eq!(scene.creator.as_deref(), Some("creator"));
         assert_eq!(scene.users_count, Some(1));
         denylist.set_operator(ids);
-        let next = super::super::sources::statistics(&reader, &source, "")
+        let next = super::super::sources::observe(&reader, &source, "")
             .await
+            .unwrap()
             .unwrap();
         assert!(next.hot_scenes.is_empty());
         assert_eq!(next.peers.len(), 2);
         source.pool.close().await;
         assert!(
-            super::super::sources::statistics(&reader, &source, "")
+            super::super::sources::observe(&reader, &source, "")
                 .await
                 .is_err(),
             "SQL failure remains an archive failure even when every ID is denied"
@@ -1329,8 +1411,9 @@ mod module_sources {
         for frame in frames(&Snapshot::default(), uuid::Uuid::nil(), 2, 65536).unwrap() {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
-        let empty = super::super::sources::statistics(&reader, &source, "")
+        let empty = super::super::sources::observe(&reader, &source, "")
             .await
+            .unwrap()
             .unwrap();
         assert!(
             empty.hot_scenes.is_empty(),
@@ -1356,11 +1439,8 @@ mod module_sources {
         let bus = InProcessBus::new();
         let _sub = reader.subscribe(&bus);
         let snapshot = Snapshot {
-            peers: vec![Peer {
-                address: "archive".into(),
-                position: [f64::from(coordinate) * 16., 0., 0.],
-                time: 1,
-            }],
+            members: vec![genesis_member(1, (coordinate, 0))],
+            taken_at_ms: 1,
             ..Default::default()
         };
         for frame in frames(&snapshot, uuid::Uuid::nil(), 1, 65536).unwrap() {
@@ -1370,8 +1450,9 @@ mod module_sources {
             pool,
             denylist: Arc::new(crate::content::Denylist::default()),
         };
-        let result = super::super::sources::statistics(&reader, &source, "")
+        let result = super::super::sources::observe(&reader, &source, "")
             .await
+            .unwrap()
             .unwrap();
         let scene = &result.hot_scenes[0];
         assert_eq!(scene.scene_id, id);
@@ -1387,6 +1468,72 @@ mod module_sources {
         assert!(http.contains(r#""name":{"z":1,"a":2}"#));
         assert!(http.contains(r#""usersTotalCount":2"#));
         assert!(http.contains(&format!(r#""id":"{id}""#)));
+    }
+
+    /// Nothing received yet, or nothing for longer than the stale window: the
+    /// archive reads no content and answers "unknown", not an empty realm.
+    #[tokio::test]
+    async fn an_unavailable_view_yields_no_observation() {
+        let reader = stats::Reader::default();
+        assert!(
+            super::super::sources::observe(&reader, &NoContent, "")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// Occupancy is the wallets the view places on a scene's parcels, grouped
+    /// by the scene's realm: a wallet in a World or in no realm is on no scene.
+    #[tokio::test]
+    async fn occupancy_is_read_from_the_view_by_realm_and_parcel() {
+        struct OneScene;
+        #[async_trait]
+        impl stats::content::Source for OneScene {
+            async fn fetch(
+                &self,
+                pointers: &[String],
+            ) -> Result<Vec<crate::content::OrderedJson>, stats::content::Error> {
+                assert_eq!(pointers, &["4,4", "5,4", "9,9"]);
+                Ok(vec![
+                    serde_json::from_str(
+                        r#"{"id":"s","metadata":{"scene":{"base":"4,4","parcels":["4,4","5,4"]}}}"#,
+                    )
+                    .unwrap(),
+                ])
+            }
+        }
+        let reader = Arc::new(stats::Reader::default());
+        let bus = InProcessBus::new();
+        let _sub = reader.subscribe(&bus);
+        let snapshot = Snapshot {
+            members: vec![
+                genesis_member(2, (5, 4)),
+                genesis_member(1, (4, 4)),
+                member(3, "bob.dcl.eth", Some((4, 4)), [64., 0., 64.]),
+                genesis_member(4, (9, 9)),
+            ],
+            taken_at_ms: 1,
+            ..Default::default()
+        };
+        publish_snapshot(&bus, &snapshot, 1);
+        let seen = super::super::sources::observe(&reader, &OneScene, "")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            seen.occupancy,
+            vec![(
+                "4,4".to_string(),
+                None,
+                vec![format!("0x{:040x}", 1), format!("0x{:040x}", 2)]
+            )]
+        );
+        assert_eq!(seen.peers.len(), 3, "the World member is no Genesis peer");
+        assert_eq!(
+            seen.worlds,
+            vec![("bob.dcl.eth".to_string(), vec![format!("0x{:040x}", 3)])]
+        );
     }
 
     #[tokio::test]
@@ -1413,7 +1560,7 @@ mod module_sources {
             bus.inject(SNAPSHOTS_SUBJECT, &frame);
         }
         assert!(
-            super::super::sources::statistics(&reader, &NoContent, "")
+            super::super::sources::observe(&reader, &NoContent, "")
                 .await
                 .is_err()
         );
@@ -1467,6 +1614,21 @@ mod module_sources {
                 ..Default::default()
             }
             .encode_to_vec(),
+            members: vec![
+                genesis_member(1, (-1, 0)),
+                // Finite but outside any parcel: counted, placed nowhere.
+                member(2, "main", None, [f64::from(2_f32.powi(35)), 0., 0.]),
+                genesis_member(3, (0, 0)),
+                member(
+                    4,
+                    "main",
+                    None,
+                    [f64::from(f32::MAX), 0., -f64::from(f32::MAX)],
+                ),
+                // A World member is no Genesis peer: it reaches the worlds only.
+                member(5, "foo.dcl.eth", Some((5, 5)), [80., 0., 80.]),
+            ],
+            taken_at_ms: 1,
             ..Default::default()
         }
     }
@@ -1568,16 +1730,7 @@ mod module_sources {
             &self,
             pointers: &[String],
         ) -> Result<Vec<crate::content::OrderedJson>, stats::content::Error> {
-            assert_eq!(
-                pointers,
-                &[
-                    "-1,0",
-                    "2147483648,0",
-                    "0,0",
-                    "2.1267646664908054e+37,-2.1267646664908054e+37",
-                    "NaN,-Infinity",
-                ]
-            );
+            assert_eq!(pointers, &["-1,0", "0,0"]);
             self.entered.add_permits(1);
             self.release.acquire().await.unwrap().forget();
             self.next
@@ -1593,27 +1746,13 @@ mod module_sources {
     }
     #[async_trait]
     impl super::Sources for ReaderSources {
-        async fn statistics(&self) -> anyhow::Result<super::super::sources::Statistics> {
-            super::super::sources::statistics(
+        async fn observe(&self) -> anyhow::Result<Option<super::super::sources::Observation>> {
+            super::super::sources::observe(
                 &self.reader,
                 self.content.as_ref(),
                 "https://content.example/content/",
             )
             .await
-        }
-        async fn scene_participants(
-            &self,
-            realm: &str,
-            pointer: &str,
-        ) -> anyhow::Result<Option<Vec<String>>> {
-            assert_eq!((realm, pointer), ("main", "-1,0"));
-            Ok(Some(vec!["0xAA".into(), "0xaa".into()]))
-        }
-        async fn world_participants(&self, _: &str) -> anyhow::Result<Option<Vec<String>>> {
-            panic!("no active worlds in this pass")
-        }
-        async fn worlds_live_data(&self) -> anyhow::Result<Option<super::LiveData>> {
-            Ok(None)
         }
     }
     fn archive_document() -> crate::content::OrderedJson {
@@ -1673,8 +1812,21 @@ mod module_sources {
         let live = reader.snapshot();
         assert_eq!(live.peers.len(), 4);
         assert!(live.peers.iter().all(|peer| peer.address != "zErO"));
-        publish_snapshot(&bus, &Snapshot::default(), 3);
+        let removal = Update::Change {
+            revision: 3,
+            change: Change::Members {
+                taken_at_ms: 2,
+                upserts: Vec::new(),
+                removes: vec![format!("0x{:040x}", 3)],
+            },
+        };
+        for frame in Frames::new(&removal, uuid::Uuid::nil(), 3, 65536).unwrap() {
+            bus.inject(SNAPSHOTS_SUBJECT, &frame);
+        }
+        assert_eq!(reader.population().total(), 4, "the view moved on");
+        publish_snapshot(&bus, &Snapshot::default(), 4);
         assert!(reader.snapshot().peers.is_empty());
+        assert_eq!(reader.population().total(), 0);
         let during: i64 = sqlx::query_scalar("SELECT count(*) FROM presence.snapshots")
             .fetch_one(&pool)
             .await
@@ -1695,15 +1847,19 @@ mod module_sources {
             .await
             .unwrap()
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .expect("the view was available when the pass began");
         assert_eq!(
             (
                 summary.peers,
                 summary.islands,
                 summary.hot_scenes,
-                summary.scene_users
+                summary.scene_users,
+                summary.worlds_polled,
+                summary.world_users
             ),
-            (5, 1, 1, 1)
+            (4, 1, 1, 1, 1, 1),
+            "the pass wrote the state it retained, not the one the view moved to"
         );
         let id = summary.snapshot_id;
         type PeerRow = (String, Vec<Option<i32>>, Vec<Option<f64>>, Option<i64>);
@@ -1715,7 +1871,25 @@ mod module_sources {
             peers,
             vec![
                 (
-                    "extreme".into(),
+                    format!("0x{:040x}", 1),
+                    vec![Some(-1), Some(0)],
+                    vec![Some(-16.), Some(0.), Some(0.)],
+                    t
+                ),
+                (
+                    format!("0x{:040x}", 2),
+                    vec![None, None],
+                    vec![Some(34_359_738_368.), Some(0.), Some(0.)],
+                    t
+                ),
+                (
+                    format!("0x{:040x}", 3),
+                    vec![Some(0), Some(0)],
+                    vec![Some(0.), Some(0.), Some(0.)],
+                    t
+                ),
+                (
+                    format!("0x{:040x}", 4),
                     vec![None, None],
                     vec![
                         Some(f64::from(f32::MAX)),
@@ -1724,31 +1898,20 @@ mod module_sources {
                     ],
                     t
                 ),
-                (
-                    "large".into(),
-                    vec![None, Some(0)],
-                    vec![Some(34_359_738_368.), Some(0.), Some(0.)],
-                    t
-                ),
-                (
-                    "negative".into(),
-                    vec![Some(-1), Some(0)],
-                    vec![Some(-0.5), Some(0.), Some(0.)],
-                    t
-                ),
-                (
-                    "nonfinite".into(),
-                    vec![None, None],
-                    vec![None, None, None],
-                    t
-                ),
-                (
-                    "zErO".into(),
-                    vec![Some(0), Some(0)],
-                    vec![Some(0.), Some(0.), Some(0.)],
-                    t
-                ),
             ]
+        );
+        let worlds: Vec<(String, Value, i32, Option<i32>)> = sqlx::query_as(
+            "SELECT world_name, addresses, count, live_users FROM presence.world_membership WHERE snapshot_id=$1"
+        ).bind(id).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            worlds,
+            vec![(
+                "foo.dcl.eth".into(),
+                json!([format!("0x{:040x}", 5)]),
+                1,
+                Some(1)
+            )],
+            "occupancy and worlds come from the view, with one number for a World"
         );
         type IslandRow = (String, i32, Option<i32>, Vec<Option<f64>>, Option<f64>);
         let island: IslandRow = sqlx::query_as(
@@ -1775,13 +1938,21 @@ mod module_sources {
             committed.push(body);
         }
         assert_eq!(committed[0]["current"]["snapshot_id"], id);
-        assert_eq!(committed[0]["current"]["peers_count"], 5);
+        assert_eq!(committed[0]["current"]["peers_count"], 4);
         assert_eq!(committed[0]["current"]["islands_count"], 1);
         assert_eq!(committed[0]["current"]["hot_scenes_count"], 1);
         assert_eq!(committed[1]["scenes"][0]["pointer"], "-1,0");
         assert_eq!(committed[1]["scenes"][0]["scene_name"], "Retained");
         assert_eq!(committed[1]["scenes"][0]["count"], 1);
-        assert_eq!(committed[2]["worlds"], serde_json::json!([]));
+        assert_eq!(committed[2]["worlds"].as_array().unwrap().len(), 1);
+        assert_eq!(committed[2]["worlds"][0]["world_name"], "foo.dcl.eth");
+        assert_eq!(
+            (
+                committed[2]["worlds"][0]["count"].as_i64(),
+                committed[2]["worlds"][0]["live_users"].as_i64()
+            ),
+            (Some(1), Some(1))
+        );
         assert_eq!(committed[3]["history"].as_array().unwrap().len(), 1);
         assert_eq!(committed[3]["history"][0], committed[1]["scenes"][0]);
 
@@ -1814,7 +1985,7 @@ mod module_sources {
                 islands.data[0].max_peers = u32::MAX;
                 next.islands = islands.encode_to_vec();
             }
-            publish_snapshot(&bus, &next, 4 + index as u64);
+            publish_snapshot(&bus, &next, 5 + index as u64);
             *content.next.lock().unwrap() = Some(answer);
             let running = state.clone();
             let pass = tokio::spawn(async move {
@@ -1902,10 +2073,10 @@ async fn the_envelope_has_the_data_plane_shape() {
 #[test]
 fn settings_keep_the_old_defaults_for_unset_or_zero_knobs() {
     let s = Settings::new(false).with_knobs(0, Some("  "), Some(0));
-    assert_eq!(s.snapshot_interval, std::time::Duration::from_secs(300));
+    assert_eq!(s.snapshot_interval, std::time::Duration::from_secs(60));
     assert_eq!(s.genesis_realm, "main");
     assert_eq!(s.retention_days, None);
-    let s = Settings::new(true).with_knobs(60, Some("test"), Some(30));
+    let s = Settings::new(true).with_knobs(120, Some("test"), Some(30));
     assert_eq!(
         (
             s.writes_enabled,
@@ -1913,7 +2084,7 @@ fn settings_keep_the_old_defaults_for_unset_or_zero_knobs() {
             s.genesis_realm.as_str(),
             s.retention_days
         ),
-        (true, 60, "test", Some(30))
+        (true, 120, "test", Some(30))
     );
 }
 
