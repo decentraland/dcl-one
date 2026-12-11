@@ -55,14 +55,30 @@ const RATE_MAX: f64 = 1.06;
 const DILATION_GAIN_PER_SEC: f64 = 3.0;
 /// Playhead errors below this play at rate 1.
 const DILATION_DEAD_ZONE_SECS: f64 = 0.005;
-/// A playhead this far behind its goal jumps forward to it instead of dilating, in motion.
-/// Within the rate bounds a 250 ms error takes over 4 s to work off speeding up; past it the
-/// avatar would play off tempo for longer than a single jump disturbs it. A starting value, not
-/// yet calibrated against measured playback. A playhead ahead of its goal never jumps back in
-/// motion, however far: that would replay the path the avatar has just walked, so it slows down
-/// at [`RATE_MIN`] instead. Where the path is at rest any error past the dead zone jumps, either
-/// way: the jump draws the same pose.
+/// A playhead this far behind its goal stops dilating, in motion: within the rate bounds a 250 ms
+/// error takes over 4 s to work off speeding up, and the avatar would play off tempo for that
+/// long. Past it the playhead catches up at [`RATE_CATCH_UP`] instead, or jumps forward to its
+/// goal past [`CATCH_UP_BEHIND_SECS`]; without dilation (the self replica's ghost) and on a new
+/// clock it jumps. A playhead ahead of its goal never jumps back in motion, however far: that
+/// would replay the path the avatar has just walked, so it slows down at [`RATE_MIN`] instead.
+/// Where the path is at rest any error past the dead zone jumps, either way: the jump draws the
+/// same pose.
 const HARD_RESET_SECS: f64 = 0.250;
+/// Rate a playhead more than [`HARD_RESET_SECS`] behind its goal plays at, in motion, until it
+/// reaches the goal (a goal moved on: the clock floor falling as late deliveries end, or the
+/// delay falling). The avatar runs along the received path at most 1.7 times as fast as its
+/// sender went, as Unity Explorer plays a backlog of queued states (`MaxSpeedUpTimeDivider`),
+/// instead of jumping there and closing the jump as an offset.
+const RATE_CATCH_UP: f64 = 1.7;
+/// Longest catch-up at [`RATE_CATCH_UP`], real seconds. A playhead further behind than it works
+/// off in this time, [`CATCH_UP_BEHIND_SECS`], jumps to its goal instead. 700 ms of backlog
+/// covers the 500 ms stall the replication cells hold (N4) and the delay's own ceiling,
+/// [`MAX_DELAY_SECS`]; a longer one is an outage, not a late burst, and a second of the avatar
+/// running at 1.7 times its sender's pace already reads as another motion rather than a catch-up,
+/// which a single jump disturbs less. A starting value, to calibrate on recorded stalls.
+const CATCH_UP_MAX_SECS: f64 = 1.0;
+/// How far behind its goal a playhead in motion may be and still catch up, seconds.
+const CATCH_UP_BEHIND_SECS: f64 = CATCH_UP_MAX_SECS * (RATE_CATCH_UP - 1.0);
 
 /// What the target delay trades. Both measure the same need; they differ in how much of it they
 /// cover and how much they leave to extrapolation.
@@ -350,9 +366,9 @@ pub(crate) struct PlayheadStep {
     /// Server seconds played per real second this frame.
     pub(crate) rate: f64,
     /// The playhead jumped to its goal: the first frame, a playhead more than
-    /// [`HARD_RESET_SECS`] behind its goal (either way on a new clock's first frame), or an error
-    /// past the dead zone where the path is at rest. The pose jumps with it unless the
-    /// sampler smooths it.
+    /// [`CATCH_UP_BEHIND_SECS`] behind its goal in motion ([`HARD_RESET_SECS`] without dilation,
+    /// and either way on a new clock's first frame), or an error past the dead zone where the
+    /// path is at rest. The pose jumps with it unless the sampler smooths it.
     pub(crate) hard_reset: bool,
 }
 
@@ -386,6 +402,8 @@ pub(crate) struct DelayController {
     /// A new clock came since the last frame: the playhead's server time and the goal's may be
     /// any distance apart, either way.
     new_clock: bool,
+    /// The playhead runs at [`RATE_CATCH_UP`] until it reaches its goal.
+    catching_up: bool,
 }
 
 impl DelayController {
@@ -405,6 +423,7 @@ impl DelayController {
             target: 0.0,
             playhead: None,
             new_clock: false,
+            catching_up: false,
         };
         delay.retarget();
         delay
@@ -577,13 +596,15 @@ impl DelayController {
     /// runs on where the old one did keeps dilating.
     pub(crate) fn restart(&mut self) {
         self.new_clock = true;
+        self.catching_up = false;
     }
 
     /// Moves the playhead by a frame of `dt_real` real seconds toward its goal,
     /// `now_real − theta − target`, all in seconds. `at_rest(a, b)` tells whether the avatar's
     /// path holds still between the server times `a` and `b`: then the playhead jumps to its
     /// goal at any error past the dead zone, as the pose drawn does not change. In motion it
-    /// only jumps forward.
+    /// dilates, catches up at [`RATE_CATCH_UP`] from more than [`HARD_RESET_SECS`] behind, and
+    /// only jumps forward, from more than [`CATCH_UP_BEHIND_SECS`] behind.
     pub(crate) fn advance(
         &mut self,
         now_real: f64,
@@ -595,8 +616,8 @@ impl DelayController {
     }
 
     /// [`Self::advance`] toward the goal of `target` rather than the measured one, and at rate 1
-    /// throughout unless `dilate`: the playhead then reaches a moved goal only by the jumps
-    /// [`Self::advance`] makes too (far behind it, at rest, on a new clock).
+    /// throughout unless `dilate`: the playhead then reaches a moved goal only by jumps (more than
+    /// [`HARD_RESET_SECS`] behind it, at rest, on a new clock), and never catches up.
     pub(crate) fn advance_to(
         &mut self,
         now_real: f64,
@@ -610,17 +631,33 @@ impl DelayController {
         let new_clock = std::mem::take(&mut self.new_clock);
         let jumps = self.playhead.is_none_or(|t_play| {
             let error = goal - (t_play + dt_real);
-            let behind = if new_clock { error.abs() } else { error };
-            behind > HARD_RESET_SECS
-                || (error.abs() >= DILATION_DEAD_ZONE_SECS && at_rest(t_play + dt_real, goal))
+            let too_far = if new_clock {
+                error.abs() > HARD_RESET_SECS
+            } else if dilate {
+                error > CATCH_UP_BEHIND_SECS
+            } else {
+                error > HARD_RESET_SECS
+            };
+            too_far || (error.abs() >= DILATION_DEAD_ZONE_SECS && at_rest(t_play + dt_real, goal))
         });
         let step = match self.playhead {
             Some(t_play) if !jumps => {
                 let error = goal - (t_play + dt_real);
-                let rate = if dilate { dilation_rate(error) } else { 1.0 };
+                // Far behind in motion the playhead runs along the path until it reaches its goal.
+                self.catching_up =
+                    dilate && error > 0.0 && (self.catching_up || error > HARD_RESET_SECS);
+                let rate = if self.catching_up {
+                    RATE_CATCH_UP
+                } else if dilate {
+                    dilation_rate(error)
+                } else {
+                    1.0
+                };
                 let catch_up = dt_real * (rate - 1.0);
                 if catch_up.abs() > error.abs() {
-                    // A frame longer than 1 / gain would carry the playhead past its goal.
+                    // A frame longer than 1 / gain would carry the playhead past its goal, as
+                    // would the last frame of a catch-up.
+                    self.catching_up = false;
                     PlayheadStep {
                         t_play: goal,
                         rate: 1.0 + error / dt_real,
@@ -634,11 +671,14 @@ impl DelayController {
                     }
                 }
             }
-            _ => PlayheadStep {
-                t_play: goal,
-                rate: 1.0,
-                hard_reset: true,
-            },
+            _ => {
+                self.catching_up = false;
+                PlayheadStep {
+                    t_play: goal,
+                    rate: 1.0,
+                    hard_reset: true,
+                }
+            }
         };
         self.playhead = Some(step.t_play);
         step
@@ -1348,17 +1388,20 @@ mod tests {
         }
     }
 
-    /// A playhead more than 250 ms behind its goal jumps to it; any other error dilates, and
-    /// one ahead of the goal slows the playhead down however far it is.
+    /// A playhead more than 250 ms behind its goal catches up at 1.7, and jumps to the goal only
+    /// from more than 700 ms behind; any other error dilates, and one ahead of the goal slows the
+    /// playhead down however far it is.
     #[test]
-    fn a_playhead_error_past_250ms_resets_forward_and_below_dilates() {
+    fn a_playhead_error_past_250ms_catches_up_past_700ms_resets_and_below_dilates() {
         let dt = 1.0 / 60.0;
-        for (shift, reset) in [
-            (0.24, false),
-            (0.26, true),
-            (-0.24, false),
-            (-0.26, false),
-            (-2.0, false),
+        for (shift, reset, rate) in [
+            (0.24, false, RATE_MAX),
+            (0.26, false, RATE_CATCH_UP),
+            (0.69, false, RATE_CATCH_UP),
+            (0.71, true, 1.0),
+            (-0.24, false, RATE_MIN),
+            (-0.26, false, RATE_MIN),
+            (-2.0, false, RATE_MIN),
         ] {
             let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
             assert!(
@@ -1372,10 +1415,49 @@ mod tests {
             if reset {
                 let goal = 100.0 + dt - theta - delay.target_delay();
                 assert_eq!(step.t_play, goal, "shift {shift}");
-            } else {
-                assert_eq!(step.rate, if shift > 0.0 { RATE_MAX } else { RATE_MIN });
             }
+            assert_eq!(step.rate, rate, "shift {shift}");
         }
+    }
+
+    /// A playhead 400 ms behind its goal in motion, as when the goal moves on after a burst of
+    /// late states, runs along the path at 1.7 until it reaches the goal, in 0.4 / 0.7 s, without
+    /// a jump; then it plays at rate 1.
+    #[test]
+    fn a_playhead_far_behind_in_motion_runs_to_its_goal_at_1_7() {
+        let dt = 1.0 / 60.0;
+        let mut delay = DelayController::new(DelayMode::Smooth, Tier::Near, None);
+        delay.advance(100.0, THETA, dt, in_motion);
+        let theta = THETA - 0.4;
+        let mut now = 100.0;
+        let mut previous = f64::MIN;
+        let mut frames = 0u32;
+        loop {
+            now += dt;
+            frames += 1;
+            let step = delay.advance(now, theta, dt, in_motion);
+            assert!(!step.hard_reset, "frame {frames}: the playhead jumped");
+            assert!(
+                step.t_play > previous,
+                "frame {frames}: the playhead went back"
+            );
+            previous = step.t_play;
+            let goal = now - theta - delay.target_delay();
+            if (step.t_play - goal).abs() < 1e-9 {
+                break;
+            }
+            assert_eq!(step.rate, RATE_CATCH_UP, "frame {frames}");
+            assert!(frames < 120, "the playhead did not reach its goal");
+        }
+        let secs = f64::from(frames) * dt;
+        let expected = 0.4 / (RATE_CATCH_UP - 1.0);
+        assert!(
+            (secs - expected).abs() < 2.0 * dt,
+            "{secs} s, not {expected} s"
+        );
+        let step = delay.advance(now + dt, theta, dt, in_motion);
+        assert_eq!(step.rate, 1.0);
+        assert!(!step.hard_reset);
     }
 
     /// On a new clock the goal may be anywhere: past 250 ms the playhead jumps to it once,
