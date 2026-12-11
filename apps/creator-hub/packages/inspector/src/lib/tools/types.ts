@@ -128,5 +128,11 @@ export interface EditorTool<State = any, Action = any> {
   activate(ctx: ToolContext): Promise<ToolSession<State, Action>>;
   /** Ground for placing items, from a context with no viewport surface. */
   ground?(ctx: ToolContext): ToolGround;
-  Panel: React.ComponentType<ToolPanelProps<State, Action>>;
+  /** Controls in the side panel. A tool has a `Panel`, an `Overlay`, or both. */
+  Panel?: React.ComponentType<ToolPanelProps<State, Action>>;
+  /**
+   * Controls drawn over the viewport. A tool that has them shows them instead of its
+   * `Panel`, and the side panel stays closed while it runs.
+   */
+  Overlay?: React.ComponentType<ToolPanelProps<State, Action>>;
 }

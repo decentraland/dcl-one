@@ -154,7 +154,8 @@ const App = () => {
               </>
             )}
             {!hiddenPanels[PanelName.COMPONENTS] &&
-              (isUIDesigner || activeTool !== null || selectedEntity !== null) && (
+              (isUIDesigner ||
+                (activeTool !== null ? !activeTool.tool.Overlay : selectedEntity !== null)) && (
                 <>
                   <PanelResizeHandle className="horizontal-handle" />
                   <Panel

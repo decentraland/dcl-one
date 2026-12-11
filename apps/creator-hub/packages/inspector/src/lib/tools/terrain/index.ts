@@ -50,5 +50,5 @@ export const terrainTool: EditorTool<TerrainState, TerrainAction> = {
   experimental: true,
   activate: startTerrainSession,
   ground: createTerrainGround,
-  Panel: TerrainPanel,
+  Overlay: TerrainPanel,
 };

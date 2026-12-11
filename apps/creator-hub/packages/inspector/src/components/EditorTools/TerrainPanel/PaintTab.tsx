@@ -1,14 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { TbPlus, TbX } from 'react-icons/tb';
 
 import { Button } from '../../Button';
 import { Accordion, Dropdown, RangeField, TextField } from '../../ui';
 import type { GreyImage } from '../../../lib/tools/terrain/generate';
 import { readHeightmap } from '../../../lib/tools/terrain/heightmap';
-import type { LayerTexture, PaintMode } from '../../../lib/tools/terrain/session';
-import { AUTO_LAYER } from '../../../lib/tools/terrain/session';
+import type { LayerTexture } from '../../../lib/tools/terrain/session';
 import { BUILTIN_TEXTURES, COVER_PRESETS } from '../../../lib/tools/terrain/layers';
-import { LayerSettings, MasksBlock, TintField } from './advanced';
+import { LayerSettings, MasksBlock } from './advanced';
 import { BrushBlock, CommitRange, Segmented } from './controls';
 import type { Props } from './controls';
 
@@ -223,23 +221,14 @@ const PaintFromImage: React.FC<Props & { busy: boolean; index: number }> = ({
   );
 };
 
-const PAINT_MODES: { value: PaintMode; label: string; hint: string }[] = [
-  { value: 'texture', label: 'Texture', hint: 'Paint a layer' },
-  { value: 'tint', label: 'Tint', hint: 'Colour the ground; Shift removes the tint' },
-];
-
 /** The tint brush, and the colour variation over the whole terrain. */
 const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
   <>
-    <TintField
-      state={state}
-      perform={perform}
-    />
     <BrushBlock
       state={state}
       perform={perform}
+      basics={false}
     />
-    <p className={styles.hint}>Drag to tint the ground · Shift removes the tint.</p>
     <Accordion label="Colour variation">
       <div className={styles.layerEditor}>
         <CommitRange
@@ -277,7 +266,7 @@ const TintMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy })
 );
 
 /** Asks which texture a new layer starts with, then adds it as one undo step. */
-const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> = ({
+export const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> = ({
   state,
   perform,
   busy,
@@ -381,126 +370,30 @@ const NewLayer: React.FC<Props & { busy: boolean; onDone: () => void }> = ({
   );
 };
 
-const TextureMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
-  const [adding, setAdding] = useState(false);
-  const canRemove = state.layers.length > 1;
-  return (
-    <>
-      <div
-        className={styles.layers}
-        role="radiogroup"
-        aria-label="Paint layer"
-      >
-        <button
-          type="button"
-          role="radio"
-          aria-checked={state.brush.layer === AUTO_LAYER}
-          title="Hand ground back to the layers' slope rules (0)"
-          className={styles.layer}
-          onClick={() => void perform({ type: 'setBrush', brush: { layer: AUTO_LAYER } })}
-        >
-          <span className={`${styles.swatch} ${styles.addSwatch}`}>A</span>
-          <span className={styles.layerName}>Auto</span>
-        </button>
-        {state.layers.map((layer, index) => (
-          <div
-            key={layer.id}
-            className={styles.layerItem}
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={state.brush.layer === index}
-              title={index < 9 ? `${layer.name} (${index + 1})` : layer.name}
-              className={styles.layer}
-              onClick={() => void perform({ type: 'setBrush', brush: { layer: index } })}
-            >
-              <span
-                className={styles.swatch}
-                style={{ backgroundImage: layer.url ? `url("${layer.url}")` : undefined }}
-              />
-              <span className={styles.layerName}>{layer.name}</span>
-            </button>
-            <button
-              type="button"
-              className={styles.layerRemove}
-              disabled={busy || !canRemove}
-              aria-label={`Remove layer ${layer.name}`}
-              title={
-                canRemove
-                  ? `Remove ${layer.name}: its ground shows the first layer`
-                  : 'The terrain keeps at least one layer'
-              }
-              onClick={() => void perform({ type: 'removeLayer', index })}
-            >
-              <TbX size={12} />
-            </button>
-          </div>
-        ))}
-        {state.layers.length < state.maxLayers && (
-          <button
-            type="button"
-            className={styles.layer}
-            disabled={busy}
-            title="Add a layer"
-            aria-label="Add a layer"
-            aria-expanded={adding}
-            onClick={() => setAdding(!adding)}
-          >
-            <span className={`${styles.swatch} ${styles.addSwatch}`}>
-              <TbPlus size={18} />
-            </span>
-            <span className={styles.layerName}>Add</span>
-          </button>
-        )}
-      </div>
-      {adding && state.layers.length < state.maxLayers && (
-        <NewLayer
-          state={state}
-          perform={perform}
-          busy={busy}
-          onDone={() => setAdding(false)}
-        />
-      )}
-      <BrushBlock
-        state={state}
-        perform={perform}
-        strength={false}
-        falloff={false}
-      />
-      <p className={styles.hint}>
-        Shift paints the first layer. Alt+click picks the layer under it.
-      </p>
-      <LayerEditor
-        state={state}
-        perform={perform}
-        busy={busy}
-      />
-    </>
-  );
-};
-
-export const PaintTab: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+/** Everything of Paint the card doesn't show: the layer's settings, colour variation, masks. */
+export const PaintMore: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
   <section className={styles.section}>
-    <Segmented
-      label="Paint"
-      value={state.brush.paintMode}
-      options={PAINT_MODES}
-      onChange={paintMode => void perform({ type: 'setBrush', brush: { paintMode } })}
-    />
-    {state.brush.paintMode === 'tint' && (
+    {state.brush.paintMode === 'tint' ? (
       <TintMode
         state={state}
         perform={perform}
         busy={busy}
       />
-    )}
-    {state.brush.paintMode === 'texture' && (
-      <TextureMode
-        state={state}
-        perform={perform}
-        busy={busy}
-      />
+    ) : (
+      <>
+        <BrushBlock
+          state={state}
+          perform={perform}
+          basics={false}
+          strength={false}
+          falloff={false}
+        />
+        <LayerEditor
+          state={state}
+          perform={perform}
+          busy={busy}
+        />
+      </>
     )}
     <MasksBlock
       state={state}

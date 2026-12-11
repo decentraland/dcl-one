@@ -323,14 +323,11 @@ const BaseForm: React.FC<Props & { busy: boolean; close(): void }> = ({
   );
 };
 
-export const GenerateTab: React.FC<Props & { busy: boolean }> = props => {
+/** Hills, heightmap import and export, and raising the base level, each as a form. */
+export const GenerateMore: React.FC<Props & { busy: boolean }> = props => {
   const [form, setForm] = useState<Form>(null);
   const close = () => setForm(null);
   const { state, perform } = props;
-  // Leaving the tab with a preview open puts the ground back.
-  const performRef = useRef(perform);
-  performRef.current = perform;
-  useEffect(() => () => void performRef.current({ type: 'cancelGenerate' }), []);
 
   return (
     <section className={styles.section}>

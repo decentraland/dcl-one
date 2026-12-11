@@ -33,7 +33,10 @@ terrain is its first tool.
 4. **Built-in tools use a plugin-ready API.** A tool reaches the editor only through
    `ToolContext`: asynchronous, plain data, checked against a manifest (`id`, `version`,
    `apiVersion` and the files and components it may read or touch). Built-in panels are React
-   components; everything else a tool does could run in a sandbox unchanged.
+   components; everything else a tool does could run in a sandbox unchanged. A tool shows its
+   controls in the side panel (`Panel`) or over the viewport (`Overlay`); a tool with an
+   overlay keeps the side panel closed while it runs, and its overlay hides while the scene
+   runs.
 5. **Both viewports host tools.** Babylon draws previews as raw meshes. Bevy runs the engine
    in an iframe, where a scene can draw only primitives and model files, so its tool surface
    splits three ways: the editor agent scene streams the ray under the pointer and draws
@@ -283,13 +286,15 @@ toggle is shown and honoured only in non-production builds. A change reloads the
   tree reads the root's children from the editor's `Nodes` component; when the saved component
   has no entry for the root, the editor adds one on load, holding every entity no other entry
   lists, and saves it.
-- **Panel:** tabs for Sculpt, Paint, Scatter, Water and Generate; a settings menu for edge
-  lock, mesh detail, grid size and removal; and a meter of the terrain's triangles against
-  10,000 per parcel, ground and scatter shown apart. Nothing is blocked past the budget. A
-  first-run hint stays closed once dismissed: Creator Hub keeps closed hints per user in its
-  settings (`dismissedHints`, through the `get_dismissed_hints` and `dismiss_hint` scene calls),
-  because the inspector frame's local storage starts empty each launch; the standalone
-  inspector keeps them in local storage.
+- **Controls over the viewport:** a vertical toolbar of Sculpt, Paint, Scatter, Water and
+  Generate, then View, settings and close. Each tool shows a card of its main controls as
+  pictures (brushes, texture swatches, model thumbnails, water spheres, preset pictures) with
+  size and strength; one "⋯" per tool opens every other setting it has. The settings menu holds
+  edge lock, mesh detail, grid size and removal. A small ring shows the terrain's triangles
+  against 10,000 per parcel, and turns amber near the limit and red past it; it opens the full
+  meter (ground and scatter apart, textures, materials, height). Nothing is blocked past the
+  budget. A scene with no terrain shows a gallery of starting landscapes: picking one creates it.
+  Errors and notices show as small notes beside the toolbar.
 - **Out-of-scene check:** the Babylon editor measures a model's meshes in the entity's own
   space after computing each node's position, so parts nested under the nodes of a multi-node
   model are no longer measured at the scene's origin and reported outside the scene.

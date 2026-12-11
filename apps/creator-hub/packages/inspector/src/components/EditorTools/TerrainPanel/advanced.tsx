@@ -1,5 +1,4 @@
 import React, { useRef } from 'react';
-import { TbEye } from 'react-icons/tb';
 
 import { Button } from '../../Button';
 import { Accordion, CheckboxField, ColorPicker } from '../../ui';
@@ -109,64 +108,55 @@ export const MasksBlock: React.FC<Props & { tab: MaskTab }> = ({ state, perform,
   );
 };
 
-/** The panel header's view menu: contour lines, slope colours and the readout. */
+/** The view options: contour lines, slope colours and the readout. */
 export const ViewMenu: React.FC<Props> = ({ state, perform }) => {
   const contours = state.analysis.contours;
   return (
-    <details className={styles.viewMenu}>
-      <summary
-        className={styles.iconButton}
-        aria-label="View"
-        title="View"
-      >
-        <TbEye size={16} />
-      </summary>
-      <div className={styles.viewPanel}>
-        <CheckboxField
-          label="Slope colours"
-          checked={state.analysis.slope}
-          onChange={e => void perform({ type: 'setView', analysis: { slope: e.target.checked } })}
-        />
-        {state.analysis.slope && (
-          <ul className={styles.legend}>
-            {SLOPE_BANDS.map((band, i) => (
-              <li key={band.name}>
-                <span
-                  className={styles.legendSwatch}
-                  style={{ background: hexOfLinear(band.color) }}
-                />
-                {band.name} {i === 0 ? `under ${band.below}°` : `to ${band.below}°`}
-              </li>
-            ))}
-          </ul>
-        )}
-        <CheckboxField
-          label="Contour lines"
-          checked={contours !== null}
-          onChange={e =>
-            void perform({
-              type: 'setView',
-              analysis: { contours: e.target.checked ? 1 : null },
-            })
+    <div className={styles.section}>
+      <CheckboxField
+        label="Slope colours"
+        checked={state.analysis.slope}
+        onChange={e => void perform({ type: 'setView', analysis: { slope: e.target.checked } })}
+      />
+      {state.analysis.slope && (
+        <ul className={styles.legend}>
+          {SLOPE_BANDS.map((band, i) => (
+            <li key={band.name}>
+              <span
+                className={styles.legendSwatch}
+                style={{ background: hexOfLinear(band.color) }}
+              />
+              {band.name} {i === 0 ? `under ${band.below}°` : `to ${band.below}°`}
+            </li>
+          ))}
+        </ul>
+      )}
+      <CheckboxField
+        label="Contour lines"
+        checked={contours !== null}
+        onChange={e =>
+          void perform({
+            type: 'setView',
+            analysis: { contours: e.target.checked ? 1 : null },
+          })
+        }
+      />
+      {contours !== null && (
+        <Segmented
+          label="Contour spacing"
+          value={String(contours)}
+          options={CONTOUR_STEPS.map(step => ({ value: String(step), label: `${step} m` }))}
+          onChange={value =>
+            void perform({ type: 'setView', analysis: { contours: Number(value) } })
           }
         />
-        {contours !== null && (
-          <Segmented
-            label="Contour spacing"
-            value={String(contours)}
-            options={CONTOUR_STEPS.map(step => ({ value: String(step), label: `${step} m` }))}
-            onChange={value =>
-              void perform({ type: 'setView', analysis: { contours: Number(value) } })
-            }
-          />
-        )}
-        <CheckboxField
-          label="Readout under the pointer"
-          checked={state.showReadout}
-          onChange={e => void perform({ type: 'setView', showReadout: e.target.checked })}
-        />
-      </div>
-    </details>
+      )}
+      <CheckboxField
+        label="Readout under the pointer"
+        checked={state.showReadout}
+        onChange={e => void perform({ type: 'setView', showReadout: e.target.checked })}
+      />
+    </div>
   );
 };
 

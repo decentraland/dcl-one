@@ -6,45 +6,52 @@ declare const page: Page;
 
 const TOOL_BUTTON = 'button.editor-tool[title="Terrain"]';
 
+const toolbar = () => page.getByRole('toolbar', { name: 'Terrain tools' });
+const gallery = () => page.getByRole('dialog', { name: 'Start a terrain' });
+
 class TerrainPageObject {
-  /** Open the terrain tool from the toolbar and wait for its panel. */
+  /** Open the terrain tool from the toolbar and wait for its controls over the viewport. */
   async open() {
     await actUntil(
       () => page.locator(TOOL_BUTTON).click(),
-      () =>
-        page
-          .getByRole('heading', { name: 'Terrain', exact: true })
-          .waitFor({ state: 'visible', timeout: 3_000 }),
+      () => toolbar().or(gallery()).waitFor({ state: 'visible', timeout: 3_000 }),
     );
   }
 
-  /** Leave the tool with Esc and wait for its panel to go. */
+  /** Leave the tool with Esc and wait for its controls to go. */
   async close() {
     await page.keyboard.press('Escape');
-    await page
-      .getByRole('heading', { name: 'Terrain', exact: true })
-      .waitFor({ state: 'detached' });
+    await toolbar().or(gallery()).waitFor({ state: 'detached' });
   }
 
-  /** Make a terrain on the scene's parcels from a starting point and wait until it is saved. */
+  /** Make a terrain from a starting picture in the gallery and wait until it is saved. */
   async create(preset = 'Flat') {
-    await page.getByRole('radio', { name: new RegExp(`^${preset}`) }).click();
-    await page.getByRole('button', { name: 'Create terrain' }).click();
-    await page.getByRole('tablist', { name: 'Terrain tools' }).waitFor({ state: 'visible' });
+    await gallery().getByRole('button', { name: preset, exact: true }).click();
+    await toolbar().waitFor({ state: 'visible' });
     await this.waitUntilSaved();
   }
 
-  /** Open one of the panel's tabs: Sculpt, Paint, Scatter, Water or Generate. */
-  async tab(name: string) {
-    await page.getByRole('tab', { name }).click();
-    await page.getByRole('tab', { name, selected: true }).waitFor({ state: 'visible' });
+  /** Pick one of the toolbar's tools: Sculpt, Paint, Scatter, Water or Generate. */
+  async tool(name: string) {
+    await toolbar().getByRole('button', { name, exact: true }).click();
+    await toolbar()
+      .getByRole('button', { name, exact: true, pressed: true })
+      .waitFor({ state: 'visible' });
   }
 
-  /** The names of the water bodies the Water tab lists. */
+  /** Open the current tool's "⋯" settings. */
+  async more() {
+    const button = page.getByRole('button', { name: 'More settings' });
+    if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+    return page.getByRole('dialog', { name: / settings$/ });
+  }
+
+  /** The names of the water bodies the Water tool's settings list. */
   async waterBodies() {
-    await this.tab('Water');
-    return page
-      .locator('[role=tabpanel] button[aria-label^="Remove "]')
+    await this.tool('Water');
+    const more = await this.more();
+    return more
+      .locator('button[aria-label^="Remove "]')
       .evaluateAll(buttons =>
         buttons.map(b => (b.getAttribute('aria-label') ?? '').replace(/^Remove /, '')),
       );
@@ -55,67 +62,69 @@ class TerrainPageObject {
    * terrain to it and wait until it is saved.
    */
   async fill(steps: number) {
-    await this.tab('Sculpt');
-    const slider = page
+    await this.tool('Sculpt');
+    const more = await this.more();
+    const slider = more
       .locator('.Range.Field')
       .filter({ hasText: 'Height (m)' })
       .locator('input.RangeInput');
     await slider.focus();
     await page.keyboard.press('Home');
     for (let i = 0; i < steps; i++) await page.keyboard.press('ArrowRight');
-    await page.getByRole('button', { name: 'Level all', exact: true }).click();
+    await more.getByRole('button', { name: 'Level all', exact: true }).click();
     await this.waitUntilSaved();
   }
 
-  /** Remove the terrain and wait for the empty state. */
+  /** Remove the terrain and wait for the starting gallery. */
   async remove() {
     const settings = page.getByRole('button', { name: 'Terrain settings' });
     if ((await settings.getAttribute('aria-expanded')) !== 'true') await settings.click();
     await page.getByRole('button', { name: 'Remove terrain' }).click();
-    await page.getByRole('button', { name: 'Create terrain' }).waitFor({ state: 'visible' });
+    await gallery().waitFor({ state: 'visible' });
   }
 
-  /** The names of the Paint tab's layers. */
+  /** The names of the Paint tool's layers. */
   async paintLayers() {
-    await this.tab('Paint');
+    await this.tool('Paint');
     return page
       .getByRole('radiogroup', { name: 'Paint layer' })
       .getByRole('radio')
-      .evaluateAll(radios => radios.map(r => r.textContent?.trim() ?? ''));
+      .evaluateAll(radios => radios.map(r => r.getAttribute('aria-label') ?? ''));
   }
 
   /** Add a snow or sand cover layer from the Add layer picker and wait until it is saved. */
   async addCoverLayer(name: 'Snow' | 'Sand') {
-    await this.tab('Paint');
+    await this.tool('Paint');
     await page.getByRole('button', { name: 'Add a layer' }).click();
     await page.getByRole('button', { name: `${name} cover`, exact: true }).click();
     await this.waitUntilSaved();
   }
 
-  /** Export the heightmap from the Generate tab; resolves to the panel's note about it. */
+  /** Export the heightmap from Generate's settings; resolves to the note about it. */
   async exportHeightmap() {
-    await this.tab('Generate');
-    await page.getByRole('button', { name: 'Export 16-bit PNG' }).click();
+    await this.tool('Generate');
+    const more = await this.more();
+    await more.getByRole('button', { name: 'Export 16-bit PNG' }).click();
     const note = page.getByText(/^Exported heightmap\.png/);
     await note.waitFor({ state: 'visible' });
     return note.textContent();
   }
 
-  /** Switch one of the View menu's checkboxes, e.g. "Slope colours". */
+  /** Switch one of the View options, e.g. "Slope colours". */
   async toggleView(label: string) {
-    const menu = page.getByLabel('View', { exact: true });
-    await menu.click();
-    await page.getByLabel(label).click();
+    const view = toolbar().getByRole('button', { name: 'View', exact: true });
+    if ((await view.getAttribute('aria-expanded')) !== 'true') await view.click();
+    await page.getByRole('dialog', { name: 'View' }).getByLabel(label).click();
   }
 
-  /** Switch the Scatter tab to Grass and list the layers grass may grow on. */
+  /** Switch Scatter to Grass and list the layers grass may grow on. */
   async grassLayers() {
-    await this.tab('Scatter');
+    await this.tool('Scatter');
     await page.getByRole('radio', { name: 'Grass', exact: true }).click();
     return page
       .getByRole('group', { name: 'Grows on' })
       .getByRole('button')
-      .evaluateAll(buttons => buttons.map(b => b.textContent?.trim() ?? ''));
+      .evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label') ?? ''));
   }
 
   private async waitUntilSaved() {

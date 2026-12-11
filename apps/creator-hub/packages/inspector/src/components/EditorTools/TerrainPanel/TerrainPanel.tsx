@@ -1,162 +1,240 @@
-import React, { useState } from 'react';
-import { TbBrush, TbDroplet, TbMountain, TbSettings, TbTrees, TbWand } from 'react-icons/tb';
+import React, { useEffect, useState } from 'react';
+import {
+  TbBrush,
+  TbDots,
+  TbDroplet,
+  TbEye,
+  TbMountain,
+  TbSettings,
+  TbTrees,
+  TbWand,
+  TbX,
+} from 'react-icons/tb';
 
 import { Button } from '../../Button';
 import { CheckboxField } from '../../ui';
+import { deactivateTool } from '../../../lib/tools/active';
 import type { Preset } from '../../../lib/tools/terrain/generate';
-import type { MeshDetail } from '../../../lib/tools/terrain/codec';
 import type { TerrainMode } from '../../../lib/tools/terrain/session';
-import { CommitRange, FirstRunHint, Segmented, TriangleMeter } from './controls';
+import { TriangleMeter } from './controls';
 import type { Props } from './controls';
-import { SculptTab } from './SculptTab';
-import { PaintTab } from './PaintTab';
-import { ScatterTab } from './ScatterTab';
-import { WaterTab } from './WaterTab';
 import { Readout, ViewMenu } from './advanced';
-import { GenerateTab } from './GenerateTab';
+import { GenerateCard, PaintCard, PRESETS, ScatterCard, SculptCard, WaterCard } from './cards';
+import { GenerateMore } from './GenerateTab';
+import { PaintMore } from './PaintTab';
+import { ScatterMore } from './ScatterTab';
+import { SculptMore } from './SculptTab';
+import { Settings } from './settings';
+import { WaterMore } from './WaterTab';
 
-import flatArt from './presets/flat.jpg';
-import rollingArt from './presets/rolling.jpg';
-import valleyArt from './presets/valley.jpg';
-import islandArt from './presets/island.jpg';
+import styles from './Overlay.module.css';
 
-import styles from './TerrainPanel.module.css';
+type ToolDef = {
+  mode: TerrainMode;
+  label: string;
+  title: string;
+  icon: React.ReactNode;
+  Card: React.FC<Props & { busy: boolean; openMore(): void }>;
+  More: React.FC<Props & { busy: boolean }>;
+};
 
-const MODES: { mode: TerrainMode; label: string; icon: React.ReactNode }[] = [
-  { mode: 'sculpt', label: 'Sculpt', icon: <TbMountain /> },
-  { mode: 'paint', label: 'Paint', icon: <TbBrush /> },
-  { mode: 'scatter', label: 'Scatter', icon: <TbTrees /> },
-  { mode: 'water', label: 'Water', icon: <TbDroplet /> },
-  { mode: 'generate', label: 'Generate', icon: <TbWand /> },
-];
-
-// Pictures of each preset as the tool makes it on a 3×3 scene, taken in the Bevy viewport from
-// one camera in a low morning sun so the slopes shade, cropped inside the scene.
-const PRESETS: { preset: Preset; label: string; hint: string; art: string }[] = [
-  { preset: 'flat', label: 'Flat', hint: 'Level ground at 0 m', art: flatArt },
-  { preset: 'rolling', label: 'Rolling hills', hint: 'Gentle grassy hills', art: rollingArt },
-  { preset: 'valley', label: 'Valley with pond', hint: 'Hills around a pond', art: valleyArt },
+const TOOLS: ToolDef[] = [
   {
-    preset: 'island',
-    label: 'Island',
-    hint: 'A hill with sandy shores, in a sea that fills the scene',
-    art: islandArt,
+    mode: 'sculpt',
+    label: 'Sculpt',
+    title: 'Sculpt: raise, dig, smooth and shape the ground',
+    icon: <TbMountain />,
+    Card: SculptCard,
+    More: SculptMore,
+  },
+  {
+    mode: 'paint',
+    label: 'Paint',
+    title: 'Paint: textures and tint',
+    icon: <TbBrush />,
+    Card: PaintCard,
+    More: PaintMore,
+  },
+  {
+    mode: 'scatter',
+    label: 'Scatter',
+    title: 'Scatter: trees, rocks, plants and grass',
+    icon: <TbTrees />,
+    Card: ScatterCard,
+    More: ScatterMore,
+  },
+  {
+    mode: 'water',
+    label: 'Water',
+    title: 'Water: fill hollows with ponds and lakes',
+    icon: <TbDroplet />,
+    Card: WaterCard,
+    More: WaterMore,
+  },
+  {
+    mode: 'generate',
+    label: 'Generate',
+    title: 'Generate: new ground for the whole scene',
+    icon: <TbWand />,
+    Card: GenerateCard,
+    More: GenerateMore,
   },
 ];
 
-const DETAILS: { value: MeshDetail; label: string; hint: string }[] = [
-  { value: 'exact', label: 'Exact', hint: 'Every grid point: most triangles' },
-  {
-    value: 'balanced',
-    label: 'Balanced',
-    hint: 'Within 2 cm of the heights; soft paint borders in 0.5 m steps',
-  },
-  {
-    value: 'light',
-    label: 'Light',
-    hint: 'Within 6 cm; soft paint borders in 1 m steps: fewest triangles',
-  },
-];
-
-/** Edge lock, mesh detail, grid size and removal: what a creator sets once. */
-const Settings: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
-  <section className={`${styles.section} ${styles.settings}`}>
-    <CheckboxField
-      label="Keep the scene's outer edge at ground level"
-      checked={state.edges.lock}
-      disabled={busy}
-      onChange={e =>
-        void perform({ type: 'setEdges', edges: { ...state.edges, lock: e.target.checked } })
-      }
-    />
-    {state.edges.lock && (
-      <CommitRange
-        label="Edge slope width (m)"
-        min={0}
-        max={8}
-        step={0.5}
-        value={state.edges.falloff}
-        disabled={busy}
-        onCommit={falloff => void perform({ type: 'setEdges', edges: { ...state.edges, falloff } })}
-      />
-    )}
-    <span className={styles.label}>Mesh detail</span>
-    <Segmented
-      label="Mesh detail"
-      value={state.meshDetail}
-      options={DETAILS}
-      disabled={busy}
-      onChange={detail => void perform({ type: 'setMeshDetail', detail })}
-    />
-    <span className={styles.label}>Grid</span>
-    <Segmented
-      label="Grid size"
-      value={String(state.cellSize) as '0.5' | '0.25'}
-      options={[
-        { value: '0.5', label: '0.5 m', hint: 'Coarser: smaller files' },
-        { value: '0.25', label: '0.25 m', hint: 'Finer detail for sculpting and paint' },
-      ]}
-      disabled={busy}
-      onChange={size => void perform({ type: 'setCellSize', cellSize: Number(size) as 0.5 | 0.25 })}
-    />
-    <CheckboxField
-      label="Texture cliffs from the side"
-      checked={state.cliffProjection}
-      disabled={busy}
-      onChange={e =>
-        void perform({ type: 'setLook', patch: { cliffProjection: e.target.checked } })
-      }
-    />
-    <p className={styles.hint}>
-      Steep faces take their texture from the side instead of stretching it from above.
-    </p>
-    <CheckboxField
-      label="Break up texture repeats"
-      checked={state.breakUpRepeats}
-      disabled={busy}
-      onChange={e => void perform({ type: 'setLook', patch: { breakUpRepeats: e.target.checked } })}
-    />
-    <p className={styles.hint}>
-      Turns and shifts the texture in large patches so the same tile doesn't line up across a slope.
-    </p>
-    <p className={styles.hint}>
-      Highest point allowed: {state.maxHeight.toFixed(1)} m. Changing the grid resamples the ground
-      (one undo step).
-    </p>
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={busy}
-      onClick={() => void perform({ type: 'remove' })}
+/** The triangle budget as a small ring: quiet until it nears the limit. */
+const Gauge: React.FC<{ state: Props['state']; open: boolean; onToggle(): void }> = ({
+  state,
+  open,
+  onToggle,
+}) => {
+  const budget = Math.max(1, state.triangleBudget);
+  const total = state.triangles + state.scatterTriangles + state.grassTriangles;
+  const share = total / budget;
+  const overOther =
+    state.textures > state.textureBudget ||
+    state.materials > state.materialBudget ||
+    (state.maxHeight > 0 && state.highest >= state.maxHeight * 0.9);
+  const level = share > 1 ? 'over' : share >= 0.8 || overOther ? 'near' : 'ok';
+  const pct = Math.min(100, Math.round(share * 100));
+  return (
+    <button
+      type="button"
+      className={styles.gauge}
+      data-level={level}
+      aria-expanded={open}
+      aria-label={`Scene budget: ${total.toLocaleString()} of ${state.triangleBudget.toLocaleString()} triangles`}
+      title="Scene budget: triangles, textures and height"
+      onClick={onToggle}
     >
-      Remove terrain
-    </Button>
-  </section>
-);
+      <span
+        className={styles.gaugeRing}
+        style={{ ['--pct' as string]: `${pct}%` }}
+        aria-hidden="true"
+      />
+      <span>
+        {level === 'ok'
+          ? `${pct}%`
+          : `${total.toLocaleString()} / ${state.triangleBudget.toLocaleString()} triangles`}
+      </span>
+    </button>
+  );
+};
+
+/** First run on a scene with no terrain: pick a starting landscape and start sculpting. */
+const Gallery: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
+  const [replaceGround, setReplaceGround] = useState(true);
+  const [picked, setPicked] = useState<Preset | null>(null);
+  const create = (preset: Preset) => {
+    setPicked(preset);
+    void perform({
+      type: 'create',
+      replaceGround: state.hasGround && replaceGround,
+      preset,
+    });
+  };
+  return (
+    <div
+      className={styles.gallery}
+      role="dialog"
+      aria-label="Start a terrain"
+    >
+      <button
+        type="button"
+        className={`${styles.iconButton} ${styles.galleryClose}`}
+        aria-label="Close the terrain tool"
+        title="Close (Esc)"
+        onClick={deactivateTool}
+      >
+        <TbX />
+      </button>
+      <h2 className={styles.galleryTitle}>Pick a place to start</h2>
+      <div className={styles.galleryGrid}>
+        {PRESETS.map(p => (
+          <button
+            key={p.preset}
+            type="button"
+            className={styles.galleryCard}
+            disabled={busy}
+            aria-busy={busy && picked === p.preset}
+            onClick={() => create(p.preset)}
+          >
+            <img
+              src={p.art}
+              alt=""
+              draggable={false}
+            />
+            <span>{p.label}</span>
+          </button>
+        ))}
+      </div>
+      {state.hasGround && (
+        <CheckboxField
+          label="Replace the current ground tiles"
+          checked={replaceGround}
+          onChange={e => setReplaceGround(e.target.checked)}
+        />
+      )}
+      <p className={styles.galleryNote}>
+        {busy
+          ? 'Making your terrain…'
+          : `Covers your ${state.parcels} parcel${state.parcels === 1 ? '' : 's'}. You can reshape everything after.`}
+      </p>
+      {state.error && (
+        <p
+          className={styles.toast}
+          data-kind="error"
+          role="alert"
+        >
+          {state.error}
+        </p>
+      )}
+    </div>
+  );
+};
+
+type Popover = 'more' | 'view' | 'settings' | 'budget' | null;
 
 const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
-  const [replaceGround, setReplaceGround] = useState(true);
-  const [preset, setPreset] = useState<Preset>('rolling');
-  const [showSettings, setShowSettings] = useState(false);
+  const [popover, setPopover] = useState<Popover>(null);
   const busy = state.saving || state.status === 'loading';
+  const toggle = (which: Popover) => setPopover(popover === which ? null : which);
+  // A new tool starts with its card alone.
+  useEffect(() => {
+    setPopover(current => (current === 'more' ? null : current));
+  }, [state.mode]);
+  useEffect(() => setPopover(null), [state.status]);
 
   if (state.status === 'loading') {
-    return <div className={styles.root}>Loading terrain…</div>;
+    return (
+      <div className={styles.root}>
+        <p
+          className={styles.toast}
+          role="status"
+        >
+          Loading terrain…
+        </p>
+      </div>
+    );
   }
 
   if (state.status === 'error') {
     return (
       <div className={styles.root}>
-        <h2 className={styles.title}>Terrain</h2>
-        <p className={styles.error}>The terrain could not be loaded: {state.error}</p>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={busy}
-          onClick={() => void perform({ type: 'reload' })}
+        <div
+          className={styles.toast}
+          data-kind="error"
+          role="alert"
         >
-          Try again
-        </Button>
+          <span>The terrain could not be loaded: {state.error}</span>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void perform({ type: 'reload' })}
+          >
+            Try again
+          </Button>
+        </div>
       </div>
     );
   }
@@ -164,144 +242,137 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
   if (state.status === 'empty') {
     return (
       <div className={styles.root}>
-        <h2 className={styles.title}>Terrain</h2>
-        <p className={styles.text}>
-          Ground you sculpt, paint and plant across your {state.parcels} parcel
-          {state.parcels === 1 ? '' : 's'}. It is saved as ordinary models, so it shows in every
-          Decentraland client.
-        </p>
-        <div
-          className={styles.presets}
-          role="radiogroup"
-          aria-label="Start from"
-        >
-          {PRESETS.map(p => (
-            <button
-              key={p.preset}
-              type="button"
-              role="radio"
-              aria-checked={preset === p.preset}
-              className={styles.preset}
-              onClick={() => setPreset(p.preset)}
-            >
-              <img
-                className={styles.presetArt}
-                src={p.art}
-                alt=""
-                draggable={false}
-              />
-              <span className={styles.itemTitle}>{p.label}</span>
-              <span className={styles.hint}>{p.hint}</span>
-            </button>
-          ))}
-        </div>
-        {state.hasGround && (
-          <CheckboxField
-            label="Replace the current ground tiles"
-            checked={replaceGround}
-            onChange={e => setReplaceGround(e.target.checked)}
-          />
-        )}
-        <Button
-          variant="primary"
-          disabled={busy}
-          onClick={() =>
-            void perform({
-              type: 'create',
-              replaceGround: state.hasGround && replaceGround,
-              preset,
-            })
-          }
-        >
-          Create terrain
-        </Button>
-        {state.error && <p className={styles.error}>{state.error}</p>}
-      </div>
-    );
-  }
-
-  const tab = {
-    sculpt: SculptTab,
-    paint: PaintTab,
-    scatter: ScatterTab,
-    water: WaterTab,
-    generate: GenerateTab,
-  }[state.mode];
-
-  return (
-    <div className={styles.root}>
-      <header className={styles.header}>
-        <h2 className={styles.title}>Terrain</h2>
-        {state.saving && <span className={styles.hint}>Saving…</span>}
-        {state.canSculpt && (
-          <ViewMenu
-            state={state}
-            perform={perform}
-          />
-        )}
-        <button
-          type="button"
-          className={styles.iconButton}
-          aria-label="Terrain settings"
-          aria-expanded={showSettings}
-          title="Terrain settings"
-          onClick={() => setShowSettings(!showSettings)}
-        >
-          <TbSettings size={16} />
-        </button>
-      </header>
-      <TriangleMeter state={state} />
-      {showSettings && (
-        <Settings
+        <Gallery
           state={state}
           perform={perform}
           busy={busy}
         />
-      )}
-      {!state.canSculpt && (
-        <p className={styles.notice}>
-          This viewport can't sculpt yet. Switch to the Babylon viewport to edit the terrain.
-        </p>
-      )}
-      {state.layoutChanged && (
-        <div className={styles.notice}>
-          <p>The scene's parcels changed since the terrain was made.</p>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void perform({ type: 'sync' })}
+      </div>
+    );
+  }
+
+  const tool = TOOLS.find(t => t.mode === state.mode) ?? TOOLS[0];
+
+  return (
+    <div className={styles.root}>
+      <div className={styles.column}>
+        <div
+          className={styles.strip}
+          role="toolbar"
+          aria-label="Terrain tools"
+          aria-orientation="vertical"
+        >
+          {TOOLS.map(t => (
+            <button
+              key={t.mode}
+              type="button"
+              className={styles.toolButton}
+              aria-pressed={state.mode === t.mode}
+              aria-label={t.label}
+              title={t.title}
+              disabled={!state.canSculpt}
+              onClick={() => void perform({ type: 'setMode', mode: t.mode })}
+            >
+              {t.icon}
+            </button>
+          ))}
+          <span
+            className={styles.stripRule}
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            className={styles.toolButton}
+            aria-label="View"
+            title="View: slope colours, contour lines, readout"
+            aria-expanded={popover === 'view'}
+            onClick={() => toggle('view')}
           >
-            Fit terrain to the parcels
-          </Button>
+            <TbEye />
+          </button>
+          <button
+            type="button"
+            className={styles.toolButton}
+            aria-label="Terrain settings"
+            title="Terrain settings"
+            aria-expanded={popover === 'settings'}
+            onClick={() => toggle('settings')}
+          >
+            <TbSettings />
+          </button>
+          <button
+            type="button"
+            className={styles.toolButton}
+            aria-label="Close the terrain tool"
+            title="Close (Esc)"
+            onClick={deactivateTool}
+          >
+            <TbX />
+          </button>
         </div>
-      )}
-      {state.canSculpt && (
-        <>
-          <div
-            className={styles.tabs}
-            role="tablist"
-            aria-label="Terrain tools"
+      </div>
+
+      <div className={styles.side}>
+        {state.canSculpt && (
+          <section
+            className={styles.card}
+            aria-label={tool.label}
           >
-            {MODES.map(m => (
+            <header className={styles.cardHeader}>
+              <h2 className={styles.cardTitle}>{tool.label}</h2>
+              {state.saving && (
+                <span
+                  className={styles.saving}
+                  role="status"
+                >
+                  Saving…
+                </span>
+              )}
               <button
-                key={m.mode}
                 type="button"
-                role="tab"
-                aria-selected={state.mode === m.mode}
-                className={styles.tab}
-                onClick={() => void perform({ type: 'setMode', mode: m.mode })}
+                className={styles.iconButton}
+                aria-label="More settings"
+                title="More settings"
+                aria-expanded={popover === 'more'}
+                onClick={() => toggle('more')}
               >
-                {m.icon}
-                <span>{m.label}</span>
+                <TbDots />
               </button>
-            ))}
-          </div>
-          <Readout state={state} />
-          <FirstRunHint />
+            </header>
+            <tool.Card
+              state={state}
+              perform={perform}
+              busy={busy}
+              openMore={() => setPopover('more')}
+            />
+          </section>
+        )}
+        <div
+          className={styles.toasts}
+          aria-live="polite"
+        >
+          {!state.canSculpt && (
+            <p className={styles.toast}>
+              This viewport can't edit the terrain. Switch to the Babylon viewport to edit it.
+            </p>
+          )}
+          {state.layoutChanged && (
+            <div className={styles.toast}>
+              <span>The scene's parcels changed since the terrain was made.</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void perform({ type: 'sync' })}
+              >
+                Fit to the parcels
+              </Button>
+            </div>
+          )}
           {state.error && (
             <p
-              className={styles.error}
+              className={styles.toast}
+              data-kind="error"
               role="alert"
             >
               {state.error}
@@ -309,20 +380,80 @@ const TerrainPanel: React.FC<Props> = ({ state, perform }) => {
           )}
           {state.hint && (
             <p
-              className={styles.notice}
+              className={styles.toast}
               role="status"
             >
               {state.hint}
             </p>
           )}
-          <div role="tabpanel">{React.createElement(tab, { state, perform, busy })}</div>
-          <p className={styles.hint}>
-            Left drag works the ground; right or middle drag moves the camera. Esc cancels a ramp or
-            preview, or leaves the tool.
-          </p>
-        </>
+        </div>
+      </div>
+
+      {popover !== null && popover !== 'budget' && (
+        <div
+          className={styles.popover}
+          role="dialog"
+          aria-label={
+            popover === 'more'
+              ? `${tool.label} settings`
+              : popover === 'view'
+                ? 'View'
+                : 'Terrain settings'
+          }
+        >
+          <header className={styles.cardHeader}>
+            <h3 className={styles.popoverTitle}>
+              {popover === 'more' ? 'Fine tuning' : popover === 'view' ? 'View' : 'Terrain'}
+            </h3>
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label="Close"
+              onClick={() => setPopover(null)}
+            >
+              <TbX />
+            </button>
+          </header>
+          <div className={styles.popoverBody}>
+            {popover === 'more' && (
+              <tool.More
+                state={state}
+                perform={perform}
+                busy={busy}
+              />
+            )}
+            {popover === 'view' && (
+              <ViewMenu
+                state={state}
+                perform={perform}
+              />
+            )}
+            {popover === 'settings' && (
+              <Settings
+                state={state}
+                perform={perform}
+                busy={busy}
+              />
+            )}
+          </div>
+        </div>
       )}
-      {!state.canSculpt && state.error && <p className={styles.error}>{state.error}</p>}
+
+      <div className={styles.bottom}>
+        {popover === 'budget' && (
+          <div className={`${styles.popover} ${styles.budget}`}>
+            <TriangleMeter state={state} />
+          </div>
+        )}
+        <div className={styles.bottomRow}>
+          <Gauge
+            state={state}
+            open={popover === 'budget'}
+            onToggle={() => toggle('budget')}
+          />
+          <Readout state={state} />
+        </div>
+      </div>
     </div>
   );
 };

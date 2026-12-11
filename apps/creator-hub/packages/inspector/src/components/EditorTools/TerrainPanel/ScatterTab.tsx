@@ -34,7 +34,7 @@ const WATER_PLACES: { value: ScatterWater; label: string; hint: string }[] = [
 ];
 
 /** Pick a model to scatter: one of the scene's, or an asset pack's nature model. */
-const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
+export const AddModel: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
   const [open, setOpen] = useState(state.scatter.length === 0);
   const performRef = useRef(perform);
   performRef.current = perform;
@@ -223,41 +223,8 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
       <BrushBlock
         state={state}
         perform={perform}
+        basics={false}
       />
-      <p className={styles.hint}>
-        Drag to grow grass · Shift thins it. It shows once the stroke is saved, on the layers below.
-      </p>
-      <div
-        className={styles.chips}
-        role="group"
-        aria-label="Grows on"
-      >
-        <span className={styles.label}>Grows on</span>
-        {state.layers.map(layer => {
-          const on = grass.layers.includes(layer.id);
-          return (
-            <button
-              key={layer.id}
-              type="button"
-              aria-pressed={on}
-              className={styles.chip}
-              disabled={busy}
-              onClick={() =>
-                void perform({
-                  type: 'setGrass',
-                  patch: {
-                    layers: on
-                      ? grass.layers.filter(id => id !== layer.id)
-                      : [...grass.layers, layer.id],
-                  },
-                })
-              }
-            >
-              {layer.name}
-            </button>
-          );
-        })}
-      </div>
       <Accordion label="Grass settings">
         <div className={styles.layerEditor}>
           <CommitRange
@@ -345,23 +312,14 @@ const GrassMode: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }
   );
 };
 
-export const ScatterTab: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
+/** Everything of Scatter the card doesn't show: a model's settings and weights, grass settings, masks. */
+export const ScatterMore: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
   const index = state.brush.model;
   const model = state.scatter[index];
   const mix = state.brush.mix;
-  const grass = state.brush.scatterMode === 'grass';
   return (
     <section className={styles.section}>
-      <Segmented
-        label="Scatter"
-        value={state.brush.scatterMode}
-        options={[
-          { value: 'models', label: 'Models' },
-          { value: 'grass', label: 'Grass' },
-        ]}
-        onChange={scatterMode => void perform({ type: 'setBrush', brush: { scatterMode } })}
-      />
-      {grass ? (
+      {state.brush.scatterMode === 'grass' ? (
         <GrassMode
           state={state}
           perform={perform}
@@ -369,87 +327,44 @@ export const ScatterTab: React.FC<Props & { busy: boolean }> = ({ state, perform
         />
       ) : (
         <>
-          {state.scatter.length > 0 && (
-            <div
-              className={styles.modelList}
-              role="radiogroup"
-              aria-label="Model to scatter"
-            >
-              {state.scatter.map((m, i) => (
-                <div
-                  key={m.id}
-                  className={styles.modelRow}
-                >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={index === i}
-                    className={styles.modelItem}
-                    onClick={() => void perform({ type: 'setBrush', brush: { model: i } })}
-                  >
-                    <span>{m.name}</span>
-                    <span className={styles.hint}>
-                      {m.problem
-                        ? m.problem
-                        : `${m.copies} placed · ${m.triangles.toLocaleString()} tris each`}
-                    </span>
-                  </button>
-                  <CheckboxField
-                    label="In brush"
-                    checked={mix.includes(i)}
-                    onChange={e =>
-                      void perform({
-                        type: 'setBrush',
-                        brush: {
-                          mix: e.target.checked ? [...mix, i] : mix.filter(x => x !== i),
-                        },
-                      })
-                    }
-                  />
-                  {mix.length > 1 && mix.includes(i) && (
-                    <CommitRange
-                      label="Weight"
-                      min={0.1}
-                      max={10}
-                      step={0.1}
-                      value={m.weight}
-                      disabled={busy}
-                      onCommit={weight =>
-                        void perform({ type: 'setScatterModel', index: i, patch: { weight } })
-                      }
-                    />
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-          <AddModel
+          <BrushBlock
             state={state}
             perform={perform}
-            busy={busy}
+            basics={false}
+            falloff={false}
           />
+          {mix.length > 1 && (
+            <div
+              className={styles.layerEditor}
+              role="group"
+              aria-label="Weights"
+            >
+              <span className={styles.label}>How often each model is placed</span>
+              {mix.map(i => {
+                const m = state.scatter[i];
+                if (!m) return null;
+                return (
+                  <CommitRange
+                    key={m.id}
+                    label={m.name}
+                    min={0.1}
+                    max={10}
+                    step={0.1}
+                    value={m.weight}
+                    disabled={busy}
+                    onCommit={weight =>
+                      void perform({ type: 'setScatterModel', index: i, patch: { weight } })
+                    }
+                  />
+                );
+              })}
+            </div>
+          )}
           {model && (
             <>
-              <Segmented
-                label="Brush"
-                value={state.brush.erase ? 'erase' : 'place'}
-                options={[
-                  { value: 'place', label: 'Place' },
-                  { value: 'erase', label: 'Erase' },
-                ]}
-                onChange={value =>
-                  void perform({ type: 'setBrush', brush: { erase: value === 'erase' } })
-                }
-              />
-              <BrushBlock
-                state={state}
-                perform={perform}
-                falloff={false}
-              />
               <p className={styles.hint}>
-                {mix.length > 1
-                  ? 'Drag to place the ticked models by weight · Shift erases them.'
-                  : 'Drag to place copies · Shift erases this model.'}
+                {model.problem ??
+                  `${model.name}: ${model.copies} placed · ${model.triangles.toLocaleString()} triangles each`}
               </p>
               <ModelSettings
                 state={state}

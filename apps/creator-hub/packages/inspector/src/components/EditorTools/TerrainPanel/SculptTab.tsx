@@ -4,7 +4,6 @@ import { TbTrash } from 'react-icons/tb';
 
 import { Button } from '../../Button';
 import { Accordion, CheckboxField, RangeField, TextField } from '../../ui';
-import type { SculptKind } from '../../../lib/tools/terrain/session';
 import { MAX_STAMP_HEIGHT } from '../../../lib/tools/terrain/session';
 import { MAX_HOLE_WALL } from '../../../lib/tools/terrain/codec';
 import type { StampMode } from '../../../lib/tools/terrain/stamps';
@@ -13,16 +12,6 @@ import { BrushBlock, CommitRange, Segmented, numberOf } from './controls';
 import type { Props } from './controls';
 
 import styles from './TerrainPanel.module.css';
-
-const SCULPT: { value: SculptKind; label: string; hint: string }[] = [
-  { value: 'raise', label: 'Raise', hint: 'Lift the ground (1). Shift lowers.' },
-  { value: 'lower', label: 'Lower', hint: 'Dig the ground (2). Shift raises.' },
-  { value: 'smooth', label: 'Smooth', hint: 'Even out bumps (3). Hold Ctrl with any brush.' },
-  { value: 'flatten', label: 'Flatten', hint: 'Level to one height (4). Alt+click picks it.' },
-  { value: 'ramp', label: 'Ramp', hint: 'Click a start, then an end (5). Esc cancels.' },
-  { value: 'stamp', label: 'Stamp', hint: 'Press a shape into the ground (6). Drag to repeat.' },
-  { value: 'holes', label: 'Holes', hint: 'Cut through the ground (7). Shift fills.' },
-];
 
 /** The hole brush's floor and the walls around holes. */
 const HolesBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
@@ -73,24 +62,6 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
   const current = state.stamps.find(st => st.id === b.stamp);
   return (
     <>
-      <div
-        className={styles.chips}
-        role="radiogroup"
-        aria-label="Stamp"
-      >
-        {state.stamps.map(st => (
-          <button
-            key={st.id}
-            type="button"
-            role="radio"
-            aria-checked={b.stamp === st.id}
-            className={styles.chip}
-            onClick={() => void perform({ type: 'setBrush', brush: { stamp: st.id } })}
-          >
-            {st.name}
-          </button>
-        ))}
-      </div>
       <div className={styles.buttons}>
         <Button
           variant="secondary"
@@ -164,21 +135,17 @@ const StampBlock: React.FC<Props & { busy: boolean }> = ({ state, perform, busy 
   );
 };
 
-export const SculptTab: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
+/** Everything of Sculpt the card doesn't show: falloff, stroke line, each brush's options, masks. */
+export const SculptMore: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => {
   const [fill, setFill] = useState(0);
   const kind = state.brush.kind;
   return (
     <>
       <section className={styles.section}>
-        <Segmented
-          label="Sculpt brush"
-          value={kind}
-          options={SCULPT}
-          onChange={value => void perform({ type: 'setBrush', brush: { kind: value } })}
-        />
         <BrushBlock
           state={state}
           perform={perform}
+          basics={false}
           strength={kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes'}
           falloff={kind !== 'ramp' && kind !== 'stamp' && kind !== 'holes'}
           sizeLabel={kind === 'ramp' ? 'Half width (m)' : 'Size (m)'}
@@ -223,13 +190,6 @@ export const SculptTab: React.FC<Props & { busy: boolean }> = ({ state, perform,
             perform={perform}
             busy={busy}
           />
-        )}
-        {kind === 'ramp' && (
-          <p className={styles.hint}>
-            {state.rampStart
-              ? `Starts at ${state.rampStart.y.toFixed(2)} m. Click where it should end; Esc cancels.`
-              : 'Click where the ramp starts.'}
-          </p>
         )}
         {kind === 'holes' && (
           <HolesBlock

@@ -75,6 +75,7 @@ import { TransformInput } from './TransformInput';
 import { Metrics } from './Metrics';
 import { SceneMinimap } from './SceneMinimap';
 import { PreviewStatus } from './PreviewStatus';
+import { EditorToolOverlay } from '../EditorTools';
 import { deleteSelectedEntities, duplicateSelectedEntities } from './entity-shortcuts';
 
 import './Renderer.css';
@@ -532,6 +533,7 @@ const Renderer: React.FC = () => {
       <TransformInput />
       {!hiddenPanels[PanelName.METRICS] && <Metrics />}
       <SceneMinimap />
+      <EditorToolOverlay />
       {!hiddenPanels[PanelName.SHORTCUTS] && (
         <Shortcuts
           viewport={viewportRef}

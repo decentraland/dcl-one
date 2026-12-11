@@ -101,18 +101,27 @@ const FALLOFF_LABELS: Record<FalloffKind, { label: string; hint: string }> = {
 
 /** Size, strength and falloff, shared by the brushes. */
 export const BrushBlock: React.FC<
-  Props & { strength?: boolean; falloff?: boolean; sizeLabel?: string }
-> = ({ state, perform, strength = true, falloff = true, sizeLabel = 'Size (m)' }) => (
+  Props & { strength?: boolean; falloff?: boolean; sizeLabel?: string; basics?: boolean }
+> = ({
+  state,
+  perform,
+  strength = true,
+  falloff = true,
+  sizeLabel = 'Size (m)',
+  basics = true,
+}) => (
   <>
-    <RangeField
-      label={sizeLabel}
-      min={MIN_BRUSH_RADIUS}
-      max={MAX_BRUSH_RADIUS}
-      step={0.5}
-      value={state.brush.radius}
-      onChange={e => void perform({ type: 'setBrush', brush: { radius: numberOf(e) } })}
-    />
-    {strength && (
+    {basics && (
+      <RangeField
+        label={sizeLabel}
+        min={MIN_BRUSH_RADIUS}
+        max={MAX_BRUSH_RADIUS}
+        step={0.5}
+        value={state.brush.radius}
+        onChange={e => void perform({ type: 'setBrush', brush: { radius: numberOf(e) } })}
+      />
+    )}
+    {basics && strength && (
       <RangeField
         label="Strength"
         min={MIN_BRUSH_STRENGTH}

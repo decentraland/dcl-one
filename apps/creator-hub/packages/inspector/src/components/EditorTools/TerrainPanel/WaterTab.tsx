@@ -93,30 +93,18 @@ const DepthColour: React.FC<Props & { busy: boolean; body: TerrainWaterView }> =
   );
 };
 
-const STYLE_LABELS: Record<WaterStyle, string> = {
+export const STYLE_LABELS: Record<WaterStyle, string> = {
   lake: 'Lake',
   tropical: 'Tropical',
   swamp: 'Swamp',
 };
 
-export const WaterTab: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
+/** The scene's water bodies, each with its level, look and depth colour. */
+export const WaterMore: React.FC<Props & { busy: boolean }> = ({ state, perform, busy }) => (
   <section className={styles.section}>
-    <p className={styles.text}>
-      Click inside a hollow to fill it up to where it would spill. Water has no collider, so avatars
-      wade through it.
-    </p>
     <p className={styles.hint}>
-      The ground can't go below 0 m, so raise the base level first (Generate tab) to dig deep ponds.
-    </p>
-    <p
-      className={styles.text}
-      aria-live="polite"
-    >
-      {state.waterHover === null
-        ? 'Point at the ground to see where water would fill.'
-        : state.waterHover === 'runs-off'
-          ? 'Water would run off the scene from here.'
-          : `Fills to ${state.waterHover.toFixed(2)} m here (outlined in the viewport).`}
+      Water has no collider: avatars wade through it. The ground can't go below 0 m, so raise the
+      base level (Generate) to dig deep ponds.
     </p>
     {state.water.length === 0 && <p className={styles.hint}>No water yet.</p>}
     {state.water.map(body => (

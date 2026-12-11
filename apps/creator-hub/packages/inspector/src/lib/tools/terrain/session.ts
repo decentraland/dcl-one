@@ -249,6 +249,8 @@ export type TerrainBrushSettings = {
   axis: AxisLock;
   /** The brush paints the locked area (Shift unlocks) instead of its tab's work. */
   lockPaint: boolean;
+  /** The look of the water a Water click adds. */
+  waterStyle: WaterStyle;
 };
 
 /** A paint layer as the panel shows it. */
@@ -558,6 +560,7 @@ export async function startTerrainSession(
       sizeJitter: 0,
       axis: 'free',
       lockPaint: false,
+      waterStyle: 'lake',
     },
     flattenHeight: null,
     rampStart: null,
@@ -2618,7 +2621,7 @@ export async function startTerrainSession(
         x: point.x,
         z: point.z,
         level: Math.round(level * 100) / 100,
-        style: 'lake',
+        style: state.brush.waterStyle,
       };
       settings = { ...settings, water: [...settings.water, body] };
       const files: Record<string, Uint8Array> = { [SETTINGS_PATH]: encodeSettings(settings) };

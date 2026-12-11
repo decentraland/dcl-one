@@ -10,6 +10,8 @@ import { connectToolGrounds } from '../../lib/tools/ground';
 import { activateTool, deactivateTool, useActiveTool } from '../../lib/tools/active';
 import type { EditorTool } from '../../lib/tools/types';
 import { cx } from '../../lib/utils/cx';
+import { useAppSelector } from '../../redux/hooks';
+import { getSceneRunIntent } from '../../redux/ui';
 import { ToolbarButton } from '../Toolbar/ToolbarButton';
 import { ToolButton, ToolGroup } from '../Toolbar/ToolButton';
 
@@ -98,13 +100,30 @@ export const EditorToolButtons = withSdk<ButtonsProps>(({ sdk, variant }) => {
   );
 });
 
-/** The active tool's panel, or nothing. */
+/** The active tool's side panel, or nothing (also for a tool that draws over the viewport). */
 export const EditorToolPanel: React.FC = () => {
   const active = useActiveTool();
-  if (!active) return null;
-  const { Panel } = active.tool;
+  const Panel = active?.tool.Overlay ? undefined : active?.tool.Panel;
+  if (!active || !Panel) return null;
   return (
     <Panel
+      state={active.state}
+      perform={active.perform}
+    />
+  );
+};
+
+/**
+ * The active tool's controls over the viewport, or nothing. They hide while the scene runs,
+ * as the tool's overlays in the viewport do.
+ */
+export const EditorToolOverlay: React.FC = () => {
+  const active = useActiveTool();
+  const running = useAppSelector(getSceneRunIntent);
+  if (!active?.tool.Overlay || running) return null;
+  const { Overlay } = active.tool;
+  return (
+    <Overlay
       state={active.state}
       perform={active.perform}
     />
