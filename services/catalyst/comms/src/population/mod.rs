@@ -296,6 +296,12 @@ impl Population {
     pub fn gap(&self) -> bool {
         self.gap
     }
+    /// Whether the view says who is online: not `Unavailable`, and at least one member pass
+    /// was taken (`as_of() > 0`). Pulse publishes a snapshot before its first pass, with no
+    /// members and no member time; that says nothing about who is online.
+    pub fn is_known(&self) -> bool {
+        self.state() != State::Unavailable && self.taken_at_ms > 0
+    }
     pub fn state(&self) -> State {
         let Some(age) = self.received_age() else {
             return State::Unavailable;

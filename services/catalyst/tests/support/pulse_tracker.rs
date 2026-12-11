@@ -100,10 +100,11 @@ impl World {
     /// One member pass, as the server's own timer drives it: the placed peers are published as
     /// the native members. `pass` is the clustering pass and publishes none.
     pub fn member_pass(&self) {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
+        let now_ms = catalyst::comms::casts::millis_i64(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap(),
+        );
         let members = self
             .members
             .values()

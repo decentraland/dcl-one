@@ -93,3 +93,15 @@ fn an_unavailable_view_counts_zero_with_no_parcels_and_is_unhealthy_only_after_n
     *clock.offset.lock() = ABOUT_HEALTHY_WITHIN + Duration::from_secs(1);
     assert_eq!(reader.core_probe(), (false, 0, false));
 }
+
+#[test]
+fn a_view_with_no_member_pass_yet_has_an_unknown_count() {
+    let view = Arc::new(View::new("main"));
+    let reader = reader(&view);
+    // Pulse publishes a snapshot before its first member pass: no members, no member time.
+    view.replace_members_for_test(Vec::new(), 0);
+    assert_eq!(reader.core_probe(), (true, 0, false));
+    assert_eq!(reader.realm_view(), (0, Vec::new()));
+    view.replace_members_for_test(Vec::new(), 1_800_000_000_000);
+    assert_eq!(reader.core_probe(), (true, 0, true), "a known empty node");
+}

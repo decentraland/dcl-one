@@ -437,7 +437,7 @@ impl Presence {
     /// ever taken, so an empty view says nothing about who is online).
     fn population(&self) -> Result<Arc<crate::population::Population>, PresenceUnavailable> {
         let population = self.population.get().ok_or(PresenceUnavailable)?.read();
-        if population.state() == crate::population::State::Unavailable || population.as_of() <= 0 {
+        if !population.is_known() {
             return Err(PresenceUnavailable);
         }
         Ok(population)

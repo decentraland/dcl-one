@@ -225,7 +225,7 @@ impl crate::content::about_comms::CommsCore for Reader {
         let healthy = population
             .received_age()
             .is_some_and(|age| age <= ABOUT_HEALTHY_WITHIN);
-        let known = population.state() != crate::population::State::Unavailable;
+        let known = population.is_known();
         (
             healthy,
             if known { population.total() as u64 } else { 0 },
@@ -238,7 +238,7 @@ impl crate::content::about_comms::CommsCore for Reader {
     fn realm_view(&self) -> (u64, Vec<((i32, i32), u32)>) {
         // One state for both answers, so the total and the parcels agree.
         let population = self.population.read();
-        if population.state() == crate::population::State::Unavailable {
+        if !population.is_known() {
             return (0, Vec::new());
         }
         let counts = population
