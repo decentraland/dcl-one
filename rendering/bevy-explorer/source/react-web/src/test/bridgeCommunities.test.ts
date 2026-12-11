@@ -817,3 +817,54 @@ describe('bridge community announcements', () => {
     expect(logged()).toEqual(['[communities] post like failed'])
   })
 })
+
+// The card's Notifications toggle: the user's opt-out for one community, on the notifications service.
+describe('bridge community notifications', () => {
+  const optOuts = 'https://notifications.example/subscription/opt-outs'
+
+  it('reads whether the user receives them, and counts a failed read as receiving them', async () => {
+    serve({ [`GET ${optOuts}/community/c1`]: { scope: 'community', scopeId: 'c1', optedOut: true }, [`GET ${optOuts}/community/c2`]: { optedOut: false } })
+    const h = fakeCtx()
+    await h.req({ kind: 'getCommunityNotifications', id: 'c1' })
+    await h.req({ kind: 'getCommunityNotifications', id: 'c2' })
+    expect(h.sent).toEqual([
+      { kind: 'communityNotifications', id: 'c1', subscribed: false },
+      { kind: 'communityNotifications', id: 'c2', subscribed: true }
+    ])
+    serve({ [`GET ${optOuts}/community/c1`]: new Error('HTTP 500') })
+    const f = fakeCtx()
+    await f.req({ kind: 'getCommunityNotifications', id: 'c1' })
+    expect(f.sent).toEqual([
+      { kind: 'communityActionFailed', id: 'c1', action: 'checkNotifications', message: 'HTTP 500' },
+      { kind: 'communityNotifications', id: 'c1', subscribed: true }
+    ])
+    expect(logged()).toEqual(['[communities] notifications check failed'])
+  })
+
+  it('turns them off with a POST of the opt-out and on with its DELETE', async () => {
+    serve({ [`POST ${optOuts}`]: { optedOut: true }, [`DELETE ${optOuts}/community/c1`]: undefined })
+    const h = fakeCtx()
+    await h.req({ kind: 'setCommunityNotifications', id: 'c1', subscribed: false })
+    expect(signed).toHaveBeenLastCalledWith(optOuts, 'POST', { scope: 'community', scopeId: 'c1' })
+    await h.req({ kind: 'setCommunityNotifications', id: 'c1', subscribed: true })
+    expect(signed).toHaveBeenLastCalledWith(`${optOuts}/community/c1`, 'DELETE')
+    expect(h.sent).toEqual([
+      { kind: 'communityNotifications', id: 'c1', subscribed: false },
+      { kind: 'communityNotifications', id: 'c1', subscribed: true }
+    ])
+  })
+
+  it('a switch that fails is reported and keeps the value it had', async () => {
+    serve({ [`POST ${optOuts}`]: new Error('HTTP 500'), [`DELETE ${optOuts}/community/c1`]: new Error('HTTP 502') })
+    const h = fakeCtx()
+    await h.req({ kind: 'setCommunityNotifications', id: 'c1', subscribed: false })
+    await h.req({ kind: 'setCommunityNotifications', id: 'c1', subscribed: true })
+    expect(h.sent).toEqual([
+      { kind: 'communityActionFailed', id: 'c1', action: 'unsubscribeNotifications', message: 'HTTP 500' },
+      { kind: 'communityNotifications', id: 'c1', subscribed: true },
+      { kind: 'communityActionFailed', id: 'c1', action: 'subscribeNotifications', message: 'HTTP 502' },
+      { kind: 'communityNotifications', id: 'c1', subscribed: false }
+    ])
+    expect(logged()).toEqual(['[communities] unsubscribeNotifications failed', '[communities] subscribeNotifications failed'])
+  })
+})
