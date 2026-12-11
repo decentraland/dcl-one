@@ -30,7 +30,7 @@ export type MyItemsSection = (typeof MY_ITEMS_SECTIONS)[number];
 const MARKETPLACE_SECTIONS: ReadonlySet<MyItemsSection | "creations"> = new Set(["land", "bids"]);
 
 const SECTION_LABEL: Record<MyItemsSection, string> = { wearables: "Wearables", emotes: "Emotes", names: "Names", land: "LAND", bids: "Bids" };
-/** The closed Items section's summary: the section shown, as the sidebar names it. */
+/** The sections as the sidebar names them. */
 const SIDEBAR_LABEL: Record<MyItemsSection | "creations", string> = { ...SECTION_LABEL, names: "NAMEs", land: "Lands", creations: "My Creations" };
 const CATEGORY: Record<Exclude<MyItemsSection, "bids" | "land">, MyAssetsCategory> = { wearables: "wearable", emotes: "emote", names: "ens" };
 const SORTS = [
@@ -290,7 +290,6 @@ export function MyItemsView({
   const access = section === "land" ? landAccess : bidsAccess;
   const shown = (section === "creations" && storeOn) || (access !== "on" && section !== "creations" && MARKETPLACE_SECTIONS.has(section)) ? "wearables" : section;
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [itemsOpen, setItemsOpen] = useState(true);
   const waiting = access === "pending" && section !== "creations" && MARKETPLACE_SECTIONS.has(section);
   // A sub-category filters the section it was picked in: any section change (the sidebar, the header's My Assets, a
   // ?section= link, Back) drops it, as it drops the section's other filters (OwnedMain is keyed by section).
@@ -308,20 +307,14 @@ export function MyItemsView({
   const pickSub = (key: string | null) => {
     if (key === null || sectionOfSub(key) === shown) setSubCategory(key);
   };
-  // The design's shop-filters: an Items section with the Collectibles categories (Wearables and Emotes open to their
-  // sub-categories, with no Shop All) and dcl-one's own sections after them (My Creations while the store dashboard
-  // is off, whose own way in is the Shop's My Store tab; Lands and Bids with the Marketplace), then Rarity and Status.
+  // The design's shop-filters: a section titled My Items (always open, no chevron) with the Collectibles categories
+  // (Wearables and Emotes opening to their sub-categories, with no Shop All) and dcl-one's own sections after them
+  // (My Creations while the store dashboard is off, whose own way in is the Shop's My Store tab; Lands and Bids with
+  // the Marketplace), then Rarity and Status.
   const renderSidebar = (extra: ReactNode) => (
     <ShopFilterSidebar testId="my-items-sidebar">
       <nav aria-label="My items sections">
-        <ShopFilterSection
-          variant="filterSection"
-          divider
-          title="Items"
-          open={itemsOpen}
-          onToggle={() => setItemsOpen((o) => !o)}
-          summary={subCategory ? subCategoryLabel(subCategory) : SIDEBAR_LABEL[shown]}
-        >
+        <ShopFilterSection variant="filterSection" divider title="My Items" titleStyle="label">
           <CategoryFilter
             category={CATEGORY_OF_SECTION[shown] ?? ""}
             subCategory={subCategory}

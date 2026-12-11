@@ -220,7 +220,7 @@ const INVITABLE_FAILED = "Error loading 'Invite to Community' menu option. Reope
 // A community member as the profile store keeps them: an unclaimed name with its #tag, as every
 // explorer shows it (the card reads a bare name as claimed).
 function memberProfiles(members: CommunityMember[]): Parameters<typeof seedProfiles>[0] {
-  return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName }))
+  return members.map((m) => ({ address: m.address, name: m.hasClaimedName === true || m.name.includes('#') ? m.name : `${m.name}#${m.address.slice(-4)}`, picture: m.picture, claimed: m.hasClaimedName, nameColor: m.nameColor }))
 }
 
 // The engine's clock starts at 10:00 (crates/visuals/src/day_night.rs start_clock).
@@ -400,6 +400,33 @@ export const BROWSE_ERROR = 'There was an error loading Communities. Please try 
 
 const NO_BROWSE: CommunityBrowse = { search: '', items: [], total: 0, loading: false, loadingMore: false }
 
+/** The open card's Members tab: the pages of members read so far. */
+export interface CommunityMembers {
+  /** The community they belong to. */
+  id: string
+  members: CommunityMember[]
+  /** Every member the community has (the service's total). */
+  total: number
+  /** The first page is being read. */
+  loading: boolean
+  /** A further page is being read. */
+  loadingMore: boolean
+  /** The first page could not be read: there are no rows to show. */
+  failed?: boolean
+}
+
+/** One of the open card's Members tab sections: the pages read so far. */
+export type CommunityMemberSectionRead = CommunityMemberSectionMessage & {
+  /** A further page is being read. */
+  loadingMore?: boolean
+}
+
+/** A list with a further page added: each row once, by address. */
+function withMemberPage<T extends CommunityMember>(prev: readonly T[], page: readonly T[]): T[] {
+  const held = new Set(prev.map((m) => m.address.toLowerCase()))
+  return [...prev, ...page.filter((m) => !held.has(m.address.toLowerCase()))]
+}
+
 /** The open card's Announcements tab: the pages read so far, newest first. */
 export interface CommunityPosts {
   /** The community they belong to. */
@@ -426,6 +453,8 @@ export interface CommunityPosts {
 export interface CommunitiesState {
   /** My Communities: every community the user is a member of. */
   list: Community[]
+  /** `list` has been read for this account. */
+  loaded: boolean
   /** The browse grid, a page at a time. */
   browse: CommunityBrowse
   /** Read the grid's first page for a search ('' for every community), replacing the grid. */
@@ -475,7 +504,13 @@ export interface CommunitiesState {
   /** Receive a community's notifications or stop. The value shows at once; a failure is toasted
    *  and puts the old one back. */
   setNotifications: (id: string, subscribed: boolean) => void
-  /** Per-community detail (members/posts/places/events) for the open modal. */
+  /** The open card's members, a page at a time. */
+  members: CommunityMembers | null
+  /** Read the first page of a community's members (its card opening). */
+  loadMembers: (id: string) => void
+  /** Read the next page of them, if there is one and none is on its way. */
+  loadMoreMembers: () => void
+  /** Per-community detail (places/events/photos) for the open modal. */
   detail: CommunityDetailMessage | null
   /** Request a community's detail (call when its modal opens). */
   loadDetail: (id: string) => void
@@ -491,6 +526,9 @@ export interface CommunitiesState {
   /** How many invites and requests received wait on the user, for the sidebar's counter; null
    *  until read. */
   pendingCount: number | null
+  /** The join requests each private community the user owns or moderates received, by community
+   *  id, for its My Communities row; read with the counter and the Invites & Requests section. */
+  requestsReceived: Readonly<Record<string, number>>
   /** Read the counter alone (the Communities page opening). */
   loadInvitesCount: () => void
   /** Accept, reject or cancel an invite or a join request. `address` names the member when an
@@ -498,11 +536,13 @@ export interface CommunitiesState {
    *  the user's own invite. A failure is toasted. */
   manageRequest: (id: string, requestId: string, intention: 'accepted' | 'rejected' | 'cancelled', address?: string) => void
   /** The open card's Members tab sections (Banned, Requests, Invites), as last read. */
-  memberSections: Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>>
+  memberSections: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>
   /** The card for a community opened or closed (null), so a failure on it shows on the card. */
   cardOpen: (id: string | null) => void
-  /** Read one of the open card's Members tab sections. */
+  /** Read the first page of one of the open card's Members tab sections. */
   loadMemberSection: (id: string, section: CommunityMemberSection) => void
+  /** Read the next page of one, if there is one and none is on its way. */
+  loadMoreMemberSection: (id: string, section: CommunityMemberSection) => void
   /** The communities the user may invite the person last asked about to, or null until read. */
   invitable: InvitableCommunitiesMessage | null
   /** Read the communities the user may invite someone to (the Invite to Community submenu). */
@@ -948,7 +988,7 @@ export interface CommunityConversation {
   mention: boolean
   /** The members online now, once asked for (when the tab is first shown); null until then. */
   members: CommunityMember[] | null
-  /** How many of `members` count: not the local user, not anyone they blocked. */
+  /** How many of `members` count: not the local user, not anyone blocked either way. */
   online: number
   /** Community chat's state from the engine while this tab is shown (the private chat room, and
    *  the server's message router in it); null until the first report. */
@@ -1703,6 +1743,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const closedCommunitiesRef = useRef<ReadonlySet<string>>(closedCommunities)
   closedCommunitiesRef.current = closedCommunities
   const [members, setMembers] = useState<NearbyMember[]>([])
+  // The block lists of the last `friends` message sent while social was available.
+  const [knownBlocks, setKnownBlocks] = useState<{ blocked: string[]; blockedBy: string[] }>({ blocked: [], blockedBy: [] })
   const [speaking, setSpeaking] = useState<ReadonlySet<string>>(() => new Set())
   const [nearbyMuted, setNearbyMuted] = useState<ReadonlySet<string>>(() => new Set())
   // `nearbyMuted`, readable before the next render
@@ -1890,7 +1932,25 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const communityInvitesRef = useRef<CommunityInvitesMessage | null>(null)
   communityInvitesRef.current = communityInvites
   const [pendingCount, setPendingCount] = useState<number | null>(null)
-  const [memberSections, setMemberSections] = useState<Partial<Record<CommunityMemberSection, CommunityMemberSectionMessage>>>({})
+  const [requestsReceived, setRequestsReceived] = useState<Readonly<Record<string, number>>>({})
+  // The open card's Members tab sections, kept in a ref too for the paging callbacks.
+  const [memberSections, setMemberSectionsState] = useState<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
+  const memberSectionsRef = useRef<Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>>({})
+  const setMemberSections = useCallback(
+    (next: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>> | ((prev: Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>) => Partial<Record<CommunityMemberSection, CommunityMemberSectionRead>>)) => {
+      memberSectionsRef.current = typeof next === 'function' ? next(memberSectionsRef.current) : next
+      setMemberSectionsState(memberSectionsRef.current)
+    },
+    []
+  )
+  // The open card's members, and the page read last (0: none yet).
+  const [communityMembers, setCommunityMembers] = useState<CommunityMembers | null>(null)
+  const communityMembersRef = useRef<CommunityMembers | null>(null)
+  const communityMembersPage = useRef(0)
+  const updateCommunityMembers = useCallback((next: (prev: CommunityMembers | null) => CommunityMembers | null) => {
+    communityMembersRef.current = next(communityMembersRef.current)
+    setCommunityMembers(communityMembersRef.current)
+  }, [])
   const [invitable, setInvitable] = useState<InvitableCommunitiesMessage | null>(null)
   const invitableWanted = useRef<string | null>(null)
   // the requests being answered, each released when the bridge says it settled
@@ -2387,6 +2447,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           if (soundDue(soundAtRef.current, 'toastFriendOnline')) driver.send({ kind: 'playUiSound', sound: 'toastFriendOnline' })
           break
         case 'friends':
+          // While social reconnects the lists arrive empty: community members lists keep the last known.
+          if (msg.available) setKnownBlocks({ blocked: msg.blocked, blockedBy: msg.blockedBy ?? [] })
           setFriendsData({
             available: msg.available,
             friends: msg.friends,
@@ -2497,6 +2559,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             if (open != null && joined.includes(open)) {
               driverRef.current?.send({ kind: 'getCommunity', id: open })
               driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
+              driverRef.current?.send({ kind: 'getCommunityMembers', id: open, page: 1 })
             }
           }
           // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
@@ -2691,6 +2754,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           seedProfiles(memberProfiles(msg.requestsReceived.flatMap((g) => g.requests)))
           setCommunityInvites({ ...msg, invites: msg.invites.map(withSavedPicture), requestsSent: msg.requestsSent.map(withSavedPicture) })
           setPendingCount(msg.invites.length + msg.requestsReceived.reduce((n, g) => n + g.total, 0))
+          // the section lists the communities with requests whose read succeeded: every other one shows none,
+          // including one whose read failed, until the next read
+          if (!msg.failed.includes('requestsReceived')) setRequestsReceived(Object.fromEntries(msg.requestsReceived.map((g) => [g.community.id, g.total])))
           break
         case 'communityJoinRequest': {
           // every copy of the community shows the request (or its cancel) at once
@@ -2702,13 +2768,44 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         }
         case 'communityInvitesCount':
           setPendingCount(msg.count)
+          if (msg.received != null) setRequestsReceived(msg.received)
           break
         case 'communityMemberSection':
           // only the card open now
           if (msg.id !== detailWanted.current) break
           seedProfiles(memberProfiles(msg.members))
-          setMemberSections((prev) => ({ ...prev, [msg.section]: msg }))
+          setMemberSections((prev) => {
+            const held = prev[msg.section]
+            // a first page, or the list read again after a change, replaces it; a further page is
+            // added, and one that failed leaves the rows as they are
+            if (msg.page === 1 || msg.whole === true) return { ...prev, [msg.section]: msg }
+            // a page asked for before the list was read again would leave out the rows in between
+            if (held == null || held.failed === true || msg.page !== held.page + 1) return prev
+            if (msg.failed === true) return { ...prev, [msg.section]: { ...held, loadingMore: false } }
+            return { ...prev, [msg.section]: { ...msg, members: withMemberPage(held.members, msg.members) } }
+          })
           break
+        case 'communityMembers': {
+          const current = communityMembersRef.current
+          if (current == null || current.id !== msg.id) break
+          // a page asked for before the list was read again would leave out the rows in between
+          if (msg.whole !== true && msg.page !== 1 && msg.page !== communityMembersPage.current + 1) break
+          // a read that failed leaves the list as it is
+          if (msg.failed === true) {
+            const none = communityMembersPage.current === 0
+            updateCommunityMembers((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, loading: false, loadingMore: false, ...(none ? { failed: true } : {}) }))
+            break
+          }
+          communityMembersPage.current = msg.page
+          // the members' names, faces and name colours, for the rows, the member menu and the passport
+          seedProfiles(memberProfiles(msg.members))
+          updateCommunityMembers((prev) => {
+            if (prev == null || prev.id !== msg.id) return prev
+            const members = msg.page === 1 || msg.whole === true ? msg.members : withMemberPage(prev.members, msg.members)
+            return { id: prev.id, members, total: msg.total, loading: false, loadingMore: false }
+          })
+          break
+        }
         case 'invitableCommunities':
           if (msg.address !== invitableWanted.current) break
           if (msg.failed === true) showToast(INVITABLE_FAILED, { tone: 'error' })
@@ -2746,8 +2843,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'communityDetail':
           // only the card open now: a re-read for a card already closed must not replace its detail
           if (msg.id !== detailWanted.current) break
-          // the members' names and faces, for the member menu and the passport they open
-          seedProfiles(memberProfiles(msg.members))
           setCommunityDetail(msg)
           break
         case 'events':
@@ -3643,16 +3738,18 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     })
     if (channelRef.current === key) setChannel('Nearby')
   }, [closedCommunities, setCommunityClosed])
-  // The tabs shown, with the online count: not the local user, not anyone they blocked.
+  // Who a community members list leaves out: anyone blocked either way. (Nearby's list comes from
+  // the engine without them, and without anyone banned from the scene.)
+  const blockedEitherWay = useMemo(() => new Set([...knownBlocks.blocked, ...knownBlocks.blockedBy].map((a) => a.toLowerCase())), [knownBlocks])
+  // The tabs shown, with the online count: not the local user, not anyone blocked either way.
   const communityConversations = useMemo(() => {
-    const blocked = new Set(friendsData.blocked.map((a) => a.toLowerCase()))
     return communityConvos
       .filter((c) => !closedCommunities.has(c.id))
       .map((c) => {
-        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blocked.has(m.address.toLowerCase())) ?? null
+        const members = c.members?.filter((m) => m.address.toLowerCase() !== chatAccount && !blockedEitherWay.has(m.address.toLowerCase())) ?? null
         return { ...c, members, online: members?.length ?? 0 }
       })
-  }, [communityConvos, closedCommunities, chatAccount, friendsData.blocked])
+  }, [communityConvos, closedCommunities, chatAccount, blockedEitherWay])
   const openConversation = useCallback((address: string) => {
     const key = channelKey(address)
     panelSetters.forEach((set) => set(false))
@@ -4839,8 +4936,26 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     openCard.current = id
   }, [])
   const loadMemberSection = useCallback((id: string, section: CommunityMemberSection) => {
-    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section })
+    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section, page: 1 })
   }, [])
+  const loadMoreMemberSection = useCallback((id: string, section: CommunityMemberSection) => {
+    const held = memberSectionsRef.current[section]
+    if (held == null || held.id !== id || held.failed === true || held.loadingMore === true || held.members.length >= held.total) return
+    setMemberSections((prev) => (prev[section] == null ? prev : { ...prev, [section]: { ...prev[section], loadingMore: true } }))
+    driverRef.current?.send({ kind: 'getCommunityMemberSection', id, section, page: held.page + 1 })
+  }, [setMemberSections])
+  const loadCommunityMembers = useCallback((id: string) => {
+    communityMembersPage.current = 0
+    updateCommunityMembers(() => ({ id, members: [], total: 0, loading: true, loadingMore: false }))
+    driverRef.current?.send({ kind: 'getCommunityMembers', id, page: 1 })
+  }, [updateCommunityMembers])
+  const loadMoreCommunityMembers = useCallback(() => {
+    const current = communityMembersRef.current
+    if (current == null || current.loading || current.loadingMore) return
+    if (communityMembersPage.current === 0 || current.members.length >= current.total) return
+    updateCommunityMembers((prev) => (prev == null ? prev : { ...prev, loadingMore: true }))
+    driverRef.current?.send({ kind: 'getCommunityMembers', id: current.id, page: communityMembersPage.current + 1 })
+  }, [updateCommunityMembers])
   const loadInvitable = useCallback((address: string) => {
     invitableWanted.current = address
     setInvitable(null)
@@ -4887,7 +5002,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     detailWanted.current = id
     setCommunityDetail(null) // clear stale detail while the new one loads
     driverRef.current?.send({ kind: 'getCommunityDetail', id })
-  }, [])
+  }, [setMemberSections])
   const playEmote = useCallback((urn: string) => {
     driverRef.current?.send({ kind: 'triggerEmote', urn })
     setEmotesOpen(false)
@@ -5137,6 +5252,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setCommunityCards({})
     setCommunityInvites(null)
     setPendingCount(null)
+    setRequestsReceived({})
     answering.current.clear()
     setMemberSections({})
     setInvitable(null)
@@ -5160,6 +5276,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setDmLines({})
     setChatUnread(0)
     setNearbyUnread(0)
+    // the next account's community members lists don't follow this one's blocks
+    setKnownBlocks({ blocked: [], blockedBy: [] })
     setPortables([])
     portableStates.current = null
     portableToasts.current = false
@@ -6212,7 +6330,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit
     },
-    communities: { list: communities, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
+    communities: { list: communities, loaded: communitiesLoaded, browse: communityBrowse, loadBrowse: loadCommunityBrowse, loadMoreBrowse: loadMoreCommunityBrowse, open: communitiesOpen, toggle: toggleCommunities, create: createCommunity, update: updateCommunity, remove: deleteCommunity, deleted: deletedCommunity, save: communitySave, clearSave: clearCommunitySave, placeOptions: communityPlaceOptions, loadPlaceOptions: loadCommunityPlaceOptions, clearPlaceOptions: clearCommunityPlaceOptions, removePlace: removeCommunityPlace, memberAction: communityMemberAction, join: joinCommunity, requestToJoin: requestToJoinCommunity, cancelRequest: cancelJoinRequest, leave: leaveCommunity, error: communityError, notifications: communityNotifications, loadNotifications: loadCommunityNotifications, setNotifications: setCommunityNotificationsFor, members: communityMembers, loadMembers: loadCommunityMembers, loadMoreMembers: loadMoreCommunityMembers, detail: communityDetail, loadDetail: loadCommunityDetail, cards: communityCards, fetch: fetchCommunity, invites: communityInvites, loadInvites: loadCommunityInvites, pendingCount, requestsReceived, loadInvitesCount: loadCommunityInvitesCount, manageRequest: manageCommunityRequest, memberSections, cardOpen: setOpenCard, loadMemberSection, loadMoreMemberSection, invitable, loadInvitable, invite: inviteToCommunity, unban: unbanCommunityMember, posts: communityPosts, loadPosts: loadCommunityPosts, loadMorePosts: loadMoreCommunityPosts, createPost: createCommunityPost, deletePost: deleteCommunityPost, likePost: likeCommunityPost },
     map: mapSlice,
     minimap: minimapSlice,
     places: { open: placesOpen, toggle: togglePlaces, close: closePlaces, readSigned: readSignedPlace, worldAccess },

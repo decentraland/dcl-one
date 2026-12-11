@@ -8,6 +8,7 @@ import {
   EventCardAction,
   EventCardActionLink,
   EventCardHost,
+  type EventCardDetailProps,
   type EventCardLinkProps,
   type EventCardProps
 } from './EventCard'
@@ -18,7 +19,7 @@ const event = {
   image: 'https://example.org/poker.png',
   time: { label: 'Tomorrow at noon', dateTime: '2026-11-13T12:00:00Z' }
 } satisfies EventCardProps
-const setup = (props: Partial<Omit<EventCardProps, 'appearance'>> = {}) =>
+const setup = (props: Partial<Omit<EventCardDetailProps, 'appearance'>> = {}) =>
   render(<EventCard {...event} {...props} />)
 
 describe('EventCard', () => {
@@ -640,6 +641,7 @@ describe('EventCard motion', () => {
           '.day.hasActions .body',
           '.day.hasActions .decor',
           '.small .body:has(> .reveal)::before',
+          '.web::before',
           '.reveal'
         ])
       )
@@ -765,5 +767,96 @@ describe('EventCard Live Now appearance', () => {
       expect(screen.getByRole('article')).toHaveClass('isLive')
       expect(screen.queryByText('LIVE', { exact: true })).toBeNull()
     })
+  })
+})
+
+describe('EventCard attendees', () => {
+  const people = ['ada', 'bob', 'cy', 'di', 'ed'].map((id) => ({
+    id,
+    name: id,
+    avatarUrl: `/faces/${id}.png`
+  }))
+
+  describe('when a live day card has five attendees and a label for them', () => {
+    beforeEach(() => {
+      setup({ variant: 'day', live: true, attendees: { label: 'Event attendees', people } })
+    })
+
+    it('should show the first three faces and count the rest', () => {
+      const group = screen.getByRole('group', { name: 'Event attendees' })
+      expect(
+        [...group.querySelectorAll('img')].map((img) => img.getAttribute('src'))
+      ).toEqual(['/faces/ada.png', '/faces/bob.png', '/faces/cy.png'])
+      expect(group).toHaveTextContent('+2')
+    })
+  })
+
+  describe('when the card has three attendees or fewer', () => {
+    beforeEach(() => {
+      setup({ variant: 'day', attendees: { label: 'Event attendees', people: people.slice(0, 3) } })
+    })
+
+    it('should show every face with no remainder', () => {
+      const group = screen.getByRole('group', { name: 'Event attendees' })
+      expect(group.querySelectorAll('img')).toHaveLength(3)
+      expect(group).not.toHaveTextContent('+')
+    })
+  })
+
+  describe('when the attendee list is empty', () => {
+    beforeEach(() => {
+      setup({ variant: 'day', attendees: { label: 'Event attendees', people: [] } })
+    })
+
+    it('should not show an empty group', () => {
+      expect(screen.queryByRole('group')).toBeNull()
+    })
+  })
+})
+
+describe('EventCard web', () => {
+  const onOpen = vi.fn()
+
+  beforeEach(() => {
+    render(
+      <EventCard
+        variant="web"
+        title="Takeover Tuesdays"
+        href="/events?id=t"
+        image="https://example.org/t.webp"
+        onOpen={onOpen}
+      />
+    )
+  })
+
+  afterEach(() => {
+    vi.resetAllMocks()
+  })
+
+  it('should be one link named by the artwork, with no heading or text of its own', () => {
+    const link = screen.getByRole('link', { name: 'Takeover Tuesdays' })
+    expect(link).toHaveAttribute('href', '/events?id=t')
+    expect(screen.getByRole('img', { name: 'Takeover Tuesdays' })).toHaveAttribute(
+      'src',
+      'https://example.org/t.webp'
+    )
+    expect(screen.queryByRole('heading')).toBeNull()
+  })
+
+  it('should call onOpen when the card is followed', () => {
+    fireEvent.click(screen.getByRole('link'))
+    expect(onOpen).toHaveBeenCalledTimes(1)
+  })
+
+  it('should frame a 16:9 artwork and fade the Cerise ring in on hover and keyboard focus', () => {
+    expect(blockOf(css, '.webImage')).toContain('aspect-ratio: 16 / 9')
+    expect(blockOf(css, '.web::before')).toContain('background: var(--dcl-gradient-cerise)')
+    expect(blockOf(css, '.web::before')).toContain('opacity: 0')
+    expect(blockOf(css, '.web::before')).toContain('transition: opacity var(--event-card-motion)')
+    expect(css).toMatch(/\.web:hover::before,\s*\.web:has\(\.link:focus-visible\)::before\s*\{\s*opacity: 1;/)
+  })
+
+  it('should draw its keyboard focus inside the card, where a clipping carousel keeps it visible', () => {
+    expect(blockOf(css, '.web:has(.link:focus-visible)')).toContain('outline-offset: -2px')
   })
 })

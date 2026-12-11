@@ -53,3 +53,33 @@ describe('when the Live Now rail overlays its arrows on the cards', () => {
     expect(await currentPage()).toBe('Page 1 of 2')
   })
 })
+
+describe.each([390, 1440])('when Live Now initially loads at %i pixels', (width) => {
+  it.each([false, true])('keeps Upcoming in place when fallback is %s', async (fallback) => {
+    await browser.session.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: width < 768
+    })
+    await browser.session.navigate(
+      new URL(fallback ? '?loading&fallback' : '?loading', browser.origin).href
+    )
+    await expect
+      .poll(() =>
+        browser.evaluate<boolean>(`!!document.querySelector('section[aria-busy="true"]')`)
+      )
+      .toBe(true)
+    const initial = await browser.evaluate<number>(`(async () => {
+      await document.fonts.ready
+      return document.getElementById('upcoming').getBoundingClientRect().top
+    })()`)
+    const result = await browser.evaluate<{ y: number; count: number }>(`(async () => {
+      document.querySelector('main > button').click()
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return { y: document.getElementById('upcoming').getBoundingClientRect().top, count: document.querySelectorAll('article').length }
+    })()`)
+    expect(result.count).toBe(fallback ? 1 : 8)
+    expect(Math.abs(result.y - initial)).toBeLessThan(1)
+  })
+})
