@@ -10369,6 +10369,10 @@
           "kind": "directory"
         },
         {
+          "name": "Table",
+          "kind": "directory"
+        },
+        {
           "name": "Tabs",
           "kind": "directory"
         },
@@ -12557,6 +12561,23 @@
         },
         {
           "name": "Switch.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/Table",
+      "entries": [
+        {
+          "name": "Table.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "Table.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "Table.tsx",
           "kind": "regular"
         }
       ]
@@ -17971,11 +17992,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
-      "sha256": "9eeaac721aedab4c45923890f9d0f64941c192dedf8293e984228239bcd1cb71"
+      "sha256": "6cff3ea0e9d247f50b69f506a93025681cdff3bfbd640ecca0e844e08239e318"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "81e817156faad1265cc61a9119020ae9e28216db2134bb89e0b189bafb57f4cf"
+      "sha256": "8dd02a4f0180b25c6f7a6936cbb8ac55284e8f38c45be5666e2a17a9a847b831"
     },
     {
       "path": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
@@ -20847,11 +20868,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/UsersTable.module.css",
-      "sha256": "0210747e7e21e376d3f751b530adb2c8f7d64666dc2b7fc72715d770b15c5b0e"
+      "sha256": "5e8d6daee496381e4f6254dc7aa842b68fe0888e3c34ada44b6b882eacc00638"
     },
     {
       "path": "library/ui/apps/sites/events/UsersTable.tsx",
-      "sha256": "c1c2b5f8d1a4db8aadb223c1b87e12535b3a3040adce7cb64262f6c597d011f9"
+      "sha256": "2c85de8d163523cc3b9918fd1399169bfffb295d278f03b223f832a0486e2754"
     },
     {
       "path": "library/ui/apps/sites/events/admin-copy.ts",
@@ -21731,7 +21752,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "69a8650b38beb2c8dff23c5480ad1201d9e2aad34a51b92101d8c609c046b6c1"
+      "sha256": "bbb6ff6a37eeef39ce1f509b1a0a446e16a641e563121c4cb37f1ce39efa5465"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
@@ -22051,7 +22072,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "52eda8bc5ca5530d7eebaeb58a3323a4375703dfb61e78270cc0e0dbbb58eef6"
+      "sha256": "8a383689be904547e83cff08a74908d7f2b7c1363afbd75bfa17f73b1bd8818d"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -22282,6 +22303,14 @@
       "sha256": "2d8b05cdbbc2338d8a453491828daafe9db003c2c63844e9ba0ed3746cd920d4"
     },
     {
+      "path": "library/ui/components/Table/Table.module.css",
+      "sha256": "d14b9e460c0097e635e315d29097514c3d69768f1cd07caee8c2d376bfed9e59"
+    },
+    {
+      "path": "library/ui/components/Table/Table.tsx",
+      "sha256": "4dbfb6be3027a5272e7648d9faa64ecb81ecd3ab4efebd175f113efa2c083837"
+    },
+    {
       "path": "library/ui/components/Tabs/Tabs.module.css",
       "sha256": "b8cb412120e1925a5131d7748ee8b6b63e29a83c659fbc25f9dd84e42b305397"
     },
@@ -22399,7 +22428,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "0e2639fb377229f6fb1cf799689595d5870c7c7c6a29679bd0a8c01a8b38b9a0"
+      "sha256": "97de865e4ec3c5a30323a1bcac53f3daeffbddf45e76f5e6c3d3e68fc42d5e88"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -22467,7 +22496,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "53f5e37b83cba97c0ac80576ba2dd48a8b644537c25ac153775aa8d3ce94e221"
+      "sha256": "8bce94d8c7aa8c924b77a68738ce3e1aa81b47ba3f50cd22181fd98b8e079bb5"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
@@ -22519,7 +22548,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "df4e36659e97a62bd3dfcff80436bff3c6ab2d7a0087aa23d7ed48a925c24bba"
+      "sha256": "a39b443b8e959afbc6a71f10b705dfff0dddb61498847794b580febe7cdcb252"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -75155,6 +75184,21 @@
     },
     {
       "from": "library/ui/apps/sites/events/UsersTable.tsx",
+      "to": "library/ui/components/Table/Table.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/UsersTable.tsx",
+      "to": "library/ui/components/Table/Table.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/UsersTable.tsx",
+      "to": "library/ui/components/Table/Table.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/UsersTable.tsx",
       "to": "library/ui/foundations/icons/index.ts",
       "kind": "native:runtime"
     },
@@ -85234,6 +85278,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Table/Table.tsx",
+      "to": "library/ui/components/Table/Table.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Table/Table.tsx",
+      "to": "library/ui/components/Table/Table.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Table/Table.tsx",
+      "to": "library/ui/components/Table/Table.module.css",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/Tabs/Tabs.module.css",
       "to": "library/ui/foundations/typography/text-styles.module.css",
       "kind": "native:composes"
@@ -87706,6 +87765,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/Switch/Switch.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Table/Table.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Table/Table.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/Table/Table.tsx",
       "kind": "test:runtime"
     },
     {
@@ -94191,6 +94265,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Switch/Switch.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Table/Table.tsx",
       "kind": "type"
     },
     {
