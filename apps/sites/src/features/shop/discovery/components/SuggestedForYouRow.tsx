@@ -71,7 +71,7 @@ export function useSuggestedForYou(first: number, { exclude, show, nextCartItem 
 
   // A resale is the Marketplace's (market/access.tsx): without it the rail keeps creators' primary sales only. The
   // suggestions route reads no listing type, so the rows are narrowed here.
-  const marketplace = useMarketplace();
+  const marketplace = useMarketplace("mana");
   const result = useMemo(() => {
     if (!query.data) return undefined;
     // Only the rows the rail can explain: the pages that show their own row in its place count these, too.

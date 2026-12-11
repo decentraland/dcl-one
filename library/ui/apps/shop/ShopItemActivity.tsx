@@ -517,17 +517,20 @@ const TABS: ShopActivityTab[] = ['listings', 'owners', 'offers']
 
 /**
  * Figma pdp-activity: the Listings, Owners and Offers tabs over the open tab's panel (`children`). `id` names the block
- * for a page that scrolls to it; the tabs and the panel take ids of their own, unique to each block.
+ * for a page that scrolls to it; the tabs and the panel take ids of their own, unique to each block. `tabs` narrows the
+ * tabs drawn (a visitor who can't trade sees Owners alone).
  */
 export function ShopItemActivity({
   id,
   tab,
   onTab,
+  tabs = TABS,
   children
 }: {
   id?: string
   tab: ShopActivityTab
   onTab(tab: ShopActivityTab): void
+  tabs?: readonly ShopActivityTab[]
   children: ReactNode
 }) {
   const base = useId()
@@ -543,7 +546,7 @@ export function ShopItemActivity({
     >
       <div className={styles.topBar}>
         <TabsBar label={pdpText('activity.label')} variant="compact" className={styles.tabs}>
-          {TABS.map((each) => (
+          {tabs.map((each) => (
             <Tabs
               key={each}
               variant="underline"

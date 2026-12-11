@@ -90,6 +90,8 @@ mod two_bone_ik;
 
 #[cfg(test)]
 mod outline_emission;
+#[cfg(all(test, feature = "explorer"))]
+mod replication_sim;
 #[cfg(test)]
 mod tests;
 
