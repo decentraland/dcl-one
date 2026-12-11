@@ -19,7 +19,10 @@ const event = {
   image: 'https://example.org/poker.png',
   time: { label: 'Tomorrow at noon', dateTime: '2026-11-13T12:00:00Z' }
 } satisfies EventCardProps
-const setup = (props: Partial<Omit<EventCardDetailProps, 'appearance'>> = {}) =>
+/** The card's props, each optional, for a small card (with its cover position) or a day card. */
+type SetupProps = Partial<Omit<EventCardDetailProps, 'variant' | 'coverPosition' | 'appearance'>> &
+  ({ variant?: 'small'; coverPosition?: 'start' | 'end' } | { variant: 'day' })
+const setup = (props: SetupProps = {}) =>
   render(<EventCard {...event} {...props} />)
 
 describe('EventCard', () => {
@@ -271,6 +274,21 @@ describe('EventCard small', () => {
       expect(screen.getByRole('article')).toHaveClass('small')
       expect(container.querySelector('.body')?.nextElementSibling).toHaveClass('media')
       expect(screen.getByRole('heading', { level: 3 })).toHaveClass('smallTitle')
+    })
+  })
+
+  describe('when the cover goes first', () => {
+    it('should mark the card cover-first and keep the text before the cover in reading order', () => {
+      const { container } = setup({ coverPosition: 'start' })
+      expect(screen.getByRole('article')).toHaveClass('small', 'coverStart')
+      expect(container.querySelector('.body')?.nextElementSibling).toHaveClass('media')
+    })
+  })
+
+  describe('when the cover position is left to the default', () => {
+    it('should keep the cover after the text, unmarked', () => {
+      setup()
+      expect(screen.getByRole('article')).not.toHaveClass('coverStart')
     })
   })
 
@@ -621,6 +639,19 @@ describe('EventCard motion', () => {
     })
   })
 
+  describe('when the cover goes first', () => {
+    it('should mirror the row and move the live bar to the trailing edge', () => {
+      expect(blockOf(css, '.small.coverStart')).toContain('flex-direction: row-reverse')
+      // Logical, like the row direction, so the bar stays on the edge away from the cover.
+      expect(blockOf(css, '.small.coverStart.isLive::before')).toContain('inset-inline: auto 0')
+    })
+
+    it('should add no motion of its own, so reduced motion covers it unchanged', () => {
+      // The mirrored card is a fixed layout chosen by the host, not a state: it never switches in place.
+      expect(css).not.toMatch(/\.coverStart[^{]*\{[^}]*(transition|animation)/)
+    })
+  })
+
   describe('when reduced motion is requested', () => {
     const reduced = mediaOf('(prefers-reduced-motion: reduce)')
 
@@ -653,7 +684,9 @@ describe('EventCard motion', () => {
       expect(blockOf(css, '.action')).toMatch(/width: 44px;\s*height: 44px/)
       expect(blockOf(css, '.day .action')).toMatch(/width: 48px;\s*height: 48px/)
       expect(blockOf(css, '.small .action')).not.toMatch(/width|height/)
-      expect(blockOf(css, '.small .media')).toMatch(/width: 135px;\s*height: 135px/)
+      // At most the design's 135px, and a square however far it gives way.
+      expect(blockOf(css, '.small .media')).toContain('flex: 0 1 135px')
+      expect(blockOf(css, '.small .media')).toContain('aspect-ratio: 1')
       // The folding rows and the yielding cover exist only for a device that hovers.
       expect(blockOf(css, '.small .body')).not.toMatch(/grid-template-rows/)
       const outsideHover = css
