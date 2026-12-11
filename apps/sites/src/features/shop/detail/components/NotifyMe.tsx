@@ -39,7 +39,7 @@ export default function NotifyMe({ contractAddress, itemId, chainId }: { contrac
   }
   if (subscribed) {
     return (
-      <Alert tone="success" className="shop-notify__done" data-testid="notify-subscribed">
+      <Alert tone="success" data-testid="notify-subscribed">
         {pdpText("notifyMe.subscribedBody")}
       </Alert>
     );

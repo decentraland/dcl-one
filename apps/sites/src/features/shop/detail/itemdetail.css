@@ -365,17 +365,9 @@
   text-transform: uppercase;
   text-decoration: underline;
 }
-/* Figma's action: the library Button (text, lg) across the column; Buy resale's label is button/md. */
+/* Figma's action: the library Button (text, lg) across the column. */
 .shop-pdp__resale {
   width: 100%;
-  font-size: var(--dcl-font-size-button-md, 14px);
-}
-
-button.shop-pdp__textlink {
-  border: 0;
-  background: none;
-  font-family: inherit;
-  cursor: pointer;
 }
 
 .shop-pdp__tip {
@@ -414,7 +406,7 @@ button.shop-pdp__textlink {
 }
 /* label/xs-caps in text/secondary */
 .shop-pdp__out {
-  font-size: var(--dcl-font-size-label-xs-caps, 12px);
+  font-size: var(--dcl-font-size-label-xs-caps);
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: 0.5px;
@@ -438,7 +430,7 @@ button.shop-pdp__textlink {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  font-size: var(--dcl-font-size-heading-4, 20px);
+  font-size: var(--dcl-font-size-heading-4);
   font-weight: 600;
   line-height: 1.25;
   text-overflow: ellipsis;

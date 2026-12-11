@@ -127,18 +127,8 @@ const RESALES_SCROLL_GAP = 48;
 function LinkButton({ to, variant, icon, testId, children }: { to: string; variant: "secondary" | "dark" | "text"; icon?: ReactNode; testId: string; children: string }) {
   const href = useHref(to);
   const onClick = useLinkClickHandler<HTMLAnchorElement>(to);
-  if (variant === "text")
-    return (
-      <Button variant="text" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
-        {children}
-      </Button>
-    );
-  return variant === "dark" ? (
-    <Button variant="dark" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
-      {children}
-    </Button>
-  ) : (
-    <Button variant="secondary" size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
+  return (
+    <Button variant={variant} size="lg" className="shop-detail__manage-action" href={href} onClick={onClick} startIcon={icon} data-testid={testId}>
       {children}
     </Button>
   );
@@ -760,7 +750,9 @@ export default function ItemDetail() {
   const inPlace = buysInPlace && session.kind !== "signedOut" && !!cartInput && !!eligibility?.allowed.includes("credits");
   const supply = isTokenRoute ? null : (current.available ?? null);
   const maxSupply = MAX_SUPPLY[rarity.toLowerCase()];
-  const outOfStock = !isTokenRoute && supply === 0;
+  // A resale is a reseller's copy, not the creator's stock: the creator selling out (Figma type=secondary's "Sold out")
+  // leaves the resale on sale.
+  const outOfStock = !isTokenRoute && supply === 0 && !isResale(current);
   // Figma pdp-buy-section, type=offer: the sale is drawn in the buy section's price row (PaymentPanel), the coupon's
   // scale only when the coupon runs out before the stock.
   const sale = showCompareAt
@@ -1072,7 +1064,7 @@ export default function ItemDetail() {
                   inCart={!!cartLine && isTokenRoute}
                   atStockCap={atStockCap}
                   canAdd={!!cartInput}
-                  stock={stock}
+                  stock={resaleOffer ? null : stock}
                   sale={sale}
                   resale={resaleOffer}
                   setupUrl={services.walletSetupUrl}

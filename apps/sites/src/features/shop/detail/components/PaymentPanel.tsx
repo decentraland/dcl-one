@@ -20,6 +20,7 @@ import { CreditsAmount, ManaAmount } from "../../discovery/components/PriceTag";
 import { t } from "@shop/discovery/intl";
 import { CARD_CLOSED, type CardPurchases } from "@shop/credits/credits";
 import type { OffersStatus } from "@shop/checkout/offer-source";
+import accessibility from "../../ShopAccessibility.module.css";
 import "./paymentpanel.css";
 
 export type ListingPrice = {
@@ -120,7 +121,8 @@ export default function PaymentPanel(props: PaymentPanelProps) {
   const [ctasOut, setCtasOut] = useState(false);
   useEffect(() => {
     if (!ctas || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(([entry]) => setCtasOut(!entry!.isIntersecting));
+    // One callback can carry several crossings of the same target, oldest first: the last one is where the buttons are now.
+    const io = new IntersectionObserver((entries) => setCtasOut(!entries[entries.length - 1]!.isIntersecting));
     io.observe(ctas);
     return () => {
       io.disconnect();
@@ -255,7 +257,7 @@ export default function PaymentPanel(props: PaymentPanelProps) {
                 <>
                   <s className="shop-pay__was" data-testid="detail-price-was">
                     <span aria-hidden="true">{sale.was.toLocaleString("en-US")}</span>
-                    <span className="shop-pay__sr">{t("itemDetail.wasPrice", { price: t("assetCard.credits", { count: sale.was }) })}</span>
+                    <span className={accessibility.visuallyHidden}>{t("itemDetail.wasPrice", { price: t("assetCard.credits", { count: sale.was }) })}</span>
                   </s>
                   <ShopSaleTimer until={sale.until} appearance="tag" testId="detail-countdown" />
                 </>

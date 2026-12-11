@@ -272,7 +272,7 @@ describe("a resale offered on the item page (Figma pdp-buy-section, type=seconda
 });
 
 describe("the phone's pinned buy bar (Figma pdp-buy-bar)", () => {
-  let report: ((intersecting: boolean) => void) | null = null;
+  let report: ((...intersecting: boolean[]) => void) | null = null;
   beforeEach(() => {
     report = null;
     vi.stubGlobal(
@@ -280,7 +280,7 @@ describe("the phone's pinned buy bar (Figma pdp-buy-bar)", () => {
       class {
         constructor(private cb: (entries: { isIntersecting: boolean }[]) => void) {}
         observe() {
-          report = (isIntersecting) => this.cb([{ isIntersecting }]);
+          report = (...intersecting) => this.cb(intersecting.map((isIntersecting) => ({ isIntersecting })));
         }
         disconnect() {}
       },
@@ -308,6 +308,15 @@ describe("the phone's pinned buy bar (Figma pdp-buy-bar)", () => {
     expect(onAddToCart).toHaveBeenCalledWith(null);
     act(() => report!(true));
     expect(bar).toHaveAttribute("hidden");
+  });
+
+  it("should follow the latest crossing when one callback carries several, oldest first", () => {
+    show(storeMint(web3()), web3());
+    // A fast fling: out of view, then back in, delivered together. The bar follows the "in", not the stale "out".
+    act(() => report!(false, true));
+    expect(screen.getByTestId("buy-bar")).toHaveAttribute("hidden");
+    act(() => report!(true, false));
+    expect(screen.getByTestId("buy-bar")).not.toHaveAttribute("hidden");
   });
 });
 
