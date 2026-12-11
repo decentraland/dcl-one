@@ -301,8 +301,9 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     if (!(svc.rail().gasless ?? gaslessEnabled())) return null
     const priced = cartLines.map((line) => ({ line: { ...line, method: 'mana' as const }, offer: offers[line.id]! }))
     const ctx = { creditsBalance, manaBalance: manaBalance as ManaWei }
-    // A line only a web3 wallet pays in MANA (a Marketplace trade, a bundle: its MANA option asks for a wallet) is never
-    // paid here by an in-app account, as the web Shop refuses it too: none of the cart is.
+    // A line only a web3 wallet pays in MANA (its MANA option asks for a wallet: one settling on Ethereum, a legacy order
+    // or a rental) is never paid here by an in-app account, as the web Shop refuses it too: none of the cart is. A Polygon
+    // resale or bundle an in-app account pays through the relay.
     const walletOnly = priced.some(({ offer }) => offer && presentPayment(offer, session, ctx).options.some((o) => o.method === 'mana' && o.state.kind === 'walletRequired'))
     if (walletOnly) return null
     const partition = partitionCart(priced, session, ctx)
