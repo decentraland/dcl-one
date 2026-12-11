@@ -372,7 +372,7 @@ async fn runner<F>(
                     drop(test_websocket);
                     test_server.kill().await;
                     drop(test_folder);
-                    panic!("Failed to create new file in test folder");
+                    panic!("Failed to remove file from test folder");
                 }
             }
         }
