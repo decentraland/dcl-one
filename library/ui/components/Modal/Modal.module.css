@@ -91,6 +91,8 @@
     text-align: start;
   }
 
+  /* Figma's shop-filters-sheet: bg/surface-brand with radius/lg on top. The title and the action stay in place and
+     the content between them scrolls, edge to edge, its space/16 inset kept inside the scroll. */
   .root[data-layout='sheet'] {
     inset: auto 0 0;
     box-sizing: border-box;
@@ -99,10 +101,24 @@
     max-height: 85dvh;
     margin: 0;
     padding: var(--dcl-space-16);
-    overflow-y: auto;
+    overflow: hidden;
     border-radius: var(--dcl-radius-lg) var(--dcl-radius-lg) 0 0;
-    background: var(--dcl-bg-surface);
+    background: var(--dcl-bg-surface-brand);
     text-align: start;
+  }
+
+  .root[data-layout='sheet'] .content {
+    flex: 1 1 auto;
+    min-height: 0;
+    margin: 0 calc(-1 * var(--dcl-space-16));
+    padding: 0 var(--dcl-space-16);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* The footer: space/16 over the action, as under it. */
+  .root[data-layout='sheet'] > .actions {
+    padding-top: var(--dcl-space-16);
   }
 
   .root:is([data-layout='drawer'], [data-layout='sheet'])[open] {
@@ -126,6 +142,25 @@
     min-height: var(--dcl-space-32);
     padding: 0 calc(var(--dcl-space-32) + var(--dcl-space-8)) 0 0;
     font-size: var(--dcl-font-size-heading-4);
+  }
+
+  /* The header: a heading/3 title on the close button's 48px row, centred on it, and the content space/8 under it. */
+  .root[data-layout='sheet'] > .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: var(--dcl-space-8);
+  }
+
+  .root[data-layout='sheet'] .title:not([data-hidden]) {
+    min-height: var(--dcl-space-48);
+    padding-right: calc(var(--dcl-space-48) + var(--dcl-space-8));
+    font-size: var(--dcl-font-size-heading-3);
+  }
+
+  /* Figma's close: 48px, 16px from the top and the edge, so it centres on the title's 48px row. */
+  .root[data-layout='sheet'] > .close {
+    top: var(--dcl-space-16);
+    right: var(--dcl-space-16);
   }
 
   .root[data-layout='list'] {
@@ -239,6 +274,10 @@
     display: block;
   }
 
+  .root > .mobileBack {
+    display: none;
+  }
+
   /* A phone keeps the site header in view above a full-height sheet. */
   @media (max-width: 767px) {
     .root[data-layout='detail'] {
@@ -247,6 +286,28 @@
       max-height: none;
       margin: var(--dcl-space-64) 0 0;
       border-radius: 0;
+    }
+
+    .root[data-layout='detail'][data-mobile-navigation] {
+      height: 100dvh;
+      margin: 0;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      background: radial-gradient(
+        ellipse at top,
+        var(--dcl-brand-purple),
+        var(--dcl-background-web-dark)
+      );
+    }
+
+    .root[data-mobile-navigation] > .close {
+      display: none;
+    }
+
+    .root[data-mobile-navigation] > .mobileBack {
+      display: inline-flex;
+      align-self: flex-start;
+      margin: var(--dcl-space-8) var(--dcl-space-16);
     }
   }
 

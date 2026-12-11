@@ -73,6 +73,7 @@ describe('when Events cards reveal their controls', () => {
       configuration: 'desktop'
     })
     await session.navigate(server.resolvedUrls!.local[0]!)
+    await session.send('Page.bringToFront')
     await evaluate(
       `(async()=>{for(let n=0;n<100 && (document.querySelectorAll('article').length!==16||document.querySelectorAll(${JSON.stringify(LIVE_NOW_CARD)}).length!==2);n++)await new Promise(r=>setTimeout(r,100));await document.fonts.ready})()`
     )
@@ -500,6 +501,16 @@ describe('when Events cards reveal their controls', () => {
     })
   })
 
+  it('should open the event detail from the cover of a small card under a desktop pointer', async () => {
+    await hover(UPCOMING)
+    const media = await rect(UPCOMING + ' [class*="_media_"]')
+    expect(
+      await evaluate(
+        `document.elementFromPoint(${media.x + media.width / 2}, ${media.y + media.height / 2})?.closest('a')?.getAttribute('href')`
+      )
+    ).toBe('/events?id=event')
+  })
+
   it('should open the event detail from the visible image of a large card', async () => {
     const card = '[data-live-day] article'
     await hover(card)
@@ -516,7 +527,7 @@ describe('when Events cards reveal their controls', () => {
     await evaluate(`Object.defineProperty(navigator, 'clipboard', {
       configurable: true, value: { writeText: async () => {} }
     })`)
-    for (const label of ['Remind me', 'Copy link']) {
+    for (const label of ['Remind me', 'Share']) {
       const selector = '[data-day] button[aria-label^="' + label + '"]'
       const box = await rect(selector)
       const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
@@ -534,11 +545,96 @@ describe('when Events cards reveal their controls', () => {
           await evaluate(`document.querySelector('${selector}').getAttribute('aria-pressed')`)
         ).toBe('true')
       } else {
-        expect(
-          await evaluate(`document.querySelector('[data-day] [role="status"]').textContent`)
-        ).toBe('Copied')
+        await evaluate(
+          `[...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === 'Copy link').click()`
+        )
+        await expect
+          .poll(() => evaluate(`document.querySelector('[data-day] [role="status"]').textContent`))
+          .toBe('Copied')
       }
     }
+  })
+
+  describe.each([
+    ['day', '[data-live-day] article'],
+    ['small', UPCOMING]
+  ])('and the %s card opens its Share menu', (_variant, selector) => {
+    const share = `${selector} button[aria-haspopup="menu"]`
+    const revealed = () =>
+      evaluate<{ opacity: string; coverHeight: number }>(`(() => {
+        const card = document.querySelector(${JSON.stringify(share)}).closest('article')
+        return {
+          opacity: getComputedStyle(card.querySelector('[class*="showOnHover"]')).opacity,
+          coverHeight: card.querySelector('[class*="_cover_"]').getBoundingClientRect().height
+        }
+      })()`)
+
+    it.each(['pointer', 'keyboard'])(
+      'should keep the action row and cover in place with the %s outside the card',
+      async (input) => {
+        if (input === 'pointer') {
+          await hover(selector)
+        } else {
+          await evaluate(`document.querySelector(${JSON.stringify(share)}).focus()`)
+          await evaluate('new Promise(resolve => setTimeout(resolve, 350))')
+        }
+        const before = await revealed()
+        expect(before.opacity).toBe('1')
+        expect(before.coverHeight).toBeGreaterThan(0)
+
+        if (input === 'pointer') {
+          const button = await rect(share)
+          for (const type of ['mousePressed', 'mouseReleased']) {
+            await session.send('Input.dispatchMouseEvent', {
+              type,
+              x: button.x + button.width / 2,
+              y: button.y + button.height / 2,
+              button: 'left',
+              clickCount: 1
+            })
+          }
+        } else {
+          await session.send('Input.dispatchKeyEvent', {
+            type: 'keyDown',
+            key: 'Enter',
+            code: 'Enter',
+            windowsVirtualKeyCode: 13,
+            nativeVirtualKeyCode: 13,
+            text: '\r'
+          })
+          await session.send('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: 'Enter',
+            code: 'Enter'
+          })
+        }
+
+        const item = '[role="menu"] [role="menuitem"]'
+        await expect.poll(() => evaluate(`Boolean(document.querySelector('${item}'))`)).toBe(true)
+        if (input === 'pointer') {
+          const menu = await rect(item)
+          await session.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: menu.x + menu.width / 2,
+            y: menu.y + menu.height / 2
+          })
+        }
+        await evaluate('new Promise(resolve => setTimeout(resolve, 350))')
+
+        expect(
+          await evaluate(`(() => {
+            const trigger = document.querySelector(${JSON.stringify(share)})
+            const card = trigger.closest('article')
+            return {
+              expanded: trigger.getAttribute('aria-expanded'),
+              hoveringCard: card.matches(':hover'),
+              focusInMenu: !!document.activeElement.closest('[role="menu"]')
+            }
+          })()`)
+        ).toEqual({ expanded: 'true', hoveringCard: false, focusInMenu: true })
+        expect(await revealed()).toEqual(before)
+      }
+    )
   })
 
   describe('and the card link is copied', () => {
@@ -547,7 +643,7 @@ describe('when Events cards reveal their controls', () => {
       expect(
         await evaluate(`(async () => {
           const card = document.querySelector('[data-day] article')
-          const copy = card.querySelector('button[aria-label^="Copy link"]')
+          const copy = card.querySelector('button[aria-label^="Share"]')
           const notice = card.querySelector('[role="status"]')
           let url
           Object.defineProperty(navigator, 'clipboard', {
@@ -568,10 +664,16 @@ describe('when Events cards reveal their controls', () => {
             }
             return false
           }
-          copy.click()
+          const chooseCopy = async () => {
+            copy.click()
+            await new Promise(requestAnimationFrame)
+            const item = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === 'Copy link')
+            item.click()
+          }
+          await chooseCopy()
           const failure = await feedback("Couldn't copy the link. Try again.")
           navigator.clipboard.writeText = async (text) => { url = text }
-          copy.click()
+          await chooseCopy()
           const success = await feedback('Copied')
           return { failure, success, url: new URL(url).pathname + new URL(url).search }
         })()`)
@@ -580,6 +682,37 @@ describe('when Events cards reveal their controls', () => {
   })
 
   describe('and activating an event reminder', () => {
+    it('should use the active day card surface for new and saved small reminders and restore it on removal', async () => {
+      const saved = 'li:nth-child(2) ' + UPCOMING
+      const large = '[data-day] article'
+      const appearance = (selector: string) =>
+        evaluate<{ surface: string; control: string; icon: string }>(`(() => {
+          const card = document.querySelector(${JSON.stringify(selector)})
+          const button = card.querySelector('button[aria-pressed]')
+          return {
+            surface: getComputedStyle(card).background,
+            control: getComputedStyle(button).backgroundColor,
+            icon: getComputedStyle(button.querySelector('svg')).color
+          }
+        })()`)
+      const toggle = (selector: string) =>
+        evaluate(
+          `document.querySelector(${JSON.stringify(selector)}).querySelector('button[aria-pressed]').click()`
+        )
+
+      // `control` and `icon` read the same pressed or not; they check that both sizes match. `surface`
+      // is the field that shows the change.
+      const neutral = await appearance(UPCOMING)
+      await toggle(large)
+      const selected = await appearance(large)
+      expect(selected.surface).not.toBe(neutral.surface)
+      expect(await appearance(saved)).toEqual(selected)
+      await toggle(UPCOMING)
+      expect(await appearance(UPCOMING)).toEqual(selected)
+      await toggle(UPCOMING)
+      expect(await appearance(UPCOMING)).toEqual(neutral)
+    })
+
     it.each([
       ['no-preference', true],
       ['reduce', false]
@@ -654,7 +787,7 @@ describe('when Events cards reveal their controls', () => {
       share: boolean
       inside: boolean
     }>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(selector)}),r=card.getBoundingClientRect(),jump=card.querySelector('a[aria-label^="Jump in"]'),b=jump.getBoundingClientRect();return {folded:[...card.querySelectorAll('[class*="hideOnHover"]')].map(el=>getComputedStyle(el).opacity),jump:getComputedStyle(jump.closest('[class*="showOnHover"]')).opacity==='1',share:Boolean(card.querySelector('button[aria-label^="Copy link"]')),inside:b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom}})()`
+      `(()=>{const card=document.querySelector(${JSON.stringify(selector)}),r=card.getBoundingClientRect(),jump=card.querySelector('a[aria-label^="Jump in"]'),b=jump.getBoundingClientRect();return {folded:[...card.querySelectorAll('[class*="hideOnHover"]')].map(el=>getComputedStyle(el).opacity),jump:getComputedStyle(jump.closest('[class*="showOnHover"]')).opacity==='1',share:Boolean(card.querySelector('button[aria-label^="Share"]')),inside:b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom}})()`
     )
     expect(state).toEqual({ folded: ['0', '0'], jump: true, share: true, inside: true })
   })
@@ -735,7 +868,7 @@ describe('when Events cards reveal their controls', () => {
     const focused = await evaluate<{ label: string; first: boolean; opacity: string }>(
       `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)});return {label:document.activeElement.getAttribute('aria-label'),first:card.contains(document.activeElement),opacity:getComputedStyle(card.querySelector('[class*="showOnHover"]')).opacity}})()`
     )
-    expect(focused.label).toContain('Copy link:')
+    expect(focused.label).toContain('Share:')
     expect(focused.first).toBe(true)
     expect(
       await evaluate(
@@ -866,6 +999,70 @@ describe('when Events cards reveal their controls', () => {
       await evaluate('new Promise(r=>setTimeout(r,280))')
       expect(await read()).toMatchObject({ moving: false })
     }
+  })
+
+  describe('and the viewport is a touch screen', () => {
+    // Records the link each tap activates, without leaving the page.
+    const tapTargets = async (card: string, points: ReadonlyArray<'cover' | 'title' | 'body'>) => {
+      await evaluate(
+        `(()=>{window.__taps=[];document.addEventListener('click',e=>{const a=e.target.closest('a');window.__taps.push(a?a.getAttribute('href'):null);e.preventDefault()},{capture:true})})()`
+      )
+      const hits: (string | null)[] = []
+      for (const point of points) {
+        const at = await evaluate<{ x: number; y: number }>(`(()=>{
+          const card=document.querySelector(${JSON.stringify(card)});card.scrollIntoView({block:'center'})
+          const part=${JSON.stringify(point)}==='cover'?card.querySelector('[class*="_media_"]'):${JSON.stringify(point)}==='title'?card.querySelector('h3 a, h2 a, p a'):card.querySelector('[class*="_body_"]')
+          const box=part.getBoundingClientRect()
+          const bounds=card.getBoundingClientRect(),left=Math.max(box.left,bounds.left),right=Math.min(box.right,bounds.right)
+          return ${JSON.stringify(point)}==='body'?{x:right-4,y:box.top+4}:{x:(left+right)/2,y:box.y+box.height/2}
+        })()`)
+        const before = await evaluate<number>('window.__taps.length')
+        await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] })
+        await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        await evaluate('new Promise(r=>setTimeout(r,500))')
+        const taps = await evaluate<(string | null)[]>('window.__taps')
+        hits.push(taps.length === before + 1 ? taps[before]! : `${taps.length - before} clicks`)
+      }
+      return hits
+    }
+
+    beforeEach(async () => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+      await session.navigate(server.resolvedUrls!.local[0]!)
+      await evaluate(
+        `(async()=>{for(let n=0;n<100 && document.querySelectorAll('article').length!==16;n++)await new Promise(r=>setTimeout(r,100))})()`
+      )
+    })
+
+    it('should open an Upcoming event with one tap on its cover, title or text', async () => {
+      expect(await evaluate<boolean>("matchMedia('(hover: none)').matches")).toBe(true)
+      const href = await evaluate<string>(
+        `document.querySelector(${JSON.stringify(UPCOMING)}).querySelector('h3 a').getAttribute('href')`
+      )
+      expect(await tapTargets(UPCOMING, ['cover', 'title', 'body', 'cover'])).toEqual([
+        href,
+        href,
+        href,
+        href
+      ])
+    })
+
+    it('should open a Live Now event with one tap on its cover or title', async () => {
+      const href = await evaluate<string>(
+        `document.querySelector(${JSON.stringify(LIVE_NOW_CARD)}).querySelector('a[href^="/events"]').getAttribute('href')`
+      )
+      expect(await tapTargets(LIVE_NOW_CARD, ['cover', 'title', 'cover'])).toEqual([
+        href,
+        href,
+        href
+      ])
+    })
   })
 })
 
