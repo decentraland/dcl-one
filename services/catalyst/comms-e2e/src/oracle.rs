@@ -275,7 +275,7 @@ pub async fn islands(api: &Url) -> Result<Vec<Island>> {
     parse_islands(&get_text(&route(api, "/islands")?).await?)
 }
 
-/// The peers `GET /islands` of the API at `api` lists, of every realm. A native Pulse member in no
+/// The peers `GET /islands` of the API at `api` lists, which are the Genesis members only. A native Pulse member in no
 /// island is not seen here, and positions are up to 5 s old.
 pub async fn peers(api: &Url) -> Result<Vec<Peer>> {
     Ok(peers_of(&islands(api).await?))

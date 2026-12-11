@@ -326,9 +326,12 @@ async fn baseline_pulse_startup_fallback_preserves_room_flow() {
     assert_eq!(fixture.get("/hot-scenes").await, json!([]));
     assert_eq!(fixture.get("/peers").await["peers"], json!([]));
     let islands = fixture.get("/islands").await;
-    assert!(islands["islands"].as_array().unwrap().iter().any(|i| {
-        catalyst::comms::rooms::island_room_name(i["id"].as_str().unwrap()) == island.island_id
-    }));
+    assert!(
+        !islands["islands"].as_array().unwrap().iter().any(|i| {
+            catalyst::comms::rooms::island_room_name(i["id"].as_str().unwrap()) == island.island_id
+        }),
+        "an island with no listed member is not public"
+    );
     let peer = reqwest::get(format!("http://127.0.0.1:{}/peers/{address}", fixture.port))
         .await
         .unwrap();

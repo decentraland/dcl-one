@@ -238,7 +238,8 @@ pub struct Island<'a> {
     pub radius: f64,
     pub peers: Vec<PublicPeer<'a>>,
 }
-/// Count the same published islands without constructing peer projections.
+/// Count the islands in the topology (every realm, unlike `/islands`, which lists the islands of
+/// Genesis members only) without constructing peer projections.
 pub(crate) fn public_island_count(snapshot: &Snapshot) -> usize {
     IslandStatusMessage::decode(snapshot.islands.as_slice())
         .unwrap_or_default()
