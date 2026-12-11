@@ -96,4 +96,10 @@ describe("signing intents", () => {
   it("register a bound entry only for the in-app wallet", () => {
     expect(users("registerBoundSigner", "library/shop/market/lib/intentProvider.ts")).toEqual([`${SITES}/data/lib/auth/shop-wallet.ts`]);
   });
+
+  it("set where a browser wallet's mismatches are counted in one place", () => {
+    expect(users("setIntentMismatchReporter", "library/shop/market/lib/intentReports.ts")).toEqual([`${SITES}/data/lib/auth/signing-intent-report.ts`]);
+    // Installed by the app's root, so it is set on every page before any flow can sign.
+    expect(users("installSigningIntentReporter", `${SITES}/data/lib/auth/signing-intent-report.ts`)).toEqual([`${SITES}/routes/root.tsx`]);
+  });
 });

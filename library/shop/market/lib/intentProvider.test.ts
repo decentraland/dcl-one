@@ -5,6 +5,7 @@ import { CHAIN } from "../../model/chain";
 import { ReviewEndedError } from "../../model/review";
 import { latestOffChainMarketplace, manaToken } from "./contracts";
 import { confirmIntent, intentProvider, IntentRefusedError, registerBoundSigner, type RequestProvider } from "./intentProvider";
+import { setIntentMismatchReporter, type IntentMismatchReport } from "./intentReports";
 import type { BidIntent, TransferIntent } from "./signingIntent";
 
 const ACCOUNT = "0x00000000000000000000000000000000000000a1";
@@ -210,6 +211,59 @@ describe("a browser wallet bound to a confirmed operation", () => {
       expect(forwarded).not.toBe(original);
     } finally {
       warn.mockRestore();
+    }
+  });
+
+  it("counts each mismatch once, by its three names, and is still asked", async () => {
+    const inner = wallet();
+    const reports: IntentMismatchReport[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setIntentMismatchReporter((report) => reports.push(report));
+    try {
+      await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped())).resolves.toBe("0xwallet");
+      expect(reports).toEqual([]);
+      await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(PRICE + 1n))).resolves.toBe("0xwallet");
+      // Exactly the operation, the typed data's kind and the part that differed: no price, address or token.
+      expect(reports).toEqual([{ intent: "bid", kind: "trade", reason: "sent" }]);
+      const notConfirmed = { ...bid } as unknown as Parameters<typeof intentProvider>[1];
+      await expect(sign(intentProvider(inner, notConfirmed, () => true), bidTyped())).resolves.toBe("0xwallet");
+      expect(reports.at(-1)).toEqual({ intent: "bid", kind: "trade", reason: "unconfirmed" });
+      // A kind no screen makes is counted as unknown, never passed through as text.
+      const odd = { ...bid, kind: "0x00000000000000000000000000000000000000ee" } as unknown as Parameters<typeof intentProvider>[1];
+      await expect(sign(intentProvider(inner, odd, () => true), bidTyped())).resolves.toBe("0xwallet");
+      expect(reports.at(-1)).toEqual({ intent: "unknown", kind: "trade", reason: "unconfirmed" });
+      expect(reports).toHaveLength(3);
+      expect(inner.request).toHaveBeenCalledTimes(4);
+    } finally {
+      setIntentMismatchReporter(null);
+      warn.mockRestore();
+    }
+  });
+
+  it("is still asked when the reporter fails", async () => {
+    const inner = wallet();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setIntentMismatchReporter(() => {
+      throw new Error("telemetry down");
+    });
+    try {
+      await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(PRICE + 1n))).resolves.toBe("0xwallet");
+      expect(inner.request).toHaveBeenCalledTimes(1);
+    } finally {
+      setIntentMismatchReporter(null);
+      warn.mockRestore();
+    }
+  });
+
+  it("is never counted for an in-app wallet: its mismatch is refused instead", async () => {
+    const { inner } = inAppWallet();
+    const reports: IntentMismatchReport[] = [];
+    setIntentMismatchReporter((report) => reports.push(report));
+    try {
+      await expect(sign(intentProvider(inner, confirmIntent(bid), () => true), bidTyped(PRICE + 1n))).rejects.toBeInstanceOf(IntentRefusedError);
+      expect(reports).toEqual([]);
+    } finally {
+      setIntentMismatchReporter(null);
     }
   });
 });

@@ -6,11 +6,13 @@
 //  - a signer that asks the account nothing (an email account's in-app wallet) refuses it on its own `request`, and
 //    signs it only through the entry it registers here (`registerBoundSigner`). The wrapper calls that entry only for a
 //    confirmed intent not used before, with typed data that is exactly the intent, while the confirmation is `live`;
-//  - a browser wallet asks its user itself, so it is asked as before: a mismatch is reported (a console warning the
-//    site's error reporter counts), not refused, until the reports show the check fits every wallet flow.
+//  - a browser wallet asks its user itself, so it is asked as before: a mismatch is not refused but reported, as a
+//    console warning and to the reporter the host sets (`intentReports.ts`; Sites counts each as a
+//    `signing_intent_mismatch` event), until the count shows the check fits every wallet flow.
 // Everything else (approvals, cancellations, reads, events) goes to the wallet unchanged, under its own rules.
 
 import { ReviewEndedError } from "../../model/review";
+import { reportIntentMismatch } from "./intentReports";
 import { boundKind, checkSigningIntent, IntentMismatchError, type MismatchReason, type SigningIntent } from "./signingIntent";
 
 /** The EIP-1193 surface this needs; structural, so any host's provider type fits. */
@@ -35,10 +37,11 @@ export class IntentRefusedError extends Error {
 const boundSigners = new WeakMap<object, BoundSign>();
 const confirmed = new WeakSet<object>();
 const spent = new WeakSet<object>();
+const INTENT_KINDS: ReadonlySet<string> = new Set<SigningIntent["kind"]>(["listing", "bid", "transfer"]);
 
 /**
  * What the account confirmed, as the screen showed it, made into an intent that signs at most once. Only the
- * confirmation points call this (`intentBoundary.test.ts` lists them).
+ * confirmation points call this (Sites' `signing-intents.boundary.test.ts` lists them).
  */
 export function confirmIntent<I extends SigningIntent>(intent: I): ConfirmedIntent<I> {
   const nested = {
@@ -97,7 +100,10 @@ export function intentProvider<P extends RequestProvider>(provider: P, intent: C
     const problem = problemWith(intent, from, typed);
     const bound = boundSigners.get(provider);
     if (!bound) {
-      if (problem) console.warn(`[shop] signing intent mismatch, asked of the browser wallet anyway: ${intent.kind} ${kind} ${problem}`);
+      if (problem) {
+        console.warn(`[shop] signing intent mismatch, asked of the browser wallet anyway: ${intent.kind} ${kind} ${problem}`);
+        reportIntentMismatch({ intent: INTENT_KINDS.has(intent.kind) ? intent.kind : "unknown", kind, reason: problem });
+      }
       if (confirmed.has(intent)) spent.add(intent);
       // The wallet gets what was checked: a string as it came (it cannot change), an object as its snapshot.
       return provider.request(typeof params[1] === "string" ? args : { ...args, params: [params[0], typed] });
