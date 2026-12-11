@@ -196,7 +196,7 @@ pub(crate) fn nft_prices_error(e: String) -> Response {
         return super::nft_reads::timed_out();
     }
     if let Some((source, message)) = super::nft_reads::nft_prices_not_ready(&e) {
-        return super::unavailable(source, message);
+        return super::owned_items::unready(source, message);
     }
     ApiError::internal(e).into_response()
 }

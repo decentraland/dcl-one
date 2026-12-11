@@ -190,7 +190,7 @@ pub(super) async fn names_page_if_admitted(
     let mut conn = match open_read_conn(state, f, sources).await {
         Ok(conn) => conn,
         Err(ReadConnError::NftUnavailable(source, m)) => {
-            return Ok(NamesPage::NotAdmitted(unavailable(source, &m)));
+            return Ok(NamesPage::NotAdmitted(owned_items::unready(source, &m)));
         }
         Err(ReadConnError::LandUnavailable) => {
             return Ok(NamesPage::NotAdmitted(land_unavailable()));
@@ -428,7 +428,7 @@ async fn read_conn(
         .await
         .map_err(|e| match e {
             ReadConnError::LandUnavailable => land_unavailable(),
-            ReadConnError::NftUnavailable(source, m) => unavailable(source, &m),
+            ReadConnError::NftUnavailable(source, m) => owned_items::unready(source, &m),
             ReadConnError::Pool(e) => index_read_error(e),
         })
 }
@@ -540,7 +540,7 @@ pub async fn require_ready(
     };
     // A database error reads as not ready: the envelope, never a guess.
     checked.await.map_err(|e| match e {
-        owned_items::ReadError::NotReady(source, m) => unavailable(source, &m),
+        owned_items::ReadError::NotReady(source, m) => owned_items::unready(source, &m),
         owned_items::ReadError::Db(e) => {
             if crate::db::read_scope::observe(&e) {
                 timed_out()
@@ -3553,7 +3553,9 @@ pub(super) async fn indexed_sources(
             require_ready(state, f, sources).await?;
             return Err(land_unavailable());
         }
-        Err(ReadConnError::NftUnavailable(source, m)) => return Err(unavailable(source, &m)),
+        Err(ReadConnError::NftUnavailable(source, m)) => {
+            return Err(owned_items::unready(source, &m));
+        }
         Err(ReadConnError::Pool(e)) => {
             tracing::warn!(error = %e, "cannot open the NFT index snapshot");
             return Err(owned_items::not_ready("the nft index state cannot be read"));

@@ -6174,6 +6174,139 @@ async fn a_backfill_lane_that_writes_rows_withdraws_the_publication() {
     db.drop().await;
 }
 
+/// The backpack gate's refusal on `st` for emotes, which read Polygon only:
+/// the 503 envelope's body.
+async fn backpack_refusal(st: &MarketplaceState) -> Value {
+    let Err(resp) =
+        super::owned_items::require_inventory(st, "emote", super::internal_server_error).await
+    else {
+        panic!("the backpack gate opened");
+    };
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// A refusal of the nft index this node walks names no setting: none fixes
+/// it.
+fn assert_walked_index_refusal(body: &Value, message: &str) {
+    assert_eq!(
+        (body["source"].as_str(), body["message"].as_str()),
+        (Some("nft-index"), Some(message)),
+        "{body}"
+    );
+    assert!(body.get("configure").is_none(), "{body}");
+}
+
+const MATIC_INTAKE: &str = "the matic nft index is taking in a collection the catalogue reported late (its backfill or refold is owed); retry shortly";
+
+/// A backfill lane window that writes rows withdraws the publication until
+/// its fold: the backpack and the profiles' ownership read name the late
+/// collection being taken in, not a setting, until the next pass publishes.
+#[tokio::test]
+async fn a_lane_withdrawal_answers_the_backpack_with_the_intake() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    assert!(
+        !pass(&t.st, &t.url, &t.ix).await.folded,
+        "the admitting pass holds"
+    );
+    let source = chain_walk::RpcSource::new(Rpc::at(&t.st.http, &t.url));
+    let owner = chain_walk::test_owner(&t.db.pool, &t.ix, &t.st.settings.market.indexes).await;
+    t.ix.lanes(&t.db.pool, &source, (0, 0), 100, &mut 1, &owner, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        t.cursor().await.folded_block,
+        None,
+        "the lane's rows withdrew the publication"
+    );
+    assert_eq!(
+        t.owed().await,
+        0,
+        "the backfill is read; its refold is owed"
+    );
+    assert_walked_index_refusal(&backpack_refusal(&t.st).await, MATIC_INTAKE);
+    let Err(super::owned_items::ReadError::NotReady(_, why)) =
+        t.read(super::owned_items::Rule::Complete).await
+    else {
+        panic!("profiles read a withdrawn index");
+    };
+    assert_eq!(why, MATIC_INTAKE);
+
+    assert!(pass(&t.st, &t.url, &t.ix).await.published);
+    t.assert_all_owned().await;
+    t.db.drop().await;
+}
+
+/// A hold past the ready window withdraws the publication while the backfill
+/// is still owed: the backpack names the intake, not a setting.
+#[tokio::test]
+async fn a_hold_past_the_ready_window_answers_the_backpack_with_the_intake() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET folded_at = folded_at - interval '31 minutes' \
+         WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .execute(&t.db.pool)
+    .await
+    .unwrap();
+    let stale = pass(&t.st, &t.url, &t.ix).await;
+    assert!(stale.folded && !stale.published, "{stale:?}");
+    assert_eq!(t.cursor().await.folded_block, None);
+    assert_eq!(t.owed().await, 1, "the backfill is owed");
+    assert_walked_index_refusal(&backpack_refusal(&t.st).await, MATIC_INTAKE);
+
+    assert!(pass(&t.st, &t.url, &t.ix).await.published);
+    t.assert_all_owned().await;
+    t.db.drop().await;
+}
+
+/// A rewind below a late collection's creation drops its intake: the
+/// backpack's refusal is the generic one, still naming no setting.
+#[tokio::test]
+async fn a_rewind_below_an_intake_answers_the_backpack_generically() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    assert!(
+        !pass(&t.st, &t.url, &t.ix).await.folded,
+        "the admitting pass holds"
+    );
+    let s = Deployments::mainnet(ChainNet::Matic).start;
+    t.chain.fork(
+        s + 1,
+        0xee,
+        vec![
+            transfer(LateAdmission::C1, ZERO, ALICE, t.t1, s + 100, 0),
+            transfer(t.late, ZERO, ALICE, t.early, s + 500, 0),
+            transfer(t.late, ZERO, ALICE, t.recent, t.head + 10, 0),
+            transfer(LateAdmission::C1, ZERO, ALICE, t.t2, t.head + 20, 0),
+        ],
+    );
+    let rewound = pass(&t.st, &t.url, &t.ix).await;
+    assert!(rewound.reorg_rewound_to.is_some(), "{rewound:?}");
+    assert_eq!(t.cursor().await.folded_block, None);
+    let owed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM shop.nft_contract WHERE network = 'matic' \
+         AND backfill_from_block IS NOT NULL)",
+    )
+    .fetch_one(&t.db.pool)
+    .await
+    .unwrap();
+    assert!(!owed, "the rewind dropped the intake");
+    assert_walked_index_refusal(
+        &backpack_refusal(&t.st).await,
+        "the matic nft index is not published (catching up, rewound after a reorg, or stopped)",
+    );
+    t.db.drop().await;
+}
+
 /// After a reorg rewind and the refold it owes, `land_data` equals a
 /// truncate-and-rebuild of the remaining log: a token whose only Update was
 /// reorged out loses its row, a token with an older Update falls back to it.

@@ -115,9 +115,20 @@ impl Source {
 /// with `Retry-After` instead of an empty page. The lambdas envelope plus
 /// `source` (what is missing) and `configure` (the variable, when there is one).
 pub fn unavailable(source: Source, message: &str) -> Response {
+    envelope(source, message, source.configure())
+}
+
+/// [`unavailable`] for a source this node runs that is not ready yet (an
+/// index catching up or taking in a late collection): no variable fixes
+/// it, so the envelope leaves out `configure`.
+pub fn unavailable_running(source: Source, message: &str) -> Response {
+    envelope(source, message, None)
+}
+
+fn envelope(source: Source, message: &str, configure: Option<&str>) -> Response {
     let mut body =
         json!({ "error": "Service Unavailable", "message": message, "source": source.name() });
-    if let Some(var) = source.configure() {
+    if let Some(var) = configure {
         body["configure"] = Value::String(var.to_string());
     }
     (

@@ -79,7 +79,7 @@ async fn read(
     .await
     .map_err(|error| match error {
         owned_items::ReadError::Db(e) => readers::index_read_error(e),
-        owned_items::ReadError::NotReady(source, message) => unavailable(source, &message),
+        owned_items::ReadError::NotReady(source, message) => owned_items::unready(source, &message),
     })?;
     sqlx::query("SELECT set_config('statement_timeout', $1, true)")
         .bind(format!(

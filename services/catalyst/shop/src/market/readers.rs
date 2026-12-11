@@ -91,7 +91,9 @@ pub(super) fn index_api_error(error: super::wire::ApiError) -> Response {
 pub(super) fn index_source_error(e: super::owned_items::ReadError) -> Response {
     match e {
         super::owned_items::ReadError::Db(e) => index_read_error(e),
-        super::owned_items::ReadError::NotReady(source, why) => unavailable(source, &why),
+        super::owned_items::ReadError::NotReady(source, why) => {
+            super::owned_items::unready(source, &why)
+        }
     }
 }
 

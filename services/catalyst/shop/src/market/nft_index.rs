@@ -584,6 +584,20 @@ fn backfills_owed_sql() -> sqlx::AssertSqlSafe<String> {
     ))
 }
 
+/// Whether `net` is taking in a late collection, on `conn`: a backfill or
+/// the refold that completes it is owed. It writes the predicate of
+/// `nft_contract_backfill_owed_idx`, which holds only the collections being
+/// taken in, so it reads one index page.
+pub(super) async fn intake_owed(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<bool> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM shop.nft_contract WHERE network = $1 AND backfill_from_block IS NOT NULL \
+         AND (refold_owed OR ({BACKFILL_PENDING_SQL})))"
+    )))
+    .bind(net.db_name())
+    .fetch_one(conn)
+    .await
+}
+
 /// Clears `net`'s publish marker on `conn`, with the rows that are not yet a
 /// complete index.
 async fn withdraw_publication(conn: &mut PgConnection, net: ChainNet) -> sqlx::Result<()> {

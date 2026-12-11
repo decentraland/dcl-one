@@ -22,6 +22,13 @@
 //! false for part of every pass while the table still holds a published
 //! fold.
 //!
+//! A read the rule refuses answers the `nft-index` unavailable envelope
+//! without `configure` ([`unready`]), since no setting fixes an index this
+//! node walks. Its message names a late collection being taken in (a
+//! backfill or its refold owed, read in the same snapshot) when there is
+//! one. A node that does not walk the index answers [`not_ready`] instead,
+//! which names `MARKETPLACE_NFT_INDEX_ENABLED`.
+//!
 //! A v2 token's URN is `urn:decentraland:<network>:collections-v2:<contract>:<item id>`,
 //! the item id decoded from its token id; a v1 token's is its collection's
 //! URN (`shop.collections`) and the wearable id of its Issue log. The
@@ -49,11 +56,12 @@ use chrono::Duration as ChronoDuration;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
+use crate::chain_index::source::unavailable_running;
 use crate::shared::cache::TtlMap;
 
 use super::catalogue::{self, CatalogueCopies, NetworkState, Purpose};
 use super::chain_walk::{self, ChainNet, Cursor, INDEXER_NFT, READY_WINDOW};
-use super::nft_index::Catalogue;
+use super::nft_index::{self, Catalogue};
 use super::{MarketplaceState, Source, is_valid_eth_address, unavailable};
 
 /// How long an owner's copies are memoized: a burst of backpack, list and
@@ -254,7 +262,7 @@ impl ReadError {
     /// error is the caller's `db` answer.
     pub fn into_response(self, db: impl FnOnce(&str) -> Response) -> Response {
         match self {
-            Self::NotReady(source, m) => unavailable(source, &m),
+            Self::NotReady(source, m) => unready(source, &m),
             Self::Db(e) => db(&e.to_string()),
         }
     }
@@ -262,6 +270,35 @@ impl ReadError {
 
 pub fn not_ready(message: &str) -> Response {
     unavailable(Source::NftIndex, message)
+}
+
+/// The envelope of a [`ReadError::NotReady`]. The nft index's leaves out
+/// `configure`: that error names the state of an index this node walks (a
+/// node that does not walk it answers [`not_ready`] before reading any),
+/// which no setting fixes. Every other source keeps its variable.
+pub fn unready(source: Source, message: &str) -> Response {
+    match source {
+        Source::NftIndex => unavailable_running(source, message),
+        _ => unavailable(source, message),
+    }
+}
+
+/// Why `net`'s nft index fails a read's rule, read on the failure path in
+/// the read's own snapshot: a late collection being taken in
+/// ([`nft_index::intake_owed`]) withdraws the publication until its
+/// backfill folds, which a retry outlasts.
+async fn unpublished(conn: &mut PgConnection, net: ChainNet) -> Result<String, ReadError> {
+    Ok(if nft_index::intake_owed(conn, net).await? {
+        format!(
+            "the {} nft index is taking in a collection the catalogue reported late (its backfill or refold is owed); retry shortly",
+            net.db_name()
+        )
+    } else {
+        format!(
+            "the {} nft index is not published (catching up, rewound after a reorg, or stopped)",
+            net.db_name()
+        )
+    })
 }
 
 /// The networks an inventory of `category` reads: emotes exist on Polygon only.
@@ -314,10 +351,7 @@ pub async fn check(
         if !cursor.is_some_and(|c| rule.holds_on(catalogue, &c, now)) {
             return Err(ReadError::NotReady(
                 Source::NftIndex,
-                format!(
-                    "the {} nft index is not published (catching up, rewound after a reorg, stopped, or MARKETPLACE_NFT_INDEX_ENABLED off)",
-                    net.db_name()
-                ),
+                unpublished(&mut *conn, net).await?,
             ));
         }
         if let Naming::Items(node) = items {

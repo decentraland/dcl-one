@@ -10900,7 +10900,8 @@ at every commit, whichever binary writes, so the read probes a few rows:
     backfills differ (NULL when either row is missing).
   - The partial index `nft_contract_backfill_owed_idx` answers the owed
     probe. Its predicate is `nft_index::BACKFILL_PENDING_SQL` over the late
-    collections, and the read writes the same text.
+    collections, and the read writes the same text, as does the ownership
+    reads' refusal (`nft_index::intake_owed`).
   - A network without its state row withholds.
   - The sales pass reads the count, the owed flag, the earliest changed block
     and the changed keys (`address/current/covered`, in address order) in one
@@ -13506,7 +13507,11 @@ commits in between is never half-seen:
   published the pass folds as any other. A lane window that writes rows
   clears the marker in its own transaction. `catalyst_index_fold_holds_total`
   counts held and expired folds, and
-  `catalyst_index_nft_backfill_withdrawals_total` the lane withdrawals. A fold that owes nothing leaves the
+  `catalyst_index_nft_backfill_withdrawals_total` the lane withdrawals.
+  While a withdrawn publication owes such a backfill or its refold, the
+  ownership reads' 503 says the index is taking in a late collection, from
+  a probe of `nft_contract_backfill_owed_idx` in the read's snapshot on the
+  failure path only, and names no `configure`: no setting fixes it. A fold that owes nothing leaves the
   marker to the pass, which sets it, or clears it when the pass is held
   short of the head or past the publish lag, in a later statement after it
   reads the chain head again.
