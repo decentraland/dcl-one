@@ -283,6 +283,16 @@ describe('ShopLatestSales', () => {
 })
 
 describe('ShopItemActivity', () => {
+  it('should draw only the tabs it is given', () => {
+    render(
+      <ShopItemActivity tab="owners" onTab={() => undefined} tabs={['owners']}>
+        <p>owners</p>
+      </ShopItemActivity>
+    )
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Owners'])
+  })
+
+
   it('should give each block its own tab and panel ids, so two blocks never point at each other', () => {
     render(
       <>
