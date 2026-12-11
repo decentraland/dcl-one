@@ -1,3 +1,4 @@
+import { encodeFunctionData, erc20Abi, erc721Abi, maxUint256, parseAbi } from "viem";
 import { describe, expect, it } from "vitest";
 
 import type { RpcCall } from "../creators/chain/collectionFactories";
@@ -14,10 +15,17 @@ const POLYGON_BIDS = "0xb96697fa4a3361ba35b774a42c58daccaad1b8e1";
 const POLYGON_LEGACY_MARKETPLACE = "0x480a0f4e360e8964e68858dd231c2922f1df45ef";
 const COLLECTION = "0x00000000000000000000000000000000000000ee";
 const STRANGER = "0x000000000000000000000000000000000000dead";
+const ACCOUNT = "0x0000000000000000000000000000000000000b0b";
+const FRIEND = "0x000000000000000000000000000000000000f00d";
 const TRUE = `0x${"0".repeat(63)}1`;
 const FALSE = `0x${"0".repeat(64)}`;
 
 const salt = (chainId: number) => `0x${chainId.toString(16).padStart(64, "0")}`;
+
+type Address = `0x${string}`;
+const approve = (spender: string, amount: bigint) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as Address, amount] });
+const MANA_PRICE = approve(POLYGON_MARKETPLACE_V3, 25n * 10n ** 18n);
+const SAFE_TRANSFER_WITH_DATA = parseAbi(["function safeTransferFrom(address from, address to, uint256 tokenId, bytes data)"]);
 
 const SALTED = [
   { name: "name", type: "string" },
@@ -32,7 +40,8 @@ const CHAINED = [
   { name: "verifyingContract", type: "address" },
 ];
 
-function metaTx(domain: Record<string, unknown>, declared: unknown = SALTED) {
+/** A meta-transaction for `domain`, signed by ACCOUNT. Its call is a MANA price approved to the marketplace unless given. */
+function metaTx(domain: Record<string, unknown>, declared: unknown = SALTED, functionSignature: string = MANA_PRICE) {
   return {
     types: {
       EIP712Domain: declared,
@@ -44,7 +53,7 @@ function metaTx(domain: Record<string, unknown>, declared: unknown = SALTED) {
     },
     domain,
     primaryType: "MetaTransaction",
-    message: { nonce: 1, from: STRANGER, functionSignature: "0x" },
+    message: { nonce: 1, from: ACCOUNT, functionSignature },
   };
 }
 
@@ -89,10 +98,127 @@ describe("the typed data an email account's in-app wallet signs", () => {
   it("signs a creator's calls to the registry's contracts, and the same contracts on Amoy", async () => {
     const check = managedTypedDataCheck(node().rpc);
     const manager = getContract(ContractName.CollectionManager, 137);
-    await expect(check(metaTx({ name: manager.name, version: manager.version, verifyingContract: manager.address, salt: salt(137) }))).resolves.toBeUndefined();
+    // Their own calls (none moves an asset; an empty one stands for them).
+    await expect(
+      check(metaTx({ name: manager.name, version: manager.version, verifyingContract: manager.address, salt: salt(137) }, SALTED, "0x")),
+    ).resolves.toBeUndefined();
     const committee = getContract(ContractName.Committee, 80002);
-    await expect(check(metaTx({ name: committee.name, version: committee.version, verifyingContract: committee.address, salt: salt(80002) }))).resolves.toBeUndefined();
-    await expect(check(metaTx({ name: "Decentraland MANA(PoS)", version: "1", verifyingContract: AMOY_MANA, salt: salt(80002) }))).resolves.toBeUndefined();
+    await expect(
+      check(metaTx({ name: committee.name, version: committee.version, verifyingContract: committee.address, salt: salt(80002) }, SALTED, "0x")),
+    ).resolves.toBeUndefined();
+    // A creator's fee: MANA approved to the collection manager, and to the third-party registry.
+    const amoyManager = getContract(ContractName.CollectionManager, 80002).address;
+    const amoyMana = { name: "Decentraland MANA(PoS)", version: "1", verifyingContract: AMOY_MANA, salt: salt(80002) };
+    await expect(check(metaTx(amoyMana, SALTED, approve(amoyManager, 30n * 10n ** 18n)))).resolves.toBeUndefined();
+    const registry = getContract(ContractName.ThirdPartyRegistry, 137).address;
+    const polygonMana = { name: "(PoS) Decentraland MANA", version: "1", verifyingContract: POLYGON_MANA, salt: salt(137) };
+    await expect(check(metaTx(polygonMana, SALTED, approve(registry, 30n * 10n ** 18n)))).resolves.toBeUndefined();
+  });
+
+  describe("when the call would hand the account's MANA to someone", () => {
+    const mana = { name: "(PoS) Decentraland MANA", version: "1", verifyingContract: POLYGON_MANA, salt: salt(137) };
+
+    it("signs MANA approved to the contracts that spend it for a purchase, a bid or a credit, up to a billion MANA, or revoked", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const manager = getContract(ContractName.CreditsManager, 137).address;
+      for (const spender of [POLYGON_MARKETPLACE_V3, POLYGON_BIDS, POLYGON_LEGACY_MARKETPLACE, manager]) {
+        await expect(check(metaTx(mana, SALTED, approve(spender, 10n ** 27n)))).resolves.toBeUndefined();
+        await expect(check(metaTx(mana, SALTED, approve(spender, 0n)))).resolves.toBeUndefined();
+      }
+    });
+
+    it("refuses MANA approved to anyone else, a Decentraland contract that spends none included", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const forwarder = getContract(ContractName.Forwarder, 137).address;
+      const committee = getContract(ContractName.Committee, 137).address;
+      for (const spender of [STRANGER, ACCOUNT, POLYGON_MANA, forwarder, committee]) {
+        await expect(check(metaTx(mana, SALTED, approve(spender, 1n)))).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+      }
+    });
+
+    it("refuses an open-ended MANA approval, even to the marketplace", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      for (const amount of [maxUint256, 10n ** 27n + 1n]) {
+        await expect(check(metaTx(mana, SALTED, approve(POLYGON_MARKETPLACE_V3, amount)))).rejects.toEqual(refused(/what one purchase or fee needs/));
+      }
+    });
+
+    it("refuses any other MANA call, and typed data on MANA that is no meta-transaction", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const calls = [
+        encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [STRANGER, 1n] }),
+        encodeFunctionData({ abi: erc20Abi, functionName: "transferFrom", args: [ACCOUNT, STRANGER, 1n] }),
+        encodeFunctionData({
+          abi: parseAbi(["function increaseAllowance(address spender, uint256 addedValue)"]),
+          functionName: "increaseAllowance",
+          args: [POLYGON_MARKETPLACE_V3, 1n],
+        }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [POLYGON_MARKETPLACE_V3, true] }),
+        "0x",
+      ];
+      for (const call of calls) await expect(check(metaTx(mana, SALTED, call))).rejects.toMatchObject({ name: "WalletError", code: 4100 });
+      const permit = { ...metaTx(mana), primaryType: "Permit", message: { owner: ACCOUNT, spender: STRANGER, value: "1" } };
+      await expect(check(permit)).rejects.toEqual(refused(/MANA approvals/));
+    });
+
+    it("refuses a call it can't read: no call, one that isn't hex, or an approval cut short", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const unreadable = [
+        { nonce: 1, from: ACCOUNT },
+        { nonce: 1, from: ACCOUNT, functionSignature: "approve" },
+        { nonce: 1, from: "me", functionSignature: MANA_PRICE },
+      ];
+      for (const message of unreadable) {
+        await expect(check({ ...metaTx(mana), message })).rejects.toEqual(refused(/calls it can read/));
+      }
+      await expect(check(metaTx(mana, SALTED, MANA_PRICE.slice(0, 10 + 64)))).rejects.toEqual(refused(/calls it can read/));
+    });
+
+    it("reads the call the type declares, not another one the message carries, and refuses a type it doesn't know", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const typed = metaTx(mana);
+      const asData = {
+        ...typed,
+        types: { ...typed.types, MetaTransaction: [...typed.types.MetaTransaction.slice(0, 2), { name: "functionData", type: "bytes" }] },
+        message: { ...typed.message, functionSignature: MANA_PRICE, functionData: approve(STRANGER, maxUint256) },
+      };
+      await expect(check(asData)).rejects.toEqual(refused(/approves only Decentraland's contracts/));
+      await expect(check({ ...asData, message: { ...asData.message, functionData: MANA_PRICE } })).resolves.toBeUndefined();
+      const reordered = { ...typed, types: { ...typed.types, MetaTransaction: [...typed.types.MetaTransaction].reverse() } };
+      const extra = { ...typed, types: { ...typed.types, MetaTransaction: [...typed.types.MetaTransaction, { name: "to", type: "address" }] } };
+      for (const unknown of [reordered, extra]) await expect(check(unknown)).rejects.toEqual(refused(/calls it can read/));
+    });
+  });
+
+  describe("when the call would hand an NFT to someone", () => {
+    const collection = { name: "Decentraland Collection", version: "2", verifyingContract: COLLECTION, salt: salt(137) };
+
+    it("signs a listing's approval to the marketplace, a revoked one, and the account's own NFT sent to a friend", async () => {
+      const check = managedTypedDataCheck(node().rpc);
+      const calls = [
+        encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [POLYGON_MARKETPLACE_V3, true] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [STRANGER, false] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [POLYGON_LEGACY_MARKETPLACE, 7n] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [ACCOUNT, FRIEND, 7n] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [ACCOUNT, POLYGON_BIDS, 7n] }),
+        encodeFunctionData({ abi: SAFE_TRANSFER_WITH_DATA, functionName: "safeTransferFrom", args: [ACCOUNT, POLYGON_BIDS, 7n, "0x01"] }),
+      ];
+      for (const call of calls) await expect(check(metaTx(collection, SALTED, call))).resolves.toBeUndefined();
+    });
+
+    it("refuses an NFT approved to anyone else, or moved from another address, before asking the chain", async () => {
+      const { asked, rpc } = node();
+      const check = managedTypedDataCheck(rpc);
+      const calls = [
+        encodeFunctionData({ abi: erc721Abi, functionName: "setApprovalForAll", args: [STRANGER, true] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "approve", args: [STRANGER, 7n] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "transferFrom", args: [FRIEND, STRANGER, 7n] }),
+        encodeFunctionData({ abi: erc721Abi, functionName: "safeTransferFrom", args: [FRIEND, STRANGER, 7n] }),
+        encodeFunctionData({ abi: SAFE_TRANSFER_WITH_DATA, functionName: "safeTransferFrom", args: [FRIEND, STRANGER, 7n, "0x"] }),
+      ];
+      for (const call of calls) await expect(check(metaTx(collection, SALTED, call))).rejects.toMatchObject({ name: "WalletError", code: 4100 });
+      expect(asked).toEqual([]);
+    });
   });
 
   it("signs for a collection once a Decentraland factory says it deployed it, and asks once per collection", async () => {
