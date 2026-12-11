@@ -414,24 +414,59 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         self.assertEqual(len(issues), 1)
         self.assertIn('.cta:hover:not([data-disabled], [data-loading]) sets background', issues[0])
 
-    def test_shared_control_paint_keeps_descendant_combinators_and_quoted_values_significant(self):
-        source = self.path / 'Home.tsx'
+    def test_shared_control_paint_keeps_descendant_combinators_significant(self):
         css = self.path / 'Home.module.css'
-        source.write_text("import { Button } from '@dcl/one-ui'\n"
-                          "import local from './Home.module.css'\n"
-                          "const home = <Button className={local.cta} />\n")
-        css.write_text('.cta { width: 240px }\n.cta [data-active] { color: red }\n'
-                       '.cta[data-state="spaced  name"] { color: red }\n')
+        self.bind_cta()
+        css.write_text('.cta { width: 240px }\n.cta [data-active] { color: red }\n')
         self.git('add', '.')
         self.commit('descendant paint')
         css.write_text(css.read_text() + '.cta [data-other] { background: red }\n')
         self.assertEqual(ui_standards.check('HEAD'), [])
-        css.write_text('.cta { width: 240px }\n.cta[data-active] { color: red }\n'
-                       '.cta[data-state="spaced name"] { color: red }\n')
+        css.write_text('.cta { width: 240px }\n.cta[data-active] { color: red }\n')
         issues = ui_standards.check('HEAD')
-        self.assertEqual(len(issues), 2, issues)
+        self.assertEqual(len(issues), 1, issues)
         self.assertIn('.cta[data-active] sets color', issues[0])
-        self.assertIn('.cta[data-state="spaced name"] sets color', issues[1])
+
+    def test_shared_control_paint_normalizes_quoted_attribute_values_in_the_report(self):
+        self.assertEqual(ui_standards.normalize_selector(".cta[data-x='1']"), '.cta[data-x="1"]')
+        self.assertEqual(ui_standards.normalize_selector('.cta[data-x="spaced  name"]'), '.cta[data-x="spaced  name"]')
+        self.assertEqual(ui_standards.normalize_selector('.cta [data-x]'), '.cta [data-x]')
+
+    def test_shared_control_paint_follows_a_moved_or_renamed_module(self):
+        self.bind_cta()
+        (self.path / 'Home.module.css').write_text('.cta { color: red }\n.cta:hover { background: blue }\n')
+        self.git('add', '.')
+        self.commit('existing paint')
+        self.git('mv', 'apps/sites/src/Home.module.css', 'apps/sites/src/Page.module.css')
+        (self.path / 'Home.tsx').write_text((self.path / 'Home.tsx').read_text().replace('Home.module', 'Page.module'))
+        self.assertEqual(ui_standards.check('HEAD'), [])
+        (self.root / 'library/ui/apps/sites').mkdir(parents=True)
+        self.git('mv', 'apps/sites/src', 'library/ui/apps/sites/home')
+        self.assertEqual(ui_standards.check('HEAD'), [])
+        self.assertEqual(ui_standards.check('HEAD', staged=True), [])
+
+    def test_shared_control_paint_credits_rewrites_but_not_paint_another_class_still_carries(self):
+        css = self.path / 'Home.module.css'
+        self.bind_cta()
+        css.write_text('.cta { background: #fff; border: 1px solid #fff }\n.cta:hover { color: red }\n'
+                       '.legacy { background: #111 }\n')
+        (self.path / 'Old.tsx').write_text("import { Button } from '@dcl/one-ui'\n"
+                                           "import local from './Home.module.css'\n"
+                                           'const old = <Button className={local.legacy} />\n')
+        self.git('add', '.')
+        self.commit('existing paint')
+        css.write_text('.cta { background-color: var(--bg); border-color: var(--line); border-style: solid;\n'
+                       '  border-radius: 0; border-width: 2px }\n.cta:hover:not([data-disabled]) { color: red }\n'
+                       '.legacy { background: #111 }\n')
+        self.assertEqual(ui_standards.check('HEAD'), [])
+        (self.path / 'Old.tsx').write_text("import local from './Home.module.css'\n"
+                                           'const old = <a className={local.legacy} />\n'
+                                           "import { Button } from '@dcl/one-ui'\n"
+                                           'const promo = <Button className={local.promo} />\n')
+        css.write_text(css.read_text() + '.promo { background: hotpink }\n')
+        issues = ui_standards.check('HEAD')
+        self.assertEqual(len(issues), 1, issues)
+        self.assertIn('.promo sets background', issues[0])
 
     def bind_cta(self, name='Home.tsx', cls='cta', control="Button } from '@dcl/one-ui'"):
         (self.path / name).write_text(f"import {{ {control}\n"
@@ -450,10 +485,10 @@ class UiStandardsIntegrationTest(unittest.TestCase):
         self.bind_cta('Page.tsx', 'primary')
         css.write_text('.primary { color: red }\n.primary:hover { background: blue }\n')
         self.assertEqual(ui_standards.check('HEAD'), [])
-        css.write_text(css.read_text() + '.primary:active { background: green }\n')
+        css.write_text(css.read_text() + '.primary:active { outline: 1px solid green }\n')
         issues = ui_standards.check('HEAD')
         self.assertEqual(len(issues), 1, issues)
-        self.assertIn('.primary:active sets background on a shared control in apps/sites/src/Page.tsx', issues[0])
+        self.assertIn('.primary:active sets outline on a shared control in apps/sites/src/Page.tsx', issues[0])
 
     def test_shared_control_paint_normalizes_legacy_pseudo_elements_and_attribute_quotes(self):
         css = self.path / 'Home.module.css'
@@ -471,7 +506,8 @@ class UiStandardsIntegrationTest(unittest.TestCase):
     def test_shared_control_paint_covers_state_classes_and_every_paint_spelling(self):
         self.bind_cta()
         (self.path / 'Home.module.css').write_text(
-            '.cta.active { background: red }\n.cta { BORDER-TOP-COLOR: red; -webkit-box-shadow: none }\n')
+            '.cta.active { background: red }\n.cta { BORDER-TOP-COLOR: red; -webkit-box-shadow: none;\n'
+            '  border-radius: 0; border-width: 2px }\n')
         issues = ui_standards.check('HEAD')
         self.assertEqual(len(issues), 3, issues)
         for text in ('.cta.active sets background', '.cta sets border-top-color', '.cta sets -webkit-box-shadow'):

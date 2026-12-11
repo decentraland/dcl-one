@@ -49,7 +49,6 @@ import argparse
 import json
 import posixpath
 import re
-from collections import Counter
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
@@ -327,7 +326,9 @@ def imported_paths(base_text, current_text):
 # directly from library/ui/apps. A component's own CSS and prop-selected variants belong to it.
 CONTROL_SURFACES = ('apps/sites/', 'library/ui/apps/sites/', 'library/ui/apps/shop/')
 SHARED_CONTROLS = {'Button', 'JumpInCTA', 'ButtonDownload', 'ButtonSplit'}
-PAINT = re.compile(r'(?:-[a-z]+-)?(?:background(?:-[\w-]+)?|border(?:-[\w-]+)?|'
+# border-width and border-radius are dimensions a consumer may set; the other border longhands are paint.
+PAINT = re.compile(r'(?:-[a-z]+-)?(?:background(?:-[\w-]+)?|'
+                   r'border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-(?:color|style))?|'
                    r'box-shadow|outline(?:-[\w-]+)?|color|opacity|filter|fill|stroke)', re.I)
 # Matches a class on the control itself with optional state classes, pseudo-classes and attributes, and a
 # pseudo-element. Combinators, including a space before a descendant's :hover, are deliberately outside this check.
@@ -462,19 +463,33 @@ def bound_scripts(modules, ref=None):
             if p.endswith(COMPONENT_EXTENSIONS)}
 
 
-def generic_paint(css, names):
-    """Paint of each bound class, keyed without the class name so moving or renaming a binding keeps its key."""
-    keys = Counter()
-    for name in names:
-        for selector, prop in control_paint(css, name):
-            keys[('.&' + selector[len(name) + 1:], prop)] += 1
-    return keys
+def paint_families(css, names):
+    """(class, pseudo-element, property family) of each bound class's paint.
+
+    A family rather than the exact property and state, so splitting a shorthand into longhands, retokening it or
+    tightening its selector (:hover to :hover:not([data-disabled])) is not new paint."""
+    return {paint_family(name, selector, prop) for name in names for selector, prop in control_paint(css, name)}
+
+
+def paint_family(name, selector, prop):
+    pseudo = selector.rpartition('::')[2] if selector.endswith(('::before', '::after')) else ''
+    plain = re.sub(r'^-[a-z]+-', '', prop)
+    return name, pseudo, 'box-shadow' if plain.startswith('box-') else plain.split('-')[0]
+
+
+def module_renames(staged, base):
+    """Head path to base path of each CSS Module renamed or moved since base."""
+    fields = git('diff', *(('--cached',) if staged else ()), '--no-color', '--name-status', '-z', '-M',
+                 '--diff-filter=R', '--end-of-options', base, '--').split('\0')
+    return {fields[i + 2]: fields[i + 1] for i in range(0, len(fields) - 2, 3)
+            if fields[i].startswith('R') and fields[i + 2].endswith('.module.css')}
 
 
 def control_override_issues(changed, untracked, current, previous, staged, base='HEAD'):
     """Compare both ends of a binding so changing only the JSX or only the CSS runs the guard.
 
-    The base side is every binding of the module at base, so a moved or renamed binding adds no paint."""
+    The base side is every binding of the module at base, through a rename of the module, so moving a binding or
+    its stylesheet adds no paint. A renamed class keeps its paint only when the old class no longer carries it."""
     scripts = {p for p in changed if p.startswith(CONTROL_SURFACES) and p.endswith(COMPONENT_EXTENSIONS)}
     scripts.update(bound_scripts({posixpath.basename(p) for p in changed if p.endswith('.module.css')},
                                  '' if staged else None))
@@ -485,7 +500,9 @@ def control_override_issues(changed, untracked, current, previous, staged, base=
     if not bindings:
         return []
     names_now = {module: set(names) for module, names in bindings.items()}
-    basenames = {posixpath.basename(m) for m in bindings}
+    renames = module_renames(staged, base)
+    origin = {module: renames.get(module, module) for module in bindings}
+    basenames = {posixpath.basename(m) for m in bindings} | {posixpath.basename(m) for m in origin.values()}
     for script in sorted(bound_scripts(basenames, '' if staged else None) - scripts):
         for module, name in shared_control_classes(script, current(script)):
             if module in names_now:
@@ -503,12 +520,14 @@ def control_override_issues(changed, untracked, current, previous, staged, base=
             css = current(module)
         except (OSError, subprocess.CalledProcessError):
             continue
-        before = generic_paint(previous(module), sorted(names_then.get(module, ())))
+        old_names = names_then.get(origin[module], set())
+        before = paint_families(previous(origin[module]), old_names)
+        # Paint a base class no longer carries can follow it to its new name.
+        released = {key[1:] for key in before - paint_families(css, old_names)}
         for name in sorted(names_now[module]):
             for selector, prop in sorted(control_paint(css, name)):
-                key = ('.&' + selector[len(name) + 1:], prop)
-                if before[key]:
-                    before[key] -= 1
+                key = paint_family(name, selector, prop)
+                if key in before or key[1:] in released:
                     continue
                 issues.append(f'{module}: {selector} sets {prop} on a shared control in {bindings[module][name]}; '
                               'use its appearance or state variant')

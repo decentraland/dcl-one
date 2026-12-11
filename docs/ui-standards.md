@@ -129,7 +129,7 @@ Control component variants and states through props and component CSS, not
 global overrides. Disabled controls must actually be disabled, and existing
 states such as focus and hover must be preserved.
 
-Sites and Shop consumers can forward a CSS Module class for placement and dimensions. Use a shared control's props for its appearance, hover, pressed and keyboard-focus states. The changed-files check compares direct `className={styles.name}` bindings on Button, ButtonDownload, ButtonSplit and JumpInCTA with their relative CSS Module imports. It checks new paint declarations on the class, its states and its before/after decorations. Review composed or dynamic classes, indirect selectors and other controls manually.
+Sites and Shop consumers can forward a CSS Module class for placement and dimensions. Use a shared control's props for its appearance, hover, pressed and keyboard-focus states. The changed-files check compares direct `className={styles.name}` bindings on Button, ButtonDownload, ButtonSplit and JumpInCTA with their relative CSS Module imports. It checks new paint declarations on the class, its state classes and pseudo-classes and its before/after decorations; border width and radius count as dimensions. Rewriting paint the class already had (longhands, tokens, a narrower state such as `:hover:not([data-disabled])`) or moving the binding or its stylesheet is not new paint. Review composed or dynamic classes, indirect selectors and other controls manually.
 
 ### Runtime values
 
