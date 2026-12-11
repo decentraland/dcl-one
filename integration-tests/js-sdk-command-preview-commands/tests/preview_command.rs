@@ -35,7 +35,10 @@ async fn adding_new_txt_file() {
             return false;
         };
 
-        matches!(first_message, PreviewMessage::UpdateScene(_))
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
     }
 
     tokio::select! {
@@ -62,7 +65,10 @@ async fn adding_new_png_file() {
             return false;
         };
 
-        matches!(first_message, PreviewMessage::UpdateScene(_))
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
     }
 
     tokio::select! {
@@ -93,7 +99,11 @@ async fn adding_new_glb_file() {
             return false;
         };
 
-        update_model.r#type() == UpdateModelType::UmtChange && update_model.src == "assets/a.glb"
+        let first_message_res = update_model.r#type() == UpdateModelType::UmtChange
+            && update_model.src == "assets/a.glb";
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
     }
 
     tokio::select! {
@@ -120,7 +130,10 @@ async fn removing_txt_file() {
             return false;
         };
 
-        matches!(first_message, PreviewMessage::UpdateScene(_))
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
     }
 
     tokio::select! {
@@ -147,7 +160,10 @@ async fn removing_png_file() {
             return false;
         };
 
-        matches!(first_message, PreviewMessage::UpdateScene(_))
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
     }
 
     tokio::select! {
@@ -178,7 +194,11 @@ async fn removing_glb_file() {
             return false;
         };
 
-        update_model.r#type() == UpdateModelType::UmtRemove && update_model.src == "assets/a.glb"
+        let first_message_res = update_model.r#type() == UpdateModelType::UmtRemove
+            && update_model.src == "assets/a.glb";
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
     }
 
     tokio::select! {
@@ -266,5 +286,17 @@ async fn runner<F>(
 
     if !matches {
         panic!("Preview messages did not match");
+    }
+}
+
+async fn websocket_is_empty(test_websocket: &mut TestWebsocket) -> bool {
+    tokio::select! {
+        _ = test_websocket.next_message() => {
+            log::error!("Websocket had extra messages.");
+            false
+        }
+        _ = tokio::time::sleep(Duration::from_secs(5)) => {
+            true
+        }
     }
 }
