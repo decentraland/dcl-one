@@ -2,13 +2,18 @@
 import '@/data/lib/creators/test/setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
-import { BodyShape, PreviewEmote, PreviewEmoteEventType, PreviewMessageType, PreviewRenderer } from '@dcl/schemas'
+import { BodyShape, PreviewEmote, PreviewEmoteEventType, PreviewMessageType } from '@dcl/schemas'
 import mitt from 'mitt'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
 import { ItemType, type Item } from '@/data/lib/creators/items'
 import { useAvatarPreview } from '../../store/avatarPreview'
 
-type PreviewProps = Record<string, unknown> & { id: string; onLoad?: () => void }
+type PreviewProps = Record<string, unknown> & {
+  id: string
+  onLoad?: () => void
+  onRendererFailed?: () => void
+  onError?: (error: Error) => void
+}
 const previewProps: PreviewProps[] = []
 const events = mitt()
 const controller = {
@@ -25,8 +30,12 @@ vi.mock('../WearablePreview', () => ({
   createWearablePreviewController: vi.fn(() => controller)
 }))
 
-let renderer: PreviewRenderer | undefined = PreviewRenderer.UNITY
-vi.mock('../../hooks/usePreviewRenderer', () => ({ usePreviewRenderer: () => renderer }))
+let renderer: 'bevy' | 'unity' | 'none' | undefined = 'bevy'
+const reportBevyFailed = vi.fn()
+vi.mock('../../hooks/usePreviewRenderer', () => ({
+  usePreviewRenderer: () => renderer,
+  reportBevyFailed: () => reportBevyFailed()
+}))
 
 const { AvatarPreview } = await import('./AvatarPreview')
 
@@ -60,7 +69,8 @@ function ready() {
 beforeEach(() => {
   vi.useFakeTimers()
   previewProps.length = 0
-  renderer = PreviewRenderer.UNITY
+  renderer = 'bevy'
+  reportBevyFailed.mockClear()
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -74,7 +84,7 @@ describe('AvatarPreview', () => {
     )
     const postMessage = vi.fn()
     Object.defineProperty(iframe(), 'contentWindow', { value: { postMessage }, configurable: true })
-    expect(previewProps[0]).toMatchObject({ skin: 'aaaaaa', urns: ['urn:a'], unity: true, emote: PreviewEmote.WAVE })
+    expect(previewProps[0]).toMatchObject({ skin: 'aaaaaa', urns: ['urn:a'], renderer: 'bevy', emote: PreviewEmote.WAVE })
     expect(screen.getByTestId('avatar-preview-loading')).toBeInTheDocument()
 
     ready()
@@ -104,9 +114,69 @@ describe('AvatarPreview', () => {
     expect(screen.getByTestId('avatar-preview-loading')).toBeInTheDocument()
     expect(previewProps).toHaveLength(0)
 
-    renderer = PreviewRenderer.BABYLON
+    renderer = 'unity'
     rerender(<AvatarPreview id="preview" source={source} avatar={avatar} />)
-    expect(previewProps[0]).toMatchObject({ unity: false })
+    expect(previewProps[0]).toMatchObject({ renderer: 'unity' })
+  })
+
+  it('reports a Bevy frame that failed to start, and mounts again under the next renderer', () => {
+    const { rerender } = render(<AvatarPreview id="preview" source={source} avatar={avatar} />)
+    const bevyFrame = iframe()
+    act(() => previewProps[previewProps.length - 1].onRendererFailed?.())
+    expect(reportBevyFailed).toHaveBeenCalledTimes(1)
+
+    renderer = 'unity'
+    rerender(<AvatarPreview id="preview" source={source} avatar={{ ...avatar, skin: '123456' }} />)
+    expect(iframe()).not.toBe(bevyFrame)
+    expect(previewProps[previewProps.length - 1]).toMatchObject({ renderer: 'unity', skin: '123456' })
+    expect(previewProps[previewProps.length - 1].onRendererFailed).toBeUndefined()
+  })
+
+  it('keeps its Bevy frame and the page on Bevy when the content fails before anything is drawn', () => {
+    const onError = vi.fn()
+    render(<AvatarPreview id="preview" source={source} avatar={avatar} onError={onError} />)
+    const bevyFrame = iframe()
+
+    // A model that fails after the engine started: WearablePreview reports the error, and no failed start.
+    act(() => previewProps[previewProps.length - 1].onError?.(new Error('the model could not be read')))
+
+    expect(onError).toHaveBeenCalledWith(new Error('the model could not be read'))
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(iframe()).toBe(bevyFrame)
+    expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
+  })
+
+  it('takes back the controller it handed out when the page has no renderer left', () => {
+    const onController = vi.fn()
+    const { rerender } = render(<AvatarPreview id="preview" source={source} avatar={avatar} onController={onController} />)
+    expect(onController).toHaveBeenLastCalledWith(controller)
+
+    // Another frame on the page failed to start and nothing is left: controls bound to the old frame must go.
+    renderer = 'none'
+    rerender(<AvatarPreview id="preview" source={source} avatar={avatar} onController={onController} />)
+    expect(onController).toHaveBeenLastCalledWith(null)
+  })
+
+  it('says the preview cannot be shown, and mounts no frame, when no renderer can draw', () => {
+    renderer = 'none'
+    const onError = vi.fn()
+    render(
+      <AvatarPreview id="preview" source={source} avatar={avatar} onError={onError}>
+        <button type="button">Play</button>
+      </AvatarPreview>
+    )
+
+    expect(previewProps).toHaveLength(0)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(screen.getByTestId('avatar-preview')).toHaveAttribute('data-failed')
+    expect(screen.getByTestId('avatar-preview-unavailable')).toHaveTextContent(
+      "The preview can't be shown on this device or browser."
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent("The preview can't be shown on this device or browser.")
+    expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('avatar-preview-overlay')).not.toBeInTheDocument()
+    // An expected outcome, already recorded by the renderer telemetry: not reported as an error.
+    expect(onError).not.toHaveBeenCalled()
   })
 
   it('reports loads and the controller and mirrors emote playback into the store', () => {

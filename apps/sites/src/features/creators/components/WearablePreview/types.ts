@@ -4,10 +4,10 @@ import type {
   IPreviewController,
   PreviewEmote,
   PreviewProjection,
-  PreviewRenderer,
   PreviewUnityMode,
   WearableWithBlobs
 } from '@dcl/schemas'
+import type { FrameRenderer } from '@/data/lib/creators/pickRenderer'
 
 /** The part of the wearable-preview controller protocol the app calls; another implementation has to answer exactly these. */
 export type WearablePreviewController = {
@@ -25,6 +25,8 @@ export type WearablePreviewController = {
  */
 export type WearablePreviewProps = {
   id: string
+  /** `bevy`: the Bevy avatar preview this site serves at /avatar-preview/; `unity`: wearable-preview's Unity renderer. */
+  renderer: FrameRenderer
   blob?: WearableWithBlobs | EmoteWithBlobs
   profile?: string
   bodyShape?: BodyShape
@@ -42,11 +44,19 @@ export type WearablePreviewProps = {
   disableFace?: boolean
   disableDefaultWearables?: boolean
   disableDefaultEmotes?: boolean
-  unity?: boolean
   unityMode?: PreviewUnityMode
   dev?: boolean
-  onLoad?: (renderer?: PreviewRenderer) => void
+  /** The renderer the preview reports drawing with (`bevy`, `unity`, or `babylon` for Unity's own fallback). */
+  onLoad?: (renderer?: string) => void
   onError?: (error: Error) => void
+  /**
+   * The renderer could not start: an `error` before it came up, or 45 seconds of visible time without coming up (for
+   * Bevy, counted from its `module_loaded`, with up to 240 seconds for that download before it). Called once per mount;
+   * an error after the preview has come up reaches `onError` only.
+   */
+  onRendererFailed?: () => void
+  /** The Bevy page has downloaded its engine module (`module_loaded`): its start is timed from here. */
+  onModuleLoaded?: () => void
   /** Fired when the iframe is sent new options. */
   onUpdate?: () => void
 }

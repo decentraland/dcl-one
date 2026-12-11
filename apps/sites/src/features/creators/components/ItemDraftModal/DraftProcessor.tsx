@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { PreviewProjection, PreviewRenderer } from '@dcl/schemas'
+import { PreviewProjection } from '@dcl/schemas'
 import { WearablePreview, createWearablePreviewController } from '../WearablePreview'
-import { usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { Env, config } from '@/data/lib/creators/config'
 import { track } from '@/data/lib/creators/analytics'
 import { captureError } from '@/data/lib/creators/monitoring'
 import { ItemType, hasEmptyModelMetrics, type ItemMetrics } from '@/data/lib/creators/items'
 import {
+  isDraftModelFailure,
+  isModelFailure,
   isPreviewEmpty,
   retryWhilePreviewReloads,
   toEmoteWithBlobs,
@@ -22,14 +25,18 @@ const THUMBNAIL_SIZE = 1024
 // has replaced it"); a few attempts absorb that without hiding a genuinely broken file.
 const MAX_ATTEMPTS = 4
 const RETRY_DELAY_MS = 750
-// A Unity scene that never loads wedges the instance for every later draft, so a run that overruns its budget
-// remounts the iframe once and then fails the draft instead of holding the queue. A fresh iframe has to boot first.
+// A scene that never loads wedges the instance for every later draft, so a run that overruns its budget
+// remounts the iframe once and then fails the draft instead of holding the queue. A fresh iframe has to boot first:
+// a Bevy frame's boot is timed from its engine module's arrival (`onModuleLoaded`), and the download before it gets
+// longer than the frame's own allowance for it (240 s), so a module that never arrives fails the frame's start first.
 export const BOOT_BUDGET_MS = 45_000
+export const DOWNLOAD_BUDGET_MS = 300_000
 export const RUN_BUDGET_MS = 20_000
 // Once the model's LOAD is in, the reads may still wait out Unity reloads (up to 30s each) and retries.
 export const READ_BUDGET_MS = 75_000
 
-export type PreviewFailure = 'timeout' | 'error'
+/** `unavailable`: no renderer can draw on this device, so no draft can be previewed. */
+export type PreviewFailure = 'timeout' | 'error' | 'unavailable'
 
 type Props = {
   draft: PreviewDraft
@@ -60,7 +67,9 @@ type LoadPhase = 'idle' | 'update-sent' | 'loaded'
  * Off-screen preview that fills a draft's metrics and auto thumbnail, one draft at a
  * time (the parent passes the next draft that still needs preview data). Categories with a
  * thumbnail pose are rendered offscreen instead of screenshotting the preview, and re-rendered
- * when the category change alters the pose.
+ * when the category change alters the pose. When the page moves to another renderer (a Bevy frame
+ * failed to start), the iframe mounts again under it and the current draft runs again; the drafts
+ * already done keep their results. With no renderer left, each draft fails at once.
  */
 export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }: Props) {
   const renderer = usePreviewRenderer()
@@ -98,11 +107,11 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   }
 
   const isEmote = draft.type === ItemType.EMOTE
-  // Emote-only options are URL params, so a type switch is a fresh iframe too.
-  const iframeKey = `${isEmote ? 'emote' : 'wearable'}-${mountCount}`
+  // Emote-only options are URL params, so a type switch is a fresh iframe too, as is a new renderer.
+  const iframeKey = `${renderer ?? 'pending'}-${isEmote ? 'emote' : 'wearable'}-${mountCount}`
   // Until a fresh iframe's first LOAD, the run's budget also covers the boot.
-  const bootedRef = useRef({ iframeKey: '', booted: false })
-  if (bootedRef.current.iframeKey !== iframeKey) bootedRef.current = { iframeKey, booted: false }
+  const bootedRef = useRef({ iframeKey: '', booted: false, moduleLoaded: false })
+  if (bootedRef.current.iframeKey !== iframeKey) bootedRef.current = { iframeKey, booted: false, moduleLoaded: false }
 
   const report = (run: Run, outcome: 'ok' | PreviewFailure) => {
     track('bd_item_preview_processed', {
@@ -131,37 +140,54 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
     loadRef.current = { draftId: draft.id, phase: 'idle' }
   }
 
+  // Another renderer starts the current draft over on its fresh iframe, with its own remount: a fresh run object
+  // orphans whatever the previous iframe still owes the old one.
+  const rendererRef = useRef(renderer)
+  // Whether this renderer's frame reported a failed start.
+  const startFailedRef = useRef(false)
+  if (rendererRef.current !== renderer) {
+    rendererRef.current = renderer
+    startFailedRef.current = false
+    const run = runRef.current
+    window.clearTimeout(run.retryTimer)
+    if (!run.done) runRef.current = { ...run, busy: false, loadPending: false, attempts: 0, retryTimer: 0, mounts: 1 }
+    loadRef.current = { draftId: draft.id, phase: 'idle' }
+  }
+
+  // A wedged or failed frame: mount a fresh one and run the draft again, once; after that the draft fails.
+  const remountOrGiveUp = (run: Run) => {
+    if (runRef.current !== run || run.done) return
+    if (run.mounts > 1) {
+      captureError(new Error('The preview did not process the model in time'), {
+        flow,
+        step: 'preview_timeout',
+        renderer,
+        itemType: draft.type
+      })
+      fail(run, 'timeout')
+      // The wedged instance would otherwise make the next draft wait out a whole budget too.
+      setMountCount(count => count + 1)
+      return
+    }
+    // A fresh run object orphans whatever the wedged iframe still owes the old one.
+    window.clearTimeout(run.retryTimer)
+    runRef.current = {
+      ...run,
+      busy: false,
+      loadPending: false,
+      attempts: 0,
+      retryTimer: 0,
+      mounts: run.mounts + 1
+    }
+    loadRef.current = { draftId: draft.id, phase: 'idle' }
+    setMountCount(count => count + 1)
+  }
+
   const watchdogRef = useRef(0)
   const armWatchdog = (budget: number) => {
     window.clearTimeout(watchdogRef.current)
     const run = runRef.current
-    watchdogRef.current = window.setTimeout(() => {
-      if (runRef.current !== run || run.done) return
-      if (run.mounts > 1) {
-        captureError(new Error('The preview did not process the model in time'), {
-          flow,
-          step: 'preview_timeout',
-          renderer,
-          itemType: draft.type
-        })
-        fail(run, 'timeout')
-        // The wedged instance would otherwise make the next draft wait out a whole budget too.
-        setMountCount(count => count + 1)
-        return
-      }
-      // A fresh run object orphans whatever the wedged iframe still owes the old one.
-      window.clearTimeout(run.retryTimer)
-      runRef.current = {
-        ...run,
-        busy: false,
-        loadPending: false,
-        attempts: 0,
-        retryTimer: 0,
-        mounts: run.mounts + 1
-      }
-      loadRef.current = { draftId: draft.id, phase: 'idle' }
-      setMountCount(count => count + 1)
-    }, budget)
+    watchdogRef.current = window.setTimeout(() => remountOrGiveUp(run), budget)
   }
 
   const attempt = () => {
@@ -239,9 +265,17 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKey])
 
+  // No renderer can draw here: the draft cannot be previewed, and the queue moves on.
   useEffect(() => {
-    if (renderer === undefined) return
-    armWatchdog(bootedRef.current.booted ? RUN_BUDGET_MS : BOOT_BUDGET_MS)
+    const run = runRef.current
+    if (renderer === 'none' && !run.done) fail(run, 'unavailable')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runKey, renderer])
+
+  useEffect(() => {
+    if (renderer !== 'bevy' && renderer !== 'unity') return
+    const booting = renderer === 'bevy' && !bootedRef.current.moduleLoaded ? DOWNLOAD_BUDGET_MS : BOOT_BUDGET_MS
+    armWatchdog(bootedRef.current.booted ? RUN_BUDGET_MS : booting)
     return () => window.clearTimeout(watchdogRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKey, iframeKey, renderer])
@@ -254,16 +288,21 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
 
   return (
     <div className={styles.hiddenPreview} aria-hidden data-testid="draft-processor">
-      {renderer !== undefined && (
+      {(renderer === 'bevy' || renderer === 'unity') && (
         <WearablePreview
           key={iframeKey}
           id={PREVIEW_ID}
+          renderer={renderer}
           blob={blob}
-          unity={renderer === PreviewRenderer.UNITY}
+          dev={config.is(Env.DEVELOPMENT)}
           disableBackground
           disableAutoRotate
           projection={PreviewProjection.ORTHOGRAPHIC}
           {...(isEmote ? { profile: 'default', disableFace: true, disableDefaultWearables: true, skin: '000000' } : {})}
+          onModuleLoaded={() => {
+            bootedRef.current.moduleLoaded = true
+            if (!bootedRef.current.booted) armWatchdog(BOOT_BUDGET_MS)
+          }}
           onUpdate={() => {
             if (loadRef.current.phase === 'idle') loadRef.current.phase = 'update-sent'
           }}
@@ -276,10 +315,23 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
             loadRef.current.phase = 'loaded'
             attempt()
           }}
-          onError={() => {
-            // Iframe-level errors also count as attempts so a broken preview can't hang forever.
+          onError={error => {
             const run = runRef.current
-            if (run.done || run.busy) return
+            if (run.done || startFailedRef.current) return
+            if (renderer === 'bevy') {
+              // An error naming this draft's model, sent in place of its LOAD, means the model cannot be loaded.
+              // One naming an earlier draft is late and belongs to it.
+              if (isDraftModelFailure(error, draft.id)) {
+                if (loadRef.current.phase !== 'idle') fail(run, 'error')
+                return
+              }
+              // Any other error once the draft is on its way (a failed profile lookup, a failed apply) is not the
+              // draft's fault, and no LOAD follows it: a fresh frame tries again.
+              if (loadRef.current.phase !== 'idle' && !isModelFailure(error)) remountOrGiveUp(run)
+              return
+            }
+            // Unity's iframe-level errors count as attempts so a broken preview can't hang forever.
+            if (run.busy) return
             run.attempts++
             if (run.attempts >= MAX_ATTEMPTS) {
               fail(run, 'error')
@@ -288,6 +340,15 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
               run.retryTimer = window.setTimeout(attempt, RETRY_DELAY_MS)
             }
           }}
+          onRendererFailed={
+            renderer === 'bevy'
+              ? () => {
+                  // The error that comes with it is the renderer's, not the draft's: the draft runs again elsewhere.
+                  startFailedRef.current = true
+                  reportBevyFailed()
+                }
+              : undefined
+          }
         />
       )}
     </div>

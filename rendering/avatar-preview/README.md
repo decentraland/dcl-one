@@ -124,24 +124,27 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `background`, `disableBackground`, `disableDefaultEmotes`, `peerUrl`, `marketplaceServerUrl`,
 `env`, `type`, `mode`, `lockAlpha`, `lockBeta`, `lockRadius`, `disableSwitcher`, `disableFace`,
 `disableDefaultWearables`, `showSceneBoundaries`, `showAnimationReference`) and from
-`update` messages; `ready` at boot, `started` once per page when the engine is up (its render
+`update` messages; `ready` at boot, `module_loaded` once the engine's module is downloaded and
+compiled (a host may time the engine's start from there rather than through the download),
+`started` once per page when the engine is up (its render
 device exists and its frames run), `load {renderer: "bevy"}`, `error`, `emote_event`
 (`animation_play`, `animation_end`). A host sees `ready`, then `started`, then the first `load`;
 the content is resolved while the engine starts, and its errors wait for `started`. An `error`
 before `started` is a start failure: the module did not load, `start()` threw, or the render device
 could not be created, and `started` never follows. An `error` after `started` is a content or
 runtime error (a model that fails, a failed profile lookup). When the previewed item's own model
-(a wearable shown on its own, a draft the host sends as a definition (`blob`, `url`, `base64`), the
-one item of a page that names exactly one item and no definitions, or an emote that is one of
-these) fails to load, `error` ("the requested
+(a wearable shown on its own; the draft sent as `blob`; without `blob`, every item the host
+sends as a definition (`blobs`, `url`, `base64`); the one item of a page that names exactly one item
+and no definitions; or an emote that is one of these) fails to load, `error` ("the requested
 item's model could not be loaded: <urn>", or "the requested emote's ...") comes in place of that
 update's `load`; `getMetrics` then rejects as with no item, `getScreenshot` still answers, and a
 later `update` with a good model loads as usual. A model that is still loading is waited for. A worn
-wearable whose model fails (one of a profile's or the defaults', or one of two or more items the
-page names, which make an outfit) is left out and its
+wearable whose model fails (one of a profile's or the defaults', one of two or more items the
+page names, which make an outfit, or a definition sent beside `blob`, which dresses that draft) is
+left out and its
 category falls back to the body's default, and `load` follows. An emote whose model fails and that
-is none of these (one of several urns a page names, which no host sends today, or a named
-`emote`) is skipped: the avatar is framed without it and `load` follows. `load` comes once what the update
+is none of these (one of several urns a page names, which no host sends today, an emote definition
+sent beside a `blob` wearable, or a named `emote`) is skipped: the avatar is framed without it and `load` follows. `load` comes once what the update
 asked for is ready: an update that leaves the outfit as the avatar already shows it (an emote draft
 on the same avatar, the same options again) needs no build and loads once its emote plays, and a
 good model sent under the urn of one that failed is built again. `controller_request` dispatched to `scene`
@@ -171,10 +174,21 @@ it keeps its male body.
 
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,
 `fist-pump`, `head-explode`) or to the poses in `web/emotes/` (`fashion`, `fashion-2..4`,
-`love`, `walk`, `run`, `jump`). `url`, `base64` and `blob` items (unpublished wearables and
-emotes, as the Builder sends them) register with the engine through the `collectible` command:
+`love`, `walk`, `run`, `jump`). `url`, `base64`, `blob` and `blobs` items (unpublished wearables and
+emotes, as the Builder sends them; `blobs` is a list of definitions like `blob`, sent in `update`
+only, as files cannot travel in the URL) register with the engine through the `collectible` command:
 their files map to their urls, `data:` and `blob:` included, and an id that is not a urn maps to
-`urn:decentraland:off-chain:base-avatars:preview-<id>` (or `base-emotes` for an emote).
+`urn:decentraland:off-chain:base-avatars:preview-<id>` (or `base-emotes` for an emote). They are
+worn together, in the Unity renderer's order (`url`, `base64`, `blob`, then `blobs`): a later one
+takes its category from an earlier one, and an item sent twice (the same id in `blob` and `blobs`)
+is worn once. Beside a `blob`, the drafts in `blobs` (and any `url` or `base64` item) are pieces of
+its outfit: one whose model fails is left out and `load` follows; only a failing `blob` is an
+`error`. Without `blob`, each of them is the page's own item. An `update` without `blobs` takes
+them off, as it replaces every override. With
+several of them on the avatar, `getMetrics` rejects as with no item: it measures the item view's
+one wearable, where the Unity renderer sums every item the page sent (1300 triangles for a hat and a
+shirt sent together). `setSpringBonesParams` reaches each of them by its id, and a sized
+`getScreenshot` captures the view as it is.
 
 A transparent background (`disableBackground`) presents the canvas with premultiplied alpha,
 so the host page shows through around the avatar, with the avatar's shadow on it.
@@ -235,9 +249,9 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   radio group). The view it opens on: a view picked on the switcher, which holds for that item
   while the page's `type` stays the same; else `type`; on a page with neither `mode` nor `type`,
   the view its subject calls for: the avatar when the page names a urn, an item by `url` or
-  `base64`, or a profile, else the item (a draft sent as `blob`, a marketplace item); on a page
-  that names its `mode`, the one last picked (kept in the page's storage, as the renderer keeps
-  it), else the item. A page with neither `mode` nor `type` that offers no switcher
+  `base64`, drafts sent as `blobs`, or a profile, else the item (a draft sent as `blob`, a
+  marketplace item); on a page that names its `mode`, the one last picked (kept in the page's
+  storage, as the renderer keeps it), else the item. A page with neither `mode` nor `type` that offers no switcher
   (`disableSwitcher`, or controls hidden by `hideControls`, `zoom`, `wheelZoom`,
   `showThumbnailBoundaries` or a static camera, as the creators' thumbnail editor mounts it) opens
   on the item, since its visitor cannot pick a view. An item with no representation for the

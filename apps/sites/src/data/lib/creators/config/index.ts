@@ -27,10 +27,5 @@ export const config = createEnvConfig(
 export const nodeEnvUnknown =
   typeof window !== 'undefined' && isNodeEnvUnknown(window.location, window.__DCL_PUBLIC__?.nodeNetworkId)
 
-const search = typeof window === 'undefined' ? new URLSearchParams() : new URLSearchParams(window.location.search)
-
-/** `?unity=false` forces the Babylon preview renderer, a debugging escape hatch; any other value is ignored. */
-export const previewRendererOverride: 'babylon' | null = search.get('unity') === 'false' ? 'babylon' : null
-
 /** The query string at call time: campaign params and analytics page context must follow the current URL. */
 export const currentSearch = (): string => (typeof window === 'undefined' ? '' : window.location.search)
