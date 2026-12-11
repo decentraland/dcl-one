@@ -596,6 +596,47 @@
     transform: translateY(0);
   }
 
+  /* A suggestion's reason (note): its icon and one line in body/xs, under the creator. */
+  .note {
+    display: flex;
+    align-items: center;
+    gap: var(--dcl-space-4);
+    min-width: 0;
+    font-size: var(--dcl-font-size-body-xs);
+    line-height: 1.43;
+    color: var(--dcl-text-primary);
+    white-space: nowrap;
+  }
+
+  /* Where the card can be hovered the note waits for the actions: hover or keyboard focus shows it under the
+     creator, which stays, and the card grows by its line, as decentraland.org's suggested cards do. It sits 4px
+     under the creator and 6px over the 40px actions, which rise 14px above the 26px row they cover (less the
+     info's 8px gap). */
+  @media (hover: hover) and (min-width: 721px) {
+    .catalogue[data-note] .note {
+      display: none;
+    }
+
+    .catalogue.hasActions[data-note]:is(:hover, :has(:focus-visible)) .note {
+      display: flex;
+      margin-block: calc(var(--dcl-space-4) - var(--dcl-space-8)) calc(40px - 26px - var(--dcl-space-8) + 6px);
+    }
+
+    .catalogue.hasActions[data-note]:is(:hover, :has(:focus-visible)) .creator {
+      opacity: 1;
+    }
+  }
+
+  /* Two cards share a phone's width: the note takes two lines, at a fixed height, so every card in a row stays the
+     same size whatever its note says. */
+  @media (max-width: 720px) {
+    .note {
+      align-items: flex-start;
+      height: calc(2 * 1.43em);
+      white-space: normal;
+    }
+  }
+
   .catalogue .creator,
   .catalogue .meta {
     transition: opacity 150ms ease-out;

@@ -321,6 +321,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
     engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
     the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
+  - A nearby voice fades on its own curve, not the scene-sound rolloff: full volume to 3 m, half
+    at 8 m, silent from 16 m (`Rolloff::NearbyVoice`). Its distance is the speaker's from the
+    listening player and its side is read in the camera's frame. Don't measure from the camera:
+    a third-person camera sits about 4.5 m behind the avatar, so a player beside you would be
+    quieter and less to that side than one further ahead. A voice inside half a metre fades to
+    the centre, and one nobody hears is centred, so neither flips ears on a few centimetres.
+    The panner stays at full strength, as the stereo panner's own law, and speakers beyond the
+    audible range are silent but still subscribed: neither is capped to the strength and decode
+    band another client uses.
   - A nearby mic the `Microphone` key opened plays the mic on/off sounds at 0.2 of the System
     volume, so quick presses stay quiet; one Speak opened, and a call's, play them in full.
   - While the nearby mic is open the popover says "Release [T] to stop speaking" during a key
@@ -875,6 +884,55 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   D-pad up and down and cycles it with the right stick pressed down. Here the D-pad is the scene's
   actions 1 and 3 and the right stick turns the camera, so the bumpers step the level, as they
   zoomed before, and the cycle is the V key only.
+- **A tap of the walk key toggles walking.** unity-explorer walks only while the key is held. Here,
+  on every platform, a tap of the walk key (left Ctrl, `IaWalk`; let go within 0.25 s, as a
+  right-button tap toggles the camera lock) turns walking on until the next tap, and a hold walks
+  while the key is down. The reason is the web: forward is W, and Ctrl+W closes the browser tab, so
+  a player who taps Ctrl and then holds W never forms the chord. Scenes see the result as the key
+  at their root: the engine reports `IaWalk` down to the scene roots when walking starts and up
+  when it stops, so a scene's root events show it held while walking is toggled on. An entity's
+  pointer events hear the key itself: its down and up go with the key, and a drag or drag lock that
+  the press starts ends when the key is let go, not at the next tap. Unbinding the key stops
+  walking toggled on. With two inputs bound, a hold lasts until the last is let go. The toggle
+  reads the key where scenes do: while a HUD surface (a menu, photo mode) or a text field holds
+  input, a tap toggles nothing and scenes hear nothing of it; walking toggled on before stays on.
+  Photo mode's camera slows only while the key is held, so walking toggled on before photo mode
+  does not keep the camera slow. Any short press toggles, including one that starts a chord meant
+  for something else (Ctrl+wheel, Ctrl+click, Ctrl+Tab), and a press that starts in the world and
+  ends under a HUD surface; nothing beyond the avatar's pace and `/movement_state` shows the state.
+  Known limits of reporting the toggle as the key: the engine sends a scene's root input events
+  only to the scenes around the player, so a scene the player enters while walking is toggled on
+  does not see `IaWalk` held, and a scene left behind does not get its up. A scene that reads
+  `IA_WALK` at its root as a button (its down events) sees a down only on every second tap. The
+  SDK's `isPressed` takes the latest down or up from the scene's root and its entities together, so
+  in a scene with an entity that listens for the up of `IA_WALK` (or of any button), the up of a
+  tap reads the key let go while walking stays toggled on. The scene roots get the toggle's down
+  and up whatever entity took the key, so in such a scene a hold's down and up each come twice,
+  once at the root and once at the entity. The toggle alone does not remove the hazard: a tap of
+  Ctrl to stop walking while W is held is still Ctrl+W. So on the web, while a bound Ctrl is held
+  (a bound Cmd on macOS, where Cmd+W closes the tab and Ctrl+W closes nothing), the shell asks
+  before the page goes (the browser's own dialog, whose words a page cannot change). A chord the
+  browser keeps (close or open a tab or window, restore a tab, step through tabs) never reaches the
+  page, so the HUD tells the player what happened from what the chord did: the shell asked and the
+  player stayed (the shell tells the HUD as it asks), or the page was hidden or lost the focus with
+  the bound modifier held. It says so once the player is back on the page. The question takes the
+  focus, so after it the hold counts until the page sees the modifier let go or pressed anew (its
+  keyup or keydown, or a key or mouse event without it). The notice follows the hold, not the
+  chord. The shell asks however the page goes with the modifier held (Ctrl+W, a mouse close, a
+  reload, Back) and cannot tell which, so after its question the notice names Ctrl+W as one of the
+  modifier's shortcuts, not as the chord pressed; a focus loss with Ctrl held (another window
+  clicked, Ctrl+Shift+Esc) gets the Ctrl+T one. In fullscreen (F11, Ctrl+Cmd+F on macOS) the
+  browser keeps only its fullscreen keys, so those chords already reach the engine.
+- **In fullscreen on the web, a single Escape does not leave fullscreen.** The browser leaves
+  fullscreen on Escape before the page hears it. Here the shell locks the bound keys and Escape
+  while the page is fullscreen (`navigator.keyboard.lock`, Chromium only), for every player in
+  fullscreen whatever they bind, so that Escape reaches the engine as Cancel: a Cancel that frees a
+  locked cursor, ends a scene text field's focus or closes a HUD surface (the debug panel too) does
+  only that, and a Cancel with none of those to do leaves fullscreen. So from a locked cursor the
+  first Escape frees it and the second leaves. Holding Escape, or pressing the fullscreen key (F11,
+  Ctrl+Cmd+F on macOS), always leaves fullscreen. Escape is locked whatever Cancel is bound to, so
+  with Cancel moved to another key, that key, the fullscreen key or a held Escape leaves
+  fullscreen. A browser that refuses the list of bound keys gets Escape alone locked.
 - **A scene that forces first person on a drone camera keeps the player's aim.** unity-explorer's
   first-person camera then comes back with the aim it had when the player last left first person.
   Here the camera has one aim, so first person looks along the heading and pitch the drone had.
@@ -1434,6 +1492,41 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   shared menu header, the picture beside the name and wallet, and the passport header copies both.
 - **The passport's header tips open below their buttons.** unity-explorer's open above, over the
   panel's top edge; here the panel clips at that edge, so the tips open below.
+- **The passport's badge categories come with the badges.** As in unity-explorer the Badges tab
+  has a pill for All and for each category the profile has badges in (none for a single
+  category), heads each category's cards under All, lists a category's cards in the badges
+  service's order with the earned ones first, and names a tiered card with the tier reached. Two
+  things differ. unity-explorer asks the service for its category list and drops a badge whose
+  category is not on it; here the five categories and their order are held in the HUD, so the tab
+  needs one request, and a badge of any other category is listed under its own heading after
+  them, and a badge that comes with no category among ones that do under Other, last. A source
+  that sends no category at all gets one grid with no pills.
+- **A profile field holding one of its list's values opens as that list.** unity-explorer shows
+  every stored value as typed text and offers the list only for an empty field. Here the list
+  stays a list showing the value, so a choice is changed with one pick, and only a value the list
+  does not have (another client's, or what follows picking Other) is typed.
+- **A refused profile save keeps its section open.** unity-explorer closes the editor whatever the
+  deploy answered. Here the section stays with its message and the edits, since a refused deploy
+  is common enough (a catalyst that is down) that losing what was typed would be the usual result.
+- **Unsaved profile edits are asked about before they are dropped.** CANCEL, another tab, the close
+  button and Escape ask first, the same question the popup layer asks before closing a passport
+  with work in progress, where unity-explorer's editor does not ask. With nothing changed none of
+  them asks.
+- **A birth date that is not a date holds SAVE back.** The field is marked once focus leaves it,
+  and SAVE waits for a real date or an empty field, which unity-explorer's editor does not do: the
+  profile then never takes text the read view cannot write as a date.
+- **SAVE with nothing changed deploys no profile.** It closes the section, as CANCEL would. The
+  engine deploys a new profile version per save, and a version that changes nothing costs a deploy
+  and a wait for no result.
+- **The profile editor's fields are 40px tall, not unity-explorer's 36px.** They are the shared
+  Dropdown control and the shared field in its size, so a field and a list in one row match and
+  neither is restyled for this form.
+- **Add Link is the HUD's dialog.** unity-explorer draws it as a panel of its own colour inside the
+  passport. Here it is the modal every other HUD dialog is, so it takes Escape, the backdrop and
+  the focus trap from the popup layer rather than from code of its own.
+- **The profile editor's controls show where the keyboard is.** unity-explorer's fields show no
+  mark of their own. Here each control keeps the one it has everywhere in the HUD, for a keyboard
+  user: a typed field's border turns ruby, and a list and a button draw a ring.
 - **A guest's Call from the passport is refused by a notice.** unity-explorer asks a guest to
   upgrade the account for Call and for a new direct message; here Call says voice chat is not
   available to guests, and Chat opens the conversation.
@@ -1599,18 +1692,30 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
       has the largest weight, a slow walk (a scene's walk speed of 0.6 m/s settles at 0.4) and
       the first 0.1 s of every start play Walk at the tree's rate, where Unity mixes up to half
       walk into Idle.
-    - A switch between Walk, Jog and Run starts the new clip at the normalized time the engine
-      reports for the clip it replaces, as the tree's children share one normalized time: the
-      three clips put each foot down at nearly the same normalized time (the right at 0.03 to
-      0.10, the left at 0.53 to 0.60), so no clip has an offset. A switch from or to Idle starts
-      the clip at its first frame.
-    - Every switch between Idle, Walk, Jog and Run cross-fades over 0.1 s. The clip switches at
-      the blend's midpoint between two gaits, where Unity has already moved half the weight, so
-      a 0.2 s fade showed each gait about 0.1 s late: full Jog 0.52 s into a start, full Run
-      0.28 s after Shift, full Idle 0.38 s after a stop from jog and 0.50 s from run (Unity 0.38
-      to 0.40, 0.18 to 0.20, 0.33 to 0.35 and 0.42 s). With 0.1 s: 0.42, 0.18, 0.32 and 0.40 s.
-      A start switches from Idle to Walk on its first tick, so Walk is full at 0.12 s, where
-      Unity reaches it at 0.18 to 0.20 s as the blend rises to 1.
+    - A switch between Walk, Jog and Run starts the new clip at the gait phase the engine
+      reports for the clip it replaces, as the tree's children share one normalized time. Walk
+      and Jog put each foot down at the same normalized time; Run's feet reach furthest forward
+      and land 0.07 to 0.09 of a cycle earlier, so Run's phase is offset by 0.08.
+    - A stop records the gait phase of the clip that gives way to Idle. While Idle plays, that
+      phase moves on at Idle's rate, as the tree's shared time does with Idle leading. The next
+      start from Idle rounds it up to the next point where Walk's feet pass (0.286, the right
+      foot planted, or 0.784, the left) and opens half way from there to the widest stance
+      (0.5 or 1.0): at 0.393 or 0.891, the stride under way and on the foot the phase reached.
+      Before the first stop the phase starts at 0.
+    - Every switch between Walk, Jog and Run, and a stop's switch from Walk to Idle once the
+      blend falls from Jog, cross-fades over 0.1 s. The clip switches at the blend's midpoint
+      between two gaits, where Unity has already moved half the weight, so a 0.2 s fade showed
+      each gait about 0.1 s late: full Jog 0.52 s into a start, full Run 0.28 s after Shift,
+      full Idle 0.38 s after a stop from jog and 0.50 s from run (Unity 0.38 to 0.40, 0.18 to
+      0.20, 0.33 to 0.35 and 0.42 s). With 0.1 s: 0.42, 0.18, 0.32 and 0.40 s.
+    - A stop that starts on Walk switches to Idle on its first tick and cross-fades over 0.2 s,
+      the time Unity's blend takes to fall from Walk to Idle. Waiting for the blend's midpoint
+      held Walk still for 0.1 s after the release. Only a release does this: a move cut to zero
+      with input held (a wall, a steep slope ahead) is left to the blend, so a tick of contact
+      does not restart the stride.
+    - A start from Idle switches to Walk on its first tick and fades in over the 0.25 s start
+      blend (below), so Walk is full at 0.25 s, where Unity reaches it at 0.18 to 0.20 s as the
+      blend rises to 1.
     - Above a gait's default speed, where the blend stays at the gait's index, the clip plays
       faster by the ground speed over that default: a scene's walk of 7.5 m/s plays Walk 5 times
       as fast. Unity keeps the tree's rate there, so its feet slide.
@@ -1664,23 +1769,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
     (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
     past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
-- **Only the movement animation turning non-idle takes an emote out over 0.25 s.** For 0.25 s
-  after the movement scene's animation turns non-idle under a playing emote (input, the air, a
-  `movePlayerTo`), each looping clip the scene starts gets a transition that ends at that mark,
-  or its own when that is longer (`movement-scene/src/emote-stop.ts`); a one-shot such as a
-  jump's take-off keeps its own and takes the emote out over it. Unity gives every emote stop
-  that 0.25 s exit. Here an emote ended another way (a scene's `stopEmote`, a dropped scene
-  emote request) fades out over the blend of the clip that replaces it, and so does one the
-  scene cannot see play. The scene reads that from the engine's report of its clip, whose
-  playback time stays frozen under an emote; a one-shot clip that has run out and a clip with
-  speed 0 report a frozen time too, so an emote over either goes unseen. A triggered emote that
-  follows the engine's own velocity choice (the scene publishes no animation, or its clip fails
-  to resolve) gets no report at all and goes unseen too. The report also stays frozen with no
-  emote on screen: while a triggered emote's clip still loads (the idle keeps playing), while a
-  stand-in plays for a scene clip that is still loading, and while the prop of the
-  scene's clip still loads. When that lasts past two ticks, the next turn to non-idle takes the
-  0.25 s too, so idle blends into a walk over 0.25 s instead of the walk's 0.1 s. Remote avatars
-  get this exit only when the animation reaches them before the emote's stop. The sender ends a
+- **The pose leaves standing over 0.25 s, a playing emote included.** For 0.25 s after the
+  movement scene's animation turns non-idle (input, the air, a `movePlayerTo`), each looping
+  clip the scene starts gets a transition that ends at that mark, or its own when that is
+  longer (`movement-scene/src/start-blend.ts`); a one-shot such as a jump's take-off keeps its
+  own. The engine ends a playing emote on that turn, so the emote leaves over the same
+  transitions, as Unity gives every emote stop a 0.25 s exit. Here an emote ended another way
+  (a scene's `stopEmote`, a dropped scene emote request) fades out over the blend of the clip
+  that replaces it, and so does one under a scene that publishes no animation (the engine's
+  own velocity choice). Remote avatars get this exit only when the animation reaches them
+  before the emote's stop. The sender ends a
   looping emote with an explicit stop over Pulse within a frame or two, which the receiver
   applies at once, while the receiver holds a scene animation about one packet interval so it
   lands with the interpolated body. When the stop arrives first, the remote emote fades out over
@@ -2044,7 +2142,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   because a link can set it; a preview served from loopback passes anyway. The web page reads the
   server list only when the link leaves the session's catalyst where the gate does not ask about
   it: with an untrusted `baseDomain`, `gateway` or `catalyst` the lookup is skipped and the realm
-  is asked about, so no server a link chose is contacted before the player answers.
+  is asked about, so no server a link chose is contacted before the player answers. The gate can
+  also stop asking: behind Advanced the player may have it remember the exact values shown, on that
+  device, and take that back in Settings, where unity-explorer asks at every start. A remembered
+  value is one exact `name=value` pair, never a parameter as a whole, and never a `systemScene` or
+  a cleartext address off the machine: whoever answers there at a later launch is not who the
+  player allowed.
 - **`/open_deep_link` refuses a realm the launch would ask about.** unity-explorer opens its
   ChangeRealm prompt for a deep link that reaches a running client. No link reaches a running
   client here yet, and the permission prompt belongs to a scene, so the command that stands in
@@ -2153,6 +2256,33 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   lone character comes out as in a label, but an emoji with a variation selector is drawn by
   the face in the text's colour where the face has its character (❤️ in Inter). The engine's own
   UI does not split emoji out either.
+- **Chinese scene text is drawn from a face fetched on first use.** No bundled face has kana
+  or ideographs. A run of them the text's face lacks (`is_cjk` in `update_world/fonts.rs`) is
+  drawn in Noto Sans SC, in the text's colour.
+  - *Fetched, not shipped.* The face is one 2.5 MB file, 7,946 characters, at Fontsource's
+    jsDelivr path, pinned to a package version. That is the host a `fontSrc` family name already
+    resolves through, and no build grows for a player who never meets such text. A player that
+    host does not reach sees the missing-glyph rectangles.
+  - *The text waits for the fetch.* A text with such a character is drawn when the fetch ends or
+    fails, its other characters included, as a text waits for its `fontSrc`. Drawing it first
+    would shape it twice and move it when the face lands. A text already drawn keeps what it
+    shows meanwhile. Where the host does not answer, the wait is about two minutes (30 s for the
+    headers, four attempts) and then the rectangles are drawn; a transfer that keeps making
+    progress is never cut off.
+  - *A full atlas drops glyphs.* A `TextShape` draws these glyphs from an atlas of their own
+    (`CJK_ATLAS`), so thousands of distinct ideographs fill that one and no family's. It is
+    shared by every scene and kept for the rest of the session: one scene can churn or drop
+    another scene's Chinese glyphs, and a glyph that does not fit draws nothing. Rastering at a
+    lower resolution to make room would change the spread the outline and shadow are measured
+    in.
+  - *Not covered.* Japanese beyond kana: the file is the Simplified Chinese one, so kanji take
+    those forms, and it lacks 378 of the 2,965 JIS level-1 kanji (労, 仏, 厳), the wave dash 〜
+    and the half-width katakana. Rare Chinese characters (1,042 of GB2312's 3,008 level-2 ones;
+    4 of its 3,755 level-1 ones). Hangul. Bold and italic: the face is the regular weight for
+    every style. A character `is_cjk` names that the file lacks waits for the fetch and then
+    draws the rectangle. A scene `Input`, a `Dropdown`, name tags and the engine's own UI do not
+    split these runs out or start the fetch; once another text has, glyph fallback reaches the
+    face for them.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.

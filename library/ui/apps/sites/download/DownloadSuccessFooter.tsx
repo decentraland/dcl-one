@@ -116,7 +116,7 @@ function Newsletter({ newsletter }: { newsletter: DownloadSuccessFooterProps['ne
       <p className={styles.newsletterTitle}>{newsletter.title}</p>
       <iframe
         className={styles.embed}
-        title="Newsletter subscription"
+        title={typeof newsletter.title === 'string' ? newsletter.title : 'Newsletter subscription'}
         src={newsletter.src}
         scrolling="no"
       />
