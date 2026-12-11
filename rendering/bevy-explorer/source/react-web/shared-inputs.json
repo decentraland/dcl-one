@@ -16537,7 +16537,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Showcase.tsx",
-      "sha256": "288db8ec98d21dbb3863740f736d31bb5c3b3d4f2c5eaf8fc462dd9021f36d11"
+      "sha256": "af6c38bd19fe680e09ff92f5c9e001d16b04cf14282ad1412aa73726b55e8d67"
     },
     {
       "path": "library/ui/apps/hud/design/ShowcaseIndex.ts",
@@ -16777,7 +16777,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/CommunityModal.tsx",
-      "sha256": "ba2107ff3a59dbe8077f0be4963226231cdeadfc4878e11facb75645baaef79b"
+      "sha256": "0b36658d04014ed9001bb766726d3b6b96df5d84ed7f978794637b807c6f0f5d"
     },
     {
       "path": "library/ui/apps/hud/features/communities/InviteToCommunity.tsx",
@@ -16797,7 +16797,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/communities/MemberMenu.tsx",
-      "sha256": "c4dc459260178ba903400eb450c147aa5b31c9dca15f9266c58691f0e346d01e"
+      "sha256": "f6ef0c5049f046579929546bd759c230baacabe219d4f0a2b032e8b96661505f"
     },
     {
       "path": "library/ui/apps/hud/features/communities/RequestRowActions.tsx",
@@ -17749,7 +17749,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "ffea5d94380e526d9c52554abe810b520eb2e3ad0662cded18bd05b454637147"
+      "sha256": "827563a8b4c9d6b2c2fe9ef71480414ace79475c5d35c1f8fa8f552b84337a47"
     },
     {
       "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
@@ -18357,11 +18357,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.clicks.test.tsx",
-      "sha256": "00db44b30580d3a2ff1cb345b6cd264f76ba6cbd4194e7b3b6fd2900ddd31d10"
+      "sha256": "e0feb5df61ad440e05180928fcdcbaa917156bb20138cc8fa1912f010dd74638"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.invites.test.tsx",
-      "sha256": "a4c604fa80f16ea3b71e66e0cb02a00062e6877a1d4f3a1cb45aec7d0f08a0d0"
+      "sha256": "0aeaa404f0511dd5706e40799ced0e70b437a66858afece36a4718d1df504ee2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.join.test.tsx",
@@ -18369,11 +18369,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.memberMenu.test.tsx",
-      "sha256": "ff2c5d223dc3874a673f5110197a3cff7f851d1bff954ff2874751798383cc61"
+      "sha256": "8abaafa3708d8ecc3c2a0abf6d89aa920351101399271d01ac24223fb76ad5dd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communities.test.tsx",
-      "sha256": "96009c5154e730564f2732c39675373c207ab3c1622e560e8f4fc351420c3382"
+      "sha256": "168d18b5bc174929854ed993b852bb8df2f251eb65513653f8e9398611efd010"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/communityChat.render.test.tsx",
@@ -21381,11 +21381,11 @@
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "389be06f9a6a9bd7229fb5a4fa7dc52db353c475b09f62c9f261f9af62aeb4e7"
+      "sha256": "d741b697dea18708bdf3300e720549c24da053000a7856ee943dda800162269e"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "e650da08addf626bf29449770b26f71d77aadd70f24ad5bf547f8dc9aeed9727"
+      "sha256": "b42b8c9edc47a171a05a27a406fdc3f98d1967fc8fc0c584388c777bedc88a2f"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
@@ -80845,6 +80845,21 @@
     {
       "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
       "to": "library/ui/components/Switch/Switch.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
+      "to": "library/ui/components/Tooltip/Tooltip.tsx",
       "kind": "test:runtime"
     },
     {

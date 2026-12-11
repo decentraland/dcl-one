@@ -404,6 +404,7 @@ export function CommunityModal({
   community,
   detail,
   members = null,
+  onLoadMembers,
   onLoadMoreMembers,
   error = null,
   failure = null,
@@ -443,6 +444,8 @@ export function CommunityModal({
   detail: CommunityDetailMessage | null
   /** The Members tab's members, read a page at a time; null until the first read starts. */
   members?: CommunityMembers | null
+  /** Read the members again, after a first page that could not be read. */
+  onLoadMembers?: () => void
   /** The end of the members read so far came into view. */
   onLoadMoreMembers?: () => void
   /** Why the community could not be read, said on the card. */
@@ -827,6 +830,8 @@ export function CommunityModal({
             <>
             {members == null || members.loading ? (
               <MemberSkeleton />
+            ) : members.failed === true ? (
+              <EmptyState variant="inline" tone="error" title={SECTION_LOAD_ERROR} actions={[{ label: 'RETRY', variant: 'outline', onClick: () => onLoadMembers?.() }]} />
             ) : members.members.length > 0 ? (
               <>
                 <div className={styles.memberGrid}>
@@ -1005,6 +1010,7 @@ function CommunityModalContainer({ communityId, onClose }: { communityId: string
       community={community}
       detail={detail}
       members={communities.members?.id === communityId ? communities.members : null}
+      onLoadMembers={() => communities.loadMembers(communityId)}
       onLoadMoreMembers={communities.loadMoreMembers}
       error={error}
       failure={failure}

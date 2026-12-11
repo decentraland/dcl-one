@@ -411,6 +411,8 @@ export interface CommunityMembers {
   loading: boolean
   /** A further page is being read. */
   loadingMore: boolean
+  /** The first page could not be read: there are no rows to show. */
+  failed?: boolean
 }
 
 /** One of the open card's Members tab sections: the pages read so far. */
@@ -2762,7 +2764,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
             const held = prev[msg.section]
             // a first page, or the list read again after a change, replaces it; a further page is
             // added, and one that failed leaves the rows as they are
-            if (msg.page === 1 || msg.whole === true || held == null) return { ...prev, [msg.section]: msg }
+            if (msg.page === 1 || msg.whole === true) return { ...prev, [msg.section]: msg }
+            // a page asked for before the list was read again would leave out the rows in between
+            if (held == null || held.failed === true || msg.page !== held.page + 1) return prev
             if (msg.failed === true) return { ...prev, [msg.section]: { ...held, loadingMore: false } }
             return { ...prev, [msg.section]: { ...msg, members: withMemberPage(held.members, msg.members) } }
           })
@@ -2770,9 +2774,12 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'communityMembers': {
           const current = communityMembersRef.current
           if (current == null || current.id !== msg.id) break
+          // a page asked for before the list was read again would leave out the rows in between
+          if (msg.whole !== true && msg.page !== 1 && msg.page !== communityMembersPage.current + 1) break
           // a read that failed leaves the list as it is
           if (msg.failed === true) {
-            updateCommunityMembers((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, loading: false, loadingMore: false }))
+            const none = communityMembersPage.current === 0
+            updateCommunityMembers((prev) => (prev == null || prev.id !== msg.id ? prev : { ...prev, loading: false, loadingMore: false, ...(none ? { failed: true } : {}) }))
             break
           }
           communityMembersPage.current = msg.page
@@ -2781,7 +2788,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           updateCommunityMembers((prev) => {
             if (prev == null || prev.id !== msg.id) return prev
             const members = msg.page === 1 || msg.whole === true ? msg.members : withMemberPage(prev.members, msg.members)
-            return { ...prev, members, total: msg.total, loading: false, loadingMore: false }
+            return { id: prev.id, members, total: msg.total, loading: false, loadingMore: false }
           })
           break
         }

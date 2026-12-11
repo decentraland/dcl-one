@@ -1313,6 +1313,19 @@ describe('community card members', () => {
     expect(screen.getByRole('button', { name: "View Plain's profile" })).toBeInTheDocument()
   })
 
+  it('says the members could not be read and reads them again on RETRY, and says an empty list is empty', async () => {
+    const onLoadMembers = vi.fn()
+    const s = renderCard('member', { members: listOf([], { failed: true }), onLoadMembers })
+    await openMembers()
+    expect(screen.getByText('There was an error loading this list. Please try again.')).toBeInTheDocument()
+    expect(screen.queryByText('No members to show.')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'RETRY' }))
+    expect(onLoadMembers).toHaveBeenCalledTimes(1)
+    s.rerender({ members: listOf([]), onLoadMembers })
+    expect(screen.getByText('No members to show.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'RETRY' })).toBeNull()
+  })
+
   it('reads the next page of members when the end of the list comes into view, and not once all are shown', async () => {
     const seen: Array<() => void> = []
     class Observer {

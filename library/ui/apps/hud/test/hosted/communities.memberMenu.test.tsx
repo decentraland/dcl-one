@@ -118,7 +118,7 @@ describe('community member menu', () => {
     expect(write).toHaveBeenLastCalledWith(MEMBER.address)
   })
 
-  it('shows an action that cannot run greyed out, and runs nothing', async () => {
+  it('shows an action that cannot run greyed out with its reason, and runs nothing', async () => {
     const transfer = vi.fn()
     open({
       communityActions: [
@@ -131,7 +131,9 @@ describe('community member menu', () => {
       ]
     })
     const row = screen.getByRole('menuitem', { name: 'Make Community Owner' })
-    expect(row).toBeDisabled()
+    expect(row).toHaveAttribute('aria-disabled', 'true')
+    expect(row).toHaveAccessibleDescription('Needs a NAME.')
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Needs a NAME.')
     await userEvent.click(row)
     expect(transfer).not.toHaveBeenCalled()
   })

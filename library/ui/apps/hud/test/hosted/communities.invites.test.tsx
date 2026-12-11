@@ -455,6 +455,29 @@ describe('the session’s invites and requests', () => {
     act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
     expect(h.driver.last('getCommunityMemberSection')).toEqual({ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 3 })
   })
+
+  it('drops a page asked for before the section was read again, so no rows in between are left out', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.loadDetail('c8'))
+    const people = (from: number, count: number): CommunityRequestMember[] => Array.from({ length: count }, (_, i) => person(from + i))
+    act(() => h.driver.emit({ ...section('banned', people(1, 20)), total: 100 }))
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    act(() => h.driver.emit({ ...section('banned', people(21, 20)), page: 2, total: 100 }))
+    // page 3 is on its way when the tab is opened again: its first page answers first
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    act(() => h.session().communities.loadMemberSection('c8', 'banned'))
+    act(() => h.driver.emit({ ...section('banned', people(1, 20)), total: 100 }))
+    act(() => h.driver.emit({ ...section('banned', people(41, 20)), page: 3, total: 100 }))
+    expect(h.session().communities.memberSections.banned?.members.map((m) => m.address)).toEqual(people(1, 20).map((m) => m.address))
+    act(() => h.session().communities.loadMoreMemberSection('c8', 'banned'))
+    expect(h.driver.last('getCommunityMemberSection')).toEqual({ kind: 'getCommunityMemberSection', id: 'c8', section: 'banned', page: 2 })
+    // a first page that fails while that page is on its way: the section stays failed
+    act(() => h.session().communities.loadMemberSection('c8', 'banned'))
+    act(() => h.driver.emit({ ...section('banned', []), total: 0, failed: true }))
+    act(() => h.driver.emit({ ...section('banned', people(21, 20)), page: 2, total: 100 }))
+    expect(h.session().communities.memberSections.banned).toMatchObject({ failed: true, members: [] })
+  })
 })
 
 describe('community notifications', () => {

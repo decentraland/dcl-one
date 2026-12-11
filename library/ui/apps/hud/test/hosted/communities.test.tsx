@@ -122,6 +122,47 @@ describe('communities domain', () => {
     expect(h.driver.last('getCommunityMembers')).toEqual({ kind: 'getCommunityMembers', id: 'c1', page: 2 })
   })
 
+  it('drops a page asked for before the members were read again, so no rows in between are left out', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.loadMembers('c1'))
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 1, members: rows(1, 20), total: 100 }))
+    act(() => h.session().communities.loadMoreMembers())
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 2, members: rows(21, 20), total: 100 }))
+    // page 3 is on its way when the first page is read again and answers first
+    act(() => h.session().communities.loadMoreMembers())
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 1, members: rows(1, 20), total: 100 }))
+    expect(h.session().communities.members).toMatchObject({ loadingMore: false })
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 3, members: rows(41, 20), total: 100 }))
+    expect(h.session().communities.members?.members.map((m) => m.name)).toEqual(rows(1, 20).map((m) => m.name))
+    act(() => h.session().communities.loadMoreMembers())
+    expect(h.driver.last('getCommunityMembers')).toEqual({ kind: 'getCommunityMembers', id: 'c1', page: 2 })
+    // a second first page replaces the first
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 1, members: rows(2, 20), total: 99 }))
+    expect(h.session().communities.members?.members.map((m) => m.name)).toEqual(rows(2, 20).map((m) => m.name))
+    expect(h.session().communities.members?.total).toBe(99)
+  })
+
+  it('says a first page of members could not be read, until they are read again', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    act(() => h.session().communities.loadMembers('c1'))
+    // a later page asked for before this read began
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 3, members: [], total: 0, failed: true }))
+    expect(h.session().communities.members).toMatchObject({ loading: true })
+    expect(h.session().communities.members?.failed).not.toBe(true)
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 1, members: [], total: 0, failed: true }))
+    expect(h.session().communities.members).toMatchObject({ loading: false, failed: true })
+    act(() => h.session().communities.loadMembers('c1'))
+    expect(h.session().communities.members).toMatchObject({ loading: true })
+    expect(h.session().communities.members?.failed).not.toBe(true)
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 1, members: rows(1, 20), total: 20 }))
+    // read again, a failure keeps the rows
+    act(() => h.driver.emit({ kind: 'communityMembers', id: 'c1', page: 1, members: [], total: 0, failed: true }))
+    expect(h.session().communities.members?.members).toHaveLength(20)
+    expect(h.session().communities.members?.failed).not.toBe(true)
+  })
+
   // A save's answer belongs to the form that asked: one that comes after the form closed is dropped.
   it('drops a save answer that arrives after the form closed', async () => {
     const h = renderSession()

@@ -105,7 +105,7 @@ function MemberMenu({ member, x, y, options, onClose }: { member: CommunityMembe
   if (options.communityActions.length > 0) {
     items.push({ kind: 'separator' })
     for (const a of options.communityActions) {
-      items.push(a.disabledReason != null ? { label: a.label, icon: a.icon, disabled: true } : { label: a.label, icon: a.icon, onClick: then(a.onClick) })
+      items.push(a.disabledReason != null ? { label: a.label, icon: a.icon, disabledReason: a.disabledReason } : { label: a.label, icon: a.icon, onClick: then(a.onClick) })
     }
   }
   items.push({ kind: 'separator' })
