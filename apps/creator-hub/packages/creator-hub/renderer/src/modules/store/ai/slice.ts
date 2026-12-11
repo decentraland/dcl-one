@@ -65,7 +65,7 @@ const initialState: AiState = {
 };
 
 // A session's title is its first user prompt (trimmed/clipped); empty until it has one, so
-// a brand-new session renders as "New chat". Exported for tests.
+// a brand-new session renders as "New Chat". Exported for tests.
 export function sessionTitle(messages: AiMessage[]): string {
   const firstUser = messages.find(m => m.role === 'user');
   const firstText = firstUser?.parts.find(p => p.kind === 'text');

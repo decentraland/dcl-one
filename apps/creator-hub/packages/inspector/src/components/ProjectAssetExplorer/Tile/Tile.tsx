@@ -3,12 +3,8 @@ import { AiOutlineSound as AudioIcon } from 'react-icons/ai';
 import { IoIosImage as ImageIcon } from 'react-icons/io';
 import { IoCubeOutline as ModelIcon, IoVideocamOutline as VideoIcon } from 'react-icons/io5';
 import { FaFile as OtherIcon } from 'react-icons/fa';
-import { MdContentCopy as CopyNameIcon, MdOutlineEmojiPeople as EmoteIcon } from 'react-icons/md';
+import { MdOutlineEmojiPeople as EmoteIcon } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
-import {
-  MdOutlineCloudOff as LeaveOutIcon,
-  MdOutlineCloudUpload as IncludeIcon,
-} from 'react-icons/md';
 import { SiTypescript as ScriptIcon } from 'react-icons/si';
 import { useDrag, useDrop } from 'react-dnd';
 import { cx } from '../../../lib/utils/cx';
@@ -23,7 +19,15 @@ import { getDataLayerInterface, selectDataLayerRemovingAsset } from '../../../re
 import { useAppSelector } from '../../../redux/hooks';
 import { ContextMenu as Menu } from '../../ContexMenu';
 import FolderIcon from '../../Icons/Folder';
-import { CopyPathIcon, DeleteIcon, DuplicateIcon, RenameIcon } from '../../Icons/ContextMenu';
+import {
+  CopyNameIcon,
+  CopyPathIcon,
+  DeleteIcon,
+  DuplicateIcon,
+  IncludeIcon,
+  LeaveOutIcon,
+  RenameIcon,
+} from '../../Icons/ContextMenu';
 import { Input } from '../../Input';
 import { withContextMenu } from '../../../hoc/withContextMenu';
 import { useContextMenu } from '../../../hooks/sdk/useContextMenu';
@@ -265,7 +269,7 @@ export const Tile = withContextMenu<Props>(
             id="copy-name"
             onClick={handleAction(() => copyBuiltInEmoteName(builtInEmote.name))}
           >
-            <CopyNameIcon size={16} />
+            <CopyNameIcon />
             Copy name
           </MenuItem>
         );
@@ -295,7 +299,7 @@ export const Tile = withContextMenu<Props>(
               id="publish-toggle"
               onClick={handleAction(() => void publishAction.run())}
             >
-              {publishAction.published ? <IncludeIcon size={16} /> : <LeaveOutIcon size={16} />}
+              {publishAction.published ? <IncludeIcon /> : <LeaveOutIcon />}
               {publishAction.label}
             </MenuItem>
           )}
@@ -310,7 +314,7 @@ export const Tile = withContextMenu<Props>(
             id="copy-file-name"
             onClick={handleAction(handleCopyName)}
           >
-            <CopyNameIcon size={16} />
+            <CopyNameIcon />
             {isMultiple ? 'Copy file names' : 'Copy file name'}
           </MenuItem>
           {!readOnly && (

@@ -209,7 +209,7 @@ describe('ChatView chat history menu', () => {
         ],
         onDeleteSession,
       });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
       const door = screen.getByRole('menuitem', { name: /Door/ });
       const window = screen.getByRole('menuitem', { name: /Window/ });
 
@@ -228,14 +228,14 @@ describe('ChatView chat history menu', () => {
 
     it('should say that deleting a chat keeps what was shared', () => {
       renderChat({ sessions, sharing: { status: 'on', conversationExcluded: false } });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
 
       expect(screen.getByText(note)).toBeTruthy();
     });
 
     it('should not mention sharing to a creator who does not share', () => {
       renderChat({ sessions, sharing: { status: 'hidden', conversationExcluded: false } });
-      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
 
       expect(screen.queryByText(note)).toBeNull();
     });

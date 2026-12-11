@@ -268,7 +268,8 @@ const FieldMode: React.FC<
         )}
         {!hasError && unpublished && (
           <Message
-            text="Left out of the published scene: players won't see this file"
+            className="UnpublishedWarning"
+            text="Left out of the published scene: players won't see this file."
             type={MessageType.WARNING}
           />
         )}

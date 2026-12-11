@@ -7,12 +7,9 @@ import { MdOutlineEmojiPeople as EmoteIcon } from 'react-icons/md';
 import { GiShirt as WearableIcon } from 'react-icons/gi';
 import { SiTypescript as ScriptIcon } from 'react-icons/si';
 import {
-  MdContentCopy as CopyNameIcon,
   MdChevronRight as ChevronIcon,
   MdUnfoldLess as CollapseAllIcon,
   MdUnfoldMore as ExpandAllIcon,
-  MdOutlineCloudOff as LeaveOutIcon,
-  MdOutlineCloudUpload as IncludeIcon,
 } from 'react-icons/md';
 import { Item as MenuItem } from 'react-contexify';
 import { cx } from '../../lib/utils/cx';
@@ -25,7 +22,13 @@ import { Modal } from '../Modal';
 import { Button } from '../Button';
 import FolderIcon from '../Icons/Folder';
 import { BookIcon, MegaphoneIcon, PanelToggleIcon } from '../Icons/AssetsPanel';
-import { CopyPathIcon, NewFolderIcon } from '../Icons/ContextMenu';
+import {
+  CopyNameIcon,
+  CopyPathIcon,
+  IncludeIcon,
+  LeaveOutIcon,
+  NewFolderIcon,
+} from '../Icons/ContextMenu';
 import { getStorage } from '../../lib/data-layer/client/storage';
 import { DIRECTORY } from '../../lib/data-layer/host/fs-utils';
 import { AssetSearchField } from '../AssetSearchField';
@@ -805,7 +808,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
             id="copy-name"
             onClick={handleAction(() => copyBuiltInEmoteName(emote.name))}
           >
-            <CopyNameIcon size={16} />
+            <CopyNameIcon />
             Copy name
           </MenuItem>
         );
@@ -819,7 +822,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
               id="publish-toggle"
               onClick={handleAction(() => void publishAction.run())}
             >
-              {publishAction.published ? <IncludeIcon size={16} /> : <LeaveOutIcon size={16} />}
+              {publishAction.published ? <IncludeIcon /> : <LeaveOutIcon />}
               {publishAction.label}
             </MenuItem>
           )}
@@ -834,7 +837,7 @@ function ProjectView({ nodes, thumbnails }: Props) {
             id="copy-file-name"
             onClick={handleAction(() => copyFileNames(val))}
           >
-            <CopyNameIcon size={16} />
+            <CopyNameIcon />
             {isMultiple ? 'Copy file names' : 'Copy file name'}
           </MenuItem>
         </>

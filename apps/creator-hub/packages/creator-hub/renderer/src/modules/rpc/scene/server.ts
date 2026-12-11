@@ -100,7 +100,7 @@ export type Result = {
   [Method.RECORD_EVENTS]: void;
 };
 
-// The AI assistant's quick actions (its "Plan your game" and "Social media posts" buttons).
+// The AI assistant's quick actions (its "Plan Game" and "Promote Game" buttons).
 type AiQuickAction = 'plan_game' | 'social_posts';
 const isAiQuickAction = (id: unknown): id is AiQuickAction =>
   id === 'plan_game' || id === 'social_posts';

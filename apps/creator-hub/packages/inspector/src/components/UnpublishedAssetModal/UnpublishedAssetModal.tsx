@@ -1,5 +1,4 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { IoClose } from 'react-icons/io5';
 
 import { DIRECTORY, getParentPath } from '../../lib/data-layer/host/fs-utils';
 import { getPublishRulesWith } from '../../lib/logic/project-files';
@@ -102,19 +101,10 @@ function UnpublishedAssetModal() {
       isOpen
       onRequestClose={busy ? undefined : close}
       className="UnpublishedAssetModal"
+      aria={{ labelledby: 'unpublished-asset-title', describedby: 'unpublished-asset-body' }}
     >
-      <header className="UnpublishedAssetModalHeader">
-        <h2>This asset won't be published</h2>
-        <button
-          className="CloseButton"
-          aria-label="Close"
-          onClick={close}
-          disabled={busy}
-        >
-          <IoClose size={24} />
-        </button>
-      </header>
-      <div className="UnpublishedAssetModalBody">
+      <h2 id="unpublished-asset-title">This asset won't be published</h2>
+      <div id="unpublished-asset-body">
         <p>
           <code>{path}</code> won't be part of your scene when you publish it. It shows here in the
           editor, but players won't see it.
@@ -133,10 +123,10 @@ function UnpublishedAssetModal() {
           )}
         </p>
       </div>
-      <div className="UnpublishedAssetModalFooter">
+      <div className="UnpublishedAssetModalButtons">
         <Button
           variant="secondary"
-          size="sm"
+          size="lg"
           onClick={close}
           disabled={busy}
         >
@@ -145,7 +135,7 @@ function UnpublishedAssetModal() {
         {canMove && (
           <Button
             variant="primary"
-            size="sm"
+            size="lg"
             onClick={handleMove}
             disabled={busy}
           >
@@ -155,7 +145,7 @@ function UnpublishedAssetModal() {
         {rulesToInclude !== null && (
           <Button
             variant="primary"
-            size="sm"
+            size="lg"
             onClick={handleInclude}
             disabled={busy}
           >

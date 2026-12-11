@@ -113,11 +113,6 @@
   text-overflow: ellipsis;
 }
 
-.Tree .contexify svg {
-  color: var(--contexify-item-color);
-  margin-right: 4px;
-}
-
 .Tree .contexify_item {
   width: 100%;
 }

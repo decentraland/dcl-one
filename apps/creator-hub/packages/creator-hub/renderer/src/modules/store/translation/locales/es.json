@@ -121,11 +121,11 @@
         "title": "Acciones rápidas",
         "turn_on": "Activa el asistente de IA en Configuración → IA para planificar tu juego o escribir publicaciones para redes sociales.",
         "plan_game": {
-          "label": "Planifica tu juego",
+          "label": "Planificar juego",
           "prompt": "Ayúdame a planificar mi juego y a escribir su documento de diseño (GDD). No construyas nada todavía. Pregúntame la información que falte, una pregunta a la vez.\n- La idea, con mis propias palabras:\n- Qué hace el jugador la mayor parte del tiempo:\n- Objetivo, y cómo se gana o se pierde:\n- En solitario o con otros:\n- La sensación que busco:\n- Para quién es:\n- Juegos parecidos:"
         },
         "social_posts": {
-          "label": "Publicaciones para redes",
+          "label": "Promocionar juego",
           "prompt": "Crea publicaciones para redes sociales sobre mi escena usando la skill promote-scene. Escribe primero las publicaciones y pregúntame antes de crear imágenes o video.\n- Para quién es, y dónde pasa el tiempo en internet:\n- Juegos o películas a los que se parece (indica si las publicaciones pueden nombrarlos):\n- ¿Ya publicada o próximamente? (fecha):\n- ¿Evento para promocionar? (día y hora, UTC):\n- Mantener en secreto (final, giro, solución):"
         }
       },

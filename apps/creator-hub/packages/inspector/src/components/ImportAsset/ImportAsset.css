@@ -121,3 +121,8 @@
 .ImportAssetField .ImportAssetFieldContainer.droppeable .Dropdown .DropdownContainer {
   border: 1px dashed var(--base-01);
 }
+
+/* The design draws 6px between the warning icon and its text. */
+.Message.UnpublishedWarning {
+  gap: 6px;
+}

@@ -5,7 +5,7 @@
   flex: 0 0 auto;
   height: 100%;
   border-left: 1px solid var(--fill-5);
-  background-color: #1d1c20;
+  background-color: var(--ai-panel-bg);
   overflow: hidden;
 }
 
@@ -17,12 +17,12 @@
 
 .panelHeader {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 8px 8px 16px;
-  border-bottom: 1px solid var(--fill-5);
-  min-height: 48px;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
   background-color: var(--bg);
 }
 
@@ -30,17 +30,40 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-weight: 700;
-  font-size: 0.875rem;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1.25;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-tone-secondary);
+  letter-spacing: 0.5px;
+  color: var(--palette-neutral-softWhite);
 }
 
 .headerActions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}
+
+/* The title bar's 18px round buttons: pop out (a bare grey icon) and close (a White 5 disc). */
+.headerButton.headerButton {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--dropdown);
+  font-size: 14px;
+}
+
+.headerButton.headerButton:hover:not(:disabled) {
+  background-color: var(--palette-whiteTransparent-subtle);
+}
+
+.closeButton.closeButton {
+  background-color: var(--palette-whiteTransparent-faint);
+  color: var(--palette-neutral-softWhite);
+  font-size: 13.5px;
 }
 
 /* min-height: 0 lets this flex child shrink below its content so it scrolls internally instead of
@@ -52,10 +75,29 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  padding: 16px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+/* The panel's scrollbars (the transcript and the composer): Figma's Scrollbar handle, 8px wide,
+   Black 40 with a 1px White 40 outline, on no track. */
+.transcript::-webkit-scrollbar,
+.composerField textarea::-webkit-scrollbar {
+  width: 8px;
+}
+
+.transcript::-webkit-scrollbar-track,
+.composerField textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.transcript::-webkit-scrollbar-thumb,
+.composerField textarea::-webkit-scrollbar-thumb {
+  border: 1px solid var(--palette-whiteTransparent-blurry);
+  border-radius: 9999px;
+  background-color: var(--palette-blackTransparent-blurry);
 }
 
 .emptyState {
@@ -72,9 +114,9 @@
 .introMessage {
   align-self: flex-start;
   max-width: 100%;
-  color: var(--text-tone-secondary);
-  font-size: 0.875rem;
-  line-height: 1.6;
+  color: var(--white);
+  font-size: 12px;
+  line-height: normal;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -83,13 +125,13 @@
    assistant's content and the red send button carry the accent. */
 .userBubble {
   align-self: flex-end;
-  max-width: 88%;
-  padding: 10px 14px;
-  border-radius: 16px;
-  background-color: var(--chip-fill);
-  color: var(--text-tone-primary);
-  font-size: 0.875rem;
-  line-height: 1.5;
+  max-width: calc(100% - 24px);
+  padding: 10px;
+  border-radius: 12px;
+  background-color: var(--palette-whiteTransparent-subtle);
+  color: var(--palette-neutral-softWhite);
+  font-size: 14px;
+  line-height: 20px;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -268,9 +310,13 @@
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.23);
 }
 
-.promptField textarea::placeholder,
-.composerField textarea::placeholder {
+.promptField textarea::placeholder {
   opacity: 0.42;
+}
+
+.composerField textarea::placeholder {
+  color: var(--dcl-silver);
+  opacity: 1;
 }
 
 .promptAnswer {
@@ -334,10 +380,26 @@
   word-break: break-word;
 }
 
+/* The bottom of the panel: the input (under its rule) and the quick actions, 8px apart. */
 .composer {
   position: relative;
-  padding: 12px;
-  border-top: 1px solid var(--fill-5);
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+}
+
+/* The selection rows, the attachments and the field, under one White 10 rule. */
+.chatInput {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--palette-whiteTransparent-subtle);
+}
+
+/* With no selection row above it, the field keeps the room the row would leave under the rule. */
+.chatInput > :first-child:not(.selectionBar) {
+  margin-top: 10px;
 }
 
 .composer[data-dragging] {
@@ -353,7 +415,6 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 8px;
 }
 
 .quickActionsTitle {
@@ -430,6 +491,10 @@
   margin-bottom: 8px;
 }
 
+.selectionBar + .attachmentBar {
+  margin-top: 2px;
+}
+
 .attachmentBar[data-bubble] {
   margin-bottom: 0;
 }
@@ -475,12 +540,16 @@
   color: var(--text-tone-primary);
 }
 
-/* The paperclip that opens the file picker, sitting inside the input at its left edge. */
+/* The paperclip that opens the file picker, at the input's bottom left: a bare 16px icon on the
+   22px line of the buttons. */
 .attachButton.attachButton {
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  color: var(--text-tone-secondary);
+  width: 16px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--dropdown);
+  font-size: 16px;
 }
 
 .attachButton.attachButton:hover {
@@ -497,6 +566,10 @@
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
+}
+
+.composerActions:empty {
+  display: none;
 }
 
 .setupBox {
@@ -564,10 +637,11 @@
    right. */
 .toolbar {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
-  border-bottom: 1px solid var(--fill-5);
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--palette-whiteTransparent-subtle);
 }
 
 /* A dark rounded pill used for the toolbar controls (New Chat menu and agent select), matching the
@@ -576,17 +650,17 @@
 .toolbarPill {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-  flex: 0 0 auto;
-  width: 160px;
-  height: 30px;
-  padding: 0 10px;
+  flex: 1 1 0;
+  height: 26px;
+  padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 6px;
   background-color: var(--ai-menu-bg);
-  color: var(--text-tone-primary);
-  font-size: 0.75rem;
+  color: var(--palette-neutral-softWhite);
+  font-size: 12px;
+  line-height: 1.5;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
@@ -602,15 +676,18 @@
   cursor: default;
 }
 
-/* The send and stop buttons are the same ruby circle, so the composer control keeps a constant
-   size and style whether idle or busy (#1618, #1620). */
+/* The send and stop buttons are the same 22px ruby circle, so the composer control keeps a
+   constant size and style whether idle or busy (#1618, #1620); with nothing to send it is the
+   same circle at 40%. */
 .sendButton.sendButton {
   flex-shrink: 0;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
   border-radius: 50%;
   background-color: var(--brand);
   color: var(--palette-neutral-softWhite);
+  font-size: 14px;
 }
 
 .sendButton.sendButton:hover:not(:disabled) {
@@ -618,8 +695,9 @@
 }
 
 .sendButton.sendButton:disabled {
-  background-color: rgba(255, 255, 255, 0.12);
-  color: var(--ctl-disabled-ink);
+  background-color: var(--brand);
+  color: var(--palette-neutral-softWhite);
+  opacity: 0.4;
 }
 
 .providerOption {
@@ -647,7 +725,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 16px;
-  margin: 0 12px 8px;
+  margin: 0 10px 8px;
   padding: 20px;
   border-radius: 12px;
   background-color: #35333b;
@@ -683,7 +761,7 @@
   display: flex;
   align-items: center;
   gap: 16px;
-  margin: 0 12px 8px;
+  margin: 0 10px 8px;
   padding: 12px 20px;
   border-radius: 12px;
   background-color: var(--ai-warning-bg);
@@ -703,14 +781,21 @@
   min-width: 0;
 }
 
+/* "Selection: …" and the mentioned assets above the field: 30px rows, 10px White 60 text. */
 .selectionBar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--fill-5);
-  color: var(--text-tone-secondary);
-  font-size: 0.75rem;
+  height: 30px;
+  color: var(--palette-whiteTransparent-backdrop);
+  font-size: 10px;
+  line-height: normal;
+}
+
+.selectionIcon.selectionIcon {
+  flex-shrink: 0;
+  color: var(--palette-whiteTransparent-blurry);
+  font-size: 14px;
 }
 
 .selectionNames {
@@ -723,13 +808,16 @@
 
 .clearMention.clearMention {
   flex-shrink: 0;
-  padding: 2px;
-  color: var(--text-tone-primary);
-  background-color: var(--fill-3);
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--palette-neutral-softWhite);
+  background-color: var(--palette-whiteTransparent-subtle);
 }
 
 .clearMention.clearMention:hover:not(:disabled) {
-  background-color: var(--chip-fill);
+  background-color: var(--palette-whiteTransparent-soft);
 }
 
 /* A text button of the small size: the label is as wide as its text with 5px at each side. */
@@ -755,46 +843,62 @@
   font-size: 18px;
 }
 
-/* The composer field: rounded, with the attach and send controls inside it and no gap between
-   them and the text. The outline is dark at rest, grey on hover and white while the text area
-   has the focus (#1576); a focused control inside the field does not light it. */
+/* The composer field: an Onix box with the attach, record and send controls inside it, 6px
+   apart. It has a 1px Snow outline only while the text area has the focus (Figma "Focused" and
+   "Typing"; "Not focused" and "Processing" have none), and a focused control inside it does not
+   light it. As the text grows the controls stay on the bottom line. */
 .composerField > div {
-  align-items: center;
-  gap: 0;
-  padding: 8.5px 6px 8.5px 14px;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 6px 8px 6px 10px;
   border-radius: 10px;
   background-color: var(--ai-input-bg);
 }
 
+/* 12px text on 18px lines, padded to the 22px of the buttons, up to six lines. */
 .composerField.composerField.composerField textarea {
-  padding: 0;
+  min-height: 18px;
+  max-height: calc(6 * 18px);
+  padding: 2px 0;
+  font-size: 12px;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: var(--palette-neutral-softWhite);
 }
 
 .composerField.composerField.composerField > div,
+.composerField.composerField.composerField > div:hover,
 .composerField.composerField.composerField > div:focus-within {
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.23);
+  box-shadow: none;
 }
 
 .composerField.composerField.composerField[data-disabled] > div {
-  box-shadow: inset 0 0 0 1px var(--ctl-disabled-ink);
-}
-
-.composerField.composerField.composerField:not([data-disabled]) > div:hover {
-  box-shadow: inset 0 0 0 1px var(--text-tone-secondary);
+  opacity: 0.6;
 }
 
 .composerField.composerField.composerField.composerField > div:has(textarea:focus) {
-  box-shadow: inset 0 0 0 2px var(--white);
+  box-shadow: inset 0 0 0 1px var(--palette-neutral-softWhite);
 }
 
 /* Both toolbar dropdowns (the chat menu and the agent select) open 10px below their trigger and
    share the same dark rounded surface and 12px labels (#1619). */
 .menu {
-  /* The 12% white layer is the lift that a raised dark surface had on the menu colour. */
-  --overlay-surface:
-    linear-gradient(rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.12)), var(--ai-menu-bg);
+  /* The DCL-ONE Design System "regular/menu": Onix Dark 1, a 1px White 5 outline, 12px corners,
+     8px of padding and 26px sm rows (the session rows keep two lines). */
+  --overlay-surface: var(--ai-menu-surface);
   --overlay-radius: 12px;
-  --overlay-line: var(--fill-5);
+  --overlay-line: var(--palette-whiteTransparent-subtle);
+  --overlay-shadow: 0 4px 8px rgba(0, 0, 0, 0.4);
+  border: 1px solid var(--palette-whiteTransparent-faint);
+}
+
+.menu [role="menu"],
+.menu [role="listbox"] {
+  padding: 8px 0;
+}
+
+.menu [role="separator"] {
+  margin: 4px 8px;
 }
 
 .chatMenu {
@@ -804,22 +908,28 @@
 .menu .menuItem,
 .menu .sessionItem {
   gap: 8px;
-  min-height: 0;
+  min-height: 26px;
   border-radius: 6px;
-  font-size: 0.75rem;
-  letter-spacing: 0.00938em;
+  font-size: 12px;
+  letter-spacing: 0;
 }
 
 .menu .menuItem {
   width: auto;
-  margin: 4px 8px;
+  margin: 0 8px;
+  padding: 0 8px;
+}
+
+.menu .menuItem:hover:not(:disabled),
+.sessionRow:hover {
+  background-color: var(--palette-whiteTransparent-subtle);
 }
 
 .sessionRow {
   display: flex;
   align-items: center;
-  margin: 4px 8px;
-  padding-right: 16px;
+  margin: 0 8px;
+  padding-right: 8px;
   border-radius: 6px;
 }
 
@@ -832,10 +942,6 @@
   margin-top: 4px;
 }
 
-.sessionRow:hover {
-  background-color: var(--fill-3);
-}
-
 .sessionRow[data-current],
 .sessionRow[data-current]:hover {
   background-color: var(--ai-session-selected);
@@ -845,7 +951,7 @@
   flex: 1 1 auto;
   width: auto;
   min-width: 0;
-  padding: 6px 8px 6px 16px;
+  padding: 4px 8px;
   background: none;
 }
 
@@ -865,10 +971,10 @@
   font-size: 0.75rem;
 }
 
-/* The left inset is where the content of a menu item starts (8px margin and 16px padding), so
+/* The left inset is where the content of a menu item starts (8px margin and 8px padding), so
    the label is in line with the row icons above and below it (#1619). */
 .menuSectionLabel {
-  padding: 6px 16px 2px 24px;
+  padding: 6px 16px 2px;
   color: var(--text-tone-secondary);
   font-size: 0.6875rem;
   text-transform: uppercase;
@@ -877,23 +983,24 @@
 
 /* Deleting a chat is local only: a creator who shares is told where shared turns are erased. */
 .menuNote {
-  padding: 2px 16px 6px 24px;
+  padding: 2px 16px 6px;
   color: var(--text-tone-secondary);
   font-size: 0.6875rem;
   line-height: 1.4;
 }
 
-/* The agent select: the same pill as the chat picker. */
+/* The agent select: the same pill as the chat picker, its value in Gray. */
 .providerSelect.providerSelect {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
-  height: 30px;
+  height: 26px;
   border-color: transparent;
-  border-radius: 8px;
+  border-radius: 6px;
   background-color: var(--ai-menu-bg);
   box-shadow: none;
-  font-size: 0.75rem;
-  letter-spacing: 0.00938em;
+  color: var(--gray);
+  font-size: 12px;
+  letter-spacing: 0;
 }
 
 .providerSelect.providerSelect:hover {
@@ -913,7 +1020,7 @@
   position: absolute;
   inset: -1.5px -1px -1px;
   border: 2px solid var(--text-tone-secondary);
-  border-radius: 8px;
+  border-radius: 6px;
   pointer-events: none;
 }
 
@@ -926,7 +1033,7 @@
 
 .providerSelect [role="combobox"] {
   height: 100%;
-  padding: 0 31px 0 13px;
+  padding: 0 26px 0 8px;
   letter-spacing: inherit;
 }
 
@@ -935,8 +1042,9 @@
 }
 
 .providerSelect > span[aria-hidden="true"] {
-  right: 6px;
-  color: var(--icon-btn-ink);
+  right: 8px;
+  color: var(--dcl-silver);
+  font-size: 10px;
 }
 
 .providerSelect[data-disabled] > span[aria-hidden="true"] {
@@ -949,11 +1057,12 @@
 
 .providerMenu .providerRow {
   gap: 8px;
-  min-height: 0;
-  margin: 4px 8px;
+  min-height: 26px;
+  margin: 0 8px;
+  padding: 0 8px;
   border-radius: 6px;
-  font-size: 0.75rem;
-  letter-spacing: 0.00938em;
+  font-size: 12px;
+  letter-spacing: 0;
 }
 
 .providerMenu .providerRow[aria-selected="true"] {
@@ -970,15 +1079,25 @@
 
 /* Icon sizes and places. Two classes outweigh the size rule of the icon. */
 .clearMentionIcon.clearMentionIcon {
-  font-size: 13px;
+  font-size: 6.25px;
 }
 
 .menuIcon.menuIcon {
+  flex-shrink: 0;
+  color: var(--dcl-silver);
   font-size: 16px;
 }
 
+.pillIcon.pillIcon {
+  flex-shrink: 0;
+  font-size: 14px;
+}
+
 .pillChevron.pillChevron {
+  flex-shrink: 0;
   margin-left: auto;
+  color: var(--dcl-silver);
+  font-size: 10px;
 }
 
 /* The mark keeps its place in the row while the row is not the current one. */

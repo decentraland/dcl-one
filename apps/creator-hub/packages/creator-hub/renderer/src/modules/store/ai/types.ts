@@ -41,7 +41,7 @@ export interface AiMessage {
 }
 
 // One saved conversation for a scene, shown in the history picker. `title` is the first
-// user prompt (empty for a brand-new, not-yet-used session — rendered as "New chat").
+// user prompt (empty for a brand-new, not-yet-used session — rendered as "New Chat").
 export interface AiSessionMeta {
   id: string;
   title: string;
