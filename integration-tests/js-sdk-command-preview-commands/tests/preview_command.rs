@@ -308,6 +308,111 @@ async fn removing_glb_file() {
     };
 }
 
+/// Removing multiple txt files should return a single UpdateScene
+#[tokio::test]
+async fn removing_multiple_txt() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt", "assets/b.txt", "assets/c.txt"],
+            &[
+                FileModifications::Remove("assets/a.txt"),
+                FileModifications::Remove("assets/b.txt"),
+                FileModifications::Remove("assets/c.txt")
+            ],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Removing multiple files of varied extensions (glb not included)
+/// should return a single UpdateScene
+#[tokio::test]
+async fn removing_multiple_files_no_glb() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt", "assets/b.png", "assets/c.wav"],
+            &[
+                FileModifications::Remove("assets/a.txt"),
+                FileModifications::Remove("assets/b.png"),
+                FileModifications::Remove("assets/c.wav")
+            ],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
+/// Removing multiple files of varied extensions (glb included)
+/// should return a single UpdateScene
+#[tokio::test]
+async fn removing_multiple_files_with_glb() {
+    async fn matcher(test_websocket: &mut TestWebsocket) -> bool {
+        let Some(first_message) = test_websocket.next_message().await else {
+            log::error!("No websocket messages.");
+            return false;
+        };
+        let Ok(first_message) = first_message.inspect_err(|err| log::error!("{err}")) else {
+            return false;
+        };
+
+        let first_message_res = matches!(first_message, PreviewMessage::UpdateScene(_));
+        let empty = websocket_is_empty(test_websocket).await;
+
+        first_message_res && empty
+    }
+
+    tokio::select! {
+        _ = runner(
+            &["assets/a.txt", "assets/b.png", "assets/c.wav", "assets/d.glb"],
+            &[
+                FileModifications::Remove("assets/a.txt"),
+                FileModifications::Remove("assets/b.png"),
+                FileModifications::Remove("assets/c.wav"),
+                FileModifications::Remove("assets/d.glb")
+            ],
+            matcher
+        ) => {},
+        _ = tokio::time::sleep(Duration::from_secs(30)) => {
+            panic!("Test timeout")
+        }
+    };
+}
+
 async fn runner<F>(
     initial_files: &[&'static str],
     file_modifications: &[FileModifications],
