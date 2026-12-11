@@ -1,0 +1,44 @@
+{
+  "name": "@dcl/tiny-sdk7",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A proof of concept: SDK7 scenes that send the same CRDT messages as @dcl/sdk, with only the components they use in the bundle",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/decentraland/dcl-one.git",
+    "directory": "library/tiny-sdk7"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "tiny-sdk7": "bin/tiny-sdk7.mjs"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "codegen": "node codegen/generate.mjs",
+    "typecheck": "tsc -p tsconfig.json && tsc -p test && tsc -p scenes/simple/tiny && tsc -p scenes/road/tiny && tsc -p test/fixtures/every-component/tiny && tsc -p test/fixtures/updates/tiny",
+    "build:scenes": "node bin/tiny-sdk7.mjs build --dir scenes/simple/tiny && node bin/tiny-sdk7.mjs build --dir scenes/road/tiny",
+    "build:sdk-scenes": "sdk-commands build --dir scenes/simple/sdk --production --skip-install && sdk-commands build --dir scenes/road/sdk --production --skip-install",
+    "compare": "node tools/compare.mjs",
+    "test": "node --test test/*.test.ts"
+  },
+  "engines": {
+    "node": ">=24.16"
+  },
+  "packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0",
+  "dependencies": {
+    "esbuild": "0.28.2"
+  },
+  "devDependencies": {
+    "@dcl/ecs": "link:../js-sdk-toolchain/packages/@dcl/ecs",
+    "@dcl/js-runtime": "link:../js-sdk-toolchain/packages/@dcl/js-runtime",
+    "@dcl/protocol": "link:../protocol",
+    "@dcl/sdk": "link:../js-sdk-toolchain/packages/@dcl/sdk",
+    "@dcl/sdk-commands": "link:../js-sdk-toolchain/packages/@dcl/sdk-commands",
+    "@types/node": "24.10.1",
+    "protobufjs": "7.6.6",
+    "typescript": "5.9.3"
+  }
+}
