@@ -14,6 +14,11 @@ use dcl_types::SceneId;
 use prost::Message;
 use scene_material::{SceneBounds, SceneMaterial};
 
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
 use super::*;
 use crate::{renderer_context::RendererSceneContext, update_world::ComponentTracker, SceneEntity};
 
@@ -436,26 +441,65 @@ fn large_mesh() -> Mesh {
         .with_inserted_indices(bevy::render::mesh::Indices::U32(indices))
 }
 
-/// A model whose every node is processed and whose collider waits for a shape that only
-/// `finish_shapes` builds.
-fn model_awaiting_its_shape(app: &mut App) -> (Entity, Entity) {
-    app.world_mut().resource_mut::<ColliderShapes>().held = Some(Vec::new());
+/// A container in `root` whose model is one node with `mesh`, made a collider by its name.
+fn spawn_collider_model(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Entity {
+    let (container, _) = spawn_container(app, root, &["floor_collider", PRIMITIVE]);
+    app.update();
+    let primitive = child_named(app, container, PRIMITIVE);
+    app.world_mut()
+        .entity_mut(primitive)
+        .insert(Mesh3d(mesh.clone()));
+    container
+}
+
+/// The node named `name` of the model in `container`.
+fn child_named(app: &mut App, container: Entity, name: &str) -> Entity {
+    let mut nodes = app.world_mut().query::<(Entity, &Name, &ChildOf)>();
+    let world = app.world();
+    let below = |entity: Entity| {
+        std::iter::successors(Some(entity), |e| {
+            world.get::<ChildOf>(*e).map(ChildOf::parent)
+        })
+        .any(|ancestor| ancestor == container)
+    };
+    nodes
+        .iter(world)
+        .find(|(entity, node_name, _)| node_name.as_str() == name && below(*entity))
+        .map(|(entity, ..)| entity)
+        .expect("the node")
+}
+
+/// A model whose every node is processed on this frame and whose collider waits for a large
+/// shape, with the build its node holds. The pending collider shows next frame at the earliest,
+/// so the model cannot be done yet however fast the build is.
+fn model_awaiting_its_shape(app: &mut App) -> (Entity, Weak<ShapeBuild>) {
     let root = scene_root(app);
-    let container = spawn_mesh_node(app, root, "floor_collider", large_mesh());
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(large_mesh());
+    let container = spawn_collider_model(app, root, &mesh);
     give_context(app, root);
     app.update();
-    app.update();
-    (root, container)
+    let primitive = node(app, PRIMITIVE);
+    let build = app
+        .world()
+        .get::<PendingCollider>(primitive)
+        .map(|pending| Arc::downgrade(&pending.build))
+        .expect("a pending collider");
+    (container, build)
 }
 
-fn finish_shapes(app: &mut App) {
-    app.world_mut()
-        .resource_mut::<ColliderShapes>()
-        .finish_held();
-}
-
-fn shapes_building(app: &App) -> usize {
-    app.world().resource::<ColliderShapes>().builds_in_flight()
+/// Runs frames until the model is processed, giving the compute pool time between them.
+fn update_until_processed(app: &mut App, container: Entity) {
+    for _ in 0..2000 {
+        app.update();
+        if is_processed(app, container) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the model was never processed");
 }
 
 fn has_collider(app: &mut App, name: &str) -> bool {
@@ -463,54 +507,63 @@ fn has_collider(app: &mut App, name: &str) -> bool {
     app.world().get::<MeshCollider<CtCollider>>(node).is_some()
 }
 
+fn collider_shape_of(app: &App, node: Entity) -> SharedShape {
+    match app
+        .world()
+        .get::<MeshCollider<CtCollider>>(node)
+        .map(|collider| &collider.shape)
+    {
+        Some(MeshColliderShape::Shape(MeshShape::Strong(shape), _)) => shape.clone(),
+        other => panic!("the node's collider is {other:?}"),
+    }
+}
+
 #[test]
-fn a_model_stays_hidden_while_a_collision_shape_is_built() {
+fn a_model_stays_hidden_while_its_collision_shape_is_built() {
     let mut app = app();
 
-    let (_, container) = model_awaiting_its_shape(&mut app);
+    let (container, build) = model_awaiting_its_shape(&mut app);
 
     assert!(!is_processed(&app, container));
     assert_eq!(node_visibility(&app, container), Some(Visibility::Hidden));
     assert!(!has_collider(&mut app, PRIMITIVE));
-    assert_eq!(shapes_building(&app), 1);
+    assert!(build.upgrade().is_some());
 }
 
 #[test]
 fn a_model_is_revealed_with_its_collider_once_the_shape_is_built() {
     let mut app = app();
-    let (_, container) = model_awaiting_its_shape(&mut app);
+    let (container, _) = model_awaiting_its_shape(&mut app);
 
-    finish_shapes(&mut app);
-    app.update();
+    update_until_processed(&mut app, container);
 
-    assert!(is_processed(&app, container));
     assert_ne!(node_visibility(&app, container), Some(Visibility::Hidden));
     assert!(has_collider(&mut app, PRIMITIVE));
     let primitive = node(&mut app, PRIMITIVE);
     assert!(app.world().get::<PendingCollider>(primitive).is_none());
 }
 
-// however long the build took: nothing times it
 #[test]
-fn a_shape_built_long_after_it_was_asked_for_still_reveals_the_model() {
+fn a_model_waiting_for_a_shape_is_never_shown_without_its_collider() {
     let mut app = app();
-    let (_, container) = model_awaiting_its_shape(&mut app);
-    for _ in 0..50 {
+    let (container, _) = model_awaiting_its_shape(&mut app);
+
+    for _ in 0..2000 {
         app.update();
+        let shown = node_visibility(&app, container) != Some(Visibility::Hidden);
+        assert!(!shown || has_collider(&mut app, PRIMITIVE));
+        if is_processed(&app, container) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!is_processed(&app, container));
-
-    finish_shapes(&mut app);
-    app.update();
-
-    assert!(is_processed(&app, container));
-    assert!(has_collider(&mut app, PRIMITIVE));
+    panic!("the model was never processed");
 }
 
 #[test]
 fn removing_the_container_drops_the_build_its_model_waited_for() {
     let mut app = app();
-    let (_, container) = model_awaiting_its_shape(&mut app);
+    let (container, build) = model_awaiting_its_shape(&mut app);
 
     app.world_mut()
         .entity_mut(container)
@@ -518,26 +571,27 @@ fn removing_the_container_drops_the_build_its_model_waited_for() {
     app.update();
 
     assert!(!has_node(&mut app, PRIMITIVE));
-    assert_eq!(shapes_building(&app), 0);
+    assert!(build.upgrade().is_none());
 }
 
 #[test]
 fn a_despawned_node_does_not_keep_its_model_waiting() {
     let mut app = app();
-    let (_, container) = model_awaiting_its_shape(&mut app);
+    let (container, build) = model_awaiting_its_shape(&mut app);
 
     let primitive = node(&mut app, PRIMITIVE);
     app.world_mut().entity_mut(primitive).despawn();
     app.update();
 
     assert!(is_processed(&app, container));
-    assert_eq!(shapes_building(&app), 0);
+    assert!(build.upgrade().is_none());
 }
 
+// a rescale cannot wait: the model gets whichever shape is made first
 #[test]
-fn a_collider_that_cannot_wait_gets_the_shape_and_the_model_shares_it() {
+fn a_collider_that_cannot_wait_and_the_waiting_model_share_one_shape() {
     let mut app = app();
-    let (_, container) = model_awaiting_its_shape(&mut app);
+    let (container, _) = model_awaiting_its_shape(&mut app);
     let primitive = node(&mut app, PRIMITIVE);
     let mesh = app
         .world()
@@ -547,27 +601,40 @@ fn a_collider_that_cannot_wait_gets_the_shape_and_the_model_shares_it() {
         .mesh
         .id();
 
-    // as a rescale does
     let inline = app
         .world_mut()
         .resource_scope(|world, mut shapes: Mut<ColliderShapes>| {
             shapes.unscaled_shape(mesh, world.resource::<Assets<Mesh>>())
         })
         .expect("a shape");
-    finish_shapes(&mut app);
+    update_until_processed(&mut app, container);
+
+    assert!(Arc::ptr_eq(
+        &collider_shape_of(&app, primitive).0,
+        &inline.0
+    ));
+}
+
+#[test]
+fn removing_one_of_two_models_waiting_for_a_shape_leaves_the_other_its_collider() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(large_mesh());
+    let removed = spawn_collider_model(&mut app, root, &mesh);
+    let kept = spawn_collider_model(&mut app, root, &mesh);
+    give_context(&mut app, root);
     app.update();
 
-    assert!(is_processed(&app, container));
-    match app
-        .world()
-        .get::<MeshCollider<CtCollider>>(primitive)
-        .map(|collider| &collider.shape)
-    {
-        Some(MeshColliderShape::Shape(MeshShape::Strong(shape), _)) => {
-            assert!(std::sync::Arc::ptr_eq(&shape.0, &inline.0))
-        }
-        other => panic!("the node's collider is {other:?}"),
-    }
+    app.world_mut()
+        .entity_mut(removed)
+        .remove::<GltfDefinition>();
+    update_until_processed(&mut app, kept);
+
+    let primitive = child_named(&mut app, kept, PRIMITIVE);
+    assert!(collider_shape_of(&app, primitive).as_trimesh().is_some());
 }
 
 /// What an animated model leaves on its container.

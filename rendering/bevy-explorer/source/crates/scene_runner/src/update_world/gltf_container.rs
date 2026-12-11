@@ -328,14 +328,14 @@ pub(crate) struct GltfProcessing {
     collider_counter: HashMap<Option<String>, u32>,
     has_animations: bool,
     named_nodes: HashMap<String, Entity>,
-    /// A node of this model got a [`PendingCollider`]. Those are inserted through commands, so
-    /// a query cannot tell on the frame the last node is processed.
-    awaits_shapes: bool,
+    /// The nodes given a [`PendingCollider`] that still wait for their shape.
+    waiting_nodes: Vec<Entity>,
 }
 
 /// A processed node's colliders, waiting for their shape to be built. Its model is not done,
 /// and stays hidden, while a node has one.
 #[derive(Component)]
+#[component(storage = "SparseSet")]
 pub(crate) struct PendingCollider {
     build: Arc<ShapeBuild>,
     colliders: NodeColliders,
@@ -1607,7 +1607,7 @@ impl NodeProcessing<'_, '_> {
                             colliders.insert(commands, spawned_ent, shape)
                         }
                         ShapeRequest::Building(build) => {
-                            progress.awaits_shapes = true;
+                            progress.waiting_nodes.push(spawned_ent);
                             commands
                                 .entity(spawned_ent)
                                 .try_insert(PendingCollider { build, colliders });
@@ -1697,12 +1697,11 @@ pub(crate) fn update_ready_gltfs(
                     .try_remove::<(GltfReady, GltfProcessing)>();
                 continue;
             };
-            // every node is processed: asking for the shapes takes no time to speak of
+            // every node is processed: only the shapes are left
             let shapes_only = processing.next == usize::MAX;
             // a model in progress was ready when its processing started
-            if !shapes_only
-                && (!has_time(processed_any)
-                    || !in_progress && !scene_spawner.instance_is_really_ready(instance))
+            if !has_time(processed_any)
+                || !in_progress && !scene_spawner.instance_is_really_ready(instance)
             {
                 continue;
             }
@@ -1786,19 +1785,20 @@ pub(crate) fn update_ready_gltfs(
                 // out of time: the rest waits for the next frame
                 continue;
             }
-            if processing.awaits_shapes {
+            if !processing.waiting_nodes.is_empty() {
                 if !shapes_only {
-                    // the pending colliders show from the next frame
+                    // the pending colliders are inserted through commands: they show next frame
                     processing.next = usize::MAX;
                     continue;
                 }
-                let mut building = false;
-                for node in scene_spawner.iter_instance_entities(instance) {
-                    building |= !node_processing.finish_collider(&mut commands, node);
-                }
-                if building {
+                processing
+                    .waiting_nodes
+                    .retain(|node| !node_processing.finish_collider(&mut commands, *node));
+                if !processing.waiting_nodes.is_empty() {
                     continue;
                 }
+                // finishing the model takes the frame's time like a node does
+                processed_any = true;
             }
 
             commands

@@ -236,7 +236,8 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
     (`ProcessingDeadline`) at its end; none behind the loading backdrop or on headless;
   - bevy's `scene_spawner_system` writes scene instances up to its deadline;
   - `update_ready_gltfs` processes complete glTF instances a node at a time until its deadline,
-    instances already in progress first, and reveals each when its last node is done;
+    instances already in progress first, and reveals each when its last node is done and the
+    collision shapes built for it on the compute pool have arrived;
   - `spawn_timing`'s `start_spawner` before the spawner, `finish_spawner` between the spawner and
     processing, and `finish_processing` after processing: they measure both into diagnostics.
     The avatar crate measures `process_avatar`, which runs in `Update`, into a third, from
