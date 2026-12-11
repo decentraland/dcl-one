@@ -190,6 +190,7 @@ impl DecentralandAppConfig {
         if arguments.launch.preview
             && ipfs::world_access::admission_world(&map_realm_name(realm)).is_some()
         {
+            warn!("preview is off for hosted Worlds because they require an admission check");
             arguments.launch.preview = false;
         }
 

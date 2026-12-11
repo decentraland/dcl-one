@@ -657,6 +657,7 @@ export const cardEntries: GalleryEntry[] = [
         render: () => (
           <div className={layout.cards}>
             <PlaceCard loading loadingLabel="Loading place" />
+            <PlaceCard loading="with-actions" loadingLabel="Loading place with actions" />
             <PlaceCard title="Details only" href="#place" image={covers.plaza} coords="10,10" />
             <PlaceCard title="No cover" coords="1,1" />
           </div>

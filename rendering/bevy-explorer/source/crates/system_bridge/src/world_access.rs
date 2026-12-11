@@ -67,22 +67,13 @@ pub fn handle_world_access(
     mut events: EventReader<SystemApi>,
     mut refused: EventReader<WorldEntryRefused>,
     hold: Option<Res<WorldHold>>,
-    clock: Option<Res<Time<Real>>>,
+    clock: Res<Time<Real>>,
 ) {
     let prompts = &mut *prompts;
-    let now = clock.map_or(Duration::ZERO, |time| time.elapsed());
+    let now = clock.elapsed();
     // entered somewhere: nothing is left to refuse, nor to replay to a HUD subscribing now
     if hold.is_none() {
         prompts.denied = None;
-    }
-    if prompts
-        .waiting_for_hud_until
-        .is_some_and(|deadline| now >= deadline)
-    {
-        prompts.waiting_for_hud_until = None;
-        if let Some(prompt) = prompts.pending.take() {
-            let _ = prompt.answer.send(None);
-        }
     }
     for ev in events.read() {
         match ev {
@@ -134,6 +125,16 @@ pub fn handle_world_access(
         prompts.waiting_for_hud_until = None;
         for stream in &prompts.streams {
             let _ = stream.send(WorldAccessEvent::Cancelled);
+        }
+    }
+
+    if prompts
+        .waiting_for_hud_until
+        .is_some_and(|deadline| now >= deadline)
+    {
+        prompts.waiting_for_hud_until = None;
+        if let Some(prompt) = prompts.pending.take() {
+            let _ = prompt.answer.send(None);
         }
     }
 
@@ -252,6 +253,10 @@ mod tests {
         let mut link = ask(true);
         app.update();
         assert!(link.try_recv().is_err(), "a link's prompt waits");
+        // A subscription already queued for the deadline update belongs to the waiting prompt.
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_secs(30));
         let (stream, mut received) = RpcStreamSender::channel();
         app.world_mut()
             .send_event(SystemApi::GetWorldAccessStream(stream));
@@ -408,6 +413,7 @@ mod tests {
         let mut app = App::new();
         app.add_event::<WorldEntryRefused>()
             .add_event::<SystemApi>()
+            .init_resource::<Time<Real>>()
             .add_systems(Update, handle_world_access);
         install_prompter(&mut app);
         app
