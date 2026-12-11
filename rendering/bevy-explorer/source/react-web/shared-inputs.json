@@ -17972,11 +17972,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.module.css",
-      "sha256": "9eeaac721aedab4c45923890f9d0f64941c192dedf8293e984228239bcd1cb71"
+      "sha256": "6cff3ea0e9d247f50b69f506a93025681cdff3bfbd640ecca0e844e08239e318"
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "81e817156faad1265cc61a9119020ae9e28216db2134bb89e0b189bafb57f4cf"
+      "sha256": "8dd02a4f0180b25c6f7a6936cbb8ac55284e8f38c45be5666e2a17a9a847b831"
     },
     {
       "path": "library/ui/apps/hud/features/settings/allowedLaunchValues.ts",
@@ -21732,7 +21732,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "69a8650b38beb2c8dff23c5480ad1201d9e2aad34a51b92101d8c609c046b6c1"
+      "sha256": "bbb6ff6a37eeef39ce1f509b1a0a446e16a641e563121c4cb37f1ce39efa5465"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
@@ -22052,7 +22052,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "52eda8bc5ca5530d7eebaeb58a3323a4375703dfb61e78270cc0e0dbbb58eef6"
+      "sha256": "8a383689be904547e83cff08a74908d7f2b7c1363afbd75bfa17f73b1bd8818d"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -22408,7 +22408,7 @@
     },
     {
       "path": "library/ui/foundations/icon-additions.tsx",
-      "sha256": "0e2639fb377229f6fb1cf799689595d5870c7c7c6a29679bd0a8c01a8b38b9a0"
+      "sha256": "97de865e4ec3c5a30323a1bcac53f3daeffbddf45e76f5e6c3d3e68fc42d5e88"
     },
     {
       "path": "library/ui/foundations/icons/backpack.tsx",
@@ -22476,7 +22476,7 @@
     },
     {
       "path": "library/ui/foundations/index.ts",
-      "sha256": "53f5e37b83cba97c0ac80576ba2dd48a8b644537c25ac153775aa8d3ce94e221"
+      "sha256": "8bce94d8c7aa8c924b77a68738ce3e1aa81b47ba3f50cd22181fd98b8e079bb5"
     },
     {
       "path": "library/ui/foundations/layout/layout.css",
