@@ -277,7 +277,6 @@ describe('community modal clicks', () => {
     id: 'c1',
     places: [],
     events: [],
-    photos: [],
     ...over
   })
 
@@ -471,7 +470,6 @@ describe('community card places', () => {
     id: 'c1',
     places,
     events: [],
-    photos: []
   })
   function renderCard(role: string, places: CommunityDetailMessage['places']) {
     const spies = { onJoin: vi.fn(), onRequestToJoin: vi.fn(), onCancelRequest: vi.fn(), onLeave: vi.fn(), onOpenChat: vi.fn(), onClose: vi.fn(), onEdit: vi.fn(), onRemovePlace: vi.fn() }
@@ -508,11 +506,11 @@ describe('community card places', () => {
     renderCard('owner', [])
     await openPlaces()
     expect(screen.getByRole('button', { name: /ADD PLACE/ })).toBeInTheDocument()
-    expect(screen.queryByText('No places shared yet.')).toBeNull()
+    expect(screen.queryByText('No Places linked to this Community yet.')).toBeNull()
     cleanup()
     renderCard('member', [])
     await openPlaces()
-    expect(screen.getByText('No places shared yet.')).toBeInTheDocument()
+    expect(screen.getByText('No Places linked to this Community yet.')).toBeInTheDocument()
   })
 
   it('offers delete only on the places the user owns', async () => {
@@ -557,7 +555,7 @@ describe('community card place actions', () => {
         <PopupHost />
         <CommunityModal
           community={community({ id: 'c1', name: 'Builders', role })}
-          detail={{ kind: 'communityDetail', id: 'c1', places: [place], events: [], photos: [] }}
+          detail={{ kind: 'communityDetail', id: 'c1', places: [place], events: [] }}
           onJoin={vi.fn()}
           onRequestToJoin={vi.fn()}
           onCancelRequest={vi.fn()}
@@ -631,7 +629,7 @@ describe('community card place actions', () => {
     expect(detailOpen()).toBe(false)
   })
 
-  it('offers ENTER PASSWORD for a World that asks one, and nothing for an invite-only one', async () => {
+  it('offers ENTER PASSWORD for a World that asks one, and says Invited only on an invite-only one', async () => {
     const world = { id: 'w-1', title: 'Mansion', positions: 'me.dcl.eth', detail: detailOf({ id: 'w-1', title: 'Mansion', world: true, world_name: 'me.dcl.eth' }) }
     const session = fakeSession()
     vi.mocked(session.places.worldAccess).mockResolvedValue('password')
@@ -644,7 +642,7 @@ describe('community card place actions', () => {
     vi.mocked(closed.places.worldAccess).mockResolvedValue('denied')
     renderCard(world, 'member', closed)
     await openPlaces()
-    await waitFor(() => expect(closed.places.worldAccess).toHaveBeenCalled())
+    expect(await screen.findByText('Invited only')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Enter password|Jump in/ })).toBeNull()
   })
 
@@ -1225,7 +1223,7 @@ describe('community card members', () => {
   const plain = { address: '0xabcd1234', name: 'Plain', role: 'member', hasClaimedName: false }
   const me = { address: '0xme', name: 'Me', role: 'member', hasClaimedName: true }
   const members = [owner, mod, plain, me]
-  const noDetail: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', places: [], events: [], photos: [] }
+  const noDetail: CommunityDetailMessage = { kind: 'communityDetail', id: 'c1', places: [], events: [] }
   const listOf = (rows: CommunityMember[], over: Partial<CommunityMembers> = {}): CommunityMembers => ({ id: 'c1', members: rows, total: rows.length, loading: false, loadingMore: false, ...over })
   const withMembers = listOf(members)
 
