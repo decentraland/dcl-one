@@ -157,6 +157,10 @@ export async function createBuilderComponent(components: BuilderComponents): Pro
             void discard(res);
             throw new Error(`Builder storage answered ${res.status} for "${Object.keys(item.contents).find((file) => item.contents[file] === hash)}".`);
           }
+          if (bytes + Number(res.headers.get("content-length") ?? 0) > maxItemBytes) {
+            void discard(res);
+            throw new Error(`The item's files exceed ${Math.round(maxItemBytes / 1048576)} MB.`);
+          }
           const data = new Uint8Array(await res.arrayBuffer());
           bytes += data.byteLength;
           if (bytes > maxItemBytes) throw new Error(`The item's files exceed ${Math.round(maxItemBytes / 1048576)} MB.`);

@@ -343,6 +343,27 @@ describe("the review job", () => {
     assert.equal(builder.downloads.filter((hash) => hash === model.hash).length, 1);
   });
 
+  it("refuses a file whose declared length is over the item's cap without reading its body", async () => {
+    let read = false;
+    const fetch: typeof globalThis.fetch = async () => {
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull: (controller) => {
+            read = true;
+            controller.enqueue(new Uint8Array(2 * 1024 * 1024));
+            controller.close();
+          }
+        },
+        { highWaterMark: 0 }
+      );
+      return new Response(body, { headers: { "content-length": String(2 * 1024 * 1024) } });
+    };
+    const config = createConfigComponent({ BUILDER_API_URL: API, WEARABLE_VALIDATOR_CALLBACK_SECRET: SECRET, MAX_UPLOAD_BYTES: String(1024 * 1024) });
+    const client = await createBuilderComponent({ config, logs: silentLogs(), fetch });
+    await assert.rejects(client.fetchFiles(parseReviewRequest(request([item(clean, ITEMS[0])])).items[0]), /exceed 1 MB/);
+    assert.equal(read, false);
+  });
+
   it("reports an item it cannot fetch as undecided and still validates the others", async () => {
     const builder = fakeBuilder([clean]);
     const { reviewJob } = await job(builder);
