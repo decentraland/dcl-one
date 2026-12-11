@@ -56,6 +56,23 @@ describe('Tabs', () => {
     })
   })
 
+  describe('when it is plain', () => {
+    // Its underline (height, bar, phone size) comes by `composes`, which only a browser resolves: the activity's
+    // browser test measures it.
+    it('takes the plain look, whichever tab is selected', () => {
+      render(
+        <>
+          <Tabs label="Listings" variant="plain" selected />
+          <Tabs label="Owners" variant="plain" />
+        </>
+      )
+      for (const name of ['Listings', 'Owners']) {
+        const tab = screen.getByRole('tab', { name })
+        expect(tab.className).toMatch(/plain/)
+      }
+    })
+  })
+
   describe('when a tab index is given', () => {
     it('keeps it', () => {
       render(<Tabs label="Overview" tabIndex={0} />)

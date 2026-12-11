@@ -90,6 +90,8 @@ mod two_bone_ik;
 
 #[cfg(test)]
 mod outline_emission;
+#[cfg(all(test, feature = "explorer"))]
+mod replication_sim;
 #[cfg(test)]
 mod tests;
 
@@ -2284,10 +2286,14 @@ fn process_avatar(
 
         // color the components of wearables
         // wearable_instances is built from the wearables with models, in order
-        let wearable_models = def.wearables.iter().filter_map(|(_, w)| w.model.as_ref());
+        let wearable_models = def
+            .wearables
+            .iter()
+            .filter_map(|(urn, w)| w.model.as_ref().map(|model| (urn, model)));
         let mut spring_chains = Vec::new();
         let mut moved_branches = HashSet::new();
-        for (instance, model) in loaded_avatar.wearable_instances.iter().zip(wearable_models) {
+        for (instance, (urn, model)) in loaded_avatar.wearable_instances.iter().zip(wearable_models)
+        {
             let Some(instance) = instance else {
                 warn!("failed to load instance for wearable");
                 continue;
@@ -2402,6 +2408,7 @@ fn process_avatar(
                 .filter(|joint| seen.insert(*joint))
                 .collect();
             spring_chains.extend(spring_bones::wearable_chains(
+                Some(urn.clone()),
                 &skin_joints,
                 &name_and_parent,
                 |joint| armature_map.get(&joint).map(|target| **target),
@@ -2698,32 +2705,64 @@ fn scale_below(
     Some(scale)
 }
 
-/// The first entity under `root`, `root` included, whose lowercased name is `target_lower`,
-/// depth first and skipping the emote props under it (`EmoteProp`), which carry an armature of
-/// their own: how the IK rigs find the avatar's bones.
-pub(crate) fn find_bone(
+/// For each of `targets`, the first entity under `root`, `root` included, whose name is that
+/// target without regard to ASCII case, depth first and skipping the emote props under it
+/// (`EmoteProp`), which carry an armature of their own: how the IK rigs find the avatar's bones.
+/// One walk finds them all and stops when none is left. The targets are distinct names.
+pub(crate) fn find_bones<const N: usize>(
     root: Entity,
-    target_lower: &str,
+    targets: [&str; N],
     children: &Query<&Children>,
     names: &Query<&Name>,
     props: &Query<(), With<EmoteProp>>,
-) -> Option<Entity> {
-    if props.contains(root) {
-        return None;
-    }
-    if let Ok(name) = names.get(root) {
-        if name.as_str().to_lowercase() == target_lower {
-            return Some(root);
+) -> [Option<Entity>; N] {
+    fn visit<const N: usize>(
+        entity: Entity,
+        targets: &[&str; N],
+        found: &mut [Option<Entity>; N],
+        remaining: &mut usize,
+        children: &Query<&Children>,
+        names: &Query<&Name>,
+        props: &Query<(), With<EmoteProp>>,
+    ) {
+        if *remaining == 0 || props.contains(entity) {
+            return;
         }
-    }
-    if let Ok(kids) = children.get(root) {
-        for k in kids {
-            if let Some(found) = find_bone(*k, target_lower, children, names, props) {
-                return Some(found);
+        if let Ok(name) = names.get(entity) {
+            let s = name.as_str();
+            for (slot, target) in found.iter_mut().zip(targets.iter()) {
+                if slot.is_none() && s.eq_ignore_ascii_case(target) {
+                    *slot = Some(entity);
+                    *remaining -= 1;
+                    break;
+                }
+            }
+            if *remaining == 0 {
+                return;
+            }
+        }
+        if let Ok(kids) = children.get(entity) {
+            for &k in kids {
+                visit(k, targets, found, remaining, children, names, props);
+                if *remaining == 0 {
+                    return;
+                }
             }
         }
     }
-    None
+
+    let mut found = [None; N];
+    let mut remaining = N;
+    visit(
+        root,
+        &targets,
+        &mut found,
+        &mut remaining,
+        children,
+        names,
+        props,
+    );
+    found
 }
 
 /// How far a skinned mesh reaches above the head bone, along that bone and in its units, read
