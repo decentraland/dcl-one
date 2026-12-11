@@ -57,6 +57,7 @@ class FakeGitHub:
         self.scans = []          # key-scan runs
         self.unreadable = set()  # key-scan job ids whose log cannot be fetched
         self.scan_pages = []     # page numbers requested for scan lists
+        self.requests = 0
 
     @staticmethod
     def run_id(sha):
@@ -68,6 +69,7 @@ class FakeGitHub:
                            'branch': 'main', 'ran': True, 'artifact': 50 + self.run_id(sha), **fields})
 
     def api(self, path):
+        self.requests += 1
         if path == '':
             return {'default_branch': 'main'}
         if match := re.fullmatch(r'commits\?sha=(\w+)&path=([^&]+)&per_page=100', path):
@@ -83,6 +85,7 @@ class FakeGitHub:
         raise KeyError(path)
 
     def pages(self, path, key):
+        self.requests += 1
         if match := re.fullmatch(r'actions/workflows/ui-library\.yml/runs\?head_sha=(\w+)&event=push&per_page=100', path):
             sha = match[1]
             return [] if sha not in self.library else [
@@ -104,6 +107,7 @@ class FakeGitHub:
         raise KeyError(path)
 
     def text(self, path):
+        self.requests += 1
         job = int(re.fullmatch(r'actions/jobs/(\d+)/logs', path)[1])
         scan = self.scans[job - 100]
         if job in self.unreadable or scan['conclusion'] == 'skipped':
@@ -111,6 +115,7 @@ class FakeGitHub:
         return scan_log(scan['sha'], scan['artifact'], scan['ran'])
 
     def download(self, artifact_id):
+        self.requests += 1
         return next(data for sha, data in self.artifacts.items() if 50 + self.run_id(sha) == artifact_id)
 
 
@@ -279,7 +284,9 @@ class ReceiptTest(unittest.TestCase):
                 self.gh.scan(GRANDPARENT)
                 self.assertEqual(self.require(), GRANDPARENT)
                 self.assertEqual(self.printed.getvalue().splitlines(), [
-                    f'{HEAD}: none', f'{PARENT}: library run failed, passed over', f'{GRANDPARENT}: ok'])
+                    f'{HEAD}: none (11 of 300 requests)',
+                    f'{PARENT}: library run failed, passed over (12 of 300 requests)',
+                    f'{GRANDPARENT}: ok (20 of 300 requests)'])
 
     def test_a_failed_library_run_is_named_when_an_older_scan_read_other_bytes(self):
         self.gh.library[HEAD] = 'skipped'

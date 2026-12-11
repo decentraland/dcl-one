@@ -44,7 +44,13 @@ import layout from './layout.module.css'
 const favoriteSizes = ['xl', 'lg', 'md', 'sm'] as const
 
 // A fake request for the counter: busy for 800ms, then flips and moves the count by one.
-function FavoriteCounterToggle({ theme, size }: { theme: 'light' | 'dark'; size: 'md' | 'sm' }) {
+function MarkAsFavoriteCounterToggle({
+  theme,
+  size
+}: {
+  theme: 'light' | 'dark'
+  size: 'md' | 'sm'
+}) {
   const [selected, setSelected] = useState(false)
   const [busy, setBusy] = useState(false)
   const [count, setCount] = useState(999)
@@ -977,8 +983,8 @@ export const actionEntries: GalleryEntry[] = [
           'Counter, interactive: click to toggle; busy for 800ms, then the count rises or drops (999 to 1K and back)',
         render: () => (
           <div className={layout.row}>
-            <FavoriteCounterToggle theme="light" size="sm" />
-            <FavoriteCounterToggle theme="dark" size="md" />
+            <MarkAsFavoriteCounterToggle theme="light" size="sm" />
+            <MarkAsFavoriteCounterToggle theme="dark" size="md" />
           </div>
         )
       }

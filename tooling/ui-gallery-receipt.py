@@ -381,7 +381,7 @@ def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
             except LibraryRunFailed as error:
                 if sha == head:
                     raise
-                print(f'{sha}: library run failed, passed over', flush=True)
+                print(f'{sha}: library run failed, passed over ({gh.requests} of {MAX_REQUESTS} requests)', flush=True)
                 failed.append(str(error))
                 continue
             except Mismatch as error:
@@ -390,7 +390,7 @@ def require_receipt(gh, head, digest, wait=2700, poll=60, sleep=time.sleep,
                     raise ReceiptError(f'{error}. Passed over before it: {"; ".join(passed)}. If none of them '
                                        f'changed the gallery: {RECONCILE}') from None
                 raise ReceiptError(f'{error}. {RECONCILE}') from None
-            print(f'{sha}: {state}', flush=True)
+            print(f'{sha}: {state} ({gh.requests} of {MAX_REQUESTS} requests)', flush=True)
             if state == 'ok':
                 return sha
             if state == 'wait':
