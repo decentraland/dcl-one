@@ -344,8 +344,8 @@ across workers:
   and is dropped, and an app-side resize would be written back as a fixed CSS size, so the canvas
   would stop following the page.
 - `check_dir_light_mesh_visibility` marks the shadow casters it deferred by entity. Stock bevy
-  makes a new `ViewVisibility` query in that command every frame, which matches every archetype
-  of the world again: about 2 s of the engine thread over a 190 s run with two world changes.
+  makes a new `ViewVisibility` query in that command every frame, which matches the archetypes
+  that hold `ViewVisibility` again each time.
 - Fixes with no API surface: unicode asset paths, skin buffer growth, missing cascades panic,
   bad vertices for a frame on second mesh load, sparse index warning, `embedded_asset!` paths
   from a Windows build host (`file!()` backslashes on a non-Windows target such as wasm).
