@@ -801,13 +801,27 @@ describe('community create modal', () => {
     })
   })
 
-  it('shows no character counters, and keeps the limits', async () => {
+  it('does not focus the name on open, and shows no error before anything is written', () => {
+    renderCreate()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveFocus()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByLabelText(/description/i)).not.toHaveAttribute('aria-invalid', 'true')
+    expect(screen.queryByText('Character limit reached')).toBeNull()
+  })
+
+  it('counts the characters, and past a limit shows the error and blocks CREATE', async () => {
     renderCreate()
     await userEvent.type(screen.getByLabelText(/community name/i), 'Bui')
-    expect(screen.queryByText(/\/30$/)).toBeNull()
-    expect(screen.queryByText(/\/500$/)).toBeNull()
-    expect(screen.getByLabelText(/community name/i)).toHaveAttribute('maxLength', '30')
-    expect(screen.getByLabelText(/description/i)).toHaveAttribute('maxLength', '500')
+    expect(screen.getByText('3/30')).toBeInTheDocument()
+    expect(screen.getByText('0/500')).toBeInTheDocument()
+    expect(screen.getByLabelText(/community name/i)).not.toHaveAttribute('maxLength')
+    await userEvent.type(screen.getByLabelText(/description/i), 'We build things')
+    expect(screen.getByRole('button', { name: 'CREATE' })).toBeEnabled()
+    await userEvent.type(screen.getByLabelText(/community name/i), 'x'.repeat(28))
+    expect(screen.getByText('31/30')).toBeInTheDocument()
+    expect(screen.getByText('Character limit reached')).toBeInTheDocument()
+    expect(screen.getByLabelText(/community name/i)).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('button', { name: 'CREATE' })).toBeDisabled()
   })
 
   it('links the Content Policy and the Code of Ethics under the form', async () => {

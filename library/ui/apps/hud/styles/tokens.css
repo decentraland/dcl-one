@@ -566,6 +566,7 @@
   --community-form-title: 30px; /* the refusal's and the gate's titles */
   --community-form-heading: 32px; /* the form's title: the design's heading size, which the shared token raises on wide screens */
   --community-form-fade: 100ms; /* a control's fill changing colour */
+  --community-form-ring-room: 6px; /* room beside the field list for a field's rings: 3px, or 6px with the keyboard ring round the error one */
 }
 
 /* ---- item rarity ----

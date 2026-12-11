@@ -40,6 +40,8 @@ const CODE_OF_ETHICS_URL = siteUrl('/ethics')
 // which are also the social service's.
 const NAME_MAX = 30
 const DESCRIPTION_MAX = 500
+// As the design: a field takes text past its limit, and then shows this under it and blocks CREATE and SAVE.
+const LIMIT_ERROR = 'Character limit reached'
 const MAX_IMAGE_BYTES = 512000
 const MAX_IMAGE_PX = 512
 
@@ -159,7 +161,9 @@ export function CommunityCreateModal({
   // as unity-explorer: on edit only the owner may change the name, membership and discoverability
   const ownerFields = !isEdit || editing.role === 'owner'
   const shownPfp = pfp ?? editing?.thumbnail ?? null
-  const valid = name.trim() !== '' && description.trim() !== ''
+  const nameOver = name.length > NAME_MAX
+  const descriptionOver = description.length > DESCRIPTION_MAX
+  const valid = name.trim() !== '' && description.trim() !== '' && !nameOver && !descriptionOver
   const saving = save?.status === 'saving'
   const dirty =
     name.trim() !== initial.name.trim() ||
@@ -336,16 +340,17 @@ export function CommunityCreateModal({
                 />
               </div>
 
+              {/* Not focused on open: the picture comes first. The count shows while the field is focused. */}
               <InputExplorerNames
+                className={styles.counted}
                 label={heading('COMMUNITY NAME', true)}
-                maxLength={NAME_MAX}
                 placeholder="Write here"
                 value={name}
                 required
                 disabled={!ownerFields}
+                counter={`${name.length}/${NAME_MAX}`}
+                error={nameOver ? LIMIT_ERROR : undefined}
                 onChange={(e) => setName(e.target.value)}
-                // eslint-disable-next-line jsx-a11y/no-autofocus
-                autoFocus
               />
 
               <Dropdown
@@ -375,10 +380,12 @@ export function CommunityCreateModal({
                     Communities.
                   </span>
                 }
-                maxLength={DESCRIPTION_MAX}
+                className={styles.counted}
                 placeholder="Write here"
                 value={description}
                 required
+                counter={`${description.length}/${DESCRIPTION_MAX}`}
+                error={descriptionOver ? LIMIT_ERROR : undefined}
                 onChange={(e) => setDescription(e.target.value)}
               />
 

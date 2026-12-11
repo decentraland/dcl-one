@@ -348,10 +348,16 @@
   line-height: 1.25;
   color: var(--dcl-text-primary);
 }
+/* The list is wider than the column by the fields' focus and error rings on each side, so a ring drawn
+   outside a 600px field is not cut by the scroller's edges; the negative margins keep the fields on the
+   column. */
 .scroll {
   flex: 0 1 600px;
-  width: 600px;
-  max-width: 100%;
+  box-sizing: border-box;
+  width: calc(600px + 2 * var(--community-form-ring-room));
+  max-width: calc(100% + 2 * var(--community-form-ring-room));
+  margin-inline: calc(-1 * var(--community-form-ring-room));
+  padding-inline: var(--community-form-ring-room);
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
@@ -389,6 +395,20 @@
   color: var(--dcl-brand-ruby);
 }
 /* The description's and the places' notes under their titles. */
+/* The character count under the name and the description shows only while the field is focused, or past
+   its limit with the error. As the design draws it, it sits in the gap under the field and takes no room,
+   so the form does not move when it shows. */
+.counted > :last-child {
+  position: absolute;
+  top: calc(100% + var(--dcl-space-8));
+  inset-inline: 0;
+  /* the count and the limit's error on one line, as the design's error state draws them */
+  flex-direction: row;
+  align-items: center;
+}
+.counted:not(:focus-within):not(:has([aria-invalid='true'])) > :last-child {
+  visibility: hidden;
+}
 .note {
   display: block;
   font-size: var(--dcl-font-size-body-md);
