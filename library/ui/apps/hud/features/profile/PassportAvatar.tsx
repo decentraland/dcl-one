@@ -38,6 +38,30 @@ const top = (): number => claims[claims.length - 1] ?? 0
 
 let live: { id: number; send: (msg: PassportPreviewMessage) => void } | null = null
 
+/**
+ * The stage for an avatar that is not a passport's (the shell's purchase dialog): it takes it over every passport's, which
+ * show their pictures meanwhile, and gives it back on `leave`. `onTop` hears whether it is still the live one (a passport
+ * opened since takes the stage). Returns its id, the one its passportPreview messages carry. `leave` says whether it was
+ * still the live one: only then is the stage, and the window through the page, its own to close.
+ */
+export function takePassportStage(onTop: (top: boolean) => void): { id: number; leave: () => boolean } {
+  const id = nextId++
+  claims = [...claims, id]
+  const listener = (): void => onTop(top() === id)
+  listeners.add(listener)
+  changed()
+  return {
+    id,
+    leave: () => {
+      const wasTop = top() === id
+      listeners.delete(listener)
+      claims = claims.filter((claim) => claim !== id)
+      changed()
+      return wasTop
+    }
+  }
+}
+
 /** Play an emote on the passport avatar on show, if one is. */
 export function playPassportEmote(urn: string): void {
   live?.send({ kind: 'passportPreviewEmote', id: live.id, urn })

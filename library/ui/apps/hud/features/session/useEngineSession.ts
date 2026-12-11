@@ -272,6 +272,9 @@ export interface BackpackState {
   /** Ask again for the page last requested. */
   retry: () => void
   equipped: Wearable[]
+  /** Asks the engine for the look (equipped, body shape, colours, forced categories) once a session, without opening
+   *  the Backpack: what a try-on outside it (the shell's purchase dialog) dresses. */
+  loadLook?: () => void
   open: boolean
   toggle: () => void
   /** Opens the Backpack, never a toggle (a purchase's Go to backpack). */
@@ -3868,6 +3871,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const toggleProfile = useCallback(() => exclusive(setProfileOpen, () => ensure('getProfile')), [exclusive, ensure])
   const toggleNotifications = useCallback(() => exclusive(setNotificationsOpen, () => send('getNotifications')), [exclusive, send])
   const toggleEmotes = useCallback(() => exclusive(setEmotesOpen, () => ensure('getEmotes')), [exclusive, ensure])
+  const loadLook = useCallback(() => ensure('getWearables'), [ensure])
   const loadBackpack = useCallback(() => {
     ensure('getWearables')
     ensure('getEmotes') // Backpack's Emotes tab reuses the emotes list.
@@ -6356,7 +6360,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     queryGifting,
     backpack: {
       list: catalogItems, total: catalogTotal, loading: catalogLoading, failed: catalogFailed, query: queryCatalog, retry: retryCatalog,
-      equipped: equippedWearables, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
+      equipped: equippedWearables, loadLook, open: backpackOpen, toggle: toggleBackpack, show: showBackpack, bodyShape, colors: avatarColors, setColor: setAvatarColor, equip: equipWearables, saveError, retrySave, revertSave, preview: previewWearables, focus: focusPreview, stage: stagePreview, nametag: nametagPreview, emote: emotePreview, rotate: rotatePreview, zoom: zoomPreview, scroll: scrollPreview, pan: panPreview, forceRender, setForceRender,
       outfits: outfits.outfits, outfitSlots: extraOutfitSlots ? 10 : 5, outfitsLoaded, outfitOperation, outfitEquipping, warnAboutClearingExtraOutfits,
       saveOutfit, deleteOutfit, outfitError, dismissOutfitError, equipOutfit, previewOutfit, restoreOutfitPreview, showOutfits,
       outfitHistory, randomizeOutfit, undoOutfit, redoOutfit

@@ -2034,6 +2034,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           thumbnail: listing.thumbnail || undefined,
           ...(listing.isSmart ? { smart: true } : {}),
           category: listing.category === 'emote' ? 'emote' : (listing.wearableCategory ?? listing.category),
+          ...(listing.urn ? { urn: listing.urn } : {}),
           credits: unitCredits.get(line.id) ?? 0,
           key: line.id
         }

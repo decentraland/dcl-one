@@ -1,0 +1,68 @@
+// @vitest-environment node
+// The purchase dialog's avatar window over the page under it: the dialog is cut open where the engine's avatar shows,
+// yet a press there still lands on the dialog, never on the page under it, and an emote's STOP still takes its own.
+// jsdom has no layout or hit-testing, so this drives Chrome or Chromium.
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { browserPage } from "../../../../../sites/src/features/test-utils/browser/harness";
+
+const page = browserPage("/test/browser/purchaseAvatar.tsx", {
+  root: fileURLToPath(new URL("../..", import.meta.url)),
+  config: fileURLToPath(new URL("../../vitest.config.ts", import.meta.url)),
+  aliases: true,
+  dedupe: ["viem"],
+  prebundle: ["react/jsx-runtime", "viem"],
+});
+const { evaluate, until } = page;
+beforeAll(async () => {
+  await page.open();
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await until("window.renderPurchase");
+  await evaluate("window.renderPurchase('emote')");
+  // STOP shows once the avatar is drawn, as the window opens.
+  await until("document.querySelector('button[aria-pressed]') != null");
+}, 120_000);
+afterAll(page.close);
+
+type Box = { x: number; y: number; width: number; height: number };
+const box = (selector: string) =>
+  evaluate<Box>(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
+/** The avatar window: the box STOP stands in. */
+const avatarWindow = () =>
+  evaluate<Box>(`(() => { const r = document.querySelector('button[aria-pressed]').parentElement.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()`);
+/** What the pointer reaches at a point: the overlay itself, the page under it, or what in the dialog. */
+const hit = (x: number, y: number) =>
+  evaluate<string>(`(() => { const el = document.elementFromPoint(${x}, ${y}); return el.hasAttribute('data-shell-dialog') ? 'overlay' : el.id === 'app' ? 'app' : el.closest('button[aria-pressed]') ? 'stop' : el.closest('[role=dialog]') ? 'dialog' : el.tagName.toLowerCase() })()`);
+async function press(x: number, y: number): Promise<void> {
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"])
+    await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 });
+  await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+}
+
+describe("the purchase dialog's avatar window", () => {
+  it("is cut out of the dialog's scrim and card, the overlay left whole over the page", async () => {
+    const w = await avatarWindow();
+    const at = { x: w.x + w.width / 2, y: w.y + 60 };
+    // Neither the card nor the scrim is there to hit: the window is open...
+    expect(await hit(at.x, at.y)).toBe("overlay");
+    // ...and the card around it is still the card.
+    expect(await hit(w.x + w.width + 40, w.y + 60)).toBe("dialog");
+  });
+
+  it("keeps a real press in the window off the page under the dialog", async () => {
+    const w = await avatarWindow();
+    await press(w.x + w.width / 2, w.y + 60);
+    expect(await evaluate("window.pressedOn")).toBe("overlay");
+    expect(await evaluate("window.appPresses")).toBe(0);
+  });
+
+  it("leaves STOP drawn and pressed in the dialog, inside the window", async () => {
+    const stop = await box("button[aria-pressed]");
+    const at = { x: stop.x + stop.width / 2, y: stop.y + stop.height / 2 };
+    expect(await hit(at.x, at.y)).toBe("stop");
+    await press(at.x, at.y);
+    expect(await evaluate("window.playing")).toBe(false);
+    expect(await evaluate("window.appPresses")).toBe(0);
+  });
+});

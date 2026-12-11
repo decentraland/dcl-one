@@ -130,13 +130,18 @@ async function stage() {
     return (ecs.stores.get('Transform')!.get(entity) as { rotation: { euler: { y: number } } }).rotation.euler.y
   }
   /** The column's background layers as drawn: each texture and its zIndex. */
-  type Layer = { props: { uiTransform: { zIndex?: number }; uiBackground?: { texture?: { src: string } }; children?: unknown } }
+  type Layer = { props: { uiTransform: { zIndex?: number }; uiBackground?: { texture?: { src: string }; color?: { r: number; g: number; b: number; a: number } }; children?: unknown } }
+  const layers = (): Layer[] =>
+    [(renderPassportPreview() as unknown as Layer | null)?.props.children ?? []].flat(2).filter((c): c is Layer => c != null && typeof c === 'object')
   const backgrounds = (): Array<[string, number | undefined]> =>
-    [(renderPassportPreview() as unknown as Layer | null)?.props.children ?? []]
-      .flat(2)
-      .map((c) => c as Layer)
-      .flatMap((c) => (c.props.uiBackground?.texture != null ? [[c.props.uiBackground.texture.src, c.props.uiTransform.zIndex] as [string, number | undefined]] : []))
-  return { emit, frames, open, avatars, cameras, loaded, states, yaw, backgrounds }
+    layers().flatMap((c) => (c.props.uiBackground?.texture != null ? [[c.props.uiBackground.texture.src, c.props.uiTransform.zIndex] as [string, number | undefined]] : []))
+  /** The flat colours drawn in the column, in 0–255, and their zIndex. */
+  const fills = (): Array<[[number, number, number, number], number | undefined]> =>
+    layers().flatMap((c) => {
+      const color = c.props.uiBackground?.color
+      return color == null ? [] : [[[color.r, color.g, color.b, color.a].map((v) => Math.round(v * 255)) as [number, number, number, number], c.props.uiTransform.zIndex]]
+    })
+  return { emit, frames, open, avatars, cameras, loaded, states, yaw, backgrounds, fills }
 }
 
 describe('when the page opens the passport avatar', () => {
@@ -256,6 +261,18 @@ describe('when the passport avatar is turned and played', () => {
     expect(s.avatars()[0][1].expressionTriggerId).toBeUndefined()
   })
 
+  it('should stop the emote playing when asked with none, and play it again after', async () => {
+    const s = await stage()
+    s.open(1)
+    s.emit({ kind: 'passportPreviewEmote', id: 1, urn: 'urn:emote:clap' } as PageToScene)
+    const played = s.avatars()[0][1].expressionTriggerTimestamp!
+    s.emit({ kind: 'passportPreviewEmote', id: 1, urn: null } as PageToScene)
+    expect(s.avatars()[0][1].expressionTriggerId).toBe('')
+    expect(s.avatars()[0][1].expressionTriggerTimestamp).toBeGreaterThan(played)
+    s.emit({ kind: 'passportPreviewEmote', id: 1, urn: 'urn:emote:clap' } as PageToScene)
+    expect(s.avatars()[0][1].expressionTriggerId).toBe('urn:emote:clap')
+  })
+
   it('should play an emote by its urn, again when asked again', async () => {
     const s = await stage()
     s.open(1)
@@ -338,5 +355,27 @@ describe('when the passport shows a tab', () => {
         ['images/passport-creations.png', 1]
       ])
     })
+  })
+
+  it('should draw no flat colour for a tab', () => {
+    s.open(1, { background: 'photos' })
+    expect(s.fills()).toEqual([])
+  })
+})
+
+describe("when the shell's purchase dialog borrows the stage", () => {
+  it("should draw the window on the dialog's colour (Brand/Purple Dark under the panel's 20% black), over every tab's background", async () => {
+    const s = await stage()
+    s.open(1, { background: 'purchase' })
+    expect(s.fills()).toEqual([[[61, 16, 99, 255], 1]])
+    expect(s.backgrounds().map(([, z]) => z)).toEqual([0, 0, 0])
+  })
+
+  it('should go back to the tab background when a passport takes the stage again', async () => {
+    const s = await stage()
+    s.open(1, { background: 'purchase' })
+    s.open(2, { background: 'overview' })
+    expect(s.fills()).toEqual([])
+    expect(s.backgrounds()).toContainEqual(['images/passport-overview.png', 1])
   })
 })

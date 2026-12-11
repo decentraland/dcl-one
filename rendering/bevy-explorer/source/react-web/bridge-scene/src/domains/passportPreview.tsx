@@ -8,6 +8,9 @@
 // It is a stage of its own, apart from ./avatarPreview's: it draws over whichever of those is up (the
 // Backpack's, the Shop's, the lobby's), which stops drawing meanwhile. The page hears when the avatar is
 // loaded and drawn, or cannot be (passportPreviewState), and shows its picture of the avatar until then.
+//
+// The web shell's purchase dialog borrows the stage for the buyer's own avatar (the HUD's ShellPurchasePreview): its
+// window is drawn on the dialog's flat colour ('purchase'), and the emote being bought plays, stops and plays again.
 import ReactEcs, { UiEntity } from '@dcl/react-ecs'
 import { AssetLoadLoadingState, AvatarShape, CameraLayer, CameraLayers, PostProcessing, TextureCamera, Tonemapping, Transform, engine } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
@@ -44,11 +47,13 @@ const CAMERA_PITCH = Math.atan2(CAMERA_RISE, CAMERA_DISTANCE) - Math.atan((2 * T
 const FAR = 20
 
 const MAX_RES = 2048
-const BACKGROUNDS: Record<PassportBackground, string> = {
+const BACKGROUNDS: Record<Exclude<PassportBackground, 'purchase'>, string> = {
   overview: 'images/passport-overview.png',
   photos: 'images/passport-photos.png',
   creations: 'images/passport-creations.png'
 }
+// The in-world purchase dialog's preview panel: Brand/Purple Dark (#4c147c) under 20% black, flat.
+const PURCHASE_BACKGROUND = Color4.create(61 / 255, 16 / 255, 99 / 255, 1)
 const INTRO_EMOTE = 'wave'
 
 // decentraland.sdk.components.common.LoadingState (a const enum the SDK does not export at runtime)
@@ -167,7 +172,7 @@ function fit(o: Open): void {
   }
 }
 
-// A new timestamp replays the same emote.
+// A new timestamp replays the same emote; '' stops the one playing.
 function playEmote(urn: string): void {
   const shape = avatarEntity != null ? AvatarShape.getMutableOrNull(avatarEntity) : null
   if (shape == null) return
@@ -227,7 +232,7 @@ export function registerPassportPreview(ctx: Ctx): void {
     if (open?.id === msg.id) turn = dragTurn(turn, msg.dx, msg.seconds)
   })
   ctx.on('passportPreviewEmote', (msg) => {
-    if (open?.id === msg.id) playEmote(msg.urn)
+    if (open?.id === msg.id) playEmote(msg.urn ?? '')
   })
   ctx.push((dt) => {
     if (open == null) return
@@ -252,13 +257,19 @@ export function renderPassportPreview(): ReactEcs.JSX.Element | null {
     >
       {/* Every tab's background is drawn from the first frame, the tab's own on top: a tab's background
           loading for the first time would otherwise leave the column see-through, showing the world. */}
-      {(Object.keys(BACKGROUNDS) as PassportBackground[]).map((key) => (
+      {(Object.keys(BACKGROUNDS) as (keyof typeof BACKGROUNDS)[]).map((key) => (
         <UiEntity
           key={key}
           uiTransform={{ positionType: 'absolute', position: { left: 0, top: 0 }, width: rect.width, height: rect.height, zIndex: key === background ? 1 : 0 }}
           uiBackground={{ texture: { src: BACKGROUNDS[key] }, textureMode: 'stretch' }}
         />
       ))}
+      {background === 'purchase' && (
+        <UiEntity
+          uiTransform={{ positionType: 'absolute', position: { left: 0, top: 0 }, width: rect.width, height: rect.height, zIndex: 1 }}
+          uiBackground={{ color: PURCHASE_BACKGROUND }}
+        />
+      )}
       <UiEntity
         uiTransform={{ positionType: 'absolute', position: { left: 0, top: PICTURE_TOP * scale }, width: rect.width, height: PICTURE_HEIGHT * scale, zIndex: 2 }}
         uiBackground={{ videoTexture: { videoPlayerEntity: cameraEntity }, textureMode: 'stretch' }}

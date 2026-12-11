@@ -1,0 +1,50 @@
+// A page for test/browser/purchaseAvatar.browser.test.ts: the shop's purchase dialog with its avatar window open over an
+// interactive page, laid out in a real browser. The app's answer is faked: the avatar is "drawn" as soon as it is asked.
+import type { ShopPreviewEvent, ShopPreviewState } from '@dcl/one-ui/apps/shop/purchasePreview'
+import { createShopOverlay } from '../../shell/shop/overlay'
+import type { ShopPreviewLink } from '../../shell/shop/purchaseAvatar'
+
+document.documentElement.style.setProperty('--ui-scale', '1')
+document.head.append(Object.assign(document.createElement('style'), { textContent: '*,*::before,*::after{animation:none!important;transition:none!important}' }))
+
+type Probe = { appPresses: number; pressedOn: string | null; playing: boolean | null }
+const probe = window as unknown as Probe & { renderPurchase: (kind: 'hat' | 'emote') => void }
+probe.appPresses = 0
+probe.pressedOn = null
+probe.playing = null
+
+// Where each press lands, before anything handles it.
+addEventListener(
+  'pointerdown',
+  (e) => {
+    const t = e.target as HTMLElement
+    probe.pressedOn = t.hasAttribute('data-shell-dialog') ? 'overlay' : t.id === 'app' ? 'app' : t.tagName.toLowerCase()
+  },
+  { capture: true }
+)
+
+const listeners = new Set<(state: ShopPreviewState) => void>()
+const link: ShopPreviewLink = {
+  post(event: ShopPreviewEvent) {
+    if (event.open == null) return
+    probe.playing = event.open.playing
+    const id = event.open.id
+    setTimeout(() => listeners.forEach((listener) => listener({ type: 'bevy-app:shop-preview', v: 1, id, state: 'ready' })))
+  },
+  listen(listener) {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
+  }
+}
+
+const URN = 'urn:decentraland:matic:collections-v2:0xabc:1'
+probe.renderPurchase = (kind) => {
+  const ui = createShopOverlay(() => {}, link)
+  const item = { name: kind === 'emote' ? 'Backflip' : "Santa's Hat", creator: 'Aurora', rarity: 'mythic', credits: 13, urn: URN, category: kind === 'emote' ? 'emote' : 'hat' }
+  ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: () => {}, onConfirm: () => {} })
+  // The page under the dialog, added after it opened so it is not made inert: only the dialog keeps a press off it.
+  const app = Object.assign(document.createElement('button'), { id: 'app', textContent: 'app' })
+  app.style.cssText = 'position:fixed;inset:0;z-index:0'
+  app.addEventListener('click', () => void (probe.appPresses += 1))
+  document.body.prepend(app)
+}

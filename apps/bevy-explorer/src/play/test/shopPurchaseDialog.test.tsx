@@ -623,6 +623,54 @@ describe('the purchase dialog', () => {
     })
   })
 
+  describe('one wearable or emote (the Preview layout)', () => {
+    afterEach(cleanup)
+    const hat = { ...item, name: "Santa's Hat", rarity: 'mythic', creatorFace: 'https://img.test/face.png', thumbnail: 'https://img.test/hat.png' }
+
+    it('shows its card: the name, the rarity, the creator and the price, with an X that closes', () => {
+      const h = show({ step: 'confirm', items: [hat], balance: 700 })
+      const card = screen.getByRole('group', { name: "Santa's Hat" })
+      expect(card).toHaveAttribute('data-rarity', 'mythic')
+      expect(within(card).getByText('mythic')).toBeVisible()
+      expect(within(card).getByText('Creator')).toBeVisible()
+      expect(within(card).getByText('Aurora')).toBeVisible()
+      expect(within(card).getByText('Price')).toBeVisible()
+      expect(within(card).getByTitle('500 Credits')).toHaveTextContent('500')
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      expect(h.onClose).toHaveBeenCalledOnce()
+    })
+
+    it('stands the avatar beside the card when there is one', () => {
+      render(<ShopPurchaseDialog view={{ step: 'confirm', items: [hat], balance: 700 }} onClose={vi.fn()} onConfirm={vi.fn()} avatar={<div data-testid="avatar" />} />)
+      const avatar = screen.getByTestId('avatar')
+      expect(avatar.parentElement?.nextElementSibling).toBe(screen.getByRole('group', { name: "Santa's Hat" }))
+    })
+
+    it('prices a MANA-only item in MANA on the payment step', () => {
+      const MANA = 10n ** 18n
+      show({ step: 'method', items: [{ ...hat, credits: 0 }], credits: { price: 0, balance: 700, pays: false }, mana: { price: 12n * MANA, balance: 40n * MANA, pays: true } })
+      expect(within(screen.getByRole('group', { name: "Santa's Hat" })).getByTitle('12 MANA')).toHaveTextContent('12')
+    })
+
+    it('shows Insufficient Funds with the card too', () => {
+      show({ step: 'insufficient', items: [hat], balance: 4, need: 9 })
+      expect(screen.getByRole('group', { name: "Santa's Hat" })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Close' })).toBeVisible()
+    })
+
+    it('keeps a cart, and a NAME, in the list, without the X', () => {
+      show({ step: 'confirm', items: [hat, { ...item, name: 'Boots' }], balance: 700 })
+      expect(screen.getByText("Santa's Hat")).toBeVisible()
+      expect(screen.getByText('Boots')).toBeVisible()
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+      cleanup()
+      show({ step: 'confirm', items: [name], balance: 700 })
+      expect(screen.queryByRole('group')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    })
+  })
+
   describe('Authorize MANA', () => {
     const view = { step: 'authorize' as const, venue: 'the Marketplace', network: 'Polygon', required: 12n * 10n ** 18n + 5n * 10n ** 17n }
 
@@ -819,7 +867,8 @@ describe('the purchase dialog over the app', () => {
     const onClose = vi.fn()
     await act(async () => ui.show({ step: 'creating', pack: { id: 'pack_5', usd: 5.99, credits: 40, artUrl: 'https://img.test/pack5.webp' } }, { onClose }))
     const overlay = document.querySelector<HTMLElement>('[tabindex="-1"]')!
-    for (const layer of overlay.children) {
+    // The scrim and the stage, in the layers a window through the dialog is cut from.
+    for (const layer of overlay.querySelector('[data-shell-dialog-layers]')!.children) {
       fireEvent.pointerDown(layer)
       fireEvent.pointerUp(layer)
       fireEvent.click(layer)
@@ -867,8 +916,8 @@ describe('the purchase dialog over the app', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
       visited.add(document.activeElement)
     }
-    // A radio group is one stop, its picked radio (the arrow keys move within it).
-    expect(visited).toEqual(new Set([credits, cancel, screen.getByRole('button', { name: 'Buy item' })]))
+    // A radio group is one stop, its picked radio (the arrow keys move within it); the one item's view has the X too.
+    expect(visited).toEqual(new Set([credits, cancel, screen.getByRole('button', { name: 'Buy item' }), screen.getByRole('button', { name: 'Close' })]))
   })
 
   it('skips an option that can’t pay, and a held BUY, when tabbing', async () => {
@@ -883,7 +932,7 @@ describe('the purchase dialog over the app', () => {
       fireEvent.keyDown(document.activeElement!, { key: 'Tab' })
       visited.add(document.activeElement)
     }
-    expect(visited).toEqual(new Set([cancel]))
+    expect(visited).toEqual(new Set([cancel, screen.getByRole('button', { name: 'Close' })]))
   })
 
   it('lets Escape cancel Authorize MANA while it confirms', async () => {
@@ -900,12 +949,18 @@ describe('the purchase dialog over the app', () => {
     await act(async () => ui.show({ step: 'confirm', items: [item], balance: 700 }, { onClose: vi.fn(), onConfirm: vi.fn() }))
     const buy = screen.getByRole('button', { name: 'Buy item' })
     const cancel = screen.getByRole('button', { name: 'Cancel' })
+    const close = screen.getByRole('button', { name: 'Close' })
+    // The first focus is CANCEL, though the X comes first: it is the X at the card's corner, then the CTAs.
     expect(document.activeElement).toBe(cancel)
     fireEvent.keyDown(cancel, { key: 'Tab' })
     expect(document.activeElement).toBe(buy)
     fireEvent.keyDown(buy, { key: 'Tab' })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Tab' })
     expect(document.activeElement).toBe(cancel)
     fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(close)
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(buy)
   })
 })

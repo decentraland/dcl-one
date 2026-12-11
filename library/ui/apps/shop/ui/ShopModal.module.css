@@ -47,6 +47,16 @@
 .modal[data-size='wide'] .content {
   width: 672px;
 }
+/* Preview: the Shop file's Buy Item with the avatar, 769px wide, its 649px column 60px in from each side. */
+.modal[data-size='preview'] {
+  width: 769px;
+}
+.modal[data-size='preview'] .scroll {
+  padding-inline: 60px;
+}
+.modal[data-size='preview'] .content {
+  width: 649px;
+}
 /* The close-button (filled, 40px) 16px in from the top-right corner, over the content's padding. */
 .close {
   position: absolute;
