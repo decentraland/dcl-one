@@ -20880,7 +20880,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/cards.tsx",
-      "sha256": "23c171a84e11e1ffc23624984ccbfdaa4b63f9aa920d1bf3c7520941edab1b0d"
+      "sha256": "34171b4228e2361c35717ea92284ca1b64e2ff0c5cc77aa9397af0145af6be62"
     },
     {
       "path": "library/ui/apps/sites/events/ldsubmithangoutview.css",
@@ -20892,7 +20892,7 @@
     },
     {
       "path": "library/ui/apps/sites/events/messages.ts",
-      "sha256": "05a79340c5c91c69cf69e28383f6bcf75a9d5ec4d9f0145ebaf7e269252a1e8f"
+      "sha256": "13281edb5e0a821976f63a449b4865e2f428a128d6d96c601b0fbf2648d00e41"
     },
     {
       "path": "library/ui/apps/sites/events/types.ts",
@@ -21748,7 +21748,7 @@
     },
     {
       "path": "library/ui/components/EventCard/EventCard.module.css",
-      "sha256": "bbb6ff6a37eeef39ce1f509b1a0a446e16a641e563121c4cb37f1ce39efa5465"
+      "sha256": "1b8e0d2760108ffe1ac37524b31bb1439632d457020fd056256a5e3b680a6f8d"
     },
     {
       "path": "library/ui/components/EventCard/EventCard.tsx",
@@ -75330,6 +75330,36 @@
     {
       "from": "library/ui/apps/sites/events/cards.tsx",
       "to": "library/ui/apps/sites/events/locale.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/cards.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/cards.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/cards.tsx",
+      "to": "library/ui/apps/sites/shared/useShareMenu.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/cards.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/cards.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/events/cards.tsx",
+      "to": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
       "kind": "test:runtime"
     },
     {

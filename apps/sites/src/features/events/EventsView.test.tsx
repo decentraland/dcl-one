@@ -753,8 +753,8 @@ describe("when calendar occupancy is available or unknown", () => {
       expect(within(liveCard).queryByRole("button", { name: /Remind me/ })).toBeNull();
     });
 
-    it("should offer Copy link", () => {
-      expect(within(liveCard).getByRole("button", { name: "Copy link: Live on phone" })).toBeTruthy();
+    it("should offer Share", () => {
+      expect(within(liveCard).getByRole("button", { name: "Share: Live on phone" })).toBeTruthy();
     });
   });
 
