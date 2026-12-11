@@ -19,7 +19,8 @@
 //! third-party item whose chain read failed leaves out only that profile's
 //! linked items, and while the nft walk holds its fold for a collection it
 //! took in late (`nft_index`), that collection's items are left out until
-//! its backfill folds.
+//! its backfill folds, within `READY_WINDOW`; past it the reads fail as
+//! above.
 //!
 //! `POST /lambdas/profiles/metadata` serves the compact projection of the same
 //! processed profiles, as asset-bundle-registry's `/profiles/metadata`.

@@ -13465,8 +13465,11 @@ commits in between is never half-seen:
   finishes the backfill (`ChainIndex::holds_fold`), so the standing
   publication, which never held the late collection, keeps serving, until it
   is older than the ready window: the pass then folds, which clears the
-  marker. A lane window that writes rows clears the marker in its own
-  transaction. A fold that owes nothing leaves the
+  marker, or its lanes clear it when they pause the pass. With nothing
+  published the pass folds as any other. A lane window that writes rows
+  clears the marker in its own transaction. `catalyst_index_fold_holds_total`
+  counts held and expired folds, and
+  `catalyst_index_nft_backfill_withdrawals_total` the lane withdrawals. A fold that owes nothing leaves the
   marker to the pass, which sets it, or clears it when the pass is held
   short of the head or past the publish lag, in a later statement after it
   reads the chain head again.

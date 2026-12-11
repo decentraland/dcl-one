@@ -5373,8 +5373,8 @@ const PINNED_OUTCOMES: &[&str] = &[
     "requests 12 logs 1 rows 1 to +29936 paused false published true rewound None",
     "requests 5 logs 0 rows 0 to +29936 paused false published true rewound None",
     "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
-    "requests 7 logs 0 rows 0 to +30036 paused false published false rewound None",
-    "requests 6 logs 0 rows 0 to +30036 paused false published false rewound None",
+    "requests 9 logs 0 rows 0 to +30036 paused false published false rewound None",
+    "requests 8 logs 0 rows 0 to +30036 paused false published false rewound None",
     "requests 8 logs 0 rows 0 to +30036 paused false published true rewound None",
     "requests 4 logs 0 rows 0 to +30036 paused false published false rewound Some(19999)",
     "requests 10 logs 1 rows 1 to +29999 paused true published false rewound None",
@@ -5435,12 +5435,16 @@ const PINNED_CALLS: &[&str] = &[
     "logs s+0..s+9999 x1",
     "batch [header s+1500]",
     "header s+30036",
+    "head",
+    "finalized",
     "header s+30036",
     "head",
     "finalized",
     "header s+30036",
     "logs s+10000..s+19999 x1",
     "header s+30036",
+    "head",
+    "finalized",
     "header s+30036",
     "head",
     "finalized",
@@ -5575,6 +5579,8 @@ async fn a_rewind_fails_profile_ownership_until_the_refill_publishes() {
 /// after the walk passed its creation, and the head moves on.
 struct LateAdmission {
     db: ScratchDb,
+    chain: Arc<FakeChain>,
+    head: u64,
     st: SharedState,
     url: String,
     ix: NftIndex,
@@ -5641,6 +5647,8 @@ impl LateAdmission {
         *chain.head.lock() = head + 100;
         Some(Self {
             db,
+            chain,
+            head,
             st,
             url,
             ix,
@@ -5677,6 +5685,20 @@ impl LateAdmission {
                 .into_iter()
                 .collect();
         super::owned_items::owned_tokens(&self.db.pool, &requested, rule).await
+    }
+
+    /// Every token of both collections is folded and published.
+    async fn assert_all_owned(&self) {
+        let (c1_urn, late_urn) = self.urns();
+        let owned = self.read(super::owned_items::Rule::Complete).await.unwrap();
+        assert_eq!(
+            owned[ALICE][&c1_urn],
+            vec![self.t2.to_string(), self.t1.to_string()]
+        );
+        assert_eq!(
+            owned[ALICE][&late_urn],
+            vec![self.recent.to_string(), self.early.to_string()]
+        );
     }
 
     async fn owed(&self) -> i64 {
@@ -5785,7 +5807,236 @@ async fn a_held_fold_is_withdrawn_once_its_publication_is_past_the_ready_window(
         t.read(super::owned_items::Rule::Complete).await,
         Err(super::owned_items::ReadError::NotReady(..))
     ));
+
+    assert!(pass(&t.st, &t.url, &t.ix).await.published);
+    t.assert_all_owned().await;
     t.db.drop().await;
+}
+
+/// With nothing published there is nothing to keep serving: a pass that owes
+/// a backfill folds its own range, and the next pass publishes.
+#[tokio::test]
+async fn a_pass_owing_a_backfill_with_nothing_published_folds() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL \
+         WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .execute(&t.db.pool)
+    .await
+    .unwrap();
+    let folded = pass(&t.st, &t.url, &t.ix).await;
+    assert!(folded.folded && !folded.published, "{folded:?}");
+    let c = t.cursor().await;
+    assert_eq!(t.owed().await, 1);
+    assert_eq!(c.fold_through, Some(c.last_block), "{c:?}");
+    assert_eq!((c.folded_block, c.folded_at), (None, None), "{c:?}");
+
+    assert!(pass(&t.st, &t.url, &t.ix).await.published);
+    t.assert_all_owned().await;
+    t.db.drop().await;
+}
+
+/// A reorg below a held pass rewinds and unpublishes as any other, and the
+/// refill publishes the late collection whole.
+#[tokio::test]
+async fn a_rewind_during_a_held_fold_unpublishes_until_the_refill() {
+    let Some(t) = LateAdmission::set_up().await else {
+        return;
+    };
+    assert!(!pass(&t.st, &t.url, &t.ix).await.folded);
+    assert!(t.cursor().await.folded_block.is_some());
+    let s = Deployments::mainnet(ChainNet::Matic).start;
+    t.chain.fork(
+        s + 1,
+        0xee,
+        vec![
+            transfer(LateAdmission::C1, ZERO, ALICE, t.t1, s + 100, 0),
+            transfer(t.late, ZERO, ALICE, t.early, s + 500, 0),
+            transfer(t.late, ZERO, ALICE, t.recent, t.head + 10, 0),
+            transfer(LateAdmission::C1, ZERO, ALICE, t.t2, t.head + 20, 0),
+        ],
+    );
+    let rewound = pass(&t.st, &t.url, &t.ix).await;
+    assert!(rewound.reorg_rewound_to.is_some(), "{rewound:?}");
+    let mut refill_passes = 0;
+    loop {
+        assert_eq!(t.cursor().await.folded_block, None, "no publish mid-refill");
+        assert!(matches!(
+            t.read(super::owned_items::Rule::Complete).await,
+            Err(super::owned_items::ReadError::NotReady(..))
+        ));
+        if pass(&t.st, &t.url, &t.ix).await.published {
+            break;
+        }
+        refill_passes += 1;
+        assert!(refill_passes < 40, "the refill never published");
+    }
+    t.assert_all_owned().await;
+    t.db.drop().await;
+}
+
+/// A published matic index and a late collection with no token below the
+/// published block, admitted by a held pass; its backfill of five lane
+/// windows takes several passes of two requests.
+async fn held_over_a_long_backfill()
+-> Option<(ScratchDb, SharedState, String, NftIndex, chain_walk::Cursor)> {
+    let db = ScratchDb::create().await?;
+    let s = Deployments::mainnet(ChainNet::Matic).start;
+    let (c1, late) = (
+        "0x00000000000000000000000000000000000000c1",
+        "0x00000000000000000000000000000000000000c3",
+    );
+    seed_collection(
+        &db.pool,
+        "matic",
+        c1,
+        s + 10,
+        "urn:decentraland:matic:collections-v2:0xc1",
+        "Pirates",
+    )
+    .await;
+    let head = s + 45_000;
+    let chain = FakeChain::new(
+        head,
+        vec![
+            transfer(c1, ZERO, ALICE, v2_token(0, 1), s + 100, 0),
+            transfer(late, ZERO, ALICE, v2_token(0, 8), head + 10, 0),
+        ],
+        1_000_000,
+        100,
+    );
+    let url = serve(chain.clone()).await;
+    let st = state_over(db.pool.clone(), &url, index_settings(2, 50_000), false);
+    let ix = NftIndex::new(ChainNet::Matic);
+    assert!(publish_nft(&st, &url, &ix).await.published);
+    let published = chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
+        .await
+        .unwrap()
+        .unwrap();
+    seed_collection(
+        &db.pool,
+        "matic",
+        late,
+        s + 400,
+        "urn:decentraland:matic:collections-v2:0xc3",
+        "Late",
+    )
+    .await;
+    *chain.head.lock() = head + 100;
+    let held = pass(&st, &url, &ix).await;
+    assert!(!held.folded && !held.published, "{held:?}");
+    Some((db, st, url, ix, published))
+}
+
+/// A backfill that finds nothing over several passes keeps the standing
+/// publication until the pass that completes it folds and publishes.
+#[tokio::test]
+async fn a_backfill_over_several_passes_keeps_the_publication_until_it_folds() {
+    let Some((db, st, url, ix, published)) = held_over_a_long_backfill().await else {
+        return;
+    };
+    let mut unfolded_passes = 0;
+    loop {
+        let o = pass(&st, &url, &ix).await;
+        if o.published {
+            break;
+        }
+        assert!(!o.folded, "{o:?}");
+        let c = chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (c.folded_block, c.folded_at, c.fold_through),
+            (
+                published.folded_block,
+                published.folded_at,
+                published.fold_through
+            ),
+            "pass {unfolded_passes}: the publication stays"
+        );
+        unfolded_passes += 1;
+        assert!(unfolded_passes < 40, "the backfill never completed");
+    }
+    assert!(unfolded_passes >= 2, "the backfill spans passes");
+    assert_eq!(
+        owner_of(
+            &db.pool,
+            "matic",
+            "0x00000000000000000000000000000000000000c3",
+            v2_token(0, 8)
+        )
+        .await,
+        Some(Some(ALICE.to_string()))
+    );
+    db.drop().await;
+}
+
+/// The lanes keep the hold's limit in a pass they do not complete: a
+/// publication past the ready window is withdrawn before the backfill folds.
+#[tokio::test]
+async fn a_backfill_over_several_passes_withdraws_a_publication_past_the_ready_window() {
+    let Some((db, st, url, ix, _)) = held_over_a_long_backfill().await else {
+        return;
+    };
+    sqlx::query(
+        "UPDATE shop.chain_cursor SET folded_at = folded_at - interval '31 minutes' \
+         WHERE indexer = 'nft' AND network = 'matic'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let o = pass(&st, &url, &ix).await;
+    assert!(!o.published, "{o:?}");
+    let c = chain_walk::cursor(&db.pool, INDEXER_NFT, ChainNet::Matic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((c.folded_block, c.folded_at), (None, None), "{c:?}");
+    assert!(publish_nft(&st, &url, &ix).await.published);
+    db.drop().await;
+}
+
+/// The held fold, its expiry and a lane's withdrawal are counted.
+#[test]
+fn held_folds_and_lane_withdrawals_are_counted() {
+    let registry = dcl_metrics::Registry::new(&[chain_walk::FAMILIES]).unwrap();
+    let recorder = registry
+        .builder(dcl_metrics::PrometheusBuilder::new())
+        .unwrap()
+        .build_recorder();
+    let handle = recorder.handle();
+    let counted = |line: &str| handle.render().lines().any(|l| l == line);
+    dcl_metrics::with_local_recorder(&recorder, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let Some(t) = LateAdmission::set_up().await else {
+                    return;
+                };
+                assert!(!pass(&t.st, &t.url, &t.ix).await.folded);
+                assert!(
+                    counted(
+                        "catalyst_index_fold_holds_total{indexer=\"nft\",network=\"matic\",outcome=\"held\"} 1"
+                    ),
+                    "{}",
+                    handle.render()
+                );
+                // The next pass's lane writes the late collection's early token.
+                assert!(pass(&t.st, &t.url, &t.ix).await.published);
+                assert!(
+                    counted("catalyst_index_nft_backfill_withdrawals_total{network=\"matic\"} 1"),
+                    "{}",
+                    handle.render()
+                );
+                t.db.drop().await;
+            });
+    });
 }
 
 /// A fold that runs while a backfill is owed clears the publish marker in the

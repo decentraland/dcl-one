@@ -27,7 +27,8 @@
 //! main range and refolded whole when it completes. While a backfill is
 //! owed the walk holds its fold (`ChainIndex::holds_fold`), so the standing
 //! publication, which never held that collection, keeps serving while it is
-//! within `READY_WINDOW`. A lane
+//! within `READY_WINDOW`; past it the close's fold or the next lanes withdraw
+//! it. A lane
 //! window that writes rows clears the publish marker in its transaction, as
 //! does a fold that still owes a backfill: a network publishes only with no
 //! backfill owed.
@@ -1381,6 +1382,22 @@ impl ChainIndex for NftIndex {
         .bind(self.net.db_name())
         .fetch_all(pool)
         .await?;
+        // A pass the lanes pause never closes: the hold's limit is kept here too.
+        if !owed.is_empty()
+            && chain_walk::standing_publication(pool, INDEXER_NFT, self.net).await? == Some(false)
+        {
+            let mut tx = pool.begin().await?;
+            owner.check(&mut tx).await?;
+            withdraw_publication(&mut tx, self.net).await?;
+            tx.commit().await?;
+            chain_walk::FOLD_HOLDS
+                .handle([INDEXER_NFT, self.net.db_name(), "expired"])
+                .increment(1);
+            tracing::warn!(
+                network = self.net.db_name(),
+                "nft index: a backfill is owed past the ready window; the publication is withdrawn"
+            );
+        }
         let mut used = chain_walk::Spent::default();
         // The cursor block's header that closed the last lane window opens
         // the next one: one read a window, the bracket unbroken.
@@ -1461,7 +1478,8 @@ impl ChainIndex for NftIndex {
                 owner.check(&mut tx).await?;
                 // Rows below the published block would read as published
                 // before their fold: withdraw it in this transaction.
-                if insert_events(&mut tx, self.net, &rows).await? > 0 {
+                let withdraws = insert_events(&mut tx, self.net, &rows).await? > 0;
+                if withdraws {
                     withdraw_publication(&mut tx, self.net).await?;
                 }
                 sqlx::query(
@@ -1474,6 +1492,11 @@ impl ChainIndex for NftIndex {
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
+                if withdraws {
+                    chain_walk::BACKFILL_WITHDRAWALS
+                        .handle([self.net.db_name()])
+                        .increment(1);
+                }
                 next = casts::to_i64(w.reached)? + 1;
             }
             tracing::info!(network = self.net.db_name(), contract = %contract.contract_address, "nft index: backfill complete; its tokens are refolded at the next fold");
