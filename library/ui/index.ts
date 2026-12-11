@@ -15,6 +15,13 @@ export type {
   NavBarSection,
   NavBarSignIn
 } from './components/NavBar/NavBar'
+export { DECENTRALAND_SOCIALS, Footer, FooterChevron } from './components/Footer/Footer'
+export type {
+  FooterColumn,
+  FooterLink,
+  FooterProps,
+  FooterSocial
+} from './components/Footer/Footer'
 export {
   decentralandNavigation,
   decentralandNavigationSection,
@@ -106,6 +113,8 @@ export type {
   CheckboxLabelProps
 } from './components/CheckboxLabel/CheckboxLabel'
 
+export { CoverUploader } from './components/CoverUploader/CoverUploader'
+export type { CoverUploaderProps } from './components/CoverUploader/CoverUploader'
 export { InputExplorerNames } from './components/InputExplorerNames/InputExplorerNames'
 export type { InputExplorerNamesProps } from './components/InputExplorerNames/InputExplorerNames'
 
@@ -300,6 +309,11 @@ export type {
 } from './components/PaymentOption/PaymentOption'
 
 export { Dropdown } from './components/Dropdown/Dropdown'
+export { LanguageDropdown } from './components/LanguageDropdown/LanguageDropdown'
+export type {
+  LanguageDropdownProps,
+  LanguageOption
+} from './components/LanguageDropdown/LanguageDropdown'
 export type {
   HudDropdownOption,
   HudDropdownProps,
