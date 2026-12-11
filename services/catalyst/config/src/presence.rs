@@ -10,10 +10,6 @@ pub struct PresenceConfig {
     #[arg(long, env = "PRESENCE_SNAPSHOT_INTERVAL_SECS", default_value_t = 60)]
     pub presence_snapshot_interval_secs: u64,
 
-    /// The Genesis realm name the collector records on its scene occupancy rows.
-    #[arg(long, env = "PRESENCE_GENESIS_REALM", default_value = "main")]
-    pub presence_genesis_realm: String,
-
     /// Days of presence snapshots to keep; unset keeps everything.
     #[arg(long, env = "PRESENCE_RETENTION_DAYS")]
     pub presence_retention_days: Option<u32>,

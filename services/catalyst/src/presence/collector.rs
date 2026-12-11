@@ -62,18 +62,14 @@ pub fn pass_clock(now: DateTime<Utc>) -> NaiveDateTime {
 /// the pass records nothing, because zero peers would read as a quiet realm.
 /// A failed content lookup or an out-of-range figure fails the pass (a
 /// partial snapshot would read as a quiet realm too).
-pub async fn fetch(
-    sources: &dyn Sources,
-    realm: &str,
-    taken_at: NaiveDateTime,
-) -> Result<Option<SnapshotData>> {
+pub async fn fetch(sources: &dyn Sources, taken_at: NaiveDateTime) -> Result<Option<SnapshotData>> {
     let Some(observation) = sources.observe().await? else {
         return Ok(None);
     };
     let world_users: usize = observation.worlds.iter().map(|(_, a)| a.len()).sum();
     Ok(Some(SnapshotData {
         taken_at,
-        realm: realm.to_string(),
+        realm: observation.realm,
         peers: observation.peers,
         islands: observation.islands,
         hot_scenes: observation.hot_scenes,
@@ -418,7 +414,6 @@ async fn collect_and_maintain(
         () = cancel.cancelled() => anyhow::bail!("{CANCELLED}"),
         data = fetch(
             state.sources.as_ref(),
-            &state.settings.genesis_realm,
             pass_clock(now),
         ) => data?,
     };

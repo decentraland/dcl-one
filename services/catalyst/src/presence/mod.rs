@@ -59,7 +59,6 @@ use crate::shared::{cors, nul_guard};
 
 pub const SCHEMA: &str = "presence";
 pub const DEFAULT_SNAPSHOT_INTERVAL_SECS: u64 = 60;
-pub const DEFAULT_GENESIS_REALM: &str = "main";
 pub const HISTORY_DEFAULT_LIMIT: i64 = 200;
 pub const HISTORY_MAX_LIMIT: i64 = 5000;
 /// Expired snapshots one pass deletes at most: a day of passes at the default interval.
@@ -80,8 +79,6 @@ pub struct Settings {
     pub switch: &'static str,
     /// `PRESENCE_SNAPSHOT_INTERVAL_SECS` (60).
     pub snapshot_interval: Duration,
-    /// `PRESENCE_GENESIS_REALM` (`main`): the realm the Genesis rosters are asked for.
-    pub genesis_realm: String,
     /// `PRESENCE_RETENTION_DAYS`: unset keeps every snapshot, as the old archive did.
     pub retention_days: Option<u32>,
 }
@@ -92,7 +89,6 @@ impl Settings {
             writes_enabled,
             switch: SOURCE_CONFIGURE,
             snapshot_interval: Duration::from_secs(DEFAULT_SNAPSHOT_INTERVAL_SECS),
-            genesis_realm: DEFAULT_GENESIS_REALM.to_string(),
             retention_days: None,
         }
     }
@@ -109,20 +105,12 @@ impl Settings {
     }
 
     /// The old knobs, with their old defaults for an unset or zero value.
-    pub fn with_knobs(
-        mut self,
-        interval_secs: u64,
-        genesis_realm: Option<&str>,
-        retention_days: Option<u32>,
-    ) -> Self {
+    pub fn with_knobs(mut self, interval_secs: u64, retention_days: Option<u32>) -> Self {
         self.snapshot_interval = Duration::from_secs(if interval_secs == 0 {
             DEFAULT_SNAPSHOT_INTERVAL_SECS
         } else {
             interval_secs
         });
-        if let Some(realm) = genesis_realm.map(str::trim).filter(|r| !r.is_empty()) {
-            self.genesis_realm = realm.to_string();
-        }
         self.retention_days = retention_days.filter(|d| *d > 0);
         self
     }

@@ -1479,7 +1479,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         )
         .with_knobs(
             config.presence.presence_snapshot_interval_secs,
-            Some(&config.presence.presence_genesis_realm),
             config.presence.presence_retention_days,
         ),
         presence::sources::ModuleSources::new(

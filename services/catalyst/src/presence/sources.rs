@@ -15,6 +15,9 @@ use crate::comms::stats;
 /// One pass's reading of the view.
 #[derive(Debug, Clone, Default)]
 pub struct Observation {
+    /// The Genesis realm name the view classifies by: the label of the
+    /// snapshot's `scene_occupancy.realm`, so label and classification cannot differ.
+    pub realm: String,
     /// The Genesis members, with their parcel and last position.
     pub peers: Vec<Peer>,
     pub islands: Vec<Island>,
@@ -127,6 +130,7 @@ pub async fn observe(
         hot_scenes.push(hot_scene);
     }
     Ok(Some(Observation {
+        realm: population.genesis_realm().to_string(),
         peers: peers(&population),
         islands: stats::render::public_islands(&snapshot)
             .into_iter()

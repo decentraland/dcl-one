@@ -583,7 +583,7 @@
         {
           "path": "/hot-scenes",
           "status": 200,
-          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":2,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
+          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":1,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
         },
         {
           "path": "/islands/C1",
@@ -879,7 +879,7 @@
         {
           "path": "/hot-scenes",
           "status": 200,
-          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":2,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
+          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":1,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
         },
         {
           "path": "/islands/C1",
@@ -1134,7 +1134,7 @@
         {
           "path": "/hot-scenes",
           "status": 200,
-          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":2,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
+          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":1,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
         },
         {
           "path": "/islands/C1",
@@ -1326,7 +1326,7 @@
         {
           "path": "/hot-scenes",
           "status": 200,
-          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":2,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
+          "body": "[{\"id\":\"z\",\"name\":null,\"baseCoords\":[-12,3,null,0],\"usersTotalCount\":1,\"parcels\":[[1,0],[1,0]],\"thumbnail\":\"https://content.example/content//contents/first\",\"creator\":7,\"projectId\":[\"raw\"],\"description\":false},{\"id\":\"a\",\"baseCoords\":[4],\"usersTotalCount\":0,\"parcels\":[]}]"
         },
         {
           "path": "/islands/C1",

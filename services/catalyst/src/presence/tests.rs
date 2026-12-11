@@ -51,6 +51,7 @@ impl Sources for FakeSources {
             return Ok(None);
         }
         Ok(Some(Observation {
+            realm: "main".into(),
             peers: self.peers.clone(),
             islands: self.islands.clone(),
             hot_scenes: self.hot_scenes.clone(),
@@ -1161,8 +1162,8 @@ mod module_sources {
         )
     }
     use async_trait::async_trait;
-    use std::sync::Arc;
     use serde_json::{Value, json};
+    use std::sync::Arc;
     struct NoContent;
     #[async_trait]
     impl stats::content::Source for NoContent {
@@ -1456,7 +1457,11 @@ mod module_sources {
             .unwrap();
         let scene = &result.hot_scenes[0];
         assert_eq!(scene.scene_id, id);
-        assert_eq!(scene.users_count, Some(2));
+        assert_eq!(
+            scene.users_count,
+            Some(1),
+            "a repeated parcel holds its user once"
+        );
         assert_eq!(scene.parcel_count, 2);
         assert_eq!(scene.base_x, Some(coordinate));
         assert_eq!(scene.name, None);
@@ -1466,7 +1471,7 @@ mod module_sources {
         let docs = source.fetch(std::slice::from_ref(&pointer)).await.unwrap();
         let http = stats::content::hot_scenes(&docs, &[(pointer, 1)], "").unwrap();
         assert!(http.contains(r#""name":{"z":1,"a":2}"#));
-        assert!(http.contains(r#""usersTotalCount":2"#));
+        assert!(http.contains(r#""usersTotalCount":1"#));
         assert!(http.contains(&format!(r#""id":"{id}""#)));
     }
 
@@ -1534,6 +1539,53 @@ mod module_sources {
             seen.worlds,
             vec![("bob.dcl.eth".to_string(), vec![format!("0x{:040x}", 3)])]
         );
+    }
+
+    /// A parcel listed twice in a scene holds its users once, in the scene's
+    /// count as in its occupancy; the snapshot is labelled with the realm name
+    /// the view itself classifies Genesis by.
+    #[tokio::test]
+    async fn a_repeated_parcel_counts_once_and_the_label_is_the_views_realm() {
+        struct Repeated;
+        #[async_trait]
+        impl stats::content::Source for Repeated {
+            async fn fetch(
+                &self,
+                _: &[String],
+            ) -> Result<Vec<crate::content::OrderedJson>, stats::content::Error> {
+                Ok(vec![
+                    serde_json::from_str(
+                        r#"{"id":"s","metadata":{"scene":{"base":"4,4","parcels":["4,4","4,4","5,4"]}}}"#,
+                    )
+                    .unwrap(),
+                ])
+            }
+        }
+        let reader = Arc::new(stats::Reader::default());
+        reader.population().set_genesis_realm("zone");
+        let bus = InProcessBus::new();
+        let _sub = reader.subscribe(&bus);
+        let at = |n, parcel: (i32, i32)| {
+            member(
+                n,
+                "zone",
+                Some(parcel),
+                [f64::from(parcel.0) * 16., 0., f64::from(parcel.1) * 16.],
+            )
+        };
+        let snapshot = Snapshot {
+            members: vec![at(1, (4, 4)), at(2, (4, 4)), at(3, (5, 4))],
+            taken_at_ms: 1,
+            ..Default::default()
+        };
+        publish_snapshot(&bus, &snapshot, 1);
+        let seen = super::super::sources::observe(&reader, &Repeated, "")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(seen.realm, "zone");
+        assert_eq!(seen.hot_scenes[0].users_count, Some(3));
+        assert_eq!(seen.occupancy[0].2.len(), 3);
     }
 
     #[tokio::test]
@@ -1930,7 +1982,7 @@ mod module_sources {
         let scene: (String, Option<i32>, Option<i32>, Option<i32>, i32) = sqlx::query_as(
             "SELECT scene_id, base_x, base_y, users_count, parcel_count FROM presence.hot_scene_snapshots WHERE snapshot_id=$1"
         ).bind(id).fetch_one(&pool).await.unwrap();
-        assert_eq!(scene, ("retained".into(), Some(-1), Some(0), Some(2), 2));
+        assert_eq!(scene, ("retained".into(), Some(-1), Some(0), Some(1), 2));
         let mut committed = Vec::new();
         for path in paths {
             let (status, _, body) = super::get(&app, path).await;
@@ -2072,19 +2124,17 @@ async fn the_envelope_has_the_data_plane_shape() {
 
 #[test]
 fn settings_keep_the_old_defaults_for_unset_or_zero_knobs() {
-    let s = Settings::new(false).with_knobs(0, Some("  "), Some(0));
+    let s = Settings::new(false).with_knobs(0, Some(0));
     assert_eq!(s.snapshot_interval, std::time::Duration::from_secs(60));
-    assert_eq!(s.genesis_realm, "main");
     assert_eq!(s.retention_days, None);
-    let s = Settings::new(true).with_knobs(120, Some("test"), Some(30));
+    let s = Settings::new(true).with_knobs(120, Some(30));
     assert_eq!(
         (
             s.writes_enabled,
             s.snapshot_interval.as_secs(),
-            s.genesis_realm.as_str(),
             s.retention_days
         ),
-        (true, 120, "test", Some(30))
+        (true, 120, Some(30))
     );
 }
 

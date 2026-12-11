@@ -5,7 +5,7 @@ macro_rules! json {
     ($($tokens:tt)*) => { serde_json::from_value::<crate::content::OrderedJson>(serde_json::json!($($tokens)*)).unwrap() };
 }
 #[test]
-fn hot_scene_fields_preserve_null_coercion_duplicate_counts_and_raw_urls() {
+fn hot_scene_fields_preserve_null_coercion_and_raw_urls_and_count_a_repeated_parcel_once() {
     let scenes = vec![
         json!({"id":"z","metadata":{"scene":{"base":"  -12x,+3,wat,0x10","parcels":["1,2","1,2"]},"display":{"title":null,"navmapThumbnail":"thumb","description":false},"contact":{"name":7},"source":{"projectId":["raw"]}},"content":[{"file":"thumb","hash":"first"},{"file":"thumb","hash":"second"}]}),
         json!({"id":"a","metadata":{"scene":{"base":"4","parcels":[]}}}),
@@ -13,7 +13,7 @@ fn hot_scene_fields_preserve_null_coercion_duplicate_counts_and_raw_urls() {
     let out = content::hot_scenes(&scenes, &[("1,2".into(), 2)], "https://content").unwrap();
     assert_eq!(
         out,
-        r#"[{"id":"z","name":null,"baseCoords":[-12,3,null,0],"usersTotalCount":4,"parcels":[[1,2],[1,2]],"thumbnail":"https://content/contents/first","creator":7,"projectId":["raw"],"description":false},{"id":"a","baseCoords":[4],"usersTotalCount":0,"parcels":[]}]"#
+        r#"[{"id":"z","name":null,"baseCoords":[-12,3,null,0],"usersTotalCount":2,"parcels":[[1,2],[1,2]],"thumbnail":"https://content/contents/first","creator":7,"projectId":["raw"],"description":false},{"id":"a","baseCoords":[4],"usersTotalCount":0,"parcels":[]}]"#
     );
 }
 #[test]
