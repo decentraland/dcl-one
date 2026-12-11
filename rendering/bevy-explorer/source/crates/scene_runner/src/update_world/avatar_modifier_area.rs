@@ -563,7 +563,7 @@ mod tests {
             .unwrap();
         let send = |transport_id, message| {
             sender
-                .try_send(
+                .send(
                     PlayerUpdate {
                         transport_id,
                         address,
@@ -610,7 +610,7 @@ mod tests {
         assert!(initial.transports.contains(&websocket));
 
         sender
-            .try_send(NetworkUpdate::PlayerLeft {
+            .send(NetworkUpdate::PlayerLeft {
                 transport_id: pulse,
                 address,
             })
@@ -751,7 +751,7 @@ mod tests {
         };
         for message in [PlayerMessage::Joined, arrival] {
             sender
-                .try_send(
+                .send(
                     PlayerUpdate {
                         transport_id: pulse,
                         address,

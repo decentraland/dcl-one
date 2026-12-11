@@ -310,7 +310,7 @@ mod tests {
             .unwrap();
         let join = |transport_id| {
             updates
-                .try_send(
+                .send(
                     PlayerUpdate {
                         transport_id,
                         address,
@@ -365,7 +365,7 @@ mod tests {
         check(&mut app, true);
 
         updates
-            .try_send(NetworkUpdate::PlayerLeft {
+            .send(NetworkUpdate::PlayerLeft {
                 transport_id: pulse,
                 address,
             })

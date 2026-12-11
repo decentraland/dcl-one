@@ -229,7 +229,7 @@ struct PlayerRole {
     context: Entity,
     /// `context`'s update channel, kept only to seed the routing transport's [`PulseSink`] when one
     /// is spawned. Routing never reads it — the component on the transport is what resolves.
-    sink: mpsc::Sender<NetworkUpdate>,
+    sink: mpsc::UnboundedSender<NetworkUpdate>,
     /// The realm's routing `Transport` entity, which doubles as the `transport_id` every inbound
     /// Pulse update is attributed to. `None` off a Pulse realm (the entity is despawned with the
     /// realm's transports): nothing routes then, so peers the decoder still tracks stay out of
@@ -287,7 +287,7 @@ struct ListenerRole {
 /// is the whole teardown: the peers it carried lose it from their presence set, and any routing that
 /// still points at it simply stops resolving. No map to keep in step with the world.
 #[derive(Component)]
-struct PulseSink(mpsc::Sender<NetworkUpdate>);
+struct PulseSink(mpsc::UnboundedSender<NetworkUpdate>);
 
 /// Deliver an inbound update on `transport`. A silent no-op once the transport is despawned, which
 /// is what makes a stale route harmless rather than a leak.
@@ -295,7 +295,7 @@ fn deliver(sinks: &Query<&PulseSink>, transport: Entity, address: Address, messa
     let Ok(sink) = sinks.get(transport) else {
         return;
     };
-    let _ = sink.0.try_send(
+    let _ = sink.0.send(
         PlayerUpdate {
             transport_id: transport,
             message,
@@ -312,7 +312,7 @@ fn report_left(sinks: &Query<&PulseSink>, transport: Entity, address: Address) {
     let Ok(sink) = sinks.get(transport) else {
         return;
     };
-    let _ = sink.0.try_send(NetworkUpdate::PlayerLeft {
+    let _ = sink.0.send(NetworkUpdate::PlayerLeft {
         transport_id: transport,
         address,
     });
