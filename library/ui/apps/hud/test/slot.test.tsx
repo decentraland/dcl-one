@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { Slot } from '../design/Slot'
+import { rarityTile } from '../design/rarityArt'
 
 const glyph = <svg data-testid="glyph" />
 
@@ -37,9 +38,9 @@ describe('Slot', () => {
       expect(onSelect).not.toHaveBeenCalled()
     })
 
-    it('draws the tile it is given behind the picture', () => {
-      const { container } = render(<Slot label="Hat" icon={glyph} thumbnail="hat.png" tile="tile.webp" />)
-      expect((container.querySelector('[data-rarity]') as HTMLElement).style.getPropertyValue('--slot-tile')).toContain('tile.webp')
+    it("draws its rarity's tile behind the picture", () => {
+      const { container } = render(<Slot label="Hat" icon={glyph} thumbnail="hat.png" rarity="epic" />)
+      expect((container.querySelector('[data-rarity]') as HTMLElement).style.getPropertyValue('--slot-tile')).toContain(rarityTile('epic'))
     })
   })
 
@@ -53,17 +54,6 @@ describe('Slot', () => {
       expect(onToggle).toHaveBeenCalledOnce()
       rerender(<Slot label="Hair" icon={glyph} thumbnail="hair.png" hidden forced onToggleHidden={onToggle} />)
       expect(screen.getByRole('button', { name: 'Hide Hair' })).toHaveAttribute('aria-pressed', 'true')
-    })
-  })
-
-  describe('when it cannot be used', () => {
-    it('cannot be pressed while loading or blocked', () => {
-      const { rerender } = render(<Slot label="Hat" icon={glyph} loading />)
-      expect(screen.getByRole('button', { name: 'Hat' })).toBeDisabled()
-      expect(screen.getByRole('button', { name: 'Hat' })).toHaveAttribute('aria-busy', 'true')
-      rerender(<Slot label="Hat" icon={glyph} blocked lockIcon={<svg data-testid="lock" />} />)
-      expect(screen.getByRole('button', { name: 'Hat' })).toBeDisabled()
-      expect(screen.getByTestId('lock')).toBeInTheDocument()
     })
   })
 

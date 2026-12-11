@@ -1,240 +1,180 @@
-@layer dcl.reset, dcl.foundations, dcl.components;
+/* Figma Explorer library `Slot`: 138×80 at --r-card corners, the 40px glyph 14px in and the 70px preview 63px in,
+   5px down, at 12px corners. The orange grows in on --ease-spring over --dur-pop, the ring and the unequip button
+   fade over --dur-tap, and the hide toggle sits in a --hide-overlay ring. The empty preview's purples (#66309c, its
+   upper half #7139a9) have no token. */
+.root {
+  position: relative;
+  box-sizing: border-box;
+  width: 138px;
+  height: 80px;
+  color: var(--dcl-neutrals-snow);
+}
 
-/* Figma Explorer library `Slot`: 138×80 at 14px corners, the 40px glyph 14px in and the 70px preview 63px in, 5px
-   down, at 12px corners. The empty preview's purples (#66309c, its upper half #7139a9), the hide toggle's 3px
-   #4e0e78 ring, the pulse of a slot whose item was just hidden and the 14px corners have no token. */
-@layer dcl.components {
-  .root {
-    position: relative;
-    box-sizing: border-box;
-    width: 138px;
-    height: 80px;
-    color: var(--dcl-neutrals-snow);
-  }
+.main {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-card);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
 
-  .main {
-    position: absolute;
-    inset: 0;
-    margin: 0;
-    padding: 0;
-    border: none;
-    border-radius: 14px;
-    background: none;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-  }
+.main:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
 
-  .main:disabled {
-    cursor: default;
-  }
+/* The selected slot's orange, grown from its centre. */
+.fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--dcl-brand-orange);
+  transform: scale(0);
+  transition: transform var(--dur-pop) var(--ease-spring);
+  pointer-events: none;
+}
 
-  .main:focus-visible {
-    outline: 2px solid var(--dcl-neutrals-snow);
-    outline-offset: 2px;
-  }
+.selected .fill {
+  transform: scale(1);
+}
 
-  /* The selected slot's orange, grown from its centre. */
-  .fill {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: var(--dcl-brand-orange);
-    transform: scale(0);
-    transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
-    pointer-events: none;
-  }
+.icon {
+  position: absolute;
+  left: 14px;
+  top: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+}
 
-  .selected .fill {
-    transform: scale(1);
-  }
+.preview {
+  position: absolute;
+  left: 63px;
+  top: 5px;
+  box-sizing: border-box;
+  width: 70px;
+  height: 70px;
+  overflow: hidden;
+  border-radius: var(--dcl-radius-md);
+  /* the rarity's tile (`--slot-tile`, set by the component from the HUD's rarity art) */
+  background-image: var(--slot-tile);
+  background-size: cover;
+  background-position: center;
+  box-shadow: inset 0 0 0 2px var(--dcl-neutrals-snow);
+}
 
-  .icon {
-    position: absolute;
-    left: 14px;
-    top: 20px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 40px;
-    height: 40px;
-  }
+.root[data-state='empty'] .preview {
+  background: linear-gradient(#7139a9 0 50%, #66309c 50% 100%);
+  box-shadow: inset 0 0 0 2.5px var(--dcl-rarities-legendary);
+}
 
-  .preview {
-    position: absolute;
-    left: 63px;
-    top: 5px;
-    box-sizing: border-box;
-    width: 70px;
-    height: 70px;
-    overflow: hidden;
-    border-radius: var(--dcl-radius-md);
-    /* the host's rarity tile (`--slot-tile`, set by the component), else the rarity's glow */
-    background-image: var(
-      --slot-tile,
-      radial-gradient(circle at 50% 40%, var(--dcl-neutrals-snow) 0%, var(--item-rarity, var(--dcl-neutrals-silver)) 100%)
-    );
-    background-size: cover;
-    background-position: center;
-    box-shadow: inset 0 0 0 2px var(--dcl-neutrals-snow);
-  }
+.picture {
+  position: absolute;
+  inset: 4px;
+  width: 62px;
+  height: 62px;
+  object-fit: contain;
+}
 
-  .root[data-state='empty'] .preview {
-    background: linear-gradient(#7139a9 0 50%, #66309c 50% 100%);
-    box-shadow: inset 0 0 0 2.5px var(--dcl-rarities-legendary);
-  }
+/* The hovered slot's 4px orange ring, drawn over the preview's edge. */
+.outline {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 4px var(--dcl-brand-orange);
+  opacity: 0;
+  transition: opacity var(--dur-tap) linear;
+}
 
-  .root[data-state='loading'] .preview {
-    background: linear-gradient(110deg, var(--dcl-neutrals-pearl) 30%, var(--dcl-neutrals-snow) 50%, var(--dcl-neutrals-pearl) 70%);
-    background-size: 200% 100%;
-    animation: shimmer 1.2s linear infinite;
-  }
+.main:hover .outline,
+.root:has(.toggle:hover, .unequip:hover) .outline,
+.selected .outline {
+  opacity: 1;
+}
 
-  .root[data-state='blocked'] .preview {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--dcl-neutrals-pearl);
-    color: var(--dcl-neutrals-pale-black);
-  }
+.unequip,
+.toggle {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--dcl-radius-sm);
+  font: inherit;
+  cursor: pointer;
+}
 
-  .picture {
-    position: absolute;
-    inset: 4px;
-    width: 62px;
-    height: 62px;
-    object-fit: contain;
-  }
+.unequip {
+  left: 103px;
+  top: 9px;
+  border: none;
+  background: var(--dcl-neutrals-pale-black);
+  color: var(--dcl-neutrals-snow);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-tap) linear;
+}
 
-  .lock {
-    display: flex;
-    width: 32px;
-    height: 32px;
-  }
+/* Shown while the slot is hovered or anything in it has the keyboard's focus. */
+.root:hover .unequip,
+.root:focus-within .unequip {
+  opacity: 1;
+  pointer-events: auto;
+}
 
-  /* The hovered slot's 4px orange ring, drawn over the preview's edge. */
-  .outline {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    box-shadow: inset 0 0 0 4px var(--dcl-brand-orange);
-    opacity: 0;
-    transition: opacity 120ms linear;
-  }
+.unequip:hover {
+  background: var(--dcl-neutrals-shadow);
+}
 
-  .main:not(:disabled):hover .outline,
-  .root:has(.toggle:hover, .unequip:hover) .outline,
-  .selected .outline {
-    opacity: 1;
-  }
+.toggle {
+  left: 113px;
+  top: 55px;
+  border: 3px solid var(--hide-overlay);
+  background: var(--dcl-neutrals-snow);
+  color: var(--dcl-system-red);
+}
 
-  .root[data-hiding] .preview {
-    animation: hiding 900ms ease-out 2;
-  }
+.toggle[data-forced] {
+  color: var(--dcl-neutrals-pale-black);
+}
 
-  .unequip,
-  .toggle {
-    position: absolute;
-    z-index: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    width: 26px;
-    height: 26px;
-    margin: 0;
-    padding: 0;
-    border-radius: var(--dcl-radius-sm);
-    font: inherit;
-    cursor: pointer;
-  }
+.toggle:hover {
+  background: var(--dcl-neutrals-pearl);
+}
 
+.unequip:focus-visible,
+.toggle:focus-visible {
+  outline: 2px solid var(--dcl-neutrals-snow);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fill,
+  .outline,
   .unequip {
-    left: 103px;
-    top: 9px;
-    border: none;
-    background: var(--dcl-neutrals-pale-black);
-    color: var(--dcl-neutrals-snow);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 120ms linear;
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .main {
+    border: 1px solid CanvasText;
   }
 
-  /* Shown while the slot is hovered or anything in it has the keyboard's focus. */
-  .root:hover .unequip,
-  .root:focus-within .unequip {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .unequip:hover {
-    background: var(--dcl-neutrals-shadow);
-  }
-
-  .toggle {
-    left: 113px;
-    top: 55px;
-    border: 3px solid #4e0e78;
-    background: var(--dcl-neutrals-snow);
-    color: var(--dcl-system-red);
-  }
-
-  .toggle[data-forced] {
-    color: var(--dcl-neutrals-pale-black);
-  }
-
-  .toggle:hover {
-    background: var(--dcl-neutrals-pearl);
-  }
-
-  .unequip:focus-visible,
-  .toggle:focus-visible {
-    outline: 2px solid var(--dcl-neutrals-snow);
-    outline-offset: 2px;
-  }
-
-  @keyframes shimmer {
-    from {
-      background-position: 100% 0;
-    }
-    to {
-      background-position: -100% 0;
-    }
-  }
-
-  @keyframes hiding {
-    from {
-      box-shadow: inset 0 0 0 2px var(--dcl-neutrals-snow), 0 0 0 0 var(--dcl-system-red);
-    }
-    50% {
-      box-shadow: inset 0 0 0 3px var(--dcl-system-red), 0 0 0 4px color-mix(in srgb, var(--dcl-system-red) 20%, transparent);
-    }
-    to {
-      box-shadow: inset 0 0 0 2px var(--dcl-neutrals-snow), 0 0 0 0 var(--dcl-system-red);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .fill,
-    .outline,
-    .unequip {
-      transition: none;
-    }
-
-    .root[data-state='loading'] .preview,
-    .root[data-hiding] .preview {
-      animation: none;
-    }
-  }
-
-  @media (forced-colors: active) {
-    .main {
-      border: 1px solid CanvasText;
-    }
-
-    .selected .main {
-      outline: 2px solid Highlight;
-      outline-offset: -2px;
-    }
+  .selected .main {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

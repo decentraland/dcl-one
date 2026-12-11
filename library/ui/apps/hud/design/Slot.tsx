@@ -4,8 +4,7 @@
 // toggle are buttons beside it, never inside it. The Backpack is its only host.
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import type { WearableCardRarity } from '@dcl/one-ui'
-// the shared WearableCard's rarity tones (--item-rarity), so a slot's preview matches the item cards
-import rarityStyles from '../../../components/WearableCard/rarity.module.css'
+import { rarityTile } from './rarityArt'
 import styles from './Slot.module.css'
 
 export type SlotLabels = {
@@ -24,22 +23,14 @@ export type SlotProps = {
   icon: ReactNode
   /** The equipped item's picture. Without one the slot is empty. */
   thumbnail?: string
-  /** The equipped item's rarity, which tints the preview behind its picture. */
+  /** The equipped item's rarity: the HUD's rarity tile behind its picture, as on the item cards. */
   rarity?: WearableCardRarity
-  /** The preview's background, a URL (the host's rarity tile). Without it, a wash of the rarity's colour. */
-  tile?: string
   /** The slot filters the catalogue: its orange fill, reported as `aria-pressed`. */
   selected?: boolean
-  /** The slot's item is still loading: a shimmering preview, and the slot cannot be pressed. */
-  loading?: boolean
-  /** The category cannot be used: a lock in the preview, and the slot cannot be pressed. */
-  blocked?: boolean
   /** The equipped item is hidden by another one: the hide toggle shows. */
   hidden?: boolean
   /** A hidden item the player shows anyway: the toggle reads pressed and draws `shownIcon`. */
   forced?: boolean
-  /** The item was just hidden: a red pulse around the preview. */
-  hiding?: boolean
   /** A press on the slot. */
   onSelect?: () => void
   /** Present for a removable equipped item: the unequip button shown while the slot is hovered or focused. */
@@ -52,8 +43,6 @@ export type SlotProps = {
   shownIcon?: ReactNode
   /** The unequip button's glyph, 10px. A cross by default. */
   unequipIcon?: ReactNode
-  /** The lock drawn in a blocked slot. */
-  lockIcon?: ReactNode
   /** A sound name the host's UI sound root plays on the unequip button. */
   unequipSound?: string
   labels?: Partial<SlotLabels>
@@ -76,45 +65,36 @@ export function Slot({
   icon,
   thumbnail,
   rarity = 'base',
-  tile,
   selected = false,
-  loading = false,
-  blocked = false,
   hidden = false,
   forced = false,
-  hiding = false,
   onSelect,
   onUnequip,
   onToggleHidden,
   hiddenIcon,
   shownIcon,
   unequipIcon,
-  lockIcon,
   unequipSound,
   labels,
   className
 }: SlotProps) {
   const [failed, setFailed] = useState<string | null>(null)
-  const filled = thumbnail != null && !loading && !blocked
+  const filled = thumbnail != null
   const text = {
     unequip: labels?.unequip ?? `Unequip ${label}`,
     show: labels?.show ?? `Show ${label}`,
     hide: labels?.hide ?? `Hide ${label}`
   }
-  const state = loading ? 'loading' : blocked ? 'blocked' : filled ? 'filled' : 'empty'
   return (
     <div
       className={[styles.root, selected && styles.selected, className].filter(Boolean).join(' ')}
-      data-state={state}
-      data-hiding={hiding || undefined}
+      data-state={filled ? 'filled' : 'empty'}
     >
       <button
         type="button"
         className={styles.main}
         aria-label={label}
         aria-pressed={selected}
-        aria-busy={loading || undefined}
-        disabled={loading || blocked}
         onClick={onSelect}
       >
         <span className={styles.fill} aria-hidden="true" />
@@ -122,15 +102,14 @@ export function Slot({
           {icon}
         </span>
         <span
-          className={[styles.preview, filled && rarityStyles.tone].filter(Boolean).join(' ')}
+          className={styles.preview}
           data-rarity={filled ? rarity : undefined}
-          style={filled && tile != null ? ({ '--slot-tile': `url("${tile}")` } as CSSProperties) : undefined}
+          style={filled ? ({ '--slot-tile': `url("${rarityTile(rarity)}")` } as CSSProperties) : undefined}
           aria-hidden="true"
         >
           {filled && thumbnail !== '' && failed !== thumbnail && (
             <img className={styles.picture} src={thumbnail} alt="" onError={() => setFailed(thumbnail)} />
           )}
-          {blocked && lockIcon != null && <span className={styles.lock}>{lockIcon}</span>}
           <span className={styles.outline} />
         </span>
       </button>

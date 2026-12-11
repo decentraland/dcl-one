@@ -164,7 +164,6 @@ function CategoryTile({
         icon={<CategoryIcon category={cat} size={39} />}
         thumbnail={equipped?.thumbnail ?? (equipped != null ? '' : undefined)}
         rarity={equipped != null ? asRarity(equipped.rarity) : undefined}
-        tile={equipped != null ? rarityTile(equipped.rarity) : undefined}
         selected={active}
         hidden={onToggleHide != null}
         forced={forced}
