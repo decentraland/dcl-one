@@ -1,7 +1,7 @@
 {
  "status": "Accepted starting bars. A value here changes only by the owner's decision; a wider bar for one run comes from the noise rule, not from editing this file.",
- "about": "A metric's bar is the largest |Bevy - Unity| it may have: max(abs, rel x |Unity|), by the metric's name after its last dot. noise_factor: the bar judged against is max(that bar, noise_factor x the Unity noise), the noise being the spread of the metric over two or more Unity traces of the same scenario. band: how far either side of a bar, or of a listed miss's recorded value, a value may land without changing the verdict. A metric without abs or rel is reported and not judged.",
- "band": 0.15,
+ "about": "A metric's bar is the largest |Bevy - Unity| it may have: max(abs, rel x |Unity|), by the metric's name after its last dot. noise_factor: the bar judged against is max(that bar, noise_factor x the Unity noise), the noise being the spread of the metric over two or more Unity traces of the same scenario. A value over its bar is a miss; at or under it, it passes. miss_band: how far either side of a listed miss's recorded value it may land and stay listed rather than fail as WORSE or IMPROVED. A metric without abs or rel is reported and not judged.",
+ "miss_band": 0.15,
  "noise_factor": 2,
  "metrics": {
   "gain": { "rel": 0.05, "row": "Turn gain (degrees per pointer unit, steady): 5 %" },

@@ -122,8 +122,8 @@ the 0.5 degree bar.
 A difference over its bar is a miss. To keep a known difference visible without failing every
 run, list it: `--write-misses <file>` writes the misses of a run, and `--misses <file>` judges a
 later run against that list. A run then fails on a new miss, on a listed miss that is met, and on
-a listed miss that moved past its recorded difference either way, by more than the bars' `band`
-(15 %); a value within the band of its bar passes either way. `--strict` makes a failing run exit
+a listed miss that moved past its recorded difference either way, by more than the bars'
+`miss_band` (15 %). The bar itself has no band: a value over it is a miss, at or under it passes. `--strict` makes a failing run exit
 1, and `--json` prints the whole result.
 
 `--metrics <trace>` prints one trace's metrics and setup checks.

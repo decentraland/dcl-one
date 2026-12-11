@@ -41,8 +41,8 @@ over the Unity traces of one level, scenario and frame rate: the repeats of `--u
 `--unity-noise`, a second Unity run. The report lists every widened bar. A row whose difference
 passes its bar is a miss. `--misses` lists the misses known so far, each with its recorded |difference|; the run
 fails on a miss not listed (NEW), a listed one met (FIXED), or a listed one that moved past its
-recorded value either way (WORSE, IMPROVED), by more than the bars' band. A value within the band
-of its bar may go either way (on the bar). `--write-misses` writes the list this run would hold.
+recorded value either way (WORSE, IMPROVED), by more than the bars' `miss_band`. A value over its
+bar is a miss, however close; at or under it, it passes. `--write-misses` writes the list this run would hold.
 A trace that fails a setup check (no camera keys, wrong level, input mismatches, a frame rate
 under 75 % of its target, look motion not consumed) fails the run too.
 """
@@ -466,30 +466,29 @@ def set_bar(row: Row, bars: dict):
 
 def judge(row: Row, bars: dict, listed: dict):
     """The row's verdict against its bar and the listed misses, as in a cell of the replication
-    test rig: NEW, FIXED, WORSE and IMPROVED fail; `miss (listed)`, `on the bar` and `ok` pass."""
-    band = bars.get("band", 0.15)
+    test rig: NEW, FIXED, WORSE and IMPROVED fail; `miss (listed)` and `ok` pass. A value over its
+    bar is a miss; `miss_band` only keeps a listed miss from flipping on noise around its recorded
+    value."""
+    miss_band = bars.get("miss_band", 0.15)
     limit = row.bar
     if limit is None:
         row.verdict = "no bar"
         return
     v = row.value
-    clearly = math.isnan(v) or v > limit * (1 + band)
-    nearly = math.isnan(v) or v > limit * (1 - band)
+    over = math.isnan(v) or v > limit
     has = row.key in listed
     recorded = listed.get(row.key)
     recorded = NAN if recorded is None else float(recorded)
-    if clearly and not has:
+    if over and not has:
         row.verdict = "NEW"
-    elif has and not nearly:
+    elif has and not over:
         row.verdict = "FIXED"
-    elif has and ((math.isnan(v) and not math.isnan(recorded)) or (not math.isnan(v) and not math.isnan(recorded) and v > recorded * (1 + band))):
+    elif has and ((math.isnan(v) and not math.isnan(recorded)) or (not math.isnan(v) and not math.isnan(recorded) and v > recorded * (1 + miss_band))):
         row.verdict = "WORSE"
-    elif has and not math.isnan(v) and (math.isnan(recorded) or v < recorded * (1 - band)):
+    elif has and not math.isnan(v) and (math.isnan(recorded) or v < recorded * (1 - miss_band)):
         row.verdict = "IMPROVED"
     elif has:
         row.verdict = "miss (listed)"
-    elif nearly:
-        row.verdict = "on the bar"
     else:
         row.verdict = "ok"
 
@@ -1000,7 +999,16 @@ def selftest() -> int:
         row = Row("third", "s", "yaw1.gain", 0.1, 0.1052, 0.0052, 0.0052, 60, (1, 1))
         set_bar(row, bars)
         judge(row, bars, {})
-        c.true("a value just past its bar (5 % of the gain) is on the bar and passes", row.verdict == "on the bar", f"{row.verdict}, bar {fmt(row.bar)}")
+        c.true("a value just past its bar (5 % of the gain) is a new miss", row.verdict == "NEW", f"{row.verdict}, bar {fmt(row.bar)}")
+        row = Row("third", "s", "yaw1.gain", 0.1, None, None, 0.0, 60, (1, 1))
+        set_bar(row, bars)
+        row.value = row.bar
+        judge(row, bars, {})
+        c.true("a value at its bar passes", row.verdict == "ok", f"{row.verdict}, bar {fmt(row.bar)}")
+        row = Row("third", "s", "yaw1.gain", 0.1, 0.1052, 0.0052, 0.0052, 60, (1, 1))
+        set_bar(row, bars)
+        judge(row, bars, {row.key: 0.0055})
+        c.true("a listed miss within the miss band of its recorded value stays listed", row.verdict == "miss (listed)", row.verdict)
         row = Row("third", "s", "yaw1.gain", 0.1, None, None, NAN, 60, (1, 1))
         set_bar(row, bars)
         judge(row, bars, {})
@@ -1029,7 +1037,7 @@ def selftest() -> int:
         c.true("without the noise run, the table bar fails the gain", gain.verdict == "NEW" and not gain.widened, f"{gain.verdict}, bar {fmt(gain.bar)}")
         res = analyze(uni, off, bars, {}, noisy)
         gain = next(r for r in res["rows"] if r.metric == "yaw1.gain")
-        c.true("with it, the gain's bar widens and passes", gain.verdict in ("ok", "on the bar") and gain.widened, f"{gain.verdict}, bar {fmt(gain.bar)}, noise {fmt(gain.noise)}")
+        c.true("with it, the gain's bar widens and passes", gain.verdict == "ok" and gain.widened, f"{gain.verdict}, bar {fmt(gain.bar)}, noise {fmt(gain.noise)}")
         md = render_md(res)
         c.true("the report lists the widened bar", "Bars widened by the noise" in md and "| third | look-yaw-step-200 | yaw1.gain |" in md)
         c.true("the report states both clients' sensitivity", "cam_sensitivity 5," in md and "cam_sensitivity {slider 10," in md)
