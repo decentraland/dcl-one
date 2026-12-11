@@ -4,9 +4,17 @@
 //! answers them under `/comms` and `/stats`, which this module does not use. The people it reads
 //! come from the island rosters, which list Genesis members only: the bots of a run stand in a
 //! realm of their own, so a run's bots are not listed unless they stand in the Genesis realm.
+//! [`Statistics`] reads the stream the servers publish those routes from, which holds every realm.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
+
+use catalyst_comms::gatekeeper::bus::{BrokerBus, NatsBus, NatsSubscription};
+use catalyst_comms::population::State as ViewState;
+use catalyst_comms::protocol::pulse::decentraland::kernel::comms::v3::IslandStatusMessage;
+use catalyst_comms::stats::Reader;
+use prost::Message as _;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -279,6 +287,80 @@ pub async fn islands(api: &Url) -> Result<Vec<Island>> {
 /// island is not seen here, and positions are up to 5 s old.
 pub async fn peers(api: &Url) -> Result<Vec<Peer>> {
     Ok(peers_of(&islands(api).await?))
+}
+
+/// The members and islands Pulse publishes on the broker, of every realm: what the public routes
+/// are projected from, before the Genesis filter. It follows the stream from when it is built.
+pub struct Statistics {
+    reader: Arc<Reader>,
+    _subscription: NatsSubscription,
+    _bus: BrokerBus,
+}
+
+impl Statistics {
+    /// Connects to the broker at `url` and starts following the statistics stream. The link comes
+    /// up in the background; [`Statistics::peers`] says so until a snapshot has arrived.
+    pub fn connect(url: &str) -> Self {
+        let bus = BrokerBus::new(Some(url.to_owned()), "comms-e2e-oracle");
+        bus.connect();
+        let reader = Arc::new(Reader::default());
+        let subscription = reader.subscribe(&bus);
+        Self {
+            reader,
+            _subscription: subscription,
+            _bus: bus,
+        }
+    }
+
+    /// The islands of the topology Pulse published, each with the members it lists, of every
+    /// realm. A wallet in a roster that no member record holds is not listed.
+    pub fn islands(&self) -> Result<Vec<Island>> {
+        let population = self.reader.population().read();
+        if population.state() == ViewState::Unavailable {
+            bail!("no statistics snapshot has arrived from the broker lately");
+        }
+        let members: BTreeMap<&str, _> = population
+            .members()
+            .map(|member| (&*member.wallet, member))
+            .collect();
+        let snapshot = self.reader.snapshot();
+        let topology = IslandStatusMessage::decode(snapshot.islands.as_slice())
+            .context("the published island topology")?;
+        Ok(topology
+            .data
+            .into_iter()
+            .filter(|island| island.center.is_some())
+            .map(|island| {
+                let peers = island
+                    .peers
+                    .iter()
+                    .filter_map(|wallet| members.get(wallet.as_str()))
+                    .map(|member| {
+                        let [x, y] = member
+                            .parcel
+                            .map_or([f64::NAN; 2], |(x, y)| [f64::from(x), f64::from(y)]);
+                        Peer {
+                            address: member.wallet.to_string(),
+                            island: Some(island.id.clone()),
+                            last_ping_ms: member.updated_ms,
+                            parcel: [x, y],
+                            position: member.position,
+                        }
+                    })
+                    .collect();
+                Island {
+                    id: island.id,
+                    max_peers: u64::from(island.max_peers),
+                    peers,
+                }
+            })
+            .collect())
+    }
+
+    /// The peers the published islands list, each with its island, like [`peers_of`].
+    pub fn peers(&self) -> Result<Vec<Peer>> {
+        Ok(peers_of(&self.islands()?))
+    }
 }
 
 /// The entries of `peers` whose address is `address` (case-insensitive): more than one is a ghost,

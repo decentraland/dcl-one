@@ -238,21 +238,36 @@ pub async fn expect_clients_meet(
     .await
 }
 
+/// The members and islands Pulse publishes, read from the broker the stack file names. The bots
+/// of a run stand in a realm of their own, which no public route lists.
+pub fn statistics(ctx: &Ctx) -> Result<std::sync::Arc<oracle::Statistics>> {
+    static SOURCE: std::sync::OnceLock<std::sync::Arc<oracle::Statistics>> =
+        std::sync::OnceLock::new();
+    if let Some(held) = SOURCE.get() {
+        return Ok(held.clone());
+    }
+    let stack = ctx.stack();
+    let variable = stack
+        .statistics_bus_env
+        .as_deref()
+        .ok_or_else(|| anyhow!("the stack file has no statistics broker (`statistics_bus_env`)"))?;
+    let source = std::sync::Arc::new(oracle::Statistics::connect(&stack.secret(variable)?));
+    Ok(SOURCE.get_or_init(|| source).clone())
+}
+
 /// Waits until the statistics route lists `address` exactly `count` times and returns those
 /// entries.
 pub async fn expect_peer_count(ctx: &Ctx, address: &str, count: usize) -> Result<Vec<Peer>> {
-    let api = api(ctx)?.clone();
+    let statistics = statistics(ctx)?;
     expect_async(
         ctx,
-        &format!("the statistics route lists {address} {count} time(s)"),
+        &format!("the published members list {address} {count} time(s)"),
         STATISTICS_DEADLINE,
         POLL,
         || {
-            let api = api.clone();
+            let statistics = statistics.clone();
             async move {
-                let peers = oracle::peers(&api)
-                    .await
-                    .map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 let held: Vec<Peer> = oracle::of_wallet(&peers, address)
                     .into_iter()
                     .cloned()
@@ -270,18 +285,16 @@ pub async fn expect_peer_count(ctx: &Ctx, address: &str, count: usize) -> Result
 
 /// Waits until `address` is in some island of the statistics route and returns its id.
 pub async fn expect_island_of(ctx: &Ctx, address: &str) -> Result<String> {
-    let api = api(ctx)?.clone();
+    let statistics = statistics(ctx)?;
     expect_async(
         ctx,
-        &format!("{address} is in an island of the statistics route"),
+        &format!("{address} is in an island of the published topology"),
         STATISTICS_DEADLINE,
         POLL,
         || {
-            let api = api.clone();
+            let statistics = statistics.clone();
             async move {
-                let peers = oracle::peers(&api)
-                    .await
-                    .map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 oracle::of_wallet(&peers, address)
                     .into_iter()
                     .find_map(|peer| peer.island.clone())

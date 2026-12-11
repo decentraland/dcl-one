@@ -36,6 +36,13 @@ const API: Needs = Needs {
     ..Needs::NONE
 };
 
+/// The scenarios that look for their bots among the members Pulse publishes: the bots stand in a
+/// realm of their own, which no public route lists.
+const MEMBERS: Needs = Needs {
+    statistics_bus: true,
+    ..API
+};
+
 const MODERATION: Needs = Needs {
     moderator: true,
     ..API
@@ -57,7 +64,7 @@ pub static CONNECT_FULL_STACK: Scenario = Scenario {
     tags: &["connections", "connect"],
     guards: &["the .NET connection-string fixture"],
     summary: "One wallet through archipelago and Pulse gets an island whose token is its own; two bots standing close share an island",
-    needs: API,
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 1,
     run: |ctx| -> ScenarioFuture { Box::pin(connect_full_stack(ctx)) },
@@ -129,7 +136,7 @@ pub static SECOND_DEVICE_TAKEOVER: Scenario = Scenario {
     tags: &["connections", "session", "races"],
     guards: &["dcl-one #1205", "Pulse #34", "Pulse #54"],
     summary: "The same wallet on a second device, in three orders across archipelago and Pulse: Pulse ends the old device, the new one is welcomed and assigned, the wallet is one peer, and the old device's archipelago socket stays open and gets nothing more",
-    needs: API,
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 6,
     run: |ctx| -> ScenarioFuture { Box::pin(second_device_takeover(ctx)) },
@@ -277,7 +284,7 @@ pub static STALE_SOCKET_RECONNECT: Scenario = Scenario {
     tags: &["connections", "session", "faults"],
     guards: &["dcl-one #1205"],
     summary: "The archipelago socket goes silent without closing; the same device connects again and is welcomed and assigned although the server still holds the stale socket",
-    needs: API,
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 1,
     run: |ctx| -> ScenarioFuture { Box::pin(stale_socket_reconnect(ctx)) },
@@ -325,7 +332,7 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
 
     // what the statistics route says before the new socket has heartbeated is a measurement: the
     // server closes the stale socket and may drop the wallet from the list with it
-    let before = crate::oracle::peers(api(&ctx)?).await?;
+    let before = statistics(&ctx)?.peers()?;
     ctx.note(
         "listed after the reconnect, before a heartbeat",
         crate::oracle::of_wallet(&before, &wallet).len(),
@@ -333,18 +340,16 @@ async fn stale_socket_reconnect(ctx: Ctx) -> Result<()> {
     // once the new socket heartbeats, the wallet is one peer, and stays one
     again.heartbeat(here);
     expect_peer_count(&ctx, &wallet, 1).await?;
-    let api_url = api(&ctx)?.clone();
+    let statistics = statistics(&ctx)?;
     holds_for_async(
         &ctx,
         "the statistics route lists the wallet once while its new socket is connected",
         Duration::from_secs(4),
         Duration::from_millis(500),
         || {
-            let (api_url, wallet) = (api_url.clone(), wallet.clone());
+            let (statistics, wallet) = (statistics.clone(), wallet.clone());
             async move {
-                let peers = crate::oracle::peers(&api_url)
-                    .await
-                    .map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 let held = crate::oracle::of_wallet(&peers, &wallet).len();
                 if held == 1 {
                     Ok(())
@@ -383,7 +388,7 @@ pub static ASSIGNMENT_ORDER: Scenario = Scenario {
     tags: &["connections", "assignment", "races"],
     guards: &["dcl-one #837", "dcl-one #795", "dcl-one #782"],
     summary: "Bots hop between two distant spots; each bot's assignments carry its own token and the last one matches the island the statistics route lists",
-    needs: API,
+    needs: MEMBERS,
     hostile: false,
     default_repeat: 2,
     run: |ctx| -> ScenarioFuture { Box::pin(assignment_order(ctx)) },
@@ -431,21 +436,21 @@ async fn assignment_order(ctx: Ctx) -> Result<()> {
 
     // all three stand at `home`: they end in one island, each bot's last assignment is that island
     // and agrees with the statistics route, and every token is the bot's own
-    let api = api(&ctx)?.clone();
+    let statistics = statistics(&ctx)?;
     expect_async(
         &ctx,
         "every bot's last assignment is the island the statistics route lists for it, and they agree",
         Duration::from_secs(30),
         Duration::from_millis(300),
         || {
-            let api = api.clone();
+            let statistics = statistics.clone();
             let lasts: Vec<_> = devices
                 .iter()
                 .map(|device| device.archipelago.assignments().last().map(|a| island_key(&a.island).to_owned()))
                 .collect();
             let wallets: Vec<String> = identities.iter().map(|identity| identity.address()).collect();
             async move {
-                let peers = crate::oracle::peers(&api).await.map_err(|error| format!("{error:#}"))?;
+                let peers = statistics.peers().map_err(|error| format!("{error:#}"))?;
                 let mut listed = Vec::new();
                 for (index, wallet) in wallets.iter().enumerate() {
                     let island = crate::oracle::of_wallet(&peers, wallet)
