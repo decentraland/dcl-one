@@ -756,7 +756,7 @@ export function BackpackPage({
                     {query !== '' && (
                       <>
                         <span className={styles.crumbArrow} aria-hidden="true"><MaskIcon src={arrowLeftIcon} size={15} /></span>
-                        <Chip label={query} selected onClear={() => setQuery('')} clearLabel="Clear search" />
+                        <Chip label={query} selected onClear={() => setQuery('')} clearLabel={`Clear "${query}"`} />
                       </>
                     )}
                     {colorTarget != null && color != null && (
@@ -861,7 +861,7 @@ export function BackpackPage({
                     {query !== '' && (
                       <>
                         <span className={styles.crumbArrow} aria-hidden="true"><MaskIcon src={arrowLeftIcon} size={15} /></span>
-                        <Chip label={query} selected onClear={() => setQuery('')} clearLabel="Clear search" />
+                        <Chip label={query} selected onClear={() => setQuery('')} clearLabel={`Clear "${query}"`} />
                       </>
                     )}
                   </div>

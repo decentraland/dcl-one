@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BackpackPage } from '../../features/backpack/BackpackPage'
 import styles from '../../features/backpack/BackpackPage.module.css'
 import { fakeProfileState, fakeSession } from '../harness'
@@ -101,10 +101,10 @@ describe('backpack tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Emotes' }))
     expect(screen.getByRole('button', { name: /Emote 1$/ })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'wav' } })
-    const term = await screen.findByRole('button', { name: 'wav' })
+    await screen.findByRole('button', { name: 'wav' })
     expect(screen.getByRole('button', { name: /Emote 1$/ })).toHaveAttribute('aria-pressed', 'false')
-    // the term's own clear button, beside it in the breadcrumb (the search field has one of the same name)
-    fireEvent.click(within(term.parentElement ?? term).getByRole('button', { name: 'Clear search' }))
+    // the term's own clear button in the breadcrumb, named apart from the search field's Clear search
+    fireEvent.click(screen.getByRole('button', { name: 'Clear "wav"' }))
     expect(screen.queryByRole('button', { name: 'wav' })).toBeNull()
   })
 })

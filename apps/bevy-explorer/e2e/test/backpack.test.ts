@@ -59,7 +59,7 @@ describe('emoteCards', () => {
   })
 
   test('skips the search term and its clear button after the slot chip', async () => {
-    const cards = await emoteCards(hud('Close', ...slots, '1 Emote 1', 'fist', 'Clear search', 'Fist Pump'))
+    const cards = await emoteCards(hud('Close', ...slots, '1 Emote 1', 'fist', 'Clear "fist"', 'Fist Pump'))
     assert.deepEqual(cards.map((card) => card.name), ['Fist Pump'])
   })
 })
