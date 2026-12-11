@@ -20,6 +20,7 @@ use std::{
 };
 
 use super::*;
+use crate::update_world::mesh_collider::scaled_shape_tests::large_mesh;
 use crate::{renderer_context::RendererSceneContext, update_world::ComponentTracker, SceneEntity};
 
 fn app() -> App {
@@ -423,22 +424,6 @@ fn removing_the_container_drops_its_progress() {
     // and its model, whose nodes processed so far already collide
     assert!(!has_node(&mut app, "top"));
     assert!(!has_node(&mut app, "a"));
-}
-
-/// A mesh large enough for its collision shape to be built off the main thread.
-fn large_mesh() -> Mesh {
-    let side = 48u32;
-    let row = side + 1;
-    let positions: Vec<[f32; 3]> = (0..row * row)
-        .map(|i| [(i % row) as f32, 0.0, (i / row) as f32])
-        .collect();
-    let indices: Vec<u32> = (0..side * side)
-        .map(|i| i / side * row + i % side)
-        .flat_map(|i| [i, i + row, i + 1, i + 1, i + row, i + row + 1])
-        .collect();
-    Mesh::new(PrimitiveTopology::TriangleList, default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_indices(bevy::render::mesh::Indices::U32(indices))
 }
 
 /// A container in `root` whose model is one node with `mesh`, made a collider by its name.

@@ -351,33 +351,26 @@ struct NodeColliders {
 
 impl NodeColliders {
     fn insert(&self, commands: &mut Commands, node: Entity, shape: SharedShape) {
-        let make = |collider: NodeCollider| {
-            (
-                MeshColliderShape::Shape(MeshShape::Strong(shape.clone()), self.mesh.clone()),
-                collider,
-                self.collider_name.clone(),
-            )
-        };
         let mut node = commands.entity(node);
-        if let Some((shape, collider, mesh_name)) = self.collider.map(make) {
-            node.try_insert(MeshCollider::<CtCollider> {
-                shape,
-                collision_mask: collider.collision_mask,
-                mesh_name,
-                index: collider.index,
-                _p: Default::default(),
-            });
+        if let Some(collider) = self.collider {
+            node.try_insert(collider.mesh_collider::<CtCollider>(
+                shape.clone(),
+                &self.mesh,
+                &self.collider_name,
+            ));
         }
-        if let Some((shape, collider, mesh_name)) = self.trigger.map(make) {
-            node.try_insert(MeshCollider::<CtTrigger> {
+        if let Some(trigger) = self.trigger {
+            node.try_insert(trigger.mesh_collider::<CtTrigger>(
                 shape,
-                collision_mask: collider.collision_mask,
-                mesh_name,
-                index: collider.index,
-                _p: Default::default(),
-            });
+                &self.mesh,
+                &self.collider_name,
+            ));
         }
     }
+}
+
+fn warn_colliders_dropped() {
+    warn!("mesh for colliders is gone or has no main-world data; its colliders are dropped");
 }
 
 /// The collider mask in the extras of a node or a primitive, given as their JSON. ADR-215
@@ -1163,6 +1156,24 @@ struct NodeCollider {
     index: u32,
 }
 
+impl NodeCollider {
+    /// The node's `MeshCollider` from its mesh's unscaled `shape`, named after the collider node.
+    fn mesh_collider<T: ColliderType>(
+        self,
+        shape: SharedShape,
+        mesh: &Handle<Mesh>,
+        collider_name: &Option<String>,
+    ) -> MeshCollider<T> {
+        MeshCollider {
+            shape: MeshColliderShape::Shape(MeshShape::Strong(shape), mesh.clone()),
+            collision_mask: self.collision_mask,
+            mesh_name: collider_name.clone(),
+            index: self.index,
+            _p: Default::default(),
+        }
+    }
+}
+
 impl ColliderSource {
     /// The collider and the trigger the node has under `definition`'s masks. `counter` holds
     /// the collider indices handed out so far, per collider name, to the model's nodes before
@@ -1219,18 +1230,10 @@ impl ColliderSource {
         meshes: &Assets<Mesh>,
     ) -> Option<MeshCollider<T>> {
         let Some(shape) = shapes.unscaled_shape(self.mesh.id(), meshes) else {
-            warn!(
-                "mesh for colliders is gone or has no main-world data; its colliders are dropped"
-            );
+            warn_colliders_dropped();
             return None;
         };
-        Some(MeshCollider {
-            shape: MeshColliderShape::Shape(MeshShape::Strong(shape), self.mesh.clone()),
-            collision_mask: collider.collision_mask,
-            mesh_name: self.collider_name.clone(),
-            index: collider.index,
-            _p: Default::default(),
-        })
+        Some(collider.mesh_collider(shape, &self.mesh, &self.collider_name))
     }
 }
 
@@ -1612,9 +1615,7 @@ impl NodeProcessing<'_, '_> {
                                 .entity(spawned_ent)
                                 .try_insert(PendingCollider { build, colliders });
                         }
-                        ShapeRequest::Unavailable => warn!(
-                            "mesh for colliders is gone or has no main-world data; its colliders are dropped"
-                        ),
+                        ShapeRequest::Unavailable => warn_colliders_dropped(),
                     }
                 }
                 let mut node = commands.entity(spawned_ent);

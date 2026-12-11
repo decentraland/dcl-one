@@ -267,7 +267,8 @@ fn start_build(input: ColliderShapeInput) -> ShapeBuild {
     let shape = Arc::new(OnceLock::new());
     let built = shape.clone();
     let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-        // a build that panicked would leave its model hidden for good
+        // a build that panicked would leave its model hidden for good. Native only: the web build
+        // aborts on panic, and the page's crash watchdog reports it
         let shape =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_collider_shape(input)))
                 .unwrap_or_else(|_| {
@@ -3003,7 +3004,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod scaled_shape_tests {
+pub(crate) mod scaled_shape_tests {
     use super::*;
     use std::{sync::Arc, time::Duration};
 
@@ -3047,7 +3048,7 @@ mod scaled_shape_tests {
     }
 
     /// A flat grid with [`ASYNC_SHAPE_TRIANGLES`] triangles: the smallest mesh built off-thread.
-    fn large_mesh() -> Mesh {
+    pub(crate) fn large_mesh() -> Mesh {
         let side = (ASYNC_SHAPE_TRIANGLES as f32 / 2.0).sqrt().ceil() as u32;
         let positions: Vec<[f32; 3]> = (0..=side)
             .flat_map(|z| (0..=side).map(move |x| [x as f32, 0.0, z as f32]))
