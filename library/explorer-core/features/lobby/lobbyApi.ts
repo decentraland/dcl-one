@@ -43,7 +43,7 @@ async function placesData(url: string, init?: RequestInit): Promise<LobbyPlace[]
 /** How many people a place shows: the server's `user_count`, the live count of its population. The wallet list
  *  (`connected_addresses`) only draws avatars and never changes the number. `null` in that list means the server
  *  could not count at all; the figure is then unknown (`null`), never zero. */
-export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number }): number | null {
+export function placeOnline(p: { connected_addresses?: readonly string[] | null; user_count?: number | null }): number | null {
   if (p.connected_addresses === null) return null
   return p.user_count ?? 0
 }

@@ -81,8 +81,9 @@ impl comms::gatekeeper::events::RoomEventStore for CreditsRoomEvents {
 
 /// Where the members stand, counted by Explore's places and events: the comms
 /// module's population view (Pulse's native sessions), turned into the places
-/// they are in. The grouping is rebuilt only when the view has swapped in a new
-/// state, and an unavailable view reads as nothing known.
+/// they are in. The grouping is rebuilt only when the members change (an island
+/// or discovery update swaps in a new state without touching them), and an
+/// unavailable view reads as nothing known.
 pub(super) struct CommsPopulation {
     view: Arc<comms::population::View>,
     grouped: parking_lot::Mutex<
@@ -124,19 +125,25 @@ impl CommsPopulation {
 impl explore::places::live::Population for CommsPopulation {
     fn headcount(&self) -> explore::places::live::Headcount {
         let state = self.view.read();
-        if state.state() == comms::population::State::Unavailable {
+        // One evaluation of the state: the header and the counts agree.
+        let freshness = state.state();
+        if freshness == comms::population::State::Unavailable {
             return explore::places::live::Headcount::unknown();
         }
         let mut grouped = self.grouped.lock();
         let crowd = match grouped.as_ref() {
-            Some((from, crowd)) if Arc::ptr_eq(from, &state) => crowd.clone(),
+            Some((from, crowd)) if from.same_members(&state) => crowd.clone(),
             _ => {
                 let crowd = Arc::new(Self::group(&state));
                 *grouped = Some((state, crowd.clone()));
                 crowd
             }
         };
-        explore::places::live::Headcount::known(crowd)
+        let read = match freshness {
+            comms::population::State::Fresh => explore::places::live::PopulationState::Fresh,
+            _ => explore::places::live::PopulationState::Stale,
+        };
+        explore::places::live::Headcount::known(crowd).with_state(read)
     }
 }
 

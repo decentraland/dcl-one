@@ -84,7 +84,7 @@ export const EventRecordSchema = z.object({
   deleted_at: z.string().nullable(),
   deleted_reason: z.string().nullable(),
   previous_place_id: z.string().nullable().optional(),
-  connected_addresses: z.array(z.string()).optional(),
+  connected_addresses: z.array(z.string()).nullable().optional(),
 });
 
 export const EventListWithTotalSchema = z.object({
@@ -170,7 +170,7 @@ export const V1EventRecordSchema = z.object({
   deleted_at: z.string().nullable(),
   deleted_reason: z.string().nullable(),
   previous_place_id: z.string().nullable().optional(),
-  connected_addresses: z.array(z.string()).optional(),
+  connected_addresses: z.array(z.string()).nullable().optional(),
 });
 
 type AssignableTo<Sub, Sup> = Sub extends Sup ? true : false;

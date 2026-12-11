@@ -467,8 +467,13 @@ fn event_key(d: &PlaceRow) -> String {
     }
 }
 
-pub(crate) async fn enrich(state: &SharedState, data: &mut [PlaceRow], flags: &DestinationFlags) {
-    enrich_with_counts(state, data, flags, None).await
+pub(crate) async fn enrich(
+    state: &SharedState,
+    data: &mut [PlaceRow],
+    flags: &DestinationFlags,
+    surface: Surface,
+) {
+    enrich_with_counts(state, data, flags, None, surface).await
 }
 
 async fn enrich_with_counts(
@@ -476,12 +481,18 @@ async fn enrich_with_counts(
     data: &mut [PlaceRow],
     flags: &DestinationFlags,
     counts: Option<live::Headcount>,
+    surface: Surface,
 ) {
     if data.is_empty() {
         return;
     }
     let counts = counts.unwrap_or_else(|| state.live.headcount());
-    live::fill_user_counts(data, &counts);
+    // `/api/destinations` keeps the integer the pinned clients parse; `/v1`
+    // answers `null` while the population is unknown.
+    match surface {
+        Surface::Api => live::fill_user_counts(data, &counts),
+        Surface::V1 => live::fill_user_counts_or_null(data, &counts),
+    }
     if flags.with_connected_users {
         live::fill_connected(data, &counts);
     }
@@ -568,7 +579,7 @@ async fn run_list(
         with_next_event: flags.with_next_event && surface == Surface::V1,
         ..*flags
     };
-    let (mut out, total) = list_page(state, filters, &flags).await?;
+    let (mut out, total) = list_page(state, filters, &flags, surface).await?;
     if surface == Surface::Api {
         out = out.into_iter().map(Destination::as_upstream).collect();
     }
@@ -579,12 +590,13 @@ async fn list_page(
     state: &ExploreState,
     mut filters: PlaceListFilters,
     flags: &DestinationFlags,
+    surface: Surface,
 ) -> Result<(Vec<Destination>, i64), ApiError> {
     require_feed_content(&mut filters);
     let counts = Some(live::inject_live_user_counts(&state.live, &mut filters).await);
     let (mut data, total) = state.places.list_page(&filters).await?;
     state.places.fill_world_place_fields(&mut data).await?;
-    enrich_with_counts(state, &mut data, flags, counts).await;
+    enrich_with_counts(state, &mut data, flags, counts, surface).await;
     let mut out: Vec<Destination> = data.into_iter().map(Destination::from).collect();
     decorate_next_event(state, &mut out, flags).await;
     Ok((out, total))
@@ -815,9 +827,11 @@ pub async fn destinations_by_ids(
         ..Default::default()
     };
     select_branches(&mut filters, &[]);
-    Ok(list_page(state, filters, &DestinationFlags::default())
-        .await?
-        .0)
+    Ok(
+        list_page(state, filters, &DestinationFlags::default(), Surface::Api)
+            .await?
+            .0,
+    )
 }
 
 #[cfg(test)]

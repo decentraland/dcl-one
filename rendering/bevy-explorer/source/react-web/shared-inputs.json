@@ -13864,7 +13864,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "a2b28149e99f1ec2749b5a519eee7f7619d01e0f3c7d7fee2f59e79785a8bdb8"
+      "sha256": "068fbc67ee24a2c8187796323b90d96fb3cbbd31367969f3dd3c4b1d74a3f49e"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -14036,7 +14036,7 @@
     },
     {
       "path": "library/explorer-core/features/lobby/lobbyApi.ts",
-      "sha256": "37e35fdc76d99268e951c2e2f90dbe5a853ad10daae48e92f458c163629de36a"
+      "sha256": "ba8fff2ecaf7360e80f062bd789ad11553d8a34a01bf51d8a9f845d3a06c38d6"
     },
     {
       "path": "library/explorer-core/features/lobby/lobbyEvents.ts",
@@ -17108,7 +17108,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/useLobbyData.ts",
-      "sha256": "ab0fa85215ebe7868bb8b5018efbc8819b9bd5c099fd7dd87f359b5411d8e839"
+      "sha256": "a5a93aca160920c51c5a1944b216c639975b9cdf52a87c6d7dca7d0c833a554d"
     },
     {
       "path": "library/ui/apps/hud/features/login/useStoredProfile.ts",
@@ -17352,7 +17352,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "sha256": "7c8c2df4b0b2a53fc378e4b317302fa4cd89623d62d8de3041cc8bc1541322ab"
+      "sha256": "088bf763735b832a1c1df6e8fc3666f946c3b4893eeddb69c1f0d34b80242799"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
@@ -18284,7 +18284,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyCounts.test.tsx",
-      "sha256": "aa767df9c6e12bc4d392a357ed8a5eabc465ed02d727b79fcd3b3ed8275c662b"
+      "sha256": "25042f5d1eeabc3ecf34759b3d85ab6679141fd9374336bc6508d59dd81700b2"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobbyFriendLocations.test.tsx",
@@ -18400,7 +18400,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placeDetail.test.tsx",
-      "sha256": "cf5a5db01cfd5f412bb4cd1dd8c166d6db51b8e45d543756d39cd88955e62f22"
+      "sha256": "036034dca2e7b148ed294e716410a1c37cc95f0e88cd5d1b8fff37db8661d7ef"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/placesBrowser.signedIn.test.tsx",

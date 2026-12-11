@@ -1180,6 +1180,9 @@ pub fn router(state: SharedState) -> Router {
             state.clone(),
             copies::gate,
         ))
+        .layer(axum::middleware::from_fn(
+            places::live::population_state_header,
+        ))
         .layer(axum::middleware::from_fn(created_status))
         .layer(axum::middleware::from_fn(
             crate::shared::errors::strict_envelope,
@@ -2117,7 +2120,7 @@ mod tests {
         );
         assert_eq!(
             h["access-control-expose-headers"],
-            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma"
+            "ETag,Cache-Control,Content-Language,Content-Type,Expires,Last-Modified,Pragma,X-Population-State"
         );
         let (_, h, _) = send(
             &app,

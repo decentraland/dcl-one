@@ -13,7 +13,8 @@
 //!   label of a `.dcl.eth` World (`WORLDS_REALM_NAME_STRIP_ENS` advertises Worlds that
 //!   way). Its identity is the lower-cased World name with the `.dcl.eth` suffix, so
 //!   `Foo`, `foo.dcl.eth` and `FOO.DCL.ETH` are one World.
-//! - **Other** is everything else: a preview realm, a custom realm, a name that is no
+//! - **Other** is everything else, a name with surrounding whitespace included (Pulse keeps
+//!   one grid per exact realm string, so names are never trimmed): a preview realm, a custom realm, a name that is no
 //!   World name. Such a member counts in [`Population::total`] and in no place.
 //!
 //! Collision rule: Genesis wins. A World whose stripped name equals the Genesis realm
@@ -77,18 +78,41 @@ pub enum Realm {
 }
 impl Realm {
     /// The World a name stands for: `foo`, `Foo.dcl.eth` and `foo.dcl.eth` are one World.
-    /// `None` for a name that cannot be a World name.
+    /// `None` for a name that cannot be a World name, and for a bare `.eth`.
+    ///
+    /// A bare label is read as that label's `.dcl.eth` World, so `Realm::world("main")` is
+    /// `World("main.dcl.eth")` even on a node whose Genesis realm is `main`. The two never
+    /// collide inside the view: members published under the bare name `main` count as
+    /// [`Realm::Genesis`] (Genesis wins, see the module documentation) and only the
+    /// `.dcl.eth` spelling is that World. A caller turning user input into a place should
+    /// decide first whether the name is the Genesis realm.
     pub fn world(name: &str) -> Option<Self> {
+        // This is for names typed or sent by a caller, so surrounding whitespace is
+        // dropped. The names members publish are never trimmed: see `classify`.
         let name = name.trim();
-        let parsed = if is_world_realm_name(name) {
-            WorldName::parse(name)
+        if name.is_empty() || name.eq_ignore_ascii_case(".eth") {
+            return None;
+        }
+        let world = if is_world_realm_name(name) {
+            WorldName::parse(name).ok()?
         } else {
-            WorldName::parse(&format!("{name}{}", crate::world_identity::DCL_ETH_SUFFIX))
+            // The same bare-label rules `classify` applies: not a preview realm, and the
+            // shape of a DCL NAME's label.
+            if ["preview", "localpreview"]
+                .iter()
+                .any(|shared| name.eq_ignore_ascii_case(shared))
+            {
+                return None;
+            }
+            let world =
+                WorldName::parse(&format!("{name}{}", crate::world_identity::DCL_ETH_SUFFIX))
+                    .ok()?;
+            if !world.is_dcl_world_name() {
+                return None;
+            }
+            world
         };
-        parsed
-            .ok()
-            .filter(|_| !name.is_empty() && name != ".eth")
-            .map(|world| Self::World(world.key().to_string()))
+        Some(Self::World(world.key().to_string()))
     }
 }
 
@@ -98,9 +122,16 @@ pub fn classify(raw: &str, genesis: &str) -> Option<Realm> {
     if raw == genesis {
         return Some(Realm::Genesis);
     }
+    // Pulse keeps one spatial grid per exact realm string, so a name is never trimmed:
+    // one with surrounding whitespace is a realm of its own, and "other".
+    if raw != raw.trim() {
+        return None;
+    }
     if is_world_realm_name(raw) {
+        // A bare `.eth` names no World, as in `Realm::world`.
         return WorldName::parse(raw)
             .ok()
+            .filter(|_| !raw.eq_ignore_ascii_case(".eth"))
             .map(|world| Realm::World(world.key().to_string()));
     }
     // `bare_world` refuses the shared realm names (`main`, previews, the node's realm,
@@ -126,14 +157,15 @@ impl Clock for SystemClock {
 #[derive(Clone, Default)]
 struct RealmEntry {
     count: usize,
-    parcels: HashMap<(i32, i32), HashSet<String>>,
+    parcels: HashMap<(i32, i32), HashSet<Arc<str>>>,
 }
 
 /// The member indexes. Shared between states until a member change copies them.
 #[derive(Clone, Default)]
 struct Index {
-    by_wallet: HashMap<String, Member>,
-    realms: HashMap<Realm, RealmEntry>,
+    by_wallet: HashMap<Arc<str>, Member>,
+    /// Shared between a checkpoint and the state before it when no member changed place.
+    realms: Arc<HashMap<Realm, RealmEntry>>,
     genesis: usize,
     world: usize,
 }
@@ -154,7 +186,7 @@ impl Index {
                 Realm::Genesis => self.genesis += 1,
                 Realm::World(_) => self.world += 1,
             }
-            let entry = self.realms.entry(realm).or_default();
+            let entry = Arc::make_mut(&mut self.realms).entry(realm).or_default();
             entry.count += 1;
             if let Some(parcel) = member.parcel {
                 entry
@@ -177,7 +209,8 @@ impl Index {
             Realm::Genesis => self.genesis -= 1,
             Realm::World(_) => self.world -= 1,
         }
-        let Some(entry) = self.realms.get_mut(&realm) else {
+        let realms = Arc::make_mut(&mut self.realms);
+        let Some(entry) = realms.get_mut(&realm) else {
             return;
         };
         entry.count -= 1;
@@ -190,7 +223,7 @@ impl Index {
             }
         }
         if entry.count == 0 {
-            self.realms.remove(&realm);
+            realms.remove(&realm);
         }
     }
 }
@@ -212,6 +245,13 @@ impl Population {
     /// Distinct wallets with a live native Pulse session, in any realm.
     pub fn total(&self) -> usize {
         self.index.by_wallet.len()
+    }
+    /// Whether both states hold the same members under the same classification:
+    /// an island, discovery or gap change leaves this true, a member change or a
+    /// new Genesis realm makes it false. A reader that derives something from the
+    /// members can keep it while this holds.
+    pub fn same_members(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.index, &other.index)
     }
     pub fn members(&self) -> impl Iterator<Item = &Member> {
         self.index.by_wallet.values()
@@ -241,7 +281,7 @@ impl Population {
             .into_iter()
             .filter_map(|parcel| entry.parcels.get(parcel))
             .flatten()
-            .cloned()
+            .map(|wallet| wallet.to_string())
             .collect();
         wallets.sort_unstable();
         wallets
@@ -313,31 +353,48 @@ impl View {
             clock,
         }
     }
-    /// The current state. Cheap: one `Arc` clone.
+    /// The current state. Cheap: one `Arc` clone. Take it once and ask it everything the
+    /// answer needs: it is the only way to get facts that agree with each other.
     pub fn read(&self) -> Arc<Population> {
         self.current.read().clone()
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn total(&self) -> usize {
         self.read().total()
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn realm_count(&self, realm: &Realm) -> usize {
         self.read().realm_count(realm)
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn parcel_counts(&self, realm: &Realm) -> Vec<((i32, i32), usize)> {
         self.read().parcel_counts(realm)
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn wallets_in(&self, realm: &Realm, parcels: &[(i32, i32)]) -> Vec<String> {
         self.read().wallets_in(realm, parcels)
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn member(&self, wallet: &str) -> Option<Member> {
         self.read().member(wallet).cloned()
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn as_of(&self) -> i64 {
         self.read().as_of()
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn received_age(&self) -> Option<Duration> {
         self.read().received_age()
     }
+    /// Reads the current state on its own: a second getter may see a newer one. Use
+    /// [`View::read`] when an answer combines several facts.
     pub fn state(&self) -> State {
         self.read().state()
     }
@@ -359,12 +416,40 @@ impl View {
         *self.current.write() = Arc::new(next);
     }
 
-    /// A complete snapshot replaces everything and closes any gap.
+    /// A complete snapshot replaces everything and closes any gap. When no member changed
+    /// realm or parcel, the realm and parcel indexes are reused.
     pub(crate) fn replace(&self, snapshot: &Snapshot) {
         let _writer = self.writer.lock();
         let genesis = self.read().genesis.clone();
+        let previous = self.read();
+        // Pulse repeats a checkpoint every few seconds with fresh positions and times, but
+        // the places members stand in rarely change. When every wallet is still in the
+        // same realm and parcel, only the wallet table is rebuilt and the realm and
+        // parcel indexes stay shared. A snapshot holds one record per wallet, so equal
+        // size and every wallet present with the same place is the same placement.
         let started = Instant::now();
-        let index = Arc::new(Index::build(&snapshot.members, &genesis));
+        let same_places = previous.index.by_wallet.len() == snapshot.members.len()
+            && snapshot.members.iter().all(|member| {
+                previous
+                    .index
+                    .by_wallet
+                    .get(&member.wallet)
+                    .is_some_and(|held| held.realm == member.realm && held.parcel == member.parcel)
+            });
+        let index = if same_places {
+            Arc::new(Index {
+                by_wallet: snapshot
+                    .members
+                    .iter()
+                    .map(|member| (member.wallet.clone(), member.clone()))
+                    .collect(),
+                realms: previous.index.realms.clone(),
+                genesis: previous.index.genesis,
+                world: previous.index.world,
+            })
+        } else {
+            Arc::new(Index::build(&snapshot.members, &genesis))
+        };
         metrics::rebuild_seconds(started.elapsed());
         let next = Population {
             index,
@@ -382,7 +467,8 @@ impl View {
         let _writer = self.writer.lock();
         let mut next = (*self.read()).clone();
         let genesis = next.genesis.clone();
-        // Copies the indexes only while a reader still holds the previous state.
+        // Always copies the indexes: the state being replaced still holds them until the
+        // swap below, so a writer never mutates what a reader may be looking at.
         let index = Arc::make_mut(&mut next.index);
         for wallet in removes {
             index.remove(wallet, &genesis);

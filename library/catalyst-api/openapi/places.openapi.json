@@ -293,6 +293,19 @@
                   "$ref": "#/components/schemas/ApiDataTotal_Destination"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -344,6 +357,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiDataTotal_Destination"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -468,6 +494,19 @@
                   "$ref": "#/components/schemas/ApiDataTotalMap_MapEntry"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -507,6 +546,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiDataTotal_PlaceRow"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -693,6 +745,19 @@
                   "$ref": "#/components/schemas/ApiDataTotal_PlaceRow"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -743,6 +808,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiDataTotal_PlaceRow"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -797,6 +875,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiDataTotal_PlaceStatusRow"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -1038,6 +1129,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiData_PlaceRow"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -2625,6 +2729,19 @@
                   "$ref": "#/components/schemas/ApiDataTotal_WorldRow"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -2674,6 +2791,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiData_WorldRow"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -3955,6 +4085,19 @@
                   "$ref": "#/components/schemas/ApiDataTotal_Destination"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -4259,6 +4402,19 @@
                   "$ref": "#/components/schemas/ApiDataTotal_Destination"
                 }
               }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
+                }
+              }
             }
           },
           "400": {
@@ -4344,6 +4500,19 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiData_Destination"
+                }
+              }
+            },
+            "headers": {
+              "X-Population-State": {
+                "description": "How current the population behind the live counts was when this answer was read: `fresh`, `stale` (served from the last frame) or `unavailable` (nothing received for 30 s, or no Pulse on the node: counts are unknown). Sent once per answer; the body is the same in every state. Exposed to browsers in `Access-Control-Expose-Headers`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "fresh",
+                    "stale",
+                    "unavailable"
+                  ]
                 }
               }
             }
@@ -4816,7 +4985,8 @@
                 },
                 "user_count": {
                   "type": "integer",
-                  "format": "int32"
+                  "format": "int32",
+                  "description": "The players standing there now; 0 while the population is unknown, as the pinned Explorer clients parse an integer."
                 },
                 "user_dislike": {
                   "type": "boolean"
@@ -5085,7 +5255,8 @@
                     "integer",
                     "null"
                   ],
-                  "format": "int32"
+                  "format": "int32",
+                  "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
                 },
                 "user_dislike": {
                   "type": "boolean"
@@ -5359,7 +5530,8 @@
                     "integer",
                     "null"
                   ],
-                  "format": "int32"
+                  "format": "int32",
+                  "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
                 },
                 "user_dislike": {
                   "type": "boolean"
@@ -5745,7 +5917,8 @@
                     "integer",
                     "null"
                   ],
-                  "format": "int32"
+                  "format": "int32",
+                  "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
                 },
                 "user_dislike": {
                   "type": "boolean"
@@ -6030,7 +6203,8 @@
                   "integer",
                   "null"
                 ],
-                "format": "int32"
+                "format": "int32",
+                "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
               },
               "user_dislike": {
                 "type": "boolean"
@@ -6433,7 +6607,8 @@
                   "integer",
                   "null"
                 ],
-                "format": "int32"
+                "format": "int32",
+                "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
               },
               "user_dislike": {
                 "type": "boolean"
@@ -6910,7 +7085,8 @@
                   "integer",
                   "null"
                 ],
-                "format": "int32"
+                "format": "int32",
+                "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
               },
               "user_dislike": {
                 "type": "boolean"
@@ -7248,7 +7424,8 @@
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
           },
           "user_dislike": {
             "type": "boolean"
@@ -7444,7 +7621,8 @@
           },
           "user_count": {
             "type": "integer",
-            "format": "int32"
+            "format": "int32",
+            "description": "The players standing there now; 0 while the population is unknown, as the pinned Explorer clients parse an integer."
           },
           "user_dislike": {
             "type": "boolean"
@@ -7703,7 +7881,8 @@
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
           },
           "user_dislike": {
             "type": "boolean"
@@ -8147,7 +8326,8 @@
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "The players standing there now: 0 for a place known to be empty, null while the population is unknown (on /v1 and on the answers dcl-one owns: world scenes and the console). The /api routes pinned by the Explorer parity contract answer 0 while it is unknown, with connected_addresses null."
           },
           "user_dislike": {
             "type": "boolean"

@@ -42,7 +42,7 @@ fn placed(
 }
 
 fn wallets(members: &[crate::protocol::bus::statistics::Member]) -> Vec<&str> {
-    let mut wallets: Vec<&str> = members.iter().map(|m| m.wallet.as_str()).collect();
+    let mut wallets: Vec<&str> = members.iter().map(|m| &*m.wallet).collect();
     wallets.sort_unstable();
     wallets
 }
@@ -61,7 +61,7 @@ fn a_member_is_the_lower_cased_wallet_with_its_realm_position_and_parcel() {
     let members = srv.member_records(1_234);
     assert_eq!(members.len(), 1);
     let member = &members[0];
-    assert_eq!(member.wallet, A, "lower-cased");
+    assert_eq!(&*member.wallet, A, "lower-cased");
     assert_eq!(member.realm.as_deref(), Some("genesis"));
     assert_eq!(member.position, [50.5, 0.0, -60.25]);
     assert_eq!(member.parcel, Some((3, -4)));
@@ -228,4 +228,30 @@ fn the_member_pass_hands_the_members_to_the_population_publisher_and_to_nothing_
     assert_eq!(passes[0].0, 11);
     assert_eq!(wallets(&passes[0].1), [A]);
     assert_eq!(passes[1].1[0].updated_ms, 12);
+}
+
+#[test]
+fn a_record_the_readers_would_refuse_is_never_published() {
+    let mut srv = PulseServer::new();
+    placed(&mut srv, 1, A, Some("genesis"), (0, 0), (1.0, 1.0));
+    placed(&mut srv, 2, B, Some(""), (0, 0), (1.0, 1.0));
+    placed(
+        &mut srv,
+        3,
+        "0x00000000000000000000000000000000000000c3",
+        Some("genesis"),
+        (0, 0),
+        (f32::NAN, 1.0),
+    );
+    let members = srv.member_records(1);
+    assert_eq!(
+        wallets(&members),
+        [A],
+        "empty realm and NaN position dropped"
+    );
+    assert!(
+        members
+            .iter()
+            .all(crate::protocol::bus::statistics::Member::valid)
+    );
 }

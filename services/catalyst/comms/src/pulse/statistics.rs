@@ -1,18 +1,19 @@
-//! Pulse-owned legacy statistics, and the native member table beside them. The legacy
-//! heartbeat peers are never a source of admission or native membership; the member table
-//! comes only from Pulse's own sessions (see `Statistics::members`).
+//! Pulse-owned statistics: the legacy heartbeat peers, and the native member table beside
+//! them. The member table comes only from Pulse's own sessions (see `Statistics::members`);
+//! heartbeat peers are not part of it and are never a source of admission.
 use crate::protocol::bus::statistics::{
     Change, Event, Member, Observation, Peer, ProducerGrant, ProducerReply, ProducerRequest,
     Snapshot, Update,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 
 const MAX_RETAINED_CONNECTOR_GENERATIONS: usize = 4096;
 
 /// What a wallet's last published `Members` record said: the two fields whose change is
 /// worth a change record. `seen` is the pass that last listed the wallet.
 struct Published {
-    realm: Option<String>,
+    realm: Option<Arc<str>>,
     parcel: Option<(i32, i32)>,
     seen: u64,
 }
@@ -41,7 +42,7 @@ pub struct Statistics {
     /// Every current member with its current position, as of the last member pass.
     members: Vec<Member>,
     members_taken_at_ms: i64,
-    published: HashMap<String, Published>,
+    published: HashMap<Arc<str>, Published>,
     member_pass: u64,
 }
 impl Statistics {
@@ -265,10 +266,16 @@ impl Statistics {
     /// is no longer listed. Movement inside a parcel changes nothing here; the next snapshot
     /// carries the position. A pass with nothing to report records nothing, so a steady crowd
     /// never fills the change backlog.
-    pub fn members(&mut self, taken_at_ms: i64, mut current: Vec<Member>) {
-        // Sorted by wallet, one record each: what `Update::valid` requires of a snapshot.
-        current.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
-        current.dedup_by(|a, b| a.wallet == b.wallet);
+    ///
+    /// `current` must come from `sorted_members`: sorted by wallet, one record each, which is
+    /// what `Update::valid` requires of a snapshot. Returns whether a change was recorded.
+    pub fn members(&mut self, taken_at_ms: i64, current: Vec<Member>) -> bool {
+        debug_assert!(
+            current
+                .windows(2)
+                .all(|pair| pair[0].wallet < pair[1].wallet),
+            "members must be sorted by wallet without duplicates"
+        );
         self.member_pass = self.member_pass.wrapping_add(1);
         let pass = self.member_pass;
         let mut upserts = Vec::new();
@@ -303,7 +310,7 @@ impl Statistics {
         self.published.retain(|wallet, last| {
             let kept = last.seen == pass;
             if !kept {
-                removes.push(wallet.clone());
+                removes.push(wallet.to_string());
             }
             kept
         });
@@ -312,13 +319,14 @@ impl Statistics {
         self.members = current;
         self.members_taken_at_ms = taken_at_ms;
         if upserts.is_empty() && removes.is_empty() {
-            return;
+            return false;
         }
         self.changed(Change::Members {
             taken_at_ms,
             upserts,
             removes,
         });
+        true
     }
     pub fn topology(&mut self, bytes: Vec<u8>) {
         if self.islands != bytes {
@@ -333,6 +341,13 @@ impl Statistics {
         }
     }
 }
+/// Orders one pass's members by wallet and keeps one record per wallet. Done by the caller
+/// before it takes the statistics lock.
+pub fn sorted_members(mut members: Vec<Member>) -> Vec<Member> {
+    members.sort_unstable_by(|a, b| a.wallet.cmp(&b.wallet));
+    members.dedup_by(|a, b| a.wallet == b.wallet);
+    members
+}
 fn change_bytes(change: &Change) -> usize {
     match change {
         Change::Peer(peer) => peer.address.len() + 64,
@@ -344,7 +359,16 @@ fn change_bytes(change: &Change) -> usize {
             upserts
                 .iter()
                 .map(|member| {
-                    member.wallet.len() + member.realm.as_ref().map_or(0, String::len) + 96
+                    // The size the record has on the wire (plus its separator), so the backlog
+                    // budget tracks what the readers actually receive.
+                    serde_json::to_vec(member).map_or_else(
+                        |_| {
+                            member.wallet.len()
+                                + member.realm.as_ref().map_or(0, |realm| realm.len())
+                                + 192
+                        },
+                        |encoded| encoded.len() + 1,
+                    )
                 })
                 .sum::<usize>()
                 + removes.iter().map(String::len).sum::<usize>()
@@ -976,8 +1000,8 @@ mod tests {
         updated_ms: i64,
     ) -> Member {
         Member {
-            wallet: wallet(number),
-            realm: realm.map(str::to_owned),
+            wallet: wallet(number).into(),
+            realm: realm.map(Into::into),
             position: [x, 0.0, 0.0],
             parcel,
             updated_ms,
@@ -991,7 +1015,10 @@ mod tests {
                     upserts, removes, ..
                 },
                 ..
-            } => Some((upserts.into_iter().map(|m| m.wallet).collect(), removes)),
+            } => Some((
+                upserts.into_iter().map(|m| m.wallet.to_string()).collect(),
+                removes,
+            )),
             other => panic!("expected a members change: {other:?}"),
         }
     }
@@ -1073,10 +1100,10 @@ mod tests {
         let mut stats = Statistics::default();
         stats.members(
             1,
-            vec![
+            sorted_members(vec![
                 member(1, Some("r"), Some((0, 0)), 1.0, 1),
                 member(1, Some("r"), Some((0, 0)), 2.0, 1),
-            ],
+            ]),
         );
         assert_eq!(members_change(&mut stats), Some((vec![wallet(1)], vec![])));
         assert_eq!(stats.snapshot().members.len(), 1);
@@ -1164,6 +1191,88 @@ mod tests {
             state.members.len(),
             1,
             "the snapshot still carries the members"
+        );
+    }
+    #[test]
+    fn a_members_change_is_counted_at_its_encoded_size() {
+        let mut stats = Statistics::default();
+        let members: Vec<Member> = (0..20)
+            .map(|number| {
+                member(
+                    number,
+                    Some("realm.example"),
+                    Some((-12, 34)),
+                    1234.5679,
+                    1_700_000_000_000,
+                )
+            })
+            .collect();
+        stats.members(1_700_000_000_000, members);
+        let Some(Update::Change { change, .. }) = stats.changes.front() else {
+            panic!("one members change");
+        };
+        let encoded = serde_json::to_vec(change).unwrap().len();
+        let counted = stats.pending_bytes;
+        assert!(
+            counted >= encoded * 9 / 10 && counted <= encoded * 11 / 10,
+            "counted {counted} bytes against {encoded} encoded"
+        );
+    }
+    #[test]
+    fn a_checkpoint_carries_the_whole_member_table() {
+        let mut stats = Statistics::default();
+        stats.members(
+            1,
+            vec![
+                member(1, Some("r"), Some((0, 0)), 1.0, 1),
+                member(2, None, None, 0.0, 1),
+            ],
+        );
+        // A steady pass records no change, yet a checkpoint must still list everyone.
+        stats.members(
+            2,
+            vec![
+                member(1, Some("r"), Some((0, 0)), 2.0, 2),
+                member(2, None, None, 0.0, 2),
+            ],
+        );
+        // The checkpoint follows the changes that were queued before it.
+        let state = loop {
+            match stats.next_update(true).expect("a checkpoint arrives") {
+                Update::Snapshot { state, .. } => break state,
+                Update::Change { .. } => {}
+            }
+        };
+        assert_eq!(state.members.len(), 2);
+        assert_eq!(state.members[0].position, [2.0, 0.0, 0.0]);
+        assert_eq!(state.taken_at_ms, 2);
+    }
+    #[test]
+    fn only_a_pass_that_records_a_change_reports_one() {
+        let mut stats = Statistics::default();
+        let one = || vec![member(1, Some("r"), Some((0, 0)), 1.0, 1)];
+        assert!(stats.members(1, one()), "a join is a change");
+        assert!(!stats.members(2, one()), "a steady pass records nothing");
+        assert!(
+            !stats.members(3, vec![member(1, Some("r"), Some((0, 0)), 9.0, 3)]),
+            "movement inside a parcel records nothing"
+        );
+        assert!(stats.members(4, vec![]), "a leave is a change");
+        assert!(!stats.members(5, vec![]));
+    }
+    #[test]
+    fn sorted_members_orders_by_wallet_and_keeps_one_record_each() {
+        let sorted = sorted_members(vec![
+            member(3, None, None, 0.0, 1),
+            member(1, None, None, 0.0, 1),
+            member(3, None, None, 0.0, 1),
+        ]);
+        assert_eq!(
+            sorted
+                .iter()
+                .map(|m| m.wallet.to_string())
+                .collect::<Vec<_>>(),
+            [wallet(1), wallet(3)]
         );
     }
     #[test]

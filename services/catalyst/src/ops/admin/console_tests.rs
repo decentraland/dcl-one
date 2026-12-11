@@ -1877,8 +1877,9 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         "{body}"
     );
     assert_eq!(
-        body["body"]["data"]["user_count"], 0,
-        "the mirrored headcount is no part of the answer: {body}"
+        body["body"]["data"]["user_count"],
+        serde_json::Value::Null,
+        "no population is attached, and the mirrored headcount is no part of the answer: {body}"
     );
     let (status, body) = post(
         &app,

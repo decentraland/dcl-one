@@ -68,7 +68,6 @@ the player report routes under the gatekeeper's own mount (the intake is the
 | Comms offers | Consumers |
 |---|---|
 | `CommsState::revoke(RoomRevocation)`, the one revocation entry point | worlds permission edits |
-| `CommsState::live_participants`, as Explore's `places::live::Participants` through root `serve_adapters::CommsParticipants` | explore live counts, the presence archive |
 | ban status, presence, voice rooms | worlds policy and publish; social, `/worlds/status`; social call signalling |
 | signed `POST /get-server-scene-adapter`, `GET /scene-participants` | scene hosts |
 | signed `GET /v1/scene-rooms?occupied=true` and `GET /v1/scene-rooms/{realm}/{sceneId}`, strict ([gatekeeper-scene-rooms.md](gatekeeper-scene-rooms.md)) | the `multiplayer` controller |
@@ -388,7 +387,7 @@ change: an upsert for a wallet that joined or whose realm or parcel changed sinc
 published record, a remove for a wallet that left. Movement inside a parcel is not a change;
 every snapshot carries all members at their current positions. The stream is published
 whenever a broker URL is set. With clustering off, a feed that serves only the statistics
-stream is built, and assignments, lookups, topology and discovery stay unserved.
+stream is built, and assignments, lookups, topology and discovery stay unserved. That feed also answers producer grants and takes in heartbeats, so a Pulse with clustering off and a broker publishes heartbeat `peers` as well; the consumer packages stop reading them and a later package removes the heartbeat population.
 
 A session whose transport dies without a clean disconnect leaves the board within a bounded
 time, so no member expiry of its own exists. ENet gives up on a silent peer after 5 s
@@ -422,7 +421,9 @@ the last update is at most 30 s old (`STALE_WITHIN`), `Unavailable` when it is o
 arrived yet. A gap that outlives the 30 s window is `Unavailable`. Age is the local receipt
 time, so clock skew cannot matter; `as_of()` reports Pulse's own `taken_at_ms`. A members
 change copies the indexes (O(members), at most once per Pulse pass); islands and discovery
-changes copy nothing. Series on the serve process: `comms_population_state{state}` (1 for the
+changes copy nothing, and neither do peer changes (they only refresh the receipt time). A
+checkpoint where no member changed realm or parcel reuses the realm and parcel indexes and
+rebuilds only the wallet table. Series on the serve process: `comms_population_state{state}` (1 for the
 state the view is in, 0 for the other two), `comms_population_age_seconds` (since the last
 applied update; unset before the first), `comms_population_members{realm_class}` (`genesis`,
 `world`, `other`), `comms_population_gap_total` (gaps opened, once each) and
