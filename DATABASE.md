@@ -430,6 +430,9 @@ Operating the leases:
   lease moves: a request already on its way to an upstream, an email being
   sent. A stopped process ends its session, so its locks are free at once;
   one that lost only its session notices within about two keepalives.
+- An API replica with `FLEET_JOBS_STANDBY=true` is such a second process for
+  every job `serve` runs: it takes each lease the primary does not hold and
+  keeps it until its own process or session ends.
 - Who holds what, from any session of the database:
 
   ```sql
@@ -1544,7 +1547,7 @@ Workload (expected, not measured):
   write when a bake ends. It bakes one tile at a time: a queued tile is
   claimed within 5 seconds only while the baker is idle, and otherwise once
   the bakes before it have ended. A replica that stands fleet jobs down
-  (`FLEET_JOBS_ENABLED=false`) never takes the lease, and warns at startup
+  (`FLEET_JOBS_ENABLED=false` without `FLEET_JOBS_STANDBY`) never takes the lease, and warns at startup
   when it is configured to bake.
 - **Reads.** `/bvimposters/status` reads the open rows and the refused tiles
   of the bake realm, at most 200 rows, at most once in 10 seconds a replica
@@ -8563,7 +8566,7 @@ processes with different projections enabled share a network. Each
 projection keeps its own cadence and backoff, though one that reached the
 target may join a due companion's shared walk ahead of its own turn, so
 projections walking together go at the faster cadence. A process that runs no fleet
-jobs (`FLEET_JOBS_ENABLED=false`) takes no lease and walks nothing.
+jobs (`FLEET_JOBS_ENABLED=false` without `FLEET_JOBS_STANDBY`) takes no lease and walks nothing.
 
 The projections a supervisor holds that read the same endpoint and stand at
 the same checkpoint (block, hash, whole history) walk their windows
