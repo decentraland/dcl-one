@@ -19,6 +19,7 @@ export function MicButton({ starting, disabled, onClick }: Props) {
   const label = t('editor.recording.record_tooltip');
   return (
     <Tooltip
+      surface="dark-bold"
       label={label}
       side="top"
       portal

@@ -125,6 +125,7 @@ export function ConsoleWindow() {
     <div className={styles.root}>
       <div className={styles.header}>
         <Tooltip
+          surface="dark-bold"
           label={t('editor.console.clear')}
           side="bottom"
           portal
@@ -139,6 +140,7 @@ export function ConsoleWindow() {
           </IconButton>
         </Tooltip>
         <Tooltip
+          surface="dark-bold"
           label={t('editor.console.dock')}
           side="bottom"
           portal

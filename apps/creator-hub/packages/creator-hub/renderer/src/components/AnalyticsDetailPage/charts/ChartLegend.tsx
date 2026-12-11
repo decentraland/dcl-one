@@ -35,12 +35,13 @@ export function ChartLegend({ entries }: Props) {
           <Text variant="body2">{entry.label}</Text>
           {entry.tooltip && (
             <Tooltip
+              surface="dark-bold"
               label={entry.tooltip}
               side="top"
-              arrow
               portal
               keepInViewport
               maxWidth={300}
+              tipClassName="tooltip-light-regular"
             >
               <InfoOutlinedIcon
                 fontSize="small"

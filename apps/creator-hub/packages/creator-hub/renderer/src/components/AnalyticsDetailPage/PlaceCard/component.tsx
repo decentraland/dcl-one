@@ -150,12 +150,12 @@ export function PlaceCard({ place }: Props) {
         </Button>
         {/* Enabled once a published Place can be matched to a local scene. */}
         <Tooltip
+          surface="dark-bold"
           label={t('analytics.detail.actions.edit_scene_unavailable')}
           side="bottom"
           portal
           keepInViewport
           snap
-          tipClassName="AnalyticsTip"
         >
           <Button
             variant="text"

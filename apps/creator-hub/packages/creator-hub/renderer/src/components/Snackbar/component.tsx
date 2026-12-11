@@ -16,10 +16,9 @@ import { RealmServerStopped } from './RealmServerStopped';
 import styles from './component.module.css';
 
 const DEFAULT_DURATION_IN_MS = 5_000;
-const SLOT_HEIGHT_IN_PX = 60;
 
 export function SnackbarComponent() {
-  const { notifications, close, dismiss } = useSnackbar();
+  const { notifications, close, dismiss, hold } = useSnackbar();
   const { isInstallingProject: isInstallingDependencies } = useEditor();
   // Mounted once for the whole app, like this component; its only output is a notice here.
   useExternalAgentAccess();
@@ -30,7 +29,7 @@ export function SnackbarComponent() {
         return (
           <Generic
             {...notification}
-            onClose={notification.duration === 0 ? close(notification.id) : undefined}
+            onClose={close(notification.id)}
           />
         );
       case 'missing-scenes':
@@ -49,6 +48,7 @@ export function SnackbarComponent() {
         return (
           <Deploy
             onClose={close(notification.id)}
+            onHold={hold(notification.id)}
             path={notification.path}
           />
         );
@@ -80,15 +80,13 @@ export function SnackbarComponent() {
           aria-hidden="true"
         />
       )}
-      <ToastHost className="Snackbar">
+      <ToastHost className={`Snackbar ${styles.stack}`}>
         {notifications.map((notification, idx) => {
-          const bottom = (notifications.length - idx) * SLOT_HEIGHT_IN_PX;
           const duration = getDuration(notification);
 
           return (
             <div
               className={styles.slot}
-              style={{ bottom: `${bottom}px` }}
               key={notification.id}
             >
               <Toast

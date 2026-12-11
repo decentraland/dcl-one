@@ -26,7 +26,12 @@ const mapError = {
 const SocketConnection: React.FC = () => {
   const error = useAppSelector(selectDataLayerError);
   if (!error) return null;
-  return <Warning title={mapError[error]} />;
+  return (
+    <Warning
+      severity={error === ErrorType.Reconnecting ? 'warning' : 'error'}
+      title={mapError[error]}
+    />
+  );
 };
 
 export default React.memo(SocketConnection);

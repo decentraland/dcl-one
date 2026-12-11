@@ -56,9 +56,9 @@ export function CreateButton() {
         ref={anchorRef}
       >
         <Tooltip
+          surface="dark-bold"
           label={t('navbar.create.label')}
           side="bottom"
-          tipClassName="AccountTooltip"
           portal
           disabled={!iconOnly}
         >

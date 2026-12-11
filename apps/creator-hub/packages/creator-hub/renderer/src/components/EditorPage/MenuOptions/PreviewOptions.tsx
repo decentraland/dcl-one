@@ -141,6 +141,7 @@ export function PreviewOptions({
             <div className={cx('client-submenu', { 'align-left': submenuAlign === 'left' })}>
               <div className="options">
                 <Tooltip
+                  surface="dark-bold"
                   className="tooltip-row"
                   label={t(
                     'editor.header.actions.preview_options.landscape_terrain_disabled_by_scene',

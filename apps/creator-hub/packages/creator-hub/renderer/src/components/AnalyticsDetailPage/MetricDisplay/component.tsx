@@ -35,14 +35,14 @@ export function MetricDisplay({ label, tooltip, value, unit, color }: Metric) {
           {label}
         </Text>
         <Tooltip
+          surface="dark-bold"
           label={tooltip}
           side="top"
-          arrow
           portal
           keepInViewport
           snap
           maxWidth={300}
-          tipClassName="MetricTooltip"
+          tipClassName="tooltip-light-regular"
         >
           <IconButton
             className="MetricInfo"

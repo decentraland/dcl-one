@@ -42,6 +42,7 @@ export function RecordButton({
 
   return (
     <Tooltip
+      surface="dark-bold"
       label={tooltip}
       side="top"
       portal

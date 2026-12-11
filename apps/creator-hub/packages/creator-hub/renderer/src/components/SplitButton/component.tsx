@@ -44,6 +44,7 @@ function withTooltip(
   if (!title || disabled) return button;
   return (
     <Tooltip
+      surface="dark-bold"
       label={title}
       side="bottom"
       portal

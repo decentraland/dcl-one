@@ -24,7 +24,7 @@ const ToolButton: React.FC<Props> = ({ label, hideHint, className, children, ...
     enterDelay={300}
     keepInViewport
     disabled={hideHint}
-    tipClassName={styles.tip}
+    surface="dark-bold"
   >
     <button
       type="button"

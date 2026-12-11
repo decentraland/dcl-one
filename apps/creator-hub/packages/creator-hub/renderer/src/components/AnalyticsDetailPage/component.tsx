@@ -133,13 +133,13 @@ export function AnalyticsDetailPage() {
           {/* Enabled once there is an analytics API to export from. Until then the button stays
               focusable and takes the pointer, so its tip says why it does nothing. */}
           <Tooltip
+            surface="dark-bold"
             className="ExportAction"
             label={t('analytics.actions.export_unavailable')}
             side="bottom"
             portal
             keepInViewport
             snap
-            tipClassName="AnalyticsTip"
           >
             <Button
               variant="outline"

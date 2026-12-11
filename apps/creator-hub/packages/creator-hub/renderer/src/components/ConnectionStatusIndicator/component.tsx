@@ -28,9 +28,9 @@ export function ConnectionStatusIndicator() {
     <>
       <div className="ConnectionStatusIndicator">
         <Tooltip
+          surface="dark-bold"
           label={t('connection.offline.tooltip')}
           side="bottom"
-          tipClassName="ConnectionStatusTip"
           portal
           keepInViewport
         >

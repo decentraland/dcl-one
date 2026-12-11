@@ -60,9 +60,9 @@ export function LogoMenu({ onClickAbout, onClickSettings, onClickCheckForUpdates
   return (
     <>
       <Tooltip
+        surface="dark-bold"
         label={t('navbar.logo_menu.main_menu_tooltip')}
         side="bottom"
-        tipClassName="MainMenuTooltip"
         portal
         labelChild
       >
