@@ -3,8 +3,8 @@
 //! Peers, scene occupancy and world membership all come from one retained
 //! [`Population`] state, so a pass never mixes two moments of the view even
 //! while the content lookup for the hot scenes awaits. Islands come from the
-//! snapshot the same statistics reader holds, read right after the view and
-//! so at most one revision apart from it.
+//! snapshot the same statistics reader holds, read right after the view, so it is
+//! never older than the view.
 use std::sync::Arc;
 
 use async_trait::async_trait;

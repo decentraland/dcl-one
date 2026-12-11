@@ -346,7 +346,7 @@ pub async fn list_participants(
     }))
 }
 
-/// Shared roster lookup for HTTP, destinations and the presence archive.
+/// Shared roster lookup for HTTP and destinations.
 pub async fn participants(
     state: &CommsState,
     q: ParticipantsQuery,

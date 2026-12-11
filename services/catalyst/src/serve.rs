@@ -647,8 +647,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     }
     let worlds_mirror = worlds::MirrorSettings::from_config(&config, &local_urls)?;
     // The live world presence: ONE map the gatekeeper's LiveKit webhook
-    // feeds, read by its world mints, its own routes, worlds' status and the
-    // presence archive.
+    // feeds, read by its world mints, its own routes and worlds' status.
     let live_presence = Arc::new(comms::presence::Presence::new());
     let worlds = Arc::new(
         worlds::WorldsState::new(

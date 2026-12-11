@@ -1,7 +1,6 @@
 //! The typed rows one pass collects. The sources hand them over as values
 //! ([`super::sources`], read from the population view), so what remains of the
-//! old parsing is the base-parcel pointer of a hot scene and the clamp of a
-//! count to the column's `i32`.
+//! old parsing is the base-parcel pointer of a hot scene.
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Peer {
@@ -43,10 +42,6 @@ pub fn hot_scene_pointer(s: &HotScene) -> Option<String> {
         (Some(x), Some(y)) => Some(format!("{x},{y}")),
         _ => None,
     }
-}
-
-pub fn clamp_i32(n: i64) -> i32 {
-    i32::try_from(n).unwrap_or(i32::MAX)
 }
 
 #[cfg(test)]

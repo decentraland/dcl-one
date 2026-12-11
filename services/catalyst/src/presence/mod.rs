@@ -61,8 +61,11 @@ pub const SCHEMA: &str = "presence";
 pub const DEFAULT_SNAPSHOT_INTERVAL_SECS: u64 = 60;
 pub const HISTORY_DEFAULT_LIMIT: i64 = 200;
 pub const HISTORY_MAX_LIMIT: i64 = 5000;
-/// Expired snapshots one pass deletes at most: a day of passes at the default interval.
-pub const RETENTION_SWEEP_LIMIT: i64 = 1440;
+/// Expired snapshots one pass deletes at most: five minutes of passes at the default
+/// interval. Steady state expires about one a pass; a small sweep keeps its one
+/// statement, which cascades into `peer_snapshots`, inside the pool's statement
+/// timeout when retention is first enabled over a large archive.
+pub const RETENTION_SWEEP_LIMIT: i64 = 288;
 
 /// What [`unavailable`] names: the job, and the switch that turns it on
 /// (unless `PRESENCE_COLLECTOR_ENABLED` overrides it, [`COLLECTOR_SWITCH`]).

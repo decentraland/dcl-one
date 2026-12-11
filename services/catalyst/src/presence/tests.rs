@@ -1741,7 +1741,6 @@ mod module_sources {
                 member(5, "foo.dcl.eth", Some((5, 5)), [80., 0., 80.]),
             ],
             taken_at_ms: 1,
-            ..Default::default()
         }
     }
 
