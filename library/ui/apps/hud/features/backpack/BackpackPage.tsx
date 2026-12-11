@@ -744,7 +744,8 @@ export function BackpackPage({
                 </div>
                 <div className={styles.gridArea} role="region" aria-label="Catalog" aria-busy={catalogBusy}>
                   {!backpack.failed && <div className={styles.breadcrumb}>
-                    <Chip label="All" icon={<MaskIcon src={allIcon} size={32} />} selected={cat === 'all' && query === ''} onClick={() => { pick('all'); setQuery('') }} />
+                    {/* the design draws All as the breadcrumb's light root, never orange; the category and the search term are */}
+                    <Chip label="All" icon={<MaskIcon src={allIcon} size={32} />} onClick={() => { pick('all'); setQuery('') }} />
                     {cat !== 'all' && (
                       <>
                         <span className={styles.crumbArrow} aria-hidden="true"><MaskIcon src={arrowLeftIcon} size={15} /></span>
@@ -793,6 +794,7 @@ export function BackpackPage({
                           isSmart={w.isSmart}
                           selected={selected != null && 'urn' in selected && selected.urn === w.urn}
                           selectedRing
+                          size={120}
                           incompatible={!isCompatible(w, backpack.bodyShape)}
                           unequippable={!REQUIRED_CATEGORIES.has(w.category)}
                           categoryIcon={<CategoryIcon category={w.category} size={16} />}
@@ -876,6 +878,7 @@ export function BackpackPage({
                           slotNumber={e.slot ?? undefined}
                           selected={selected != null && 'urn' in selected && selected.urn === e.urn}
                           selectedRing
+                          size={120}
                           categoryIcon={<MaskIcon src={emotesIcon} size={16} />}
                           onClick={() => selectEmote(e)}
                           onDoubleClick={() => {

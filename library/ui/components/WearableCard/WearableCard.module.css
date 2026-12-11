@@ -18,6 +18,11 @@
   font-family: inherit;
   cursor: pointer;
 }
+/* Figma backpack-item's 120px tile: the 126px card and every part of it at 120/126, filling its grid cell. */
+.size120 {
+  zoom: calc(120 / 126);
+  margin: 0;
+}
 .card:hover {
   z-index: 2;
   transform: scale(1.1);

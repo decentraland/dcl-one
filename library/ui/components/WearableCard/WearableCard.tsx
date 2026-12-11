@@ -49,6 +49,9 @@ export type WearableCardProps = {
   selected?: boolean
   /** Draws a `selected` card's 4px ruby-to-lavender ring with its pink glow, as Figma's `backpack-item` does. Off by default. */
   selectedRing?: boolean
+  /** The tile's size: 126px, drawn 3px left of and 6px below a 120px grid cell (the default), or Figma
+   *  `backpack-item`'s 120px, filling the cell. Every part of the card scales with it. */
+  size?: 126 | 120
   isNew?: boolean
   /** Shows the smart item badge. */
   isSmart?: boolean
@@ -102,6 +105,7 @@ export function WearableCard({
   equipped = false,
   selected = false,
   selectedRing = false,
+  size = 126,
   isNew = false,
   isSmart = false,
   incompatible = false,
@@ -147,7 +151,8 @@ export function WearableCard({
         styles.card,
         rarityStyles.tone,
         ringed && styles.equipped,
-        pick && styles.pick
+        pick && styles.pick,
+        size === 120 && styles.size120
       ]
         .filter(Boolean)
         .join(' ')}

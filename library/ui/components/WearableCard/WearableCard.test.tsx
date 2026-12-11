@@ -399,6 +399,15 @@ describe('WearableCard', () => {
     })
   })
 
+  describe('when drawn at the design size', () => {
+    it('should take the 120px class only when asked', () => {
+      const { rerender } = render(<WearableCard name="Hat" />)
+      expect(card('Hat').className).not.toMatch(/size120/)
+      rerender(<WearableCard name="Hat" size={120} />)
+      expect(card('Hat').className).toMatch(/size120/)
+    })
+  })
+
   describe('when the pointer enters and leaves', () => {
     it('should report each', async () => {
       const onHoverChange = vi.fn()
